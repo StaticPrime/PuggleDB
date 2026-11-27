@@ -1,0 +1,16 @@
+// Signing for debug builds, the ones run from Xcode.
+//
+// Out of the box a debug build is signed to run on this Mac only. To sign it with a team instead, put these lines,
+// with the team's ID, in Config/Signing.xcconfig, which Git ignores:
+//
+//     DEVELOPMENT_TEAM = ABCDE12345
+//     CODE_SIGN_IDENTITY = Apple Development
+//
+// A build signed to run on this Mac only is a new app to the keychain every time it's built, so macOS asks again
+// whether it may read the passwords it saved for your connections. A team-signed build is asked once.
+
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = -
+CODE_SIGN_ENTITLEMENTS = PuggleDB/PuggleDB.entitlements
+
+#include? "Signing.xcconfig"

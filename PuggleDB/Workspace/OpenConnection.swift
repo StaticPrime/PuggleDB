@@ -1,0 +1,186 @@
+import Foundation
+import Observation
+import PuggleDBKit
+
+/// A server PuggleDB is connected to (or connecting to), with what the connection tree shows under it: its
+/// databases, and each database's collections once it's opened.
+@Observable
+final class OpenConnection: Identifiable {
+    enum State {
+        case connecting
+        case connected(any MongoSession)
+        case failed(String)
+    }
+
+    private(set) var saved: SavedConnection
+    private(set) var state: State = .connecting
+    /// The databases, in the server's order; nil until they're listed.
+    private(set) var databases: [DatabaseNode]?
+    private(set) var databaseError: String?
+    private(set) var isLoadingDatabases = false
+    private weak var workspace: WorkspaceModel?
+    private var task: Task<Void, Never>?
+
+    init(saved: SavedConnection, workspace: WorkspaceModel) {
+        self.saved = saved
+        self.workspace = workspace
+    }
+
+    var id: ConnectionProfile.ID { saved.id }
+    var name: String { saved.name.isEmpty ? saved.mongoDB.endpoint.suggestedConnectionName : saved.name }
+    var profile: ConnectionProfile { saved.mongoDB }
+
+    var session: (any MongoSession)? {
+        if case .connected(let session) = state { session } else { nil }
+    }
+
+    var isReadOnly: Bool { saved.mongoDB.isReadOnly }
+
+    // MARK: Connecting
+
+    /// Connects (again, after a failure), then lists the databases.
+    func start() {
+        task?.cancel()
+        state = .connecting
+        workspace?.treeChanged()
+        guard let app = workspace?.app else { return }
+        let saved = saved
+        task = Task { [weak self] in
+            do {
+                let secrets = try await app.library.secrets(for: saved.id)
+                let session = try await app.connector.connect(ConnectionRequest(profile: saved.mongoDB, secrets: secrets))
+                guard let self, !Task.isCancelled else {
+                    await session.disconnect()
+                    return
+                }
+                state = .connected(session)
+                app.library.markConnected(saved.id)
+                workspace?.treeChanged()
+                await loadDatabases()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self else { return }
+                state = .failed(Self.message(error))
+                workspace?.treeChanged()
+            }
+        }
+    }
+
+    func disconnect() {
+        task?.cancel()
+        task = nil
+        if let session {
+            Task { await session.disconnect() }
+        }
+        state = .failed("Disconnected.")
+    }
+
+    // MARK: Databases and collections
+
+    /// Lists the databases again (Refresh), keeping the collections of those already opened.
+    func loadDatabases() async {
+        guard let session else { return }
+        isLoadingDatabases = true
+        workspace?.treeChanged()
+        defer {
+            isLoadingDatabases = false
+            workspace?.treeChanged()
+        }
+        do {
+            let infos = try await session.databases()
+            let old = Dictionary((databases ?? []).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+            databases = infos.map { info in
+                let node = old[info.name] ?? DatabaseNode(name: info.name, connection: self)
+                node.info = info
+                return node
+            }
+            databaseError = nil
+        } catch {
+            databaseError = Self.message(error)
+        }
+    }
+
+    func database(_ name: String) -> DatabaseNode? {
+        databases?.first { $0.name == name }
+    }
+
+    /// Adds a database the server doesn't list yet (one made in PuggleDB holds nothing until a collection is added).
+    @discardableResult
+    func addDatabaseNode(_ name: String) -> DatabaseNode {
+        if let node = database(name) { return node }
+        let node = DatabaseNode(name: name, connection: self)
+        databases = (databases ?? []) + [node]
+        workspace?.treeChanged()
+        return node
+    }
+
+    func removeDatabaseNode(_ name: String) {
+        databases?.removeAll { $0.name == name }
+        workspace?.treeChanged()
+    }
+
+    func treeChanged() { workspace?.treeChanged() }
+
+    /// A readable sentence for an error from the server or the network.
+    static func message(_ error: any Error) -> String {
+        if let error = error as? LocalizedError, let description = error.errorDescription { return description }
+        return error.localizedDescription
+    }
+}
+
+/// A database in the connection tree, and its collections once it's been opened.
+@Observable
+final class DatabaseNode: Identifiable {
+    let name: String
+    var info: DatabaseInfo?
+    /// Collections, views and buckets, sorted by name; nil until they're listed.
+    private(set) var collections: [CollectionInfo]?
+    private(set) var error: String?
+    private(set) var isLoading = false
+    private weak var connection: OpenConnection?
+
+    init(name: String, connection: OpenConnection) {
+        self.name = name
+        self.connection = connection
+    }
+
+    var id: String { name }
+
+    /// Lists the collections (again).
+    func loadCollections() async {
+        guard let session = connection?.session else { return }
+        isLoading = true
+        connection?.treeChanged()
+        defer {
+            isLoading = false
+            connection?.treeChanged()
+        }
+        do {
+            collections = try await session.collections(in: name)
+            error = nil
+        } catch {
+            self.error = OpenConnection.message(error)
+        }
+    }
+
+    /// Ordinary collections, time-series collections and views, without the system ones or GridFS buckets' files
+    /// and chunks.
+    var userCollections: [CollectionInfo] {
+        let buckets = Set(gridFSBuckets)
+        return (collections ?? []).filter { info in
+            !info.isSystem && !(info.gridFSBucket.map(buckets.contains) ?? false)
+        }
+    }
+
+    var systemCollections: [CollectionInfo] {
+        (collections ?? []).filter(\.isSystem)
+    }
+
+    /// GridFS buckets, by name, each with its `.files` and `.chunks` collections.
+    var gridFSBuckets: [String] {
+        let files = Set((collections ?? []).filter { $0.name.hasSuffix(".files") }.compactMap(\.gridFSBucket))
+        let chunks = Set((collections ?? []).filter { $0.name.hasSuffix(".chunks") }.compactMap(\.gridFSBucket))
+        return files.intersection(chunks).sorted()
+    }
+}

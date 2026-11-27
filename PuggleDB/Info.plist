@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>MongoDB Connection String</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>mongodb</string>
+				<string>mongodb+srv</string>
+			</array>
+		</dict>
+	</array>
+	<key>PuggleUpdateURL</key>
+	<string>https://github.com/StaticPrime/PuggleDB/releases/latest/download/update.json</string>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>PuggleDB Query Part</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.pugglesoft.puggledb.query-part</string>
+		</dict>
+	</array>
+</dict>
+</plist>

@@ -1,0 +1,562 @@
+import AppKit
+import Observation
+import PuggleDBKit
+import SwiftUI
+
+/// One row of the connection tree. Rows are kept by key between reloads, so the outline keeps what's expanded and
+/// selected.
+final class TreeItem: NSObject {
+    enum Kind {
+        case connection(ConnectionProfile.ID)
+        case database(ConnectionProfile.ID, String)
+        /// A folder of a database's system collections or GridFS buckets.
+        case folder(ConnectionProfile.ID, String, Folder)
+        case collection(ConnectionProfile.ID, CollectionNamespace, CollectionInfo)
+        case bucket(ConnectionProfile.ID, String, String)
+        /// A row that says something: loading, an error with Retry, or that a database is empty.
+        case message(String, isError: Bool, retry: (() -> Void)?)
+    }
+
+    enum Folder: String {
+        case system = "System"
+        case gridFS = "GridFS Buckets"
+    }
+
+    let key: String
+    var kind: Kind
+
+    init(key: String, kind: Kind) {
+        self.key = key
+        self.kind = kind
+    }
+
+    var selection: TreeSelection? {
+        switch kind {
+        case .connection(let id): .connection(id)
+        case .database(let id, let name), .folder(let id, let name, _): .database(id, name)
+        case .bucket(let id, let database, let bucket): .bucket(id, database, bucket)
+        case .collection(let id, let namespace, _): .collection(id, namespace)
+        case .message: nil
+        }
+    }
+}
+
+/// The sidebar: every connected server, its databases, and each database's collections, views, system collections
+/// and GridFS buckets. Databases list their collections when they're first opened. Double-clicking a collection
+/// opens it in a new tab; each row's context menu has what can be done to it.
+final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
+    private let app: AppModel
+    private let outline = TreeOutlineView()
+    private var items: [String: TreeItem] = [:]
+    private var childRows: [String: [TreeItem]] = [:]
+    private var roots: [TreeItem] = []
+    private var isReloading = false
+    /// "Not connected", shown in place of the tree when nothing is connected.
+    private var emptyView: NSView?
+    /// Opens the Connection Manager (set by the main window).
+    var onConnect: (() -> Void)?
+
+    init(app: AppModel) {
+        self.app = app
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func loadView() {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        outline.headerView = nil
+        outline.style = .sourceList
+        outline.rowSizeStyle = .default
+        outline.floatsGroupRows = false
+        outline.indentationPerLevel = 14
+        outline.autosaveExpandedItems = false
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Name"))
+        column.resizingMask = .autoresizingMask
+        outline.addTableColumn(column)
+        outline.outlineTableColumn = column
+        outline.dataSource = self
+        outline.delegate = self
+        outline.target = self
+        outline.doubleAction = #selector(doubleClicked(_:))
+        let menu = NSMenu()
+        menu.delegate = self
+        outline.menu = menu
+        outline.setAccessibilityLabel("Connections")
+        scroll.documentView = outline
+
+        let empty = NSHostingView(rootView: SidebarEmptyView(app: app) { [weak self] in self?.onConnect?() })
+        emptyView = empty
+        empty.translatesAutoresizingMaskIntoConstraints = false
+        let container = NSView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(scroll)
+        container.addSubview(empty)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: container.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            empty.topAnchor.constraint(equalTo: container.topAnchor),
+            empty.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            empty.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            empty.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+        ])
+        view = container
+        followWorkspace()
+    }
+
+    // MARK: Following the workspace
+
+    private func followWorkspace() {
+        withObservationTracking {
+            _ = app.workspace.treeRevision
+            _ = app.workspace.treeSelection
+        } onChange: { [weak self] in
+            DispatchQueue.main.async {
+                self?.reload()
+                self?.followWorkspace()
+            }
+        }
+        reload()
+    }
+
+    /// Rebuilds the rows from the workspace, keeping the same objects for rows that are still there.
+    private func reload() {
+        isReloading = true
+        defer { isReloading = false }
+        var newItems: [String: TreeItem] = [:]
+        var newChildren: [String: [TreeItem]] = [:]
+        func make(_ key: String, _ kind: TreeItem.Kind) -> TreeItem {
+            let item = items[key] ?? TreeItem(key: key, kind: kind)
+            item.kind = kind
+            newItems[key] = item
+            return item
+        }
+        var newRoots: [TreeItem] = []
+        for connection in app.workspace.connections {
+            let id = connection.id
+            let connectionKey = "c/\(id)"
+            newRoots.append(make(connectionKey, .connection(id)))
+            var rows: [TreeItem] = []
+            switch connection.state {
+            case .connecting:
+                rows.append(make(connectionKey + "/connecting", .message("Connecting…", isError: false, retry: nil)))
+            case .failed(let message):
+                rows.append(make(connectionKey + "/failed", .message(message, isError: true, retry: { [weak connection] in connection?.start() })))
+            case .connected:
+                if let error = connection.databaseError {
+                    rows.append(make(connectionKey + "/error", .message(error, isError: true, retry: { [weak connection] in
+                        Task { await connection?.loadDatabases() }
+                    })))
+                } else if let databases = connection.databases {
+                    for database in databases {
+                        let databaseKey = connectionKey + "/d/" + database.name
+                        rows.append(make(databaseKey, .database(id, database.name)))
+                        newChildren[databaseKey] = databaseRows(database, connectionID: id, key: databaseKey, make: make,
+                                                                children: &newChildren)
+                    }
+                    if databases.isEmpty {
+                        rows.append(make(connectionKey + "/none", .message("No databases", isError: false, retry: nil)))
+                    }
+                } else {
+                    rows.append(make(connectionKey + "/loading", .message("Loading databases…", isError: false, retry: nil)))
+                }
+            }
+            newChildren[connectionKey] = rows
+        }
+        let expandedBefore = Set(items.keys.filter { key in items[key].map(outline.isItemExpanded) ?? false })
+        let selectedKey = (outline.item(atRow: outline.selectedRow) as? TreeItem)?.key
+        let isNewConnection = newRoots.filter { items[$0.key] == nil }
+        items = newItems
+        childRows = newChildren
+        roots = newRoots
+        emptyView?.isHidden = !newRoots.isEmpty
+        outline.reloadData()
+        for key in expandedBefore.sorted(by: { $0.count < $1.count }) {
+            if let item = items[key] { outline.expandItem(item) }
+        }
+        // A connection that just appeared opens to show its databases.
+        for item in isNewConnection { outline.expandItem(item) }
+        // Keep the selection on the same row, or follow the workspace's selection.
+        if let wanted = app.workspace.treeSelection, let key = key(for: wanted), let item = items[key] {
+            revealAndSelect(item)
+        } else if let selectedKey, let item = items[selectedKey] {
+            revealAndSelect(item)
+        }
+    }
+
+    private func databaseRows(_ database: DatabaseNode, connectionID id: ConnectionProfile.ID, key: String,
+                              make: (String, TreeItem.Kind) -> TreeItem, children: inout [String: [TreeItem]]) -> [TreeItem] {
+        if let error = database.error {
+            return [make(key + "/error", .message(error, isError: true, retry: { [weak database] in
+                Task { await database?.loadCollections() }
+            }))]
+        }
+        guard database.collections != nil else {
+            return [make(key + "/loading", .message(database.isLoading ? "Loading collections…" : "", isError: false, retry: nil))]
+        }
+        var rows: [TreeItem] = database.userCollections.map { info in
+            make(key + "/n/" + info.name, .collection(id, CollectionNamespace(database: database.name, collection: info.name), info))
+        }
+        let buckets = database.gridFSBuckets
+        if !buckets.isEmpty {
+            let folderKey = key + "/gridfs"
+            rows.append(make(folderKey, .folder(id, database.name, .gridFS)))
+            children[folderKey] = buckets.map { make(folderKey + "/" + $0, .bucket(id, database.name, $0)) }
+        }
+        let system = database.systemCollections
+        if !system.isEmpty {
+            let folderKey = key + "/system"
+            rows.append(make(folderKey, .folder(id, database.name, .system)))
+            children[folderKey] = system.map { info in
+                make(folderKey + "/" + info.name, .collection(id, CollectionNamespace(database: database.name, collection: info.name), info))
+            }
+        }
+        if rows.isEmpty {
+            rows.append(make(key + "/empty", .message("No collections", isError: false, retry: nil)))
+        }
+        return rows
+    }
+
+    private func key(for selection: TreeSelection) -> String? {
+        switch selection {
+        case .connection(let id): "c/\(id)"
+        case .database(let id, let name): "c/\(id)/d/\(name)"
+        case .collection(let id, let namespace):
+            items["c/\(id)/d/\(namespace.database)/n/\(namespace.collection)"] != nil
+                ? "c/\(id)/d/\(namespace.database)/n/\(namespace.collection)"
+                : "c/\(id)/d/\(namespace.database)/system/\(namespace.collection)"
+        case .bucket(let id, let database, let bucket): "c/\(id)/d/\(database)/gridfs/\(bucket)"
+        }
+    }
+
+    private func revealAndSelect(_ item: TreeItem) {
+        var path: [TreeItem] = []
+        var parent = outline.parent(forItem: item) as? TreeItem
+        while let current = parent {
+            path.insert(current, at: 0)
+            parent = outline.parent(forItem: current) as? TreeItem
+        }
+        path.forEach { outline.expandItem($0) }
+        let row = outline.row(forItem: item)
+        if row >= 0, outline.selectedRow != row {
+            outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
+    }
+
+    // MARK: Data source
+
+    func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
+        guard let item = item as? TreeItem else { return roots.count }
+        return childRows[item.key]?.count ?? 0
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
+        guard let item = item as? TreeItem else { return roots[index] }
+        return childRows[item.key]?[index] ?? roots[0]
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
+        guard let item = item as? TreeItem else { return false }
+        switch item.kind {
+        case .connection, .database, .folder: return true
+        case .collection, .bucket, .message: return false
+        }
+    }
+
+    // MARK: Delegate
+
+    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+        guard let item = item as? TreeItem else { return nil }
+        let cell = outlineView.makeView(withIdentifier: TreeCellView.identifier, owner: self) as? TreeCellView ?? TreeCellView()
+        cell.configure(item, workspace: app.workspace)
+        return cell
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
+        guard let item = item as? TreeItem, case .message = item.kind else { return true }
+        return false
+    }
+
+    func outlineViewSelectionDidChange(_ notification: Notification) {
+        guard !isReloading else { return }
+        let item = outline.item(atRow: outline.selectedRow) as? TreeItem
+        if app.workspace.treeSelection != item?.selection {
+            app.workspace.treeSelection = item?.selection
+        }
+    }
+
+    func outlineViewItemWillExpand(_ notification: Notification) {
+        guard !isReloading, let item = notification.userInfo?["NSObject"] as? TreeItem,
+              case .database(let id, let name) = item.kind,
+              let database = app.workspace.connection(id)?.database(name), database.collections == nil, !database.isLoading else { return }
+        Task { await database.loadCollections() }
+    }
+
+    @objc private func doubleClicked(_ sender: Any?) {
+        let row = outline.clickedRow
+        guard row >= 0, let item = outline.item(atRow: row) as? TreeItem else { return }
+        switch item.kind {
+        case .collection(let id, let namespace, _):
+            guard let connection = app.workspace.connection(id) else { return }
+            app.workspace.openCollection(namespace, in: connection)
+        case .bucket(let id, let database, let bucket):
+            guard let connection = app.workspace.connection(id) else { return }
+            app.workspace.openCollection(CollectionNamespace(database: database, collection: bucket + ".files"), in: connection)
+        case .message(_, _, let retry?):
+            retry()
+        default:
+            if outline.isItemExpanded(item) { outline.collapseItem(item) } else { outline.expandItem(item) }
+        }
+    }
+
+    /// Refresh: the selected connection lists its databases again, a database its collections.
+    func refreshSelection() {
+        guard let item = outline.item(atRow: outline.selectedRow) as? TreeItem else { return }
+        refresh(item)
+    }
+
+    private func refresh(_ item: TreeItem) {
+        switch item.kind {
+        case .connection(let id):
+            guard let connection = app.workspace.connection(id) else { return }
+            if case .failed = connection.state { connection.start() } else { Task { await connection.loadDatabases() } }
+        case .database(let id, let name), .folder(let id, let name, _), .bucket(let id, let name, _):
+            guard let database = app.workspace.connection(id)?.database(name) else { return }
+            Task { await database.loadCollections() }
+        case .collection(let id, let namespace, _):
+            guard let database = app.workspace.connection(id)?.database(namespace.database) else { return }
+            Task { await database.loadCollections() }
+        case .message(_, _, let retry):
+            retry?()
+        }
+    }
+
+    // MARK: Context menus
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let row = outline.clickedRow
+        guard row >= 0, let item = outline.item(atRow: row) as? TreeItem else { return }
+        // The menu acts on the row clicked: select it, so the main window's commands act on it too.
+        if outline.selectedRow != row {
+            outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
+        typealias W = MainWindowController
+        func add(_ title: String, _ action: Selector, symbol: String? = nil) {
+            let menuItem = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            if let symbol { menuItem.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+            menu.addItem(menuItem)
+        }
+        func addRefresh() {
+            let refreshItem = NSMenuItem(title: "Refresh", action: #selector(refreshClicked(_:)), keyEquivalent: "")
+            refreshItem.target = self
+            refreshItem.representedObject = item
+            refreshItem.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
+            menu.addItem(refreshItem)
+        }
+        func addCopy(_ title: String, _ text: String) {
+            let copyItem = NSMenuItem(title: title, action: #selector(copyText(_:)), keyEquivalent: "")
+            copyItem.target = self
+            copyItem.representedObject = text
+            menu.addItem(copyItem)
+        }
+        switch item.kind {
+        case .connection(let id):
+            addRefresh()
+            add("Add Database…", #selector(W.addDatabase(_:)), symbol: "cylinder")
+            menu.addItem(.separator())
+            add("Edit Connection…", #selector(W.editSelectedConnection(_:)), symbol: "pencil")
+            if let connection = app.workspace.connection(id) {
+                addCopy("Copy Connection String", ConnectionString.format(connection.profile))
+            }
+            menu.addItem(.separator())
+            add("Disconnect", #selector(W.disconnectSelected(_:)), symbol: "eject")
+        case .database(_, let name), .folder(_, let name, _):
+            addRefresh()
+            add("Add Collection…", #selector(W.addCollection(_:)), symbol: "plus.rectangle")
+            add("Add View…", #selector(W.addView(_:)), symbol: "eye")
+            menu.addItem(.separator())
+            addCopy("Copy Database Name", name)
+            menu.addItem(.separator())
+            add("Drop Database…", #selector(W.dropDatabase(_:)), symbol: "trash")
+        case .collection(_, let namespace, let info):
+            add("Open in New Tab", #selector(W.openSelectedCollection(_:)), symbol: "macwindow.badge.plus")
+            add("Insert Document…", #selector(W.insertDocumentIntoSelectedCollection(_:)), symbol: "plus.rectangle.on.rectangle")
+            menu.addItem(.separator())
+            if info.kind != .view {
+                add("Rename Collection…", #selector(W.renameCollection(_:)), symbol: "pencil")
+                add("Indexes…", #selector(W.showIndexes(_:)), symbol: "list.number")
+            }
+            add("Statistics", #selector(W.showCollectionStatistics(_:)), symbol: "chart.bar")
+            addRefresh()
+            menu.addItem(.separator())
+            addCopy("Copy Collection Name", namespace.collection)
+            addCopy("Copy Namespace", namespace.description)
+            menu.addItem(.separator())
+            if info.kind != .view { add("Clear Collection…", #selector(W.clearCollection(_:)), symbol: "eraser") }
+            add(info.kind == .view ? "Drop View…" : "Drop Collection…", #selector(W.dropCollection(_:)), symbol: "trash")
+        case .bucket(_, _, let bucket):
+            add("Open Files", #selector(W.openSelectedCollection(_:)), symbol: "doc.on.doc")
+            addCopy("Copy Bucket Name", bucket)
+        case .message(_, _, let retry):
+            if retry != nil {
+                let retryItem = NSMenuItem(title: "Try Again", action: #selector(refreshClicked(_:)), keyEquivalent: "")
+                retryItem.target = self
+                retryItem.representedObject = item
+                menu.addItem(retryItem)
+            }
+        }
+    }
+
+    @objc private func refreshClicked(_ sender: NSMenuItem) {
+        if let item = sender.representedObject as? TreeItem { refresh(item) }
+    }
+
+    @objc private func copyText(_ sender: NSMenuItem) {
+        guard let text = sender.representedObject as? String else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+/// The outline: Return opens the selected collection, as double-clicking does.
+private final class TreeOutlineView: NSOutlineView {
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 36 || event.keyCode == 76, selectedRow >= 0 {
+            // Up this window's own responder chain, so it works even when PuggleDB isn't in front.
+            _ = tryToPerform(#selector(MainWindowController.openSelectedCollection(_:)), with: self)
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+/// One row's view: an icon (or a connection's colored dot), the name, and details on the right.
+final class TreeCellView: NSTableCellView {
+    static let identifier = NSUserInterfaceItemIdentifier("TreeCell")
+    private let icon = NSImageView()
+    private let dot = NSView()
+    private let label = NSTextField(labelWithString: "")
+    private let detail = NSTextField(labelWithString: "")
+    private let spinner = NSProgressIndicator()
+    private let lock = NSImageView()
+
+    init() {
+        super.init(frame: .zero)
+        identifier = Self.identifier
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.symbolConfiguration = .init(pointSize: 13, weight: .regular)
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 5
+        dot.layer?.borderWidth = 0.5
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        detail.translatesAutoresizingMaskIntoConstraints = false
+        detail.textColor = .secondaryLabelColor
+        detail.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        detail.alignment = .right
+        detail.setContentCompressionResistancePriority(.required, for: .horizontal)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        lock.translatesAutoresizingMaskIntoConstraints = false
+        lock.image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: "read-only")
+        lock.symbolConfiguration = .init(pointSize: 10, weight: .regular)
+        lock.contentTintColor = .secondaryLabelColor
+        for view in [icon, dot, label, detail, spinner, lock] { addSubview(view) }
+        textField = label
+        imageView = icon
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 18),
+            dot.centerXAnchor.constraint(equalTo: icon.centerXAnchor),
+            dot.centerYAnchor.constraint(equalTo: centerYAnchor),
+            dot.widthAnchor.constraint(equalToConstant: 10),
+            dot.heightAnchor.constraint(equalToConstant: 10),
+            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 5),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            lock.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 4),
+            lock.centerYAnchor.constraint(equalTo: centerYAnchor),
+            detail.leadingAnchor.constraint(greaterThanOrEqualTo: lock.trailingAnchor, constant: 6),
+            detail.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            detail.centerYAnchor.constraint(equalTo: centerYAnchor),
+            spinner.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func configure(_ item: TreeItem, workspace: WorkspaceModel) {
+        dot.isHidden = true
+        icon.isHidden = false
+        lock.isHidden = true
+        spinner.stopAnimation(nil)
+        detail.stringValue = ""
+        label.textColor = .labelColor
+        label.font = .systemFont(ofSize: NSFont.systemFontSize)
+        icon.contentTintColor = Theme.accentNS
+        switch item.kind {
+        case .connection(let id):
+            let connection = workspace.connection(id)
+            label.stringValue = connection?.name ?? ""
+            label.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+            icon.isHidden = true
+            dot.isHidden = false
+            let color = Theme.connectionColorNS(connection?.profile.color ?? .default)
+            dot.layer?.backgroundColor = color.cgColor
+            dot.layer?.borderColor = NSColor.separatorColor.cgColor
+            lock.isHidden = connection?.isReadOnly != true
+            if case .connecting? = connection?.state { spinner.startAnimation(nil) }
+            if connection?.isLoadingDatabases == true { spinner.startAnimation(nil) }
+            toolTip = connection.map { $0.profile.endpoint.hostsDescription }
+            setAccessibilityLabel(label.stringValue + (connection?.isReadOnly == true ? ", read-only" : ""))
+        case .database(let id, let name):
+            label.stringValue = name
+            icon.image = NSImage(systemSymbolName: "cylinder", accessibilityDescription: "database")
+            let node = workspace.connection(id)?.database(name)
+            if let size = node?.info?.sizeOnDisk, size > 0 {
+                detail.stringValue = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+            }
+            if node?.isLoading == true { spinner.startAnimation(nil) }
+            toolTip = nil
+        case .folder(_, _, let folder):
+            label.stringValue = folder.rawValue
+            icon.image = NSImage(systemSymbolName: folder == .system ? "gearshape" : "folder", accessibilityDescription: nil)
+            icon.contentTintColor = .secondaryLabelColor
+            toolTip = nil
+        case .collection(_, _, let info):
+            label.stringValue = info.name
+            let symbol = switch info.kind {
+            case .view: "eye"
+            case .timeseries: "clock"
+            default: info.isSystem ? "gearshape" : "tablecells"
+            }
+            icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            if info.isSystem { icon.contentTintColor = .secondaryLabelColor }
+            toolTip = info.kind == .view ? "View on \(info.options["viewOn"]?.stringValue ?? "a collection")" : nil
+            setAccessibilityLabel(info.kind == .view ? "\(info.name), view" : info.name)
+        case .bucket(_, _, let bucket):
+            label.stringValue = bucket
+            icon.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "GridFS bucket")
+            toolTip = nil
+        case .message(let text, let isError, let retry):
+            label.stringValue = text + (retry != nil ? " — Double-click to try again" : "")
+            label.textColor = isError ? Theme.dangerNS : .secondaryLabelColor
+            label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            icon.image = isError ? NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil) : nil
+            icon.contentTintColor = Theme.dangerNS
+            if text.hasSuffix("…") { spinner.startAnimation(nil) }
+            toolTip = text
+        }
+    }
+}

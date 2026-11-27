@@ -1,0 +1,697 @@
+import AppKit
+import PuggleDBKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The Connection Manager: every saved connection, in folders, as a sheet on the main window. Connect, make, edit,
+/// duplicate and delete connections, arrange them in folders (drag a connection onto a folder), and bring one in from
+/// a connection string.
+@MainActor
+enum ConnectionManager {
+    /// What the Connection Manager opens with.
+    enum Start {
+        case list
+        case newConnection
+        case connectionString(String)
+        case edit(ConnectionProfile.ID)
+    }
+
+    private static var sheet: NSWindow?
+    /// The Connection Manager showing now, if any.
+    private(set) static weak var shownState: ConnectionManagerState?
+
+    /// Shows the Connection Manager, on the page asked for. If it's already open, it goes to that page there (a
+    /// link that arrives while it's showing opens its connection), asking first if that would lose changes.
+    static func show(app: AppModel, over window: NSWindow?, startingWith start: Start = .list) {
+        if let sheet, sheet.isVisible {
+            sheet.makeKeyAndOrderFront(nil)
+            shownState?.open(start, askingIn: sheet)
+            return
+        }
+        let state = ConnectionManagerState(app: app)
+        state.open(start, askingIn: nil)
+        shownState = state
+        let host = NSHostingController(rootView: ConnectionManagerView(state: state))
+        host.sizingOptions = .preferredContentSize
+        let panel = NSWindow(contentViewController: host)
+        panel.title = "Connection Manager"
+        panel.styleMask = [.titled, .closable, .resizable]
+        sheet = panel
+        state.close = { [weak panel] in
+            guard let panel else { return }
+            if let parent = panel.sheetParent { parent.endSheet(panel) } else { panel.close() }
+            sheet = nil
+        }
+        if let window {
+            window.beginSheet(panel)
+        } else {
+            panel.center()
+            panel.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    static func closeIfOpen() {
+        guard let sheet else { return }
+        if let parent = sheet.sheetParent { parent.endSheet(sheet) } else { sheet.close() }
+        self.sheet = nil
+    }
+}
+
+@MainActor
+@Observable
+final class ConnectionManagerState {
+    enum Page {
+        case list
+        case chooseKind
+        case pasteOrManual
+        case editor(ConnectionEditorState)
+    }
+
+    let app: AppModel
+    var page: Page = .list
+    var selection: Set<ConnectionProfile.ID> = []
+    var filter = ""
+    var pastedString = ""
+    var usesPastedString = true
+    var pasteProblem: String?
+    var close: () -> Void = {}
+
+    /// Goes to the page a request asked for. Leaving a connection whose changes aren't saved asks first, in `window`.
+    func open(_ start: ConnectionManager.Start, askingIn window: NSWindow?) {
+        let next: Page
+        switch start {
+        case .list:
+            return
+        case .newConnection:
+            next = .chooseKind
+        case .connectionString(let text):
+            let draft = ConnectionDraft(connectionString: text, library: app.library) ?? ConnectionDraft(library: app.library)
+            next = .editor(ConnectionEditorState(app: app, draft: draft, isNew: true))
+        case .edit(let id):
+            guard let saved = app.library[id] else { return }
+            next = .editor(ConnectionEditorState(app: app, draft: ConnectionDraft(saved: saved), isNew: false))
+        }
+        guard case .editor(let editor) = page, editor.hasChanges, let window else {
+            page = next
+            return
+        }
+        let name = editor.draft.profile.name.trimmingCharacters(in: .whitespaces)
+        let alert = NSAlert()
+        alert.messageText = name.isEmpty ? "Discard the new connection’s settings?" : "Discard your changes to “\(name)”?"
+        alert.informativeText = "Another connection was asked for while you were editing this one, and its changes aren’t saved."
+        alert.addButton(withTitle: "Discard Changes")
+        alert.addButton(withTitle: "Keep Editing")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            if response == .alertFirstButtonReturn { self?.page = next }
+        }
+    }
+
+    init(app: AppModel) {
+        self.app = app
+    }
+
+    var library: LibraryModel { app.library }
+
+    /// Connections whose name or server has the filter text.
+    func matches(_ connection: SavedConnection) -> Bool {
+        let text = filter.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return true }
+        return connection.name.localizedCaseInsensitiveContains(text)
+            || connection.mongoDB.endpoint.allHostsDescription.localizedCaseInsensitiveContains(text)
+    }
+
+    var matchCount: Int { library.connections.filter(matches).count }
+
+    func connectSelected() {
+        let selected = library.connections.filter { selection.contains($0.id) }
+        guard !selected.isEmpty else { return }
+        for connection in selected { app.workspace.connect(connection) }
+        close()
+    }
+
+    func connect(_ id: ConnectionProfile.ID) {
+        guard let connection = library[id] else { return }
+        app.workspace.connect(connection)
+        close()
+    }
+
+    func edit(_ id: ConnectionProfile.ID?) {
+        guard let id = id ?? selection.first, let saved = library[id] else { return }
+        page = .editor(ConnectionEditorState(app: app, draft: ConnectionDraft(saved: saved), isNew: false))
+    }
+
+    func duplicateSelected() {
+        Task {
+            for id in selection {
+                if let copy = try? await library.duplicate(id) { selection = [copy.id] }
+            }
+        }
+    }
+
+    func deleteSelected(over window: NSWindow?) {
+        let doomed = library.connections.filter { selection.contains($0.id) }
+        guard !doomed.isEmpty else { return }
+        let alert = NSAlert()
+        alert.messageText = doomed.count == 1 ? "Delete “\(doomed[0].name)”?" : "Delete \(doomed.count) connections?"
+        alert.informativeText = "This removes the connection’s settings and the password saved for it in your keychain. Its databases on the server aren’t touched. This can’t be undone."
+        alert.addButton(withTitle: "Delete Connection").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        Task {
+            guard await CollectionTabModel.confirm(alert, over: window) else { return }
+            for connection in doomed { app.workspace.disconnect(connection.id) }
+            await library.delete(doomed.map(\.id))
+            selection = []
+        }
+    }
+
+    func newFolder(over window: NSWindow?) {
+        let alert = NSAlert()
+        alert.messageText = "New Folder"
+        alert.informativeText = "Name the folder:"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.placeholderString = "Folder name"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Create")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        Task {
+            guard await CollectionTabModel.confirm(alert, over: window) else { return }
+            let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { return }
+            let parent = selection.first.flatMap { library[$0]?.folderID }
+            library.addFolder(named: name, in: parent)
+        }
+    }
+
+    /// Copies the selected connections' strings (without passwords) to the clipboard.
+    func copyConnectionStrings() {
+        let strings = library.connections.filter { selection.contains($0.id) }.map { ConnectionString.format($0.mongoDB) }
+        guard !strings.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(strings.joined(separator: "\n"), forType: .string)
+    }
+
+    /// A connection string from the clipboard, when there's one.
+    static var clipboardConnectionString: String? {
+        let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return text.hasPrefix("mongodb://") || text.hasPrefix("mongodb+srv://") ? text : nil
+    }
+
+    func importFromClipboard() {
+        guard let text = Self.clipboardConnectionString else { return }
+        page = .editor(ConnectionEditorState(app: app, draft: ConnectionDraft(connectionString: text, library: library)
+            ?? ConnectionDraft(library: library), isNew: true))
+    }
+
+    /// The pasted string (or a blank connection) in the editor.
+    func continueFromPaste() {
+        if usesPastedString {
+            let text = pastedString.trimmingCharacters(in: .whitespacesAndNewlines)
+            do {
+                let draft = try ConnectionDraft(parsing: text, library: library)
+                page = .editor(ConnectionEditorState(app: app, draft: draft, isNew: true))
+            } catch {
+                pasteProblem = (error as? LocalizedError)?.errorDescription ?? "That isn’t a connection string PuggleDB can read."
+            }
+        } else {
+            page = .editor(ConnectionEditorState(app: app, draft: ConnectionDraft(library: library), isNew: true))
+        }
+    }
+
+}
+
+/// The Connection Manager's pages: the list, then (for a new connection) the kind of database, the string or by hand,
+/// and the editor.
+private struct ConnectionManagerView: View {
+    @Bindable var state: ConnectionManagerState
+
+    var body: some View {
+        Group {
+            switch state.page {
+            case .list:
+                ConnectionListPage(state: state)
+            case .chooseKind:
+                ChooseKindPage(state: state)
+            case .pasteOrManual:
+                PasteOrManualPage(state: state)
+            case .editor(let editor):
+                ConnectionEditorView(editor: editor) { saved, connect in
+                    if let saved {
+                        state.selection = [saved.id]
+                        if connect {
+                            state.connect(saved.id)
+                            return
+                        }
+                    }
+                    state.page = .list
+                }
+            }
+        }
+    }
+}
+
+// MARK: - The list
+
+private struct ConnectionListPage: View {
+    @Bindable var state: ConnectionManagerState
+    @State private var window: NSWindow?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            toolbar
+            Divider()
+            if let problem = state.library.loadProblem {
+                problemBar(problem) { state.library.loadProblem = nil }
+            }
+            if let problem = state.library.saveProblem {
+                problemBar(problem) { state.library.saveProblem = nil }
+            }
+            if state.library.connections.isEmpty && state.library.folders.isEmpty {
+                EmptyStateView(symbol: "powerplug", title: "No Connections Yet",
+                               message: "Make a connection to a MongoDB server: paste its connection string, or fill in its settings.",
+                               buttonTitle: "New Connection…") { state.page = .chooseKind }
+            } else {
+                ConnectionTable(state: state)
+            }
+            Divider()
+            footer
+        }
+        .frame(minWidth: 780, idealWidth: 860, minHeight: 420, idealHeight: 500)
+        .background(WindowReader(window: $window))
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 6) {
+            Group {
+                Button {
+                    state.page = .chooseKind
+                } label: {
+                    Label("New Connection", systemImage: "plus")
+                }
+                Button {
+                    state.newFolder(over: window)
+                } label: {
+                    Label("New Folder", systemImage: "folder.badge.plus")
+                }
+                Divider().frame(height: 18)
+                Button("Edit…") { state.edit(nil) }
+                    .disabled(state.selection.count != 1)
+                Button("Duplicate") { state.duplicateSelected() }
+                    .disabled(state.selection.isEmpty)
+                Button("Delete…") { state.deleteSelected(over: window) }
+                    .disabled(state.selection.isEmpty)
+                Divider().frame(height: 18)
+                Button {
+                    state.importFromClipboard()
+                } label: {
+                    Label("Paste URI", systemImage: "doc.on.clipboard")
+                }
+                .disabled(ConnectionManagerState.clipboardConnectionString == nil)
+                .help("Make a connection from the connection string on the clipboard")
+                Button {
+                    state.copyConnectionStrings()
+                } label: {
+                    Label("Copy URI", systemImage: "link")
+                }
+                .disabled(state.selection.isEmpty)
+                .help("Copy the selected connections’ strings, without passwords")
+            }
+            .fixedSize()
+            Spacer(minLength: 8)
+            TextField("Filter connections", text: $state.filter)
+                .textFieldStyle(.roundedBorder)
+                .frame(minWidth: 120, maxWidth: 200)
+            if !state.filter.isEmpty {
+                Text("\(state.matchCount) \(state.matchCount == 1 ? "match" : "matches")")
+                    .font(.db(11)).foregroundStyle(Theme.textSecondary)
+                    .fixedSize()
+            }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .frame(height: 42)
+    }
+
+    private func problemBar(_ text: String, dismiss: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
+            Text(text).font(.db(12)).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button("OK", action: dismiss).controlSize(.small)
+        }
+        .padding(10)
+        .background(Theme.warning.opacity(0.1))
+    }
+
+    private var footer: some View {
+        HStack {
+            Toggle("Show on Launch", isOn: Binding(get: { state.app.settings.showsConnectionManagerAtLaunch },
+                                                   set: { state.app.settings.showsConnectionManagerAtLaunch = $0 }))
+                .toggleStyle(.checkbox)
+            Spacer()
+            Button("Close") { state.close() }
+                .keyboardShortcut(.cancelAction)
+            Button("Connect") { state.connectSelected() }
+                .keyboardShortcut(.defaultAction)
+                .disabled(state.selection.isEmpty)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 48)
+    }
+}
+
+/// The folders and connections, with Name, Server, Security and Last Connected columns.
+private struct ConnectionTable: View {
+    @Bindable var state: ConnectionManagerState
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                header("Name").frame(minWidth: 220, maxWidth: .infinity, alignment: .leading)
+                header("Server").frame(width: 230, alignment: .leading)
+                header("Security").frame(width: 170, alignment: .leading)
+                header("Last Connected").frame(width: 130, alignment: .leading)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 24)
+            .background(Theme.bar)
+            Divider()
+            List(selection: $state.selection) {
+                FolderContents(folderID: nil, state: state)
+            }
+            .listStyle(.inset(alternatesRowBackgrounds: true))
+            .dropDestination(for: String.self) { items, _ in
+                state.library.move(items.compactMap { UUID(uuidString: $0).map(ConnectionProfile.ID.init) }, to: nil)
+                return true
+            }
+            .contextMenu(forSelectionType: ConnectionProfile.ID.self) { ids in
+                if !ids.isEmpty {
+                    Button("Connect") {
+                        state.selection = ids
+                        state.connectSelected()
+                    }
+                    Divider()
+                    Button("Edit…") { state.edit(ids.first) }.disabled(ids.count != 1)
+                    Button("Duplicate") {
+                        state.selection = ids
+                        state.duplicateSelected()
+                    }
+                    Button("Delete…") {
+                        state.selection = ids
+                        state.deleteSelected(over: nil)
+                    }
+                    Divider()
+                    Button("Copy Connection String") {
+                        state.selection = ids
+                        state.copyConnectionStrings()
+                    }
+                    Divider()
+                    Menu("Color") {
+                        ForEach(ConnectionColor.allCases) { color in
+                            Button(color.displayName) { setColor(color, of: ids) }
+                        }
+                    }
+                    Menu("Move to Folder") {
+                        Button("Top Level") { state.library.move(Array(ids), to: nil) }
+                        ForEach(state.library.folders) { folder in
+                            Button(folder.name) { state.library.move(Array(ids), to: folder.id) }
+                        }
+                    }
+                }
+            } primaryAction: { ids in
+                if let id = ids.first { state.connect(id) }
+            }
+        }
+    }
+
+    private func header(_ title: String) -> some View {
+        Text(title).font(.db(11, .semibold)).foregroundStyle(Theme.textSecondary)
+    }
+
+    private func setColor(_ color: ConnectionColor, of ids: Set<ConnectionProfile.ID>) {
+        Task {
+            for id in ids {
+                guard var saved = state.library[id] else { continue }
+                saved.mongoDB.color = color
+                try? await state.library.save(saved, secrets: nil)
+            }
+        }
+    }
+}
+
+/// A folder's folders (each opening into its own contents) and connections.
+private struct FolderContents: View {
+    let folderID: UUID?
+    @Bindable var state: ConnectionManagerState
+
+    var body: some View {
+        let contents = state.library.library.contents(of: folderID)
+        ForEach(contents.folders) { folder in
+            DisclosureGroup {
+                FolderContents(folderID: folder.id, state: state)
+            } label: {
+                FolderRow(folder: folder, state: state)
+            }
+        }
+        ForEach(contents.connections.filter(state.matches)) { connection in
+            ConnectionRow(connection: connection, state: state)
+                .tag(connection.id)
+                .draggable(connection.id.description)
+        }
+    }
+}
+
+private struct FolderRow: View {
+    let folder: ConnectionFolder
+    @Bindable var state: ConnectionManagerState
+    @State private var isTargeted = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "folder.fill").foregroundStyle(Theme.accent)
+            Text(folder.name).font(.db(13, .medium))
+            Spacer()
+        }
+        .padding(.vertical, 2)
+        .background(RoundedRectangle(cornerRadius: 4).fill(isTargeted ? Theme.dropTarget : .clear))
+        .dropDestination(for: String.self) { items, _ in
+            state.library.move(items.compactMap { UUID(uuidString: $0).map(ConnectionProfile.ID.init) }, to: folder.id)
+            return true
+        } isTargeted: { isTargeted = $0 }
+        .contextMenu {
+            Button("Rename Folder…") { rename() }
+            Button("Delete Folder") { state.library.removeFolder(folder.id) }
+        }
+    }
+
+    private func rename() {
+        let alert = NSAlert()
+        alert.messageText = "Rename Folder"
+        let field = NSTextField(string: folder.name)
+        field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+            if !name.isEmpty { state.library.renameFolder(folder.id, to: name) }
+        }
+    }
+}
+
+private struct ConnectionRow: View {
+    let connection: SavedConnection
+    let state: ConnectionManagerState
+
+    private var profile: ConnectionProfile { connection.mongoDB }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 7) {
+                ColorDot(color: Theme.connectionColor(profile.color), size: 9)
+                Text(connection.name.isEmpty ? profile.endpoint.suggestedConnectionName : connection.name)
+                    .font(.db(13))
+                    .lineLimit(1)
+                if profile.isReadOnly {
+                    Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(Theme.textTertiary)
+                        .accessibilityLabel("read-only")
+                }
+                if state.app.workspace.connection(connection.id) != nil {
+                    Text("Connected").font(.db(10, .medium)).foregroundStyle(Theme.success)
+                }
+            }
+            .frame(minWidth: 220, maxWidth: .infinity, alignment: .leading)
+            Text(profile.endpoint.hostsDescription)
+                .font(.code(11.5))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+                .frame(width: 230, alignment: .leading)
+                .help(profile.endpoint.allHostsDescription)
+            Text(Self.security(profile))
+                .font(.db(11.5))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+                .frame(width: 170, alignment: .leading)
+            Text(profile.lastConnectedAt.map { Self.relative($0) } ?? "Never")
+                .font(.db(11.5))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 130, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// "[TLS] root @ admin", "None".
+    static func security(_ profile: ConnectionProfile) -> String {
+        var parts: [String] = []
+        if profile.usesTLS { parts.append("[TLS]") }
+        if profile.auth.requiresCredentials {
+            let user = profile.auth.username.isEmpty ? "certificate" : profile.auth.username
+            parts.append("\(user) @ \(profile.auth.resolvedSource(defaultDatabase: profile.defaultDatabase))")
+        } else {
+            parts.append("None")
+        }
+        return parts.joined(separator: " ")
+    }
+
+    static func relative(_ date: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .full
+        return formatter.localizedString(for: date, relativeTo: Date())
+    }
+}
+
+// MARK: - New connection: the kind, then the string or by hand
+
+/// "What do you want to connect to?": MongoDB, or SQL (coming later).
+private struct ChooseKindPage: View {
+    @Bindable var state: ConnectionManagerState
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Text("New Connection").font(.db(17, .bold))
+            Text("What kind of database do you want to connect to?")
+                .font(.db(13))
+                .foregroundStyle(Theme.textSecondary)
+            HStack(spacing: 16) {
+                KindTile(title: "MongoDB", subtitle: "Documents and collections: standalone servers, replica sets, sharded clusters and SRV connection strings.",
+                         symbol: "curlybraces.square", isEnabled: true) {
+                    state.page = .pasteOrManual
+                }
+                KindTile(title: "SQL", subtitle: "Tables and rows in SQL databases. Coming in a later version of PuggleDB.",
+                         symbol: "tablecells", isEnabled: false) {}
+            }
+            HStack {
+                Button("Cancel") { state.page = .list }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+            }
+        }
+        .padding(24)
+        .frame(width: 600)
+    }
+}
+
+private struct KindTile: View {
+    let title: String
+    let subtitle: String
+    let symbol: String
+    let isEnabled: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 30, weight: .regular))
+                    .foregroundStyle(isEnabled ? Theme.accent : Theme.textTertiary)
+                    .frame(width: 64, height: 64)
+                    .background(Circle().fill(isEnabled ? Theme.selection : Theme.hover))
+                Text(title).font(.db(16, .semibold)).foregroundStyle(isEnabled ? Theme.textPrimary : Theme.textTertiary)
+                Text(subtitle)
+                    .font(.db(11.5))
+                    .foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !isEnabled {
+                    Text("Coming Soon")
+                        .font(.db(10, .semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Theme.hover))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+            .padding(18)
+            .frame(width: 250, height: 230)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(hovering && isEnabled ? Theme.hover : Theme.surface))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(hovering && isEnabled ? Theme.accent : Theme.divider, lineWidth: hovering && isEnabled ? 2 : 1))
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .onHover { hovering = $0 }
+        .accessibilityLabel(isEnabled ? title : "\(title), coming soon")
+    }
+}
+
+/// Paste a connection string (standard or SRV), or set the connection up by hand.
+private struct PasteOrManualPage: View {
+    @Bindable var state: ConnectionManagerState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("New MongoDB Connection").font(.db(17, .bold))
+            Text("If you have a connection string (standard or SRV), paste it here and PuggleDB fills in the connection’s settings for you.")
+                .font(.db(12.5))
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Picker("", selection: $state.usesPastedString) {
+                Text("Paste a connection string:").tag(true)
+                Text("Configure the connection by hand").tag(false)
+            }
+            .pickerStyle(.radioGroup)
+            .labelsHidden()
+            TextField("mongodb+srv://user@cluster0.example.net/", text: $state.pastedString, axis: .vertical)
+                .font(.code(12))
+                .lineLimit(3...6)
+                .textFieldStyle(.roundedBorder)
+                .disabled(!state.usesPastedString)
+                .onChange(of: state.pastedString) { _, _ in state.pasteProblem = nil }
+            if let problem = state.pasteProblem {
+                Text(problem).font(.db(11.5)).foregroundStyle(Theme.danger)
+            }
+            HStack {
+                Button("Back") { state.page = .chooseKind }
+                Spacer()
+                Button("Cancel") { state.page = .list }
+                    .keyboardShortcut(.cancelAction)
+                Button("Next") { state.continueFromPaste() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(state.usesPastedString && state.pastedString.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(22)
+        .frame(width: 560)
+        .onAppear {
+            if state.pastedString.isEmpty, let clipboard = ConnectionManagerState.clipboardConnectionString {
+                state.pastedString = clipboard
+            }
+        }
+    }
+}
+
+/// Finds the window a SwiftUI view is in, for sheets and alerts.
+struct WindowReader: NSViewRepresentable {
+    @Binding var window: NSWindow?
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { window = view.window }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        if window !== view.window { DispatchQueue.main.async { window = view.window } }
+    }
+}
