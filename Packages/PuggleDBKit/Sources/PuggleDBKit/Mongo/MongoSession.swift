@@ -236,6 +236,14 @@ public protocol MongoSession: AnyObject, Sendable {
     func explain(_ namespace: CollectionNamespace, spec: QuerySpec, verbosity: ExplainVerbosity) async throws -> BSONDocument
     /// Up to `limit` documents of an aggregation pipeline's results.
     func aggregate(_ namespace: CollectionNamespace, pipeline: [BSONDocument], limit: Int) async throws -> [BSONDocument]
+    /// One page of an aggregation's results: the pipeline with `$skip` and `$limit` for the window. A pipeline that
+    /// writes (ending in `$out` or `$merge`) runs once, whole, and gives an empty page; it's refused on a read-only
+    /// connection.
+    func aggregatePage(_ namespace: CollectionNamespace, pipeline: [BSONDocument], options: AggregateOptions, window: PageWindow) async throws -> DocumentPage
+    /// How many documents a pipeline gives (the pipeline with `$count` added). A pipeline that writes has none.
+    func aggregateCount(_ namespace: CollectionNamespace, pipeline: [BSONDocument], options: AggregateOptions) async throws -> Int
+    /// The plan of an aggregation (the `explain` command's reply).
+    func explainAggregate(_ namespace: CollectionNamespace, pipeline: [BSONDocument], options: AggregateOptions, verbosity: ExplainVerbosity) async throws -> BSONDocument
 
     // MARK: Writing documents
 
@@ -266,6 +274,16 @@ public protocol MongoSession: AnyObject, Sendable {
 
     /// Closes every connection; operations still running end with `CancellationError`. Calling it again does nothing.
     func disconnect() async
+
+    // MARK: Cursors
+
+    /// Runs a command that opens a cursor (find, aggregate, listCollections, listIndexes…) and returns its first batch;
+    /// the rest comes through the cursor, from the same server, until it's exhausted or closed.
+    ///
+    /// Reads follow the profile's read preference. An aggregation that writes (`$out` or `$merge`) goes to the primary,
+    /// isn't retried, and is refused on a read-only connection. Cursors left open are killed when the session
+    /// disconnects.
+    func openCursor(_ command: BSONDocument, on database: String) async throws -> MongoCursor
 }
 
 /// A server that lives in the app's own process: the sample server the self-test and screenshots use, or a scripted one

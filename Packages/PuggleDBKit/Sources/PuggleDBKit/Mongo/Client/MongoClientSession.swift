@@ -11,8 +11,8 @@ final class MongoClientSession: MongoSession {
     static let disconnectCursorLimit = Duration.seconds(3)
 
     let profile: ConnectionProfile
-    private let cluster: Cluster
-    private let cursors: CursorRegistry
+    let cluster: Cluster
+    let cursors: CursorRegistry
     private let disconnected = LockedValue(false)
 
     init(profile: ConnectionProfile, cluster: Cluster) {
@@ -23,7 +23,7 @@ final class MongoClientSession: MongoSession {
 
     var server: ServerSummary { cluster.summary }
 
-    private var isDisconnected: Bool { disconnected.value }
+    var isDisconnected: Bool { disconnected.value }
 
     // MARK: Browsing
 
@@ -132,6 +132,55 @@ final class MongoClientSession: MongoSession {
         guard limit > 0 else { return [] }
         return try await read { connection, selection in
             try await self.collect(command, namespace: namespace, limit: limit, on: connection, readPreference: selection.readPreference)
+        }
+    }
+
+    func aggregatePage(_ namespace: CollectionNamespace, pipeline: [BSONDocument], options: AggregateOptions, window: PageWindow) async throws -> DocumentPage {
+        if CommandBuilder.pipelineWrites(pipeline) {
+            let clock = ContinuousClock()
+            let start = clock.now
+            _ = try await aggregateWrite(namespace, pipeline: pipeline, options: options)
+            return DocumentPage(documents: [], window: window, duration: start.duration(to: clock.now))
+        }
+        guard !window.isEmpty else { return DocumentPage(documents: [], window: window, duration: .zero) }
+        // One more than the page, as for a find: when the page fills, the server knows to close the cursor.
+        let command = CommandBuilder.aggregate(namespace.collection, pipeline: CommandBuilder.pagedPipeline(pipeline, window: window),
+                                               options: options, batchSize: window.limit + 1)
+        let maxTimeMS = options.maxTimeMS ?? CommandBuilder.defaultFindMaxTimeMS
+        return try await read { connection, selection in
+            try await self.readPage(command, namespace: namespace, window: window, maxTimeMS: maxTimeMS, on: connection, readPreference: selection.readPreference)
+        }
+    }
+
+    func aggregateCount(_ namespace: CollectionNamespace, pipeline: [BSONDocument], options: AggregateOptions) async throws -> Int {
+        guard !CommandBuilder.pipelineWrites(pipeline) else { return 0 }
+        let command = CommandBuilder.aggregate(namespace.collection, pipeline: CommandBuilder.countingPipeline(pipeline), options: options)
+        let documents = try await read { connection, selection in
+            try await self.collect(command, namespace: namespace, limit: 1, on: connection, readPreference: selection.readPreference)
+        }
+        return documents.first?["count"]?.exactInteger ?? 0
+    }
+
+    func explainAggregate(_ namespace: CollectionNamespace, pipeline: [BSONDocument], options: AggregateOptions, verbosity: ExplainVerbosity) async throws -> BSONDocument {
+        let command = CommandBuilder.explainAggregate(namespace.collection, pipeline: pipeline, options: options, verbosity: verbosity)
+        let maxTimeMS = options.maxTimeMS ?? CommandBuilder.defaultFindMaxTimeMS
+        return try await read { connection, selection in
+            try await connection.run(
+                command,
+                database: namespace.database,
+                readPreference: selection.readPreference,
+                timeout: connection.replyTimeout(maxTimeMS: maxTimeMS)
+            ).checked()
+        }
+    }
+
+    /// Runs a pipeline that writes (`$out`, `$merge`) on the primary, once: it isn't retried.
+    private func aggregateWrite(_ namespace: CollectionNamespace, pipeline: [BSONDocument], options: AggregateOptions) async throws -> [BSONDocument] {
+        try refuseIfReadOnly()
+        let command = CommandBuilder.aggregate(namespace.collection, pipeline: pipeline, options: options)
+        return try await write { connection, sent in
+            sent.mark()
+            return try await self.collect(command, namespace: namespace, limit: 0, on: connection, readPreference: nil)
         }
     }
 
@@ -436,7 +485,7 @@ final class MongoClientSession: MongoSession {
         return documents
     }
 
-    private func cursorBatch(
+    func cursorBatch(
         _ command: BSONDocument,
         database: String,
         on connection: WireConnection,
@@ -451,7 +500,7 @@ final class MongoClientSession: MongoSession {
     }
 
     /// Keeps the registry in step with the server: the cursor is held while it's open.
-    private func track(
+    func track(
         _ batch: CommandReplies.CursorBatch,
         namespace: CollectionNamespace,
         server: ServerAddress,
@@ -467,7 +516,7 @@ final class MongoClientSession: MongoSession {
 
     /// Kills a cursor the operation no longer needs, on its own connection; if that fails (a
     /// cancel closed the connection), in the background.
-    private func kill(_ cursor: CursorRegistry.Cursor, on connection: WireConnection) async {
+    func kill(_ cursor: CursorRegistry.Cursor, on connection: WireConnection) async {
         do {
             let command = CommandBuilder.killCursors(cursor.namespace.collection, cursorIDs: [cursor.id])
             _ = try await connection.run(command, database: cursor.namespace.database, readPreference: cursor.readPreference).checked()
@@ -477,7 +526,7 @@ final class MongoClientSession: MongoSession {
         }
     }
 
-    private static func cursorCollection(in reply: BSONDocument, database: String) -> String? {
+    static func cursorCollection(in reply: BSONDocument, database: String) -> String? {
         guard let namespace = reply["cursor"]?.documentValue?["ns"]?.stringValue, namespace.hasPrefix(database + ".") else { return nil }
         return String(namespace.dropFirst(database.count + 1))
     }
@@ -486,7 +535,7 @@ final class MongoClientSession: MongoSession {
 
     /// A read on a server the read preference allows, retried once after a network or "not
     /// primary" error.
-    private func read<T: Sendable>(_ body: (WireConnection, Selection) async throws -> T) async throws -> T {
+    func read<T: Sendable>(_ body: (WireConnection, Selection) async throws -> T) async throws -> T {
         try await withConnection(.read(profile.readPreference), retriesOnce: true, body)
     }
 
@@ -540,7 +589,7 @@ final class MongoClientSession: MongoSession {
 
     /// Runs a write on a connection to the primary. A reply that's in is returned even if the
     /// task was cancelled meanwhile: a write's known outcome is never thrown away.
-    private func write<T: Sendable>(_ body: (WireConnection, SentMark) async throws -> T) async throws -> T {
+    func write<T: Sendable>(_ body: (WireConnection, SentMark) async throws -> T) async throws -> T {
         try ensureConnected()
         let sent = SentMark()
         let selection: Selection
@@ -574,17 +623,17 @@ final class MongoClientSession: MongoSession {
         Task { try? await cluster.rediscover() }
     }
 
-    private func ensureConnected() throws {
+    func ensureConnected() throws {
         if isDisconnected { throw CancellationError() }
     }
 
-    private func refuseIfReadOnly() throws {
+    func refuseIfReadOnly() throws {
         try ensureConnected()
         if profile.isReadOnly { throw DatabaseError.readOnly }
     }
 
     /// Runs a reply reader, reporting its error as a `DatabaseError`.
-    private static func mapped<T>(_ body: () throws(InvalidReplyError) -> T) throws -> T {
+    static func mapped<T>(_ body: () throws(InvalidReplyError) -> T) throws -> T {
         do {
             return try body()
         } catch {

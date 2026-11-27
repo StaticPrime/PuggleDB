@@ -127,6 +127,43 @@ public enum CommandBuilder {
         ]
     }
 
+    /// An aggregation with its options (only those set are sent), its first batch `batchSize` documents, or the
+    /// server's default when nil.
+    public static func aggregate(_ collection: String, pipeline: [BSONDocument], options: AggregateOptions, batchSize: Int? = nil) -> BSONDocument {
+        var command: BSONDocument = ["aggregate": .string(collection), "pipeline": .array(pipeline.map(BSONValue.document))]
+        command["cursor"] = .document(batchSize.map { ["batchSize": .integer($0)] } ?? [:])
+        if let allowDiskUse = options.allowDiskUse { command["allowDiskUse"] = .bool(allowDiskUse) }
+        if let collation = options.collation { command["collation"] = .document(collation) }
+        if let hint = options.hint { command["hint"] = hint.bsonValue }
+        command["maxTimeMS"] = .integer(options.maxTimeMS ?? defaultFindMaxTimeMS)
+        command["comment"] = .string(options.comment ?? defaultComment)
+        return command
+    }
+
+    /// One page of a pipeline's results: its own stages, then `$skip` and `$limit` for the window.
+    public static func pagedPipeline(_ pipeline: [BSONDocument], window: PageWindow) -> [BSONDocument] {
+        var stages = pipeline
+        if window.skip > 0 { stages.append(["$skip": .integer(window.skip)]) }
+        stages.append(["$limit": .integer(window.limit)])
+        return stages
+    }
+
+    /// The pipeline counting its results: one `{ count: n }` document, or none when there are no results.
+    public static func countingPipeline(_ pipeline: [BSONDocument]) -> [BSONDocument] {
+        pipeline + [["$count": .string("count")]]
+    }
+
+    /// The plan of an aggregation, with its options.
+    public static func explainAggregate(_ collection: String, pipeline: [BSONDocument], options: AggregateOptions, verbosity: ExplainVerbosity) -> BSONDocument {
+        var aggregate = aggregate(collection, pipeline: pipeline, options: options)
+        aggregate["comment"] = nil
+        return [
+            "explain": .document(aggregate),
+            "verbosity": .string(verbosity.rawValue),
+            "comment": .string(options.comment ?? defaultComment),
+        ]
+    }
+
     /// Whether a pipeline writes its results (`$out` or `$merge`, always its last stage), which
     /// makes the aggregation a write.
     public static func pipelineWrites(_ pipeline: [BSONDocument]) -> Bool {
