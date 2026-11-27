@@ -9,11 +9,12 @@ import Foundation
 /// `connectionStatus`, `listDatabases`, `listCollections`, `listIndexes`, `createIndexes`, `dropIndexes`, `create`
 /// (collections, views, capped and time-series collections, validators), `drop`, `dropDatabase`, `renameCollection`,
 /// `collStats`, `dbStats`, `find`, `getMore`, `killCursors`, `count`, `distinct`, `aggregate`, `insert`, `update`,
-/// `delete`, `findAndModify`, `explain`, `currentOp`, `killOp`, `saslStart`/`saslContinue` and a few session and
-/// diagnostic commands; anything else is CommandNotFound. Queries, projections, updates and pipelines follow MongoDB's
-/// semantics (`QueryMatcher`, `QueryProjection`, `UpdateApplier`, `AggregationPipeline`). Unique indexes (`_id` and
-/// any created `unique`) are enforced; other indexes, validators and TTLs are kept as metadata only. Transactions,
-/// `$out`/`$merge` and server-side JavaScript aren't supported.
+/// `delete`, `findAndModify`, `explain`, `currentOp`, `killOp`, `usersInfo`, `rolesInfo`, `saslStart`/`saslContinue`
+/// and a few session and diagnostic commands; anything else is CommandNotFound. Queries, projections, updates and
+/// pipelines follow MongoDB's semantics (`QueryMatcher`, `QueryProjection`, `UpdateApplier`, `AggregationPipeline`).
+/// Unique indexes (`_id` and any created `unique`) are enforced; other indexes, validators and TTLs are kept as
+/// metadata only. A pipeline's last `$out` or `$merge` writes its results (`InMemoryMongoServer+Out`). Transactions and
+/// server-side JavaScript aren't supported.
 ///
 /// With users (`init(users:)`), connections must sign in with SCRAM-SHA-256 or SCRAM-SHA-1 before anything but the
 /// handshake, and proofs are checked for real. Without users, everything is allowed.
@@ -206,6 +207,8 @@ public actor InMemoryMongoServer: MongoCommandHandler {
         case "getParameter": return try getParameter(command)
         case "getCmdLineOpts": return ["argv": .array([.string("mongod")]), "parsed": .document([:]), "ok": .double(1)]
         case "hostInfo": return hostInfo()
+        case "usersInfo": return try usersInfo(command, database: database)
+        case "rolesInfo": return try rolesInfo(command, database: database)
         case "whatsmyuri": return ["you": .string("127.0.0.1:\(52_000 + connectionID)"), "ok": .double(1)]
         case "getLog": return ["totalLinesWritten": .int32(0), "log": .array([]), "ok": .double(1)]
         default: throw ServerError(code: 59, codeName: "CommandNotFound", message: "no such command: '\(name)'")

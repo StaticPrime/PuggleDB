@@ -190,6 +190,9 @@ extension InMemoryMongoServer {
             throw .failedToParse("The 'cursor' option is required, except for aggregate with the explain argument")
         }
         let batchSize = try cursorSpecification.flatMap { cursor throws(ServerError) in try CommandFields(cursor).nonNegative("batchSize") }
+        // A last `$out` or `$merge` writes the results instead of returning them.
+        let write: BSONDocument?
+        (stages, write) = try Self.writingStage(stages)
         let namespace: String
         var input: [BSONDocument]
         switch command["aggregate"] {
@@ -217,6 +220,10 @@ extension InMemoryMongoServer {
             results = try pipeline.run(input, context: aggregationContext(database))
         } catch {
             throw error.prefixed("PlanExecutor error during aggregation :: caused by :: ")
+        }
+        if let write {
+            try self.write(results, with: write, database: database)
+            return cursorReply([], namespace: namespace, batchSize: batchSize ?? 101)
         }
         return cursorReply(results, namespace: namespace, batchSize: batchSize ?? 101)
     }
