@@ -1,0 +1,19 @@
+# Build products
+build/
+.build/
+DerivedData/
+*.xcresult
+
+# Xcode user state
+xcuserdata/
+*.xcuserstate
+.swiftpm/
+
+# macOS
+.DS_Store
+
+# This Mac's signing for debug builds (see Config/Debug.xcconfig)
+Config/Signing.xcconfig
+
+# MongoDB's BSON corpus, downloaded by Tools/fetch-bson-corpus.sh (its license differs from the GPL)
+Packages/PuggleDBKit/Tests/PuggleDBKitTests/Fixtures/bson-corpus/
