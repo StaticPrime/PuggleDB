@@ -10,6 +10,10 @@ PuggleDB is a database client for the Mac. Connect to your MongoDB servers, brow
 - Results as a tree, a table you can step into, or colored JSON, every BSON type shown and kept exactly
 - A visual query builder you drive by drag and drop, kept in step with the query bar both ways
 - Edit values in place, change a field across many documents at once, and insert, edit, duplicate or delete documents as JSON
+- An aggregation editor that builds pipelines a stage at a time, with each stage's input and output side by side
+- A shell that runs JavaScript with the MongoDB shell's commands, its finds and aggregations shown as results you can page through
+- Query Code: any query or pipeline as a program in JavaScript, Python, Java, C#, PHP, Ruby, Go or the shell's own language
+- Saved queries in folders, and a history of everything that ran
 
 SQL databases are coming in a later version: the Connection Manager already asks which kind of database a new connection is for.
 
@@ -60,6 +64,36 @@ PuggleDB is free, needs no account of its own and has no tracking. It runs insid
 - **Copy and paste.** Copy Value as text (⌘C) or in shell syntax (⌥⌘C), Copy Field, Copy Field Name, Copy Field Path (⌥⇧⌘C), Copy Document (⇧⌘C) and Copy Documents as Extended JSON. Paste Documents (⌘V) inserts documents from the clipboard, giving any whose `_id` is already there a new one.
 - **Every BSON type survives.** Int32 and Int64, Double and Decimal128 (with its exact digits), dates, ObjectIds, UUIDs and other binary, regular expressions, timestamps, JavaScript, MinKey and MaxKey, and the deprecated types are all shown, edited and written back exactly, in the order their fields came in. A document whose text wouldn't read back as the same document opens read-only rather than risk changing it.
 
+### The aggregation editor
+
+- **Opening it.** File ▸ Open Aggregation Editor (⇧⌘A), the toolbar's **Aggregate**, a collection's menu in the connection tree, or a collection tab's **Open in Aggregation Editor**, which turns its query into `$match`, `$sort`, `$skip`, `$limit` and `$project` stages.
+- **Stages.** The pipeline's stages are listed in order, each with a checkbox that leaves it out of the pipeline without deleting it, its number, its operator and a name of its own. Add a stage before or after the selected one, duplicate, delete or move it with the buttons or its menu, or drag stages to reorder them. The selected stage's body is edited beside the list, in shell syntax with line numbers; a body that doesn't read is marked in the list and explained under the editor.
+- **Operators and templates.** The operator menu lists every stage (the **+** menu says what each does, and so does the editor for the chosen one), and a new stage starts from its operator's template: `$lookup` has three (an equality match, join conditions and subqueries, and correlated subqueries), and any other operator can be typed by hand. Changing a stage's operator starts it from the new template unless you've written something of your own.
+- **Running.** **Run** (⌘↩) shows the whole pipeline's output as a tree, a table or JSON, with paging and a count. **Input / Output** shows the documents going into the selected stage beside those coming out of it. A pipeline ending in `$out` or `$merge` asks before it writes, and a stage's output shows what it would write without writing it.
+- **Explain** (⇧⌘E) shows the pipeline's plan, stage by stage, and **Query Code** writes it out as a program.
+- **Options, text and views.** The options set allow disk use, a collation and an index hint. **Copy Pipeline** copies it as a `db.getCollection(…).aggregate([ … ])` statement and **Paste Pipeline** reads one (or a `[ … ]` list) back into stages; **Open in Shell** opens it in a shell; **Create View…** makes a view on the collection from the switched-on stages.
+
+### The shell
+
+- **Opening one.** File ▸ Open Shell (⌘L), the toolbar's **Shell**, or the menu of a connection, database or collection in the connection tree. `db` starts as the selected database; `use <name>` changes it, and the tab shows which it is.
+- **The editor.** JavaScript colored as you type, with line numbers, brackets and quotes closed for you and indentation kept. Completions come up after a dot, or with ⌃Space or Esc: collection names and methods after `db.`, cursor methods, query and update operators, the BSON constructors, database names after `use`, and the fields of the collection you're querying, read from a sample of its documents.
+- **Running.** **Run** (⌘↩) runs the statement the cursor is in, or the selection; **Run Script** (⇧⌘↩) runs every statement in order and stops at the first error, which shows with its line. **Stop** (⌘.) cancels the database call in flight and stops JavaScript, endless loops included. **Restart Shell** forgets every variable.
+- **What it understands.** The MongoDB shell's commands and methods: `use`, `show dbs`, `show collections`, `show users`, `show roles`, `it`, `help`; `db` and its collections (`db.orders` or `db.getCollection("orders")`) with `find` and its cursor methods, `findOne`, `aggregate`, `countDocuments`, `distinct`, `insertOne`/`insertMany`, `updateOne`/`updateMany`/`replaceOne`, `deleteOne`/`deleteMany`, the `findOneAnd…` methods, `bulkWrite`, indexes, `stats`, `drop` and `renameCollection`; `db.getSiblingDB`, `db.createCollection`, `db.createView`, `db.dropDatabase`, `db.runCommand` and `db.adminCommand`; `rs.status()`; `print`, `printjson`, `console.log`, `sleep`, `EJSON`, and every BSON constructor (`ObjectId`, `ISODate`, `NumberLong`, `NumberDecimal`, `UUID`, `BinData`, `Timestamp`, `MinKey`, …). Values keep their exact types both ways: a document read in the shell and written back is the same document.
+- **Results.** What a script prints, and the values of its statements, go to **Output**. A statement whose value is a find or an aggregation opens its results in a tab of their own under the editor, paged, with Explain and Query Code (a find's documents can be edited in place there, as in a collection tab). A document or a list of them (`findOne`, `toArray()`, `getIndexes()`, a command's reply) opens in a tab as a tree, a table or JSON.
+- **Safety.** Updates, deletes and drops ask before they run (unless **Ask before deleting documents** is off in Settings), and a read-only connection's shell can't change anything.
+- **Scripts** are saved like queries (⌘S), and every script run goes in the history.
+
+### Query Code
+
+- A collection tab's **Query Code** (beside Result and Explain), and the aggregation editor's, write the query or pipeline out as a complete program in JavaScript (Node.js), Python, Java, C#, PHP, Ruby or Go, or as a statement in the MongoDB shell's own language, with every option the query sets (and none of PuggleDB's own defaults). Values keep their exact types: Int32, Int64, Double and Decimal128 stay distinct, dates keep their milliseconds, field order is kept, and ObjectIds, UUIDs and other binary, regular expressions and timestamps are written the way each language's driver expects. The few deprecated types a driver can't send (undefined, symbols, DBPointers) become the closest value, with a comment in the code saying so. **Copy Code** copies it; the shell's statement opens in a shell with **Open in Shell**. The connection string in the code never includes a password.
+
+### Saved queries and history
+
+- **Save Query** (⌘S) saves the selected tab's query, pipeline (with its stages' names, switches and options) or shell script, in a folder, with where it runs (connection, database and collection) unless you'd rather it run wherever it's opened. Saving it again updates it; **Save as New** keeps both.
+- **Saved Queries** (⌘O, or the toolbar's **Queries**) lists them by folder with a search of names, queries and targets, a preview, and **Load**, **Rename**, **Duplicate** and **Delete**. Drag queries onto a folder to move them. Loading a query opens it where it runs, connecting first if need be: a find in its collection's tab, a pipeline in the aggregation editor, a script in a shell.
+- **History.** Every query, pipeline and script that runs is remembered (the last 500), newest first; running the same one again moves it to the top. Each tab's history button (or Query ▸ Query History…, ⌘Y) lists what ran there, with a search and **Everywhere** for all databases and collections; click an entry to load it, or save it as a query. **Clear History** forgets it all.
+- Saved queries and the history are kept in PuggleDB's folder in its container (`Queries.json`, `History.json`); a file that can't be read is kept aside rather than overwritten.
+
 ### Updates
 
 - **Splash screen.** As it opens, PuggleDB shows its logo and asks GitHub whether there's a new version. With Automatic Updates on, it waits for the answer, and if GitHub hasn't answered within 5 seconds, PuggleDB opens without it; with them off, the check runs while PuggleDB opens.
@@ -72,12 +106,14 @@ Help ▸ Keyboard Shortcuts (⌘/) lists PuggleDB's keyboard shortcuts. PuggleDB
 ## Known limits
 
 - SQL databases aren't supported yet: the Connection Manager shows them as coming soon.
-- There's no shell, aggregation editor, SQL query, query code, import or export, schema analysis, data compare, user and role management or server monitoring yet.
+- There's no SQL query, import or export, schema analysis, data compare, user and role management or server monitoring yet.
+- The shell can't read or write files (`load`, `require`, `cat`) and has no change streams, sessions or transactions, `sh` helpers or map-reduce.
 - SSH tunnels and per-connection proxies aren't supported, and nor are Kerberos, AWS IAM or OIDC sign-in.
 - Servers older than MongoDB 3.6 aren't supported.
 - The `loadBalanced` connection-string option isn't used (a DNS seed list's own `loadBalanced=true` is), and compression, client-side field level encryption and retryable writes aren't supported. Writes are never retried by themselves: a write that was sent but whose answer never came is reported as possibly made.
 - Replica sets are found when PuggleDB connects; if the primary changes later, the next command that fails finds the new one, and a read is tried once more.
 - Sorting the table by a column sorts the page that's showing, not the whole collection (sort in the query for that).
+- In Query Code for Go, a query's time limit is a deadline in the program rather than on the server, since Go's driver doesn't send one; and only the Go and C# code keep a document's repeated field names (the others keep the last, and say so in a comment).
 - GridFS buckets open as their `.files` collection; there's no file browser yet.
 - Installing an update takes an administrator's password, so someone who can't give one keeps the version they have (the banner keeps offering the new one). Updates go where the installer puts PuggleDB, the Applications folder.
 
@@ -134,7 +170,7 @@ To sign and notarize releases, add these secrets under the repository's Settings
 
 ## Tests
 
-The BSON values, Extended JSON and shell syntax, connection strings, the MongoDB client (the wire protocol, sign-in, finding the servers, cursors and every command PuggleDB sends), the in-memory sample server, the visual query builder, saved connections and the update check live in a Swift package with unit tests:
+The BSON values, Extended JSON and shell syntax, connection strings, the MongoDB client (the wire protocol, sign-in, finding the servers, cursors and every command PuggleDB sends), the shell, Query Code in every language, the aggregation editor's pipelines, saved queries and the history, the in-memory sample server, the visual query builder, saved connections and the update check live in a Swift package with unit tests:
 
 ```sh
 cd Packages/PuggleDBKit && swift test
@@ -151,13 +187,13 @@ PUGGLEDB_LIVE_URI=mongodb://127.0.0.1:27991 swift test --package-path Packages/P
 
 The other live suites need `PUGGLEDB_LIVE_AUTH_URI` (a server with access control, signed in as a root user), `PUGGLEDB_LIVE_RS_URI` (a replica set), or `PUGGLEDB_LIVE_TLS_URI` with `PUGGLEDB_LIVE_TLS_CA` (a server that requires TLS, and its CA's PEM file; optionally `PUGGLEDB_LIVE_TLS_WRONG_CA`, `PUGGLEDB_LIVE_TLS_CLIENT_P12` and `PUGGLEDB_LIVE_TLS_CLIENT_P12_PASSWORD`). `Tests/PuggleDBKitTests/Live/LiveSupport.swift` describes each.
 
-Debug builds also include an end-to-end check that drives the real app against the in-memory sample server and prints `SELFTEST PASS/FAIL` lines. It covers connecting and the connection tree, opening a collection, paging and counting, queries (projection, sort, limit, `_id` shorthand, mistakes never sent), the visual query builder (what dropping a value, a field or a row does, and its two-way sync with the query bar) and running what it builds, what the three views show and stepping into the table, inserting, editing, renaming, duplicating and deleting documents, a write the server turns down, read-only connections, Explain, and saving connections with their secrets:
+Debug builds also include an end-to-end check that drives the real app against the in-memory sample server and prints `SELFTEST PASS/FAIL` lines. It covers connecting and the connection tree, opening a collection, paging and counting, queries (projection, sort, limit, `_id` shorthand, mistakes never sent), the visual query builder (what dropping a value, a field or a row does, and its two-way sync with the query bar) and running what it builds, what the three views show and stepping into the table, inserting, editing, renaming, duplicating and deleting documents, a write the server turns down, read-only connections, Explain, Query Code, the aggregation editor (output, a stage's input and output, switched-off stages, Explain, `$out`), the shell (`use`, printing, finds as results, running the statement at the cursor, errors with their lines, stopping an endless loop), the history, saved queries, and saving connections with their secrets:
 
 ```sh
 build/DerivedData/Build/Products/Debug/PuggleDB.app/Contents/MacOS/PuggleDB -DBSelfTest YES -ApplePersistenceIgnoreState YES
 ```
 
-Other debug launch arguments: `-DBSampleData YES` uses three sample connections to the in-memory sample server instead of the saved connections, the keychain and real servers. `-DBSnapshot name.png` saves a screenshot of the window (with its sheet) to the app's temporary folder and quits (`-DBSnapshotPrint YES` prints it as base64 too). `-DBSnapshotDelay 4` waits that many seconds first (2.6 to begin with). Combine it with `-DBConnect 1` (or `all`), `-DBOpen shop.orders`, `-DBView tree|table|json`, `-DBQuery '{ … }'`, `-DBProjection`, `-DBSort`, `-DBBuilder YES`, `-DBStepInto field`, `-DBExpand YES` (opens the tree's first document), `-DBSelectRow 2`, `-DBExplain YES`, `-DBManager YES` (or `new`, `paste`, `edit`, with `-DBEditorTab authentication|tls|advanced` and `-DBTest YES` to run Test Connection), `-DBInsert YES`, `-DBEdit YES`, `-DBFieldSheet edit|add|rename|remove`, `-DBUpdateDialog YES`, `-DBIndexes YES`, `-DBSettings general|results|queries`, `-DBShowAbout YES`, `-DBShortcuts YES`, `-DBWindowWidth`/`-DBWindowHeight` and `-DBDark YES`/`-DBLight YES` to check layouts. With any of these, `-DBLiveURI mongodb://…` uses one connection to that server (a throwaway one in Docker, say) instead of the sample connections, saving nothing.
+Other debug launch arguments: `-DBSampleData YES` uses three sample connections to the in-memory sample server instead of the saved connections, the keychain and real servers. `-DBSnapshot name.png` saves a screenshot of the window (with its sheet) to the app's temporary folder and quits (`-DBSnapshotPrint YES` prints it as base64 too). `-DBSnapshotDelay 4` waits that many seconds first (2.6 to begin with). Combine it with `-DBConnect 1` (or `all`), `-DBOpen shop.orders`, `-DBView tree|table|json`, `-DBQuery '{ … }'`, `-DBProjection`, `-DBSort`, `-DBBuilder YES`, `-DBStepInto field`, `-DBExpand YES` (opens the tree's first document), `-DBSelectRow 2`, `-DBExplain YES`, `-DBManager YES` (or `new`, `paste`, `edit`, with `-DBEditorTab authentication|tls|advanced` and `-DBTest YES` to run Test Connection), `-DBInsert YES`, `-DBEdit YES`, `-DBFieldSheet edit|add|rename|remove`, `-DBUpdateDialog YES`, `-DBIndexes YES`, `-DBAggregate '[ … ]'` (the aggregation editor on the `-DBOpen` collection, run; `-DBStage 2` shows a stage's input and output instead, `-DBPane code|explain` opens Query Code or Explain, which also works for a collection tab), `-DBShell 'script'` (a shell, with `\n` for new lines; `-DBRunScript YES` runs it), `-DBQueries YES` (Saved Queries), `-DBSaveQuery YES` (the Save Query sheet), `-DBSettings general|results|queries`, `-DBShowAbout YES`, `-DBShortcuts YES`, `-DBWindowWidth`/`-DBWindowHeight` and `-DBDark YES`/`-DBLight YES` to check layouts. With any of these, `-DBLiveURI mongodb://…` uses one connection to that server (a throwaway one in Docker, say) instead of the sample connections, saving nothing.
 
 For updates: `-UpdateDemo splash|downloading|waiting|installing|restarting|banner|appstore` shows that part of updating with made-up values and no network (`-UpdateDemo relaunch` opens a new copy and quits, as the end of an update does), `-UpdateAppStoreBundleID <id>` makes a debug build act as a copy from the App Store, `-UpdateFeedURL <address of an update.json>` makes a debug build check there, with `-UpdateDryRun YES` acting out the installation without installing anything, and `-ShowsSplash NO` opens without the splash screen.
 
@@ -169,7 +205,10 @@ PuggleDB/                   macOS app target (files are picked up automatically 
   Connections/              Saved connections, the Connection Manager, the connection editor and Test Connection
   Workspace/                The connection tree (sidebar), open connections, the tab strip and the welcome screen
   Collection/               A collection tab: the query bar, the Tree, Table and JSON views, the document editors, the
-                            field dialogs and Explain
+                            field dialogs, Explain and Query Code
+  Aggregation/              The aggregation editor: its stages, the stage editor, output, stage input and output
+  Shell/                    A shell tab: the script editor, its completions, the output and the result tabs
+  Library/                  Save Query, the history list and the Saved Queries window
   QueryBuilder/             The visual query builder's panel and what's dragged into it
   UI/                       The main window and toolbar, menus, Settings, indexes, keyboard shortcuts, About, the theme
   Updates/                  The splash screen, the update check, download and installation, and the banner
@@ -185,7 +224,12 @@ Packages/PuggleDBKit/       Everything PuggleDB knows about databases (no UI)
     Commands/, Writes/      The commands PuggleDB sends and what their replies mean, and batched writes
     Catalog/                Namespaces, and what the connection tree lists
     Errors/                 What goes wrong, from the server or PuggleDB, in words
-    Query/                  The query bar's fields, paging, and the visual query builder's model
+    Query/                  The query bar's fields, paging, an aggregation's options, and the visual query builder's model
+    Aggregation/            The aggregation editor's pipelines (stages, switches, templates, reading pasted pipelines)
+    Shell/                  The shell: JavaScript on its own thread, the shell's commands and methods, statements,
+                            completions and the tokenizer that colors scripts
+    QueryCode/              Query Code: a find or an aggregation as a program in each language
+    Library/                Saved queries in folders and the query history, and their files
     Sample/                 The in-memory sample server and its sample data
     Storage/                Saved connections on disk and secrets in the keychain
     Values/                 How values show, field paths, new ObjectIds
@@ -205,7 +249,9 @@ Tools/fetch-bson-corpus.sh  Downloads MongoDB's BSON corpus for the corpus tests
 - **BSON exactly.** Documents are ordered lists of fields, never dictionaries, so sort specifications, index keys and commands keep their order, and duplicate names survive. Values compare exactly (Int32 1 isn't Int64 1; `2.0` and `2.00` stay different Decimal128s). Shell syntax is how values are shown and typed, and it always reads back as the same value; canonical Extended JSON is how they're stored. Documents whose text wouldn't read back exactly (a field shaped like `{ $oid: … }`, a repeated name) are never written back from text.
 - **One query, two editors.** The visual query builder is a tree of groups and conditions (each with an ID, for dragging) that writes the query bar's documents; reading the query bar back keeps the rows that didn't change, so the two can follow each other live. Anything the builder has no condition for is kept as a custom row, as written.
 - **Drag and drop.** Values dragged from the results carry their field's path and the value as Extended JSON, so its type survives the trip into the builder; conditions and fields dragged within the builder carry their IDs.
-- **The sample server.** Debug builds' sample connections talk to a MongoDB server written in Swift that lives in the app's own process (queries, projections, updates, a useful part of the aggregation pipeline, cursors, indexes, explain), reached through the same client and wire protocol as a real server.
+- **The shell.** Scripts run in JavaScriptCore, macOS's own JavaScript engine, on a thread of the shell's own. The shell's commands and methods are JavaScript that calls the client (each database call waits on that thread, never on the app's), with values converted to and from BSON exactly. A cursor stays open on its server between statements (`getMore` goes to the server that opened it), and Stop checks in on running JavaScript every tenth of a second, so even an endless loop ends. Statements are found by tokenizing the script and asking the engine whether each candidate is complete.
+- **Aggregations a page at a time.** The aggregation editor's output and stage panels, and a shell's aggregations, ask for each page by adding `$skip` and `$limit` to the pipeline, and count with `$count`; a pipeline ending in `$out` or `$merge` runs once, on the primary.
+- **The sample server.** Debug builds' sample connections talk to a MongoDB server written in Swift that lives in the app's own process (queries, projections, updates, a useful part of the aggregation pipeline including `$out` and `$merge`, cursors, indexes, explain), reached through the same client and wire protocol as a real server.
 - **Secrets.** Saved connections are a JSON file in the app's container (an unreadable one is kept aside rather than overwritten); passwords and client certificates are keychain items, one per connection and kind.
 - **Updates.** The splash screen holds back opening until the update check is done. The check reads the newest release's `update.json`, with a 5-second limit. A newer version's installer is downloaded into the app's own container and checked against the size and SHA-256 in `update.json`, then handed to the update installer, an XPC service inside the app that runs outside the sandbox. It checks that the package is signed by the same team as itself and accepted by Gatekeeper, and has macOS's installer put it in place after asking for an administrator's password; the app then opens the new version.
 
