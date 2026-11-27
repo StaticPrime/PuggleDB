@@ -269,6 +269,8 @@ struct CodeEditor: NSViewRepresentable {
     @Binding var text: String
     var isEditable = true
     var wraps = true
+    /// Colors the text as shell syntax; off for code in other languages.
+    var highlights = true
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -290,7 +292,7 @@ struct CodeEditor: NSViewRepresentable {
         textView.delegate = context.coordinator
         textView.string = text
         textView.isEditable = isEditable
-        ShellHighlighter.highlight(textView.textStorage!, font: textView.font ?? Theme.codeFont(12.5))
+        if highlights { ShellHighlighter.highlight(textView.textStorage!, font: textView.font ?? Theme.codeFont(12.5)) }
         scroll.hasVerticalRuler = true
         scroll.rulersVisible = true
         scroll.verticalRulerView = LineNumberRuler(textView: textView)
@@ -305,7 +307,12 @@ struct CodeEditor: NSViewRepresentable {
         textView.isEditable = isEditable
         if textView.string != text {
             textView.string = text
-            ShellHighlighter.highlight(textView.textStorage!, font: textView.font ?? Theme.codeFont(12.5))
+            if highlights {
+                ShellHighlighter.highlight(textView.textStorage!, font: textView.font ?? Theme.codeFont(12.5))
+            } else {
+                textView.textStorage?.setAttributes([.font: textView.font ?? Theme.codeFont(12.5), .foregroundColor: NSColor.textColor],
+                                                    range: NSRange(location: 0, length: (text as NSString).length))
+            }
             scroll.verticalRulerView?.needsDisplay = true
         }
         setWrapping(textView, scroll: scroll)
@@ -333,7 +340,7 @@ struct CodeEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
-            ShellHighlighter.highlight(textView.textStorage!, font: textView.font ?? Theme.codeFont(12.5))
+            if parent.highlights { ShellHighlighter.highlight(textView.textStorage!, font: textView.font ?? Theme.codeFont(12.5)) }
             parent.text = textView.string
             textView.enclosingScrollView?.verticalRulerView?.needsDisplay = true
         }

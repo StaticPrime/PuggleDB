@@ -76,6 +76,28 @@ struct ExplainPlan {
     var rejectedPlans = 0
 
     init(_ reply: BSONDocument) {
+        // An aggregation whose later stages the query layer can't run explains in a list: a `$cursor` stage (the
+        // query's own plan) and then each further stage, with its statistics.
+        if let stages = reply["stages"]?.arrayValue?.compactMap(\.documentValue), !stages.isEmpty {
+            read(stages.first?["$cursor"]?.documentValue ?? [:])
+            if returned == nil { returned = stages.last?["nReturned"]?.exactInteger }
+            for stage in stages.dropFirst() {
+                guard let name = stage.keys.first, name.hasPrefix("$") else { continue }
+                let detail = stage[name].map { value -> String in
+                    if case .document(let document) = value { return ShellSyntax.format(.document(document)) }
+                    return ShellSyntax.format(value)
+                }
+                let step = Stage(name: name, detail: detail, returned: stage["nReturned"]?.exactInteger, examined: nil, keysExamined: nil,
+                                 milliseconds: stage["executionTimeMillisEstimate"]?.exactInteger)
+                self.stages.append(step)
+            }
+            return
+        }
+        read(reply)
+    }
+
+    /// The query's plan and statistics: what an `explain` of a find gives, or an aggregation's `$cursor` stage.
+    private mutating func read(_ reply: BSONDocument) {
         let planner = reply["queryPlanner"]?.documentValue ?? [:]
         namespace = planner["namespace"]?.stringValue
         var winning = planner["winningPlan"]?.documentValue ?? [:]
@@ -240,6 +262,7 @@ private struct PlanView: View {
         case "SHARDING_FILTER": "Shard filter"
         case "TEXT_MATCH", "TEXT_OR": "Text search"
         case "EOF": "No collection"
+        case let name where name.hasPrefix("$"): name
         default: stage.capitalized.replacingOccurrences(of: "_", with: " ")
         }
     }
@@ -252,6 +275,7 @@ private struct PlanView: View {
         case "SORT", "SORT_KEY_GENERATOR": "arrow.up.arrow.down"
         case "LIMIT", "SKIP": "line.3.horizontal.decrease"
         case "IDHACK", "EXPRESS_IDHACK": "key.horizontal"
+        case let name where name.hasPrefix("$"): "square.stack.3d.up"
         default: "gearshape"
         }
     }

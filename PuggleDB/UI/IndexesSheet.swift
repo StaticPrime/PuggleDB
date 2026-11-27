@@ -195,6 +195,14 @@ enum KeyboardShortcutsSheet {
     static let groups: [(String, [(String, String)])] = [
         ("Connections", [
             ("Connection Manager", "⌘N"), ("New Connection", "⇧⌘N"), ("Disconnect", "⌃⌥D"), ("Open the selected collection", "Return or ⌘T"),
+            ("Open the aggregation editor", "⇧⌘A"), ("Open a shell", "⌘L"),
+        ]),
+        ("Saved queries", [
+            ("Save the tab’s query, aggregation or script", "⌘S"), ("Saved Queries", "⌘O"), ("Query History", "⌘Y"),
+        ]),
+        ("Shell and aggregation editor", [
+            ("Run the statement at the cursor, or the selection / Run the pipeline", "⌘↩"), ("Run the whole script", "⇧⌘↩"),
+            ("Completions in the shell", "⌃Space or Esc"), ("Stop", "⌘."),
         ]),
         ("Queries", [
             ("Run Query", "⌘↩, or Return in the query bar"), ("Refresh", "⌘R"), ("Stop", "⌘."), ("Explain", "⇧⌘E"),

@@ -66,10 +66,39 @@ private struct CollectionHeader: View {
             .toggleStyle(.button)
             .controlSize(.small)
             .help("Show or Hide the Visual Query Builder (⌘B)")
+            Menu {
+                Button("Save Query…") { save() }
+                Button("Show Query Code") { model.lowerTab = .queryCode }
+                Divider()
+                Button("Open in Aggregation Editor") { openInAggregationEditor() }
+                Button("Open in Shell") { openInShell() }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Save the query, see it as code, or open it in the aggregation editor or the shell")
         }
         .padding(.horizontal, 12)
         .frame(height: 36)
         .background(Theme.bar)
+    }
+
+    private func save() {
+        guard let queries = model.queries else { return }
+        SaveQuerySheet.show(body: .find(model.query), target: model.target, existing: model.savedQueryID, suggestedName: model.namespace.collection,
+                            queries: queries, over: model.hostWindow) { id in model.savedQueryID = id }
+    }
+
+    private func openInAggregationEditor() {
+        guard case .success(let spec) = model.query.querySpec() else { return }
+        model.connection.workspace?.openAggregation(model.namespace, in: model.connection, query: AggregationQuery(find: spec))
+    }
+
+    private func openInShell() {
+        guard case .success(let spec) = model.query.querySpec() else { return }
+        let statement = QueryCode.generate(.find(model.namespace, spec), language: .shell)
+        model.connection.workspace?.openShell(in: model.connection, database: model.namespace.database, script: statement)
     }
 }
 
@@ -107,28 +136,38 @@ private struct RunButton: View {
 
 // MARK: - Results
 
-/// The lower half of the tab: Result or Explain, the result toolbar, and the documents in the chosen view.
-private struct ResultsArea: View {
+/// The lower half of the tab: Result, Explain or Query Code, the result toolbar, and the documents in the chosen view.
+/// Other tools show their results with it too (the aggregation editor's output and stage panels, the shell's result
+/// tabs), some without the Result / Explain / Query Code switch.
+struct ResultsArea: View {
     let model: CollectionTabModel
     let app: AppModel
+    var showsLowerTabs = true
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                Picker("Show", selection: Binding(get: { model.lowerTab }, set: { model.lowerTab = $0 })) {
-                    Text("Result").tag(CollectionTabModel.LowerTab.result)
-                    Text("Explain").tag(CollectionTabModel.LowerTab.explain)
+            if showsLowerTabs {
+                HStack(spacing: 0) {
+                    Picker("Show", selection: Binding(get: { model.lowerTab }, set: { model.lowerTab = $0 })) {
+                        Text("Result").tag(CollectionTabModel.LowerTab.result)
+                        if model.canExplain {
+                            Text("Explain").tag(CollectionTabModel.LowerTab.explain)
+                        }
+                        if model.queryCodeInput != nil {
+                            Text("Query Code").tag(CollectionTabModel.LowerTab.queryCode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .padding(.leading, 10)
+                    Spacer()
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .padding(.leading, 10)
-                Spacer()
+                .frame(height: 34)
+                .background(Theme.bar)
+                Divider()
             }
-            .frame(height: 34)
-            .background(Theme.bar)
-            Divider()
-            switch model.lowerTab {
+            switch showsLowerTabs ? model.lowerTab : .result {
             case .result:
                 ResultToolbar(model: model)
                 Divider()
@@ -139,6 +178,10 @@ private struct ResultsArea: View {
                 ResultsContent(model: model, app: app)
             case .explain:
                 ExplainView(model: model)
+            case .queryCode:
+                QueryCodeView(input: model.queryCodeInput, connection: model.connection, settings: app.settings) { code in
+                    app.workspace.openShell(in: model.connection, database: model.namespace.database, script: code)
+                }
             }
         }
     }
@@ -153,20 +196,26 @@ private struct ResultToolbar: View {
         ViewThatFits(in: .horizontal) {
             bar(compact: false)
             bar(compact: true)
+            bar(compact: true, tight: true)
         }
         .frame(height: 34)
         .background(Theme.surface)
     }
 
-    private func bar(compact: Bool) -> some View {
+    /// The bar: everything; `compact` folds the document commands into a menu and the view menu into icons; `tight`
+    /// (a narrow panel, such as an aggregation stage's) also leaves out the first and last page buttons and the page
+    /// size.
+    private func bar(compact: Bool, tight: Bool = false) -> some View {
         let pager = model.pager
         return HStack(spacing: 4) {
             IconButton(symbol: "arrow.clockwise", help: "Refresh (⌘R)", size: 24, iconSize: 12, isDisabled: model.spec == nil) {
                 model.refresh()
             }
             BarDivider().padding(.horizontal, 2)
-            IconButton(symbol: "arrow.left.to.line", help: "First Page (⌥⌘[)", size: 24, iconSize: 11, isDisabled: !pager.canGoToFirst) {
-                model.firstPage()
+            if !tight {
+                IconButton(symbol: "arrow.left.to.line", help: "First Page (⌥⌘[)", size: 24, iconSize: 11, isDisabled: !pager.canGoToFirst) {
+                    model.firstPage()
+                }
             }
             IconButton(symbol: "chevron.left", help: "Previous Page (⌘[)", size: 24, iconSize: 11, isDisabled: !pager.canGoToPrevious) {
                 model.previousPage()
@@ -174,12 +223,14 @@ private struct ResultToolbar: View {
             IconButton(symbol: "chevron.right", help: "Next Page (⌘])", size: 24, iconSize: 11, isDisabled: !pager.canGoToNext) {
                 model.nextPage()
             }
-            IconButton(symbol: "arrow.right.to.line", help: pager.lastPageUnavailableReason ?? "Last Page (⌥⌘])", size: 24,
-                       iconSize: 11, isDisabled: !pager.canGoToLast) {
-                model.lastPage()
+            if !tight {
+                IconButton(symbol: "arrow.right.to.line", help: pager.lastPageUnavailableReason ?? "Last Page (⌥⌘])", size: 24,
+                           iconSize: 11, isDisabled: !pager.canGoToLast) {
+                    model.lastPage()
+                }
+                PageSizeField(model: model)
             }
-            PageSizeField(model: model)
-            Text(model.documentsReadout)
+            Text(tight ? model.documentsReadout.replacingOccurrences(of: "Documents ", with: "") : model.documentsReadout)
                 .font(.db(12))
                 .monospacedDigit()
                 .foregroundStyle(Theme.textSecondary)
@@ -207,11 +258,13 @@ private struct ResultToolbar: View {
             if model.isRunning {
                 ProgressView().controlSize(.small)
             }
-            BarDivider().padding(.horizontal, 2)
-            if compact {
-                DocumentMenu(model: model)
-            } else {
-                DocumentButtons(model: model)
+            if !tight {
+                BarDivider().padding(.horizontal, 2)
+                if compact {
+                    DocumentMenu(model: model)
+                } else {
+                    DocumentButtons(model: model)
+                }
             }
             BarDivider().padding(.horizontal, 2)
             viewPicker(compact: compact)

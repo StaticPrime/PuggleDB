@@ -20,7 +20,19 @@ final class CollectionTabModel {
     var showsBuilder = false
     var view: ResultView
     private(set) var pagination: Pagination
-    /// The query the results come from: the last one run.
+    /// Where the results come from: the query bar's find (the usual), an aggregation (the aggregation editor's output
+    /// and stage panels, a shell's aggregate), or documents handed over as they are (a shell statement's value). Only
+    /// a find's documents can be edited.
+    enum Source: Equatable {
+        case find
+        case aggregation([BSONDocument], AggregateOptions)
+        case documents([BSONDocument])
+
+        var isFind: Bool { self == .find }
+    }
+
+    private(set) var source: Source = .find
+    /// The query the results come from: the last one run (an empty one for an aggregation or documents).
     private(set) var spec: QuerySpec?
     private(set) var page: DocumentPage?
     private(set) var isRunning = false
@@ -49,7 +61,7 @@ final class CollectionTabModel {
     @ObservationIgnored weak var hostWindow: NSWindow?
 
     enum LowerTab: Hashable {
-        case result, explain
+        case result, explain, queryCode
     }
 
     /// A value in the results: which document (by its index on the page) and where in it.
@@ -66,18 +78,31 @@ final class CollectionTabModel {
         var isError: Bool
     }
 
-    init(namespace: CollectionNamespace, connection: OpenConnection, session: any MongoSession, settings: AppSettings) {
+    /// Where runs are recorded (none for the result panels of other tools, which record their own).
+    @ObservationIgnored let queries: QueryLibraryModel?
+    /// The saved query this tab's query was loaded from or saved as, so Save updates it.
+    var savedQueryID: UUID?
+
+    init(namespace: CollectionNamespace, connection: OpenConnection, session: any MongoSession, settings: AppSettings,
+         queries: QueryLibraryModel? = nil) {
         self.namespace = namespace
         self.connection = connection
         self.session = session
         self.settings = settings
+        self.queries = queries
         view = settings.defaultResultView
         pagination = Pagination(pageSize: Pagination.pageSizes.contains(settings.pageSize) ? settings.pageSize : Pagination.defaultPageSize)
         showsBuilder = settings.opensQueryBuilder
     }
 
     var documents: [BSONDocument] { page?.documents ?? [] }
-    var isReadOnly: Bool { connection.isReadOnly }
+    /// No editing: a read-only connection, or results that aren't the collection's own documents.
+    var isReadOnly: Bool { connection.isReadOnly || !source.isFind }
+
+    /// Where this tab's queries run, for the history and saved queries.
+    var target: QueryTarget {
+        QueryTarget(connectionID: connection.id, connectionName: connection.name, database: namespace.database, collection: namespace.collection)
+    }
 
     var pager: PagerState {
         PagerState(pagination: pagination, limit: spec?.limit, documentsOnPage: documents.count, count: count ?? .counting,
@@ -94,19 +119,68 @@ final class CollectionTabModel {
         case .success(var spec):
             queryErrors = nil
             if limitOne { spec.limit = 1 }
+            source = .find
             self.spec = spec
             pagination.pageIndex = 0
             tableScope = TableScope()
             explanation = nil
-            lowerTab = .result
+            if lowerTab == .explain { lowerTab = .result }
+            queries?.record(.find(query), target: target)
             load(counting: true)
         case .failure(let errors):
             queryErrors = errors
         }
     }
 
-    /// What every query starts from: the time limit set in Settings (0, Never, is no limit).
-    private var baseSpec: QuerySpec { QuerySpec(maxTimeMS: max(settings.queryTimeoutSeconds, 0) * 1000) }
+    /// Runs a find given as a query (a shell's find): its filter, projection, sort, skip and limit go into the query
+    /// bar, and the options the query bar can't show (hint, collation…) stay with this tab's runs.
+    func run(find spec: QuerySpec) {
+        query = QueryText(
+            filter: spec.filter.isEmpty ? "" : ShellSyntax.format(.document(spec.filter)),
+            projection: spec.projection.map { ShellSyntax.format(.document($0)) } ?? "",
+            sort: spec.sort.map { ShellSyntax.format(.document($0)) } ?? "",
+            skip: spec.skip > 0 ? String(spec.skip) : "",
+            limit: spec.limit.map(String.init) ?? ""
+        )
+        findOptions = QuerySpec(hint: spec.hint, collation: spec.collation, allowDiskUse: spec.allowDiskUse, maxTimeMS: spec.maxTimeMS, comment: spec.comment)
+        run()
+    }
+
+    /// A find's options beyond the query bar's fields, from `run(find:)`.
+    @ObservationIgnored private var findOptions: QuerySpec?
+
+    /// Shows an aggregation's results, from the first page: the pipeline as given, with its options (the time limit
+    /// from Settings unless they set one).
+    func run(pipeline: [BSONDocument], options: AggregateOptions) {
+        var options = options
+        if options.maxTimeMS == nil { options.maxTimeMS = max(settings.queryTimeoutSeconds, 0) * 1000 }
+        source = .aggregation(pipeline, options)
+        startShowing()
+    }
+
+    /// Shows documents as they are, without asking the server: a shell statement's value.
+    func show(documents: [BSONDocument]) {
+        source = .documents(documents)
+        startShowing()
+    }
+
+    private func startShowing() {
+        queryErrors = nil
+        spec = QuerySpec()
+        pagination.pageIndex = 0
+        tableScope = TableScope()
+        explanation = nil
+        if lowerTab == .explain { lowerTab = .result }
+        load(counting: true)
+    }
+
+    /// What every query starts from: the time limit set in Settings (0, Never, is no limit), and any options a
+    /// shell's find came with.
+    private var baseSpec: QuerySpec {
+        var base = findOptions ?? QuerySpec()
+        if base.maxTimeMS == nil { base.maxTimeMS = max(settings.queryTimeoutSeconds, 0) * 1000 }
+        return base
+    }
 
     /// Counts the query's matches without changing the page, and says how many.
     func runCount() {
@@ -212,20 +286,51 @@ final class CollectionTabModel {
 
     /// Runs Explain on the query bar's query and shows the plan.
     func explain(verbosity: ExplainVerbosity = .executionStats) {
-        guard case .success(let spec) = query.querySpec(base: baseSpec) else { return run() }
+        let session = session
+        let namespace = namespace
+        let plan: @Sendable () async throws -> BSONDocument
+        switch source {
+        case .find:
+            guard case .success(let spec) = query.querySpec(base: baseSpec) else { return run() }
+            plan = { try await session.explain(namespace, spec: spec, verbosity: verbosity) }
+        case .aggregation(let pipeline, let options):
+            // A pipeline that writes is explained without running its writing stage.
+            let read = CommandBuilder.pipelineWrites(pipeline) ? Array(pipeline.dropLast()) : pipeline
+            plan = { try await session.explainAggregate(namespace, pipeline: read, options: options, verbosity: verbosity) }
+        case .documents:
+            return
+        }
         lowerTab = .explain
         isExplaining = true
         explainError = nil
-        let session = session
-        let namespace = namespace
         Task { [weak self] in
             do {
-                let plan = try await session.explain(namespace, spec: spec, verbosity: verbosity)
-                self?.explanation = plan
+                self?.explanation = try await plan()
             } catch {
                 self?.explainError = OpenConnection.message(error)
             }
             self?.isExplaining = false
+        }
+    }
+
+    /// Whether there's a query to explain: documents shown as they are have none.
+    var canExplain: Bool {
+        if case .documents = source { return false }
+        return true
+    }
+
+    /// The query for Query Code: the query bar's (as typed now, or as last run if it doesn't parse), or the
+    /// aggregation shown. Nil for documents shown as they are.
+    var queryCodeInput: QueryCodeInput? {
+        switch source {
+        case .find:
+            if case .success(let typed) = query.querySpec() { return .find(namespace, typed) }
+            return .find(namespace, spec ?? QuerySpec())
+        case .aggregation(let pipeline, var options):
+            if options.maxTimeMS == max(settings.queryTimeoutSeconds, 0) * 1000 { options.maxTimeMS = nil }
+            return .aggregate(namespace, pipeline: pipeline, options: options)
+        case .documents:
+            return nil
         }
     }
 
@@ -313,9 +418,19 @@ final class CollectionTabModel {
         let window = pagination.window(for: spec)
         let session = session
         let namespace = namespace
+        let source = source
         runTask = Task { [weak self] in
             do {
-                let page = try await session.page(of: namespace, spec: spec, window: window)
+                let page: DocumentPage
+                switch source {
+                case .find:
+                    page = try await session.page(of: namespace, spec: spec, window: window)
+                case .aggregation(let pipeline, let options):
+                    page = try await session.aggregatePage(namespace, pipeline: pipeline, options: options, window: window)
+                case .documents(let documents):
+                    let start = min(window.skip, documents.count)
+                    page = DocumentPage(documents: Array(documents[start..<min(start + window.limit, documents.count)]), window: window, duration: .zero)
+                }
                 guard let self, !Task.isCancelled else { return }
                 self.page = page
                 isRunning = false
@@ -340,10 +455,20 @@ final class CollectionTabModel {
         count = .counting
         let session = session
         let namespace = namespace
+        let source = source
         countTask = Task { [weak self] in
             let result: ResultCount
             do {
-                result = .known(try await session.count(of: namespace, spec: spec))
+                switch source {
+                case .find:
+                    result = .known(try await session.count(of: namespace, spec: spec))
+                case .aggregation(let pipeline, let options):
+                    // A pipeline that writes returns nothing to count.
+                    result = CommandBuilder.pipelineWrites(pipeline)
+                        ? .known(0) : .known(try await session.aggregateCount(namespace, pipeline: pipeline, options: options))
+                case .documents(let documents):
+                    result = .known(documents.count)
+                }
             } catch is CancellationError {
                 return
             } catch {

@@ -18,7 +18,7 @@ final class OpenConnection: Identifiable {
     private(set) var databases: [DatabaseNode]?
     private(set) var databaseError: String?
     private(set) var isLoadingDatabases = false
-    private weak var workspace: WorkspaceModel?
+    private(set) weak var workspace: WorkspaceModel?
     private var task: Task<Void, Never>?
 
     init(saved: SavedConnection, workspace: WorkspaceModel) {

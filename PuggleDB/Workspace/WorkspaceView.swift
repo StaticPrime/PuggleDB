@@ -36,6 +36,12 @@ struct WorkspaceView: View {
         case .collection(let model):
             CollectionTabView(model: model, app: app)
                 .id(tab.id)
+        case .aggregation(let model):
+            AggregationTabView(model: model, app: app)
+                .id(tab.id)
+        case .shell(let model):
+            ShellTabView(model: model, app: app)
+                .id(tab.id)
         }
     }
 }

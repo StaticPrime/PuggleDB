@@ -68,7 +68,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return AppModel(store: ConnectionLibraryStore(fileURL: ConnectionLibraryStore.defaultFileURL()),
                         secrets: KeychainSecretStore(service: "com.pugglesoft.PuggleDB.connections"),
                         connector: AppModel.liveConnector(),
-                        defaults: .standard)
+                        defaults: .standard,
+                        queries: .onDisk())
     }
 
     // MARK: Windows

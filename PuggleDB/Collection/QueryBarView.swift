@@ -8,6 +8,7 @@ import SwiftUI
 struct QueryBarView: View {
     let model: CollectionTabModel
     @State private var showsMore = true
+    @State private var showsHistory = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -33,6 +34,19 @@ struct QueryBarView: View {
                 }
                 IconButton(symbol: "eraser", help: "Clear Query: empties Query, Projection, Sort, Skip and Limit", size: 24, iconSize: 12) {
                     model.clearQuery()
+                }
+                if let queries = model.queries {
+                    IconButton(symbol: "clock.arrow.circlepath", help: "Query History (⌘Y)", size: 24, iconSize: 12) { showsHistory = true }
+                        .popover(isPresented: $showsHistory, arrowEdge: .bottom) {
+                            QueryHistoryList(queries: queries, kind: .find, database: model.namespace.database, collection: model.namespace.collection,
+                                             hostWindow: model.hostWindow) { entry in
+                                if case .find(let query) = entry.body {
+                                    model.query = query
+                                    model.run()
+                                }
+                                showsHistory = false
+                            }
+                        }
                 }
             }
             if showsMore {

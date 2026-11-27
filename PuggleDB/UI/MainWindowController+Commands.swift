@@ -39,8 +39,9 @@ extension MainWindowController {
             return target.map { $0.namespace != nil && $0.connection.session != nil } ?? false
         case #selector(refreshTree(_:)):
             return target != nil
-        case #selector(explainQuery(_:)), #selector(clearQuery(_:)), #selector(setPageSize(_:)), #selector(showUpdateDialog(_:)),
-             #selector(showDeleteDialog(_:)):
+        case #selector(explainQuery(_:)):
+            return selectedCollection != nil || selectedAggregation != nil
+        case #selector(clearQuery(_:)), #selector(setPageSize(_:)), #selector(showUpdateDialog(_:)), #selector(showDeleteDialog(_:)):
             return selectedCollection != nil
         default:
             return nil
@@ -78,7 +79,7 @@ extension MainWindowController {
             Task {
                 do {
                     try await session.dropDatabase(database)
-                    self?.app.workspace.closeTabs { $0.connectionID == target.connection.id && $0.collection?.namespace.database == database }
+                    self?.app.workspace.closeTabs { $0.connectionID == target.connection.id && $0.namespace?.database == database }
                     target.connection.removeDatabaseNode(database)
                     await target.connection.loadDatabases()
                 } catch {
@@ -152,7 +153,7 @@ extension MainWindowController {
             Task {
                 do {
                     try await session.renameCollection(namespace, to: name, dropTarget: false)
-                    self?.app.workspace.closeTabs { $0.connectionID == target.connection.id && $0.collection?.namespace == namespace }
+                    self?.app.workspace.closeTabs { $0.connectionID == target.connection.id && $0.namespace == namespace }
                     await target.connection.database(namespace.database)?.loadCollections()
                     self?.app.workspace.treeSelection = .collection(target.connection.id, CollectionNamespace(database: namespace.database, collection: name))
                 } catch {
@@ -188,7 +189,7 @@ extension MainWindowController {
             Task {
                 do {
                     try await session.dropCollection(namespace)
-                    self?.app.workspace.closeTabs { $0.connectionID == target.connection.id && $0.collection?.namespace == namespace }
+                    self?.app.workspace.closeTabs { $0.connectionID == target.connection.id && $0.namespace == namespace }
                     await target.connection.database(namespace.database)?.loadCollections()
                     self?.app.workspace.treeSelection = .database(target.connection.id, namespace.database)
                 } catch {
@@ -223,7 +224,10 @@ extension MainWindowController {
 
     // MARK: The selected tab's query
 
-    @objc func explainQuery(_ sender: Any?) { selectedCollection?.explain() }
+    @objc func explainQuery(_ sender: Any?) {
+        if let aggregation = selectedAggregation { return aggregation.explain() }
+        selectedCollection?.explain()
+    }
     @objc func clearQuery(_ sender: Any?) { selectedCollection?.clearQuery() }
 
     @objc func setPageSize(_ sender: Any?) {

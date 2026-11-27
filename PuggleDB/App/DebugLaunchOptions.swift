@@ -71,7 +71,35 @@ enum DebugLaunchOptions {
             SavedConnection(mongoDB: profile("Pug Shop (production)", "db.pugshop.example", .red, readOnly: true)),
             SavedConnection(mongoDB: profile("Analytics", "analytics.example", .purple, port: 27018), folderID: folder.id),
         ])
-        return AppModel(store: nil, secrets: MemorySecretStore(), connector: connector, defaults: sampleDefaults, initialLibrary: library)
+        return AppModel(store: nil, secrets: MemorySecretStore(), connector: connector, defaults: sampleDefaults, initialLibrary: library,
+                        queries: sampleQueries(connection: library.connections[0]))
+    }
+
+    /// A few saved queries and some history on the sample connection, kept in memory only.
+    private static func sampleQueries(connection: SavedConnection) -> QueryLibraryModel {
+        let model = QueryLibraryModel(libraryStore: nil, historyStore: nil)
+        func target(_ database: String, _ collection: String? = nil) -> QueryTarget {
+            QueryTarget(connectionID: connection.id, connectionName: connection.name, database: database, collection: collection)
+        }
+        model.edit { library in
+            let reports = library.addFolder(named: "Reports")
+            let clinic = library.addFolder(named: "Pet Clinic")
+            library.save(SavedQuery(name: "Gold and Platinum customers", body: .find(QueryText(filter: #"{ "loyalty.tier": { $in: ["Gold", "Platinum"] } }"#,
+                                                                                                sort: #"{ "loyalty.points": -1 }"#)),
+                                    target: target("shop", "customers")))
+            library.save(SavedQuery(name: "Revenue by month", folderID: reports.id, body: .aggregation(AggregationQuery(stages: [
+                PipelineStage(operatorName: "$match", body: "{\n  status: \"delivered\"\n}"),
+                PipelineStage(operatorName: "$group", body: "{\n  _id: { $dateToString: { format: \"%Y-%m\", date: \"$orderedAt\" } },\n  revenue: { $sum: \"$total\" },\n  orders: { $sum: 1 }\n}"),
+                PipelineStage(operatorName: "$sort", body: "{\n  _id: 1\n}"),
+            ])), target: target("shop", "orders")))
+            library.save(SavedQuery(name: "Pugs due a checkup", folderID: clinic.id, body: .find(QueryText(filter: #"{ breed: "Pug" }"#, sort: "{ name: 1 }")),
+                                    target: target("petclinic", "pets")))
+            library.save(SavedQuery(name: "Collection sizes", body: .script("db.getCollectionNames().forEach(name => {\n  print(name, db.getCollection(name).countDocuments())\n})"),
+                                    target: target("shop")))
+        }
+        model.record(.find(QueryText(filter: #"{ vip: true }"#)), target: target("shop", "customers"))
+        model.record(.find(QueryText(filter: #"{ "address.city": "Portland" }"#, sort: "{ createdAt: -1 }")), target: target("shop", "customers"))
+        return model
     }
 
     static func runIfRequested(_ delegate: AppDelegate) {
@@ -179,6 +207,29 @@ enum DebugLaunchOptions {
             }
             if defaults.bool(forKey: "DBUpdateDialog") { UpdateDialog.show(.update, model: model, over: window) }
             if defaults.bool(forKey: "DBIndexes") { controller.showIndexes(nil) }
+            if let pipeline = rawArgument("DBAggregate") {
+                let query = (try? AggregationQuery.parse(pipeline).query) ?? AggregationQuery()
+                if let aggregation = app.workspace.openAggregation(namespace, in: open, query: query) {
+                    if let stage = Int(defaults.string(forKey: "DBStage") ?? ""), aggregation.query.stages.indices.contains(stage - 1) {
+                        aggregation.selectedStageID = aggregation.query.stages[stage - 1].id
+                        aggregation.runSelectedStage()
+                    } else {
+                        aggregation.run()
+                    }
+                    switch defaults.string(forKey: "DBPane") {
+                    case "code": aggregation.lowerPane = .queryCode
+                    case "explain": aggregation.explain()
+                    default: break
+                    }
+                }
+            }
+            if let script = rawArgument("DBShell") {
+                let shell = app.workspace.openShell(in: open, database: namespace.database, script: script.replacingOccurrences(of: "\\n", with: "\n"))
+                if defaults.bool(forKey: "DBRunScript") { shell?.runScript() }
+            }
+            if defaults.string(forKey: "DBPane") == "code", app.workspace.selectedTab?.collection === model { model.lowerTab = .queryCode }
+            if defaults.bool(forKey: "DBQueries") { QueryManagerWindowController.show(app) }
+            if defaults.bool(forKey: "DBSaveQuery") { controller.saveQuery(nil) }
         }
     }
 

@@ -11,12 +11,15 @@ final class AppModel {
     let settings: AppSettings
     /// The connection tree and the tabs: what the main window shows.
     let workspace: WorkspaceModel
+    /// Saved queries (finds, aggregations, shell scripts) and the history of what ran.
+    let queries: QueryLibraryModel
 
     init(store: ConnectionLibraryStore?, secrets: any SecretStore, connector: any MongoConnector, defaults: UserDefaults,
-         initialLibrary: ConnectionLibrary = ConnectionLibrary()) {
+         initialLibrary: ConnectionLibrary = ConnectionLibrary(), queries: QueryLibraryModel? = nil) {
         library = LibraryModel(store: store, secrets: secrets, initial: initialLibrary)
         self.connector = connector
         settings = AppSettings(defaults: defaults)
+        self.queries = queries ?? QueryLibraryModel(libraryStore: nil, historyStore: nil)
         workspace = WorkspaceModel()
         workspace.app = self
     }
@@ -24,6 +27,7 @@ final class AppModel {
     /// Closes every connection, as PuggleDB quits.
     func disconnectAll() {
         for connection in workspace.connections { connection.disconnect() }
+        queries.flush()
     }
 
     /// The real servers: MongoDB over the network, with the system's DNS for `mongodb+srv` connections.

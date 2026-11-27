@@ -368,6 +368,7 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
         switch item.kind {
         case .connection(let id):
             addRefresh()
+            add("Open Shell", #selector(W.openShell(_:)), symbol: "terminal")
             add("Add Database…", #selector(W.addDatabase(_:)), symbol: "cylinder")
             menu.addItem(.separator())
             add("Edit Connection…", #selector(W.editSelectedConnection(_:)), symbol: "pencil")
@@ -378,6 +379,7 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
             add("Disconnect", #selector(W.disconnectSelected(_:)), symbol: "eject")
         case .database(_, let name), .folder(_, let name, _):
             addRefresh()
+            add("Open Shell", #selector(W.openShell(_:)), symbol: "terminal")
             add("Add Collection…", #selector(W.addCollection(_:)), symbol: "plus.rectangle")
             add("Add View…", #selector(W.addView(_:)), symbol: "eye")
             menu.addItem(.separator())
@@ -386,6 +388,8 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
             add("Drop Database…", #selector(W.dropDatabase(_:)), symbol: "trash")
         case .collection(_, let namespace, let info):
             add("Open in New Tab", #selector(W.openSelectedCollection(_:)), symbol: "macwindow.badge.plus")
+            add("Open Aggregation Editor", #selector(W.openAggregationEditor(_:)), symbol: "square.stack.3d.up")
+            add("Open Shell", #selector(W.openShell(_:)), symbol: "terminal")
             add("Insert Document…", #selector(W.insertDocumentIntoSelectedCollection(_:)), symbol: "plus.rectangle.on.rectangle")
             menu.addItem(.separator())
             if info.kind != .view {

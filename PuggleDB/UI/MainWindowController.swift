@@ -86,11 +86,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         static let collection = NSToolbarItem.Identifier("OpenCollection")
         static let builder = NSToolbarItem.Identifier("QueryBuilder")
         static let insert = NSToolbarItem.Identifier("InsertDocument")
+        static let aggregate = NSToolbarItem.Identifier("Aggregate")
+        static let shell = NSToolbarItem.Identifier("Shell")
+        static let savedQueries = NSToolbarItem.Identifier("SavedQueries")
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Item.connect, .sidebarTrackingSeparator, Item.disconnect, Item.collection, Item.refresh, .flexibleSpace,
-         Item.insert, Item.builder]
+        [Item.connect, .sidebarTrackingSeparator, Item.disconnect, Item.collection, Item.aggregate, Item.shell, Item.refresh, .flexibleSpace,
+         Item.savedQueries, Item.insert, Item.builder]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -110,6 +113,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return button(identifier, "Collection", "tablecells", "Open the Selected Collection in a New Tab (⌘T)", #selector(openSelectedCollection(_:)))
         case Item.insert:
             return button(identifier, "Insert", "plus.rectangle.on.rectangle", "Insert Document (⌘D)", #selector(insertDocument(_:)))
+        case Item.aggregate:
+            return button(identifier, "Aggregate", "square.stack.3d.up", "Open the Aggregation Editor on the Selected Collection (⇧⌘A)",
+                          #selector(openAggregationEditor(_:)))
+        case Item.shell:
+            return button(identifier, "Shell", "terminal", "Open a Shell on the Selected Connection (⌘L)", #selector(openShell(_:)))
+        case Item.savedQueries:
+            return button(identifier, "Queries", "bookmark", "Saved Queries (⌘O)", #selector(showSavedQueries(_:)))
         case Item.builder:
             return button(identifier, "Query Builder", "rectangle.righthalf.inset.filled", "Show or Hide the Visual Query Builder (⌘B)",
                           #selector(toggleQueryBuilder(_:)))
@@ -141,6 +151,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if action == #selector(toggleQueryBuilder(_:)) {
             menuItem.title = selectedCollection?.showsBuilder == true ? "Hide Visual Query Builder" : "Show Visual Query Builder"
         }
+        if action == #selector(runQuery(_:)) {
+            menuItem.title = selectedShell != nil ? "Run Statement" : selectedAggregation != nil ? "Run Pipeline" : "Run Query"
+        }
         if action == #selector(disconnectSelected(_:)) {
             let name = selectedConnection?.name
             menuItem.title = name.map { "Disconnect “\($0)”" } ?? "Disconnect"
@@ -152,6 +165,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     private func canPerform(_ action: Selector) -> Bool {
+        if let allowed = canPerformToolCommand(action) { return allowed }
         if let allowed = canPerformCatalogCommand(action) { return allowed }
         let workspace = app.workspace
         switch action {
@@ -163,12 +177,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return workspace.treeSelection?.openableNamespace != nil && selectedConnection?.session != nil
         case #selector(insertDocument(_:)):
             return selectedCollection.map { !$0.isReadOnly } ?? false
-        case #selector(toggleQueryBuilder(_:)), #selector(runQuery(_:)), #selector(showTable(_:)), #selector(showTree(_:)),
+        case #selector(runQuery(_:)):
+            return selectedCollection != nil || selectedAggregation != nil || selectedShell.map { !$0.isRunning } == true
+        case #selector(toggleQueryBuilder(_:)), #selector(showTable(_:)), #selector(showTree(_:)),
              #selector(showJSON(_:)), #selector(countDocuments(_:)), #selector(nextPage(_:)), #selector(previousPage(_:)),
              #selector(firstPage(_:)), #selector(lastPage(_:)):
             return selectedCollection != nil
         case #selector(stopQuery(_:)):
-            return selectedCollection?.isRunning == true
+            return selectedCollection?.isRunning == true || selectedShell?.isRunning == true
+                || selectedAggregation.map { [$0.output, $0.stageInput, $0.stageOutput].contains { $0.isRunning } } == true
         case #selector(closeTab(_:)):
             return workspace.selectedTab != nil
         case #selector(showNextTab(_:)), #selector(showPreviousTab(_:)):
@@ -246,8 +263,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         model.showsBuilder.toggle()
     }
 
-    @objc func runQuery(_ sender: Any?) { selectedCollection?.run() }
-    @objc func stopQuery(_ sender: Any?) { selectedCollection?.stop() }
+    @objc func runQuery(_ sender: Any?) {
+        if let shell = selectedShell { return shell.runStatement(selection: shell.editorSelection) }
+        if let aggregation = selectedAggregation { return aggregation.run() }
+        selectedCollection?.run()
+    }
+
+    @objc func stopQuery(_ sender: Any?) {
+        selectedShell?.stop()
+        selectedAggregation?.stop()
+        selectedCollection?.stop()
+    }
     @objc func countDocuments(_ sender: Any?) { selectedCollection?.countDocuments() }
     @objc func nextPage(_ sender: Any?) { selectedCollection?.nextPage() }
     @objc func previousPage(_ sender: Any?) { selectedCollection?.previousPage() }

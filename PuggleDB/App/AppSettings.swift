@@ -55,6 +55,7 @@ final class AppSettings {
             Key.runsQueryOnOpen: true,
             Key.confirmsDeletes: true,
             Key.queryTimeoutSeconds: 60,
+            Key.queryCodeLanguage: QueryCodeLanguage.javascript.rawValue,
         ])
         showsConnectionManagerAtLaunch = defaults.bool(forKey: Key.showsConnectionManagerAtLaunch)
         defaultResultView = ResultView(rawValue: defaults.string(forKey: Key.defaultResultView) ?? "") ?? .tree
@@ -64,6 +65,7 @@ final class AppSettings {
         runsQueryOnOpen = defaults.bool(forKey: Key.runsQueryOnOpen)
         confirmsDeletes = defaults.bool(forKey: Key.confirmsDeletes)
         queryTimeoutSeconds = defaults.integer(forKey: Key.queryTimeoutSeconds)
+        queryCodeLanguage = QueryCodeLanguage(rawValue: defaults.string(forKey: Key.queryCodeLanguage) ?? "") ?? .javascript
     }
 
     private enum Key {
@@ -75,6 +77,7 @@ final class AppSettings {
         static let runsQueryOnOpen = "RunsQueryOnOpen"
         static let confirmsDeletes = "ConfirmsDeletes"
         static let queryTimeoutSeconds = "QueryTimeoutSeconds"
+        static let queryCodeLanguage = "QueryCodeLanguage"
     }
 
     /// Opens the Connection Manager when PuggleDB opens.
@@ -114,5 +117,10 @@ final class AppSettings {
     /// How long a query may run on the server before it gives up (`maxTimeMS`); 0 for no limit.
     var queryTimeoutSeconds: Int {
         didSet { defaults.set(queryTimeoutSeconds, forKey: Key.queryTimeoutSeconds) }
+    }
+
+    /// The language Query Code was last shown in.
+    var queryCodeLanguage: QueryCodeLanguage {
+        didSet { defaults.set(queryCodeLanguage.rawValue, forKey: Key.queryCodeLanguage) }
     }
 }

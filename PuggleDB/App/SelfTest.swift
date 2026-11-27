@@ -330,6 +330,118 @@ enum SelfTest {
         let parsed = try? ConnectionDraft(parsing: "mongodb+srv://pug:pw@cluster0.example.net/shop?replicaSet=rs0", library: app.library)
         check("a pasted connection string fills in the settings", parsed?.serverType == .srv && parsed?.password == "pw" && parsed?.srvHost == "cluster0.example.net")
 
+        // MARK: The query history
+        check("running a query records it in the history",
+              app.queries.history.entries(kind: .find, database: "shop", collection: "customers").contains { $0.body == .find(QueryText(filter: #"{ "address.city": "Portland" }"#)) })
+
+        // MARK: Query Code
+        model.query = QueryText(filter: "{ vip: true }", sort: "{ email: 1 }")
+        if let input = model.queryCodeInput {
+            let python = QueryCode.generate(input, language: .python, connectionString: ConnectionString.format(open.profile))
+            check("Query Code writes the tab's query as a program", python.contains("pymongo") && python.contains("\"customers\"") && python.contains("True"), python)
+            let shell = QueryCode.generate(input, language: .shell)
+            check("Query Code's shell statement reads back as the same query",
+                  shell.contains("db.getCollection(\"customers\").find(") && shell.contains("vip: true"), shell)
+        } else {
+            check("Query Code writes the tab's query as a program", false)
+        }
+        model.clearQuery()
+
+        // MARK: The aggregation editor
+        let orders = CollectionNamespace(database: "shop", collection: "orders")
+        if let aggregation = workspace.openAggregation(orders, in: open, query: try? AggregationQuery.parse(
+            #"[{ $match: { status: { $ne: "cancelled" } } }, { $group: { _id: "$status", orders: { $sum: 1 } } }, { $sort: { orders: -1 } }]"#).query) {
+            check("the aggregation editor opens in its own tab", workspace.selectedTab?.aggregation === aggregation && aggregation.query.stages.count == 3)
+            aggregation.run()
+            let ranQuery = aggregation.query
+            _ = await waitFor { aggregation.output.page != nil && !aggregation.output.isRunning }
+            let groups = aggregation.output.documents
+            let counts = groups.compactMap { $0["orders"]?.exactInteger }
+            check("running the pipeline shows its output", !groups.isEmpty && counts == counts.sorted(by: >), aggregation.output.runError ?? "\(groups.count) groups")
+            check("the pipeline's output can't be edited", aggregation.output.isReadOnly)
+            aggregation.selectedStageID = aggregation.query.stages[1].id
+            aggregation.runSelectedStage()
+            _ = await waitFor { aggregation.stageInput.page != nil && aggregation.stageOutput.page != nil && !aggregation.stageInput.isRunning && !aggregation.stageOutput.isRunning }
+            check("a stage's input is the documents before it, its output what it makes",
+                  aggregation.stageInput.documents.first?["status"] != nil && aggregation.stageOutput.documents.count == groups.count,
+                  "\(aggregation.stageInput.documents.count) in, \(aggregation.stageOutput.documents.count) out")
+            aggregation.updateStage(aggregation.query.stages[1].id) { $0.isEnabled = false }
+            check("a switched-off stage is left out of the pipeline", (try? aggregation.query.pipeline().count) == 2)
+            aggregation.updateStage(aggregation.query.stages[1].id) { $0.isEnabled = true }
+            aggregation.updateStage(aggregation.query.stages[2].id) { $0.body = "{ orders: }" }
+            aggregation.run()
+            check("a stage that doesn't read stops the run and says which", aggregation.runProblem?.hasPrefix("Stage 3") == true, aggregation.runProblem ?? "")
+            aggregation.updateStage(aggregation.query.stages[2].id) { $0.body = "{ orders: -1 }" }
+            aggregation.explain()
+            _ = await waitFor { aggregation.output.explanation != nil || aggregation.output.explainError != nil }
+            let aggregationPlan = ExplainPlan(aggregation.output.explanation ?? [:])
+            check("Explain shows the pipeline's plan", !aggregationPlan.stages.isEmpty, aggregation.output.explainError ?? "")
+            check("running a pipeline records it in the history",
+                  app.queries.history.entries(kind: .aggregation, collection: "orders").first?.body == .aggregation(ranQuery))
+            aggregation.addStage(StageOperators.named("$limit")!)
+            check("a new stage starts from its operator's template", aggregation.selectedStage?.operatorName == "$limit" && aggregation.selectedStage?.body == "10")
+            // A pipeline that writes, run as the editor's output runs it once confirmed.
+            aggregation.output.run(pipeline: [["$match": .document(["status": .string("paid")])], ["$out": .string("selftest_paid")]], options: AggregateOptions())
+            _ = await waitFor { !aggregation.output.isRunning }
+            let written = (try? await open.session?.count(of: CollectionNamespace(database: "shop", collection: "selftest_paid"), spec: QuerySpec())) ?? -1
+            check("a pipeline ending in $out writes its results and shows none", aggregation.output.documents.isEmpty && written > 0, "\(written) written")
+            workspace.closeTab(workspace.selectedTab?.id ?? UUID())
+        } else {
+            check("the aggregation editor opens in its own tab", false)
+        }
+
+        // MARK: The shell
+        if let shell = workspace.openShell(in: open, database: "shop") {
+            check("a shell opens in its own tab", workspace.selectedTab?.shell === shell && shell.database == "shop")
+            shell.script = "use petclinic\nprint(\"pets:\", db.pets.countDocuments())\ndb.pets.find({ species: \"dog\" }).sort({ name: 1 })"
+            shell.runScript()
+            _ = await waitFor(10) { !shell.isRunning && shell.output.contains { $0.kind == .info && $0.text.hasPrefix("Done") } }
+            check("use changes the shell's database", shell.database == "petclinic", shell.database)
+            check("what a script prints shows in its output", shell.output.contains { $0.text.hasPrefix("pets: ") },
+                  shell.output.map(\.text).joined(separator: " | "))
+            if let result = shell.results.first?.model {
+                _ = await waitFor { result.page != nil && !result.isRunning }
+                let species = Set(result.documents.compactMap { $0["species"]?.stringValue })
+                let names = result.documents.compactMap { $0["name"]?.stringValue }
+                check("a find shows as a result to page through, sorted as asked",
+                      species == ["dog"] && names == names.sorted() && !result.isReadOnly, result.runError ?? "\(result.documents.count) documents")
+            } else {
+                check("a find shows as a result to page through, sorted as asked", false, shell.output.map(\.text).joined(separator: " | "))
+            }
+            shell.script = "6 * 7\nprint(\"second\")"
+            shell.runStatement(selection: NSRange(location: 1, length: 0))
+            _ = await waitFor(5) { !shell.isRunning && shell.output.last?.kind == .info }
+            check("Run runs only the statement at the cursor", shell.output.contains { $0.text == "42" } && !shell.output.contains { $0.text == "second" },
+                  shell.output.suffix(3).map(\.text).joined(separator: " | "))
+            shell.script = "db.pets.find({ $nope: 1 }).toArray()"
+            shell.runScript()
+            _ = await waitFor(5) { !shell.isRunning && shell.output.last?.kind == .info }
+            check("a server's error shows in the output, with its line", shell.output.contains { $0.kind == .error && $0.text.hasPrefix("Line 1:") },
+                  shell.output.suffix(3).map(\.text).joined(separator: " | "))
+            shell.script = "while (true) {}"
+            shell.runScript()
+            try? await Task.sleep(for: .milliseconds(300))
+            shell.stop()
+            let stopped = await waitFor(5) { !shell.isRunning }
+            check("Stop stops a script that never ends", stopped && shell.output.contains { $0.text == "Stopped." },
+                  shell.output.suffix(3).map(\.text).joined(separator: " | "))
+            check("running a script records it in the history", app.queries.history.entries(kind: .script).first?.body == .script("while (true) {}"))
+            workspace.closeTab(workspace.selectedTab?.id ?? UUID())
+        } else {
+            check("a shell opens in its own tab", false)
+        }
+
+        // MARK: Saved queries
+        let savedQuery = SavedQuery(name: "Self-Test VIPs", body: .find(QueryText(filter: "{ vip: true }")),
+                               target: QueryTarget(connectionID: open.id, connectionName: open.name, database: "shop", collection: "customers"))
+        app.queries.save(savedQuery)
+        check("a query is saved in the library", app.queries.library[savedQuery.id]?.name == "Self-Test VIPs")
+        check("loading a saved query reports no problem", workspace.load(savedQuery) == nil)
+        _ = await waitFor { workspace.selectedTab?.collection?.query.filter == "{ vip: true }" && workspace.selectedTab?.collection?.isRunning == false }
+        check("loading it opens its collection with its query", workspace.selectedTab?.collection?.query.filter == "{ vip: true }"
+              && workspace.selectedTab?.collection?.documents.allSatisfy { $0["vip"] == .bool(true) } == true)
+        app.queries.edit { $0.remove([savedQuery.id]) }
+
         // MARK: A link while the Connection Manager is open
         if let window = controller.window {
             ConnectionManager.show(app: app, over: window)
