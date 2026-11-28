@@ -17,3 +17,7 @@ scanner that reports them can be told they're test data. The encrypted ones' pas
 certificate for localhost, and `client.p12`, a client certificate for the user certuser (both open with the password
 `puggle` and are named `puggledb-test-key`). `signatures/` holds certificates signed with each signature algorithm, whose
 hashes channel binding uses. Like the SSH keys, they unlock nothing anywhere.
+
+`PostgresExplain/` holds plans PostgreSQL 17 wrote for `EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS)`, which the EXPLAIN
+tests read: scans, every kind of join, aggregates, sorts, window functions, CTEs, InitPlans and SubPlans, parallel
+workers, JIT and triggers. `queries.sql` has the tables they ran on and the query behind each file.

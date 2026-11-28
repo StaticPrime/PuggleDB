@@ -1,0 +1,487 @@
+import Foundation
+import Testing
+@testable import PuggleDBKit
+
+/// Writing DDL from catalog rows: what each part of a definition becomes, from canned rows (the live suite checks the
+/// same against a server).
+@Suite("PostgreSQL DDL")
+struct PGDDLTests {
+    private static func session(version: Int = 170_002, _ answers: [String: PGResult]) -> FakePostgresSession {
+        FakePostgresSession(version: version, respond: { sql, _, _ in [answers[sql] ?? PGResult()] })
+    }
+
+    private static let relationColumns = [
+        "oid", "schema", "name", "kind", "persistence", "owner", "options", "tablespace", "access_method", "partition_key", "partition_bound",
+        "partition_parent", "inherits", "of_type", "row_security", "force_row_security", "replica_identity", "replica_index", "view_definition",
+        "populated", "foreign_server", "foreign_options", "comment",
+    ]
+
+    private static let columnColumns = ["position", "name", "type", "not_null", "default_expression", "identity", "generated", "is_local",
+                                        "inherited_count", "collation", "foreign_options", "comment"]
+
+    private static let sequenceColumns = ["column", "dependency", "schema", "name", "type", "start", "increment", "minimum", "maximum", "cache",
+                                          "cycle", "owner", "comment"]
+
+    @Test("A table: serial sequences first, columns with identity options, generation and collations, constraints inline or after, and the rest")
+    func table() async throws {
+        let session = Self.session([
+            PGDDLSQL.relation(version: 170_002): .rows(Self.relationColumns, [[
+                "300", "Sales", "Order Lines", "r", "u", "pug", "{fillfactor=70}", nil, "heap", nil, nil, nil, "{}", nil, "t", "f", "i",
+                "\"Lines Key\"", nil, "t", nil, nil, "It's a table",
+            ]]),
+            PGDDLSQL.columns: .rows(Self.columnColumns, [
+                ["1", "id", "integer", "t", "nextval('\"Sales\".\"Order Lines_id_seq\"'::regclass)", "", "", "t", "0", nil, nil, nil],
+                ["2", "Line No", "bigint", "t", nil, "d", "", "t", "0", nil, nil, "The line"],
+                ["3", "total", "numeric(12,2)", "f", "(a * b)", "", "s", "t", "0", nil, nil, nil],
+                ["4", "code", "text", "f", nil, "", "", "t", "0", "pg_catalog.\"C\"", nil, nil],
+            ]),
+            PGDDLSQL.ownedSequences: .rows(Self.sequenceColumns, [
+                ["id", "a", "Sales", "Order Lines_id_seq", "integer", "1", "1", "1", "2147483647", "1", "f", "pug", "Ids"],
+                ["Line No", "i", "Sales", "line_numbers", "bigint", "100", "5", "1", "9223372036854775807", "2", "f", "pug", nil],
+            ]),
+            PGDDLSQL.constraints: .rows(["name", "kind", "definition", "validated", "is_local", "from_parent", "comment"], [
+                ["Order Lines_pkey", "p", "PRIMARY KEY (id)", "t", "t", "f", nil],
+                ["short", "c", "CHECK ((length(code) < 9)) NOT VALID", "f", "t", "f", "Short codes"],
+                ["inherited", "c", "CHECK ((id > 0))", "t", "f", "f", nil],
+                ["code_not_null", "n", "NOT NULL code", "t", "t", "f", nil],
+            ]),
+            PGDDLSQL.indexes: .rows(["name", "kind", "definition", "from_constraint", "from_parent", "clustered", "comment"], [
+                ["Order Lines_pkey", "i", "CREATE UNIQUE INDEX \"Order Lines_pkey\" ON \"Sales\".\"Order Lines\" USING btree (id)", "t", "f", "f", nil],
+                ["by_code", "i", "CREATE INDEX by_code ON \"Sales\".\"Order Lines\" USING btree (code)", "f", "f", "t", "Codes"],
+            ]),
+            PGDDLSQL.triggers(version: 170_002): .rows(["name", "definition", "enabled", "from_parent", "comment"], [
+                ["Stamp", "CREATE TRIGGER \"Stamp\" BEFORE UPDATE ON \"Sales\".\"Order Lines\" FOR EACH ROW EXECUTE FUNCTION \"Sales\".stamp()", "D", "f",
+                 "Stamps"],
+                ["copied", "CREATE TRIGGER copied …", "O", "t", nil],
+            ]),
+            PGDDLSQL.policies: .rows(["name", "permissive", "command", "roles", "using_expression", "check_expression", "comment"], [
+                ["mine", "f", "r", "{alice,\"\\\"Bob B\\\"\"}", "(owner = CURRENT_USER)", nil, nil],
+                ["all", "t", "*", "{PUBLIC}", nil, "(true)", "Everyone"],
+            ]),
+        ])
+        let ddl = try await PostgresDDL.definition(of: .relation(PGRelationRef(database: "db", schema: "Sales", name: "Order Lines")), session: session)
+        #expect(ddl == """
+            CREATE SEQUENCE "Sales"."Order Lines_id_seq"
+                AS integer
+                START WITH 1
+                INCREMENT BY 1
+                NO MINVALUE
+                NO MAXVALUE
+                CACHE 1;
+
+            CREATE UNLOGGED TABLE "Sales"."Order Lines" (
+                id integer DEFAULT nextval('"Sales"."Order Lines_id_seq"'::regclass) NOT NULL,
+                "Line No" bigint GENERATED BY DEFAULT AS IDENTITY (SEQUENCE NAME "Sales".line_numbers START WITH 100 INCREMENT BY 5 CACHE 2) NOT NULL,
+                total numeric(12,2) GENERATED ALWAYS AS ((a * b)) STORED,
+                code text COLLATE pg_catalog."C",
+                CONSTRAINT "Order Lines_pkey" PRIMARY KEY (id)
+            )
+            WITH (fillfactor='70');
+
+            ALTER TABLE "Sales"."Order Lines" OWNER TO pug;
+
+            ALTER TABLE ONLY "Sales"."Order Lines" ADD CONSTRAINT short CHECK ((length(code) < 9)) NOT VALID;
+            ALTER SEQUENCE "Sales"."Order Lines_id_seq" OWNED BY "Sales"."Order Lines".id;
+
+            CREATE INDEX by_code ON "Sales"."Order Lines" USING btree (code);
+            ALTER TABLE "Sales"."Order Lines" CLUSTER ON by_code;
+
+            CREATE TRIGGER "Stamp" BEFORE UPDATE ON "Sales"."Order Lines" FOR EACH ROW EXECUTE FUNCTION "Sales".stamp();
+            ALTER TABLE "Sales"."Order Lines" DISABLE TRIGGER "Stamp";
+
+            ALTER TABLE "Sales"."Order Lines" ENABLE ROW LEVEL SECURITY;
+            CREATE POLICY mine ON "Sales"."Order Lines" AS RESTRICTIVE FOR SELECT TO alice, "Bob B" USING ((owner = CURRENT_USER));
+            CREATE POLICY "all" ON "Sales"."Order Lines" WITH CHECK ((true));
+            ALTER TABLE "Sales"."Order Lines" REPLICA IDENTITY USING INDEX "Lines Key";
+
+            COMMENT ON TABLE "Sales"."Order Lines" IS 'It''s a table';
+            COMMENT ON COLUMN "Sales"."Order Lines"."Line No" IS 'The line';
+            COMMENT ON SEQUENCE "Sales"."Order Lines_id_seq" IS 'Ids';
+            COMMENT ON CONSTRAINT short ON "Sales"."Order Lines" IS 'Short codes';
+            COMMENT ON INDEX "Sales".by_code IS 'Codes';
+            COMMENT ON TRIGGER "Stamp" ON "Sales"."Order Lines" IS 'Stamps';
+            COMMENT ON POLICY "all" ON "Sales"."Order Lines" IS 'Everyone';
+
+            """)
+        // Read in one read-only transaction with no search path, then ended.
+        #expect(session.executed.first?.sql == "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL search_path = ''")
+        #expect(session.executed.last?.sql == "COMMIT")
+        #expect(session.executed[1].parameters == ["\"Sales\".\"Order Lines\""])
+    }
+
+    @Test("Partitions: PARTITION OF their parent with their bounds, constraints of their own after, a partitioned table's indexes reaching them")
+    func partitions() async throws {
+        let session = Self.session([
+            PGDDLSQL.relation(version: 170_002): .rows(Self.relationColumns, [[
+                "301", "public", "events_2026", "p", "p", "pug", nil, nil, nil, "RANGE (day)",
+                "FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')", "public.events", "{}", nil, "f", "f", "d", nil, nil, "t", nil, nil, nil,
+            ]]),
+            PGDDLSQL.columns: .rows(Self.columnColumns, [["1", "day", "date", "t", nil, "", "", "f", "1", nil, nil, nil]]),
+            PGDDLSQL.constraints: .rows(["name", "kind", "definition", "validated", "is_local", "from_parent", "comment"], [
+                ["events_2026_pkey", "p", "PRIMARY KEY (day)", "t", "f", "t", nil],
+                ["own_check", "c", "CHECK ((day > '2025-12-31'::date))", "t", "t", "f", nil],
+            ]),
+            PGDDLSQL.indexes: .rows(["name", "kind", "definition", "from_constraint", "from_parent", "clustered", "comment"], [
+                ["events_2026_day_idx", "I", "CREATE INDEX events_2026_day_idx ON ONLY public.events_2026 USING btree (day)", "f", "t", "f", nil],
+                ["events_2026_extra", "I", "CREATE INDEX events_2026_extra ON ONLY public.events_2026 USING btree (day DESC)", "f", "f", "f", nil],
+            ]),
+        ])
+        let ddl = try await PostgresDDL.definition(of: .relation(PGRelationRef(database: "db", schema: "public", name: "events_2026")), session: session)
+        #expect(ddl == """
+            CREATE TABLE public.events_2026 PARTITION OF public.events
+            FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')
+            PARTITION BY RANGE (day);
+
+            ALTER TABLE public.events_2026 OWNER TO pug;
+
+            ALTER TABLE ONLY public.events_2026 ADD CONSTRAINT own_check CHECK ((day > '2025-12-31'::date));
+
+            CREATE INDEX events_2026_extra ON public.events_2026 USING btree (day DESC);
+
+            """)
+    }
+
+    @Test("Views: options, the check option, column defaults and comments; materialized views with their data and indexes")
+    func views() async throws {
+        let session = Self.session([
+            PGDDLSQL.relation(version: 170_002): .rows(Self.relationColumns, [[
+                "302", "public", "checked", "v", "p", "pug", "{security_barrier=true,check_option=cascaded}", nil, nil, nil, nil, nil, "{}", nil, "f",
+                "f", "n", nil, " SELECT t.a\n   FROM public.t\n  WHERE (t.a > 0);", "t", nil, nil, "Checked",
+            ]]),
+            PGDDLSQL.viewDefaults: .rows(["name", "default_expression"], [["a", "1"]]),
+            PGDDLSQL.columns: .rows(Self.columnColumns, [["1", "a", "integer", "f", nil, "", "", "t", "0", nil, nil, "The a"]]),
+        ])
+        let view = try await PostgresDDL.definition(of: .relation(PGRelationRef(database: "db", schema: "public", name: "checked")), session: session)
+        #expect(view == """
+            CREATE OR REPLACE VIEW public.checked WITH (security_barrier='true') AS
+             SELECT t.a
+               FROM public.t
+              WHERE (t.a > 0)
+              WITH CASCADED CHECK OPTION;
+
+            ALTER VIEW public.checked OWNER TO pug;
+
+            ALTER VIEW public.checked ALTER COLUMN a SET DEFAULT 1;
+
+            COMMENT ON VIEW public.checked IS 'Checked';
+            COMMENT ON COLUMN public.checked.a IS 'The a';
+
+            """)
+
+        let materialized = Self.session([
+            PGDDLSQL.relation(version: 170_002): .rows(Self.relationColumns, [[
+                "303", "analytics", "daily", "m", "p", "pug", nil, nil, "heap", nil, nil, nil, "{}", nil, "f", "f", "d", nil, " SELECT 1 AS one;",
+                "f", nil, nil, nil,
+            ]]),
+            PGDDLSQL.indexes: .rows(["name", "kind", "definition", "from_constraint", "from_parent", "clustered", "comment"], [
+                ["daily_one", "i", "CREATE UNIQUE INDEX daily_one ON analytics.daily USING btree (one)", "f", "f", "f", "One a day"],
+            ]),
+        ])
+        let daily = try await PostgresDDL.definition(of: .relation(PGRelationRef(database: "db", schema: "analytics", name: "daily")), session: materialized)
+        #expect(daily == """
+            CREATE MATERIALIZED VIEW analytics.daily AS
+             SELECT 1 AS one
+              WITH NO DATA;
+
+            ALTER MATERIALIZED VIEW analytics.daily OWNER TO pug;
+
+            CREATE UNIQUE INDEX daily_one ON analytics.daily USING btree (one);
+
+            COMMENT ON INDEX analytics.daily_one IS 'One a day';
+
+            """)
+    }
+
+    private static let standaloneSequenceColumns = ["schema", "name", "type", "start", "increment", "minimum", "maximum", "cache", "cycle", "owner",
+                                                    "comment", "dependency", "owner_table", "owner_column", "identity"]
+
+    @Test("Sequences write every option; an identity column's is the ALTER TABLE that makes it")
+    func sequences() async throws {
+        let relation: (String) -> PGResult = { name in
+            .rows(Self.relationColumns, [["304", "public", name, "S", "p", "pug", nil, nil, nil, nil, nil, nil, "{}", nil, "f", "f", "n", nil, nil, "t",
+                                          nil, nil, nil]])
+        }
+        let countdown = Self.session([
+            PGDDLSQL.relation(version: 170_002): relation("countdown"),
+            PGDDLSQL.sequence: .rows(Self.standaloneSequenceColumns, [
+                ["public", "countdown", "smallint", "-10", "-1", "-1000", "-1", "1", "t", "pug", "Down", nil, nil, nil, nil],
+            ]),
+        ])
+        #expect(try await PostgresDDL.definition(of: .relation(PGRelationRef(database: "db", schema: "public", name: "countdown")), session: countdown) == """
+            CREATE SEQUENCE public.countdown
+                AS smallint
+                START WITH -10
+                INCREMENT BY -1
+                MINVALUE -1000
+                NO MAXVALUE
+                CACHE 1
+                CYCLE;
+
+            ALTER SEQUENCE public.countdown OWNER TO pug;
+
+            COMMENT ON SEQUENCE public.countdown IS 'Down';
+
+            """)
+        let identity = Self.session([
+            PGDDLSQL.relation(version: 170_002): relation("t_id_seq"),
+            PGDDLSQL.sequence: .rows(Self.standaloneSequenceColumns, [
+                ["public", "t_id_seq", "integer", "1", "1", "1", "2147483647", "1", "f", "pug", nil, "i", "public.t", "id", "a"],
+            ]),
+        ])
+        #expect(try await PostgresDDL.definition(of: .relation(PGRelationRef(database: "db", schema: "public", name: "t_id_seq")), session: identity)
+                == "ALTER TABLE public.t ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME public.t_id_seq);\n")
+    }
+
+    @Test("Functions end with a semicolon and their owner; aggregates are written from their parts")
+    func functions() async throws {
+        let functionColumns = ["oid", "kind", "qualified_name", "identity_arguments", "arguments", "definition", "owner", "parallel", "comment"]
+        let procedure = Self.session([PGDDLSQL.function: .rows(functionColumns, [[
+            "400", "p", "public.award", "IN who integer", "IN who integer", "CREATE OR REPLACE PROCEDURE public.award(IN who integer)\n LANGUAGE sql\nAS $procedure$SELECT 1$procedure$\n",
+            "pug", "u", "Gives",
+        ]])])
+        #expect(try await PostgresDDL.definition(of: .function(database: "db", oid: 400), session: procedure) == """
+            CREATE OR REPLACE PROCEDURE public.award(IN who integer)
+             LANGUAGE sql
+            AS $procedure$SELECT 1$procedure$;
+
+            ALTER PROCEDURE public.award(IN who integer) OWNER TO pug;
+
+            COMMENT ON PROCEDURE public.award(IN who integer) IS 'Gives';
+
+            """)
+        let aggregate = Self.session([
+            PGDDLSQL.function: .rows(functionColumns, [["401", "a", "public.biggest", "integer", "integer", nil, "pug", "s", nil]]),
+            PGDDLSQL.aggregate: .rows(["kind", "transition", "state_type", "state_space", "final", "final_extra", "final_modify", "combine", "serialize",
+                                       "deserialize", "initial", "moving_transition", "moving_inverse", "moving_state_type", "moving_state_space",
+                                       "moving_final", "moving_final_extra", "moving_initial", "sort_operator"], [[
+                "n", "int4larger", "integer", "0", nil, "f", "r", "int4larger", nil, nil, nil, nil, nil, nil, "0", nil, "f", nil, "public.>(integer,integer)",
+            ]]),
+        ])
+        #expect(try await PostgresDDL.definition(of: .function(database: "db", oid: 401), session: aggregate) == """
+            CREATE AGGREGATE public.biggest(integer) (
+                SFUNC = int4larger,
+                STYPE = integer,
+                COMBINEFUNC = int4larger,
+                SORTOP = OPERATOR(public.>),
+                PARALLEL = SAFE
+            );
+
+            ALTER AGGREGATE public.biggest(integer) OWNER TO pug;
+
+            """)
+    }
+
+    private static let typeColumns = [
+        "oid", "kind", "qualified_name", "owner", "comment", "category", "element", "relation_kind", "is_array", "labels", "base_type", "not_null",
+        "default_value", "collation", "subtype", "subtype_opclass", "range_collation", "canonical", "subtype_diff", "multirange", "multirange_name",
+        "name", "schema", "input", "output", "receive", "send", "typmod_in", "typmod_out", "analyze", "length", "by_value", "alignment", "storage",
+        "preferred", "delimiter", "collatable", "element_type",
+    ]
+
+    private static func typeRow(_ values: [String: String?]) -> PGResult {
+        .rows(typeColumns, [typeColumns.map { values[$0] ?? nil }])
+    }
+
+    @Test("Types: enums with their labels quoted, ranges with what isn't the default, domains with named NOT NULL and checks not yet valid")
+    func types() async throws {
+        let mood = Self.session([PGDDLSQL.type(version: 170_002): Self.typeRow([
+            "oid": "500", "kind": "e", "qualified_name": "public.mood", "owner": "pug", "category": "E", "is_array": "f", "labels": "{\"it's\",ok}",
+        ])])
+        #expect(try await PostgresDDL.definition(of: .type(database: "db", oid: 500), session: mood) == """
+            CREATE TYPE public.mood AS ENUM ('it''s', 'ok');
+
+            ALTER TYPE public.mood OWNER TO pug;
+
+            """)
+        func range(_ name: String, multirange: String) -> FakePostgresSession {
+            Self.session([PGDDLSQL.type(version: 170_002): Self.typeRow([
+                "oid": "501", "kind": "r", "qualified_name": "public." + name, "owner": "pug", "category": "R", "is_array": "f",
+                "subtype": "double precision", "subtype_diff": "float8mi", "multirange": "public." + multirange, "multirange_name": multirange,
+                "name": name,
+            ])])
+        }
+        // The multirange the server would have named itself isn't written.
+        let floatRange = try await PostgresDDL.definition(of: .type(database: "db", oid: 501), session: range("float_range", multirange: "float_multirange"))
+        #expect(floatRange == """
+            CREATE TYPE public.float_range AS RANGE (
+                SUBTYPE = double precision,
+                SUBTYPE_DIFF = float8mi
+            );
+
+            ALTER TYPE public.float_range OWNER TO pug;
+
+            """)
+        let span = try await PostgresDDL.definition(of: .type(database: "db", oid: 501), session: range("span", multirange: "spans"))
+        #expect(span.contains("    SUBTYPE_DIFF = float8mi,\n    MULTIRANGE_TYPE_NAME = public.spans\n);"))
+        let amount = Self.session([
+            PGDDLSQL.type(version: 170_002): Self.typeRow([
+                "oid": "502", "kind": "d", "qualified_name": "public.amount", "owner": "pug", "category": "N", "is_array": "f",
+                "base_type": "numeric(12,2)", "not_null": "t", "default_value": "0", "comment": "Money",
+            ]),
+            PGDDLSQL.domainConstraints: .rows(["name", "kind", "definition", "validated", "comment"], [
+                ["amount_not_null", "n", "NOT NULL", "t", nil],
+                ["not_huge", "c", "CHECK ((VALUE < 100)) NOT VALID", "f", nil],
+                ["positive", "c", "CHECK ((VALUE >= 0))", "t", "Not below zero"],
+            ]),
+        ])
+        #expect(try await PostgresDDL.definition(of: .type(database: "db", oid: 502), session: amount) == """
+            CREATE DOMAIN public.amount AS numeric(12,2)
+                DEFAULT 0
+                CONSTRAINT amount_not_null NOT NULL
+                CONSTRAINT positive CHECK ((VALUE >= 0));
+
+            ALTER DOMAIN public.amount ADD CONSTRAINT not_huge CHECK ((VALUE < 100)) NOT VALID;
+
+            ALTER DOMAIN public.amount OWNER TO pug;
+
+            COMMENT ON DOMAIN public.amount IS 'Money';
+            COMMENT ON CONSTRAINT positive ON DOMAIN public.amount IS 'Not below zero';
+
+            """)
+        let array = Self.session([PGDDLSQL.type(version: 170_002): Self.typeRow([
+            "oid": "503", "kind": "b", "qualified_name": "public.mood[]", "owner": "pug", "category": "A", "is_array": "t",
+        ])])
+        await #expect(throws: PGError.self) { _ = try await PostgresDDL.definition(of: .type(database: "db", oid: 503), session: array) }
+        #expect(PGDDLWriter.defaultMultirangeName("price_range") == "price_multirange")
+        #expect(PGDDLWriter.defaultMultirangeName("span") == "span_multirange")
+    }
+
+    @Test("Roles carry attributes, memberships with their options, settings everywhere and per database, never a password")
+    func roles() async throws {
+        let session = Self.session([
+            PGDDLSQL.role: .rows(["oid", "name", "superuser", "inherit", "create_role", "create_database", "login", "replication", "bypass_rls",
+                                  "connection_limit", "valid_until", "comment"], [
+                ["10", "Ann Pug", "f", "t", "f", "t", "t", "f", "f", "3", "2030-01-01 00:00:00+00", "Our Ann"],
+            ]),
+            PGDDLSQL.memberships(version: 170_002): .rows(["role", "admin", "inherit", "set"], [
+                ["editors", "t", "t", "t"], ["readers", "f", "f", "f"],
+            ]),
+            PGDDLSQL.roleSettings: .rows(["database", "settings"], [
+                [nil, "{\"search_path=\\\"Sales Area\\\", public\",work_mem=64MB}"], ["shop", "{statement_timeout=5s}"],
+            ]),
+        ])
+        #expect(try await PostgresDDL.definition(of: .role("Ann Pug"), session: session) == """
+            CREATE ROLE "Ann Pug" WITH NOSUPERUSER CREATEDB NOCREATEROLE INHERIT LOGIN NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 3 VALID UNTIL '2030-01-01 00:00:00+00';
+
+            GRANT editors TO "Ann Pug" WITH ADMIN OPTION;
+            GRANT readers TO "Ann Pug" WITH INHERIT FALSE, SET FALSE;
+
+            ALTER ROLE "Ann Pug" SET search_path TO 'Sales Area', 'public';
+            ALTER ROLE "Ann Pug" SET work_mem TO '64MB';
+            ALTER ROLE "Ann Pug" IN DATABASE shop SET statement_timeout TO '5s';
+
+            COMMENT ON ROLE "Ann Pug" IS 'Our Ann';
+
+            """)
+        #expect(session.executed.first?.database == "postgres")
+        #expect(PGDDLWriter.splitNameList("a, \"B, c\", \"say \"\"hi\"\"\"") == ["a", "B, c", "say \"hi\""])
+        #expect(PGDDLWriter.settingAssignment("search_path=") == "search_path TO ''")
+        #expect(PGDDLWriter.settingAssignment("DateStyle=ISO, MDY") == "DateStyle TO 'ISO, MDY'")
+    }
+
+    @Test("Databases are made from template0 with their encoding, locale provider, limits, settings and comment")
+    func databases() async throws {
+        let session = Self.session([PGDDLSQL.database(version: 170_002): .rows(
+            ["name", "owner", "encoding", "lc_collate", "lc_ctype", "locale_provider", "locale", "icu_rules", "is_template", "allow_connections",
+             "connection_limit", "tablespace", "comment", "settings"],
+            [["Pug Shop", "pug", "UTF8", "en_US.utf8", "en_US.utf8", "i", "en-US", nil, "f", "t", "7", "pg_default", "The shop", "{work_mem=16MB}"]])])
+        #expect(try await PostgresDDL.definition(of: .database("Pug Shop"), session: session) == """
+            CREATE DATABASE "Pug Shop" WITH
+                TEMPLATE = template0
+                ENCODING = 'UTF8'
+                LOCALE_PROVIDER = icu
+                ICU_LOCALE = 'en-US'
+                LC_COLLATE = 'en_US.utf8'
+                LC_CTYPE = 'en_US.utf8'
+                CONNECTION LIMIT = 7;
+
+            ALTER DATABASE "Pug Shop" OWNER TO pug;
+
+            ALTER DATABASE "Pug Shop" SET work_mem TO '16MB';
+
+            COMMENT ON DATABASE "Pug Shop" IS 'The shop';
+
+            """)
+        let old = Self.session(version: 120_022, [PGDDLSQL.database(version: 120_022): .rows(
+            ["name", "owner", "encoding", "lc_collate", "lc_ctype", "locale_provider", "locale", "icu_rules", "is_template", "allow_connections",
+             "connection_limit", "tablespace", "comment", "settings"],
+            [["shop", "pug", "UTF8", "C", "C", "c", nil, nil, "t", "f", "-1", "pg_default", nil, nil]])])
+        #expect(try await PostgresDDL.definition(of: .database("shop"), session: old) == """
+            CREATE DATABASE shop WITH
+                TEMPLATE = template0
+                ENCODING = 'UTF8'
+                LC_COLLATE = 'C'
+                LC_CTYPE = 'C'
+                IS_TEMPLATE = true
+                ALLOW_CONNECTIONS = false;
+
+            ALTER DATABASE shop OWNER TO pug;
+
+            """)
+    }
+
+    @Test("Schemas, extensions, indexes, triggers and constraints by name")
+    func smallObjects() async throws {
+        let table = PGRelationRef(database: "db", schema: "Sales", name: "orders")
+        let session = Self.session([
+            PGDDLSQL.schema: .rows(["name", "owner", "comment"], [["Sales", "pug", "Where sales go"]]),
+            PGDDLSQL.extensionNamed: .rows(["name", "version", "schema", "comment"], [["citext", "1.6", "public", nil]]),
+            PGDDLSQL.index: .rows(["oid", "kind", "definition", "clustered", "comment"], [
+                ["600", "I", "CREATE INDEX by_day ON ONLY \"Sales\".orders USING btree (day)", "t", "Days"],
+            ]),
+            PGDDLSQL.trigger: .rows(["name", "definition", "enabled", "comment"], [["audit", "CREATE TRIGGER audit AFTER INSERT ON …", "A", nil]]),
+            PGDDLSQL.constraint: .rows(["name", "definition", "comment"], [["fk", "FOREIGN KEY (a) REFERENCES \"Sales\".x(id) NOT VALID", nil]]),
+        ])
+        #expect(try await PostgresDDL.definition(of: .schema(database: "db", name: "Sales"), session: session) == """
+            CREATE SCHEMA "Sales" AUTHORIZATION pug;
+
+            COMMENT ON SCHEMA "Sales" IS 'Where sales go';
+
+            """)
+        #expect(try await PostgresDDL.definition(of: .extensionNamed(database: "db", name: "citext"), session: session)
+                == "CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA public VERSION '1.6';\n")
+        #expect(try await PostgresDDL.definition(of: .index(table, name: "by_day"), session: session) == """
+            CREATE INDEX by_day ON "Sales".orders USING btree (day);
+
+            ALTER TABLE "Sales".orders CLUSTER ON by_day;
+
+            COMMENT ON INDEX "Sales".by_day IS 'Days';
+
+            """)
+        #expect(try await PostgresDDL.definition(of: .trigger(table, name: "audit"), session: session) == """
+            CREATE TRIGGER audit AFTER INSERT ON …;
+            ALTER TABLE "Sales".orders ENABLE ALWAYS TRIGGER audit;
+
+            """)
+        #expect(try await PostgresDDL.definition(of: .constraint(table, name: "fk"), session: session)
+                == "ALTER TABLE \"Sales\".orders ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES \"Sales\".x(id) NOT VALID;\n")
+    }
+
+    @Test("A failure partway rolls the reading transaction back and throws; a missing object throws its SQLSTATE")
+    func failures() async throws {
+        struct Refused: Error {}
+        let failing = FakePostgresSession(respond: { sql, _, _ in
+            if sql == PGDDLSQL.columns { throw Refused() }
+            if sql == PGDDLSQL.relation(version: 170_002) {
+                return [.rows(Self.relationColumns, [["305", "public", "t", "r", "p", "pug", nil, nil, nil, nil, nil, nil, "{}", nil, "f", "f", "d", nil,
+                                                      nil, "t", nil, nil, nil]])]
+            }
+            return [PGResult()]
+        })
+        await #expect(throws: Refused.self) {
+            _ = try await PostgresDDL.definition(of: .relation(PGRelationRef(database: "db", schema: "public", name: "t")), session: failing)
+        }
+        #expect(failing.executed.last?.sql == "ROLLBACK")
+        let empty = Self.session([:])
+        for (object, code) in [(PGObjectRef.schema(database: "db", name: "gone"), "3F000"), (.database("gone"), "3D000"),
+                               (.relation(PGRelationRef(database: "db", schema: "public", name: "gone")), "42P01"), (.function(database: "db", oid: 9), "42883"),
+                               (.role("gone"), "42704")] {
+            do {
+                _ = try await PostgresDDL.definition(of: object, session: empty)
+                Issue.record("\(object) should throw.")
+            } catch let error as PGError {
+                #expect(error.code == code, "\(object)")
+            }
+        }
+    }
+}
