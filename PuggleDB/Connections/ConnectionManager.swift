@@ -562,9 +562,12 @@ private struct ConnectionRow: View {
 
 // MARK: - New connection: the kind, then the string or by hand
 
-/// "What do you want to connect to?": MongoDB, or SQL (coming later).
+/// "What kind of database do you want to connect to?": every database with its logo, the ones PuggleDB connects to
+/// first and the ones still to come after them, faded and marked Coming Soon (`DatabaseKind.offered`).
 private struct ChooseKindPage: View {
     @Bindable var state: ConnectionManagerState
+
+    private let columns = Array(repeating: GridItem(.fixed(KindTile.width), spacing: 12), count: 4)
 
     var body: some View {
         VStack(spacing: 18) {
@@ -572,13 +575,10 @@ private struct ChooseKindPage: View {
             Text("What kind of database do you want to connect to?")
                 .font(.db(13))
                 .foregroundStyle(Theme.textSecondary)
-            HStack(spacing: 16) {
-                KindTile(title: "MongoDB", subtitle: "Documents and collections: standalone servers, replica sets, sharded clusters and SRV connection strings.",
-                         symbol: "curlybraces.square", isEnabled: true) {
-                    state.page = .pasteOrManual
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(DatabaseKind.offered, id: \.self) { kind in
+                    KindTile(kind: kind, isDefault: kind == DatabaseKind.offered.first) { choose(kind) }
                 }
-                KindTile(title: "SQL", subtitle: "Tables and rows in SQL databases. Coming in a later version of PuggleDB.",
-                         symbol: "tablecells", isEnabled: false) {}
             }
             HStack {
                 Button("Cancel") { state.page = .list }
@@ -587,51 +587,77 @@ private struct ChooseKindPage: View {
             }
         }
         .padding(24)
-        .frame(width: 600)
+        .frame(width: 4 * KindTile.width + 3 * 12 + 48)
+    }
+
+    private func choose(_ kind: DatabaseKind) {
+        guard kind.isSupported else { return }
+        switch kind {
+        case .mongoDB: state.page = .pasteOrManual
+        case .mySQL, .postgreSQL, .sqlite, .sqlServer, .azureSQL, .auroraMySQL, .redis: break
+        }
     }
 }
 
+/// One database in the New Connection grid: its logo and name. One PuggleDB doesn't connect to yet is faded, can't be
+/// chosen, and says Coming Soon.
 private struct KindTile: View {
-    let title: String
-    let subtitle: String
-    let symbol: String
-    let isEnabled: Bool
+    static let width: CGFloat = 140
+
+    let kind: DatabaseKind
+    /// Return chooses it.
+    let isDefault: Bool
     let action: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        Button(action: action) {
-            VStack(spacing: 10) {
-                Image(systemName: symbol)
-                    .font(.system(size: 30, weight: .regular))
-                    .foregroundStyle(isEnabled ? Theme.accent : Theme.textTertiary)
-                    .frame(width: 64, height: 64)
-                    .background(Circle().fill(isEnabled ? Theme.selection : Theme.hover))
-                Text(title).font(.db(16, .semibold)).foregroundStyle(isEnabled ? Theme.textPrimary : Theme.textTertiary)
-                Text(subtitle)
-                    .font(.db(11.5))
-                    .foregroundStyle(Theme.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !isEnabled {
-                    Text("Coming Soon")
-                        .font(.db(10, .semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Theme.hover))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-            }
-            .padding(18)
-            .frame(width: 250, height: 230)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(hovering && isEnabled ? Theme.hover : Theme.surface))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(hovering && isEnabled ? Theme.accent : Theme.divider, lineWidth: hovering && isEnabled ? 2 : 1))
+        if kind.isSupported {
+            Button(action: action) { tile }
+                .buttonStyle(.plain)
+                .keyboardShortcut(isDefault ? .defaultAction : nil)
+                .onHover { hovering = $0 }
+                .help("Connect to \(kind.displayName)")
+                .accessibilityLabel(kind.displayName)
+        } else {
+            // Not a disabled button: its dimming would come on top of the tile's own fading.
+            tile
+                .help("\(kind.displayName) is coming in a later version of PuggleDB")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(kind.displayName), coming soon")
         }
-        .buttonStyle(.plain)
-        .disabled(!isEnabled)
-        .onHover { hovering = $0 }
-        .accessibilityLabel(isEnabled ? title : "\(title), coming soon")
+    }
+
+    private var tile: some View {
+        let isEnabled = kind.isSupported
+        let highlighted = hovering && isEnabled
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return VStack(spacing: 8) {
+            DatabaseLogo(kind: kind, size: 64)
+                .opacity(isEnabled ? 1 : 0.6)
+                .saturation(isEnabled ? 1 : 0.75)
+            Text(kind.displayName)
+                .font(.db(12.5, .semibold))
+                .foregroundStyle(isEnabled ? Theme.textPrimary : Theme.textSecondary)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxHeight: .infinity, alignment: .top)
+            if !isEnabled {
+                Text("Coming Soon")
+                    .font(.db(10, .semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Theme.hover))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+        }
+        .padding(.top, 16)
+        .padding(.bottom, 12)
+        .padding(.horizontal, 10)
+        .frame(width: Self.width, height: 156)
+        .background(shape.fill(highlighted ? Theme.hover : Theme.surface))
+        .overlay(shape.strokeBorder(highlighted ? Theme.accent : Theme.divider, lineWidth: highlighted ? 2 : 1))
+        .contentShape(shape)
     }
 }
 

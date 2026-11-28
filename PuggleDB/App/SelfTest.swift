@@ -460,6 +460,21 @@ enum SelfTest {
             _ = await waitFor { window.attachedSheet == nil }
         }
 
+        // MARK: New Connection's kinds of database
+        let missingLogos = DatabaseKind.allCases.filter { (NSImage(named: $0.logoName)?.size.width ?? 0) <= 0 }
+        check("every kind of database has its logo", missingLogos.isEmpty, missingLogos.map(\.displayName).joined(separator: ", "))
+        check("New Connection offers MongoDB first, then the databases still to come",
+              DatabaseKind.offered.first == .mongoDB && DatabaseKind.offered.dropFirst().allSatisfy { !$0.isSupported })
+        if let window = controller.window {
+            ConnectionManager.show(app: app, over: window, startingWith: .newConnection)
+            _ = await waitFor { window.attachedSheet != nil }
+            var asksForKind = false
+            if case .chooseKind? = ConnectionManager.shownState?.page { asksForKind = true }
+            check("New Connection starts by asking for the kind of database", asksForKind)
+            ConnectionManager.closeIfOpen()
+            _ = await waitFor { window.attachedSheet == nil }
+        }
+
         // MARK: Closing
         workspace.closeTab(workspace.tabs.first?.id ?? UUID())
         check("closing the tab leaves none", workspace.tabs.isEmpty)
