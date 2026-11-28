@@ -72,6 +72,7 @@ enum MenuBuilder {
         menu.addItem(.separator())
         menu.addItem(item("PuggleDB", #selector(AppDelegate.showMainWindow(_:)), "0"))
         menu.addItem(item("Operations", #selector(W.showOperations(_:)), "o", [.command, .option]))
+        menu.addItem(item("Tasks", #selector(W.showTasks(_:)), "t", [.command, .option]))
         menu.addItem(.separator())
         menu.addItem(item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))))
         return menu
@@ -85,6 +86,7 @@ enum MenuBuilder {
             item("Open Collection in New Tab", #selector(W.openSelectedCollection(_:)), "t"),
             item("Open Aggregation Editor", #selector(W.openAggregationEditor(_:)), "a", [.command, .shift]),
             item("Open Shell", #selector(W.openShell(_:)), "l"),
+            item("Open SQL", #selector(W.openSQL(_:)), "l", [.command, .shift]),
             .separator(),
             item("Save Query…", #selector(W.saveQuery(_:)), "s"),
             item("Saved Queries…", #selector(W.showSavedQueries(_:)), "o"),
@@ -163,6 +165,7 @@ enum MenuBuilder {
             item("Manage Users", #selector(W.manageUsers(_:))),
             item("Manage Roles", #selector(W.manageRoles(_:))),
             item("Database Statistics", #selector(W.showDatabaseStatistics(_:))),
+            item("Query Profiler", #selector(W.showQueryProfiler(_:))),
             .separator(),
             item("Add GridFS Bucket…", #selector(W.addGridFSBucket(_:))),
             item("Open GridFS Bucket", #selector(W.openGridFSBucket(_:))),
@@ -187,6 +190,8 @@ enum MenuBuilder {
             .separator(),
             item("Indexes", #selector(W.showIndexes(_:)), "i", [.command, .option]),
             item("Validation Rules…", #selector(W.showValidationRules(_:))),
+            item("Analyze Schema", #selector(W.analyzeSchema(_:))),
+            item("Compare To…", #selector(W.compareCollection(_:))),
             item("Statistics", #selector(W.showCollectionStatistics(_:))),
         ]
     }

@@ -90,6 +90,8 @@ final class ExportSheetState {
     var includesHeader = true
     var nullStyle: CSVExportOptions.NullStyle = .empty
     var destination: Destination = .file
+    /// Saved as a task, each run writes files of its own, dated, instead of replacing the last run's.
+    var datesTaskFiles = false
     private(set) var previewDocuments: [BSONDocument] = []
     private(set) var isLoadingPreview = false
     private(set) var isScanningFields = false
@@ -238,6 +240,62 @@ final class ExportSheetState {
         }
     }
 
+    /// Whether the export can be saved as a task: a source a later run can read again, to a file or folder.
+    var canSaveAsTask: Bool {
+        if case .documents = choice.source { return false }
+        return destination == .file
+    }
+
+    /// Asks where (as Export does), then saves the export as a task instead of running it.
+    func saveAsTask() {
+        problem = nil
+        guard canSaveAsTask, let taskSource = Self.taskSource(source) else { return }
+        let format = exportFormat
+        let connectionID = connection.id
+        let name = name
+        let app = app
+        let window = closer.window
+        let save: (URL, Bool) -> Void = { [weak self] url, isFolder in
+            do {
+                let location = try TaskLocation(url: url, isFolder: isFolder, bookmarksFolder: !isFolder)
+                let task = ExportTask(connectionID: connectionID, source: taskSource, format: format, destination: location,
+                                      datesFileNames: self?.datesTaskFiles ?? false)
+                let parent = window?.sheetParent
+                self?.closer.close()
+                app.tasks.saveNew(.export(task), suggestedName: "Export \(name)", over: parent)
+            } catch {
+                self?.problem = OpenConnection.message(error)
+            }
+        }
+        // A folder either way: a task that writes one file keeps the folder (and the file's name), so each run can
+        // write it there again.
+        let writesFolder = format == .bsonDump || isSeveral
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Choose"
+        panel.message = writesFolder ? "Choose the folder the task exports to."
+            : "Choose the folder the task writes \(name).\(format.fileExtension) to."
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let folder = panel.url else { return }
+            save(writesFolder ? folder : folder.appendingPathComponent("\(name).\(format.fileExtension)"), writesFolder)
+        }
+        if let window { panel.beginSheetModal(for: window, completionHandler: finish) } else { finish(panel.runModal()) }
+    }
+
+    /// An export's source as a task keeps it: a find as the query bar's text, an aggregation as its stages.
+    static func taskSource(_ source: ExportSource) -> ExportTask.Source? {
+        switch source {
+        case .collection(let namespace): .collection(namespace)
+        case .query(let namespace, let spec): .query(namespace, QueryText(spec: spec))
+        case .aggregation(let namespace, let pipeline, let options):
+            .aggregation(namespace, AggregationQuery(stages: pipeline.map(PipelineStage.init(document:)), options: options))
+        case .collections(let namespaces): .collections(namespaces)
+        case .documents: nil
+        }
+    }
+
     private func start(_ job: ExportJob, detail: String) {
         if let problem = job.problem {
             self.problem = problem
@@ -313,6 +371,9 @@ private struct ExportSheetView: View {
                         .lineLimit(2)
                 }
                 Spacer()
+                Button("Save as Task…") { state.saveAsTask() }
+                    .disabled(!state.canSaveAsTask)
+                    .help("Save this export to run again from Tasks, now or on a schedule")
                 Button("Cancel") { state.closer.close() }.keyboardShortcut(.cancelAction)
                 Button(state.destination == .clipboard ? "Copy" : "Export…") { state.export() }
                     .keyboardShortcut(.defaultAction)
@@ -463,6 +524,10 @@ private struct ExportSheetView: View {
             .disabled(!state.canUseClipboard)
             Text("The export runs in the background: its progress shows in Operations.")
                 .font(.db(11)).foregroundStyle(Theme.textTertiary)
+            Toggle("Saved as a task, each run writes its own files, with the date in their names", isOn: $state.datesTaskFiles)
+                .toggleStyle(.checkbox)
+                .font(.db(11.5))
+                .disabled(!state.canSaveAsTask)
         }
     }
 

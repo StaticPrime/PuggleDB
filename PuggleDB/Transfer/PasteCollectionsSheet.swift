@@ -5,7 +5,7 @@ import SwiftUI
 /// Collections copied in the connection tree (Copy Collection, Copy Database, or dragged), as the pasteboard holds
 /// them: which connection they're on and their names. Pasting copies their documents, and if asked their indexes and
 /// options, into a database of any connection.
-struct CollectionClipboard: Codable, Equatable {
+nonisolated struct CollectionClipboard: Codable, Equatable {
     static let type = NSPasteboard.PasteboardType("com.pugglesoft.puggledb.collections")
 
     struct Item: Codable, Equatable {
@@ -21,6 +21,7 @@ struct CollectionClipboard: Codable, Equatable {
     var database: String?
     var items: [Item]
 
+    @MainActor
     init(connection: OpenConnection, namespaces: [CollectionNamespace], database: String? = nil) {
         connectionID = connection.id
         connectionName = connection.name
@@ -36,6 +37,7 @@ struct CollectionClipboard: Codable, Equatable {
     }
 
     /// For the pasteboard: this, and the namespaces as text for other apps.
+    @MainActor
     var pasteboardItem: NSPasteboardItem {
         let item = NSPasteboardItem()
         if let data = try? JSONEncoder().encode(self) { item.setData(data, forType: Self.type) }
@@ -43,11 +45,13 @@ struct CollectionClipboard: Codable, Equatable {
         return item
     }
 
+    @MainActor
     func write(to pasteboard: NSPasteboard = .general) {
         pasteboard.clearContents()
         pasteboard.writeObjects([pasteboardItem])
     }
 
+    @MainActor
     static func read(from pasteboard: NSPasteboard = .general) -> CollectionClipboard? {
         guard let data = pasteboard.data(forType: type) else { return nil }
         return try? JSONDecoder().decode(CollectionClipboard.self, from: data)
@@ -179,6 +183,20 @@ final class PasteCollectionsState {
         "Paste \(clipboard.summary) from \(clipboard.connectionName)"
     }
 
+    /// Saves the copy as a task, to run again from Tasks.
+    func saveAsTask() {
+        problem = nil
+        let database = database.trimmingCharacters(in: .whitespaces)
+        guard !database.isEmpty else { problem = "Name the database to paste into."; return }
+        var renames: [String: String] = [:]
+        for row in rows where row.name != row.source.collection { renames[row.source.description] = row.name.trimmingCharacters(in: .whitespaces) }
+        let task = CopyTask(sourceConnectionID: source.id, targetConnectionID: target.id, sources: rows.map(\.source), targetDatabase: database,
+                            renames: renames, existing: existing, copiesIndexes: copiesIndexes, copiesOptions: copiesOptions)
+        let parent = closer.window?.sheetParent
+        closer.close()
+        app.tasks.saveNew(.copy(task), suggestedName: rows.count == 1 ? "Copy \(rows[0].source.collection)" : "Copy \(rows.count) collections", over: parent)
+    }
+
     func paste() {
         problem = nil
         let database = database.trimmingCharacters(in: .whitespaces)
@@ -265,6 +283,8 @@ private struct PasteCollectionsView: View {
                 Label(problem, systemImage: "exclamationmark.triangle.fill").font(.db(11.5)).foregroundStyle(Theme.danger)
             }
             HStack {
+                Button("Save as Task…") { state.saveAsTask() }
+                    .help("Save this copy to run again from Tasks, now or on a schedule")
                 Spacer()
                 Button("Cancel") { state.closer.close() }.keyboardShortcut(.cancelAction)
                 Button("Paste") { state.paste() }.keyboardShortcut(.defaultAction)

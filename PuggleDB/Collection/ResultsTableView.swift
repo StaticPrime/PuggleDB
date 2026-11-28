@@ -93,7 +93,15 @@ private struct TableRow {
     var label: String
 
     func cellValue(_ key: String) -> BSONValue? {
-        switch value {
+        if key.contains(TableColumnKey.separator) {
+            var current: BSONValue? = value
+            for component in TableColumnKey.components(key) {
+                guard case .document(let document)? = current else { return nil }
+                current = document[component]
+            }
+            return current
+        }
+        return switch value {
         case .document(let document): document[key]
         case .array(let elements): Int(key).flatMap { elements.indices.contains($0) ? elements[$0] : nil }
         default: key == TableColumnKey.value ? value : nil
@@ -105,6 +113,18 @@ private enum TableColumnKey {
     static let number = "\u{1F}#"
     /// The column of a row that's a single value (an array of numbers stepped into, say).
     static let value = "\u{1F}value"
+    /// Between the field names of an embedded field's column ("address", "city"), when embedded fields have columns
+    /// of their own.
+    static let separator: Character = "\u{1E}"
+
+    static func components(_ key: String) -> [String] {
+        key.split(separator: separator, omittingEmptySubsequences: false).map(String.init)
+    }
+
+    /// The column's title: "address.city" for an embedded field.
+    static func title(_ key: String) -> String {
+        key == value ? "value" : components(key).joined(separator: ".")
+    }
 }
 
 @MainActor
@@ -170,7 +190,7 @@ final class ResultsTableController: NSObject, NSTableViewDataSource, NSTableView
     private func reload(rebuildColumns: Bool) {
         rows = Self.rows(of: model.documents, scope: scope, offset: model.pagination.offset)
         sortRows()
-        let newKeys = Self.columnKeys(of: rows)
+        let newKeys = Self.columnKeys(of: rows, embedded: model.showsEmbeddedFieldsAsColumns)
         if rebuildColumns || newKeys != keys {
             keys = newKeys
             rebuildTableColumns()
@@ -195,15 +215,17 @@ final class ResultsTableController: NSObject, NSTableViewDataSource, NSTableView
     }
 
     /// The columns: every field of the rows' objects in the order they first appear (`_id` first), the positions of
-    /// arrays, or one column when the rows are single values.
-    private static func columnKeys(of rows: [TableRow]) -> [String] {
+    /// arrays, or one column when the rows are single values. With `embedded`, an embedded document's fields have
+    /// columns of their own ("address.city") instead of one for the document.
+    private static func columnKeys(of rows: [TableRow], embedded: Bool) -> [String] {
         var seen: Set<String> = []
         var keys: [String] = []
         var hasScalar = false
         for row in rows {
             switch row.value {
             case .document(let document):
-                for element in document where seen.insert(element.key).inserted { keys.append(element.key) }
+                let fields = embedded ? embeddedKeys(of: document) : document.map(\.key)
+                for key in fields where seen.insert(key).inserted { keys.append(key) }
             case .array(let elements):
                 for position in elements.indices where seen.insert(String(position)).inserted { keys.append(String(position)) }
             case .undefined:
@@ -220,6 +242,21 @@ final class ResultsTableController: NSObject, NSTableViewDataSource, NSTableView
         return Array(keys.prefix(200))
     }
 
+    /// A document's fields with each embedded document's fields in its place, at any depth; arrays, empty documents
+    /// and `_id` stay whole.
+    private static func embeddedKeys(of document: BSONDocument, prefix: String = "") -> [String] {
+        var keys: [String] = []
+        for element in document {
+            let key = prefix.isEmpty ? element.key : prefix + String(TableColumnKey.separator) + element.key
+            if case .document(let inner) = element.value, !inner.isEmpty, !(prefix.isEmpty && element.key == "_id") {
+                keys += embeddedKeys(of: inner, prefix: key)
+            } else {
+                keys.append(key)
+            }
+        }
+        return keys
+    }
+
     private func rebuildTableColumns() {
         for column in table.tableColumns { table.removeTableColumn(column) }
         let number = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(TableColumnKey.number))
@@ -230,7 +267,7 @@ final class ResultsTableController: NSObject, NSTableViewDataSource, NSTableView
         table.addTableColumn(number)
         for key in keys where !hiddenKeys.contains(key) {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(key))
-            column.title = key == TableColumnKey.value ? "value" : key
+            column.title = TableColumnKey.title(key)
             column.headerCell.font = .systemFont(ofSize: 11, weight: .semibold)
             column.minWidth = 40
             column.width = width(of: key)
@@ -243,7 +280,7 @@ final class ResultsTableController: NSObject, NSTableViewDataSource, NSTableView
     /// Wide enough for the header and the first rows' values, up to 300 points for text.
     private func width(of key: String) -> CGFloat {
         let font = Theme.codeFont(12)
-        var widest = (key as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold)]).width + 24
+        var widest = (TableColumnKey.title(key) as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold)]).width + 24
         for row in rows.prefix(60) {
             guard let value = row.cellValue(key) else { continue }
             let text = ResultsTreeController.valueText(value, dates: dateDisplay, limit: 80) as NSString
@@ -270,7 +307,7 @@ final class ResultsTableController: NSObject, NSTableViewDataSource, NSTableView
         }
         guard let value = rows[row].cellValue(key) else {
             cell.show(text: "", color: .labelColor, icon: nil)
-            cell.toolTip = "No \(key) field"
+            cell.toolTip = "No \(TableColumnKey.title(key)) field"
             return cell
         }
         cell.show(text: ResultsTreeController.valueText(value, dates: dateDisplay), color: Theme.valueColorNS(value.type),
@@ -311,7 +348,7 @@ final class ResultsTableController: NSObject, NSTableViewDataSource, NSTableView
                               value: .document(model.documents[tableRow.documentIndex]))
         }
         guard let value = tableRow.cellValue(key) else { return nil }
-        let path = key == TableColumnKey.value ? tableRow.basePath : tableRow.basePath.appending(key)
+        let path = key == TableColumnKey.value ? tableRow.basePath : FieldPath(tableRow.basePath.keys + TableColumnKey.components(key))
         return ResultCell(documentIndex: tableRow.documentIndex, path: path, value: value)
     }
 
@@ -346,8 +383,7 @@ final class ResultsTableController: NSObject, NSTableViewDataSource, NSTableView
         if cellOnly || scope.documentIndex != nil || target.value.arrayValue.map({ _ in rows.count == 1 }) == true {
             model.tableScope = TableScope(path: target.path, documentIndex: target.documentIndex)
         } else {
-            model.tableScope = TableScope(path: target.path.keys.count > scope.path.keys.count
-                                          ? FieldPath(Array(target.path.keys.prefix(scope.path.keys.count + 1))) : target.path)
+            model.tableScope = TableScope(path: target.path)
         }
     }
 

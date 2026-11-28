@@ -260,6 +260,7 @@ private struct QueryList: View {
         case .find: "line.3.horizontal.decrease.circle"
         case .aggregation: "square.stack.3d.up"
         case .script: "terminal"
+        case .sql: "text.word.spacing"
         }
     }
 }

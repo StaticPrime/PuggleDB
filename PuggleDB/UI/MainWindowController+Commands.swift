@@ -42,7 +42,7 @@ extension MainWindowController {
         case #selector(refreshTree(_:)):
             return target != nil
         case #selector(explainQuery(_:)):
-            return selectedCollection != nil || selectedAggregation != nil
+            return selectedCollection != nil || selectedAggregation != nil || selectedSQL != nil
         case #selector(clearQuery(_:)), #selector(setPageSize(_:)), #selector(showUpdateDialog(_:)), #selector(showDeleteDialog(_:)):
             return selectedCollection != nil
         default:
@@ -239,6 +239,7 @@ extension MainWindowController {
 
     @objc func explainQuery(_ sender: Any?) {
         if let aggregation = selectedAggregation { return aggregation.explain() }
+        if let sql = selectedSQL { return sql.explain() }
         selectedCollection?.explain()
     }
     @objc func clearQuery(_ sender: Any?) { selectedCollection?.clearQuery() }

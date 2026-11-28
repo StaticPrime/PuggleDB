@@ -66,6 +66,11 @@ private struct ShellHeader: View {
                 }
             Menu {
                 Button("Save Script…") { save() }
+                Button("Save as Task…") {
+                    app.tasks.saveNew(.script(ScriptTask(connectionID: model.connection.id, database: model.database, script: model.script)),
+                                      suggestedName: "\(model.database) script", over: model.hostWindow)
+                }
+                .disabled(model.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button("Restart Shell") { model.restartShell() }
                 Button("Clear Output") { model.clearOutput() }
             } label: {

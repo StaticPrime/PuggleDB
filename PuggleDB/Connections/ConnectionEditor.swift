@@ -38,6 +38,11 @@ struct ConnectionDraft: Equatable {
     var clientCertificate: Data?
     var clientCertificateName: String?
     var clientCertificatePassword = ""
+    var sshPassword = ""
+    var sshPrivateKey: Data?
+    var sshPrivateKeyPassphrase = ""
+    var proxyPassword = ""
+    var awsSessionToken = ""
 
     /// A new connection to localhost.
     init(library: LibraryModel) {
@@ -117,10 +122,19 @@ struct ConnectionDraft: Equatable {
         return result
     }
 
+    /// The secrets the settings use, for the keychain: those a setting no longer uses are left out (and so removed).
     var secrets: ConnectionSecrets {
-        ConnectionSecrets(password: password.isEmpty || !profile.auth.mechanism.usesPassword ? nil : password,
-                          clientCertificate: clientCertificate,
-                          clientCertificatePassword: clientCertificate == nil || clientCertificatePassword.isEmpty ? nil : clientCertificatePassword)
+        let ssh = profile.transport == .ssh ? profile.ssh : nil
+        return ConnectionSecrets(
+            password: password.isEmpty || !profile.auth.mechanism.usesPassword ? nil : password,
+            clientCertificate: clientCertificate,
+            clientCertificatePassword: clientCertificate == nil || clientCertificatePassword.isEmpty ? nil : clientCertificatePassword,
+            sshPassword: ssh?.authMethod == .password && !sshPassword.isEmpty ? sshPassword : nil,
+            sshPrivateKey: ssh?.authMethod == .privateKey ? sshPrivateKey : nil,
+            sshPrivateKeyPassphrase: ssh?.authMethod == .privateKey && sshPrivateKey != nil && !sshPrivateKeyPassphrase.isEmpty ? sshPrivateKeyPassphrase : nil,
+            proxyPassword: profile.proxy != nil && !proxyPassword.isEmpty ? proxyPassword : nil,
+            awsSessionToken: profile.auth.mechanism == .aws && !awsSessionToken.isEmpty ? awsSessionToken : nil
+        )
     }
 
     /// The connection string the settings make, without the password.
@@ -133,7 +147,7 @@ struct ConnectionDraft: Equatable {
 @Observable
 final class ConnectionEditorState {
     enum Tab: String, CaseIterable, Identifiable {
-        case server = "Server", authentication = "Authentication", tls = "TLS", advanced = "Advanced"
+        case server = "Server", authentication = "Authentication", tls = "TLS", ssh = "SSH", proxy = "Proxy", advanced = "Advanced"
         var id: Self { self }
     }
 
@@ -174,6 +188,11 @@ final class ConnectionEditorState {
                 draft.clientCertificate = secrets.clientCertificate
                 if secrets.clientCertificate != nil { draft.clientCertificateName = draft.clientCertificateName ?? "Saved certificate" }
                 draft.clientCertificatePassword = secrets.clientCertificatePassword ?? ""
+                draft.sshPassword = secrets.sshPassword ?? ""
+                draft.sshPrivateKey = secrets.sshPrivateKey
+                draft.sshPrivateKeyPassphrase = secrets.sshPrivateKeyPassphrase ?? ""
+                draft.proxyPassword = secrets.proxyPassword ?? ""
+                draft.awsSessionToken = secrets.awsSessionToken ?? ""
             }
             apply(to: &draft)
             apply(to: &openedDraft)
@@ -297,6 +316,8 @@ struct ConnectionEditorView: View {
                     case .server: ServerTab(editor: editor, showURI: { showsURISheet = true })
                     case .authentication: AuthenticationTab(editor: editor)
                     case .tls: TLSTab(editor: editor)
+                    case .ssh: SSHTab(editor: editor)
+                    case .proxy: ProxyTab(editor: editor)
                     case .advanced: AdvancedTab(editor: editor)
                     }
                 }
@@ -600,6 +621,50 @@ private struct AuthenticationTab: View {
                         .textFieldStyle(.roundedBorder).frame(width: 300)
                 }
                 Note(text: "Signs in with the client certificate chosen on the TLS tab. Leave the user name empty to use the certificate’s subject.")
+            case .gssapi:
+                FormRow(label: "User principal:") {
+                    TextField("user@EXAMPLE.COM", text: $editor.draft.profile.auth.username)
+                        .textFieldStyle(.roundedBorder).frame(width: 300)
+                }
+                FormRow(label: "Service name:") {
+                    property(Authentication.Property.serviceName, placeholder: Authentication.defaultServiceName, width: 200)
+                }
+                FormRow(label: "Service realm:") { property(Authentication.Property.serviceRealm, placeholder: "The server’s own", width: 200) }
+                FormRow(label: "Service host:") { property(Authentication.Property.serviceHost, placeholder: "Each server’s own", width: 200) }
+                FormRow(label: "Canonical host names:") {
+                    Picker("Canonical host names", selection: Binding(
+                        get: { Self.canonicalization(editor.draft.profile.auth.properties[Authentication.Property.canonicalizeHostName]) },
+                        set: { editor.draft.profile.auth.properties[Authentication.Property.canonicalizeHostName] = $0 == "none" ? nil : $0 })) {
+                        Text("Use the names as given").tag("none")
+                        Text("Look up each name (forward)").tag("forward")
+                        Text("Forward and reverse lookups").tag("forwardAndReverse")
+                    }
+                    .labelsHidden()
+                    .frame(width: 260)
+                }
+                Note(text: "Signs in with your Kerberos ticket: get one first, with Ticket Viewer or kinit. PuggleDB keeps no password for it. The service realm is needed only when the server is in another realm than Kerberos finds for its host.")
+            case .aws:
+                FormRow(label: "Access key ID:") {
+                    TextField("Optional", text: $editor.draft.profile.auth.username)
+                        .textFieldStyle(.roundedBorder).frame(width: 300)
+                }
+                FormRow(label: "Secret access key:") {
+                    SecureField("", text: $editor.draft.password).textFieldStyle(.roundedBorder).frame(width: 300)
+                }
+                FormRow(label: "Session token:") {
+                    SecureField("For temporary credentials", text: $editor.draft.awsSessionToken).textFieldStyle(.roundedBorder).frame(width: 300)
+                }
+                Note(text: "Signs in with AWS IAM credentials. The secret access key and the session token are kept in your keychain. Leave all three empty to use AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN from the environment PuggleDB was opened in (only when it’s opened from Terminal).")
+            case .oidc:
+                FormRow(label: "User name:") {
+                    TextField("Optional", text: $editor.draft.profile.auth.username)
+                        .textFieldStyle(.roundedBorder).frame(width: 300)
+                }
+                FormRow(label: "Allowed hosts:") {
+                    property(Authentication.Property.allowedHosts, placeholder: "*.mongodb.net, localhost and others", width: 300)
+                        .help("Empty allows " + Authentication.defaultAllowedHosts.joined(separator: ", ") + ". Separate hosts with commas; *.example.com allows every host under example.com.")
+                }
+                Note(text: "Signs in with the deployment’s identity provider in your browser, the first time you connect each time PuggleDB opens. PuggleDB asks before it opens the browser, and signs in only to the hosts allowed here. The provider must allow http://localhost:27097/redirect as a redirect address.")
             default:
                 FormRow(label: "User name:") {
                     TextField("", text: $editor.draft.profile.auth.username)
@@ -643,6 +708,23 @@ private struct AuthenticationTab: View {
         .padding(.top, 4)
     }
 
+    /// A text field for one of the mechanism's properties (empty removes it).
+    private func property(_ key: String, placeholder: String, width: CGFloat) -> some View {
+        TextField(placeholder, text: Binding(
+            get: { editor.draft.profile.auth.properties[key] ?? "" },
+            set: { editor.draft.profile.auth.properties[key] = $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }))
+            .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: width)
+    }
+
+    /// The picker's tag for a `CANONICALIZE_HOST_NAME` value, in any case or the older true/false spelling.
+    static func canonicalization(_ value: String?) -> String {
+        switch value?.lowercased() {
+        case "forward": "forward"
+        case "forwardandreverse", "true": "forwardAndReverse"
+        default: "none"
+        }
+    }
+
     static func title(_ mechanism: Authentication.Mechanism) -> String {
         switch mechanism {
         case .none: "None"
@@ -651,6 +733,9 @@ private struct AuthenticationTab: View {
         case .scramSHA1: "SCRAM-SHA-1 (legacy)"
         case .x509: "X.509 Certificate"
         case .plain: "LDAP (PLAIN)"
+        case .gssapi: "Kerberos (GSSAPI)"
+        case .aws: "AWS IAM"
+        case .oidc: "OpenID Connect (OIDC)"
         }
     }
 }
@@ -748,6 +833,206 @@ private struct TLSTab: View {
         guard panel.runModal() == .OK, let url = panel.url, let data = try? Data(contentsOf: url) else { return }
         editor.draft.clientCertificate = data
         editor.draft.clientCertificateName = url.lastPathComponent
+    }
+}
+
+// MARK: - SSH
+
+private struct SSHTab: View {
+    @Bindable var editor: ConnectionEditorState
+    /// What the chosen key file is, or what's wrong with it, checked off the main thread (a passphrase's key
+    /// derivation can take a moment).
+    @State private var keyStatus: KeyStatus?
+
+    struct KeyStatus: Equatable {
+        /// nil when the file isn't a private key PuggleDB reads.
+        var needsPassphrase: Bool?
+        var text: String
+        var isError: Bool
+    }
+
+    private struct KeyCheck: Equatable {
+        var key: Data?
+        var passphrase: String
+    }
+
+    private var ssh: Binding<SSHSettings> {
+        Binding(get: { editor.draft.profile.ssh ?? SSHSettings() }, set: { editor.draft.profile.ssh = $0 })
+    }
+
+    private var usesSSH: Binding<Bool> {
+        Binding(get: { editor.draft.profile.transport == .ssh }, set: { on in
+            editor.draft.profile.transport = on ? .ssh : .direct
+            if on, editor.draft.profile.ssh == nil { editor.draft.profile.ssh = SSHSettings() }
+        })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            FormRow(label: "") {
+                Toggle("Connect through an SSH tunnel", isOn: usesSSH).toggleStyle(.checkbox)
+            }
+            if editor.draft.profile.transport == .ssh {
+                FormRow(label: "SSH server:") {
+                    TextField("bastion.example.com", text: ssh.host).textFieldStyle(.roundedBorder).frame(width: 240)
+                    Text("Port:")
+                    TextField("22", value: ssh.port, format: .number.grouping(.never)).textFieldStyle(.roundedBorder).frame(width: 60)
+                }
+                FormRow(label: "User name:") {
+                    TextField("", text: ssh.username).textFieldStyle(.roundedBorder).frame(width: 240)
+                }
+                FormRow(label: "Sign in with:") {
+                    Picker("Sign in with", selection: ssh.authMethod) {
+                        Text("A password").tag(SSHSettings.AuthMethod.password)
+                        Text("A private key").tag(SSHSettings.AuthMethod.privateKey)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.radioGroup)
+                    .horizontalRadioGroupLayout()
+                }
+                if editor.draft.profile.ssh?.authMethod == .privateKey {
+                    FormRow(label: "Private key:") {
+                        if editor.draft.sshPrivateKey != nil {
+                            Text(editor.draft.profile.ssh?.privateKeyFileName ?? "Saved key").font(.code(12))
+                            Button("Remove") {
+                                editor.draft.sshPrivateKey = nil
+                                editor.draft.profile.ssh?.privateKeyFileName = nil
+                                editor.draft.sshPrivateKeyPassphrase = ""
+                            }
+                        }
+                        Button("Choose…", action: chooseKey)
+                    }
+                    if editor.draft.sshPrivateKey != nil, keyStatus?.needsPassphrase != false {
+                        FormRow(label: "Passphrase:") {
+                            SecureField("The key’s passphrase", text: $editor.draft.sshPrivateKeyPassphrase).textFieldStyle(.roundedBorder).frame(width: 240)
+                        }
+                    }
+                    if let keyStatus, editor.draft.sshPrivateKey != nil {
+                        Note(text: keyStatus.text, color: keyStatus.isError ? Theme.danger : Theme.textSecondary)
+                    }
+                    Note(text: "Ed25519, ECDSA and RSA keys, in the OpenSSH format, PEM or PKCS #8. PuggleDB keeps a copy of the key and its passphrase in your keychain.")
+                } else {
+                    FormRow(label: "Password:") {
+                        SecureField("", text: $editor.draft.sshPassword).textFieldStyle(.roundedBorder).frame(width: 240)
+                    }
+                    Note(text: "The password is kept in your keychain, never in PuggleDB’s files.")
+                }
+                Note(text: "The servers are reached from the SSH server, by the names and ports on the Server tab. The first time PuggleDB connects to an SSH server, it shows the server’s key to check, and remembers it.")
+            } else {
+                Note(text: "Use an SSH tunnel to reach servers that are only open to a bastion or jump host.")
+            }
+        }
+        .padding(.top, 4)
+        .task(id: KeyCheck(key: editor.draft.sshPrivateKey, passphrase: editor.draft.sshPrivateKeyPassphrase)) {
+            guard let key = editor.draft.sshPrivateKey else {
+                keyStatus = nil
+                return
+            }
+            // Waits for typing to pause before deriving a key from the passphrase.
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            let passphrase = editor.draft.sshPrivateKeyPassphrase
+            let status = await Task.detached { Self.check(key, passphrase: passphrase) }.value
+            if !Task.isCancelled { keyStatus = status }
+        }
+    }
+
+    /// The key's type and fingerprint, or why it can't be used.
+    nonisolated static func check(_ key: Data, passphrase: String) -> KeyStatus {
+        let needsPassphrase = SSHPrivateKeyInfo.needsPassphrase(key)
+        do {
+            let info = try SSHPrivateKeyInfo(keyFile: key, passphrase: passphrase.isEmpty ? nil : passphrase)
+            return KeyStatus(needsPassphrase: needsPassphrase, text: "\(info.typeDescription) key, \(info.fingerprint)", isError: false)
+        } catch {
+            // A key waiting for its passphrase isn't a mistake yet.
+            let waiting = needsPassphrase == true && passphrase.isEmpty
+            return KeyStatus(needsPassphrase: needsPassphrase, text: waiting ? "Enter the key’s passphrase." : (error.errorDescription ?? "PuggleDB can’t read this key."),
+                             isError: !waiting)
+        }
+    }
+
+    private func chooseKey() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose your SSH private key."
+        panel.showsHiddenFiles = true
+        guard panel.runModal() == .OK, let url = panel.url, let data = try? Data(contentsOf: url) else { return }
+        editor.draft.sshPrivateKey = data
+        editor.draft.profile.ssh?.privateKeyFileName = url.lastPathComponent
+    }
+}
+
+// MARK: - Proxy
+
+private struct ProxyTab: View {
+    @Bindable var editor: ConnectionEditorState
+
+    private enum Choice: String, CaseIterable, Identifiable {
+        case none = "Connect directly"
+        case socks5 = "SOCKS5 proxy"
+        case httpConnect = "HTTP proxy (CONNECT)"
+        var id: Self { self }
+    }
+
+    private var choice: Binding<Choice> {
+        Binding(get: {
+            switch editor.draft.profile.proxy?.kind {
+            case nil: .none
+            case .socks5?: .socks5
+            case .httpConnect?: .httpConnect
+            }
+        }, set: { choice in
+            switch choice {
+            case .none: editor.draft.profile.proxy = nil
+            case .socks5:
+                var proxy = editor.draft.profile.proxy ?? ProxySettings(kind: .socks5, port: Self.socksPort)
+                if proxy.kind == .httpConnect, proxy.port == Self.httpPort { proxy.port = Self.socksPort }
+                proxy.kind = .socks5
+                editor.draft.profile.proxy = proxy
+            case .httpConnect:
+                var proxy = editor.draft.profile.proxy ?? ProxySettings(kind: .httpConnect, port: Self.httpPort)
+                if proxy.kind == .socks5, proxy.port == Self.socksPort { proxy.port = Self.httpPort }
+                proxy.kind = .httpConnect
+                editor.draft.profile.proxy = proxy
+            }
+        })
+    }
+
+    /// The ports the two kinds of proxy usually listen on.
+    private static let socksPort = 1080
+    private static let httpPort = 3128
+
+    private var proxy: Binding<ProxySettings> {
+        Binding(get: { editor.draft.profile.proxy ?? ProxySettings() }, set: { editor.draft.profile.proxy = $0 })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            FormRow(label: "Connect:") {
+                Picker("Connect", selection: choice) {
+                    ForEach(Choice.allCases) { choice in Text(choice.rawValue).tag(choice) }
+                }
+                .labelsHidden()
+                .pickerStyle(.radioGroup)
+            }
+            if editor.draft.profile.proxy != nil {
+                FormRow(label: "Proxy server:") {
+                    TextField("proxy.example.com", text: proxy.host).textFieldStyle(.roundedBorder).frame(width: 240)
+                    Text("Port:")
+                    TextField(String(editor.draft.profile.proxy?.kind == .httpConnect ? Self.httpPort : Self.socksPort), value: proxy.port,
+                              format: .number.grouping(.never)).textFieldStyle(.roundedBorder).frame(width: 60)
+                }
+                FormRow(label: "User name:") {
+                    TextField("If the proxy asks", text: proxy.username).textFieldStyle(.roundedBorder).frame(width: 240)
+                }
+                FormRow(label: "Password:") {
+                    SecureField("", text: $editor.draft.proxyPassword).textFieldStyle(.roundedBorder).frame(width: 240)
+                }
+                Note(text: editor.draft.profile.transport == .ssh
+                     ? "The connection to the SSH server goes through the proxy."
+                     : "Every connection to the servers goes through the proxy. Its password is kept in your keychain.")
+            }
+        }
+        .padding(.top, 4)
     }
 }
 
@@ -903,6 +1188,7 @@ private struct TestConnectionView: View {
 
     static func title(_ kind: ConnectionTestStep.Kind) -> String {
         switch kind {
+        case .tunneling: "Opening the SSH tunnel"
         case .resolving: "Looking up the cluster’s DNS records"
         case .connecting: "Connecting to the server"
         case .authenticating: "Signing in"

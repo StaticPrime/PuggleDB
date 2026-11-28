@@ -42,8 +42,20 @@ struct WorkspaceView: View {
         case .shell(let model):
             ShellTabView(model: model, app: app)
                 .id(tab.id)
+        case .sql(let model):
+            SQLTabView(model: model, app: app)
+                .id(tab.id)
         case .indexes(let model):
             IndexManagerView(model: model)
+                .id(tab.id)
+        case .schema(let model):
+            SchemaExplorerView(model: model)
+                .id(tab.id)
+        case .compare(let model, let connection):
+            CompareView(model: model, connection: connection)
+                .id(tab.id)
+        case .profiler(let model):
+            ProfilerView(model: model)
                 .id(tab.id)
         case .users(let model):
             UsersTabView(model: model)

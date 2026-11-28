@@ -79,6 +79,19 @@ private struct GeneralSettings: View {
                 Toggle("Show the Connection Manager", isOn: $settings.showsConnectionManagerAtLaunch)
             }
             Section {
+                HStack {
+                    Text("Trusted SSH servers")
+                    Spacer()
+                    Button("Forget Them…") { forgetSSHServers() }
+                }
+            } header: {
+                Text("SSH")
+            } footer: {
+                Text("PuggleDB remembers each SSH server’s key the first time it connects, and checks it every time after. Forgetting them shows each key again.")
+                    .font(.db(11.5))
+                    .foregroundStyle(.secondary)
+            }
+            Section {
                 updates
             } header: {
                 Text("Updates")
@@ -91,6 +104,15 @@ private struct GeneralSettings: View {
         }
         .formStyle(.grouped)
         .frame(width: 520)
+    }
+
+    private func forgetSSHServers() {
+        let alert = NSAlert()
+        alert.messageText = "Forget every trusted SSH server?"
+        alert.informativeText = "The next time PuggleDB connects to each, it shows the server’s key to check again."
+        alert.addButton(withTitle: "Forget").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn { KnownHosts.shared.forgetAll() }
     }
 
     /// Automatic Updates, or what keeps this copy up to date instead.

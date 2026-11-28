@@ -7,12 +7,17 @@ import SwiftUI
 /// and the rules can be checked against the documents already there before they're saved.
 @MainActor
 enum ValidationRulesSheet {
-    static func show(_ namespace: CollectionNamespace, connection: OpenConnection, app: AppModel, over window: NSWindow?) {
+    /// `startingWith` puts a validator in the editor (a schema from the Schema Explorer), not yet saved.
+    static func show(_ namespace: CollectionNamespace, connection: OpenConnection, app: AppModel, over window: NSWindow?,
+                     startingWith validator: BSONDocument? = nil) {
         guard let session = connection.session else { return }
         let closer = SheetCloser()
         let options = connection.database(namespace.database)?.collections?.first { $0.name == namespace.collection }?.options ?? [:]
         let state = ValidationRulesState(namespace: namespace, connection: connection, session: session, rules: ValidationRules(options: options),
                                          app: app, closer: closer)
+        if let validator {
+            state.text = ShellSyntax.formatPretty(validator)
+        }
         let host = NSHostingController(rootView: ValidationRulesView(state: state))
         let sheet = NSWindow(contentViewController: host)
         sheet.title = "Validation Rules"

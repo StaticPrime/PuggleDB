@@ -434,6 +434,7 @@ enum SelfTest {
         // MARK: Moving data and looking after the server
         if let window = controller.window {
             await checkTools(app: app, open: open, window: window)
+            await checkInsight(app: app, open: open, window: window)
         }
 
         // MARK: Saved queries

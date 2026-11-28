@@ -550,6 +550,7 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
         case .database(_, let name), .folder(_, let name, _):
             addRefresh()
             add("Open Shell", #selector(W.openShell(_:)), symbol: "terminal")
+            add("Open SQL", #selector(W.openSQL(_:)), symbol: "text.word.spacing")
             add("Add Collection…", #selector(W.addCollection(_:)), symbol: "plus.rectangle")
             add("Add View…", #selector(W.addView(_:)), symbol: "eye")
             add("Add GridFS Bucket…", #selector(W.addGridFSBucket(_:)), symbol: "doc.on.doc")
@@ -563,6 +564,7 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
             add("Manage Roles", #selector(W.manageRoles(_:)), symbol: "person.badge.key")
             menu.addItem(.separator())
             add("Database Statistics", #selector(W.showDatabaseStatistics(_:)), symbol: "chart.bar")
+            add("Query Profiler", #selector(W.showQueryProfiler(_:)), symbol: "stopwatch")
             add("Current Operations", #selector(W.showCurrentOperations(_:)), symbol: "list.bullet.rectangle")
             menu.addItem(.separator())
             addCopy("Copy Database Name", name)
@@ -572,6 +574,7 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
             add("Open in New Tab", #selector(W.openSelectedCollection(_:)), symbol: "macwindow.badge.plus")
             add("Open Aggregation Editor", #selector(W.openAggregationEditor(_:)), symbol: "square.stack.3d.up")
             add("Open Shell", #selector(W.openShell(_:)), symbol: "terminal")
+            add("Open SQL", #selector(W.openSQL(_:)), symbol: "text.word.spacing")
             add("Insert Document…", #selector(W.insertDocumentIntoSelectedCollection(_:)), symbol: "plus.rectangle.on.rectangle")
             menu.addItem(.separator())
             if info.kind != .view { add("Import…", #selector(W.importDocuments(_:)), symbol: "square.and.arrow.down") }
@@ -584,6 +587,8 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
                 add("Indexes", #selector(W.showIndexes(_:)), symbol: "list.number")
                 add("Validation Rules…", #selector(W.showValidationRules(_:)), symbol: "checkmark.shield")
             }
+            add("Analyze Schema", #selector(W.analyzeSchema(_:)), symbol: "chart.bar.doc.horizontal")
+            if info.kind != .view { add("Compare To…", #selector(W.compareCollection(_:)), symbol: "arrow.left.arrow.right") }
             add("Statistics", #selector(W.showCollectionStatistics(_:)), symbol: "chart.bar")
             addRefresh()
             menu.addItem(.separator())

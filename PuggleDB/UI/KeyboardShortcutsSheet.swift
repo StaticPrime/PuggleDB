@@ -8,11 +8,11 @@ enum KeyboardShortcutsSheet {
     static let groups: [(String, [(String, String)])] = [
         ("Connections", [
             ("Connection Manager", "⌘N"), ("New Connection", "⇧⌘N"), ("Disconnect", "⌃⌥D"), ("Open the selected collection", "Return or ⌘T"),
-            ("Open the aggregation editor", "⇧⌘A"), ("Open a shell", "⌘L"),
+            ("Open the aggregation editor", "⇧⌘A"), ("Open a shell", "⌘L"), ("Open SQL", "⇧⌘L"),
             ("Copy the selected collection or database (in the tree)", "⌘C"), ("Paste collections into the selected database", "⌘V"),
         ]),
         ("Moving data", [
-            ("Import", "⇧⌘I"), ("Export", "⇧⌘X"), ("Operations", "⌥⌘O"),
+            ("Import", "⇧⌘I"), ("Export", "⇧⌘X"), ("Operations", "⌥⌘O"), ("Tasks", "⌥⌘T"),
         ]),
         ("Looking after a server", [
             ("Server Status", "⌥⌘S"), ("Index Manager", "⌥⌘I"), ("Quick Look a GridFS file", "Space"),

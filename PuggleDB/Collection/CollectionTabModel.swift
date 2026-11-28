@@ -97,7 +97,11 @@ final class CollectionTabModel {
 
     var documents: [BSONDocument] { page?.documents ?? [] }
     /// No editing: a read-only connection, or results that aren't the collection's own documents.
-    var isReadOnly: Bool { connection.isReadOnly || !source.isFind }
+    var isReadOnly: Bool { connection.isReadOnly || !source.isFind || forcesReadOnly }
+    /// Results that can't be edited although they're a find's (a SQL query's that leaves `_id` out, say).
+    var forcesReadOnly = false
+    /// The table gives an embedded document's fields columns of their own ("address.city"): SQL's results.
+    var showsEmbeddedFieldsAsColumns = false
 
     /// Where this tab's queries run, for the history and saved queries.
     var target: QueryTarget {

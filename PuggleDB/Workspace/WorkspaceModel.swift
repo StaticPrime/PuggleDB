@@ -97,6 +97,56 @@ final class WorkspaceModel {
         return model
     }
 
+    /// Opens a SQL tab on a database, with statements ready to run (not run).
+    @discardableResult
+    func openSQL(in connection: OpenConnection, database: String, script: String = "") -> SQLTabModel? {
+        guard let session = connection.session else { return nil }
+        let model = SQLTabModel(connection: connection, session: session, database: database, script: script, settings: app.settings, queries: app.queries)
+        model.hostWindow = hostWindow
+        add(WorkspaceTab(kind: .sql(model)))
+        return model
+    }
+
+    /// Opens the Schema Explorer on a collection.
+    @discardableResult
+    func openSchema(_ namespace: CollectionNamespace, in connection: OpenConnection) -> SchemaExplorerModel? {
+        if let tab = tabs.first(where: { $0.schema?.namespace == namespace && $0.connectionID == connection.id }) {
+            selectedTabID = tab.id
+            return tab.schema
+        }
+        guard let session = connection.session else { return nil }
+        let model = SchemaExplorerModel(namespace: namespace, connection: connection, session: session, app: app)
+        model.hostWindow = hostWindow
+        add(WorkspaceTab(kind: .schema(model)))
+        return model
+    }
+
+    /// Opens Compare with a source (and a target, when one's given).
+    @discardableResult
+    func openCompare(_ source: CompareModel.Side, target: CompareModel.Side? = nil) -> CompareModel? {
+        guard let connection = connection(source.connectionID), connection.session != nil else { return nil }
+        let model = CompareModel(app: app, source: source, target: target)
+        model.hostWindow = hostWindow
+        add(WorkspaceTab(kind: .compare(model, connection)))
+        return model
+    }
+
+    /// Opens the Query Profiler on a database (one per database), on a collection's operations when one's given.
+    @discardableResult
+    func openProfiler(_ database: String, in connection: OpenConnection, collection: String? = nil) -> ProfilerModel? {
+        if let tab = tabs.first(where: { $0.profiler?.database == database && $0.connectionID == connection.id }), let model = tab.profiler {
+            selectedTabID = tab.id
+            model.collection = collection
+            model.load()
+            return model
+        }
+        guard let session = connection.session else { return nil }
+        let model = ProfilerModel(database: database, connection: connection, session: session, app: app, collection: collection)
+        model.hostWindow = hostWindow
+        add(WorkspaceTab(kind: .profiler(model)))
+        return model
+    }
+
     /// Opens the Index Manager on a collection (or brings forward the one already open).
     @discardableResult
     func openIndexes(_ namespace: CollectionNamespace, in connection: OpenConnection) -> IndexManagerModel? {
@@ -216,6 +266,8 @@ final class WorkspaceModel {
                 openAggregation(namespace, in: connection, query: aggregation)?.markSaved(as: query.id)
             case .script(let script):
                 openShell(in: connection, database: database, script: script)?.markSaved(as: query.id)
+            case .sql(let sql):
+                openSQL(in: connection, database: database, script: sql)?.markSaved(as: query.id)
             }
         }
         return nil
@@ -292,7 +344,12 @@ final class WorkspaceTab: Identifiable {
         case collection(CollectionTabModel)
         case aggregation(AggregationTabModel)
         case shell(ShellTabModel)
+        case sql(SQLTabModel)
         case indexes(IndexManagerModel)
+        case schema(SchemaExplorerModel)
+        /// A comparison, shown under its source's connection.
+        case compare(CompareModel, OpenConnection)
+        case profiler(ProfilerModel)
         case users(UsersTabModel)
         case roles(RolesTabModel)
         case serverStatus(ServerStatusModel)
@@ -318,12 +375,28 @@ final class WorkspaceTab: Identifiable {
         if case .shell(let model) = kind { model } else { nil }
     }
 
+    var sql: SQLTabModel? {
+        if case .sql(let model) = kind { model } else { nil }
+    }
+
     var indexes: IndexManagerModel? {
         if case .indexes(let model) = kind { model } else { nil }
     }
 
     var users: UsersTabModel? {
         if case .users(let model) = kind { model } else { nil }
+    }
+
+    var schema: SchemaExplorerModel? {
+        if case .schema(let model) = kind { model } else { nil }
+    }
+
+    var compare: CompareModel? {
+        if case .compare(let model, _) = kind { model } else { nil }
+    }
+
+    var profiler: ProfilerModel? {
+        if case .profiler(let model) = kind { model } else { nil }
     }
 
     var roles: RolesTabModel? {
@@ -343,7 +416,11 @@ final class WorkspaceTab: Identifiable {
         case .collection(let model): model.connection.id
         case .aggregation(let model): model.connection.id
         case .shell(let model): model.connection.id
+        case .sql(let model): model.connection.id
         case .indexes(let model): model.connection.id
+        case .schema(let model): model.connection.id
+        case .compare(_, let connection): connection.id
+        case .profiler(let model): model.connection.id
         case .users(let model): model.connection.id
         case .roles(let model): model.connection.id
         case .serverStatus(let model): model.connection.id
@@ -357,7 +434,8 @@ final class WorkspaceTab: Identifiable {
         case .collection(let model): model.namespace
         case .aggregation(let model): model.namespace
         case .indexes(let model): model.namespace
-        case .shell, .users, .roles, .serverStatus, .gridFS: nil
+        case .schema(let model): model.namespace
+        case .shell, .sql, .compare, .profiler, .users, .roles, .serverStatus, .gridFS: nil
         }
     }
 
@@ -365,6 +443,8 @@ final class WorkspaceTab: Identifiable {
     var database: String? {
         switch kind {
         case .shell(let model): model.database
+        case .sql(let model): model.database
+        case .profiler(let model): model.database
         case .users(let model): model.database
         case .roles(let model): model.database
         case .gridFS(let model): model.bucket.database
@@ -378,7 +458,11 @@ final class WorkspaceTab: Identifiable {
         case .collection(let model): model.namespace.collection
         case .aggregation(let model): model.namespace.collection
         case .shell: "Shell"
+        case .sql(let model): model.translation?.collection ?? "SQL"
         case .indexes(let model): model.namespace.collection
+        case .schema(let model): model.namespace.collection
+        case .compare(let model, _): model.source.map { $0.namespace.collection } ?? "Compare"
+        case .profiler: "Query Profiler"
         case .users: "Users"
         case .roles: "Roles"
         case .serverStatus: "Server Status"
@@ -391,7 +475,11 @@ final class WorkspaceTab: Identifiable {
         case .collection(let model): "\(model.namespace.database) · \(model.connection.name)"
         case .aggregation(let model): "Aggregation · \(model.namespace.database)"
         case .shell(let model): "\(model.database) · \(model.connection.name)"
+        case .sql(let model): "SQL · \(model.database)"
         case .indexes(let model): "Indexes · \(model.namespace.database)"
+        case .schema(let model): "Schema · \(model.namespace.database)"
+        case .compare(let model, _): "Compare · " + (model.target.map { $0.namespace.description } ?? "choose a target")
+        case .profiler(let model): "\(model.database) · \(model.connection.name)"
         case .users(let model): "\(model.database) · \(model.connection.name)"
         case .roles(let model): "\(model.database) · \(model.connection.name)"
         case .serverStatus(let model): model.connection.name
@@ -404,7 +492,11 @@ final class WorkspaceTab: Identifiable {
         case .collection: "tablecells"
         case .aggregation: "square.stack.3d.up"
         case .shell: "terminal"
+        case .sql: "text.word.spacing"
         case .indexes: "list.number"
+        case .schema: "chart.bar.doc.horizontal"
+        case .compare: "arrow.left.arrow.right"
+        case .profiler: "stopwatch"
         case .users: "person.2"
         case .roles: "person.badge.key"
         case .serverStatus: "gauge.with.dots.needle.33percent"
@@ -417,9 +509,12 @@ final class WorkspaceTab: Identifiable {
         case .collection(let model): model.close()
         case .aggregation(let model): model.close()
         case .shell(let model): model.close()
+        case .sql(let model): model.close()
         case .serverStatus(let model): model.close()
         case .gridFS(let model): model.close()
-        case .indexes, .users, .roles: break
+        case .compare(let model, _): model.stop()
+        case .schema(let model): model.stop()
+        case .indexes, .profiler, .users, .roles: break
         }
     }
 }

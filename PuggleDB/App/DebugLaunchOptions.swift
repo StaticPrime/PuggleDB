@@ -119,13 +119,14 @@ enum DebugLaunchOptions {
     /// bar before it runs; `-DBBuilder YES` shows the visual query builder (with conditions, if a query was given);
     /// `-DBStepInto items` steps the table into a field; `-DBExpand YES` opens the tree's first document;
     /// `-DBSelectRow 2` selects a document; `-DBExplain YES` runs Explain; `-DBManager YES` (or `new`, `paste`,
-    /// `editor`, `edit`) shows the Connection Manager on a page; `-DBEditorTab authentication|tls|advanced` picks
-    /// the editor's tab; `-DBTest YES` runs its Test Connection; `-DBInsert YES`, `-DBEdit YES`, `-DBFieldSheet edit|add|rename`,
+    /// `editor`, `edit`) shows the Connection Manager on a page; `-DBEditorTab authentication|tls|ssh|proxy|advanced` picks
+    /// the editor's tab (`-DBEditorFill YES` fills in sample SSH and proxy settings, with `-DBEditorKey path` and `-DBEditorPassphrase` for a key); `-DBTest YES` runs its Test Connection; `-DBInsert YES`, `-DBEdit YES`, `-DBFieldSheet edit|add|rename`,
     /// `-DBUpdateDialog YES` and `-DBIndexes YES` open those sheets; `-DBSettings YES` (or a pane), `-DBShowAbout YES`,
     /// `-DBShortcuts YES`; `-DBWindowWidth`/`-DBWindowHeight` size the window. `-DBTool` opens a tool on the opened
     /// collection, its database or its connection: `indexes`, `index-editor`, `validation`, `users`, `user-editor`,
     /// `roles`, `role-editor`, `status`, `operations`, `info`, `gridfs`, `export`, `export-csv`, `import`, `paste`,
-    /// `stats`, `dbstats` or `jobs` (runs an export and shows Operations).
+    /// `stats`, `dbstats`, `jobs` (runs an export and shows Operations), `sql`, `sql-group`, `sql-join`, `schema` (with
+    /// `-DBField path`), `compare`, `profiler` or `tasks`.
     static func setUp(_ delegate: AppDelegate) {
         guard let controller = delegate.windowController, let window = controller.window else { return }
         let app = delegate.app!
@@ -153,6 +154,22 @@ enum DebugLaunchOptions {
                 if let name = defaults.string(forKey: "DBEditorTab"),
                    let tab = ConnectionEditorState.Tab.allCases.first(where: { $0.rawValue.lowercased() == name.lowercased() }) {
                     editor.tab = tab
+                }
+                if defaults.bool(forKey: "DBEditorFill") {
+                    // Sample SSH and proxy settings, to see those tabs filled in.
+                    editor.draft.profile.transport = .ssh
+                    editor.draft.profile.ssh = SSHSettings(host: "bastion.example.com", username: "deploy", authMethod: .privateKey)
+                    editor.draft.profile.proxy = ProxySettings(kind: .socks5, host: "proxy.example.com", port: 1080, username: "puggle")
+                    // `-DBEditorKey path` (a file in the app's container) as the private key, with `-DBEditorPassphrase`; after
+                    // the editor has read the saved secrets, which would replace them.
+                    if let path = defaults.string(forKey: "DBEditorKey"), let key = try? Data(contentsOf: URL(fileURLWithPath: path)) {
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(500))
+                            editor.draft.sshPrivateKey = key
+                            editor.draft.profile.ssh?.privateKeyFileName = URL(fileURLWithPath: path).lastPathComponent
+                            editor.draft.sshPrivateKeyPassphrase = defaults.string(forKey: "DBEditorPassphrase") ?? ""
+                        }
+                    }
                 }
                 if defaults.bool(forKey: "DBTest") { editor.test() }
             }
@@ -285,6 +302,66 @@ enum DebugLaunchOptions {
             controller.revealIndexes(of: namespace, in: connection)
             try? await Task.sleep(for: .milliseconds(300))
             controller.revealIndexes(of: namespace, in: connection)
+        case "sql", "sql-group", "sql-join":
+            let script = switch tool {
+            case "sql-group": "SELECT address.city AS city, COUNT(*) AS customers, AVG(loyalty.points) AS points\nFROM customers\nGROUP BY address.city\nHAVING COUNT(*) > 1\nORDER BY customers DESC"
+            case "sql-join": "SELECT o.orderNumber, o.total, c.name, c.email\nFROM orders o\nLEFT JOIN customers c ON o.customerId = c._id\nWHERE o.status = 'delivered'\nORDER BY o.total DESC\nLIMIT 20"
+            default: "SELECT name, email, address.city, loyalty.tier\nFROM customers\nWHERE vip = true AND name LIKE 'A%' OR loyalty.points BETWEEN 500 AND 2000\nORDER BY name\nLIMIT 50"
+            }
+            let sql = app.workspace.openSQL(in: connection, database: namespace.database, script: script)
+            sql?.runStatement(selection: NSRange(location: 0, length: 0))
+            if defaults.string(forKey: "DBPane") == "code" {
+                for _ in 0..<50 where sql?.results?.page == nil { try? await Task.sleep(for: .milliseconds(40)) }
+                sql?.results?.lowerTab = .queryCode
+            }
+        case "schema":
+            let schema = app.workspace.openSchema(namespace, in: connection)
+            schema?.run()
+            for _ in 0..<100 where schema?.analysis == nil { try? await Task.sleep(for: .milliseconds(40)) }
+            if let field = defaults.string(forKey: "DBField") { schema?.selectedPath = field; schema?.selectedType = schema?.selectedField?.types.first?.type }
+        case "compare":
+            guard let session = connection.session else { return }
+            let copy = CollectionNamespace(database: namespace.database, collection: namespace.collection + "_backup")
+            _ = try? await CollectionCopy(source: .collection(namespace), target: copy).run(from: session, to: session)
+            if let documents = try? await session.page(of: copy, spec: QuerySpec(sort: ["_id": .int32(1)]), window: PageWindow(skip: 0, limit: 6)).documents,
+               documents.count == 6 {
+                for document in documents.prefix(3) {
+                    guard let id = document["_id"] else { continue }
+                    _ = try? await session.update([UpdateStatement(filter: ["_id": id], update: .operators(["$set": .document(["vip": .bool(true)]), "$inc": .document(["loyalty.points": .int32(250)])]))],
+                                                  in: copy, options: WriteOptions())
+                }
+                if let id = documents[4]["_id"] { _ = try? await session.delete([DeleteStatement(filter: ["_id": id], limit: .one)], in: copy, options: WriteOptions()) }
+            }
+            await connection.database(namespace.database)?.loadCollections()
+            let compare = app.workspace.openCompare(CompareModel.Side(connectionID: connection.id, namespace: namespace),
+                                                    target: CompareModel.Side(connectionID: connection.id, namespace: copy))
+            compare?.run()
+        case "profiler":
+            guard let session = connection.session else { return }
+            try? await session.setProfiler(ProfilerStatus(level: 2), of: namespace.database)
+            for city in ["Portland", "Seattle", "Austin", "Denver"] {
+                _ = try? await session.page(of: namespace, spec: QuerySpec(filter: ["address.city": .string(city)]), window: PageWindow(skip: 0, limit: 20))
+            }
+            _ = try? await session.page(of: CollectionNamespace(database: namespace.database, collection: "orders"),
+                                        spec: QuerySpec(filter: ["status": .string("delivered")], sort: ["total": .int32(-1)]), window: PageWindow(skip: 0, limit: 50))
+            _ = try? await session.aggregate(CollectionNamespace(database: namespace.database, collection: "orders"),
+                                             pipeline: [["$group": .document(["_id": .string("$status"), "n": .document(["$sum": .int32(1)])])]], limit: 10)
+            app.workspace.openProfiler(namespace.database, in: connection)
+        case "tasks":
+            let now = Date()
+            let tasks: [TaskDefinition] = [
+                TaskDefinition(name: "Nightly orders export", job: .script(ScriptTask(connectionID: connection.id, database: "shop", script: "db.orders.countDocuments()")),
+                               schedule: TaskSchedule(recurrence: .daily(hour: 3, minute: 0), start: now)),
+                TaskDefinition(name: "Customers to analytics", job: .copy(CopyTask(sourceConnectionID: connection.id, targetConnectionID: connection.id,
+                                                                                   sources: [namespace], targetDatabase: "analytics")),
+                               schedule: TaskSchedule(recurrence: .weekly(weekdays: [2, 5], hour: 21, minute: 30), start: now)),
+                TaskDefinition(name: "Pet clinic counts", job: .script(ScriptTask(connectionID: connection.id, database: "petclinic",
+                                                                                  script: "db.getCollectionNames().forEach(n => print(n, db.getCollection(n).countDocuments()))"))),
+            ]
+            for task in tasks { app.tasks.save(task) }
+            app.tasks.run(tasks[2])
+            for _ in 0..<100 where app.tasks.library.lastRun(of: tasks[2].id) == nil { try? await Task.sleep(for: .milliseconds(40)) }
+            TasksWindowController.show(app.tasks, selecting: tasks[2].id)
         case "stats":
             controller.showCollectionStatistics(nil)
         case "dbstats":
@@ -309,13 +386,14 @@ enum DebugLaunchOptions {
         let update = windows.first { $0.windowController is UpdateWindowController }
         let about = windows.first { $0.windowController is AboutWindowController }
         let settings = windows.first { $0.identifier?.rawValue == "PuggleDBSettings" }
-        guard let base = update ?? about ?? settings ?? main else {
+        let tasks = windows.first { $0.identifier?.rawValue == "PuggleDBTasks" }
+        guard let base = update ?? about ?? settings ?? tasks ?? main else {
             print("DBSnapshot: no window")
             exit(1)
         }
         // The window, then every window of PuggleDB's over it (sheets, popovers, menus), each drawn where it is.
         let others = base === main
-            ? windows.filter { $0 !== base && $0.frame.intersects(base.frame) && $0 !== about && $0 !== settings && $0 !== update } : []
+            ? windows.filter { $0 !== base && $0.frame.intersects(base.frame) && $0 !== about && $0 !== settings && $0 !== update && $0 !== tasks } : []
         let scale = base.backingScaleFactor
         let size = NSSize(width: base.frame.width * scale, height: base.frame.height * scale)
         guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8,

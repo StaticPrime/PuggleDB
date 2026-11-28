@@ -100,6 +100,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         static let users = NSToolbarItem.Identifier("Users")
         static let roles = NSToolbarItem.Identifier("Roles")
         static let indexes = NSToolbarItem.Identifier("Indexes")
+        static let sql = NSToolbarItem.Identifier("SQL")
+        static let schema = NSToolbarItem.Identifier("Schema")
+        static let compare = NSToolbarItem.Identifier("Compare")
+        static let profiler = NSToolbarItem.Identifier("Profiler")
+        static let tasks = NSToolbarItem.Identifier("Tasks")
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -108,7 +113,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar) + [Item.serverStatus, Item.users, Item.roles, Item.indexes, .space, .flexibleSpace, .toggleSidebar]
+        toolbarDefaultItemIdentifiers(toolbar) + [Item.sql, Item.schema, Item.compare, Item.profiler, Item.tasks, Item.serverStatus, Item.users,
+                                                  Item.roles, Item.indexes, .space, .flexibleSpace, .toggleSidebar]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
@@ -150,6 +156,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return button(identifier, "Roles", "person.badge.key", "Manage the Selected Database’s Roles", #selector(manageRoles(_:)))
         case Item.indexes:
             return button(identifier, "Indexes", "list.number", "Index Manager (⌥⌘I)", #selector(showIndexes(_:)))
+        case Item.sql:
+            return button(identifier, "SQL", "text.word.spacing", "Open SQL on the Selected Database (⇧⌘L)", #selector(openSQL(_:)))
+        case Item.schema:
+            return button(identifier, "Schema", "chart.bar.doc.horizontal", "Analyze the Selected Collection’s Schema", #selector(analyzeSchema(_:)))
+        case Item.compare:
+            return button(identifier, "Compare", "arrow.left.arrow.right", "Compare the Selected Collection with Another", #selector(compareCollection(_:)))
+        case Item.profiler:
+            return button(identifier, "Profiler", "stopwatch", "Query Profiler of the Selected Database", #selector(showQueryProfiler(_:)))
+        case Item.tasks:
+            return button(identifier, "Tasks", "checklist", "Tasks (⌥⌘T)", #selector(showTasks(_:)))
         default:
             return nil
         }
@@ -179,7 +195,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             menuItem.title = selectedCollection?.showsBuilder == true ? "Hide Visual Query Builder" : "Show Visual Query Builder"
         }
         if action == #selector(runQuery(_:)) {
-            menuItem.title = selectedShell != nil ? "Run Statement" : selectedAggregation != nil ? "Run Pipeline" : "Run Query"
+            menuItem.title = selectedShell != nil || selectedSQL != nil ? "Run Statement" : selectedAggregation != nil ? "Run Pipeline" : "Run Query"
         }
         if action == #selector(disconnectSelected(_:)) {
             let name = selectedConnection?.name
@@ -195,6 +211,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if let allowed = canPerformToolCommand(action) { return allowed }
         if let allowed = canPerformTransferCommand(action) { return allowed }
         if let allowed = canPerformAdminCommand(action) { return allowed }
+        if let allowed = canPerformAnalysisCommand(action) { return allowed }
         if let allowed = canPerformCatalogCommand(action) { return allowed }
         let workspace = app.workspace
         switch action {
@@ -207,13 +224,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(insertDocument(_:)):
             return selectedCollection.map { !$0.isReadOnly } ?? false
         case #selector(runQuery(_:)):
-            return selectedCollection != nil || selectedAggregation != nil || selectedShell.map { !$0.isRunning } == true
+            return selectedCollection != nil || selectedAggregation != nil || selectedSQL != nil || selectedShell.map { !$0.isRunning } == true
         case #selector(toggleQueryBuilder(_:)), #selector(showTable(_:)), #selector(showTree(_:)),
              #selector(showJSON(_:)), #selector(countDocuments(_:)), #selector(nextPage(_:)), #selector(previousPage(_:)),
              #selector(firstPage(_:)), #selector(lastPage(_:)):
             return selectedCollection != nil
         case #selector(stopQuery(_:)):
-            return selectedCollection?.isRunning == true || selectedShell?.isRunning == true
+            return selectedCollection?.isRunning == true || selectedShell?.isRunning == true || selectedSQL?.isRunning == true
                 || selectedAggregation.map { [$0.output, $0.stageInput, $0.stageOutput].contains { $0.isRunning } } == true
         case #selector(closeTab(_:)):
             return workspace.selectedTab != nil
@@ -300,12 +317,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     @objc func runQuery(_ sender: Any?) {
         if let shell = selectedShell { return shell.runStatement(selection: shell.editorSelection) }
+        if let sql = selectedSQL { return sql.runStatement() }
         if let aggregation = selectedAggregation { return aggregation.run() }
         selectedCollection?.run()
     }
 
     @objc func stopQuery(_ sender: Any?) {
         selectedShell?.stop()
+        selectedSQL?.stop()
         selectedAggregation?.stop()
         selectedCollection?.stop()
     }

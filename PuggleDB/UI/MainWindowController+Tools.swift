@@ -7,6 +7,7 @@ import SwiftUI
 extension MainWindowController {
     var selectedAggregation: AggregationTabModel? { app.workspace.selectedTab?.aggregation }
     var selectedShell: ShellTabModel? { app.workspace.selectedTab?.shell }
+    var selectedSQL: SQLTabModel? { app.workspace.selectedTab?.sql }
 
     /// The collection a new aggregation editor opens on: the tree's selected collection, else the selected tab's.
     private var toolNamespace: CollectionNamespace? {
@@ -26,12 +27,12 @@ extension MainWindowController {
     func canPerformToolCommand(_ action: Selector) -> Bool? {
         let tab = app.workspace.selectedTab
         switch action {
-        case #selector(openShell(_:)):
+        case #selector(openShell(_:)), #selector(openSQL(_:)):
             return selectedConnection?.session != nil
         case #selector(openAggregationEditor(_:)):
             return toolNamespace != nil && selectedConnection?.session != nil
         case #selector(saveQuery(_:)), #selector(showQueryHistory(_:)):
-            return tab?.collection != nil || tab?.aggregation != nil || tab?.shell != nil
+            return tab?.collection != nil || tab?.aggregation != nil || tab?.shell != nil || tab?.sql != nil
         case #selector(runScript(_:)):
             return selectedShell.map { !$0.isRunning } ?? false
         case #selector(openQueryInAggregationEditor(_:)):
@@ -48,6 +49,14 @@ extension MainWindowController {
     @objc func openShell(_ sender: Any?) {
         guard let connection = selectedConnection else { return }
         app.workspace.openShell(in: connection, database: toolDatabase ?? "test")
+    }
+
+    /// Opens a SQL tab on the selected database, with a SELECT of the selected collection when there is one.
+    @objc func openSQL(_ sender: Any?) {
+        guard let connection = selectedConnection else { return }
+        let script = toolNamespace.map { SQLQuery.selectAll(from: $0.collection) } ?? ""
+        let model = app.workspace.openSQL(in: connection, database: toolDatabase ?? "test", script: script)
+        if !script.isEmpty { model?.runStatement(selection: NSRange(location: 0, length: 0)) }
     }
 
     @objc func openAggregationEditor(_ sender: Any?) {
@@ -85,6 +94,11 @@ extension MainWindowController {
         case .shell(let model):
             SaveQuerySheet.show(body: .script(model.script), target: model.target, existing: model.savedQueryID,
                                 suggestedName: "\(model.database) script", queries: app.queries, over: window) { id in model.markSaved(as: id) }
+        case .sql(let model):
+            SaveQuerySheet.show(body: .sql(model.script), target: model.target, existing: model.savedQueryID,
+                                suggestedName: model.translation.map { "\($0.collection) SQL" } ?? "SQL query", queries: app.queries, over: window) { id in
+                model.markSaved(as: id)
+            }
         default:
             break
         }
@@ -103,6 +117,7 @@ extension MainWindowController {
         case .collection: kind = .find
         case .aggregation: kind = .aggregation
         case .shell: kind = .script
+        case .sql: kind = .sql
         default: return
         }
         let list = QueryHistoryList(queries: app.queries, kind: kind, database: tab.namespace?.database, collection: tab.namespace?.collection,
@@ -116,6 +131,8 @@ extension MainWindowController {
                 model.selectedStageID = query.stages.first?.id
             case (.shell(let model), .script(let script)):
                 model.script = script
+            case (.sql(let model), .sql(let sql)):
+                model.script = sql
             default:
                 break
             }

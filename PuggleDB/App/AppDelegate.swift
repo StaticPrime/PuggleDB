@@ -57,6 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if app.settings.showsConnectionManagerAtLaunch {
             windowController?.showConnectionManager(nil)
         }
+        // Scheduled tasks run while PuggleDB is open; one missed while it was closed runs now.
+        app.tasks.startScheduler()
     }
 
     /// The saved connections with the real servers and keychain, or (in debug runs that ask for them) the sample
@@ -69,7 +71,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         secrets: KeychainSecretStore(service: "com.pugglesoft.PuggleDB.connections"),
                         connector: AppModel.liveConnector(),
                         defaults: .standard,
-                        queries: .onDisk())
+                        queries: .onDisk(),
+                        tasks: .onDisk())
     }
 
     // MARK: Windows

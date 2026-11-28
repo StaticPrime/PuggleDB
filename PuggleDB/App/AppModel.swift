@@ -15,19 +15,24 @@ final class AppModel {
     let queries: QueryLibraryModel
     /// Imports, exports, copies and GridFS transfers running in the background.
     let operations = OperationsModel()
+    /// Saved tasks, their runs and the scheduler.
+    let tasks: TaskLibraryModel
 
     init(store: ConnectionLibraryStore?, secrets: any SecretStore, connector: any MongoConnector, defaults: UserDefaults,
-         initialLibrary: ConnectionLibrary = ConnectionLibrary(), queries: QueryLibraryModel? = nil) {
+         initialLibrary: ConnectionLibrary = ConnectionLibrary(), queries: QueryLibraryModel? = nil, tasks: TaskLibraryModel? = nil) {
         library = LibraryModel(store: store, secrets: secrets, initial: initialLibrary)
         self.connector = connector
         settings = AppSettings(defaults: defaults)
         self.queries = queries ?? QueryLibraryModel(libraryStore: nil, historyStore: nil)
+        self.tasks = tasks ?? TaskLibraryModel(store: nil)
         workspace = WorkspaceModel()
         workspace.app = self
+        self.tasks.app = self
     }
 
     /// Closes every connection, as PuggleDB quits.
     func disconnectAll() {
+        tasks.stopScheduler()
         operations.stopAll()
         for connection in workspace.connections { connection.disconnect() }
         queries.flush()
@@ -36,6 +41,6 @@ final class AppModel {
     /// The real servers: MongoDB over the network, with the system's DNS for `mongodb+srv` connections.
     static func liveConnector() -> any MongoConnector {
         MongoClientConnector(transportFactory: NetworkTransportFactory(), dnsResolver: SystemDNSResolver(),
-                             appVersion: AboutView.shortVersion)
+                             appVersion: AboutView.shortVersion, sshHostKeys: KnownHosts.shared, oidcSignIn: BrowserSignIn())
     }
 }

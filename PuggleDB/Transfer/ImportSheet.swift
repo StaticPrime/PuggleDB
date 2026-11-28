@@ -247,6 +247,44 @@ final class ImportSheetState {
         read()
     }
 
+    // MARK: Saving as a task
+
+    /// A file or a dump folder can be imported again; the clipboard can't.
+    var canSaveAsTask: Bool {
+        guard canImport else { return false }
+        if kind == .dump { return dumpURL != nil }
+        if case .file = input { return true }
+        return false
+    }
+
+    func saveAsTask() {
+        guard canSaveAsTask else { return }
+        let parent = closer.window?.sheetParent
+        do {
+            let job: TaskDefinition.Job
+            let name: String
+            if kind == .dump, let dumpURL {
+                let items = dumpChoices.filter(\.isIncluded).map {
+                    RestoreTask.Item(database: $0.source.database, collection: $0.source.name, target: CollectionNamespace(database: $0.database, collection: $0.collection))
+                }
+                job = .restore(RestoreTask(connectionID: connection.id, folder: try TaskLocation(url: dumpURL, isFolder: true), items: items, mode: mode,
+                                           restoresIndexes: restoresIndexes, restoresOptions: restoresOptions, stopsAtFirstError: stopsAtFirstError))
+                name = "Restore \(dumpURL.lastPathComponent)"
+            } else if case .file(let url) = input, let format = kind.format {
+                let target = CollectionNamespace(database: database.trimmingCharacters(in: .whitespaces), collection: collection.trimmingCharacters(in: .whitespaces))
+                job = .importData(ImportTask(connectionID: connection.id, source: try TaskLocation(url: url, isFolder: false), format: format, csv: csv,
+                                             target: target, mode: mode, stopsAtFirstError: stopsAtFirstError))
+                name = "Import \(url.lastPathComponent)"
+            } else {
+                return
+            }
+            closer.close()
+            app.tasks.saveNew(job, suggestedName: name, over: parent)
+        } catch {
+            problem = OpenConnection.message(error)
+        }
+    }
+
     // MARK: Importing
 
     func importDocuments() {
@@ -324,6 +362,9 @@ private struct ImportSheetView: View {
                         .font(.db(11.5)).foregroundStyle(Theme.danger).lineLimit(2)
                 }
                 Spacer()
+                Button("Save as Task…") { state.saveAsTask() }
+                    .disabled(!state.canSaveAsTask)
+                    .help("Save this import to run again from Tasks, now or on a schedule")
                 Button("Cancel") { state.closer.close() }.keyboardShortcut(.cancelAction)
                 Button(state.kind == .dump ? "Restore" : "Import") { state.importDocuments() }
                     .keyboardShortcut(.defaultAction)
