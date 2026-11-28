@@ -49,11 +49,12 @@ struct ConnectionLibraryTests {
         #expect(result.problem?.contains("newer version") == true)
     }
 
-    @Test("Connections of a kind this version doesn't know are kept and written back: catches a newer version's SQL connections lost")
-    func unknownKindsKept() throws {
+    @Test("Connections of a kind this version can't open yet (coming soon, or unknown) are kept and written back: catches a newer version's connections lost",
+          arguments: ["postgresql", "someFutureKind"])
+    func unknownKindsKept(_ kind: String) throws {
         let url = temporaryFile()
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let json = #"{"schemaVersion": 1, "folders": [], "connections": [{"kind": "sql", "sql": {"engine": "postgres", "name": "Warehouse"}}]}"#
+        let json = #"{"schemaVersion": 1, "folders": [], "connections": [{"kind": "\#(kind)", "\#(kind)": {"host": "warehouse.example.com", "name": "Warehouse"}}]}"#
         try Data(json.utf8).write(to: url)
         let store = ConnectionLibraryStore(fileURL: url)
         var library = store.load().library
@@ -61,7 +62,7 @@ struct ConnectionLibraryTests {
         library.save(connection("Local"))
         try store.save(library)
         let written = try String(contentsOf: url, encoding: .utf8)
-        #expect(written.contains("Warehouse") && written.contains("postgres"))
+        #expect(written.contains("Warehouse") && written.contains("warehouse.example.com") && written.contains(kind))
         #expect(written.contains("Local"))
     }
 

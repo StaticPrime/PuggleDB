@@ -1,15 +1,42 @@
 import Foundation
 
-/// The kinds of database PuggleDB connects to. Every saved connection is one of them, chosen when it's made.
+/// The kinds of database PuggleDB connects to, or will. Every saved connection is one of them, chosen when it's made;
+/// the raw values are what saved connections store.
 public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
     case mongoDB = "mongodb"
-    /// SQL databases, still to come: the Connection Manager offers the choice but can't make one yet.
-    case sql
+    case mySQL = "mysql"
+    case postgreSQL = "postgresql"
+    case sqlite
+    case sqlServer = "sqlserver"
+    case azureSQL = "azuresql"
+    case auroraMySQL = "auroramysql"
+    case redis
 
+    /// The database's own name.
     public var displayName: String {
         switch self {
         case .mongoDB: "MongoDB"
-        case .sql: "SQL"
+        case .mySQL: "MySQL"
+        case .postgreSQL: "PostgreSQL"
+        case .sqlite: "SQLite"
+        case .sqlServer: "Microsoft SQL Server"
+        case .azureSQL: "Azure SQL Database"
+        case .auroraMySQL: "Amazon Aurora MySQL"
+        case .redis: "Redis"
+        }
+    }
+
+    /// Whether PuggleDB connects to it yet. The rest are offered as coming soon, and can't be chosen.
+    public var isSupported: Bool {
+        self == .mongoDB
+    }
+
+    /// Every kind in the order a new connection offers them: the ones PuggleDB supports, then the ones still to come,
+    /// each in alphabetical order of their names.
+    public static var offered: [DatabaseKind] {
+        allCases.sorted { first, second in
+            if first.isSupported != second.isSupported { return first.isSupported }
+            return first.displayName.localizedStandardCompare(second.displayName) == .orderedAscending
         }
     }
 }
