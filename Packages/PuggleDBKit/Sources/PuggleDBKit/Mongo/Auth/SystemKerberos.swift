@@ -41,13 +41,14 @@ final class SystemKerberosContext: KerberosContext, @unchecked Sendable {
     private var target: gss_name_t?
     private(set) var isComplete = false
 
-    /// Finds the user's ticket and names the service. Nothing goes on the network yet.
+    /// Finds the user's ticket and names the service. Nothing goes on the network yet. An empty `user` takes the Mac's
+    /// default ticket, whoever it's for (PostgreSQL maps the principal to a role itself).
     init(user: String, service: KerberosServicePrincipal) throws(KerberosError) {
-        let userName = try Self.importName(user, type: GSSObjectIdentifier.kerberosPrincipalName.pointer, operation: .userName)
+        let userName = user.isEmpty ? nil : try Self.importName(user, type: GSSObjectIdentifier.kerberosPrincipalName.pointer, operation: .userName)
         defer {
             var minor: OM_uint32 = 0
             var name: gss_name_t? = userName
-            gss_release_name(&minor, &name)
+            if name != nil { gss_release_name(&minor, &name) }
         }
         var minor: OM_uint32 = 0
         var mechanisms = gss_OID_set_desc(count: 1, elements: GSSObjectIdentifier.kerberos.pointer)

@@ -20,7 +20,7 @@ struct ConnectionLibraryTests {
         let store = ConnectionLibraryStore(fileURL: url)
         let folder = ConnectionFolder(name: "Staging")
         var library = ConnectionLibrary(folders: [folder], connections: [connection("Local"), connection("Shop", folder: folder.id)])
-        library.connections[0].mongoDB.lastConnectedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        library.connections[0].lastConnectedAt = Date(timeIntervalSince1970: 1_800_000_000)
         try store.save(library)
         let loaded = ConnectionLibraryStore(fileURL: url).load()
         #expect(loaded.problem == nil)

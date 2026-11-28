@@ -2,15 +2,15 @@ import Foundation
 import Network
 import os
 
-/// A session's SSH tunnel: one SSH connection that carries every MongoDB connection the session opens, to whichever
-/// hosts it needs, including members that discovery finds later.
+/// A session's SSH tunnel: one SSH connection that carries every MongoDB or PostgreSQL connection the session opens, to
+/// whichever hosts it needs, including members that discovery finds later.
 ///
-/// Network.framework can't run TLS over another byte stream, so each MongoDB connection is an ordinary
-/// `NetworkTransport` connection to a listener on 127.0.0.1, which hands it to a `direct-tcpip` channel. TLS still
-/// sends and checks the real host name. One listener serves every host: before each connection, the tunnel opens its
-/// channel to the host and port it's for, picks the connection's source port, and tells the listener to expect that
-/// port. The listener forwards only connections from a port it expects, so other programs on the Mac can't use the
-/// tunnel, and a connection can never reach another host than the one it was opened for.
+/// Network.framework can't run TLS over another byte stream, so each connection is an ordinary Network.framework
+/// connection (`NetworkTransport`, `PGNetworkStream`) to a listener on 127.0.0.1, which hands it to a `direct-tcpip`
+/// channel. TLS still sends and checks the real host name. One listener serves every host: before each connection, the
+/// tunnel opens its channel to the host and port it's for, picks the connection's source port, and tells the listener
+/// to expect that port. The listener forwards only connections from a port it expects, so other programs on the Mac
+/// can't use the tunnel, and a connection can never reach another host than the one it was opened for.
 ///
 /// Host names are looked up on the SSH server's side (a `mongodb+srv` seed list is still looked up on this Mac, as
 /// for direct connections). When the SSH connection drops, every connection through it fails with "The SSH tunnel to
@@ -147,18 +147,30 @@ final class SSHTunnel: Sendable {
     /// A MongoDB connection to `address`, through the tunnel: the channel opens first (so the SSH server's own
     /// failure to reach the host reads as such), then a TCP connection to the listener from the port it expects.
     func connect(to address: HostAddress, options: TransportOptions) async throws -> any MongoTransport {
+        try await forward(to: address, within: options.connectTimeout) { forward in
+            var forwarded = options
+            forwarded.proxy = nil
+            forwarded.localForward = forward
+            return SSHTunneledTransport(try await NetworkTransport.open(address, options: forwarded), tunnel: self)
+        }
+    }
+
+    /// A connection to `address` through the tunnel, made by `open`: the channel opens first (within `limit`), then
+    /// `open` connects to the listener from the source port in the `LocalForward` it's given. When `open` throws
+    /// `LocalPortInUse`, it's tried again with another port. MongoDB's and PostgreSQL's connections both come this way.
+    func forward<Connection: Sendable>(
+        to address: HostAddress,
+        within limit: Duration?,
+        open: @Sendable (LocalForward) async throws -> Connection
+    ) async throws -> Connection {
         let target = address.displayString
         for _ in 0..<3 {
             if let ended = await endedError() { throw ended }
             let sourcePort = try SSHTunnelListener.freePort()
-            let channel = try await openChannel(to: address, target: target, from: sourcePort, within: options.connectTimeout)
+            let channel = try await openChannel(to: address, target: target, from: sourcePort, within: limit)
             listener.expect(sourcePort, channel: channel)
-            var forwarded = options
-            forwarded.proxy = nil
-            forwarded.localForward = LocalForward(listenerPort: listener.port, sourcePort: sourcePort)
             do {
-                let transport = try await NetworkTransport.open(address, options: forwarded)
-                return SSHTunneledTransport(transport, tunnel: self)
+                return try await open(LocalForward(listenerPort: listener.port, sourcePort: sourcePort))
             } catch is LocalPortInUse {
                 await listener.forget(sourcePort)?.close()
                 continue

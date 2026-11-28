@@ -60,6 +60,15 @@ public enum ConnectionStringError: Error, Hashable, Sendable, LocalizedError {
     case srvHostOutsideDomain(host: String, domain: String)
     case multipleTXTRecords
     case unsupportedTXTOption(String)
+    // PostgreSQL connection strings
+    /// Nothing was entered where a PostgreSQL connection string was expected.
+    case emptyPostgres
+    /// Neither a `postgresql://` or `postgres://` URI nor `key=value` settings.
+    case notPostgres
+    /// A `key='value` whose quote never closes (the key is quoted, never the value).
+    case unterminatedQuote(String)
+    /// `port` lists a number of ports that's neither one nor one per host.
+    case portCountMismatch(ports: Int, hosts: Int)
 
     public var errorDescription: String? {
         switch self {
@@ -118,6 +127,13 @@ public enum ConnectionStringError: Error, Hashable, Sendable, LocalizedError {
         case let .srvHostOutsideDomain(host, domain): "The DNS seed list returned \(host), which isn’t in \(domain)."
         case .multipleTXTRecords: "DNS returned more than one TXT record for the seed list."
         case .unsupportedTXTOption(let key): "The seed list’s TXT record sets \(key), which a TXT record isn’t allowed to set."
+        case .emptyPostgres:
+            "Enter a connection string that starts with postgresql:// or postgres://, or settings like host=db.example.com dbname=shop."
+        case .notPostgres:
+            "A PostgreSQL connection string starts with postgresql:// or postgres://, or lists settings like host=db.example.com dbname=shop."
+        case .unterminatedQuote(let key): "The value of \(key) opens a quote (') that never closes."
+        case let .portCountMismatch(ports, hosts):
+            "The connection string has \(ports) ports for \(hosts) hosts. Give one port for every host, or one port for all of them."
         }
     }
 

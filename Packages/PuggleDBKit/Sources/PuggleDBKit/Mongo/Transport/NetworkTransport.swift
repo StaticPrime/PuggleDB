@@ -128,13 +128,24 @@ final class NetworkTransport: MongoTransport {
     /// TLS 1.2 or later, SNI for host names (never for IP addresses), the profile's client
     /// certificate, and a certificate check that follows the profile: its CA certificate as the only
     /// trusted authority, the host name check unless invalid host names are allowed, or no check at
-    /// all when invalid certificates are allowed.
-    private static func makeTLSOptions(_ tls: TLSOptions, host: String, queue: DispatchQueue, trustFailure: TrustFailure) -> NWProtocolTLS.Options {
+    /// all when invalid certificates are allowed. `applicationProtocols` are offered with ALPN, and
+    /// `wording` picks the advice a refused certificate's sentence gives.
+    static func makeTLSOptions(
+        _ tls: TLSOptions,
+        host: String,
+        queue: DispatchQueue,
+        trustFailure: TrustFailure,
+        applicationProtocols: [String] = [],
+        wording: TrustFailure.Wording = .mongoDB
+    ) -> NWProtocolTLS.Options {
         let options = NWProtocolTLS.Options()
         let security = options.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(security, .TLSv12)
         if !isIPAddress(host) {
             sec_protocol_options_set_tls_server_name(security, host)
+        }
+        for name in applicationProtocols {
+            sec_protocol_options_add_tls_application_protocol(security, name)
         }
         if let identity = tls.clientIdentity, let secIdentity = sec_identity_create(identity.identity) {
             sec_protocol_options_set_local_identity(security, secIdentity)
@@ -155,7 +166,7 @@ final class NetworkTransport: MongoTransport {
             }
             let status = SecTrustEvaluateAsyncWithError(trust, queue) { _, trusted, error in
                 if !trusted {
-                    trustFailure.record(TrustFailure.message(for: error, host: host, hasCustomCA: anchors != nil))
+                    trustFailure.record(TrustFailure.message(for: error, host: host, hasCustomCA: anchors != nil, wording: wording))
                 }
                 complete(trusted)
             }
@@ -167,11 +178,11 @@ final class NetworkTransport: MongoTransport {
         return options
     }
 
-    private static func isIPAddress(_ host: String) -> Bool {
+    static func isIPAddress(_ host: String) -> Bool {
         IPv4Address(host) != nil || IPv6Address(host) != nil
     }
 
-    private static func negotiatedTLSVersion(_ connection: NWConnection) -> String? {
+    static func negotiatedTLSVersion(_ connection: NWConnection) -> String? {
         guard let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata else { return nil }
         switch sec_protocol_metadata_get_negotiated_tls_protocol_version(metadata.securityProtocolMetadata) {
         case .TLSv13: return "TLS 1.3"
@@ -400,11 +411,24 @@ final class TrustFailure: Sendable {
 
     var message: String? { recorded.withLock { $0 } }
 
-    static func message(for error: CFError?, host: String, hasCustomCA: Bool) -> String {
+    /// Whose settings a refused certificate's advice refers to.
+    enum Wording: Sendable {
+        /// The TLS settings' "allow invalid host names".
+        case mongoDB
+        /// PostgreSQL's SSL modes, where verify-ca leaves out the host name check.
+        case postgreSQL
+    }
+
+    static func message(for error: CFError?, host: String, hasCustomCA: Bool, wording: Wording = .mongoDB) -> String {
         let code = error.map { Int(CFErrorGetCode($0)) } ?? 0
         switch OSStatus(truncatingIfNeeded: code) {
         case errSecHostNameMismatch:
-            return "The server’s certificate isn’t valid for \(host). Connect with a host name the certificate lists, or allow invalid host names in the TLS settings."
+            switch wording {
+            case .mongoDB:
+                return "The server’s certificate isn’t valid for \(host). Connect with a host name the certificate lists, or allow invalid host names in the TLS settings."
+            case .postgreSQL:
+                return "The server’s certificate isn’t valid for \(host). Connect with a host name the certificate lists, or use the SSL mode verify-ca, which doesn’t check the name."
+            }
         case errSecCertificateExpired:
             return "The server’s certificate isn’t trusted: it has expired."
         case errSecCertificateNotValidYet:

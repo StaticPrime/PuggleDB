@@ -12,3 +12,8 @@ Git ignores the folder. Without it, the corpus tests are skipped and everything 
 `SSHKeys/` holds private keys made only for the SSH tests, in each format and encryption PuggleDB reads (and a few it
 refuses). They were generated for this repository, unlock nothing anywhere, and are named `puggledb-test-key`. A secret
 scanner that reports them can be told they're test data. The encrypted ones' passphrase is in the tests.
+
+`PostgresTLS/` holds identities made only for the PostgreSQL tests: `server.p12`, the scripted server's self-signed
+certificate for localhost, and `client.p12`, a client certificate for the user certuser (both open with the password
+`puggle` and are named `puggledb-test-key`). `signatures/` holds certificates signed with each signature algorithm, whose
+hashes channel binding uses. Like the SSH keys, they unlock nothing anywhere.

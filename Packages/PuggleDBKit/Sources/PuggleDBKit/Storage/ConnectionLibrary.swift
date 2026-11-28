@@ -28,7 +28,7 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
 
     /// Whether PuggleDB connects to it yet. The rest are offered as coming soon, and can't be chosen.
     public var isSupported: Bool {
-        self == .mongoDB
+        self == .mongoDB || self == .postgreSQL
     }
 
     /// Every kind in the order a new connection offers them: the ones PuggleDB supports, then the ones still to come,
@@ -57,19 +57,130 @@ public struct ConnectionFolder: Hashable, Sendable, Codable, Identifiable {
 
 /// One saved connection: what kind of database it's for, its settings, and the folder it's in.
 public struct SavedConnection: Hashable, Sendable, Identifiable {
-    public var kind: DatabaseKind
-    /// The settings of a MongoDB connection.
-    public var mongoDB: ConnectionProfile
+    /// A connection's settings, by the kind of database.
+    public enum Settings: Hashable, Sendable {
+        case mongoDB(ConnectionProfile)
+        case postgreSQL(PostgresProfile)
+    }
+
+    public var settings: Settings
     public var folderID: UUID?
 
     public init(mongoDB: ConnectionProfile, folderID: UUID? = nil) {
-        kind = .mongoDB
-        self.mongoDB = mongoDB
+        settings = .mongoDB(mongoDB)
         self.folderID = folderID
     }
 
-    public var id: ConnectionProfile.ID { mongoDB.id }
-    public var name: String { mongoDB.name }
+    public init(postgreSQL: PostgresProfile, folderID: UUID? = nil) {
+        settings = .postgreSQL(postgreSQL)
+        self.folderID = folderID
+    }
+
+    public var kind: DatabaseKind {
+        switch settings {
+        case .mongoDB: .mongoDB
+        case .postgreSQL: .postgreSQL
+        }
+    }
+
+    /// The MongoDB settings, nil for another kind. Setting them makes this a MongoDB connection.
+    public var mongoDB: ConnectionProfile? {
+        get { if case .mongoDB(let profile) = settings { profile } else { nil } }
+        set { if let newValue { settings = .mongoDB(newValue) } }
+    }
+
+    /// The PostgreSQL settings, nil for another kind. Setting them makes this a PostgreSQL connection.
+    public var postgreSQL: PostgresProfile? {
+        get { if case .postgreSQL(let profile) = settings { profile } else { nil } }
+        set { if let newValue { settings = .postgreSQL(newValue) } }
+    }
+
+    public var id: ConnectionProfile.ID {
+        switch settings {
+        case .mongoDB(let profile): profile.id
+        case .postgreSQL(let profile): profile.id
+        }
+    }
+
+    /// The name the person gave it (may be empty).
+    public var name: String {
+        switch settings {
+        case .mongoDB(let profile): profile.name
+        case .postgreSQL(let profile): profile.name
+        }
+    }
+
+    /// The name, or one made from the server when it has none.
+    public var displayName: String {
+        guard name.isEmpty else { return name }
+        switch settings {
+        case .mongoDB(let profile): return profile.endpoint.suggestedConnectionName
+        case .postgreSQL(let profile): return profile.suggestedName
+        }
+    }
+
+    /// The servers, for lists: "cluster0.example.net", "db.example.com:5432".
+    public var serverDescription: String {
+        switch settings {
+        case .mongoDB(let profile): profile.endpoint.allHostsDescription
+        case .postgreSQL(let profile): profile.serverDescription
+        }
+    }
+
+    public var color: ConnectionColor {
+        get {
+            switch settings {
+            case .mongoDB(let profile): profile.color
+            case .postgreSQL(let profile): profile.color
+            }
+        }
+        set {
+            switch settings {
+            case .mongoDB(var profile):
+                profile.color = newValue
+                settings = .mongoDB(profile)
+            case .postgreSQL(var profile):
+                profile.color = newValue
+                settings = .postgreSQL(profile)
+            }
+        }
+    }
+
+    public var isReadOnly: Bool {
+        switch settings {
+        case .mongoDB(let profile): profile.isReadOnly
+        case .postgreSQL(let profile): profile.isReadOnly
+        }
+    }
+
+    public var lastConnectedAt: Date? {
+        get {
+            switch settings {
+            case .mongoDB(let profile): profile.lastConnectedAt
+            case .postgreSQL(let profile): profile.lastConnectedAt
+            }
+        }
+        set {
+            switch settings {
+            case .mongoDB(var profile):
+                profile.lastConnectedAt = newValue
+                settings = .mongoDB(profile)
+            case .postgreSQL(var profile):
+                profile.lastConnectedAt = newValue
+                settings = .postgreSQL(profile)
+            }
+        }
+    }
+
+    /// A copy under a new ID, named "… copy", never connected, in the same folder.
+    public func duplicate(id: ConnectionProfile.ID) -> SavedConnection {
+        var copy = self
+        switch settings {
+        case .mongoDB(let profile): copy.settings = .mongoDB(profile.duplicate(id: id))
+        case .postgreSQL(let profile): copy.settings = .postgreSQL(profile.duplicate(id: id))
+        }
+        return copy
+    }
 }
 
 /// Everything the Connection Manager lists: the saved connections and their folders, in the order the person
@@ -237,8 +348,8 @@ private struct LibraryFile: Codable {
     var connections: [LibraryEntry]
 }
 
-/// One connection in the file: `{ "kind": "mongodb", "folder": "…", "mongodb": { … } }`. Entries this version can't
-/// read keep their JSON.
+/// One connection in the file: `{ "kind": "mongodb", "folder": "…", "mongodb": { … } }` or the same with
+/// `"postgresql"`. Entries this version can't read keep their JSON.
 private struct LibraryEntry: Codable {
     var connection: SavedConnection?
     var raw: JSONValue
@@ -254,18 +365,22 @@ private struct LibraryEntry: Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, folder, mongodb
+        case kind, folder, mongodb, postgresql
     }
 
     init(from decoder: any Decoder) throws {
         raw = try JSONValue(from: decoder)
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try container.decodeIfPresent(String.self, forKey: .kind)
-        guard kind == DatabaseKind.mongoDB.rawValue, let profile = try? container.decode(ConnectionProfile.self, forKey: .mongodb) else {
+        let folder = try? container.decodeIfPresent(UUID.self, forKey: .folder)
+        switch kind {
+        case DatabaseKind.mongoDB.rawValue?:
+            connection = (try? container.decode(ConnectionProfile.self, forKey: .mongodb)).map { SavedConnection(mongoDB: $0, folderID: folder) }
+        case DatabaseKind.postgreSQL.rawValue?:
+            connection = (try? container.decode(PostgresProfile.self, forKey: .postgresql)).map { SavedConnection(postgreSQL: $0, folderID: folder) }
+        default:
             connection = nil
-            return
         }
-        connection = SavedConnection(mongoDB: profile, folderID: try container.decodeIfPresent(UUID.self, forKey: .folder))
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -273,7 +388,10 @@ private struct LibraryEntry: Codable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(connection.kind.rawValue, forKey: .kind)
         try container.encodeIfPresent(connection.folderID, forKey: .folder)
-        try container.encode(connection.mongoDB, forKey: .mongodb)
+        switch connection.settings {
+        case .mongoDB(let profile): try container.encode(profile, forKey: .mongodb)
+        case .postgreSQL(let profile): try container.encode(profile, forKey: .postgresql)
+        }
     }
 }
 
