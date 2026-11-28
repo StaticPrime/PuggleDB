@@ -141,11 +141,13 @@ extension SelfTest {
         let start = Date(timeIntervalSince1970: 1_798_761_600) // 2027-01-01 00:00 UTC
         let daily = TaskSchedule(recurrence: .daily(hour: 3, minute: 0), start: start)
         check("a daily schedule's next run is the next 3 AM", daily.nextRun(after: start, calendar: calendar) == start.addingTimeInterval(3 * 3600))
-        var scheduled = script
-        scheduled.schedule = TaskSchedule(recurrence: .every(minutes: 60), start: Date().addingTimeInterval(-7200))
-        app.tasks.save(scheduled)
-        check("a task whose run is due is found by the scheduler", app.tasks.library.due(at: Date()).contains { $0.id == script.id })
-        app.tasks.edit { $0.remove([script.id]) }
+        // A task that has never run, on an hourly schedule that began two hours ago, is overdue. (Not the script above:
+        // its run a moment ago counts, so its next is the first hour after that run, which may not have come yet.)
+        var overdue = TaskDefinition(name: "Self-test schedule", job: script.job)
+        overdue.schedule = TaskSchedule(recurrence: .every(minutes: 60), start: Date().addingTimeInterval(-7200))
+        app.tasks.save(overdue)
+        check("a task whose run is due is found by the scheduler", app.tasks.library.due(at: Date()).contains { $0.id == overdue.id })
+        app.tasks.edit { $0.remove([script.id, overdue.id]) }
         app.tasks.edit { library in for task in library.tasks where task.name == "Self-test export" { library.remove([task.id]) } }
 
         // MARK: Cleaning up
