@@ -1,0 +1,183 @@
+import AppKit
+import Observation
+import PuggleDBKit
+
+/// The long jobs PuggleDB runs in the background: imports, exports, copies of collections, and GridFS uploads and
+/// downloads. Each one is listed in the Operations popover with its progress until it's cleared; while any is running,
+/// the toolbar's Operations button shows how far they've got.
+@Observable
+final class OperationsModel {
+    /// A job's work: it reads the stop signal between batches and reports progress as it goes.
+    typealias Work = @Sendable (TransferStopSignal, @escaping @Sendable (TransferProgress) -> Void) async throws -> TransferReport
+
+    private(set) var operations: [Operation] = []
+    /// Bumped when a job starts, so the toolbar shows the popover and the person sees it begin.
+    private(set) var revealRequest = 0
+
+    var running: [Operation] { operations.filter(\.isRunning) }
+    var hasRunning: Bool { operations.contains(where: \.isRunning) }
+
+    /// How far the running jobs have got together, from 0 to 1; nil when none of them knows.
+    var overallFraction: Double? {
+        let fractions = running.compactMap(\.progress.fraction)
+        guard !fractions.isEmpty else { return nil }
+        return fractions.reduce(0, +) / Double(fractions.count)
+    }
+
+    /// Starts a job and lists it. `finished` runs on the main actor once it ends well or is stopped (not when it
+    /// fails): to refresh the connection tree, or open what it made.
+    @discardableResult
+    func start(_ title: String, detail: String? = nil, symbol: String, work: @escaping Work,
+               finished: ((TransferReport) -> Void)? = nil) -> Operation {
+        let operation = Operation(title: title, detail: detail, symbol: symbol)
+        operations.insert(operation, at: 0)
+        revealRequest &+= 1
+        let signal = operation.stopSignal
+        operation.task = Task {
+            do {
+                let report = try await work(signal) { progress in
+                    Task { @MainActor in operation.update(progress) }
+                }
+                operation.finish(report)
+                finished?(report)
+            } catch is CancellationError {
+                operation.fail("The operation was cancelled.")
+            } catch {
+                operation.fail(OpenConnection.message(error))
+            }
+        }
+        return operation
+    }
+
+    func remove(_ operation: Operation) {
+        guard !operation.isRunning else { return }
+        operations.removeAll { $0 === operation }
+    }
+
+    func clearFinished() {
+        operations.removeAll { !$0.isRunning }
+    }
+
+    /// Stops every running job, as PuggleDB quits: each stops between batches.
+    func stopAll() {
+        for operation in running { operation.stop() }
+    }
+
+    /// One job in the list.
+    @Observable
+    final class Operation: Identifiable {
+        enum State {
+            case running
+            case finished(TransferReport)
+            case failed(String)
+        }
+
+        let id = UUID()
+        /// "Export orders", "Import customers.csv", "Copy 3 collections".
+        let title: String
+        /// "to orders.json", "into shop.customers", "from shop to archive".
+        let detail: String?
+        let symbol: String
+        let started = Date()
+        private(set) var progress = TransferProgress()
+        private(set) var state: State = .running
+        private(set) var ended: Date?
+        /// Stop was asked for; the job ends after its batch.
+        private(set) var isStopping = false
+        @ObservationIgnored let stopSignal = TransferStopSignal()
+        @ObservationIgnored fileprivate var task: Task<Void, Never>?
+
+        init(title: String, detail: String?, symbol: String) {
+            self.title = title
+            self.detail = detail
+            self.symbol = symbol
+        }
+
+        var isRunning: Bool {
+            if case .running = state { true } else { false }
+        }
+
+        var report: TransferReport? {
+            if case .finished(let report) = state { report } else { nil }
+        }
+
+        func stop() {
+            guard isRunning else { return }
+            isStopping = true
+            stopSignal.stop()
+        }
+
+        fileprivate func update(_ progress: TransferProgress) {
+            guard isRunning else { return }
+            self.progress = progress
+        }
+
+        fileprivate func finish(_ report: TransferReport) {
+            state = .finished(report)
+            ended = Date()
+            progress.documents = max(progress.documents, report.documents)
+        }
+
+        fileprivate func fail(_ message: String) {
+            state = .failed(message)
+            ended = Date()
+        }
+
+        /// What it's doing or did, in a line: "12,400 of 50,000 documents", "Done: 50,000 documents in 4.2 s".
+        var status: String {
+            switch state {
+            case .running:
+                if isStopping { return "Stopping…" }
+                return Self.progressText(progress)
+            case .finished(let report):
+                return Self.reportText(report)
+            case .failed(let message):
+                return message
+            }
+        }
+
+        static func progressText(_ progress: TransferProgress) -> String {
+            var parts: [String] = []
+            if let item = progress.item { parts.append(item) }
+            if let expected = progress.expectedBytes, expected > 0 {
+                parts.append("\(bytes(progress.bytes)) of \(bytes(expected))")
+            } else if let expected = progress.expectedDocuments {
+                parts.append("\(progress.documents.formatted()) of \(expected.formatted()) \(expected == 1 ? "document" : "documents")")
+            } else if progress.documents > 0 {
+                parts.append("\(progress.documents.formatted()) \(progress.documents == 1 ? "document" : "documents")")
+            } else if progress.bytes > 0 {
+                parts.append(bytes(progress.bytes))
+            } else {
+                parts.append("Starting…")
+            }
+            return parts.joined(separator: " · ")
+        }
+
+        static func reportText(_ report: TransferReport) -> String {
+            var text = report.wasStopped ? "Stopped after \(report.documents.formatted())" : "Done: \(report.documents.formatted())"
+            text += report.documents == 1 ? " document" : " documents"
+            if !report.wasStopped { text += " in \(duration(report.duration))" }
+            var extras: [String] = []
+            if report.skipped > 0 { extras.append("\(report.skipped.formatted()) skipped") }
+            if report.failed > 0 { extras.append("\(report.failed.formatted()) failed") }
+            if !extras.isEmpty { text += " (" + extras.joined(separator: ", ") + ")" }
+            return text
+        }
+
+        static func bytes(_ count: Int64) -> String {
+            ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
+        }
+
+        static func duration(_ duration: Duration) -> String {
+            let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+            if seconds < 1 { return String(format: "%.0f ms", seconds * 1000) }
+            if seconds < 60 { return String(format: "%.1f s", seconds) }
+            return Duration.seconds(seconds.rounded()).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
+        }
+    }
+}
+
+/// Runs synchronous work (reading the start of a file, rendering a preview) away from the main thread.
+func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    try await Task.detached(priority: .userInitiated) { try work() }.value
+}

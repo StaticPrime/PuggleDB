@@ -296,6 +296,7 @@ struct CodeEditor: NSViewRepresentable {
         scroll.hasVerticalRuler = true
         scroll.rulersVisible = true
         scroll.verticalRulerView = LineNumberRuler(textView: textView)
+        scroll.clipsToBounds = true
         setWrapping(textView, scroll: scroll)
         DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) }
         return scroll

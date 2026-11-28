@@ -172,7 +172,7 @@ struct ResultsArea: View {
                 ResultToolbar(model: model)
                 Divider()
                 if let notice = model.notice {
-                    NoticeBar(notice: notice) { model.notice = nil }
+                    NoticeBar(text: notice.text, isError: notice.isError) { model.notice = nil }
                     Divider()
                 }
                 ResultsContent(model: model, app: app)
@@ -264,6 +264,9 @@ private struct ResultToolbar: View {
                     DocumentMenu(model: model)
                 } else {
                     DocumentButtons(model: model)
+                    BarButton(symbol: "square.and.arrow.up", help: "Export these results, the selected documents or the collection (⇧⌘X)") {
+                        (model.hostWindow?.windowController as? MainWindowController)?.exportTab(model)
+                    }
                 }
             }
             BarDivider().padding(.horizontal, 2)
@@ -307,6 +310,8 @@ private struct DocumentMenu: View {
             Button("Edit Document (JSON)…") { model.requestEdit() }.disabled(model.selectedDocuments.count != 1 || model.isReadOnly)
             Divider()
             Button("Delete Document…") { model.requestDelete() }.disabled(model.selectedDocuments.isEmpty || model.isReadOnly)
+            Divider()
+            Button("Export…") { (model.hostWindow?.windowController as? MainWindowController)?.exportTab(model) }
         } label: {
             Image(systemName: "doc.text")
         }
@@ -361,29 +366,6 @@ private struct DocumentButtons: View {
                 model.requestDelete()
             }
         }
-    }
-}
-
-/// A short message about the last change, or why it failed.
-private struct NoticeBar: View {
-    let notice: CollectionTabModel.Notice
-    let dismiss: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: notice.isError ? "xmark.octagon.fill" : "checkmark.circle.fill")
-                .foregroundStyle(notice.isError ? Theme.danger : Theme.success)
-            Text(notice.text)
-                .font(.db(12))
-                .foregroundStyle(Theme.textPrimary)
-                .textSelection(.enabled)
-                .lineLimit(3)
-            Spacer()
-            IconButton(symbol: "xmark", help: "Dismiss", size: 20, iconSize: 9, action: dismiss)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background((notice.isError ? Theme.danger : Theme.success).opacity(0.08))
     }
 }
 

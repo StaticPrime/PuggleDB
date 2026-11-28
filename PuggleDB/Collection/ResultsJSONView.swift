@@ -173,6 +173,8 @@ final class LineNumberRuler: NSRulerView {
         super.init(scrollView: textView.enclosingScrollView, orientation: .verticalRuler)
         clientView = textView
         ruleThickness = 40
+        // Views don't clip their drawing by default since macOS 14: without this, the ruler's edge runs down the window.
+        clipsToBounds = true
         NotificationCenter.default.addObserver(self, selector: #selector(changed(_:)), name: NSText.didChangeNotification, object: textView)
         NotificationCenter.default.addObserver(self, selector: #selector(changed(_:)), name: NSView.boundsDidChangeNotification, object: nil)
     }

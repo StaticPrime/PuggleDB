@@ -138,6 +138,11 @@ final class DatabaseNode: Identifiable {
     private(set) var collections: [CollectionInfo]?
     private(set) var error: String?
     private(set) var isLoading = false
+    /// Each collection's indexes, once its Indexes folder in the tree has been opened (or the Index Manager listed
+    /// them), by collection name.
+    private(set) var indexes: [String: [IndexInfo]] = [:]
+    /// Why a collection's indexes couldn't be listed.
+    private(set) var indexErrors: [String: String] = [:]
     private weak var connection: OpenConnection?
 
     init(name: String, connection: OpenConnection) {
@@ -162,6 +167,24 @@ final class DatabaseNode: Identifiable {
         } catch {
             self.error = OpenConnection.message(error)
         }
+    }
+
+    /// Lists a collection's indexes (again), for its Indexes folder in the tree.
+    func loadIndexes(_ collection: String) async {
+        guard let session = connection?.session else { return }
+        do {
+            setIndexes(try await session.indexes(of: CollectionNamespace(database: name, collection: collection)), for: collection)
+        } catch {
+            indexErrors[collection] = OpenConnection.message(error)
+            connection?.treeChanged()
+        }
+    }
+
+    /// Keeps a collection's indexes as just listed, so the tree shows them.
+    func setIndexes(_ list: [IndexInfo], for collection: String) {
+        indexes[collection] = list
+        indexErrors[collection] = nil
+        connection?.treeChanged()
     }
 
     /// Ordinary collections, time-series collections and views, without the system ones or GridFS buckets' files

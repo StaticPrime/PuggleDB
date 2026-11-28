@@ -71,6 +71,7 @@ enum MenuBuilder {
         menu.addItem(item("Zoom", #selector(NSWindow.performZoom(_:))))
         menu.addItem(.separator())
         menu.addItem(item("PuggleDB", #selector(AppDelegate.showMainWindow(_:)), "0"))
+        menu.addItem(item("Operations", #selector(W.showOperations(_:)), "o", [.command, .option]))
         menu.addItem(.separator())
         menu.addItem(item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))))
         return menu
@@ -87,6 +88,9 @@ enum MenuBuilder {
             .separator(),
             item("Save Query…", #selector(W.saveQuery(_:)), "s"),
             item("Saved Queries…", #selector(W.showSavedQueries(_:)), "o"),
+            .separator(),
+            item("Import…", #selector(W.importDocuments(_:)), "i", [.command, .shift]),
+            item("Export…", #selector(W.exportDocuments(_:)), "x", [.command, .shift]),
             .separator(),
             item("Close Tab", #selector(W.closeTab(_:)), "w"),
             item("Close Window", #selector(NSWindow.performClose(_:)), "w", [.command, .shift]),
@@ -152,6 +156,18 @@ enum MenuBuilder {
             .separator(),
             item("Add Database…", #selector(W.addDatabase(_:))),
             item("Drop Database…", #selector(W.dropDatabase(_:))),
+            .separator(),
+            item("Server Status", #selector(W.showServerStatus(_:)), "s", [.command, .option]),
+            item("Current Operations", #selector(W.showCurrentOperations(_:))),
+            .separator(),
+            item("Manage Users", #selector(W.manageUsers(_:))),
+            item("Manage Roles", #selector(W.manageRoles(_:))),
+            item("Database Statistics", #selector(W.showDatabaseStatistics(_:))),
+            .separator(),
+            item("Add GridFS Bucket…", #selector(W.addGridFSBucket(_:))),
+            item("Open GridFS Bucket", #selector(W.openGridFSBucket(_:))),
+            item("Add Files to Bucket…", #selector(W.uploadFilesToBucket(_:))),
+            item("Drop GridFS Bucket…", #selector(W.dropGridFSBucket(_:))),
         ]
     }
 
@@ -165,7 +181,12 @@ enum MenuBuilder {
             item("Clear Collection…", #selector(W.clearCollection(_:))),
             item("Drop Collection…", #selector(W.dropCollection(_:))),
             .separator(),
-            item("Indexes…", #selector(W.showIndexes(_:))),
+            item("Copy Collection", #selector(W.copyCollections(_:))),
+            item("Paste Collections…", #selector(W.pasteCollections(_:))),
+            item("Duplicate Collection…", #selector(W.duplicateCollection(_:))),
+            .separator(),
+            item("Indexes", #selector(W.showIndexes(_:)), "i", [.command, .option]),
+            item("Validation Rules…", #selector(W.showValidationRules(_:))),
             item("Statistics", #selector(W.showCollectionStatistics(_:))),
         ]
     }

@@ -98,7 +98,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Never while macOS's installer is changing PuggleDB (see UpdateController).
         if UpdateController.shared.isInstalling { return .terminateCancel }
-        return .terminateNow
+        #if DEBUG
+        if DebugLaunchOptions.isAutomated { return .terminateNow }
+        #endif
+        let running = app.operations.running
+        guard !running.isEmpty else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = running.count == 1 ? "“\(running[0].title)” is still running." : "\(running.count) operations are still running."
+        alert.informativeText = "Quitting stops them where they are: an import or copy keeps what it has written so far, and an export leaves no file."
+        alert.addButton(withTitle: "Quit")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
     }
 
     func applicationWillTerminate(_ notification: Notification) {

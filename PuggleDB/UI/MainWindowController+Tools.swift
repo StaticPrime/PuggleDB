@@ -31,7 +31,7 @@ extension MainWindowController {
         case #selector(openAggregationEditor(_:)):
             return toolNamespace != nil && selectedConnection?.session != nil
         case #selector(saveQuery(_:)), #selector(showQueryHistory(_:)):
-            return tab != nil
+            return tab?.collection != nil || tab?.aggregation != nil || tab?.shell != nil
         case #selector(runScript(_:)):
             return selectedShell.map { !$0.isRunning } ?? false
         case #selector(openQueryInAggregationEditor(_:)):
@@ -85,6 +85,8 @@ extension MainWindowController {
         case .shell(let model):
             SaveQuerySheet.show(body: .script(model.script), target: model.target, existing: model.savedQueryID,
                                 suggestedName: "\(model.database) script", queries: app.queries, over: window) { id in model.markSaved(as: id) }
+        default:
+            break
         }
     }
 
@@ -96,10 +98,12 @@ extension MainWindowController {
     @objc func showQueryHistory(_ sender: Any?) {
         guard let tab = app.workspace.selectedTab else { return }
         let closer = SheetCloser()
-        let kind: QueryBody.Kind = switch tab.kind {
-        case .collection: .find
-        case .aggregation: .aggregation
-        case .shell: .script
+        let kind: QueryBody.Kind
+        switch tab.kind {
+        case .collection: kind = .find
+        case .aggregation: kind = .aggregation
+        case .shell: kind = .script
+        default: return
         }
         let list = QueryHistoryList(queries: app.queries, kind: kind, database: tab.namespace?.database, collection: tab.namespace?.collection,
                                     hostWindow: window) { entry in

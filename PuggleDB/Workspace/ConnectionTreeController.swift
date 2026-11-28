@@ -12,6 +12,9 @@ final class TreeItem: NSObject {
         /// A folder of a database's system collections or GridFS buckets.
         case folder(ConnectionProfile.ID, String, Folder)
         case collection(ConnectionProfile.ID, CollectionNamespace, CollectionInfo)
+        /// A collection's Indexes folder, and its indexes.
+        case indexFolder(ConnectionProfile.ID, CollectionNamespace)
+        case index(ConnectionProfile.ID, CollectionNamespace, IndexInfo)
         case bucket(ConnectionProfile.ID, String, String)
         /// A row that says something: loading, an error with Retry, or that a database is empty.
         case message(String, isError: Bool, retry: (() -> Void)?)
@@ -35,7 +38,7 @@ final class TreeItem: NSObject {
         case .connection(let id): .connection(id)
         case .database(let id, let name), .folder(let id, let name, _): .database(id, name)
         case .bucket(let id, let database, let bucket): .bucket(id, database, bucket)
-        case .collection(let id, let namespace, _): .collection(id, namespace)
+        case .collection(let id, let namespace, _), .indexFolder(let id, let namespace), .index(let id, let namespace, _): .collection(id, namespace)
         case .message: nil
         }
     }
@@ -44,7 +47,7 @@ final class TreeItem: NSObject {
 /// The sidebar: every connected server, its databases, and each database's collections, views, system collections
 /// and GridFS buckets. Databases list their collections when they're first opened. Double-clicking a collection
 /// opens it in a new tab; each row's context menu has what can be done to it.
-final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
+final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate, NSMenuItemValidation {
     private let app: AppModel
     private let outline = TreeOutlineView()
     private var items: [String: TreeItem] = [:]
@@ -55,6 +58,8 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
     private var emptyView: NSView?
     /// Opens the Connection Manager (set by the main window).
     var onConnect: (() -> Void)?
+    /// The main window, for the sheets that dragging onto the tree opens (Paste Collections, Import).
+    weak var windowController: MainWindowController?
 
     init(app: AppModel) {
         self.app = app
@@ -86,6 +91,9 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
         menu.delegate = self
         outline.menu = menu
         outline.setAccessibilityLabel("Connections")
+        outline.registerForDraggedTypes([CollectionClipboard.type, .fileURL])
+        outline.setDraggingSourceOperationMask(.copy, forLocal: true)
+        outline.setDraggingSourceOperationMask(.copy, forLocal: false)
         scroll.documentView = outline
 
         let empty = NSHostingView(rootView: SidebarEmptyView(app: app) { [weak self] in self?.onConnect?() })
@@ -181,8 +189,10 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
         }
         // A connection that just appeared opens to show its databases.
         for item in isNewConnection { outline.expandItem(item) }
-        // Keep the selection on the same row, or follow the workspace's selection.
-        if let wanted = app.workspace.treeSelection, let key = key(for: wanted), let item = items[key] {
+        // Keep the selection on the same row (an index row stands for its collection), or follow the workspace's selection.
+        if let selectedKey, let item = items[selectedKey], item.selection == app.workspace.treeSelection {
+            revealAndSelect(item)
+        } else if let wanted = app.workspace.treeSelection, let key = key(for: wanted), let item = items[key] {
             revealAndSelect(item)
         } else if let selectedKey, let item = items[selectedKey] {
             revealAndSelect(item)
@@ -200,7 +210,22 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
             return [make(key + "/loading", .message(database.isLoading ? "Loading collections…" : "", isError: false, retry: nil))]
         }
         var rows: [TreeItem] = database.userCollections.map { info in
-            make(key + "/n/" + info.name, .collection(id, CollectionNamespace(database: database.name, collection: info.name), info))
+            let namespace = CollectionNamespace(database: database.name, collection: info.name)
+            let collectionKey = key + "/n/" + info.name
+            if info.kind != .view {
+                let folderKey = collectionKey + "/indexes"
+                children[collectionKey] = [make(folderKey, .indexFolder(id, namespace))]
+                if let error = database.indexErrors[info.name] {
+                    children[folderKey] = [make(folderKey + "/error", .message(error, isError: true, retry: { [weak database] in
+                        Task { await database?.loadIndexes(info.name) }
+                    }))]
+                } else if let indexes = database.indexes[info.name] {
+                    children[folderKey] = indexes.map { make(folderKey + "/" + $0.name, .index(id, namespace, $0)) }
+                } else {
+                    children[folderKey] = [make(folderKey + "/loading", .message("Loading indexes…", isError: false, retry: nil))]
+                }
+            }
+            return make(collectionKey, .collection(id, namespace, info))
         }
         let buckets = database.gridFSBuckets
         if !buckets.isEmpty {
@@ -235,13 +260,13 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
     }
 
     private func revealAndSelect(_ item: TreeItem) {
-        var path: [TreeItem] = []
-        var parent = outline.parent(forItem: item) as? TreeItem
-        while let current = parent {
-            path.insert(current, at: 0)
-            parent = outline.parent(forItem: current) as? TreeItem
+        // Open each row above it, from the top: the outline only knows a row's parent once the parent is open. A row's
+        // key starts with its ancestors' keys ("c/…/d/shop/n/orders" is in "c/…/d/shop", in "c/…").
+        var prefix = ""
+        for part in item.key.split(separator: "/", omittingEmptySubsequences: false).dropLast() {
+            prefix = prefix.isEmpty ? String(part) : prefix + "/" + part
+            if let ancestor = items[prefix], ancestor !== item, !outline.isItemExpanded(ancestor) { outline.expandItem(ancestor) }
         }
-        path.forEach { outline.expandItem($0) }
         let row = outline.row(forItem: item)
         if row >= 0, outline.selectedRow != row {
             outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
@@ -263,8 +288,122 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
         guard let item = item as? TreeItem else { return false }
         switch item.kind {
-        case .connection, .database, .folder: return true
-        case .collection, .bucket, .message: return false
+        case .connection, .database, .folder, .indexFolder: return true
+        case .collection(_, _, let info): return info.kind != .view && !(childRows[item.key] ?? []).isEmpty
+        case .bucket, .message, .index: return false
+        }
+    }
+
+    // MARK: Dragging
+
+    /// Collections and buckets drag out as copied collections (and as their names, for other apps).
+    func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> (any NSPasteboardWriting)? {
+        guard let item = item as? TreeItem else { return nil }
+        switch item.kind {
+        case .collection(let id, let namespace, _):
+            guard let connection = app.workspace.connection(id), !namespace.collection.hasPrefix("system.") else { return nil }
+            return CollectionClipboard(connection: connection, namespaces: [namespace]).pasteboardItem
+        case .bucket(let id, let database, let bucket):
+            guard let connection = app.workspace.connection(id) else { return nil }
+            return CollectionClipboard(connection: connection, namespaces: [".files", ".chunks"].map {
+                CollectionNamespace(database: database, collection: bucket + $0)
+            }).pasteboardItem
+        case .database(let id, let name):
+            // A database drags as all its collections, once they're listed.
+            guard let connection = app.workspace.connection(id), let collections = connection.database(name)?.collections else { return nil }
+            let namespaces = collections.filter { !$0.isSystem }.map { CollectionNamespace(database: name, collection: $0.name) }
+            return namespaces.isEmpty ? nil : CollectionClipboard(connection: connection, namespaces: namespaces, database: name).pasteboardItem
+        default:
+            return nil
+        }
+    }
+
+    /// Collections drop on a database (or a connection, or a collection's database) to be pasted there; files from the
+    /// Finder drop on a collection, database or connection to be imported there.
+    func outlineView(_ outlineView: NSOutlineView, validateDrop info: any NSDraggingInfo, proposedItem item: Any?,
+                     proposedChildIndex index: Int) -> NSDragOperation {
+        guard let target = dropTarget(for: item as? TreeItem, info: info) else { return [] }
+        outlineView.setDropItem(target, dropChildIndex: NSOutlineViewDropOnItemIndex)
+        return .copy
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, acceptDrop info: any NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
+        guard let target = dropTarget(for: item as? TreeItem, info: info), let windowController,
+              let place = dropPlace(target), let connection = app.workspace.connection(place.connectionID) else { return false }
+        let pasteboard = info.draggingPasteboard
+        if let clipboard = CollectionClipboard.read(from: pasteboard) {
+            windowController.paste(clipboard, into: connection, database: place.database)
+            return true
+        }
+        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        guard let url = urls.first else { return false }
+        windowController.importFile(url, connection: connection, database: place.database, collection: place.collection)
+        return true
+    }
+
+    /// The row a drop lands on: a database or connection for collections (a collection's database), and a
+    /// collection, database or connection for files. Nil when nothing can be dropped there.
+    private func dropTarget(for item: TreeItem?, info: any NSDraggingInfo) -> TreeItem? {
+        guard let item else { return nil }
+        let pasteboard = info.draggingPasteboard
+        let isCollections = pasteboard.availableType(from: [CollectionClipboard.type]) != nil
+        let isFiles = !isCollections && pasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        guard isCollections || isFiles else { return nil }
+        let target: TreeItem
+        switch item.kind {
+        case .connection, .database:
+            target = item
+        case .collection:
+            target = isFiles ? item : (outline.parent(forItem: item) as? TreeItem).flatMap(databaseRow) ?? item
+        case .folder, .bucket:
+            guard let database = (outline.parent(forItem: item) as? TreeItem).flatMap(databaseRow) else { return nil }
+            target = database
+        case .message, .indexFolder, .index:
+            return nil
+        }
+        guard let place = dropPlace(target), let connection = app.workspace.connection(place.connectionID),
+              connection.session != nil, !connection.isReadOnly else { return nil }
+        return target
+    }
+
+    /// The database row an item is in (itself, or its folder's).
+    private func databaseRow(_ item: TreeItem) -> TreeItem? {
+        switch item.kind {
+        case .database: item
+        case .folder: (outline.parent(forItem: item) as? TreeItem).flatMap(databaseRow)
+        default: nil
+        }
+    }
+
+    private func dropPlace(_ item: TreeItem) -> (connectionID: ConnectionProfile.ID, database: String?, collection: String?)? {
+        switch item.kind {
+        case .connection(let id): (id, nil, nil)
+        case .database(let id, let name): (id, name, nil)
+        case .collection(let id, let namespace, _): (id, namespace.database, namespace.collection)
+        default: nil
+        }
+    }
+
+    // MARK: Copy and paste
+
+    /// ⌘C in the tree copies the selected collection, bucket or database's collections.
+    @objc func copy(_ sender: Any?) {
+        windowController?.copyCollections(sender)
+    }
+
+    /// ⌘V pastes copied collections into the selected database (or connection).
+    @objc func paste(_ sender: Any?) {
+        windowController?.pasteCollections(sender)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(copy(_:)):
+            return windowController?.validateMenuItem(NSMenuItem(title: "", action: #selector(MainWindowController.copyCollections(_:)), keyEquivalent: "")) ?? false
+        case #selector(paste(_:)):
+            return windowController?.validateMenuItem(NSMenuItem(title: "", action: #selector(MainWindowController.pasteCollections(_:)), keyEquivalent: "")) ?? false
+        default:
+            return true
         }
     }
 
@@ -291,10 +430,18 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
     }
 
     func outlineViewItemWillExpand(_ notification: Notification) {
-        guard !isReloading, let item = notification.userInfo?["NSObject"] as? TreeItem,
-              case .database(let id, let name) = item.kind,
-              let database = app.workspace.connection(id)?.database(name), database.collections == nil, !database.isLoading else { return }
-        Task { await database.loadCollections() }
+        guard !isReloading, let item = notification.userInfo?["NSObject"] as? TreeItem else { return }
+        switch item.kind {
+        case .database(let id, let name):
+            guard let database = app.workspace.connection(id)?.database(name), database.collections == nil, !database.isLoading else { return }
+            Task { await database.loadCollections() }
+        case .indexFolder(let id, let namespace), .collection(let id, let namespace, _):
+            // Opening a collection lists its indexes, so its Indexes folder shows how many.
+            guard let database = app.workspace.connection(id)?.database(namespace.database), database.indexes[namespace.collection] == nil else { return }
+            Task { await database.loadIndexes(namespace.collection) }
+        default:
+            break
+        }
     }
 
     @objc private func doubleClicked(_ sender: Any?) {
@@ -306,12 +453,25 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
             app.workspace.openCollection(namespace, in: connection)
         case .bucket(let id, let database, let bucket):
             guard let connection = app.workspace.connection(id) else { return }
-            app.workspace.openCollection(CollectionNamespace(database: database, collection: bucket + ".files"), in: connection)
+            app.workspace.openGridFS(bucket, database: database, in: connection)
+        case .indexFolder(let id, let namespace), .index(let id, let namespace, _):
+            guard let connection = app.workspace.connection(id) else { return }
+            let manager = app.workspace.openIndexes(namespace, in: connection)
+            if case .index(_, _, let index) = item.kind { manager?.select(index.name) }
         case .message(_, _, let retry?):
             retry()
         default:
             if outline.isItemExpanded(item) { outline.collapseItem(item) } else { outline.expandItem(item) }
         }
+    }
+
+    /// Opens a collection's row and its Indexes folder, listing its indexes.
+    func revealIndexes(of namespace: CollectionNamespace, in id: ConnectionProfile.ID) {
+        let collectionKey = "c/\(id)/d/\(namespace.database)/n/\(namespace.collection)"
+        guard let collection = items[collectionKey] else { return }
+        revealAndSelect(collection)
+        outline.expandItem(collection)
+        if let folder = items[collectionKey + "/indexes"] { outline.expandItem(folder) }
     }
 
     /// Refresh: the selected connection lists its databases again, a database its collections.
@@ -331,6 +491,9 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
         case .collection(let id, let namespace, _):
             guard let database = app.workspace.connection(id)?.database(namespace.database) else { return }
             Task { await database.loadCollections() }
+        case .indexFolder(let id, let namespace), .index(let id, let namespace, _):
+            guard let database = app.workspace.connection(id)?.database(namespace.database) else { return }
+            Task { await database.loadIndexes(namespace.collection) }
         case .message(_, _, let retry):
             retry?()
         }
@@ -365,11 +528,18 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
             copyItem.representedObject = text
             menu.addItem(copyItem)
         }
+        let hasCopiedCollections = CollectionClipboard.read() != nil
         switch item.kind {
         case .connection(let id):
             addRefresh()
             add("Open Shell", #selector(W.openShell(_:)), symbol: "terminal")
             add("Add Database…", #selector(W.addDatabase(_:)), symbol: "cylinder")
+            menu.addItem(.separator())
+            add("Import…", #selector(W.importDocuments(_:)), symbol: "square.and.arrow.down")
+            if hasCopiedCollections { add("Paste Collections…", #selector(W.pasteCollections(_:)), symbol: "doc.on.clipboard") }
+            menu.addItem(.separator())
+            add("Server Status", #selector(W.showServerStatus(_:)), symbol: "gauge.with.dots.needle.33percent")
+            add("Current Operations", #selector(W.showCurrentOperations(_:)), symbol: "list.bullet.rectangle")
             menu.addItem(.separator())
             add("Edit Connection…", #selector(W.editSelectedConnection(_:)), symbol: "pencil")
             if let connection = app.workspace.connection(id) {
@@ -382,6 +552,18 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
             add("Open Shell", #selector(W.openShell(_:)), symbol: "terminal")
             add("Add Collection…", #selector(W.addCollection(_:)), symbol: "plus.rectangle")
             add("Add View…", #selector(W.addView(_:)), symbol: "eye")
+            add("Add GridFS Bucket…", #selector(W.addGridFSBucket(_:)), symbol: "doc.on.doc")
+            menu.addItem(.separator())
+            add("Import…", #selector(W.importDocuments(_:)), symbol: "square.and.arrow.down")
+            add("Export Collections…", #selector(W.exportDocuments(_:)), symbol: "square.and.arrow.up")
+            add("Copy Database", #selector(W.copyCollections(_:)), symbol: "doc.on.doc")
+            if hasCopiedCollections { add("Paste Collections…", #selector(W.pasteCollections(_:)), symbol: "doc.on.clipboard") }
+            menu.addItem(.separator())
+            add("Manage Users", #selector(W.manageUsers(_:)), symbol: "person.2")
+            add("Manage Roles", #selector(W.manageRoles(_:)), symbol: "person.badge.key")
+            menu.addItem(.separator())
+            add("Database Statistics", #selector(W.showDatabaseStatistics(_:)), symbol: "chart.bar")
+            add("Current Operations", #selector(W.showCurrentOperations(_:)), symbol: "list.bullet.rectangle")
             menu.addItem(.separator())
             addCopy("Copy Database Name", name)
             menu.addItem(.separator())
@@ -392,9 +574,15 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
             add("Open Shell", #selector(W.openShell(_:)), symbol: "terminal")
             add("Insert Document…", #selector(W.insertDocumentIntoSelectedCollection(_:)), symbol: "plus.rectangle.on.rectangle")
             menu.addItem(.separator())
+            if info.kind != .view { add("Import…", #selector(W.importDocuments(_:)), symbol: "square.and.arrow.down") }
+            add("Export Collection…", #selector(W.exportDocuments(_:)), symbol: "square.and.arrow.up")
+            add("Copy Collection", #selector(W.copyCollections(_:)), symbol: "doc.on.doc")
+            if info.kind != .view { add("Duplicate Collection…", #selector(W.duplicateCollection(_:)), symbol: "plus.square.on.square") }
+            menu.addItem(.separator())
             if info.kind != .view {
                 add("Rename Collection…", #selector(W.renameCollection(_:)), symbol: "pencil")
-                add("Indexes…", #selector(W.showIndexes(_:)), symbol: "list.number")
+                add("Indexes", #selector(W.showIndexes(_:)), symbol: "list.number")
+                add("Validation Rules…", #selector(W.showValidationRules(_:)), symbol: "checkmark.shield")
             }
             add("Statistics", #selector(W.showCollectionStatistics(_:)), symbol: "chart.bar")
             addRefresh()
@@ -404,9 +592,33 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
             menu.addItem(.separator())
             if info.kind != .view { add("Clear Collection…", #selector(W.clearCollection(_:)), symbol: "eraser") }
             add(info.kind == .view ? "Drop View…" : "Drop Collection…", #selector(W.dropCollection(_:)), symbol: "trash")
+        case .indexFolder:
+            add("Open Index Manager", #selector(W.showIndexes(_:)), symbol: "list.number")
+            add("Add Index…", #selector(W.addIndexToSelectedCollection(_:)), symbol: "plus")
+            addRefresh()
+        case .index(let id, let namespace, let index):
+            let open = NSMenuItem(title: "Edit Index…", action: #selector(editIndexClicked(_:)), keyEquivalent: "")
+            open.target = self
+            open.representedObject = item
+            open.isEnabled = index.name != "_id_" && app.workspace.connection(id)?.isReadOnly == false
+            menu.addItem(open)
+            let manager = NSMenuItem(title: "Show in Index Manager", action: #selector(showIndexClicked(_:)), keyEquivalent: "")
+            manager.target = self
+            manager.representedObject = item
+            menu.addItem(manager)
+            addCopy("Copy Index Name", index.name)
+            addCopy("Copy Keys", ShellSyntax.format(.document(index.keys)))
+            _ = namespace
         case .bucket(_, _, let bucket):
-            add("Open Files", #selector(W.openSelectedCollection(_:)), symbol: "doc.on.doc")
+            add("Open Bucket", #selector(W.openGridFSBucket(_:)), symbol: "doc.on.doc")
+            add("Add Files…", #selector(W.uploadFilesToBucket(_:)), symbol: "plus")
+            add("Open the Files Collection", #selector(W.openSelectedCollection(_:)), symbol: "tablecells")
+            menu.addItem(.separator())
+            add("Export Bucket…", #selector(W.exportDocuments(_:)), symbol: "square.and.arrow.up")
+            add("Copy Bucket", #selector(W.copyCollections(_:)), symbol: "doc.on.doc")
             addCopy("Copy Bucket Name", bucket)
+            menu.addItem(.separator())
+            add("Drop Bucket…", #selector(W.dropGridFSBucket(_:)), symbol: "trash")
         case .message(_, _, let retry):
             if retry != nil {
                 let retryItem = NSMenuItem(title: "Try Again", action: #selector(refreshClicked(_:)), keyEquivalent: "")
@@ -415,6 +627,19 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
                 menu.addItem(retryItem)
             }
         }
+    }
+
+    @objc private func editIndexClicked(_ sender: NSMenuItem) {
+        guard let item = sender.representedObject as? TreeItem, case .index(let id, let namespace, let index) = item.kind,
+              let connection = app.workspace.connection(id), let manager = app.workspace.openIndexes(namespace, in: connection) else { return }
+        manager.select(index.name)
+        manager.edit(index)
+    }
+
+    @objc private func showIndexClicked(_ sender: NSMenuItem) {
+        guard let item = sender.representedObject as? TreeItem, case .index(let id, let namespace, let index) = item.kind,
+              let connection = app.workspace.connection(id) else { return }
+        app.workspace.openIndexes(namespace, in: connection)?.select(index.name)
     }
 
     @objc private func refreshClicked(_ sender: NSMenuItem) {
@@ -553,6 +778,22 @@ final class TreeCellView: NSTableCellView {
             label.stringValue = bucket
             icon.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "GridFS bucket")
             toolTip = nil
+        case .indexFolder(let id, let namespace):
+            label.stringValue = "Indexes"
+            icon.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+            icon.contentTintColor = .secondaryLabelColor
+            if let count = workspace.connection(id)?.database(namespace.database)?.indexes[namespace.collection]?.count {
+                detail.stringValue = "\(count)"
+            }
+            toolTip = nil
+        case .index(_, _, let index):
+            label.stringValue = index.name
+            label.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+            let hidden = index.document["hidden"] == .bool(true)
+            icon.image = NSImage(systemSymbolName: hidden ? "eye.slash" : "list.number", accessibilityDescription: nil)
+            if hidden { icon.contentTintColor = .secondaryLabelColor }
+            toolTip = ShellSyntax.format(.document(index.keys))
+            setAccessibilityLabel(index.name + (hidden ? ", hidden index" : ", index"))
         case .message(let text, let isError, let retry):
             label.stringValue = text + (retry != nil ? " — Double-click to try again" : "")
             label.textColor = isError ? Theme.dangerNS : .secondaryLabelColor

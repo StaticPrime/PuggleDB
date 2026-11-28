@@ -89,6 +89,10 @@ private struct AggregationHeader: View {
                 }
                 Button("Create View…") { createView() }
                     .disabled(model.connection.isReadOnly)
+                Button("Export Results…") {
+                    (model.hostWindow?.windowController as? MainWindowController)?.exportSelectedTab()
+                }
+                .disabled(model.query.writes)
                 Divider()
                 Button("Save Aggregation…") { save() }
             } label: {

@@ -13,6 +13,8 @@ final class AppModel {
     let workspace: WorkspaceModel
     /// Saved queries (finds, aggregations, shell scripts) and the history of what ran.
     let queries: QueryLibraryModel
+    /// Imports, exports, copies and GridFS transfers running in the background.
+    let operations = OperationsModel()
 
     init(store: ConnectionLibraryStore?, secrets: any SecretStore, connector: any MongoConnector, defaults: UserDefaults,
          initialLibrary: ConnectionLibrary = ConnectionLibrary(), queries: QueryLibraryModel? = nil) {
@@ -26,6 +28,7 @@ final class AppModel {
 
     /// Closes every connection, as PuggleDB quits.
     func disconnectAll() {
+        operations.stopAll()
         for connection in workspace.connections { connection.disconnect() }
         queries.flush()
     }

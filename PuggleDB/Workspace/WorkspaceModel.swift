@@ -97,6 +97,88 @@ final class WorkspaceModel {
         return model
     }
 
+    /// Opens the Index Manager on a collection (or brings forward the one already open).
+    @discardableResult
+    func openIndexes(_ namespace: CollectionNamespace, in connection: OpenConnection) -> IndexManagerModel? {
+        if let tab = tabs.first(where: { $0.indexes?.namespace == namespace && $0.connectionID == connection.id }) {
+            selectedTabID = tab.id
+            tab.indexes?.load()
+            return tab.indexes
+        }
+        guard let session = connection.session else { return nil }
+        let model = IndexManagerModel(namespace: namespace, connection: connection, session: session)
+        model.hostWindow = hostWindow
+        add(WorkspaceTab(kind: .indexes(model)))
+        return model
+    }
+
+    /// Opens Manage Users on a database.
+    @discardableResult
+    func openUsers(_ database: String, in connection: OpenConnection) -> UsersTabModel? {
+        if let tab = tabs.first(where: { $0.users?.database == database && $0.connectionID == connection.id }) {
+            selectedTabID = tab.id
+            return tab.users
+        }
+        guard let session = connection.session else { return nil }
+        let model = UsersTabModel(database: database, connection: connection, session: session)
+        model.hostWindow = hostWindow
+        add(WorkspaceTab(kind: .users(model)))
+        return model
+    }
+
+    /// Opens Manage Roles on a database.
+    @discardableResult
+    func openRoles(_ database: String, in connection: OpenConnection) -> RolesTabModel? {
+        if let tab = tabs.first(where: { $0.roles?.database == database && $0.connectionID == connection.id }) {
+            selectedTabID = tab.id
+            return tab.roles
+        }
+        guard let session = connection.session else { return nil }
+        let model = RolesTabModel(database: database, connection: connection, session: session)
+        model.hostWindow = hostWindow
+        add(WorkspaceTab(kind: .roles(model)))
+        return model
+    }
+
+    /// Opens the Server Status tab on a connection (one per connection), on a pane; Current Operations may be limited
+    /// to a database or collection.
+    @discardableResult
+    func openServerStatus(in connection: OpenConnection, pane: ServerStatusModel.Pane = .charts, namespace: String? = nil) -> ServerStatusModel? {
+        if let tab = tabs.first(where: { $0.serverStatus != nil && $0.connectionID == connection.id }), let model = tab.serverStatus {
+            selectedTabID = tab.id
+            model.pane = pane
+            if pane == .operations {
+                model.filter.namespace = namespace
+                model.refreshOperations()
+            }
+            return model
+        }
+        guard let session = connection.session else { return nil }
+        let model = ServerStatusModel(connection: connection, session: session, pane: pane, namespace: namespace)
+        model.hostWindow = hostWindow
+        add(WorkspaceTab(kind: .serverStatus(model)))
+        return model
+    }
+
+    /// Opens a GridFS bucket's files.
+    @discardableResult
+    func openGridFS(_ bucket: String, database: String, in connection: OpenConnection) -> GridFSTabModel? {
+        if let tab = tabs.first(where: { $0.gridFS.map { $0.bucket.name == bucket && $0.bucket.database == database } == true && $0.connectionID == connection.id }) {
+            selectedTabID = tab.id
+            return tab.gridFS
+        }
+        guard let session = connection.session else { return nil }
+        let model = GridFSTabModel(bucket: GridFSBucket(session: session, database: database, name: bucket), connection: connection, operations: app.operations)
+        model.hostWindow = hostWindow
+        add(WorkspaceTab(kind: .gridFS(model)))
+        return model
+    }
+
+    private func add(_ tab: WorkspaceTab) {
+        tabs.append(tab)
+        selectedTabID = tab.id
+    }
+
     /// Opens a saved query where it runs: a find in a collection tab, an aggregation in the aggregation editor, a
     /// script in a shell, on its target (connecting first if need be) or, without one, on the selected tab's
     /// collection or connection. Returns what went wrong, if anything.
@@ -210,6 +292,11 @@ final class WorkspaceTab: Identifiable {
         case collection(CollectionTabModel)
         case aggregation(AggregationTabModel)
         case shell(ShellTabModel)
+        case indexes(IndexManagerModel)
+        case users(UsersTabModel)
+        case roles(RolesTabModel)
+        case serverStatus(ServerStatusModel)
+        case gridFS(GridFSTabModel)
     }
 
     let id = UUID()
@@ -231,20 +318,57 @@ final class WorkspaceTab: Identifiable {
         if case .shell(let model) = kind { model } else { nil }
     }
 
+    var indexes: IndexManagerModel? {
+        if case .indexes(let model) = kind { model } else { nil }
+    }
+
+    var users: UsersTabModel? {
+        if case .users(let model) = kind { model } else { nil }
+    }
+
+    var roles: RolesTabModel? {
+        if case .roles(let model) = kind { model } else { nil }
+    }
+
+    var serverStatus: ServerStatusModel? {
+        if case .serverStatus(let model) = kind { model } else { nil }
+    }
+
+    var gridFS: GridFSTabModel? {
+        if case .gridFS(let model) = kind { model } else { nil }
+    }
+
     var connectionID: ConnectionProfile.ID {
         switch kind {
         case .collection(let model): model.connection.id
         case .aggregation(let model): model.connection.id
         case .shell(let model): model.connection.id
+        case .indexes(let model): model.connection.id
+        case .users(let model): model.connection.id
+        case .roles(let model): model.connection.id
+        case .serverStatus(let model): model.connection.id
+        case .gridFS(let model): model.connection.id
         }
     }
 
-    /// The collection the tab works on (none for a shell).
+    /// The collection the tab works on (none for a shell or a database's tools).
     var namespace: CollectionNamespace? {
         switch kind {
         case .collection(let model): model.namespace
         case .aggregation(let model): model.namespace
-        case .shell: nil
+        case .indexes(let model): model.namespace
+        case .shell, .users, .roles, .serverStatus, .gridFS: nil
+        }
+    }
+
+    /// The database the tab works on, for closing tabs when it's dropped.
+    var database: String? {
+        switch kind {
+        case .shell(let model): model.database
+        case .users(let model): model.database
+        case .roles(let model): model.database
+        case .gridFS(let model): model.bucket.database
+        default: namespace?.database
         }
     }
 
@@ -254,6 +378,11 @@ final class WorkspaceTab: Identifiable {
         case .collection(let model): model.namespace.collection
         case .aggregation(let model): model.namespace.collection
         case .shell: "Shell"
+        case .indexes(let model): model.namespace.collection
+        case .users: "Users"
+        case .roles: "Roles"
+        case .serverStatus: "Server Status"
+        case .gridFS(let model): model.bucket.name
         }
     }
 
@@ -262,6 +391,11 @@ final class WorkspaceTab: Identifiable {
         case .collection(let model): "\(model.namespace.database) · \(model.connection.name)"
         case .aggregation(let model): "Aggregation · \(model.namespace.database)"
         case .shell(let model): "\(model.database) · \(model.connection.name)"
+        case .indexes(let model): "Indexes · \(model.namespace.database)"
+        case .users(let model): "\(model.database) · \(model.connection.name)"
+        case .roles(let model): "\(model.database) · \(model.connection.name)"
+        case .serverStatus(let model): model.connection.name
+        case .gridFS(let model): "GridFS · \(model.bucket.database)"
         }
     }
 
@@ -270,6 +404,11 @@ final class WorkspaceTab: Identifiable {
         case .collection: "tablecells"
         case .aggregation: "square.stack.3d.up"
         case .shell: "terminal"
+        case .indexes: "list.number"
+        case .users: "person.2"
+        case .roles: "person.badge.key"
+        case .serverStatus: "gauge.with.dots.needle.33percent"
+        case .gridFS: "doc.on.doc"
         }
     }
 
@@ -278,6 +417,9 @@ final class WorkspaceTab: Identifiable {
         case .collection(let model): model.close()
         case .aggregation(let model): model.close()
         case .shell(let model): model.close()
+        case .serverStatus(let model): model.close()
+        case .gridFS(let model): model.close()
+        case .indexes, .users, .roles: break
         }
     }
 }

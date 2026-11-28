@@ -42,6 +42,21 @@ struct WorkspaceView: View {
         case .shell(let model):
             ShellTabView(model: model, app: app)
                 .id(tab.id)
+        case .indexes(let model):
+            IndexManagerView(model: model)
+                .id(tab.id)
+        case .users(let model):
+            UsersTabView(model: model)
+                .id(tab.id)
+        case .roles(let model):
+            RolesTabView(model: model)
+                .id(tab.id)
+        case .serverStatus(let model):
+            ServerStatusView(model: model)
+                .id(tab.id)
+        case .gridFS(let model):
+            GridFSTabView(model: model)
+                .id(tab.id)
         }
     }
 }

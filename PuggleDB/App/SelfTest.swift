@@ -23,7 +23,7 @@ enum SelfTest {
         }
     }
 
-    private static func check(_ name: String, _ condition: Bool, _ detail: @autoclosure () -> String = "") {
+    static func check(_ name: String, _ condition: Bool, _ detail: @autoclosure () -> String = "") {
         if condition {
             passed += 1
             print("SELFTEST PASS \(name)")
@@ -36,7 +36,7 @@ enum SelfTest {
     }
 
     /// Waits until `condition` holds (up to `seconds`), and says whether it did.
-    private static func waitFor(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
+    static func waitFor(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while !condition() {
             if Date() > deadline { return false }
@@ -429,6 +429,11 @@ enum SelfTest {
             workspace.closeTab(workspace.selectedTab?.id ?? UUID())
         } else {
             check("a shell opens in its own tab", false)
+        }
+
+        // MARK: Moving data and looking after the server
+        if let window = controller.window {
+            await checkTools(app: app, open: open, window: window)
         }
 
         // MARK: Saved queries

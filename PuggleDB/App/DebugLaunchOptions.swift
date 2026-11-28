@@ -122,7 +122,10 @@ enum DebugLaunchOptions {
     /// `editor`, `edit`) shows the Connection Manager on a page; `-DBEditorTab authentication|tls|advanced` picks
     /// the editor's tab; `-DBTest YES` runs its Test Connection; `-DBInsert YES`, `-DBEdit YES`, `-DBFieldSheet edit|add|rename`,
     /// `-DBUpdateDialog YES` and `-DBIndexes YES` open those sheets; `-DBSettings YES` (or a pane), `-DBShowAbout YES`,
-    /// `-DBShortcuts YES`; `-DBWindowWidth`/`-DBWindowHeight` size the window.
+    /// `-DBShortcuts YES`; `-DBWindowWidth`/`-DBWindowHeight` size the window. `-DBTool` opens a tool on the opened
+    /// collection, its database or its connection: `indexes`, `index-editor`, `validation`, `users`, `user-editor`,
+    /// `roles`, `role-editor`, `status`, `operations`, `info`, `gridfs`, `export`, `export-csv`, `import`, `paste`,
+    /// `stats`, `dbstats` or `jobs` (runs an export and shows Operations).
     static func setUp(_ delegate: AppDelegate) {
         guard let controller = delegate.windowController, let window = controller.window else { return }
         let app = delegate.app!
@@ -207,6 +210,7 @@ enum DebugLaunchOptions {
             }
             if defaults.bool(forKey: "DBUpdateDialog") { UpdateDialog.show(.update, model: model, over: window) }
             if defaults.bool(forKey: "DBIndexes") { controller.showIndexes(nil) }
+            if let tool = defaults.string(forKey: "DBTool") { await openTool(tool, model: model, connection: open, app: app, controller: controller) }
             if let pipeline = rawArgument("DBAggregate") {
                 let query = (try? AggregationQuery.parse(pipeline).query) ?? AggregationQuery()
                 if let aggregation = app.workspace.openAggregation(namespace, in: open, query: query) {
@@ -230,6 +234,72 @@ enum DebugLaunchOptions {
             if defaults.string(forKey: "DBPane") == "code", app.workspace.selectedTab?.collection === model { model.lowerTab = .queryCode }
             if defaults.bool(forKey: "DBQueries") { QueryManagerWindowController.show(app) }
             if defaults.bool(forKey: "DBSaveQuery") { controller.saveQuery(nil) }
+        }
+    }
+
+    /// `-DBTool`: a tool open on the collection tab's collection, database or connection, for screenshots.
+    private static func openTool(_ tool: String, model: CollectionTabModel, connection: OpenConnection, app: AppModel, controller: MainWindowController) async {
+        let namespace = model.namespace
+        let window = controller.window
+        switch tool {
+        case "indexes", "index-editor":
+            let manager = app.workspace.openIndexes(namespace, in: connection)
+            if tool == "index-editor" {
+                for _ in 0..<50 where manager?.indexes.isEmpty != false { try? await Task.sleep(for: .milliseconds(40)) }
+                if let index = manager?.indexes.first(where: { $0.name != "_id_" }) { manager?.edit(index) } else { manager?.add() }
+            }
+        case "validation":
+            ValidationRulesSheet.show(namespace, connection: connection, app: app, over: window)
+        case "users", "user-editor":
+            let users = app.workspace.openUsers(namespace.database, in: connection)
+            if tool == "user-editor" { users?.add() }
+        case "roles", "role-editor":
+            let roles = app.workspace.openRoles(namespace.database, in: connection)
+            if tool == "role-editor" { roles?.add() }
+        case "status":
+            app.workspace.openServerStatus(in: connection)?.interval = 1
+        case "operations":
+            let status = app.workspace.openServerStatus(in: connection, pane: .operations)
+            status?.filter.includesIdle = true
+            status?.refreshOperations()
+        case "info":
+            app.workspace.openServerStatus(in: connection, pane: .info)
+        case "gridfs":
+            app.workspace.openGridFS("fs", database: namespace.database, in: connection)
+        case "export", "export-csv":
+            controller.exportTab(model)
+        case "import":
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("adoptions.csv")
+            try? Data("""
+            name,breed,age,adopted,adoptedOn,owner.name,owner.city,tags.0,tags.1
+            Biscuit,Pug,3,true,2024-03-01,Ann Lee,Portland,snores,friendly
+            Waffles,Puggle,2,false,,,,energetic,
+            Noodle,Pug,7,true,2023-11-18,Sam Ortiz,Austin,calm,senior
+            """.utf8).write(to: url)
+            ImportSheet.show(connection: connection, database: namespace.database, collection: nil, url: url, app: app, over: window)
+        case "paste":
+            PasteCollectionsSheet.show(CollectionClipboard(connection: connection, namespaces: [namespace]), into: connection, database: "analytics",
+                                       app: app, over: window)
+        case "tree":
+            await connection.database(namespace.database)?.loadIndexes(namespace.collection)
+            controller.revealIndexes(of: namespace, in: connection)
+            try? await Task.sleep(for: .milliseconds(300))
+            controller.revealIndexes(of: namespace, in: connection)
+        case "stats":
+            controller.showCollectionStatistics(nil)
+        case "dbstats":
+            app.workspace.treeSelection = .database(connection.id, namespace.database)
+            controller.showDatabaseStatistics(nil)
+        case "jobs":
+            let session = model.session
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(namespace.collection).json")
+            app.operations.start("Export \(namespace.collection)", detail: "to \(url.lastPathComponent)", symbol: "square.and.arrow.up") { stop, progress in
+                try await ExportJob(source: .collection(namespace), format: .json(JSONExportOptions()), destination: .file(url))
+                    .run(session: session, stop: stop, progress: progress)
+            }
+            controller.showOperations(nil)
+        default:
+            break
         }
     }
 

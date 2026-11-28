@@ -1,0 +1,342 @@
+import AppKit
+import PuggleDBKit
+import SwiftUI
+
+/// The toolbar's Operations button: an icon that fills with a ring as the running jobs progress, and a dot when they've
+/// finished. Clicking it (or a job starting) shows the Operations popover.
+final class OperationsToolbarItem: NSToolbarItem {
+    private let model: OperationsModel
+    private let popover = NSPopover()
+    private var lastReveal = 0
+
+    init(identifier: NSToolbarItem.Identifier, model: OperationsModel) {
+        self.model = model
+        super.init(itemIdentifier: identifier)
+        label = "Operations"
+        paletteLabel = "Operations"
+        toolTip = "Imports, Exports and Copies (⌥⌘O)"
+        let host = NSHostingView(rootView: OperationsButton(model: model) { [weak self] in self?.togglePopover() })
+        host.frame = NSRect(x: 0, y: 0, width: 38, height: 28)
+        view = host
+        popover.behavior = .transient
+        popover.animates = true
+        popover.contentViewController = NSHostingController(rootView: OperationsPopoverView(model: model) { [weak self] in
+            self?.popover.performClose(nil)
+        })
+        lastReveal = model.revealRequest
+        followReveals()
+    }
+
+    private func followReveals() {
+        withObservationTracking {
+            _ = model.revealRequest
+        } onChange: { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if model.revealRequest != lastReveal {
+                    lastReveal = model.revealRequest
+                    showPopover()
+                }
+                followReveals()
+            }
+        }
+    }
+
+    func togglePopover() {
+        if popover.isShown { popover.performClose(nil) } else { showPopover() }
+    }
+
+    func showPopover() {
+        guard let view, view.window?.isVisible == true, !popover.isShown else { return }
+        popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+    }
+}
+
+private struct OperationsButton: View {
+    let model: OperationsModel
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                if model.hasRunning {
+                    Circle()
+                        .stroke(Theme.divider, lineWidth: 2.5)
+                        .frame(width: 22, height: 22)
+                    if let fraction = model.overallFraction {
+                        Circle()
+                            .trim(from: 0, to: max(fraction, 0.03))
+                            .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .frame(width: 22, height: 22)
+                            .animation(.easeOut(duration: 0.25), value: fraction)
+                    } else {
+                        SpinningArc()
+                    }
+                }
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: model.hasRunning ? 10 : 14, weight: .medium))
+                    .foregroundStyle(model.hasRunning ? Theme.accent : Theme.icon)
+                if !model.hasRunning, model.operations.contains(where: { !$0.isRunning }) {
+                    Circle().fill(Theme.accent).frame(width: 6, height: 6).offset(x: 10, y: -9)
+                }
+            }
+            .frame(width: 34, height: 26)
+            .background(RoundedRectangle(cornerRadius: 6).fill(hovering ? Theme.hover : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Imports, exports and copies (⌥⌘O)")
+        .accessibilityLabel(model.hasRunning ? "Operations, \(model.running.count) running" : "Operations")
+    }
+}
+
+/// An arc going round, for jobs that don't know how much there is.
+private struct SpinningArc: View {
+    @State private var angle = 0.0
+
+    var body: some View {
+        Circle()
+            .trim(from: 0, to: 0.28)
+            .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+            .frame(width: 22, height: 22)
+            .rotationEffect(.degrees(angle))
+            .onAppear {
+                withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) { angle = 360 }
+            }
+    }
+}
+
+/// The list of jobs: each with its progress or outcome, Stop while it runs, and Show in Finder or its issues after.
+struct OperationsPopoverView: View {
+    let model: OperationsModel
+    var close: () -> Void = {}
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Operations").font(.db(13, .semibold))
+                Spacer()
+                if model.operations.contains(where: { !$0.isRunning }) {
+                    Button("Clear") { model.clearFinished() }
+                        .buttonStyle(.borderless)
+                        .font(.db(12))
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            Divider()
+            if model.operations.isEmpty {
+                VStack(spacing: 6) {
+                    Image(systemName: "arrow.up.arrow.down.circle").font(.system(size: 26, weight: .light)).foregroundStyle(Theme.textTertiary)
+                    Text("No Operations").font(.db(13, .semibold))
+                    Text("Imports, exports, copies of collections and GridFS transfers show their progress here.")
+                        .font(.db(11.5))
+                        .foregroundStyle(Theme.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 260)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity)
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(model.operations) { operation in
+                            OperationRow(operation: operation, model: model, close: close)
+                            Divider().padding(.leading, 46)
+                        }
+                    }
+                }
+                .frame(maxHeight: 420)
+            }
+        }
+        .frame(width: 400)
+    }
+}
+
+private struct OperationRow: View {
+    let operation: OperationsModel.Operation
+    let model: OperationsModel
+    let close: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: operation.symbol)
+                .font(.system(size: 15))
+                .foregroundStyle(iconColor)
+                .frame(width: 24, height: 24)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(operation.title).font(.db(12.5, .semibold)).lineLimit(1)
+                if let detail = operation.detail {
+                    Text(detail).font(.db(11)).foregroundStyle(Theme.textSecondary).lineLimit(1).truncationMode(.middle)
+                }
+                if operation.isRunning {
+                    if let fraction = operation.progress.fraction {
+                        ProgressView(value: fraction).controlSize(.small)
+                    } else {
+                        ProgressView().progressViewStyle(.linear).controlSize(.small)
+                    }
+                }
+                Text(operation.status)
+                    .font(.db(11))
+                    .foregroundStyle(statusColor)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+                if let report = operation.report, !report.issues.isEmpty || report.parts.count > 1 {
+                    Button(report.issues.isEmpty ? "Show Details…" : "Show \(report.failed + report.skipped > 0 ? "Issues" : "Details")…") {
+                        close()
+                        TransferReportSheet.show(report, title: operation.title)
+                    }
+                    .buttonStyle(.link)
+                    .font(.db(11))
+                }
+            }
+            Spacer(minLength: 4)
+            HStack(spacing: 2) {
+                if operation.isRunning {
+                    IconButton(symbol: "xmark.circle.fill", help: "Stop", size: 22, iconSize: 14, tint: Theme.textTertiary,
+                               isDisabled: operation.isStopping) { operation.stop() }
+                } else {
+                    if let output = operation.report?.output {
+                        IconButton(symbol: "magnifyingglass.circle.fill", help: "Show in Finder", size: 22, iconSize: 14, tint: Theme.accent) {
+                            NSWorkspace.shared.activateFileViewerSelecting([output])
+                        }
+                    }
+                    if hovering {
+                        IconButton(symbol: "xmark", help: "Remove from the List", size: 22, iconSize: 10, tint: Theme.textTertiary) {
+                            model.remove(operation)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var iconColor: Color {
+        switch operation.state {
+        case .running: Theme.accent
+        case .finished(let report): report.failed > 0 ? Theme.warning : Theme.success
+        case .failed: Theme.danger
+        }
+    }
+
+    private var statusColor: Color {
+        switch operation.state {
+        case .running: Theme.textSecondary
+        case .finished(let report): report.failed > 0 ? Theme.warning : Theme.textSecondary
+        case .failed: Theme.danger
+        }
+    }
+}
+
+/// The Operations list in a window of its own, for when the toolbar doesn't show its button.
+@MainActor
+enum OperationsWindow {
+    private static var window: NSWindow?
+
+    static func show(_ model: OperationsModel) {
+        if window == nil {
+            let panel = NSPanel(contentViewController: NSHostingController(rootView: OperationsPopoverView(model: model)))
+            panel.title = "Operations"
+            panel.styleMask = [.titled, .closable, .utilityWindow]
+            panel.isFloatingPanel = false
+            panel.hidesOnDeactivate = false
+            panel.isReleasedWhenClosed = false
+            panel.center()
+            window = panel
+        }
+        window?.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// What a finished job did, in full: its numbers, each collection's, and every issue it kept.
+@MainActor
+enum TransferReportSheet {
+    static func show(_ report: TransferReport, title: String) {
+        let closer = SheetCloser()
+        let host = NSHostingController(rootView: TransferReportView(report: report, title: title, closer: closer))
+        let window = NSWindow(contentViewController: host)
+        window.title = title
+        window.styleMask = [.titled, .closable, .resizable]
+        window.setContentSize(NSSize(width: 560, height: 460))
+        closer.window = window
+        let parent = NSApp.windows.first { $0.windowController is MainWindowController }
+        if let parent { parent.beginSheet(window) } else { window.center(); window.makeKeyAndOrderFront(nil) }
+    }
+}
+
+private struct TransferReportView: View {
+    let report: TransferReport
+    let title: String
+    let closer: SheetCloser
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.db(15, .semibold))
+                Text(OperationsModel.Operation.reportText(report)).font(.db(12)).foregroundStyle(Theme.textSecondary)
+            }
+            .padding(16)
+            Divider()
+            List {
+                if report.parts.count > 1 {
+                    Section("Collections") {
+                        ForEach(Array(report.parts.enumerated()), id: \.offset) { _, part in
+                            HStack {
+                                Text(part.name).font(.db(12))
+                                Spacer()
+                                Text(partText(part)).font(.db(11.5)).foregroundStyle(Theme.textSecondary)
+                            }
+                        }
+                    }
+                }
+                if !report.issues.isEmpty {
+                    Section(report.failed + report.skipped > report.issues.count
+                            ? "Issues (the first \(report.issues.count))" : "Issues") {
+                        ForEach(Array(report.issues.enumerated()), id: \.offset) { _, issue in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(issue.location).font(.db(11, .semibold)).foregroundStyle(Theme.textSecondary)
+                                Text(issue.message).font(.db(12)).textSelection(.enabled)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+            }
+            .listStyle(.inset)
+            Divider()
+            HStack {
+                Button("Copy Report") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+                Spacer()
+                Button("Done") { closer.close() }.keyboardShortcut(.defaultAction)
+            }
+            .padding(12)
+        }
+        .frame(minWidth: 440, minHeight: 320)
+    }
+
+    private func partText(_ part: TransferReport.Part) -> String {
+        var text = "\(part.documents.formatted()) \(part.documents == 1 ? "document" : "documents")"
+        if part.skipped > 0 { text += ", \(part.skipped.formatted()) skipped" }
+        if part.failed > 0 { text += ", \(part.failed.formatted()) failed" }
+        return text
+    }
+
+    private var text: String {
+        var lines = [title, OperationsModel.Operation.reportText(report)]
+        for part in report.parts where report.parts.count > 1 { lines.append("\(part.name): \(partText(part))") }
+        for issue in report.issues { lines.append("\(issue.location): \(issue.message)") }
+        return lines.joined(separator: "\n")
+    }
+}

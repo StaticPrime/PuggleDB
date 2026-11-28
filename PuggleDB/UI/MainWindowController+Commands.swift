@@ -8,7 +8,7 @@ extension MainWindowController {
     // MARK: What the commands act on
 
     /// The connection, database and collection the commands act on: the tree's selection, else the selected tab's.
-    private var target: (connection: OpenConnection, database: String?, namespace: CollectionNamespace?)? {
+    var target: (connection: OpenConnection, database: String?, namespace: CollectionNamespace?)? {
         let workspace = app.workspace
         if let selection = workspace.treeSelection, let connection = workspace.connection(selection.connectionID) {
             return (connection, selection.database, selection.namespace)
@@ -37,6 +37,8 @@ extension MainWindowController {
             return target.map { $0.namespace != nil && $0.connection.session != nil && !$0.connection.isReadOnly } ?? false
         case #selector(showIndexes(_:)), #selector(showCollectionStatistics(_:)), #selector(insertDocumentIntoSelectedCollection(_:)):
             return target.map { $0.namespace != nil && $0.connection.session != nil } ?? false
+        case #selector(showDatabaseStatistics(_:)):
+            return target.map { $0.database != nil && $0.connection.session != nil } ?? false
         case #selector(refreshTree(_:)):
             return target != nil
         case #selector(explainQuery(_:)):
@@ -79,7 +81,7 @@ extension MainWindowController {
             Task {
                 do {
                     try await session.dropDatabase(database)
-                    self?.app.workspace.closeTabs { $0.connectionID == target.connection.id && $0.namespace?.database == database }
+                    self?.app.workspace.closeTabs { $0.connectionID == target.connection.id && $0.database == database }
                     target.connection.removeDatabaseNode(database)
                     await target.connection.loadDatabases()
                 } catch {
@@ -205,17 +207,28 @@ extension MainWindowController {
         model?.requestInsert()
     }
 
+    /// Opens the Index Manager on the collection.
     @objc func showIndexes(_ sender: Any?) {
-        guard let target, let namespace = target.namespace, let session = session(target.connection) else { return }
-        IndexesSheet.show(namespace: namespace, session: session, isReadOnly: target.connection.isReadOnly, over: window)
+        guard let target, let namespace = target.namespace, session(target.connection) != nil else { return }
+        app.workspace.openIndexes(namespace, in: target.connection)
     }
 
     @objc func showCollectionStatistics(_ sender: Any?) {
         guard let target, let namespace = target.namespace, let session = session(target.connection) else { return }
         Task {
             do {
-                let stats = try await session.runCommand(CommandBuilder.collStats(namespace.collection), on: namespace.database)
-                JSONSheet.show(title: "Statistics for \(namespace.collection)", document: stats, over: window)
+                StatisticsSheet.show(try await session.statistics(of: namespace), over: window)
+            } catch {
+                alert("The statistics couldn’t be read.", OpenConnection.message(error))
+            }
+        }
+    }
+
+    @objc func showDatabaseStatistics(_ sender: Any?) {
+        guard let target, let database = target.database, let session = session(target.connection) else { return }
+        Task {
+            do {
+                StatisticsSheet.show(try await session.statistics(ofDatabase: database), over: window)
             } catch {
                 alert("The statistics couldn’t be read.", OpenConnection.message(error))
             }

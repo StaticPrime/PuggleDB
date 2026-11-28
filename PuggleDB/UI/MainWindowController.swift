@@ -10,6 +10,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private let split = NSSplitViewController()
     private let tree: ConnectionTreeController
     private var observation: (any NSObjectProtocol)?
+    /// The toolbar's Operations button, which shows the background jobs' popover.
+    private(set) var operationsItem: OperationsToolbarItem?
 
     init(app: AppModel) {
         self.app = app
@@ -42,11 +44,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         let toolbar = NSToolbar(identifier: "PuggleDBMainWindow")
         toolbar.delegate = self
         toolbar.displayMode = .iconAndLabel
-        toolbar.allowsUserCustomization = false
+        toolbar.allowsUserCustomization = true
+        toolbar.autosavesConfiguration = true
         window.toolbar = toolbar
         window.toolbarStyle = .unified
         app.workspace.hostWindow = window
         tree.onConnect = { [weak self] in self?.showConnectionManager(nil) }
+        tree.windowController = self
         followTitle()
     }
 
@@ -89,15 +93,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         static let aggregate = NSToolbarItem.Identifier("Aggregate")
         static let shell = NSToolbarItem.Identifier("Shell")
         static let savedQueries = NSToolbarItem.Identifier("SavedQueries")
+        static let importData = NSToolbarItem.Identifier("Import")
+        static let export = NSToolbarItem.Identifier("Export")
+        static let operations = NSToolbarItem.Identifier("Operations")
+        static let serverStatus = NSToolbarItem.Identifier("ServerStatus")
+        static let users = NSToolbarItem.Identifier("Users")
+        static let roles = NSToolbarItem.Identifier("Roles")
+        static let indexes = NSToolbarItem.Identifier("Indexes")
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [Item.connect, .sidebarTrackingSeparator, Item.disconnect, Item.collection, Item.aggregate, Item.shell, Item.refresh, .flexibleSpace,
-         Item.savedQueries, Item.insert, Item.builder]
+         Item.importData, Item.export, Item.savedQueries, Item.insert, Item.builder, Item.operations]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar) + [.space, .toggleSidebar]
+        toolbarDefaultItemIdentifiers(toolbar) + [Item.serverStatus, Item.users, Item.roles, Item.indexes, .space, .flexibleSpace, .toggleSidebar]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
@@ -123,6 +134,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case Item.builder:
             return button(identifier, "Query Builder", "rectangle.righthalf.inset.filled", "Show or Hide the Visual Query Builder (⌘B)",
                           #selector(toggleQueryBuilder(_:)))
+        case Item.importData:
+            return button(identifier, "Import", "square.and.arrow.down", "Import JSON, CSV, BSON or a Dump (⇧⌘I)", #selector(importDocuments(_:)))
+        case Item.export:
+            return button(identifier, "Export", "square.and.arrow.up", "Export to JSON, CSV or a Dump (⇧⌘X)", #selector(exportDocuments(_:)))
+        case Item.operations:
+            let item = OperationsToolbarItem(identifier: identifier, model: app.operations)
+            if flag { operationsItem = item }
+            return item
+        case Item.serverStatus:
+            return button(identifier, "Status", "gauge.with.dots.needle.33percent", "Server Status (⌥⌘S)", #selector(showServerStatus(_:)))
+        case Item.users:
+            return button(identifier, "Users", "person.2", "Manage the Selected Database’s Users", #selector(manageUsers(_:)))
+        case Item.roles:
+            return button(identifier, "Roles", "person.badge.key", "Manage the Selected Database’s Roles", #selector(manageRoles(_:)))
+        case Item.indexes:
+            return button(identifier, "Indexes", "list.number", "Index Manager (⌥⌘I)", #selector(showIndexes(_:)))
         default:
             return nil
         }
@@ -166,6 +193,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private func canPerform(_ action: Selector) -> Bool {
         if let allowed = canPerformToolCommand(action) { return allowed }
+        if let allowed = canPerformTransferCommand(action) { return allowed }
+        if let allowed = canPerformAdminCommand(action) { return allowed }
         if let allowed = canPerformCatalogCommand(action) { return allowed }
         let workspace = app.workspace
         switch action {
@@ -240,15 +269,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     /// Whether the keyboard is in the tabs' area rather than the tree.
-    private var isContentFocused: Bool {
+    var isContentFocused: Bool {
         guard let responder = window?.firstResponder as? NSView else { return false }
         return !responder.isDescendant(of: tree.view)
     }
 
+    /// Opens the selected collection in a new tab; a bucket opens its files (from its menu's Open the Files Collection,
+    /// as a collection).
     @objc func openSelectedCollection(_ sender: Any?) {
         let workspace = app.workspace
         guard let selection = workspace.treeSelection, let namespace = selection.openableNamespace,
               let connection = workspace.connection(selection.connectionID) else { return }
+        if case .bucket(_, let database, let bucket) = selection, !(sender is NSMenuItem) {
+            workspace.openGridFS(bucket, database: database, in: connection)
+            return
+        }
         workspace.openCollection(namespace, in: connection)
     }
 
@@ -289,6 +324,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     @objc func showNextTab(_ sender: Any?) { app.workspace.selectTab(offset: 1) }
+
+    /// Opens a collection's Indexes folder in the connection tree.
+    func revealIndexes(of namespace: CollectionNamespace, in connection: OpenConnection) {
+        tree.revealIndexes(of: namespace, in: connection.id)
+    }
     @objc func showPreviousTab(_ sender: Any?) { app.workspace.selectTab(offset: -1) }
 }
 
