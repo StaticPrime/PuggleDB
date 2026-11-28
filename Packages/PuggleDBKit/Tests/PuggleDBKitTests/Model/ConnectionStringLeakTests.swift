@@ -38,6 +38,12 @@ struct ConnectionStringLeakTests {
             uri: "mongodb://alice:zebraquartz@localhost/?authMechanismProperties=AWS_SESSION_TOKEN:tangoyankee",
             secrets: ["zebraquartz", "tangoyankee"]
         ),
+        LeakCase(
+            uri: "mongodb://alice:zebraquartz@localhost/?authMechanism=MONGODB-AWS&authMechanismProperties=SERVICE_NAME:x,aws_session_token:tango/yankee,more",
+            secrets: ["zebraquartz", "tango/yankee"]
+        ),
+        LeakCase(uri: "mongodb://alice:zebraquartz@localhost/?authMechanism=MONGODB-OIDC", secrets: ["zebraquartz"]),
+        LeakCase(uri: "mongodb://alice:zebraquartz@localhost/?authMechanism=GSSAPI&authMechanismProperties=SERVICE_NAME", secrets: ["zebraquartz"]),
         // No @host: the user info reads as host:port, so a host error must never quote past the colon.
         LeakCase(uri: "mongodb://alice:zebraquartz/admin", secrets: ["zebraquartz"]),
         LeakCase(uri: "mongodb://alice:zebraquartz", secrets: ["zebraquartz"]),

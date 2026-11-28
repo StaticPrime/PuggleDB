@@ -49,6 +49,12 @@ struct ConnectionStringOptionTests {
         MechanismCase(query: "authMechanism=plain", expected: .plain),
         MechanismCase(query: "authMechanism=MONGODB-X509", expected: .x509),
         MechanismCase(query: "authMechanism=mongodb_x509", expected: .x509),
+        MechanismCase(query: "authMechanism=GSSAPI", expected: .gssapi),
+        MechanismCase(query: "authMechanism=gssapi", expected: .gssapi),
+        MechanismCase(query: "authMechanism=MONGODB-AWS", expected: .aws),
+        MechanismCase(query: "authMechanism=mongodb_aws", expected: .aws),
+        MechanismCase(query: "authMechanism=MONGODB-OIDC", expected: .oidc),
+        MechanismCase(query: "authMechanism=Mongodb_Oidc", expected: .oidc),
     ]
 
     @Test("Supported mechanisms parse in any case, with _ for -, and option names ignore case: catches refusing a valid string",
@@ -59,20 +65,10 @@ struct ConnectionStringOptionTests {
     }
 
     static let unsupportedMechanismCases: [ErrorCase] = [
-        ErrorCase(uri: "mongodb://alice@localhost/?authMechanism=GSSAPI", expected: .unsupportedAuthMechanism("GSSAPI")),
-        ErrorCase(uri: "mongodb://alice@localhost/?authMechanism=MONGODB-AWS", expected: .unsupportedAuthMechanism("MONGODB-AWS")),
-        ErrorCase(uri: "mongodb://alice@localhost/?authMechanism=MONGODB-OIDC", expected: .unsupportedAuthMechanism("MONGODB-OIDC")),
         ErrorCase(uri: "mongodb://alice@localhost/?authMechanism=SCRAM-SHA-512", expected: .unsupportedAuthMechanism("SCRAM-SHA-512")),
-        ErrorCase(
-            uri: "mongodb://alice:secret@example.com/admin?AUTHMechanism=GSSAPI",
-            expected: .unsupportedAuthMechanism("GSSAPI")
-        ),
-        ErrorCase(
-            uri: "mongodb://!$&'()*+,;=:!$&'()*+,;=@127.0.0.1/admin?authMechanism=MONGODB-AWS",
-            expected: .unsupportedAuthMechanism("MONGODB-AWS")
-        ),
+        ErrorCase(uri: "mongodb://alice:secret@example.com/admin?AUTHMechanism=MONGODB-CR", expected: .unsupportedAuthMechanism("MONGODB-CR")),
         // No username: the mechanism is refused before the missing username is noticed.
-        ErrorCase(uri: "mongodb://localhost/?authMechanism=GSSAPI", expected: .unsupportedAuthMechanism("GSSAPI")),
+        ErrorCase(uri: "mongodb://localhost/?authMechanism=KERBEROS", expected: .unsupportedAuthMechanism("KERBEROS")),
     ]
 
     @Test("Mechanisms PuggleDB can't do are errors, not silently dropped: catches connecting with the wrong mechanism",
@@ -132,16 +128,8 @@ struct ConnectionStringOptionTests {
         ErrorCase(uri: "mongodb://localhost/?proxyPassword=quartz", expected: .unsupportedSecretOption("proxyPassword")),
         ErrorCase(uri: "mongodb://localhost/?PROXYPASSWORD=quartz", expected: .unsupportedSecretOption("PROXYPASSWORD")),
         ErrorCase(
-            uri: "mongodb://localhost/?authMechanismProperties=SERVICE_NAME:other,CANONICALIZE_HOST_NAME:forward",
-            expected: .unsupportedSecretOption("authMechanismProperties")
-        ),
-        ErrorCase(
-            uri: "mongodb://user%40EXAMPLE.COM:quartz@localhost/?authMechanismProperties=SERVICE_NAME:other&authMechanism=GSSAPI",
-            expected: .unsupportedSecretOption("authMechanismProperties")
-        ),
-        ErrorCase(
-            uri: "mongodb://example.com/?authMechanism=MONGODB-OIDC&authMechanismProperties=TOKEN_RESOURCE:mongodb://test-cluster,ENVIRONMENT:test",
-            expected: .unsupportedSecretOption("authMechanismProperties")
+            uri: "mongodb://AKIA:quartz@localhost/?authMechanismProperties=AWS_SESSION_TOKEN:zebra&authMechanism=MONGODB-AWS",
+            expected: .secretMechanismProperty("AWS_SESSION_TOKEN")
         ),
     ]
 

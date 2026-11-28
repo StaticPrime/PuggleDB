@@ -36,15 +36,20 @@ struct ConnectionOpener: Sendable {
     /// A connection that has said hello but not signed in, for discovery.
     func probe(_ address: ServerAddress) async throws -> WireConnection {
         let deadline = connectTimeout.map { ContinuousClock.now + $0 }
-        return try await handshake(address, deadline: deadline)
+        return try await handshake(address, deadline: deadline).connection
     }
 
     /// A connection ready for operations: said hello, and signed in when the profile
-    /// authenticates.
+    /// authenticates. With a cached MONGODB-OIDC token the `hello` carries the sign-in
+    /// (speculative authentication), which saves a round trip when the server takes it.
     func open(_ address: ServerAddress) async throws -> WireConnection {
         let deadline = connectTimeout.map { ContinuousClock.now + $0 }
-        let connection = try await handshake(address, deadline: deadline)
+        let speculative = await authenticator?.speculativeAuthentication(for: address)
+        let (connection, speculativeReply) = try await handshake(address, deadline: deadline, speculative: speculative?.command)
         do {
+            if let speculative, let authenticator, authenticator.acceptSpeculativeReply(speculativeReply, for: speculative, on: connection) {
+                return connection
+            }
             try await authenticate(connection, deadline: deadline)
             return connection
         } catch {
@@ -64,7 +69,12 @@ struct ConnectionOpener: Sendable {
         }
     }
 
-    private func handshake(_ address: ServerAddress, deadline: ContinuousClock.Instant?) async throws -> WireConnection {
+    /// Says hello; returns the connection and the server's answer to a speculative sign-in, if it sent one.
+    private func handshake(
+        _ address: ServerAddress,
+        deadline: ContinuousClock.Instant?,
+        speculative: BSONDocument? = nil
+    ) async throws -> (connection: WireConnection, speculativeReply: BSONDocument?) {
         var options = transportOptions
         options.connectTimeout = remaining(until: deadline)
         let transport: any MongoTransport
@@ -79,10 +89,10 @@ struct ConnectionOpener: Sendable {
         }
         do {
             let start = ContinuousClock.now
-            var reply = try await exchange(hello(legacy: false), on: transport, address: address, deadline: deadline)
+            var reply = try await exchange(hello(legacy: false, speculative: speculative), on: transport, address: address, deadline: deadline)
             if !reply.isOK, Self.isCommandNotFound(reply) {
                 // MongoDB before 4.4.2 doesn't know `hello`; the legacy name works everywhere.
-                reply = try await exchange(hello(legacy: true), on: transport, address: address, deadline: deadline)
+                reply = try await exchange(hello(legacy: true, speculative: speculative), on: transport, address: address, deadline: deadline)
             }
             guard reply.isOK else { throw DatabaseError.server(ServerError(reply: reply)) }
             let roundTrip = start.duration(to: .now)
@@ -99,7 +109,8 @@ struct ConnectionOpener: Sendable {
                 value += 1
                 return value
             }
-            return WireConnection(id: id, server: server, transport: transport, socketTimeout: socketTimeout)
+            let connection = WireConnection(id: id, server: server, transport: transport, socketTimeout: socketTimeout, reauthenticate: reauthentication)
+            return (connection, reply["speculativeAuthenticate"]?.documentValue)
         } catch let failure as NetworkFailure {
             transport.close()
             throw handshakeFailure(failure, address: address)
@@ -109,13 +120,23 @@ struct ConnectionOpener: Sendable {
         }
     }
 
-    private func hello(legacy: Bool) -> BSONDocument {
-        CommandBuilder.hello(
+    private func hello(legacy: Bool, speculative: BSONDocument?) -> BSONDocument {
+        var command = CommandBuilder.hello(
             legacy: legacy,
             client: clientMetadata,
             mechanismsOf: authenticator?.mechanismsQuery,
             loadBalanced: loadBalanced
         )
+        if let speculative { command.append("speculativeAuthenticate", .document(speculative)) }
+        return command
+    }
+
+    /// How a connection signs in again when its sign-in expires, for mechanisms that can (MONGODB-OIDC). It gets the
+    /// whole connect timeout, as a first sign-in does.
+    private var reauthentication: (@Sendable (WireConnection) async throws -> Void)? {
+        guard let authenticator, authenticator.supportsReauthentication else { return nil }
+        let timeout = connectTimeout
+        return { connection in try await authenticator.reauthenticate(connection, timeout: timeout) }
     }
 
     private func exchange(_ command: BSONDocument, on transport: any MongoTransport, address: ServerAddress, deadline: ContinuousClock.Instant?) async throws -> BSONDocument {

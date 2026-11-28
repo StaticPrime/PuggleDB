@@ -47,7 +47,7 @@ struct NetworkTransportTests {
         #expect(start.duration(to: clock.now) < .seconds(1))
     }
 
-    @Test("Test Connection reports a refused connection on the connecting step, after skipping the lookup")
+    @Test("Test Connection reports a refused connection on the connecting step, after skipping the tunnel and the lookup")
     func testConnectionRefused() async throws {
         var profile = ConnectionProfile(id: ConnectionProfile.ID(UUID()), endpoint: .hosts([HostAddress(host: "127.0.0.1", port: 1)]))
         profile.connectTimeoutMS = 2_000
@@ -57,6 +57,7 @@ struct NetworkTransportTests {
             _ = try await connector.test(ConnectionRequest(profile: profile, secrets: ConnectionSecrets())) { steps.append($0) }
         }
         #expect(steps.entries == [
+            ConnectionTestStep(kind: .tunneling, outcome: .skipped, detail: "Not needed: the connection doesn’t use an SSH tunnel."),
             ConnectionTestStep(kind: .resolving, outcome: .skipped, detail: "Not needed: the connection lists its hosts."),
             ConnectionTestStep(kind: .connecting, outcome: .running, detail: "Connecting to 127.0.0.1:1…"),
             ConnectionTestStep(kind: .connecting, outcome: .failed, detail: "Couldn’t reach 127.0.0.1:1: connection refused."),

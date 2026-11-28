@@ -36,17 +36,36 @@ public struct ConnectionSecrets: Hashable, Sendable, CustomStringConvertible, Cu
     public var clientCertificate: Data?
     /// The password that opens `clientCertificate`.
     public var clientCertificatePassword: String?
+    /// The SSH server's password.
+    public var sshPassword: String?
+    /// The SSH private key file's bytes.
+    public var sshPrivateKey: Data?
+    /// The passphrase that opens `sshPrivateKey`.
+    public var sshPrivateKeyPassphrase: String?
+    /// The proxy's password.
+    public var proxyPassword: String?
+    /// An AWS session token, for temporary AWS credentials.
+    public var awsSessionToken: String?
 
-    public init(password: String? = nil, clientCertificate: Data? = nil, clientCertificatePassword: String? = nil) {
+    public init(password: String? = nil, clientCertificate: Data? = nil, clientCertificatePassword: String? = nil, sshPassword: String? = nil,
+                sshPrivateKey: Data? = nil, sshPrivateKeyPassphrase: String? = nil, proxyPassword: String? = nil, awsSessionToken: String? = nil) {
         self.password = password
         self.clientCertificate = clientCertificate
         self.clientCertificatePassword = clientCertificatePassword
+        self.sshPassword = sshPassword
+        self.sshPrivateKey = sshPrivateKey
+        self.sshPrivateKeyPassphrase = sshPrivateKeyPassphrase
+        self.proxyPassword = proxyPassword
+        self.awsSessionToken = awsSessionToken
     }
 
     public var description: String {
         let mark = ConnectionString.redactionMark
-        return "ConnectionSecrets(password: \(password == nil ? "none" : mark), clientCertificate: "
-            + "\(clientCertificate == nil ? "none" : mark), clientCertificatePassword: \(clientCertificatePassword == nil ? "none" : mark))"
+        func shown(_ value: (some Any)?) -> String { value == nil ? "none" : mark }
+        return "ConnectionSecrets(password: \(shown(password)), clientCertificate: \(shown(clientCertificate)), "
+            + "clientCertificatePassword: \(shown(clientCertificatePassword)), sshPassword: \(shown(sshPassword)), "
+            + "sshPrivateKey: \(shown(sshPrivateKey)), sshPrivateKeyPassphrase: \(shown(sshPrivateKeyPassphrase)), "
+            + "proxyPassword: \(shown(proxyPassword)), awsSessionToken: \(shown(awsSessionToken)))"
     }
 
     public var debugDescription: String { description }
@@ -57,6 +76,8 @@ public struct ConnectionSecrets: Hashable, Sendable, CustomStringConvertible, Cu
 /// One step of Test Connection, as the connection editor lists it while the test runs.
 public struct ConnectionTestStep: Hashable, Sendable, Identifiable {
     public enum Kind: String, Hashable, Sendable {
+        /// Opening the SSH tunnel: connecting to the SSH server, checking its host key and signing in.
+        case tunneling
         /// Looking up the SRV and TXT records of a `mongodb+srv` connection.
         case resolving
         /// Opening a connection to each server (TCP, then TLS when it's on).
@@ -75,7 +96,7 @@ public struct ConnectionTestStep: Hashable, Sendable, Identifiable {
         case running
         case succeeded
         case failed
-        /// Not needed for these settings (resolving, for a host list).
+        /// Not needed for these settings (resolving, for a host list; tunneling, without SSH).
         case skipped
     }
 

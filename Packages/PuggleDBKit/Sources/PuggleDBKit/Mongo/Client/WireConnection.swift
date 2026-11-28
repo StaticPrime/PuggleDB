@@ -98,13 +98,27 @@ final class WireConnection: Sendable {
     let transport: any MongoTransport
     /// The profile's `socketTimeoutMS`: the longest wait for any reply, when it's set.
     let socketTimeout: Duration?
+    /// Signs the connection in again when the server refuses a command because its sign-in expired
+    /// (ReauthenticationRequired); nil when the mechanism can't (only MONGODB-OIDC can).
+    let reauthenticate: (@Sendable (WireConnection) async throws -> Void)?
+    /// The MONGODB-OIDC access token this connection signed in with (the authentication spec's connection cache), so
+    /// reauthenticating drops only that token from the session's cache.
+    let oidcAccessToken = LockedValue<OIDCToken?>(nil)
     private let broken = LockedValue(false)
+    private let reauthenticating = LockedValue(false)
 
-    init(id: Int, server: ServerDescription, transport: any MongoTransport, socketTimeout: Duration?) {
+    init(
+        id: Int,
+        server: ServerDescription,
+        transport: any MongoTransport,
+        socketTimeout: Duration?,
+        reauthenticate: (@Sendable (WireConnection) async throws -> Void)? = nil
+    ) {
         self.id = id
         self.server = server
         self.transport = transport
         self.socketTimeout = socketTimeout
+        self.reauthenticate = reauthenticate
     }
 
     var address: ServerAddress { server.address }
@@ -190,7 +204,35 @@ final class WireConnection: Sendable {
     }
 
     /// One request and its reply. Any failure but a server's refusal leaves the connection broken.
+    ///
+    /// A refusal with ReauthenticationRequired means the server ran nothing because the connection's sign-in expired:
+    /// the connection signs in again and the request is sent once more, whatever it is (authentication spec,
+    /// Reauthentication). A failed sign-in closes the connection and is what the request throws.
     func exchange(body: [UInt8], sequences: [OpMsg.DocumentSequence], timeout: Duration?) async throws -> CommandReply {
+        let reply = try await send(body: body, sequences: sequences, timeout: timeout)
+        guard let reauthenticate, Self.requiresReauthentication(reply.document) else { return reply }
+        // A sign-in's own commands never sign in again.
+        let isFirst = reauthenticating.withLock { running in
+            defer { running = true }
+            return !running
+        }
+        guard isFirst else { return reply }
+        defer { reauthenticating.set(false) }
+        do {
+            try await reauthenticate(self)
+        } catch {
+            close()
+            throw error
+        }
+        return try await send(body: body, sequences: sequences, timeout: timeout)
+    }
+
+    /// The server's ReauthenticationRequired.
+    static func requiresReauthentication(_ reply: BSONDocument) -> Bool {
+        !reply.isOK && reply["code"]?.exactInteger == ErrorMapping.reauthenticationRequiredCode
+    }
+
+    private func send(body: [UInt8], sequences: [OpMsg.DocumentSequence], timeout: Duration?) async throws -> CommandReply {
         guard !isBroken else { throw NetworkFailure(error: .connection(message: "The connection to \(address) was closed.")) }
         do {
             let reply = try await MessageExchange.run(

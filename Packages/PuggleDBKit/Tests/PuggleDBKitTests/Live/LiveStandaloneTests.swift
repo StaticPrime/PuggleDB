@@ -13,12 +13,14 @@ struct LiveStandaloneTests {
         let result = try await Live.connector.test(try Live.request(uri)) { steps.append($0) }
         let reported = steps.entries
         #expect(reported.map(\.kind) == [
-            .resolving, .connecting, .connecting, .authenticating, .discovering, .discovering,
+            .tunneling, .resolving, .connecting, .connecting, .authenticating, .discovering, .discovering,
             .serverVersion, .serverVersion, .listingDatabases, .listingDatabases,
         ])
-        #expect(reported.map(\.outcome) == [.skipped, .running, .succeeded, .skipped, .running, .succeeded, .running, .succeeded, .running, .succeeded])
-        #expect(reported[2].detail.hasPrefix("Connected to 127.0.0.1:"))
-        #expect(reported[5].detail == "A standalone server.")
+        #expect(reported.map(\.outcome) == [
+            .skipped, .skipped, .running, .succeeded, .skipped, .running, .succeeded, .running, .succeeded, .running, .succeeded,
+        ])
+        #expect(reported[3].detail.hasPrefix("Connected to 127.0.0.1:"))
+        #expect(reported[6].detail == "A standalone server.")
         #expect(result.server.topology == .standalone)
         #expect(result.server.version.hasPrefix("8."))
         #expect(result.server.maxWireVersion >= 21)

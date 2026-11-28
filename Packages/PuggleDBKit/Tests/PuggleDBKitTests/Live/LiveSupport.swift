@@ -12,6 +12,25 @@ import Testing
 ///   addressed by a host name its certificate lists, `mongodb://localhost:27994/?tls=true`. Optional:
 ///   `PUGGLEDB_LIVE_TLS_WRONG_CA` (another CA's PEM), `PUGGLEDB_LIVE_TLS_CLIENT_P12` and
 ///   `PUGGLEDB_LIVE_TLS_CLIENT_P12_PASSWORD` (a client certificate the server's CA signed, for X.509).
+///
+/// SSH tunnels need an SSH server that forwards to a MongoDB server only it can reach:
+/// - `PUGGLEDB_LIVE_SSH_HOST`, `PUGGLEDB_LIVE_SSH_PORT` (22 when unset), `PUGGLEDB_LIVE_SSH_USER` and
+///   `PUGGLEDB_LIVE_SSH_PASSWORD`: the SSH server and a user that signs in with a password.
+/// - `PUGGLEDB_LIVE_SSH_MONGO_URI`: MongoDB as the SSH server reaches it, `mongodb://mongo:27017/?directConnection=true`.
+/// - Optional: `PUGGLEDB_LIVE_SSH_KEY` (with `PUGGLEDB_LIVE_SSH_KEY_PASSPHRASE`): a private key the server accepts for
+///   the user; `PUGGLEDB_LIVE_SSH_FIXTURE_KEYS=1` when it accepts every key in Fixtures/SSHKeys;
+///   `PUGGLEDB_LIVE_SSH_RS_URI`: a replica set whose seed name differs from its members' names, as the SSH server sees
+///   it; `PUGGLEDB_LIVE_SSH_TLS_URI` with `PUGGLEDB_LIVE_SSH_TLS_CA`: a server that requires TLS, as the SSH server sees
+///   it, whose certificate names that host; `PUGGLEDB_LIVE_SSH_KEYBOARD_USER`: a user (with the same password) the
+///   server signs in only with keyboard-interactive; `PUGGLEDB_LIVE_SSH_NO_FORWARDING_USER`: one it doesn't let forward.
+///
+/// Proxies need a MongoDB server only the proxy can reach (`PUGGLEDB_LIVE_PROXY_MONGO_URI`, as the proxy sees it):
+/// - `PUGGLEDB_LIVE_SOCKS`: a SOCKS5 proxy without credentials, `127.0.0.1:1080`; `PUGGLEDB_LIVE_SOCKS_AUTH`: one that
+///   requires them, `user:password@127.0.0.1:1081`.
+/// - `PUGGLEDB_LIVE_HTTP_PROXY` and `PUGGLEDB_LIVE_HTTP_PROXY_AUTH`: the same for HTTP proxies (CONNECT).
+/// - Optional: `PUGGLEDB_LIVE_PROXY_SSH_SERVER`: the SSH server as the proxies reach it (`host:port`), to tunnel through
+///   a proxy; `PUGGLEDB_LIVE_PROXY_TLS_URI` with `PUGGLEDB_LIVE_PROXY_TLS_CA`: a server that requires TLS, as the proxies
+///   see it.
 enum Live {
     static let environment = ProcessInfo.processInfo.environment
 
@@ -23,6 +42,33 @@ enum Live {
     static var tlsWrongCAPath: String? { environment["PUGGLEDB_LIVE_TLS_WRONG_CA"] }
     static var tlsClientP12Path: String? { environment["PUGGLEDB_LIVE_TLS_CLIENT_P12"] }
     static var tlsClientP12Password: String? { environment["PUGGLEDB_LIVE_TLS_CLIENT_P12_PASSWORD"] }
+
+    static var sshHost: String? { environment["PUGGLEDB_LIVE_SSH_HOST"] }
+    static var sshPort: Int { environment["PUGGLEDB_LIVE_SSH_PORT"].flatMap { Int($0) } ?? SSHSettings.defaultPort }
+    static var sshUser: String? { environment["PUGGLEDB_LIVE_SSH_USER"] }
+    static var sshPassword: String? { environment["PUGGLEDB_LIVE_SSH_PASSWORD"] }
+    static var sshKeyPath: String? { environment["PUGGLEDB_LIVE_SSH_KEY"] }
+    static var sshKeyPassphrase: String? { environment["PUGGLEDB_LIVE_SSH_KEY_PASSPHRASE"] }
+    static var sshAcceptsFixtureKeys: Bool { environment["PUGGLEDB_LIVE_SSH_FIXTURE_KEYS"] == "1" }
+    static var sshMongoURI: String? { environment["PUGGLEDB_LIVE_SSH_MONGO_URI"] }
+    static var sshReplicaSetURI: String? { environment["PUGGLEDB_LIVE_SSH_RS_URI"] }
+    static var sshTLSURI: String? { environment["PUGGLEDB_LIVE_SSH_TLS_URI"] }
+    static var sshTLSCAPath: String? { environment["PUGGLEDB_LIVE_SSH_TLS_CA"] }
+    static var sshKeyboardUser: String? { environment["PUGGLEDB_LIVE_SSH_KEYBOARD_USER"] }
+    static var sshNoForwardingUser: String? { environment["PUGGLEDB_LIVE_SSH_NO_FORWARDING_USER"] }
+    /// Whether the SSH suites can run: a server, a user with a password, and MongoDB behind it.
+    static var hasSSH: Bool { sshHost != nil && sshUser != nil && sshPassword != nil && sshMongoURI != nil }
+
+    static var socks: String? { environment["PUGGLEDB_LIVE_SOCKS"] }
+    static var socksWithCredentials: String? { environment["PUGGLEDB_LIVE_SOCKS_AUTH"] }
+    static var httpProxy: String? { environment["PUGGLEDB_LIVE_HTTP_PROXY"] }
+    static var httpProxyWithCredentials: String? { environment["PUGGLEDB_LIVE_HTTP_PROXY_AUTH"] }
+    static var proxyMongoURI: String? { environment["PUGGLEDB_LIVE_PROXY_MONGO_URI"] }
+    /// The SSH server as the proxies reach it (`host:port`), to carry the SSH connection through them.
+    static var proxySSHServer: String? { environment["PUGGLEDB_LIVE_PROXY_SSH_SERVER"] }
+    /// A server that requires TLS, as the proxies see it, and its CA's PEM file.
+    static var proxyTLSURI: String? { environment["PUGGLEDB_LIVE_PROXY_TLS_URI"] }
+    static var proxyTLSCAPath: String? { environment["PUGGLEDB_LIVE_PROXY_TLS_CA"] }
 
     static let connector = MongoClientConnector(appVersion: "0.0.0-tests")
 

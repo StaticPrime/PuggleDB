@@ -36,8 +36,8 @@ final class NetworkTransport: MongoTransport {
 
     // MARK: Opening
 
-    /// Connects (TCP, then TLS when it's on) within the options' connect timeout. Cancelling the
-    /// task stops the attempt at once.
+    /// Connects (TCP, then TLS when it's on) within the options' connect timeout, through the options' proxy when
+    /// there is one. Cancelling the task stops the attempt at once.
     static func open(_ address: HostAddress, options: TransportOptions) async throws -> NetworkTransport {
         try Task.checkCancellation()
         guard let port = NWEndpoint.Port(rawValue: UInt16(clamping: address.effectivePort)), address.effectivePort > 0 else {
@@ -46,7 +46,38 @@ final class NetworkTransport: MongoTransport {
         let queue = DispatchQueue(label: "PuggleDB.connection")
         let trustFailure = TrustFailure()
         let parameters = makeParameters(for: address, options: options, queue: queue, trustFailure: trustFailure)
-        let connection = NWConnection(host: NWEndpoint.Host(address.host), port: port, using: parameters)
+        let connection: NWConnection
+        if let forward = options.localForward, let listenerPort = NWEndpoint.Port(rawValue: forward.listenerPort),
+           let sourcePort = NWEndpoint.Port(rawValue: forward.sourcePort) {
+            // Through an SSH tunnel: TCP goes to the tunnel's port on this Mac, from the port it expects. TLS above
+            // still names and checks `address`, set up by makeParameters.
+            parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: sourcePort)
+            connection = NWConnection(host: .ipv4(.loopback), port: listenerPort, using: parameters)
+        } else {
+            options.proxy?.apply(to: parameters)
+            connection = NWConnection(host: NWEndpoint.Host(address.host), port: port, using: parameters)
+        }
+        do {
+            try await start(connection, queue: queue, timeout: options.connectTimeout)
+        } catch {
+            switch error {
+            case .cancelled:
+                throw CancellationError()
+            case .timedOut(let limit):
+                throw describeOpenFailure(timeout: limit, place: address.displayString, trustFailure: trustFailure, proxy: options.proxy)
+            case .network(.posix(.EADDRINUSE)) where options.localForward != nil:
+                throw LocalPortInUse()
+            case .network(let failure):
+                throw describeOpenFailure(failure, place: address.displayString, host: address.host, trustFailure: trustFailure, proxy: options.proxy)
+            }
+        }
+        let version = options.tls == nil ? nil : negotiatedTLSVersion(connection)
+        return NetworkTransport(connection: connection, address: address, tlsVersion: version)
+    }
+
+    /// Starts `connection` and waits until it's ready, within `timeout`. Cancelling the task stops the attempt at
+    /// once. On failure the connection is cancelled.
+    static func start(_ connection: NWConnection, queue: DispatchQueue, timeout: Duration?) async throws(OpenFailure) {
         let opening = Opening()
         do {
             try await withTaskCancellationHandler {
@@ -62,7 +93,7 @@ final class NetworkTransport: MongoTransport {
                         default: break
                         }
                     }
-                    if let timeout = options.connectTimeout {
+                    if let timeout {
                         queue.asyncAfter(deadline: .now() + timeout.inSeconds) {
                             opening.finish(.failure(.timedOut(timeout)))
                         }
@@ -75,16 +106,9 @@ final class NetworkTransport: MongoTransport {
             }
         } catch {
             connection.forceCancel()
-            if Task.isCancelled { throw CancellationError() }
-            switch error as? OpenFailure {
-            case .cancelled?: throw CancellationError()
-            case .timedOut(let limit)?: throw describeOpenFailure(timeout: limit, address: address, trustFailure: trustFailure)
-            case .network(let failure)?: throw describeOpenFailure(failure, address: address, trustFailure: trustFailure)
-            case nil: throw CancellationError()
-            }
+            if Task.isCancelled { throw .cancelled }
+            throw (error as? OpenFailure) ?? .cancelled
         }
-        let version = options.tls == nil ? nil : negotiatedTLSVersion(connection)
-        return NetworkTransport(connection: connection, address: address, tlsVersion: version)
     }
 
     private static func makeParameters(for address: HostAddress, options: TransportOptions, queue: DispatchQueue, trustFailure: TrustFailure) -> NWParameters {
@@ -216,26 +240,29 @@ final class NetworkTransport: MongoTransport {
 
     // MARK: Errors
 
-    /// A connect that ran out of time, as a sentence naming the server.
-    private static func describeOpenFailure(timeout: Duration, address: HostAddress, trustFailure: TrustFailure) -> DatabaseError {
+    /// A connect that ran out of time, as a sentence naming the server (`place`).
+    static func describeOpenFailure(timeout: Duration, place: String, trustFailure: TrustFailure, proxy: ProxyOptions?) -> DatabaseError {
         if let trustMessage = trustFailure.message { return .configuration(message: trustMessage) }
-        return .connection(message: "Couldn’t reach \(address.displayString) within \(timeout.wholeSecondsText): the server didn’t answer.")
+        let through = proxy.map { " through \($0.displayName)" } ?? ""
+        return .connection(message: "Couldn’t reach \(place)\(through) within \(timeout.wholeSecondsText): the server didn’t answer.")
     }
 
-    /// A failed connect, as a sentence naming the server.
-    static func describeOpenFailure(_ error: NWError, address: HostAddress, trustFailure: TrustFailure) -> DatabaseError {
-        let place = address.displayString
+    /// A failed connect, as a sentence naming the server (`place`, with `host` for DNS failures) and the proxy.
+    static func describeOpenFailure(_ error: NWError, place: String, host: String, trustFailure: TrustFailure, proxy: ProxyOptions?) -> DatabaseError {
         if let trustMessage = trustFailure.message {
             return .configuration(message: trustMessage)
+        }
+        if let proxy, let message = describeProxyFailure(error, place: place, proxy: proxy) {
+            return .connection(message: message)
         }
         switch error {
         case .posix(let code):
             return .connection(message: "Couldn’t reach \(place): \(posixReason(code)).")
         case .dns(let code):
             if code == -65554 || code == -65538 { // kDNSServiceErr_NoSuchRecord, kDNSServiceErr_NoSuchName
-                return .connection(message: "Couldn’t find \(address.host): DNS has no address for it.")
+                return .connection(message: "Couldn’t find \(host): DNS has no address for it.")
             }
-            return .connection(message: "Couldn’t look up \(address.host) (DNS error \(code)).")
+            return .connection(message: "Couldn’t look up \(host) (DNS error \(code)).")
         case .tls(let status):
             return .connection(message: "The secure connection to \(place) failed: \(tlsReason(status)).")
         default:
@@ -243,14 +270,38 @@ final class NetworkTransport: MongoTransport {
         }
     }
 
+    /// What Network.framework's proxy support reports: the proxy refusing the credentials, being out of reach, or
+    /// failing to connect onward (which it reports the same way as a refused request).
+    private static func describeProxyFailure(_ error: NWError, place: String, proxy: ProxyOptions) -> String? {
+        switch error {
+        case .posix(.EAUTH):
+            return "Couldn’t reach \(place): \(proxy.displayName) refused the user name or password."
+        case .posix(let code) where [.ECONNREFUSED, .EHOSTUNREACH, .ENETUNREACH, .EHOSTDOWN, .ETIMEDOUT].contains(code):
+            return "Couldn’t reach \(proxy.displayName): \(posixReason(code))."
+        case .posix(.EINVAL), .posix(.ENOTCONN), .posix(.ECONNRESET):
+            let credentials = proxy.username.isEmpty ? " It may need a user name and password." : " Check the proxy’s user name and password too."
+            return "Couldn’t reach \(place) through \(proxy.displayName): the proxy couldn’t connect to it or turned the request down.\(credentials)"
+        case .dns(let code):
+            if code == -65554 || code == -65538 { return "Couldn’t find the proxy \(proxy.host): DNS has no address for it." }
+            return "Couldn’t look up the proxy \(proxy.host) (DNS error \(code))."
+        default:
+            return nil
+        }
+    }
+
     /// A failed send or receive on an open connection.
     static func describeTransferFailure(_ error: NWError, address: HostAddress) -> DatabaseError {
-        let place = address.displayString
+        describeTransferFailure(error, place: address.displayString, subject: address.displayString)
+    }
+
+    /// A failed send or receive on an open connection to `place` ("the SSH server bastion.example.com:22"), with
+    /// `subject` as the place starts a sentence ("The SSH server …").
+    static func describeTransferFailure(_ error: NWError, place: String, subject: String) -> DatabaseError {
         switch error {
         case .posix(.ECANCELED):
             return .connection(message: "The connection to \(place) was closed.")
         case .posix(.ECONNRESET), .posix(.EPIPE):
-            return .connection(message: "\(place) closed the connection.")
+            return .connection(message: "\(subject) closed the connection.")
         case .posix(let code):
             return .connection(message: "The connection to \(place) failed: \(posixReason(code)).")
         case .tls(let status):
@@ -290,11 +341,15 @@ final class NetworkTransport: MongoTransport {
 }
 
 /// Why a connect didn't become ready.
-private enum OpenFailure: Error, Sendable {
+enum OpenFailure: Error, Sendable {
     case network(NWError)
     case timedOut(Duration)
     case cancelled
 }
+
+/// The source port an SSH tunnel chose for a connection was taken by another program before the connection could
+/// use it; the tunnel tries again with another.
+struct LocalPortInUse: Error {}
 
 /// Resumes the connect's continuation once, with the first outcome: ready, a failure, the
 /// timeout, or a cancel that may arrive before the continuation exists.

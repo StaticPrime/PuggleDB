@@ -8,3 +8,7 @@ download it first:
     Tools/fetch-bson-corpus.sh
 
 Git ignores the folder. Without it, the corpus tests are skipped and everything else runs.
+
+`SSHKeys/` holds private keys made only for the SSH tests, in each format and encryption PuggleDB reads (and a few it
+refuses). They were generated for this repository, unlock nothing anywhere, and are named `puggledb-test-key`. A secret
+scanner that reports them can be told they're test data. The encrypted ones' passphrase is in the tests.

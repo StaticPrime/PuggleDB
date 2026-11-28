@@ -21,6 +21,8 @@ public struct ConnectionStringComponents: Hashable, Sendable {
     public var replicaSetName: String?
     /// `directConnection`; nil when the string doesn't say.
     public var directConnection: Bool?
+    /// `proxyHost`, `proxyPort` and `proxyUsername`: a SOCKS5 proxy. The proxy's password is never in the string.
+    public var proxy: ProxySettings?
     public var extraOptions: [ConnectionOption]
 
     public init(
@@ -39,6 +41,7 @@ public struct ConnectionStringComponents: Hashable, Sendable {
         readPreference: ReadPreference = .primary,
         replicaSetName: String? = nil,
         directConnection: Bool? = nil,
+        proxy: ProxySettings? = nil,
         extraOptions: [ConnectionOption] = []
     ) {
         self.endpoint = endpoint
@@ -56,6 +59,7 @@ public struct ConnectionStringComponents: Hashable, Sendable {
         self.readPreference = readPreference
         self.replicaSetName = replicaSetName
         self.directConnection = directConnection
+        self.proxy = proxy
         self.extraOptions = extraOptions
     }
 }
@@ -78,16 +82,20 @@ extension ConnectionProfile {
             readPreference: readPreference,
             replicaSetName: replicaSetName,
             directConnection: directConnection,
+            // An HTTP proxy can't be written in a connection string; only SOCKS5 has options there.
+            proxy: proxy?.kind == .socks5 ? proxy : nil,
             extraOptions: extraOptions
         )
     }
 
     /// Fills the form from a parsed string. Name, color, read-only, the CA certificate, the
-    /// client certificate setting and history aren't in a connection string, so they stay; the
-    /// caller handles the password.
+    /// client certificate setting, OIDC's allowed hosts, the SSH tunnel, an HTTP proxy and history
+    /// aren't in a connection string, so they stay; the caller handles the password.
     public mutating func apply(_ components: ConnectionStringComponents) {
         endpoint = components.endpoint
+        let kept = auth.propertiesOutsideConnectionStrings
         auth = components.auth
+        auth.properties.merge(kept) { parsed, _ in parsed }
         tls.isEnabled = components.isTLSEnabled
         tls.allowsInvalidCertificates = components.allowsInvalidCertificates
         tls.allowsInvalidHostnames = components.allowsInvalidHostnames
@@ -100,6 +108,9 @@ extension ConnectionProfile {
         readPreference = components.readPreference
         replicaSetName = components.replicaSetName
         directConnection = components.directConnection
+        if components.proxy != nil || proxy?.kind == .socks5 {
+            proxy = components.proxy
+        }
         extraOptions = components.extraOptions
     }
 }

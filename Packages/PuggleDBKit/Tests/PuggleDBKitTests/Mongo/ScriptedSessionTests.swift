@@ -432,6 +432,7 @@ struct ScriptedSessionTests {
         let steps = StepLog()
         let result = try await server.connector().test(try Self.request()) { steps.append($0) }
         #expect(steps.entries.map(\.detail) == [
+            "Not needed: the connection doesn’t use an SSH tunnel.",
             "Not needed: the connection lists its hosts.",
             "Connecting to localhost:27017…", "Connected to localhost:27017.",
             "Not needed: the connection doesn’t sign in.",

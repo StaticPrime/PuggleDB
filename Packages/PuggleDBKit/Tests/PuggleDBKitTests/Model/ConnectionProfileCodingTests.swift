@@ -238,12 +238,12 @@ struct ConnectionProfileCodingTests {
     static let unknownValueCases: [PayloadCase] = [
         PayloadCase(
             name: "unknown transport",
-            json: #"{"schemaVersion":1,"id":"\#(idText)","endpoint":{"hosts":[{"host":"localhost"}]},"transport":"ssh"}"#
+            json: #"{"schemaVersion":1,"id":"\#(idText)","endpoint":{"hosts":[{"host":"localhost"}]},"transport":"someFutureTransport"}"#
         ),
         PayloadCase(
             name: "unknown auth mechanism",
             json: #"{"schemaVersion":1,"id":"\#(idText)","endpoint":{"hosts":[{"host":"localhost"}]},"#
-                + #""auth":{"mechanism":"GSSAPI","username":"alice"}}"#
+                + #""auth":{"mechanism":"SOME-FUTURE-MECHANISM","username":"alice"}}"#
         ),
         PayloadCase(
             name: "unknown read preference",
@@ -251,7 +251,7 @@ struct ConnectionProfileCodingTests {
         ),
     ]
 
-    @Test("An unknown transport, mechanism or read preference fails to decode, so the store keeps the record: catches an SSH profile connecting direct",
+    @Test("An unknown transport, mechanism or read preference fails to decode, so the store keeps the record: catches a newer version's transport connecting direct",
           arguments: unknownValueCases)
     func unknownValuesFail(_ testCase: PayloadCase) {
         #expect(throws: DecodingError.self) { try Self.decode(testCase.json) }
@@ -267,9 +267,17 @@ struct ConnectionProfileCodingTests {
 
     @Test("Stored raw values never change: renaming one would orphan saved profiles and Keychain items")
     func storedRawValuesAreStable() {
-        #expect(Authentication.Mechanism.allCases.map(\.rawValue) == ["none", "automatic", "SCRAM-SHA-1", "SCRAM-SHA-256", "MONGODB-X509", "PLAIN"])
+        #expect(Authentication.Mechanism.allCases.map(\.rawValue) == [
+            "none", "automatic", "SCRAM-SHA-1", "SCRAM-SHA-256", "MONGODB-X509", "PLAIN", "GSSAPI", "MONGODB-AWS", "MONGODB-OIDC",
+        ])
         #expect(Transport.direct.rawValue == "direct")
-        #expect(SecretKind.allCases.map(\.rawValue) == ["password", "clientCertificate", "clientCertificatePassword"])
+        #expect(Transport.ssh.rawValue == "ssh")
+        #expect(SecretKind.allCases.map(\.rawValue) == [
+            "password", "clientCertificate", "clientCertificatePassword", "sshPassword", "sshPrivateKey", "sshPrivateKeyPassphrase",
+            "proxyPassword", "awsSessionToken",
+        ])
+        #expect(ProxySettings.Kind.allCases.map(\.rawValue) == ["socks5", "httpConnect"])
+        #expect(SSHSettings.AuthMethod.allCases.map(\.rawValue) == ["password", "privateKey"])
         #expect(ReadPreference.allCases.map(\.rawValue) == ["primary", "primaryPreferred", "secondary", "secondaryPreferred", "nearest"])
     }
 }

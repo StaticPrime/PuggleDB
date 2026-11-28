@@ -32,11 +32,25 @@ public struct TransportOptions: Sendable {
     public var connectTimeout: Duration?
     /// Nil means a plain TCP connection.
     public var tls: TLSOptions?
+    /// A proxy to connect through, or nil to connect directly.
+    public var proxy: ProxyOptions?
+    /// Set for connections through an SSH tunnel: the TCP connection goes to the tunnel's local port instead of the
+    /// address, from the source port the tunnel expects. TLS still sends and checks the address's own host name, and
+    /// errors still name the address.
+    var localForward: LocalForward?
 
-    public init(connectTimeout: Duration? = nil, tls: TLSOptions? = nil) {
+    public init(connectTimeout: Duration? = nil, tls: TLSOptions? = nil, proxy: ProxyOptions? = nil) {
         self.connectTimeout = connectTimeout
         self.tls = tls
+        self.proxy = proxy
     }
+}
+
+/// Where an SSH tunnel takes one connection on this Mac: its listener's port on 127.0.0.1, and the port the
+/// connection must come from, which is how the tunnel tells this connection from any other program's.
+struct LocalForward: Hashable, Sendable {
+    var listenerPort: UInt16
+    var sourcePort: UInt16
 }
 
 /// A connection's TLS settings, with the CA certificate already read and the client certificate

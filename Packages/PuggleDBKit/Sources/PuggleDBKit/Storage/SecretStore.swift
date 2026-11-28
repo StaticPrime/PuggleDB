@@ -39,20 +39,28 @@ extension ConnectionSecrets {
     /// The secret of one kind, as the keychain stores it (text as UTF-8).
     public subscript(kind: SecretKind) -> Data? {
         get {
-            switch kind.rawValue {
-            case "password": password.map { Data($0.utf8) }
-            case "clientCertificate": clientCertificate
-            case "clientCertificatePassword": clientCertificatePassword.map { Data($0.utf8) }
-            default: nil
+            switch kind {
+            case .password: password.map { Data($0.utf8) }
+            case .clientCertificate: clientCertificate
+            case .clientCertificatePassword: clientCertificatePassword.map { Data($0.utf8) }
+            case .sshPassword: sshPassword.map { Data($0.utf8) }
+            case .sshPrivateKey: sshPrivateKey
+            case .sshPrivateKeyPassphrase: sshPrivateKeyPassphrase.map { Data($0.utf8) }
+            case .proxyPassword: proxyPassword.map { Data($0.utf8) }
+            case .awsSessionToken: awsSessionToken.map { Data($0.utf8) }
             }
         }
         set {
             let text = newValue.map { String(decoding: $0, as: UTF8.self) }
-            switch kind.rawValue {
-            case "password": password = text
-            case "clientCertificate": clientCertificate = newValue
-            case "clientCertificatePassword": clientCertificatePassword = text
-            default: break
+            switch kind {
+            case .password: password = text
+            case .clientCertificate: clientCertificate = newValue
+            case .clientCertificatePassword: clientCertificatePassword = text
+            case .sshPassword: sshPassword = text
+            case .sshPrivateKey: sshPrivateKey = newValue
+            case .sshPrivateKeyPassphrase: sshPrivateKeyPassphrase = text
+            case .proxyPassword: proxyPassword = text
+            case .awsSessionToken: awsSessionToken = text
             }
         }
     }

@@ -38,6 +38,10 @@ extension ConnectionString {
         }
         if components.auth.requiresCredentials, let mechanism = components.auth.mechanism.connectionStringValue {
             pairs.append(("authMechanism", mechanism))
+            let properties = components.auth.connectionStringProperties
+            if !properties.isEmpty {
+                pairs.append(("authMechanismProperties", properties.map { "\($0.name):\($0.value)" }.joined(separator: ",")))
+            }
         }
         if let enabled = components.isTLSEnabled {
             pairs.append(("tls", enabled ? "true" : "false"))
@@ -71,6 +75,11 @@ extension ConnectionString {
         }
         if let directConnection = components.directConnection {
             pairs.append(("directConnection", directConnection ? "true" : "false"))
+        }
+        if let proxy = components.proxy, proxy.kind == .socks5, !proxy.host.isEmpty {
+            pairs.append(("proxyHost", proxy.host))
+            if proxy.port != 1080 { pairs.append(("proxyPort", String(proxy.port))) }
+            if !proxy.username.isEmpty { pairs.append(("proxyUsername", proxy.username)) }
         }
         // An option with a setting of its own is written from the setting, never twice.
         for option in components.extraOptions where !ownedOptionKeys.contains(option.normalizedKey) {

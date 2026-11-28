@@ -70,6 +70,11 @@ public struct ConnectionProfile: Identifiable, Hashable, Sendable {
     /// "Not supported".
     public var extraOptions: [ConnectionOption]
     public var transport: Transport
+    /// The SSH tunnel's server, when `transport` is `.ssh`. Kept when the transport changes back, so switching it in
+    /// the editor loses nothing.
+    public var ssh: SSHSettings?
+    /// A proxy to connect through, or nil for a direct connection.
+    public var proxy: ProxySettings?
     /// Set from the injected clock when a connect succeeds; drives Last Connected and the
     /// recent-connections menu.
     public var lastConnectedAt: Date?
@@ -93,6 +98,8 @@ public struct ConnectionProfile: Identifiable, Hashable, Sendable {
         directConnection: Bool? = nil,
         extraOptions: [ConnectionOption] = [],
         transport: Transport = .direct,
+        ssh: SSHSettings? = nil,
+        proxy: ProxySettings? = nil,
         lastConnectedAt: Date? = nil
     ) {
         self.id = id
@@ -113,8 +120,13 @@ public struct ConnectionProfile: Identifiable, Hashable, Sendable {
         self.directConnection = directConnection
         self.extraOptions = extraOptions
         self.transport = transport
+        self.ssh = ssh
+        self.proxy = proxy
         self.lastConnectedAt = lastConnectedAt
     }
+
+    /// Whether connections go through an SSH tunnel.
+    public var usesSSH: Bool { transport == .ssh && ssh != nil }
 
     /// TLS is on by default for SRV unless the profile says otherwise.
     public var usesTLS: Bool { tls.isEnabled ?? endpoint.isSRV }
@@ -141,7 +153,7 @@ extension ConnectionProfile: Codable {
         case schemaVersion, id, name, color, isReadOnly, endpoint, auth, tls, defaultDatabase, appName
         case connectTimeoutMS, socketTimeoutMS, serverSelectionTimeoutMS, maxConnections
         case readPreference, replicaSetName, directConnection
-        case extraOptions, transport, lastConnectedAt
+        case extraOptions, transport, ssh, proxy, lastConnectedAt
         /// Written before `readPreference` existed: true meant secondaryPreferred.
         case allowsSecondaryReads
     }
@@ -187,6 +199,8 @@ extension ConnectionProfile: Codable {
             directConnection: try container.decodeIfPresent(Bool.self, forKey: .directConnection),
             extraOptions: try container.decodeIfPresent([ConnectionOption].self, forKey: .extraOptions) ?? [],
             transport: try container.decodeIfPresent(Transport.self, forKey: .transport) ?? .direct,
+            ssh: try container.decodeIfPresent(SSHSettings.self, forKey: .ssh),
+            proxy: try container.decodeIfPresent(ProxySettings.self, forKey: .proxy),
             lastConnectedAt: try container.decodeIfPresent(Date.self, forKey: .lastConnectedAt)
         )
         if !container.contains(.readPreference) {
@@ -194,6 +208,7 @@ extension ConnectionProfile: Codable {
             // `replicaSet=rs0` was kept among the unsupported ones, and now becomes the setting.
             adoptExtraOptionsThatAreNowSettings()
         }
+        adoptProxyOptions()
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -217,6 +232,8 @@ extension ConnectionProfile: Codable {
         try container.encodeIfPresent(directConnection, forKey: .directConnection)
         try container.encode(extraOptions, forKey: .extraOptions)
         try container.encode(transport, forKey: .transport)
+        try container.encodeIfPresent(ssh, forKey: .ssh)
+        try container.encodeIfPresent(proxy, forKey: .proxy)
         try container.encodeIfPresent(lastConnectedAt, forKey: .lastConnectedAt)
     }
 
@@ -250,6 +267,20 @@ extension ConnectionProfile: Codable {
             }
         }
         extraOptions = kept
+    }
+
+    /// Written before proxies were settings: `proxyHost=…` and its port and user name were kept among the
+    /// unsupported options. Valid ones become the SOCKS5 proxy they describe; anything invalid stays as it was.
+    private mutating func adoptProxyOptions() {
+        guard proxy == nil, extraOptions.contains(where: { $0.normalizedKey == "proxyhost" }) else { return }
+        let keys: Set<String> = ["proxyhost", "proxyport", "proxyusername"]
+        var interpreter = ConnectionString.OptionInterpreter(components: ConnectionStringComponents(endpoint: endpoint))
+        for option in extraOptions where keys.contains(option.normalizedKey) {
+            guard (try? interpreter.apply(key: option.key, value: option.value)) != nil else { return }
+        }
+        guard let adopted = (try? interpreter.finish(username: nil))?.proxy else { return }
+        proxy = adopted
+        extraOptions.removeAll { keys.contains($0.normalizedKey) }
     }
 
     private static func flag(_ value: String) -> Bool? {

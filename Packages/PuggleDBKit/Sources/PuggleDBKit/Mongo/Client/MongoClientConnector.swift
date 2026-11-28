@@ -1,12 +1,25 @@
 import Foundation
 
 /// Connects to MongoDB deployments with PuggleDB's own client: the wire protocol, the handshake,
-/// SCRAM, X.509 and LDAP sign-in, replica set and sharded cluster discovery, and connection pools.
+/// SCRAM, X.509, LDAP, Kerberos, AWS IAM and OpenID Connect sign-in, replica set and sharded cluster
+/// discovery, and connection pools, directly, through a SOCKS5 or HTTP proxy, or through an SSH tunnel.
 public struct MongoClientConnector: MongoConnector {
     public let transportFactory: any MongoTransportFactory
     public let dnsResolver: any DNSResolver
     /// The app's version, sent to servers in the handshake as the driver's version.
     public let appVersion: String
+    /// Decides whether to trust an SSH server's host key (the app's known hosts, and asking about a new one). Without
+    /// it, SSH tunnels are refused.
+    public let sshHostKeys: (any SSHHostKeyVerifier)?
+    /// Signs a person in with an identity provider, for OIDC (MONGODB-OIDC). Without it, OIDC sign-in is refused.
+    public let oidcSignIn: (any OIDCSignIn)?
+    /// Kerberos, AWS and OIDC sign-in's parts, kept for the connector's life: its OIDC tokens and agreements live as long
+    /// as the app keeps the connector. Tests replace them (a scripted Kerberos, a free port for the OIDC redirect).
+    var signInServices = SignInServices()
+    /// Opens the byte stream to an SSH server: TCP through Network.framework, or an in-process server in tests.
+    var sshStreamOpener: SSHTunnel.StreamOpener = SSHTunnel.networkStreams
+    /// The SSH algorithms offered; tests narrow them.
+    var sshAlgorithms = SSHAlgorithmPreferences()
 
     /// - Parameters:
     ///   - transportFactory: `NetworkTransportFactory()` for real servers, or an
@@ -16,11 +29,15 @@ public struct MongoClientConnector: MongoConnector {
     public init(
         transportFactory: any MongoTransportFactory = NetworkTransportFactory(),
         dnsResolver: any DNSResolver = SystemDNSResolver(),
-        appVersion: String
+        appVersion: String,
+        sshHostKeys: (any SSHHostKeyVerifier)? = nil,
+        oidcSignIn: (any OIDCSignIn)? = nil
     ) {
         self.transportFactory = transportFactory
         self.dnsResolver = dnsResolver
         self.appVersion = appVersion
+        self.sshHostKeys = sshHostKeys
+        self.oidcSignIn = oidcSignIn
     }
 
     public func connect(_ request: ConnectionRequest) async throws -> any MongoSession {
@@ -64,7 +81,23 @@ public struct MongoClientConnector: MongoConnector {
         let profile = request.profile
         var opened: [WireConnection] = []
         var cluster: Cluster?
+        var tunnel: SSHTunnel?
         do {
+            // Tunneling
+            let factory: any MongoTransportFactory
+            if profile.usesSSH, let ssh = profile.ssh {
+                let opening = try await openTunnel(ssh, request: request, steps: steps)
+                tunnel = opening
+                factory = SSHTunnelTransportFactory(tunnel: opening)
+            } else if profile.transport == .ssh {
+                // Connecting directly instead would bypass the tunnel the person chose.
+                steps.running(.tunneling, "Opening the SSH tunnel…")
+                throw DatabaseError.configuration(message: "Enter the SSH server to connect through, or turn the SSH tunnel off.")
+            } else {
+                steps.skipped(.tunneling, "Not needed: the connection doesn’t use an SSH tunnel.")
+                factory = transportFactory
+            }
+
             // Resolving
             let resolution: SeedListResolution?
             let seeds: [HostAddress]
@@ -85,7 +118,10 @@ public struct MongoClientConnector: MongoConnector {
             // Connecting
             let addresses = seeds.map(ServerAddress.init)
             steps.running(.connecting, "Connecting to \(Self.list(addresses))…")
-            let plan = try ConnectionPlan(request: request, seeds: addresses, resolution: resolution, appVersion: appVersion, factory: transportFactory)
+            let plan = try ConnectionPlan(
+                request: request, seeds: addresses, resolution: resolution, appVersion: appVersion, factory: factory,
+                oidcSignIn: oidcSignIn, signInServices: signInServices
+            )
             var discovery = Discovery(mode: plan.mode, seeds: addresses, requiredSetName: plan.replicaSetName)
             try await discovery.runRound(with: plan.opener)
             guard let first = discovery.firstAnswered else {
@@ -96,7 +132,7 @@ public struct MongoClientConnector: MongoConnector {
             // Authenticating
             var signedIn: WireConnection?
             if let authenticator = plan.opener.authenticator {
-                steps.running(.authenticating, authenticator.username.isEmpty ? "Signing in…" : "Signing in as \(authenticator.username)…")
+                steps.running(.authenticating, authenticator.signingInText)
                 try plan.checkCredentials()
                 if discovery.authenticationTarget == nil {
                     // Only members without data answered so far; the others hold the users.
@@ -106,7 +142,7 @@ public struct MongoClientConnector: MongoConnector {
                 let connection = try await plan.opener.open(target.address)
                 opened.append(connection)
                 signedIn = connection
-                steps.succeeded(.authenticating, authenticator.signedInDetail(for: connection.server, certificateSubject: plan.certificateSubject))
+                steps.succeeded(.authenticating, await authenticator.signedInDetail(on: connection, certificateSubject: plan.certificateSubject))
             } else {
                 steps.skipped(.authenticating, "Not needed: the connection doesn’t sign in.")
             }
@@ -133,13 +169,14 @@ public struct MongoClientConnector: MongoConnector {
 
             // Server version
             steps.running(.serverVersion, "Asking for the server’s version…")
-            let session = MongoClientSession(profile: profile, cluster: newCluster)
+            let session = MongoClientSession(profile: profile, cluster: newCluster, tunnel: tunnel)
             let version: String
             do {
                 version = try await session.serverVersion()
             } catch {
                 await session.disconnect()
                 cluster = nil
+                tunnel = nil
                 throw error
             }
             await newCluster.setVersion(version)
@@ -148,10 +185,27 @@ public struct MongoClientConnector: MongoConnector {
         } catch {
             for connection in opened { connection.close() }
             await cluster?.close()
+            await tunnel?.close()
             let mapped = Task.isCancelled ? CancellationError() : ErrorMapping.databaseError(error)
             steps.failCurrent(mapped)
             throw mapped
         }
+    }
+
+    /// Test Connection's first step: connects to the SSH server (through the proxy when there is one), checks its
+    /// host key, signs in, and listens on 127.0.0.1 for the session's connections.
+    private func openTunnel(_ ssh: SSHSettings, request: ConnectionRequest, steps: StepReporter) async throws -> SSHTunnel {
+        let profile = request.profile
+        steps.running(.tunneling, "Connecting to \(HostAddress(host: ssh.host, port: ssh.port).displayString)…")
+        let proxy = try profile.proxy.map { settings throws(DatabaseError) in try ProxyOptions(settings: settings, secrets: request.secrets) }
+        let connectTimeoutMS = profile.effectiveConnectTimeoutMS
+        let tunnel = try await SSHTunnel.open(
+            ssh, secrets: request.secrets, proxy: proxy, hostKeys: sshHostKeys,
+            connectTimeout: connectTimeoutMS > 0 ? .milliseconds(connectTimeoutMS) : nil, appVersion: appVersion,
+            algorithms: sshAlgorithms, openStream: sshStreamOpener
+        )
+        steps.succeeded(.tunneling, "Signed in to \(tunnel.host) as \(tunnel.username), host key \(tunnel.hostKey.fingerprint).")
+        return tunnel
     }
 
     private static func topologyError(_ discovery: Discovery) -> any Error {
@@ -239,7 +293,15 @@ private struct ConnectionPlan {
     let certificateSubject: String?
     private let credentialProblem: DatabaseError?
 
-    init(request: ConnectionRequest, seeds: [ServerAddress], resolution: SeedListResolution?, appVersion: String, factory: any MongoTransportFactory) throws {
+    init(
+        request: ConnectionRequest,
+        seeds: [ServerAddress],
+        resolution: SeedListResolution?,
+        appVersion: String,
+        factory: any MongoTransportFactory,
+        oidcSignIn: (any OIDCSignIn)?,
+        signInServices: SignInServices
+    ) throws {
         let profile = request.profile
         let isSRV = profile.endpoint.isSRV
         let loadBalanced = resolution?.isLoadBalanced ?? false
@@ -279,24 +341,32 @@ private struct ConnectionPlan {
         if auth.requiresCredentials {
             let source = auth.resolvedSource(txtAuthSource: resolution?.authSource, defaultDatabase: profile.defaultDatabase)
             let password = request.secrets.password ?? ""
-            if auth.mechanism.requiresUsername, auth.username.isEmpty {
+            let signIn = ExternalSignIn(request: request, oidcSignIn: oidcSignIn, services: signInServices)
+            if let externalProblem = signIn.problem {
+                problem = externalProblem
+            } else if auth.mechanism.requiresUsername, auth.username.isEmpty {
                 problem = .configuration(message: "Enter a user name, or set Authentication to None.")
-            } else if auth.mechanism.usesPassword, password.isEmpty {
+            } else if auth.mechanism.usesPassword, auth.mechanism != .aws, password.isEmpty {
                 problem = .configuration(message: "Enter the password for \(auth.username).")
             } else if auth.mechanism == .x509, tls == nil {
                 problem = .configuration(message: "MONGODB-X509 authentication needs TLS. Turn TLS on in the connection’s settings.")
             } else if auth.mechanism == .x509, tls?.clientIdentity == nil {
                 problem = .configuration(message: "MONGODB-X509 authentication needs a client certificate. Choose one in the TLS settings.")
             }
-            authenticator = Authenticator(mechanism: auth.mechanism, username: auth.username, password: password, source: source)
+            authenticator = Authenticator(
+                mechanism: auth.mechanism, username: auth.username, password: password, source: source,
+                aws: signIn.aws, kerberos: signIn.kerberos, oidc: signIn.oidc
+            )
         }
         credentialProblem = problem
 
+        // With an SSH tunnel, the proxy carries the connection to the SSH server instead.
+        let proxy = profile.usesSSH ? nil : try profile.proxy.map { settings throws(DatabaseError) in try ProxyOptions(settings: settings, secrets: request.secrets) }
         let connectTimeoutMS = profile.effectiveConnectTimeoutMS
         let socketTimeoutMS = profile.socketTimeoutMS ?? 0
         opener = ConnectionOpener(
             factory: factory,
-            transportOptions: TransportOptions(connectTimeout: nil, tls: tls),
+            transportOptions: TransportOptions(connectTimeout: nil, tls: tls, proxy: proxy),
             connectTimeout: connectTimeoutMS > 0 ? .milliseconds(connectTimeoutMS) : nil,
             socketTimeout: socketTimeoutMS > 0 ? .milliseconds(socketTimeoutMS) : nil,
             clientMetadata: CommandBuilder.clientMetadata(appName: profile.appName, driverVersion: appVersion),

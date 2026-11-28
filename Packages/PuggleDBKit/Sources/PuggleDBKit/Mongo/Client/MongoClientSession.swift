@@ -13,11 +13,14 @@ final class MongoClientSession: MongoSession {
     let profile: ConnectionProfile
     let cluster: Cluster
     let cursors: CursorRegistry
+    /// The SSH tunnel the session's connections go through, closed last when the session disconnects.
+    let tunnel: SSHTunnel?
     private let disconnected = LockedValue(false)
 
-    init(profile: ConnectionProfile, cluster: Cluster) {
+    init(profile: ConnectionProfile, cluster: Cluster, tunnel: SSHTunnel? = nil) {
         self.profile = profile
         self.cluster = cluster
+        self.tunnel = tunnel
         cursors = CursorRegistry(opener: cluster.opener)
     }
 
@@ -362,9 +365,11 @@ final class MongoClientSession: MongoSession {
         }
         guard isFirst else { return }
         // Connections close first, so operations still running end now; then the cursors they
-        // held are killed on connections of their own.
+        // held are killed on connections of their own, through the SSH tunnel when there is one, which
+        // closes last.
         await cluster.close()
         await cursors.close(within: Self.disconnectCursorLimit)
+        await tunnel?.close()
     }
 
     // MARK: Cursors

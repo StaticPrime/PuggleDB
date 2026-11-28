@@ -27,14 +27,34 @@ public enum ConnectionStringError: Error, Hashable, Sendable, LocalizedError {
     case conflictingOptions(String, String)
     case unsupportedAuthMechanism(String)
     case mechanismNeedsUsername(String)
-    /// MONGODB-X509 signs in with the client certificate, so a password in the string is a mistake.
+    /// MONGODB-X509 signs in with the client certificate, GSSAPI with a Kerberos ticket and MONGODB-OIDC with an identity
+    /// provider, so a password in the string is a mistake.
     case mechanismTakesNoPassword(String)
+    /// `authMechanismProperties` isn't a list of `NAME:value` pairs. Nothing of it is quoted: a session token cut apart
+    /// could be.
+    case malformedMechanismProperties
+    /// A property the mechanism doesn't take (`mechanism` is its `authMechanism` value, or nil for none or automatic).
+    case unsupportedMechanismProperty(name: String, mechanism: String?)
+    /// A property value that isn't one the property takes, or an empty one. Only values from a fixed list are quoted.
+    case invalidMechanismProperty(name: String, value: String, expected: String)
+    /// `AWS_SESSION_TOKEN`: a secret, which the profile can't keep.
+    case secretMechanismProperty(String)
+    /// `ALLOWED_HOSTS`, which the authentication spec keeps out of connection strings.
+    case mechanismPropertyNotAllowed(String)
+    /// `TOKEN_RESOURCE` without the `azure` or `gcp` environment that uses it.
+    case tokenResourceNeedsEnvironment
+    /// The `azure` or `gcp` environment without a `TOKEN_RESOURCE`.
+    case environmentNeedsTokenResource(String)
+    /// A username with the `test` environment, which has none.
+    case environmentTakesNoUsername(String)
     /// `directConnection=true` with a `mongodb+srv://` string, which names a whole deployment.
     case directConnectionWithSRV
     /// `directConnection=true` with more than one host.
     case directConnectionWithMultipleHosts
     /// Options that carry a secret or need an unsupported feature, which the profile can't keep.
     case unsupportedSecretOption(String)
+    /// `proxyPort` or `proxyUsername` without `proxyHost`.
+    case proxyOptionWithoutHost(String)
     // DNS seed lists (Initial DNS Seedlist Discovery)
     case noSRVRecords(String)
     case srvHostOutsideDomain(host: String, domain: String)
@@ -66,18 +86,57 @@ public enum ConnectionStringError: Error, Hashable, Sendable, LocalizedError {
         case let .invalidOptionValue(key, value, expected): "“\(value)” isn’t a valid value for \(key). Use \(expected)."
         case let .conflictingOptions(first, second): "\(first) and \(second) can’t be used together or with different values."
         case .unsupportedAuthMechanism(let mechanism):
-            "\(mechanism) authentication isn’t supported. PuggleDB supports SCRAM-SHA-1, SCRAM-SHA-256, MONGODB-X509 and PLAIN."
-        case .mechanismNeedsUsername(let mechanism): "\(mechanism) authentication needs a username."
+            "\(mechanism) authentication isn’t supported. PuggleDB supports \(Self.supportedMechanisms)."
+        case .mechanismNeedsUsername(let mechanism):
+            mechanism == Authentication.Mechanism.gssapi.rawValue
+                ? "GSSAPI authentication needs the Kerberos user principal as the username, like alice%40EXAMPLE.COM@host."
+                : "\(mechanism) authentication needs a username."
         case .mechanismTakesNoPassword(let mechanism):
-            "\(mechanism) authentication uses the client certificate, not a password. Remove the password from the connection string."
+            "\(mechanism) authentication uses \(Self.credential(of: mechanism)), not a password. Remove the password from the connection string."
+        case .malformedMechanismProperties:
+            "authMechanismProperties takes NAME:value pairs separated by commas, like SERVICE_NAME:mongodb."
+        case let .unsupportedMechanismProperty(name, mechanism?):
+            "\(mechanism) authentication doesn’t take the property \(name)."
+                + (Self.takenProperties(of: mechanism).map { " It takes \($0)." } ?? "")
+        case let .unsupportedMechanismProperty(name, nil):
+            "\(name) is a property of GSSAPI or MONGODB-OIDC authentication. Set authMechanism, or remove authMechanismProperties."
+        case let .invalidMechanismProperty(name, value, expected):
+            value.isEmpty ? "\(name) needs a value." : "“\(value)” isn’t a valid \(name). Use \(expected)."
+        case .secretMechanismProperty(let name):
+            "\(name) can’t be in a connection string. Enter the session token in the connection’s settings, which keep it in the keychain."
+        case .mechanismPropertyNotAllowed(let name):
+            "\(name) can’t be in a connection string. Set the allowed hosts in the connection’s settings."
+        case .tokenResourceNeedsEnvironment: "TOKEN_RESOURCE goes with ENVIRONMENT:azure or ENVIRONMENT:gcp."
+        case .environmentNeedsTokenResource(let environment): "ENVIRONMENT:\(environment) needs a TOKEN_RESOURCE, the token’s audience."
+        case .environmentTakesNoUsername(let environment):
+            "ENVIRONMENT:\(environment) doesn’t take a username. Remove it from the connection string."
         case .directConnectionWithSRV: "directConnection=true can’t be used with a mongodb+srv:// string, which names a whole deployment."
         case .directConnectionWithMultipleHosts: "directConnection=true takes exactly one host."
         case .unsupportedSecretOption(let key): "\(key) isn’t supported. Remove it; PuggleDB keeps secrets only in the keychain."
+        case .proxyOptionWithoutHost(let key): "\(key) needs proxyHost, the SOCKS5 proxy’s host name."
         case .noSRVRecords(let name): "DNS has no SRV records for \(name)."
         case let .srvHostOutsideDomain(host, domain): "The DNS seed list returned \(host), which isn’t in \(domain)."
         case .multipleTXTRecords: "DNS returned more than one TXT record for the seed list."
         case .unsupportedTXTOption(let key): "The seed list’s TXT record sets \(key), which a TXT record isn’t allowed to set."
         }
+    }
+
+    static let supportedMechanisms = "SCRAM-SHA-1, SCRAM-SHA-256, MONGODB-X509, PLAIN, GSSAPI, MONGODB-AWS and MONGODB-OIDC"
+
+    /// What a mechanism that takes no password signs in with.
+    private static func credential(of mechanism: String) -> String {
+        switch mechanism {
+        case Authentication.Mechanism.gssapi.rawValue: "the Mac’s Kerberos ticket"
+        case Authentication.Mechanism.oidc.rawValue: "your identity provider’s sign-in"
+        default: "the client certificate"
+        }
+    }
+
+    /// The properties a mechanism takes, as a list for a sentence, or nil when it takes none.
+    private static func takenProperties(of mechanism: String) -> String? {
+        guard let known = Authentication.Mechanism(rawValue: mechanism) else { return nil }
+        let names = Authentication.propertyNames(of: known).filter { $0 != Authentication.Property.allowedHosts }
+        return names.isEmpty ? nil : names.formatted(.list(type: .or))
     }
 
     /// `host` from `host:port` or `[ipv6]` from `[ipv6]:port`, so the message is safe even when

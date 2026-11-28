@@ -61,7 +61,7 @@ extension ConnectionString {
         let redactedPairs = pairs.map { pair -> String in
             guard let equals = pair.firstIndex(of: "=") else { return String(pair) }
             let key = PercentEncoding.decode(pair[..<equals]).map(ConnectionOption.normalize) ?? ""
-            guard rejectedOptionKeys.contains(key) else { return String(pair) }
+            guard secretBearingOptionKeys.contains(key) else { return String(pair) }
             return pair[...equals] + redactionMark
         }
         return body[...queryStart] + redactedPairs.joined(separator: "&")

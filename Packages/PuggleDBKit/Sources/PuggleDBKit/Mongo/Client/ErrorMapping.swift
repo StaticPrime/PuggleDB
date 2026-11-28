@@ -37,6 +37,9 @@ enum ErrorMapping {
     static let mechanismUnavailableCode = 334
     /// The server's UserNotFound, which X.509 sign-in answers for an unknown subject.
     static let userNotFoundCode = 11
+    /// The server's ReauthenticationRequired: the connection's sign-in expired (an OIDC access token), so it ran
+    /// nothing.
+    static let reauthenticationRequiredCode = 391
 
     static func databaseError(_ error: any Error) -> any Error {
         switch error {
@@ -123,15 +126,25 @@ enum ErrorMapping {
                 "Authentication failed: the server didn’t accept the client certificate. Check that $external has a user named after the certificate’s subject."
             case .plain:
                 "Authentication failed: the LDAP server refused the user name or password."
+            case .gssapi:
+                "Authentication failed: the server didn’t accept the Kerberos ticket. Check that $external has a user named after the user principal."
+            case .aws:
+                "Authentication failed: AWS didn’t accept the credentials, or $external has no user for their IAM ARN. "
+                    + "Check the access key ID, the secret access key and, for temporary credentials, the session token."
+            case .oidc:
+                "Authentication failed: the server didn’t accept the identity provider’s token. "
+                    + "Check that the deployment trusts this identity provider and that your account may use the database."
             default:
                 "Authentication failed: the user name or password is wrong."
             }
             return .server(ServerError(code: refusal.code, codeName: refusal.codeName ?? "AuthenticationFailed", message: message))
         case userNotFoundCode?:
             // X.509 names the subject it looked for; SCRAM never says a user is missing.
-            let message = mechanism == .x509
-                ? "Authentication failed: \(refusal.message). Create that user in $external, or choose another certificate."
-                : "Authentication failed: the user name or password is wrong."
+            let message = switch mechanism {
+            case .x509: "Authentication failed: \(refusal.message). Create that user in $external, or choose another certificate."
+            case .gssapi, .aws, .oidc: "Authentication failed: $external has no user for this identity. Ask the deployment’s administrator to add one."
+            default: "Authentication failed: the user name or password is wrong."
+            }
             return .server(ServerError(code: refusal.code, codeName: refusal.codeName ?? "UserNotFound", message: message))
         case mechanismUnavailableCode?:
             let name = mechanism == .automatic ? "the mechanism it offered" : mechanism.rawValue
