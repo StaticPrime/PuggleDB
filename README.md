@@ -14,6 +14,9 @@ PuggleDB is a database client for the Mac. Connect to your MongoDB servers, brow
 - A shell that runs JavaScript with the MongoDB shell's commands, its finds and aggregations shown as results you can page through
 - Query Code: any query or pipeline as a program in JavaScript, Python, Java, C#, PHP, Ruby, Go or the shell's own language
 - Saved queries in folders, and a history of everything that ran
+- Import and export JSON, CSV and BSON dumps, and copy collections between databases and servers by copy and paste or drag and drop
+- An Index Manager, validation rules (with a schema made from your documents), and managers for users and roles
+- Server Status with live charts and the operations running now, and a GridFS file browser with drag and drop and Quick Look
 
 SQL databases are coming in a later version: the Connection Manager already asks which kind of database a new connection is for.
 
@@ -34,9 +37,9 @@ PuggleDB is free, needs no account of its own and has no tracking. It runs insid
 
 ### Browsing
 
-- **Connection tree.** Every server you're connected to, at once, with its databases (and their sizes), each database's collections, views and time-series collections, its GridFS buckets and its system collections. Databases list their collections when they're first opened. Double-click (or press Return on) a collection to open it in a new tab; each row's context menu has what can be done to it.
+- **Connection tree.** Every server you're connected to, at once, with its databases (and their sizes), each database's collections, views and time-series collections, its GridFS buckets and its system collections. Databases list their collections when they're first opened, and each collection has an **Indexes** folder listing its indexes (hidden ones marked). Double-click (or press Return on) a collection to open it in a new tab, a bucket to browse its files, or an index to see it in the Index Manager; each row's context menu has what can be done to it.
 - **Tabs.** Each collection opens in its own tab, labeled with its database and connection and marked with the connection's color. Drag tabs to reorder them; ⇧⌘[ and ⇧⌘] move between them; a tab's menu closes the others, or those to its right.
-- **Databases and collections.** Add a database (with its first collection), add a collection or a view (a pipeline over a collection), rename a collection, clear or drop a collection or drop a database (typing its name to confirm), see a collection's statistics, and manage its indexes: list them with their options, add one (with Unique, Sparse, Hidden or an expiry time) and drop one.
+- **Databases and collections.** Add a database (with its first collection), add a collection, a view (a pipeline over a collection) or a GridFS bucket, rename, duplicate, clear or drop a collection, or drop a database (typing its name to confirm), and see a collection's or a database's statistics: documents, data and storage sizes, and each index's size, with the server's whole reply a click away.
 
 ### Querying
 
@@ -94,6 +97,45 @@ PuggleDB is free, needs no account of its own and has no tracking. It runs insid
 - **History.** Every query, pipeline and script that runs is remembered (the last 500), newest first; running the same one again moves it to the top. Each tab's history button (or Query ▸ Query History…, ⌘Y) lists what ran there, with a search and **Everywhere** for all databases and collections; click an entry to load it, or save it as a query. **Clear History** forgets it all.
 - Saved queries and the history are kept in PuggleDB's folder in its container (`Queries.json`, `History.json`); a file that can't be read is kept aside rather than overwritten.
 
+### Import, export and copies
+
+- **Export** (⇧⌘X, the toolbar's **Export**, a collection's or database's menu, or a result's export button) writes a whole collection, a query's results, an aggregation's results, the documents selected, or several of a database's collections. Formats:
+  - **JSON**: relaxed Extended JSON (what most tools read), canonical Extended JSON (every value with its type), or shell syntax (reads back exactly in PuggleDB and the MongoDB shell); one document per line or one array, compact or indented.
+  - **CSV**: choose the columns from the fields of the first 1,000 documents (or all of them), add others by path (`address.city`, `tags.0`) and drag them into order; pick the delimiter, line endings, a header row and how nulls are written.
+  - **BSON dump**: a folder with a folder for each database, holding a `.bson` file of documents and a `.metadata.json` file of options and indexes for each collection, views kept as views.
+  - A live preview shows how the output starts. Exports go to a file or folder, or to the clipboard; a file appears only when the export is done.
+- **Import** (⇧⌘I, the toolbar's **Import**, a menu, or a file dropped on a collection, database or connection in the tree) reads JSON (an array, JSON Lines or documents one after another, in Extended JSON or shell syntax), CSV, a `.bson` file or a dump folder (gzipped files too), from a file or the clipboard.
+  - CSV: the delimiter is found for you, and each column's type (Int32, Int64, Double, Decimal128, Boolean, ObjectId, a date in one of several orders, or an object or array written as JSON) is found from its first 1,000 rows, never one that would lose anything. Change any column's name or type, or leave it out. Dotted names make embedded documents and numbered names make arrays; empty cells can be left out, null or empty strings.
+  - A preview shows the first documents exactly as they'll be written, and the lines that won't read.
+  - Documents go into a new or existing collection: added, with any whose `_id` is there skipped; added, replacing those with the same `_id`; or into the collection dropped first. **Stop at the first document that can't be imported** if one bad line should stop it all.
+  - A dump folder restores each of its collections (or those you tick, under the same names or others), with their indexes and options if you like; views are restored as views. A collection the restore makes with its dump's validation rules takes its documents as they were.
+- **Copy and paste collections.** Copy a collection, a bucket or a whole database in the tree (⌘C, or its menu), or drag it, and paste or drop it on a database of any connection. **Paste Collections** names each copy, says which are already there and asks what to do with them (add the documents, skipping or replacing those with the same `_id`, or replace the collection), and copies indexes and options (validation rules, collation, capped and time-series settings) too if you like. **Duplicate Collection** makes a copy beside it.
+- **Operations.** Imports, exports, copies and GridFS transfers run in the background. The toolbar's **Operations** button (⌥⌘O) fills as they go and lists each one with its progress, **Stop** (which ends it after the batch it's writing, so what it says was written was), and when it's done, what it did, its issues (a duplicate, a line that didn't read, with where) and **Show in Finder**. Quitting while one runs asks first.
+
+### Indexes and validation
+
+- **Index Manager** (⌥⌘I, a collection's menu, or its Indexes folder) lists a collection's indexes with their fields, type, size, how often each has been used since the server started, and properties (unique, sparse, TTL, partial, hidden, collation), with the total size below.
+- **Add Index** and **Edit Index**: fields from the collection's own (or typed as paths), each ascending, descending, text, 2dsphere, 2d, hashed or wildcard, dragged into order; a name (or the one MongoDB would give it); Unique, Sparse, Hidden, a TTL in seconds, a partial filter and a collation; text weights and languages, 2d bounds and precision, a wildcard projection; and the command it sends. What the server would refuse is said before anything is sent. Hiding or showing an index, or changing a TTL, applies at once; any other change drops the index and makes it again (and puts the old one back if the new one is refused).
+- **Copy** and **Paste** indexes from one collection to another, on any connection.
+- **Validation Rules…** (a collection's menu) edits the validator documents must pass (a `$jsonSchema`, or any query), when it applies (every write, valid documents only, or off) and what happens to a document that fails (refused, or written with a warning). **Make a Schema from the Documents** describes the fields and types of up to 1,000 of the collection's documents; **Check the Documents** counts those already there that the rules would refuse, and **Show Them** opens them in a tab.
+
+### Users and roles
+
+- **Manage Users** (a database's menu) lists the database's users, or every database's, with their roles and how they sign in. Add or edit a user (name, password, roles from any database, SCRAM-SHA-256 and SCRAM-SHA-1, the addresses they may connect from and to, custom data), grant roles to several users at once, revoke a role with its ×, or drop users. Each sheet shows the command it sends, with the password never written out.
+- **Manage Roles** lists the database's roles (and the built-in ones), each with its privileges, the roles it inherits, every privilege it ends up with, and the users it's granted to, in its database or every one. Add or edit a role: privileges on a database, a collection, the cluster or any resource, from every action MongoDB has, grouped and searchable with what each allows; inherited roles; and restrictions.
+
+### Server status
+
+- **Server Status** (⌥⌘S, or a connection's menu) charts the server live, every 1, 2, 5 or 10 seconds: operations per second by kind, connections, network traffic and requests, memory, operations waiting for locks, active clients and the cache. Choose the charts to show, or pause them.
+- **Current Operations** lists what's running, longest first, with its kind, namespace, how long it's run, the client and app, its plan and its command; show only operations running at least 1, 3, 10 or 30 seconds, only some kinds, idle connections, the server's own, or only yours. **Kill** asks the server to stop the selected ones. A user who may only see their own operations sees those, with a note saying so.
+- **Server Info** shows the server's main facts in a page, and its status, build, host, command line and replica set status as they come.
+
+### GridFS
+
+- Double-click a bucket to browse its files, a page at a time, with their names, sizes, types, upload dates, metadata and IDs. Search by name, ID, type, upload date, size or MD5, and sort by any of them.
+- **Add Files** (or drag them in from the Finder) uploads them in the background; **Save to Disk** (or drag them out to the Finder) downloads them. **Quick Look** (Space, or a double-click) previews a file; **Rename**, **Edit Metadata** and **Delete** do what they say.
+- Files are stored as MongoDB's GridFS specification says, so files PuggleDB stores open in any other GridFS client, and the other way around. **Add GridFS Bucket…** on a database makes a new bucket; **Drop Bucket…** deletes one and every file in it.
+
 ### Updates
 
 - **Splash screen.** As it opens, PuggleDB shows its logo and asks GitHub whether there's a new version. With Automatic Updates on, it waits for the answer, and if GitHub hasn't answered within 5 seconds, PuggleDB opens without it; with them off, the check runs while PuggleDB opens.
@@ -106,7 +148,9 @@ Help ▸ Keyboard Shortcuts (⌘/) lists PuggleDB's keyboard shortcuts. PuggleDB
 ## Known limits
 
 - SQL databases aren't supported yet: the Connection Manager shows them as coming soon.
-- There's no SQL query, import or export, schema analysis, data compare, user and role management or server monitoring yet.
+- There's no SQL query (and no SQL or Excel import or export), schema analysis, data compare or query profiler yet, and imports, exports and copies can't be saved as tasks or scheduled.
+- Dumps are read and written as folders; single-file dump archives aren't supported. A time-series collection's dump holds its measurements, which PuggleDB restores, but other tools that restore dumps expect its internal buckets there and leave it empty.
+- Exports and copies write text that isn't valid UTF-8 with U+FFFD (�) in its place; imports from BSON keep it as it is.
 - The shell can't read or write files (`load`, `require`, `cat`) and has no change streams, sessions or transactions, `sh` helpers or map-reduce.
 - SSH tunnels and per-connection proxies aren't supported, and nor are Kerberos, AWS IAM or OIDC sign-in.
 - Servers older than MongoDB 3.6 aren't supported.
@@ -114,7 +158,6 @@ Help ▸ Keyboard Shortcuts (⌘/) lists PuggleDB's keyboard shortcuts. PuggleDB
 - Replica sets are found when PuggleDB connects; if the primary changes later, the next command that fails finds the new one, and a read is tried once more.
 - Sorting the table by a column sorts the page that's showing, not the whole collection (sort in the query for that).
 - In Query Code for Go, a query's time limit is a deadline in the program rather than on the server, since Go's driver doesn't send one; and only the Go and C# code keep a document's repeated field names (the others keep the last, and say so in a comment).
-- GridFS buckets open as their `.files` collection; there's no file browser yet.
 - Installing an update takes an administrator's password, so someone who can't give one keeps the version they have (the banner keeps offering the new one). Updates go where the installer puts PuggleDB, the Applications folder.
 
 ## Requirements
@@ -187,13 +230,13 @@ PUGGLEDB_LIVE_URI=mongodb://127.0.0.1:27991 swift test --package-path Packages/P
 
 The other live suites need `PUGGLEDB_LIVE_AUTH_URI` (a server with access control, signed in as a root user), `PUGGLEDB_LIVE_RS_URI` (a replica set), or `PUGGLEDB_LIVE_TLS_URI` with `PUGGLEDB_LIVE_TLS_CA` (a server that requires TLS, and its CA's PEM file; optionally `PUGGLEDB_LIVE_TLS_WRONG_CA`, `PUGGLEDB_LIVE_TLS_CLIENT_P12` and `PUGGLEDB_LIVE_TLS_CLIENT_P12_PASSWORD`). `Tests/PuggleDBKitTests/Live/LiveSupport.swift` describes each.
 
-Debug builds also include an end-to-end check that drives the real app against the in-memory sample server and prints `SELFTEST PASS/FAIL` lines. It covers connecting and the connection tree, opening a collection, paging and counting, queries (projection, sort, limit, `_id` shorthand, mistakes never sent), the visual query builder (what dropping a value, a field or a row does, and its two-way sync with the query bar) and running what it builds, what the three views show and stepping into the table, inserting, editing, renaming, duplicating and deleting documents, a write the server turns down, read-only connections, Explain, Query Code, the aggregation editor (output, a stage's input and output, switched-off stages, Explain, `$out`), the shell (`use`, printing, finds as results, running the statement at the cursor, errors with their lines, stopping an endless loop), the history, saved queries, and saving connections with their secrets:
+Debug builds also include an end-to-end check that drives the real app against the in-memory sample server and prints `SELFTEST PASS/FAIL` lines. It covers connecting and the connection tree, opening a collection, paging and counting, queries (projection, sort, limit, `_id` shorthand, mistakes never sent), the visual query builder (what dropping a value, a field or a row does, and its two-way sync with the query bar) and running what it builds, what the three views show and stepping into the table, inserting, editing, renaming, duplicating and deleting documents, a write the server turns down, read-only connections, Explain, Query Code, the aggregation editor (output, a stage's input and output, switched-off stages, Explain, `$out`), the shell (`use`, printing, finds as results, running the statement at the cursor, errors with their lines, stopping an endless loop), the history, saved queries, exports, imports, copies and dumps through Operations, the Index Manager (adding, hiding and rebuilding an index), validation rules (and a document they refuse), users and roles, Server Status (its charts, current operations and build), collection statistics, GridFS (listing, searching, uploading, reading back, downloading, renaming and deleting files), and saving connections with their secrets:
 
 ```sh
 build/DerivedData/Build/Products/Debug/PuggleDB.app/Contents/MacOS/PuggleDB -DBSelfTest YES -ApplePersistenceIgnoreState YES
 ```
 
-Other debug launch arguments: `-DBSampleData YES` uses three sample connections to the in-memory sample server instead of the saved connections, the keychain and real servers. `-DBSnapshot name.png` saves a screenshot of the window (with its sheet) to the app's temporary folder and quits (`-DBSnapshotPrint YES` prints it as base64 too). `-DBSnapshotDelay 4` waits that many seconds first (2.6 to begin with). Combine it with `-DBConnect 1` (or `all`), `-DBOpen shop.orders`, `-DBView tree|table|json`, `-DBQuery '{ … }'`, `-DBProjection`, `-DBSort`, `-DBBuilder YES`, `-DBStepInto field`, `-DBExpand YES` (opens the tree's first document), `-DBSelectRow 2`, `-DBExplain YES`, `-DBManager YES` (or `new`, `paste`, `edit`, with `-DBEditorTab authentication|tls|advanced` and `-DBTest YES` to run Test Connection), `-DBInsert YES`, `-DBEdit YES`, `-DBFieldSheet edit|add|rename|remove`, `-DBUpdateDialog YES`, `-DBIndexes YES`, `-DBAggregate '[ … ]'` (the aggregation editor on the `-DBOpen` collection, run; `-DBStage 2` shows a stage's input and output instead, `-DBPane code|explain` opens Query Code or Explain, which also works for a collection tab), `-DBShell 'script'` (a shell, with `\n` for new lines; `-DBRunScript YES` runs it), `-DBQueries YES` (Saved Queries), `-DBSaveQuery YES` (the Save Query sheet), `-DBSettings general|results|queries`, `-DBShowAbout YES`, `-DBShortcuts YES`, `-DBWindowWidth`/`-DBWindowHeight` and `-DBDark YES`/`-DBLight YES` to check layouts. With any of these, `-DBLiveURI mongodb://…` uses one connection to that server (a throwaway one in Docker, say) instead of the sample connections, saving nothing.
+Other debug launch arguments: `-DBSampleData YES` uses three sample connections to the in-memory sample server instead of the saved connections, the keychain and real servers. `-DBSnapshot name.png` saves a screenshot of the window (with its sheet) to the app's temporary folder and quits (`-DBSnapshotPrint YES` prints it as base64 too). `-DBSnapshotDelay 4` waits that many seconds first (2.6 to begin with). Combine it with `-DBConnect 1` (or `all`), `-DBOpen shop.orders`, `-DBView tree|table|json`, `-DBQuery '{ … }'`, `-DBProjection`, `-DBSort`, `-DBBuilder YES`, `-DBStepInto field`, `-DBExpand YES` (opens the tree's first document), `-DBSelectRow 2`, `-DBExplain YES`, `-DBManager YES` (or `new`, `paste`, `edit`, with `-DBEditorTab authentication|tls|advanced` and `-DBTest YES` to run Test Connection), `-DBInsert YES`, `-DBEdit YES`, `-DBFieldSheet edit|add|rename|remove`, `-DBUpdateDialog YES`, `-DBIndexes YES`, `-DBAggregate '[ … ]'` (the aggregation editor on the `-DBOpen` collection, run; `-DBStage 2` shows a stage's input and output instead, `-DBPane code|explain` opens Query Code or Explain, which also works for a collection tab), `-DBShell 'script'` (a shell, with `\n` for new lines; `-DBRunScript YES` runs it), `-DBQueries YES` (Saved Queries), `-DBSaveQuery YES` (the Save Query sheet), `-DBTool` with `indexes`, `index-editor`, `validation`, `users`, `user-editor`, `roles`, `role-editor`, `status`, `operations`, `info`, `gridfs`, `export`, `import`, `paste`, `stats`, `dbstats` or `jobs` (a tool on the `-DBOpen` collection, its database or its connection), `-DBSettings general|results|queries`, `-DBShowAbout YES`, `-DBShortcuts YES`, `-DBWindowWidth`/`-DBWindowHeight` and `-DBDark YES`/`-DBLight YES` to check layouts. With any of these, `-DBLiveURI mongodb://…` uses one connection to that server (a throwaway one in Docker, say) instead of the sample connections, saving nothing.
 
 For updates: `-UpdateDemo splash|downloading|waiting|installing|restarting|banner|appstore` shows that part of updating with made-up values and no network (`-UpdateDemo relaunch` opens a new copy and quits, as the end of an update does), `-UpdateAppStoreBundleID <id>` makes a debug build act as a copy from the App Store, `-UpdateFeedURL <address of an update.json>` makes a debug build check there, with `-UpdateDryRun YES` acting out the installation without installing anything, and `-ShowsSplash NO` opens without the splash screen.
 
@@ -209,8 +252,12 @@ PuggleDB/                   macOS app target (files are picked up automatically 
   Aggregation/              The aggregation editor: its stages, the stage editor, output, stage input and output
   Shell/                    A shell tab: the script editor, its completions, the output and the result tabs
   Library/                  Save Query, the history list and the Saved Queries window
+  Transfer/                 The Export, Import and Paste Collections sheets
+  Operations/               Background jobs, and the toolbar's Operations button and list
+  Admin/                    The Index Manager, Validation Rules, Manage Users and Roles, Server Status, statistics
+  GridFS/                   A GridFS bucket's tab
   QueryBuilder/             The visual query builder's panel and what's dragged into it
-  UI/                       The main window and toolbar, menus, Settings, indexes, keyboard shortcuts, About, the theme
+  UI/                       The main window and toolbar, menus, Settings, keyboard shortcuts, About, the theme
   Updates/                  The splash screen, the update check, download and installation, and the banner
   Resources/                Asset catalog (app icon, About window and splash screen logo)
 UpdateInstaller/            The update installer service (outside the sandbox), inside the app
@@ -230,6 +277,10 @@ Packages/PuggleDBKit/       Everything PuggleDB knows about databases (no UI)
                             completions and the tokenizer that colors scripts
     QueryCode/              Query Code: a find or an aggregation as a program in each language
     Library/                Saved queries in folders and the query history, and their files
+    Transfer/               Import and export (JSON, CSV, BSON dumps), copying collections, and jobs' progress
+    Admin/                  Users and roles, index definitions and statistics, validation rules and schemas
+    Monitoring/             Server status, its rates, current operations and statistics
+    GridFS/                 GridFS buckets: listing, uploading, downloading and changing files
     Sample/                 The in-memory sample server and its sample data
     Storage/                Saved connections on disk and secrets in the keychain
     Values/                 How values show, field paths, new ObjectIds
@@ -251,7 +302,10 @@ Tools/fetch-bson-corpus.sh  Downloads MongoDB's BSON corpus for the corpus tests
 - **Drag and drop.** Values dragged from the results carry their field's path and the value as Extended JSON, so its type survives the trip into the builder; conditions and fields dragged within the builder carry their IDs.
 - **The shell.** Scripts run in JavaScriptCore, macOS's own JavaScript engine, on a thread of the shell's own. The shell's commands and methods are JavaScript that calls the client (each database call waits on that thread, never on the app's), with values converted to and from BSON exactly. A cursor stays open on its server between statements (`getMore` goes to the server that opened it), and Stop checks in on running JavaScript every tenth of a second, so even an endless loop ends. Statements are found by tokenizing the script and asking the engine whether each candidate is complete.
 - **Aggregations a page at a time.** The aggregation editor's output and stage panels, and a shell's aggregations, ask for each page by adding `$skip` and `$limit` to the pipeline, and count with `$count`; a pipeline ending in `$out` or `$merge` runs once, on the primary.
-- **The sample server.** Debug builds' sample connections talk to a MongoDB server written in Swift that lives in the app's own process (queries, projections, updates, a useful part of the aggregation pipeline including `$out` and `$merge`, cursors, indexes, explain), reached through the same client and wire protocol as a real server.
+- **Moving data.** Imports, exports and copies stream: files are read and written a chunk at a time, and documents go through cursors and batched writes, so a file of any size never has to fit in memory. A job checks whether it's been asked to stop between batches, so its report is exact. An export writes a temporary file beside the destination and moves it into place when it's done. Copies write with document validation bypassed (the source's documents were already there); imports don't.
+- **GridFS.** Uploads write a file's chunks in batches and its `.files` document last, so a file appears only once it's whole; a stopped or failed upload deletes the chunks it wrote. Downloads check each chunk's number and size as they go.
+- **Server status.** The charts sample `serverStatus` and draw the change in its counters per second between samples (a restart is noticed and skipped); Current Operations uses `$currentOp`.
+- **The sample server.** Debug builds' sample connections talk to a MongoDB server written in Swift that lives in the app's own process (queries, projections, updates, a useful part of the aggregation pipeline including `$out`, `$merge` and `$currentOp`, cursors, indexes and their use, explain, validation rules with `$jsonSchema`, users and roles that really sign in, `collMod`), reached through the same client and wire protocol as a real server.
 - **Secrets.** Saved connections are a JSON file in the app's container (an unreadable one is kept aside rather than overwritten); passwords and client certificates are keychain items, one per connection and kind.
 - **Updates.** The splash screen holds back opening until the update check is done. The check reads the newest release's `update.json`, with a 5-second limit. A newer version's installer is downloaded into the app's own container and checked against the size and SHA-256 in `update.json`, then handed to the update installer, an XPC service inside the app that runs outside the sandbox. It checks that the package is signed by the same team as itself and accepted by Gatekeeper, and has macOS's installer put it in place after asking for an administrator's password; the app then opens the new version.
 
