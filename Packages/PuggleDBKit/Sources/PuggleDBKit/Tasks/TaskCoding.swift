@@ -55,6 +55,7 @@ extension TaskDefinition.Job {
         case kind, export
         case importData = "import"
         case copy, restore, script, compare
+        case postgresScript, postgresExport, postgresImport, postgresCopy, postgresDump
     }
 
     public init(from decoder: any Decoder) throws {
@@ -67,6 +68,11 @@ extension TaskDefinition.Job {
         case "restore": self = .restore(try container.decode(RestoreTask.self, forKey: .restore))
         case "script": self = .script(try container.decode(ScriptTask.self, forKey: .script))
         case "compare": self = .compare(try container.decode(CompareTask.self, forKey: .compare))
+        case "postgresScript": self = .postgresScript(try container.decode(PGScriptTask.self, forKey: .postgresScript))
+        case "postgresExport": self = .postgresExport(try container.decode(PGExportTask.self, forKey: .postgresExport))
+        case "postgresImport": self = .postgresImport(try container.decode(PGImportTask.self, forKey: .postgresImport))
+        case "postgresCopy": self = .postgresCopy(try container.decode(PGCopyTask.self, forKey: .postgresCopy))
+        case "postgresDump": self = .postgresDump(try container.decode(PGDumpTask.self, forKey: .postgresDump))
         default: throw DecodingError.dataCorruptedError(forKey: .kind, in: container, debugDescription: "A task of a kind this version doesn’t know: \(kind).")
         }
     }
@@ -92,6 +98,21 @@ extension TaskDefinition.Job {
         case .compare(let task):
             try container.encode("compare", forKey: .kind)
             try container.encode(task, forKey: .compare)
+        case .postgresScript(let task):
+            try container.encode("postgresScript", forKey: .kind)
+            try container.encode(task, forKey: .postgresScript)
+        case .postgresExport(let task):
+            try container.encode("postgresExport", forKey: .kind)
+            try container.encode(task, forKey: .postgresExport)
+        case .postgresImport(let task):
+            try container.encode("postgresImport", forKey: .kind)
+            try container.encode(task, forKey: .postgresImport)
+        case .postgresCopy(let task):
+            try container.encode("postgresCopy", forKey: .kind)
+            try container.encode(task, forKey: .postgresCopy)
+        case .postgresDump(let task):
+            try container.encode("postgresDump", forKey: .kind)
+            try container.encode(task, forKey: .postgresDump)
         }
     }
 }

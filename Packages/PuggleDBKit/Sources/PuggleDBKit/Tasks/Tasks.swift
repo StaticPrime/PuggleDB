@@ -247,6 +247,12 @@ public struct TaskDefinition: Identifiable, Hashable, Sendable, Codable {
         case restore(RestoreTask)
         case script(ScriptTask)
         case compare(CompareTask)
+        /// SQL run on a PostgreSQL database: a script, or a SQL file such as a dump to restore.
+        case postgresScript(PGScriptTask)
+        case postgresExport(PGExportTask)
+        case postgresImport(PGImportTask)
+        case postgresCopy(PGCopyTask)
+        case postgresDump(PGDumpTask)
     }
 
     public var id: UUID
@@ -274,6 +280,11 @@ public struct TaskDefinition: Identifiable, Hashable, Sendable, Codable {
         case .restore(let task): [task.connectionID]
         case .script(let task): [task.connectionID]
         case .compare(let task): [task.sourceConnectionID, task.targetConnectionID]
+        case .postgresScript(let task): [task.connectionID]
+        case .postgresExport(let task): [task.connectionID]
+        case .postgresImport(let task): [task.connectionID]
+        case .postgresCopy(let task): [task.sourceConnectionID, task.targetConnectionID]
+        case .postgresDump(let task): [task.connectionID]
         }
     }
 
@@ -454,6 +465,10 @@ public struct TaskRunner: Sendable {
     /// connect.
     public typealias Sessions = @Sendable (ConnectionProfile.ID) async throws -> any MongoSession
 
+    /// A live session for a saved PostgreSQL connection, as `Sessions` is for MongoDB ones: `MissingConnection` for
+    /// one that's no longer saved (or isn't a PostgreSQL connection).
+    public typealias PostgresSessions = @Sendable (ConnectionProfile.ID) async throws -> any PostgresSession
+
     /// What `sessions` throws for a connection that isn't saved any more: the run fails with "Its connection was
     /// deleted."
     public struct MissingConnection: Error, Hashable, Sendable, LocalizedError {
@@ -467,27 +482,36 @@ public struct TaskRunner: Sendable {
     }
 
     public let sessions: Sessions
+    public let postgresSessions: PostgresSessions
     /// Whose time zone dates a dated export's names.
     public let calendar: Calendar
     /// When runs start and finish.
     let now: @Sendable () -> Date
+    /// What PostgreSQL jobs take from the catalog; tests stand in for it.
+    var postgresServices = PGTransferServices.standard
 
-    public init(sessions: @escaping Sessions, calendar: Calendar = .autoupdatingCurrent, now: @escaping @Sendable () -> Date = { Date() }) {
+    /// - Parameter postgresSessions: sessions for PostgreSQL tasks' connections. Without it, a PostgreSQL task fails
+    ///   as if its connection were deleted.
+    public init(sessions: @escaping Sessions, postgresSessions: @escaping PostgresSessions = { throw MissingConnection($0) },
+                calendar: Calendar = .autoupdatingCurrent, now: @escaping @Sendable () -> Date = { Date() }) {
         self.sessions = sessions
+        self.postgresSessions = postgresSessions
         self.calendar = calendar
         self.now = now
     }
 
     /// Runs the task's job, as its sheet would. Never throws: a failure is the run's outcome, with its reason.
     ///
-    /// Sessions come from `sessions`, once per connection (a copy or comparison within one connection uses one), and
-    /// are left open: they're the caller's. A stop ends it as the job's own Stop does, between two batches (a script at
-    /// its next statement or database call); so does cancelling the calling task.
+    /// Sessions come from `sessions` (a PostgreSQL task's from `postgresSessions`), once per connection (a copy or
+    /// comparison within one connection uses one), and are left open: they're the caller's. A stop ends it as the
+    /// job's own Stop does, between two batches (a script at its next statement or database call); so does cancelling
+    /// the calling task.
     public func run(_ task: TaskDefinition, scheduled: Bool, stop: TransferStopSignal = TransferStopSignal(),
                     progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }) async -> TaskRun {
         let started = now()
         var run = TaskRun(taskID: task.id, started: started, finished: started, outcome: .succeeded, wasScheduled: scheduled)
-        let execution = TaskExecution(sessions: sessions, calendar: calendar, started: started, stop: stop, progress: progress)
+        let execution = TaskExecution(sessions: sessions, postgresSessions: postgresSessions, postgresServices: postgresServices, calendar: calendar,
+                                      started: started, stop: stop, progress: progress)
         do {
             try await execution.perform(task.job).apply(to: &run)
         } catch {

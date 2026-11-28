@@ -4,6 +4,8 @@ import Foundation
 /// sessions the runner gets, with what it did gathered for the run.
 struct TaskExecution {
     let sessions: TaskRunner.Sessions
+    let postgresSessions: TaskRunner.PostgresSessions
+    let postgresServices: PGTransferServices
     let calendar: Calendar
     /// When the run started, which dates a dated export's names.
     let started: Date
@@ -18,6 +20,11 @@ struct TaskExecution {
         case .restore(let task): try await restore(task)
         case .script(let task): try await script(task)
         case .compare(let task): try await compare(task)
+        case .postgresScript(let task): try await postgresScript(task)
+        case .postgresExport(let task): try await postgresExport(task)
+        case .postgresImport(let task): try await postgresImport(task)
+        case .postgresCopy(let task): try await postgresCopy(task)
+        case .postgresDump(let task): try await postgresDump(task)
         }
     }
 

@@ -12,6 +12,9 @@ struct CSVRecord {
     var hasInvalidText = false
     /// An empty line: one empty cell, not quoted.
     var isBlank = false
+    /// Whether each cell started with the qualifier: a quoted empty cell is an empty string, where an unquoted one
+    /// may be read as NULL.
+    var quoted: [Bool] = []
 }
 
 /// Reads CSV records as RFC 4180 describes them, a few at a time: cells between delimiters, a cell that starts with
@@ -66,17 +69,21 @@ struct CSVRecordReader {
         var record = CSVRecord(cells: [], row: row)
         var cell: [UInt8] = []
         var anyQuoted = false
+        var cellQuoted = false
 
         func finishCell() {
             let text = String(decoding: cell, as: UTF8.self)
             if !text.utf8.elementsEqual(cell) { record.hasInvalidText = true }
             record.cells.append(text)
+            record.quoted.append(cellQuoted)
+            cellQuoted = false
             cell.removeAll(keepingCapacity: true)
         }
 
         cells: while true {
             if let first = qualifier.first, try window.peek() == first, try window.matches(qualifier) {
                 anyQuoted = true
+                cellQuoted = true
                 window.advance(qualifier.count)
                 quoted: while true {
                     guard let byte = try window.peek() else {
