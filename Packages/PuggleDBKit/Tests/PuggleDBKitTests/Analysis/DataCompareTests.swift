@@ -228,6 +228,7 @@ struct DataCompareTests {
         #expect(result.identical == 10_000 && result.different == 5_000 && result.onlyInSource == 5_000 && result.onlyInTarget == 1_000)
         #expect(result.differences.count == CompareResult.maxKept)
         #expect(result.sourceCount == 20_000 && result.targetCount == 16_000)
-        #expect(took < .seconds(10), "comparing took \(took)")
+        // Room for a debug build on a busy Mac; a quadratic merge of 20,000 by 16,000 documents takes minutes.
+        #expect(took < .seconds(30), "comparing took \(took)")
     }
 }

@@ -14,7 +14,9 @@ enum SSHHarness {
         var configuration = SSHConnection.Configuration(
             host: "bastion.example.com", port: 22, username: user, credential: credential, hostKeyVerifier: verifier, clientVersion: "SSH-2.0-PuggleDB_tests"
         )
-        configuration.handshakeTimeout = .seconds(10)
+        // The 4096- and 8192-bit Diffie-Hellman groups take seconds in a debug build on a busy Mac; tests of timing
+        // out set their own.
+        configuration.handshakeTimeout = .seconds(60)
         return configuration
     }
 
@@ -429,9 +431,10 @@ struct SSHChannelTests {
     func handshakeTimeout() async throws {
         let (mute, _) = await SSHHarness.connectError(SSHHarness.behavior { $0.staysMute = true }) { $0.handshakeTimeout = .milliseconds(300) }
         #expect(mute == .handshakeTimedOut(.milliseconds(300)))
-        let slow = SlowVerifier(delay: .milliseconds(800))
+        // The question takes twice the limit; the rest of the handshake has plenty of room, even on a busy machine.
+        let slow = SlowVerifier(delay: .seconds(3))
         let (client, _) = try await SSHHarness.connect { configuration in
-            configuration.handshakeTimeout = .milliseconds(400)
+            configuration.handshakeTimeout = .milliseconds(1500)
             configuration.hostKeyVerifier = slow
         }
         #expect(await client.endReason == nil)

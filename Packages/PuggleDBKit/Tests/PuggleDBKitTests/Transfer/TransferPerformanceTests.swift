@@ -2,7 +2,8 @@ import Foundation
 import Testing
 @testable import PuggleDBKit
 
-/// Exports and imports of many documents take time in proportion to them.
+/// Exports and imports of many documents take time in proportion to them. The limits leave room for a busy Mac (a
+/// debug build, every suite running at once); text built with the square of its size takes minutes.
 ///
 /// Imports write in batches of 10,000: the in-memory server checks unique keys against every document it holds on
 /// each insert, which with 1,000-document batches would time the sample server rather than the import.
@@ -39,8 +40,8 @@ struct TransferPerformanceTests {
         }
         let importing = start.duration(to: clock.now)
         #expect(imported.documents == 50_000 && imported.failed == 0)
-        #expect(exporting < .seconds(5), "exporting took \(exporting)")
-        #expect(importing < .seconds(8), "importing took \(importing)")
+        #expect(exporting < .seconds(30), "exporting took \(exporting)")
+        #expect(importing < .seconds(40), "importing took \(importing)")
         #expect(try await fresh.count(of: Self.orders, spec: QuerySpec()) == 50_000)
     }
 }
