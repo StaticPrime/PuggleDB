@@ -5,19 +5,18 @@ import SwiftUI
 /// The main window's commands for the shell, the aggregation editor, saved queries and the query history. They act
 /// on what the connection tree has selected, or the selected tab.
 extension MainWindowController {
-    var selectedAggregation: AggregationTabModel? { app.workspace.selectedTab?.aggregation }
-    var selectedShell: ShellTabModel? { app.workspace.selectedTab?.shell }
-    var selectedSQL: SQLTabModel? { app.workspace.selectedTab?.sql }
+    var selectedAggregation: AggregationTabModel? { workspace.selectedTab?.aggregation }
+    var selectedShell: ShellTabModel? { workspace.selectedTab?.shell }
+    var selectedSQL: SQLTabModel? { workspace.selectedTab?.sql }
 
     /// The collection a new aggregation editor opens on: the tree's selected collection, else the selected tab's.
     private var toolNamespace: CollectionNamespace? {
-        app.workspace.treeSelection?.namespace ?? app.workspace.selectedTab?.namespace
+        workspace.treeSelection?.namespace ?? workspace.selectedTab?.namespace
     }
 
     /// The database a new shell opens on: the tree's selection's, else the selected tab's, else the connection's
     /// default database.
     private var toolDatabase: String? {
-        let workspace = app.workspace
         if let database = workspace.treeSelection?.database { return database }
         if let tab = workspace.selectedTab { return tab.namespace?.database ?? tab.shell?.database }
         return selectedConnection?.profile.defaultDatabase
@@ -25,7 +24,7 @@ extension MainWindowController {
 
     /// Whether a tool command is possible now, or nil for other commands.
     func canPerformToolCommand(_ action: Selector) -> Bool? {
-        let tab = app.workspace.selectedTab
+        let tab = workspace.selectedTab
         switch action {
         case #selector(openShell(_:)), #selector(openSQL(_:)):
             return selectedConnection?.session != nil
@@ -48,20 +47,20 @@ extension MainWindowController {
 
     @objc func openShell(_ sender: Any?) {
         guard let connection = selectedConnection else { return }
-        app.workspace.openShell(in: connection, database: toolDatabase ?? "test")
+        workspace.openShell(in: connection, database: toolDatabase ?? "test")
     }
 
     /// Opens a SQL tab on the selected database, with a SELECT of the selected collection when there is one.
     @objc func openSQL(_ sender: Any?) {
         guard let connection = selectedConnection else { return }
         let script = toolNamespace.map { SQLQuery.selectAll(from: $0.collection) } ?? ""
-        let model = app.workspace.openSQL(in: connection, database: toolDatabase ?? "test", script: script)
+        let model = workspace.openSQL(in: connection, database: toolDatabase ?? "test", script: script)
         if !script.isEmpty { model?.runStatement(selection: NSRange(location: 0, length: 0)) }
     }
 
     @objc func openAggregationEditor(_ sender: Any?) {
         guard let connection = selectedConnection, let namespace = toolNamespace else { return }
-        app.workspace.openAggregation(namespace, in: connection)
+        workspace.openAggregation(namespace, in: connection)
     }
 
     /// Opens the collection tab's find in the aggregation editor, as stages.
@@ -69,7 +68,7 @@ extension MainWindowController {
         guard let model = selectedCollection else { return }
         switch model.query.querySpec() {
         case .success(let spec):
-            app.workspace.openAggregation(model.namespace, in: model.connection, query: AggregationQuery(find: spec))
+            workspace.openAggregation(model.namespace, in: model.connection, query: AggregationQuery(find: spec))
         case .failure:
             alert("The query doesn’t read.", "Fix the mistake in the query bar first.")
         }
@@ -83,7 +82,7 @@ extension MainWindowController {
     // MARK: Saved queries and history
 
     @objc func saveQuery(_ sender: Any?) {
-        guard let tab = app.workspace.selectedTab else { return }
+        guard let tab = workspace.selectedTab else { return }
         switch tab.kind {
         case .collection(let model):
             SaveQuerySheet.show(body: .find(model.query), target: model.target, existing: model.savedQueryID,
@@ -104,13 +103,9 @@ extension MainWindowController {
         }
     }
 
-    @objc func showSavedQueries(_ sender: Any?) {
-        QueryManagerWindowController.show(app)
-    }
-
     /// The selected tab's history, in a sheet: click an entry to load it into the tab.
     @objc func showQueryHistory(_ sender: Any?) {
-        guard let tab = app.workspace.selectedTab else { return }
+        guard let tab = workspace.selectedTab else { return }
         let closer = SheetCloser()
         let kind: QueryBody.Kind
         switch tab.kind {

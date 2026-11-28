@@ -56,6 +56,7 @@ final class AppSettings {
             Key.confirmsDeletes: true,
             Key.queryTimeoutSeconds: 60,
             Key.queryCodeLanguage: QueryCodeLanguage.javascript.rawValue,
+            Key.postgresQueryCodeLanguage: PGQueryCode.Language.python.rawValue,
         ])
         showsConnectionManagerAtLaunch = defaults.bool(forKey: Key.showsConnectionManagerAtLaunch)
         defaultResultView = ResultView(rawValue: defaults.string(forKey: Key.defaultResultView) ?? "") ?? .tree
@@ -66,6 +67,8 @@ final class AppSettings {
         confirmsDeletes = defaults.bool(forKey: Key.confirmsDeletes)
         queryTimeoutSeconds = defaults.integer(forKey: Key.queryTimeoutSeconds)
         queryCodeLanguage = QueryCodeLanguage(rawValue: defaults.string(forKey: Key.queryCodeLanguage) ?? "") ?? .javascript
+        postgresQueryCodeLanguage = PGQueryCode.Language(rawValue: defaults.string(forKey: Key.postgresQueryCodeLanguage) ?? "") ?? .python
+        lastWindowKind = DatabaseKind(rawValue: defaults.string(forKey: Key.lastWindowKind) ?? "").flatMap { $0.isSupported ? $0 : nil } ?? .mongoDB
     }
 
     private enum Key {
@@ -78,6 +81,8 @@ final class AppSettings {
         static let confirmsDeletes = "ConfirmsDeletes"
         static let queryTimeoutSeconds = "QueryTimeoutSeconds"
         static let queryCodeLanguage = "QueryCodeLanguage"
+        static let postgresQueryCodeLanguage = "PostgresQueryCodeLanguage"
+        static let lastWindowKind = "LastWindowKind"
     }
 
     /// Opens the Connection Manager when PuggleDB opens.
@@ -122,5 +127,16 @@ final class AppSettings {
     /// The language Query Code was last shown in.
     var queryCodeLanguage: QueryCodeLanguage {
         didSet { defaults.set(queryCodeLanguage.rawValue, forKey: Key.queryCodeLanguage) }
+    }
+
+    /// The language a PostgreSQL console's Query Code was last shown in.
+    var postgresQueryCodeLanguage: PGQueryCode.Language {
+        didSet { defaults.set(postgresQueryCodeLanguage.rawValue, forKey: Key.postgresQueryCodeLanguage) }
+    }
+
+    /// The kind of database whose window was in front last: PuggleDB opens with a window of that kind (MongoDB's the
+    /// first time).
+    var lastWindowKind: DatabaseKind {
+        didSet { defaults.set(lastWindowKind.rawValue, forKey: Key.lastWindowKind) }
     }
 }

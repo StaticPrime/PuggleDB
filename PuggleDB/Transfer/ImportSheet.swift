@@ -291,7 +291,6 @@ final class ImportSheetState {
         guard canImport else { return }
         let session = session
         let connection = connection
-        let workspace = app.workspace
         if kind == .dump, let dump {
             let items = dumpChoices.filter(\.isIncluded).map {
                 DumpImportJob.Item(source: $0.source, target: CollectionNamespace(database: $0.database, collection: $0.collection))
@@ -300,10 +299,10 @@ final class ImportSheetState {
                                     stopsAtFirstError: stopsAtFirstError)
             let databases = Set(items.map(\.target.database))
             app.operations.start("Restore \(dump.url.lastPathComponent)", detail: "\(items.count) \(items.count == 1 ? "collection" : "collections") into \(connection.name)",
-                                 symbol: "square.and.arrow.down.on.square") { stop, progress in
+                                 symbol: "square.and.arrow.down.on.square", connections: [connection.id]) { stop, progress in
                 try await job.run(session: session, stop: stop, progress: progress)
             } finished: { _ in
-                Self.refresh(databases: databases, in: connection, workspace: workspace)
+                Self.refresh(databases: databases, in: connection)
             }
             closer.close()
             return
@@ -311,24 +310,26 @@ final class ImportSheetState {
         guard let input, let format = kind.format else { return }
         let target = CollectionNamespace(database: database.trimmingCharacters(in: .whitespaces), collection: collection.trimmingCharacters(in: .whitespaces))
         let job = ImportJob(input: input, format: format, csv: csv, target: target, mode: mode, stopsAtFirstError: stopsAtFirstError)
-        app.operations.start("Import \(inputName)", detail: "into \(target.description)", symbol: "square.and.arrow.down") { stop, progress in
+        app.operations.start("Import \(inputName)", detail: "into \(target.description)", symbol: "square.and.arrow.down",
+                             connections: [connection.id]) { stop, progress in
             try await job.run(session: session, stop: stop, progress: progress)
         } finished: { _ in
-            Self.refresh(databases: [target.database], in: connection, workspace: workspace)
-            for model in workspace.tabs.compactMap(\.collection) where model.namespace == target && model.connection === connection {
+            Self.refresh(databases: [target.database], in: connection)
+            for model in connection.workspace?.tabs.compactMap(\.collection) ?? [] where model.namespace == target && model.connection === connection {
                 model.refresh()
             }
         }
         closer.close()
     }
 
-    /// Lists the databases again (an import may make one) and the collections of those written to.
-    static func refresh(databases: Set<String>, in connection: OpenConnection, workspace: WorkspaceModel) {
+    /// Lists the databases again (an import may make one) and the collections of those written to, in the
+    /// connection's window.
+    static func refresh(databases: Set<String>, in connection: OpenConnection) {
         Task {
             for database in databases where connection.database(database) == nil { connection.addDatabaseNode(database) }
             await connection.loadDatabases()
             for database in databases { await connection.database(database)?.loadCollections() }
-            workspace.treeChanged()
+            connection.treeChanged()
         }
     }
 }

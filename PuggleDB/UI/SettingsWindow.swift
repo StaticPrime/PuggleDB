@@ -141,11 +141,11 @@ private struct ResultsSettings: View {
 
     var body: some View {
         Form {
-            Section("New Collection Tabs") {
-                Picker("Show results as", selection: $settings.defaultResultView) {
+            Section("New Tabs") {
+                Picker("Show a collection’s results as", selection: $settings.defaultResultView) {
                     ForEach(ResultView.allCases) { view in Text("\(view.title) View").tag(view) }
                 }
-                Picker("Documents per page", selection: $settings.pageSize) {
+                Picker("Documents or rows per page", selection: $settings.pageSize) {
                     ForEach(Pagination.pageSizes, id: \.self) { size in Text("\(size)").tag(size) }
                 }
             }
@@ -170,8 +170,8 @@ private struct QuerySettings: View {
 
     var body: some View {
         Form {
-            Section("Opening a Collection") {
-                Toggle("Run its query straight away", isOn: $settings.runsQueryOnOpen)
+            Section("Opening a Collection or Table") {
+                Toggle("Run a collection’s query straight away", isOn: $settings.runsQueryOnOpen)
                 Toggle("Show the Visual Query Builder", isOn: $settings.opensQueryBuilder)
             }
             Section("Running Queries") {
@@ -182,7 +182,7 @@ private struct QuerySettings: View {
                     Text("15 minutes").tag(900)
                     Text("Never").tag(0)
                 }
-                Text("The server stops a query that runs longer than this (maxTimeMS), so a slow query can’t keep running unseen.")
+                Text("The server stops a collection’s or a table’s query that runs longer than this, so a slow query can’t keep running unseen.")
                     .font(.db(11.5)).foregroundStyle(.secondary)
             }
         }

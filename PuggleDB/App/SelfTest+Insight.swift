@@ -6,8 +6,7 @@ import PuggleDBKit
 /// of their own (`selftest_…`), dropped at the end, and close the tabs they open.
 extension SelfTest {
     static func checkInsight(app: AppModel, open: OpenConnection, window: NSWindow) async {
-        guard let session = open.session else { return }
-        let workspace = app.workspace
+        guard let session = open.session, let workspace = open.workspace else { return }
         let tabsBefore = Set(workspace.tabs.map(\.id))
         let customers = CollectionNamespace(database: "shop", collection: "customers")
 
@@ -95,18 +94,19 @@ extension SelfTest {
         if let profiler = workspace.openProfiler("shop", in: open) {
             profiler.level = .all
             profiler.applyLevel()
-            _ = await waitFor { profiler.status?.level == 2 }
+            // The waits are long enough for a busy Mac, and cover what's checked.
+            _ = await waitFor(15) { profiler.status?.level == 2 }
             _ = try? await session.page(of: customers, spec: QuerySpec(filter: ["vip": .bool(true)]), window: PageWindow(skip: 0, limit: 5))
             _ = try? await session.page(of: customers, spec: QuerySpec(filter: ["vip": .bool(false)]), window: PageWindow(skip: 0, limit: 5))
             profiler.load()
-            _ = await waitFor { profiler.operations.contains { $0.namespace == "shop.customers" } }
             profiler.grouping = .shape
+            _ = await waitFor(15) { profiler.groups.contains { $0.namespace == "shop.customers" && $0.kind == "find" && $0.count >= 2 } }
             let shapes = profiler.groups.filter { $0.namespace == "shop.customers" && $0.kind == "find" }
             check("the Query Profiler records queries and groups them by shape",
                   profiler.status?.level == 2 && shapes.contains { $0.count >= 2 }, profiler.notice?.text ?? "\(profiler.groups.map(\.count))")
             profiler.level = .off
             profiler.applyLevel()
-            _ = await waitFor { profiler.status?.level == 0 }
+            _ = await waitFor(15) { profiler.status?.level == 0 }
             check("and is switched off again", profiler.status?.level == 0)
         } else {
             check("the Query Profiler opens", false)

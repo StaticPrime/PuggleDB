@@ -26,7 +26,28 @@ enum DebugLaunchOptions {
 
     /// A self-test or a snapshot: no Connection Manager at launch, no splash.
     static var isAutomated: Bool {
-        defaults.bool(forKey: "DBSelfTest") || defaults.string(forKey: "DBSnapshot") != nil
+        defaults.bool(forKey: "DBSelfTest") || defaults.bool(forKey: "DBSelfTestPostgres") || defaults.string(forKey: "DBSnapshot") != nil
+    }
+
+    /// `-DBWindowKind postgresql` (or `mongodb`): the kind of window PuggleDB opens with, whatever was used last.
+    static var windowKind: DatabaseKind? {
+        defaults.string(forKey: "DBWindowKind").flatMap { DatabaseKind(rawValue: $0.lowercased()) }
+    }
+
+    /// The sample PostgreSQL connection's port: 55432, or `-DBPostgresPort` for a server of one's own.
+    static var samplePostgresPort: Int {
+        let port = defaults.integer(forKey: "DBPostgresPort")
+        return port > 0 ? port : 55432
+    }
+
+    /// The made-up PostgreSQL server (`SamplePostgres`) in place of PuggleDB's PostgreSQL client: for the self-test,
+    /// and for a PostgreSQL window's sample connections (`-DBWindowKind postgresql -DBConnect …`). Other sample runs
+    /// reach the sample PostgreSQL connection's server on this Mac.
+    static var usesSamplePostgres: Bool {
+        // `-DBLivePostgres YES` keeps PuggleDB's PostgreSQL client, for screenshots against a real server (the sample
+        // connection's 127.0.0.1:55432, or `-DBPostgresPort`'s).
+        if defaults.bool(forKey: "DBLivePostgres") { return false }
+        return defaults.bool(forKey: "DBSelfTest") || (windowKind == .postgreSQL && defaults.string(forKey: "DBConnect") != nil)
     }
 
     /// A fresh folder for what sample runs keep (downloaded updates), so the real ones are never touched.
@@ -42,7 +63,7 @@ enum DebugLaunchOptions {
     }()
 
     /// The sample connections, all to the in-memory sample server: one as it is, one read-only (as production should
-    /// be), and one in a folder.
+    /// be), and one in a folder; then one to PostgreSQL on this Mac (127.0.0.1:55432: a throwaway server in Docker, say).
     static func makeSampleAppModel() -> AppModel {
         // `-DBLiveURI mongodb://…`: one connection to a real server instead (a throwaway one in Docker, say), with the
         // sample settings and nothing saved.
@@ -70,9 +91,14 @@ enum DebugLaunchOptions {
             SavedConnection(mongoDB: profile("Pug Shop (local)", "localhost", .green)),
             SavedConnection(mongoDB: profile("Pug Shop (production)", "db.pugshop.example", .red, readOnly: true)),
             SavedConnection(mongoDB: profile("Analytics", "analytics.example", .purple, port: 27018), folderID: folder.id),
+            SavedConnection(postgreSQL: PostgresProfile(id: PostgresProfile.ID(UUID()), name: "Pug Shop (PostgreSQL)", color: .blue,
+                                                        hosts: [PostgresHost(host: "127.0.0.1", port: samplePostgresPort)], database: "pugshop",
+                                                        username: "postgres")),
         ])
         return AppModel(store: nil, secrets: MemorySecretStore(), connector: connector, defaults: sampleDefaults, initialLibrary: library,
-                        queries: sampleQueries(connection: library.connections[0]))
+                        queries: sampleQueries(connection: library.connections[0]),
+                        postgresConnector: usesSamplePostgres ? SamplePostgres.connector : nil,
+                        postgresCatalog: usesSamplePostgres ? SamplePostgres.catalog : .live)
     }
 
     /// A few saved queries and some history on the sample connection, kept in memory only.
@@ -119,23 +145,26 @@ enum DebugLaunchOptions {
     /// bar before it runs; `-DBBuilder YES` shows the visual query builder (with conditions, if a query was given);
     /// `-DBStepInto items` steps the table into a field; `-DBExpand YES` opens the tree's first document;
     /// `-DBSelectRow 2` selects a document; `-DBExplain YES` runs Explain; `-DBManager YES` (or `new`, `paste`,
-    /// `editor`, `edit`) shows the Connection Manager on a page; `-DBEditorTab authentication|tls|ssh|proxy|advanced` picks
-    /// the editor's tab (`-DBEditorFill YES` fills in sample SSH and proxy settings, with `-DBEditorKey path` and `-DBEditorPassphrase` for a key); `-DBTest YES` runs its Test Connection; `-DBInsert YES`, `-DBEdit YES`, `-DBFieldSheet edit|add|rename`,
+    /// `editor`, `edit`, `mongodb-paste`; for PostgreSQL `postgres-new`, `postgres-edit` (the sample connection),
+    /// `postgres-string` and `postgres-paste`) shows the Connection Manager on a page; `-DBEditorTab authentication|tls|ssh|proxy|advanced` picks
+    /// the editor's tab (`-DBEditorFill YES` fills in sample SSH and proxy settings, with `-DBEditorKey path` and `-DBEditorPassphrase` for a key,
+    /// and in PostgreSQL's editor a second server, certificates and the advanced settings too; `-DBEditorAuth` picks PostgreSQL's sign-in method:
+    /// `password`, `none`, `clientCertificate`, `kerberos`, `awsIAM`); `-DBTest YES` runs its Test Connection; `-DBInsert YES`, `-DBEdit YES`, `-DBFieldSheet edit|add|rename`,
     /// `-DBUpdateDialog YES` and `-DBIndexes YES` open those sheets; `-DBSettings YES` (or a pane), `-DBShowAbout YES`,
     /// `-DBShortcuts YES`; `-DBWindowWidth`/`-DBWindowHeight` size the window. `-DBTool` opens a tool on the opened
     /// collection, its database or its connection: `indexes`, `index-editor`, `validation`, `users`, `user-editor`,
     /// `roles`, `role-editor`, `status`, `operations`, `info`, `gridfs`, `export`, `export-csv`, `import`, `paste`,
     /// `stats`, `dbstats`, `jobs` (runs an export and shows Operations), `sql`, `sql-group`, `sql-join`, `schema` (with
-    /// `-DBField path`), `compare`, `profiler` or `tasks`.
+    /// `-DBField path`), `compare`, `profiler` or `tasks`. With `-DBWindowKind postgresql` the window is a PostgreSQL
+    /// one, empty; `-DBConnect` connects it to the made-up sample server instead (see `connectSamplePostgres`).
     static func setUp(_ delegate: AppDelegate) {
-        guard let controller = delegate.windowController, let window = controller.window else { return }
-        let app = delegate.app!
+        guard let app = delegate.app, let front = app.frontmostWindow, let window = front.window else { return }
         if let width = Double(defaults.string(forKey: "DBWindowWidth") ?? ""),
            let height = Double(defaults.string(forKey: "DBWindowHeight") ?? "") ?? Optional(window.frame.height) {
             window.setFrame(NSRect(x: window.frame.minX, y: window.frame.minY, width: width, height: height), display: true)
         }
         if defaults.bool(forKey: "DBShowAbout") { AboutWindowController.show() }
-        if defaults.bool(forKey: "DBShortcuts") { controller.showKeyboardShortcuts(nil) }
+        if defaults.bool(forKey: "DBShortcuts") { front.showKeyboardShortcuts(nil) }
         if let pane = defaults.string(forKey: "DBSettings") {
             SettingsWindowController.show(app, pane: SettingsWindowController.Pane.allCases.first { $0.title.lowercased() == pane.lowercased() })
         }
@@ -148,7 +177,22 @@ enum DebugLaunchOptions {
                 if let first = app.library.connections.first {
                     ConnectionManager.show(app: app, over: window, startingWith: .edit(first.id))
                 }
+            case "postgres-string": ConnectionManager.show(app: app, over: window, startingWith: .connectionString(
+                "postgresql://pug@db.pugshop.example:6432/pugshop?sslmode=verify-full&application_name=Pug%20Shop&keepalives_idle=30"))
+            case "mongodb-paste", "postgres-paste":
+                ConnectionManager.show(app: app, over: window)
+                ConnectionManager.shownState?.choosePasteOrManual(page == "postgres-paste" ? .postgreSQL : .mongoDB)
+            case "postgres-new":
+                ConnectionManager.show(app: app, over: window)
+                ConnectionManager.shownState?.page = .postgresEditor(PostgresConnectionEditorState(app: app, draft: PostgresConnectionDraft(), isNew: true))
+            case "postgres-edit", "postgres":
+                if let sample = app.library.connections.first(where: { $0.kind == .postgreSQL }) {
+                    ConnectionManager.show(app: app, over: window, startingWith: .edit(sample.id))
+                }
             default: ConnectionManager.show(app: app, over: window)
+            }
+            if case .postgresEditor(let editor)? = ConnectionManager.shownState?.page {
+                setUpPostgresEditor(editor)
             }
             if case .editor(let editor)? = ConnectionManager.shownState?.page {
                 if let name = defaults.string(forKey: "DBEditorTab"),
@@ -175,24 +219,31 @@ enum DebugLaunchOptions {
             }
         }
         guard let connect = defaults.string(forKey: "DBConnect") else { return }
-        let targets = connect == "all" ? app.library.connections : Int(connect).flatMap { index in
-            app.library.connections.indices.contains(index - 1) ? [app.library.connections[index - 1]] : nil
+        if let postgres = front as? PostgresWindowController {
+            connectSamplePostgres(connect, in: postgres, app: app)
+            return
+        }
+        guard let controller = front as? MainWindowController else { return }
+        let workspace = controller.workspace
+        let samples = app.library.connections.filter { $0.kind == .mongoDB }
+        let targets = connect == "all" ? samples : Int(connect).flatMap { index in
+            samples.indices.contains(index - 1) ? [samples[index - 1]] : nil
         } ?? []
-        for saved in targets { app.workspace.connect(saved) }
+        for saved in targets { workspace.connect(saved) }
         guard let first = targets.first else { return }
         Task { @MainActor in
             // Wait for the connection and its databases.
-            for _ in 0..<50 where app.workspace.connection(first.id)?.databases == nil {
+            for _ in 0..<50 where workspace.connection(first.id)?.databases == nil {
                 try? await Task.sleep(for: .milliseconds(40))
             }
-            guard let open = app.workspace.connection(first.id) else { return }
+            guard let open = workspace.connection(first.id) else { return }
             for database in open.databases ?? [] where database.name == "shop" || database.name == "petclinic" {
                 await database.loadCollections()
             }
             guard let target = defaults.string(forKey: "DBOpen"), let dot = target.firstIndex(of: ".") else { return }
             let namespace = CollectionNamespace(database: String(target[..<dot]), collection: String(target[target.index(after: dot)...]))
-            app.workspace.treeSelection = .collection(open.id, namespace)
-            guard let model = app.workspace.openCollection(namespace, in: open) else { return }
+            workspace.treeSelection = .collection(open.id, namespace)
+            guard let model = workspace.openCollection(namespace, in: open) else { return }
             if let view = defaults.string(forKey: "DBView").flatMap(ResultView.init(rawValue:)) { model.view = view }
             if let query = rawArgument("DBQuery") { model.query.filter = query }
             if let projection = rawArgument("DBProjection") { model.query.projection = projection }
@@ -230,7 +281,7 @@ enum DebugLaunchOptions {
             if let tool = defaults.string(forKey: "DBTool") { await openTool(tool, model: model, connection: open, app: app, controller: controller) }
             if let pipeline = rawArgument("DBAggregate") {
                 let query = (try? AggregationQuery.parse(pipeline).query) ?? AggregationQuery()
-                if let aggregation = app.workspace.openAggregation(namespace, in: open, query: query) {
+                if let aggregation = workspace.openAggregation(namespace, in: open, query: query) {
                     if let stage = Int(defaults.string(forKey: "DBStage") ?? ""), aggregation.query.stages.indices.contains(stage - 1) {
                         aggregation.selectedStageID = aggregation.query.stages[stage - 1].id
                         aggregation.runSelectedStage()
@@ -245,22 +296,180 @@ enum DebugLaunchOptions {
                 }
             }
             if let script = rawArgument("DBShell") {
-                let shell = app.workspace.openShell(in: open, database: namespace.database, script: script.replacingOccurrences(of: "\\n", with: "\n"))
+                let shell = workspace.openShell(in: open, database: namespace.database, script: script.replacingOccurrences(of: "\\n", with: "\n"))
                 if defaults.bool(forKey: "DBRunScript") { shell?.runScript() }
             }
-            if defaults.string(forKey: "DBPane") == "code", app.workspace.selectedTab?.collection === model { model.lowerTab = .queryCode }
+            if defaults.string(forKey: "DBPane") == "code", workspace.selectedTab?.collection === model { model.lowerTab = .queryCode }
             if defaults.bool(forKey: "DBQueries") { QueryManagerWindowController.show(app) }
             if defaults.bool(forKey: "DBSaveQuery") { controller.saveQuery(nil) }
         }
+    }
+
+    /// `-DBConnect` in a PostgreSQL window: the sample PostgreSQL connections (1-based, or `all`), to the made-up server
+    /// (`usesSamplePostgres`): "Pug Shop (PostgreSQL)", then "Analytics Warehouse", added for this run, which shows only
+    /// its own database. With `-DBExpand YES`, the first one's database opens down to its tables, and a table, its
+    /// structure and a console open in tabs.
+    private static func connectSamplePostgres(_ connect: String, in controller: PostgresWindowController, app: AppModel) {
+        Task { @MainActor in
+            let warehouse = SamplePostgres.connection("Analytics Warehouse", database: "analytics", color: .purple, showsAllDatabases: false)
+            try? await app.library.save(warehouse, secrets: ConnectionSecrets())
+            let samples = app.library.connections.filter { $0.kind == .postgreSQL }
+            let targets = connect == "all" ? samples : Int(connect).flatMap { samples.indices.contains($0 - 1) ? [samples[$0 - 1]] : nil } ?? []
+            guard let first = targets.first else { return }
+            for saved in targets { controller.workspace.connect(saved) }
+            // `-DBConsole`: a console set up for a screenshot (see PostgresConsoleDebug).
+            if PostgresConsoleDebug.isRequested { return await PostgresConsoleDebug.setUp(controller, connectionID: first.id) }
+            if let table = rawArgument("DBPostgresTable") {
+                await openSampleTable(table, connection: first.id, in: controller)
+                return
+            }
+            // `-DBTool` opens one of the PostgreSQL window's tools (see DebugLaunchOptions+PostgresAdmin.swift).
+            if let tool = defaults.string(forKey: "DBTool") {
+                await openPostgresTool(tool, connectionID: first.id, controller: controller, app: app)
+                return
+            }
+            guard defaults.bool(forKey: "DBExpand") else { return }
+            let workspace = controller.workspace
+            for _ in 0..<50 where workspace.connection(first.id)?.databases == nil { try? await Task.sleep(for: .milliseconds(40)) }
+            guard let open = workspace.connection(first.id), let shop = open.database(open.profile.initialDatabase) else { return }
+            await shop.loadSchemas()
+            await shop.schema("public")?.loadObjects()
+            try? await Task.sleep(for: .milliseconds(100))
+            controller.explorer.reveal(.database(open.id, shop.name))
+            controller.explorer.reveal(.schema(open.id, database: shop.name, schema: "public"))
+            controller.explorer.reveal(.folder(open.id, database: shop.name, schema: "public", .tables))
+            workspace.treeSelection = .relation(open.id, PGRelationRef(database: shop.name, schema: "public", name: "orders"))
+            if let screen = defaults.string(forKey: "DBExplorer") {
+                await showExplorerScreen(screen, in: controller, connection: open, database: shop.name)
+                controller.window?.toolbar?.validateVisibleItems()
+                return
+            }
+            if let orders = workspace.treeSelection?.relation {
+                workspace.openTable(orders, in: open)
+                workspace.openStructure(orders, in: open)
+                workspace.openConsole(in: open, database: shop.name)
+                workspace.selectedTabID = workspace.tabs.first?.id
+            }
+            // Nothing happens in an automated run to make the toolbar check its buttons again.
+            controller.window?.toolbar?.validateVisibleItems()
+        }
+    }
+
+    /// `-DBPostgresTable public.orders` (with `-DBConnect 1`): the table opens in a tab, the explorer showing it, with
+    /// `-DBPostgresWhere` and `-DBPostgresOrderBy` in its filter bar. `-DBBuilder YES` shows the query builder,
+    /// `-DBSelectRow 2` and `-DBPostgresColumn name` select a cell, `-DBPostgresEdits YES` leaves changes waiting (cells
+    /// edited and set to NULL, a row to delete, a new row), `-DBPostgresView record` shows the record view,
+    /// `-DBPostgresValue YES` opens the selected cell in the value editor, `-DBPostgresPreview YES` shows the changes'
+    /// SQL, `-DBPostgresHide a,b` hides columns, and `-DBPostgresMenu cell` (or `header`) opens the selected cell's
+    /// context menu (or its column header's).
+    private static func openSampleTable(_ name: String, connection id: ConnectionProfile.ID, in controller: PostgresWindowController) async {
+        let workspace = controller.workspace
+        for _ in 0..<150 where workspace.connection(id)?.databases == nil { try? await Task.sleep(for: .milliseconds(40)) }
+        guard let open = workspace.connection(id), open.session != nil else { return }
+        let parts = name.split(separator: ".").map(String.init)
+        let relation = PGRelationRef(database: open.profile.initialDatabase, schema: parts.count > 1 ? parts[0] : "public", name: parts.last ?? name)
+        if let database = open.database(relation.database) {
+            await database.loadSchemas()
+            await database.schema(relation.schema)?.loadObjects()
+            try? await Task.sleep(for: .milliseconds(100))
+            controller.explorer.reveal(.database(open.id, database.name))
+            controller.explorer.reveal(.schema(open.id, database: database.name, schema: relation.schema))
+            controller.explorer.reveal(.folder(open.id, database: database.name, schema: relation.schema, .tables))
+        }
+        workspace.treeSelection = .relation(open.id, relation)
+        guard let table = workspace.openTable(relation, in: open, whereClause: rawArgument("DBPostgresWhere") ?? "").table else { return }
+        if let orderBy = rawArgument("DBPostgresOrderBy") {
+            table.orderByText = orderBy
+            table.readBarIntoBuilder()
+        }
+        if defaults.bool(forKey: "DBBuilder") {
+            table.readBarIntoBuilder()
+            table.showsBuilder = true
+        }
+        for _ in 0..<150 where table.ranQuery == nil || table.isRunning { try? await Task.sleep(for: .milliseconds(40)) }
+        let grid = table.grid
+        if let hidden = rawArgument("DBPostgresHide") {
+            for name in hidden.split(separator: ",") {
+                if let column = grid.columnIndex(named: String(name)) { grid.controller.setHidden(true, column: column) }
+            }
+        }
+        let column = rawArgument("DBPostgresColumn").flatMap(grid.columnIndex(named:))
+        if let row = Int(defaults.string(forKey: "DBSelectRow") ?? ""), grid.rows.indices.contains(row - 1) {
+            grid.select(rows: [row - 1], column: column)
+        }
+        if defaults.bool(forKey: "DBPostgresEdits"), grid.rows.count > 4 {
+            let editable = grid.columns.indices.filter { grid.columns[$0].isEditable && grid.columns[$0].type.category == .text }
+            if let text = editable.first {
+                grid.setValue("Ring twice, please: the pug is shy.", row: 1, column: text)
+                if grid.columns[text].isNullable { grid.setValue(nil, row: 2, column: text) }
+            }
+            if let number = grid.columns.indices.first(where: { grid.columns[$0].isEditable && grid.columns[$0].type.category == .integer
+                && !grid.columns[$0].isPrimaryKey && grid.columns[$0].foreignKey == nil }) {
+                grid.setValue(String((Int(grid.value(row: 0, column: number) ?? "") ?? 0) + 100), row: 0, column: number)
+            }
+            grid.delete(rows: [3])
+            let added = grid.addRow()
+            if let text = editable.first { grid.setValue("A new row, not submitted yet", row: added, column: text) }
+            grid.select(rows: [added], column: editable.first)
+        }
+        if rawArgument("DBPostgresView") == "record" { table.view = .record }
+        if defaults.bool(forKey: "DBPostgresValue"), let (row, column) = grid.selectedCells.first {
+            grid.openValueEditor(row: row, column: column)
+        }
+        if defaults.bool(forKey: "DBPostgresPreview") { table.showPreview() }
+        controller.window?.toolbar?.validateVisibleItems()
+        if let menu = rawArgument("DBPostgresMenu") {
+            // After the snapshot's timer is set: the menu's tracking keeps running it.
+            try? await Task.sleep(for: .milliseconds(300))
+            grid.controller.showContextMenu(forHeader: menu == "header")
+        }
+    }
+
+    /// PostgreSQL's editor as the editor options ask: a tab, a sign-in method, sample settings, Test Connection.
+    private static func setUpPostgresEditor(_ editor: PostgresConnectionEditorState) {
+        if let name = defaults.string(forKey: "DBEditorTab"),
+           let tab = PostgresConnectionEditorState.Tab.allCases.first(where: { $0.rawValue.lowercased() == name.lowercased() }) {
+            editor.tab = tab
+        }
+        if let method = defaults.string(forKey: "DBEditorAuth").flatMap(PostgresAuthMethod.init(rawValue:)) {
+            editor.draft.profile.auth = method
+        }
+        if defaults.bool(forKey: "DBEditorFill") {
+            // Something on every tab: a standby, a certificate authority, SSH and a proxy, the advanced settings and other
+            // parameters (one of them a certificate file).
+            editor.draft.hosts.append(HostRow(host: "standby.pugshop.example", port: ""))
+            editor.draft.profile.targetSession = .primary
+            editor.draft.profile.sslMode = .verifyFull
+            editor.draft.profile.tls.caCertificate = CACertificate(fileName: "pugshop-ca.pem", pem: "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n")
+            editor.draft.profile.transport = .ssh
+            editor.draft.profile.ssh = SSHSettings(host: "bastion.example.com", username: "deploy", authMethod: .privateKey)
+            editor.draft.profile.proxy = ProxySettings(kind: .socks5, host: "proxy.example.com", port: 1080, username: "puggle")
+            editor.draft.profile.applicationName = "Pug Shop reports"
+            editor.draft.profile.connectTimeoutSeconds = 5
+            editor.draft.profile.statementTimeoutSeconds = 30
+            editor.draft.profile.searchPath = "shop, public"
+            editor.draft.profile.kerberosServiceName = "postgres"
+            editor.draft.profile.awsRegion = "us-east-1"
+            editor.draft.parameters = [ParameterRow(key: "keepalives_idle", value: "30"), ParameterRow(key: "sslrootcert", value: "/etc/ssl/pugshop-ca.pem")]
+            // After the editor has read the saved secrets, which would replace them.
+            Task {
+                try? await Task.sleep(for: .milliseconds(500))
+                editor.draft.clientCertificate = Data("sample".utf8)
+                editor.draft.clientCertificateName = "pug.p12"
+                editor.draft.password = "sample"
+            }
+        }
+        if defaults.bool(forKey: "DBTest") { editor.test() }
     }
 
     /// `-DBTool`: a tool open on the collection tab's collection, database or connection, for screenshots.
     private static func openTool(_ tool: String, model: CollectionTabModel, connection: OpenConnection, app: AppModel, controller: MainWindowController) async {
         let namespace = model.namespace
         let window = controller.window
+        let workspace = controller.workspace
         switch tool {
         case "indexes", "index-editor":
-            let manager = app.workspace.openIndexes(namespace, in: connection)
+            let manager = workspace.openIndexes(namespace, in: connection)
             if tool == "index-editor" {
                 for _ in 0..<50 where manager?.indexes.isEmpty != false { try? await Task.sleep(for: .milliseconds(40)) }
                 if let index = manager?.indexes.first(where: { $0.name != "_id_" }) { manager?.edit(index) } else { manager?.add() }
@@ -268,21 +477,21 @@ enum DebugLaunchOptions {
         case "validation":
             ValidationRulesSheet.show(namespace, connection: connection, app: app, over: window)
         case "users", "user-editor":
-            let users = app.workspace.openUsers(namespace.database, in: connection)
+            let users = workspace.openUsers(namespace.database, in: connection)
             if tool == "user-editor" { users?.add() }
         case "roles", "role-editor":
-            let roles = app.workspace.openRoles(namespace.database, in: connection)
+            let roles = workspace.openRoles(namespace.database, in: connection)
             if tool == "role-editor" { roles?.add() }
         case "status":
-            app.workspace.openServerStatus(in: connection)?.interval = 1
+            workspace.openServerStatus(in: connection)?.interval = 1
         case "operations":
-            let status = app.workspace.openServerStatus(in: connection, pane: .operations)
+            let status = workspace.openServerStatus(in: connection, pane: .operations)
             status?.filter.includesIdle = true
             status?.refreshOperations()
         case "info":
-            app.workspace.openServerStatus(in: connection, pane: .info)
+            workspace.openServerStatus(in: connection, pane: .info)
         case "gridfs":
-            app.workspace.openGridFS("fs", database: namespace.database, in: connection)
+            workspace.openGridFS("fs", database: namespace.database, in: connection)
         case "export", "export-csv":
             controller.exportTab(model)
         case "import":
@@ -308,14 +517,14 @@ enum DebugLaunchOptions {
             case "sql-join": "SELECT o.orderNumber, o.total, c.name, c.email\nFROM orders o\nLEFT JOIN customers c ON o.customerId = c._id\nWHERE o.status = 'delivered'\nORDER BY o.total DESC\nLIMIT 20"
             default: "SELECT name, email, address.city, loyalty.tier\nFROM customers\nWHERE vip = true AND name LIKE 'A%' OR loyalty.points BETWEEN 500 AND 2000\nORDER BY name\nLIMIT 50"
             }
-            let sql = app.workspace.openSQL(in: connection, database: namespace.database, script: script)
+            let sql = workspace.openSQL(in: connection, database: namespace.database, script: script)
             sql?.runStatement(selection: NSRange(location: 0, length: 0))
             if defaults.string(forKey: "DBPane") == "code" {
                 for _ in 0..<50 where sql?.results?.page == nil { try? await Task.sleep(for: .milliseconds(40)) }
                 sql?.results?.lowerTab = .queryCode
             }
         case "schema":
-            let schema = app.workspace.openSchema(namespace, in: connection)
+            let schema = workspace.openSchema(namespace, in: connection)
             schema?.run()
             for _ in 0..<100 where schema?.analysis == nil { try? await Task.sleep(for: .milliseconds(40)) }
             if let field = defaults.string(forKey: "DBField") { schema?.selectedPath = field; schema?.selectedType = schema?.selectedField?.types.first?.type }
@@ -333,7 +542,7 @@ enum DebugLaunchOptions {
                 if let id = documents[4]["_id"] { _ = try? await session.delete([DeleteStatement(filter: ["_id": id], limit: .one)], in: copy, options: WriteOptions()) }
             }
             await connection.database(namespace.database)?.loadCollections()
-            let compare = app.workspace.openCompare(CompareModel.Side(connectionID: connection.id, namespace: namespace),
+            let compare = workspace.openCompare(CompareModel.Side(connectionID: connection.id, namespace: namespace),
                                                     target: CompareModel.Side(connectionID: connection.id, namespace: copy))
             compare?.run()
         case "profiler":
@@ -346,7 +555,7 @@ enum DebugLaunchOptions {
                                         spec: QuerySpec(filter: ["status": .string("delivered")], sort: ["total": .int32(-1)]), window: PageWindow(skip: 0, limit: 50))
             _ = try? await session.aggregate(CollectionNamespace(database: namespace.database, collection: "orders"),
                                              pipeline: [["$group": .document(["_id": .string("$status"), "n": .document(["$sum": .int32(1)])])]], limit: 10)
-            app.workspace.openProfiler(namespace.database, in: connection)
+            workspace.openProfiler(namespace.database, in: connection)
         case "tasks":
             let now = Date()
             let tasks: [TaskDefinition] = [
@@ -365,7 +574,7 @@ enum DebugLaunchOptions {
         case "stats":
             controller.showCollectionStatistics(nil)
         case "dbstats":
-            app.workspace.treeSelection = .database(connection.id, namespace.database)
+            workspace.treeSelection = .database(connection.id, namespace.database)
             controller.showDatabaseStatistics(nil)
         case "jobs":
             let session = model.session
@@ -382,7 +591,7 @@ enum DebugLaunchOptions {
 
     private static func snapshot(_ name: String, delegate: AppDelegate) {
         let windows = NSApp.windows.filter { $0.isVisible && $0.frame.width > 1 }
-        let main = delegate.windowController?.window
+        let main = delegate.app?.frontmostWindow?.window
         let update = windows.first { $0.windowController is UpdateWindowController }
         let about = windows.first { $0.windowController is AboutWindowController }
         let settings = windows.first { $0.identifier?.rawValue == "PuggleDBSettings" }
@@ -418,9 +627,10 @@ enum DebugLaunchOptions {
 
     /// One window as the window server draws it, whatever is in front of it (through `CGWindowListCreateImage`,
     /// looked up at run time: it's deprecated, but a debug build may still use it), else drawn by its views.
+    /// `-DBSnapshotViews YES` always draws the views: the window server's images are blank while the screen is locked.
     static func windowImage(_ window: NSWindow) -> NSImage? {
         typealias Create = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
-        if let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") {
+        if !defaults.bool(forKey: "DBSnapshotViews"), let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") {
             let create = unsafeBitCast(symbol, to: Create.self)
             if let image = create(.null, 1 << 3, UInt32(window.windowNumber), 1 << 0 | 1 << 3)?.takeRetainedValue() {
                 return NSImage(cgImage: image, size: window.frame.size)
@@ -432,6 +642,188 @@ enum DebugLaunchOptions {
         let image = NSImage(size: view.bounds.size)
         image.addRepresentation(rep)
         return image
+    }
+}
+// MARK: The PostgreSQL explorer's screens
+
+extension DebugLaunchOptions {
+    /// `-DBExplorer <screen>`, with `-DBWindowKind postgresql -DBConnect 1 -DBExpand YES` against a server loaded with
+    /// Tools/postgres-sample.sql (`-DBLivePostgres YES -DBPostgresPort …`): the explorer's screens, on public.orders or
+    /// `-DBTable name`. `tree` opens its columns, keys and indexes; `menu` opens a row's context menu (`-DBMenuRow
+    /// connection|database|schema|folder|table|view|matview|function|column|index`); `structure` (`-DBSection
+    /// columns|constraints|indexes|triggers|references|definition`) and `ddl` (`-DBObject
+    /// table|function|index|schema|database`) open those tabs. `new-table`, `new-schema`, `new-database`, `rename`,
+    /// `add-column`, `edit-column`, `add-index`, `add-foreign-key`, `add-check` and `add-unique` open those sheets
+    /// filled in (`-DBReview YES` goes on to the Review SQL page); `drop-table`, `truncate`, `drop-column`,
+    /// `drop-index`, `drop-schema`, `drop-database` and `vacuum` open their reviews.
+    static func showExplorerScreen(_ screen: String, in controller: PostgresWindowController, connection: PostgresOpenConnection,
+                                   database: String) async {
+        let workspace = controller.workspace
+        let explorer = controller.explorer
+        let id = connection.id
+        let table = PGRelationRef(database: database, schema: "public", name: defaults.string(forKey: "DBTable") ?? "orders")
+        let schema = connection.database(database)?.schema("public")
+        await schema?.loadDetails(of: table.name)
+        func settle() async { try? await Task.sleep(for: .milliseconds(150)) }
+        func structure() async -> PostgresStructureModel? {
+            let model = workspace.openStructure(table, in: connection).structure
+            for _ in 0..<100 where model?.details == nil { try? await Task.sleep(for: .milliseconds(30)) }
+            return model
+        }
+        func form<Form>(_ type: Form.Type) async -> Form? {
+            for _ in 0..<50 where !(PostgresFormFlow.shown?.form is Form) { try? await Task.sleep(for: .milliseconds(30)) }
+            return PostgresFormFlow.shown?.form as? Form
+        }
+        func treeChild(of parent: PostgresTreeItem?, _ matches: (PostgresTreeItem.Kind) -> Bool) -> PostgresTreeItem? {
+            parent.flatMap { explorer.children(of: $0).first { matches($0.kind) } }
+        }
+        func folder(_ folder: PostgresRelationFolder) -> PostgresTreeItem? {
+            treeChild(of: explorer.treeItem(for: .relation(id, table))) { kind in
+                if case .relationFolder(_, _, folder) = kind { true } else { false }
+            }
+        }
+        await settle()
+        switch screen {
+        case "tree", "menu":
+            for shown in [PostgresRelationFolder.columns, .constraints, .indexes] { explorer.revealFolder(shown, of: table, in: id) }
+            await settle()
+            let column = treeChild(of: folder(.columns)) { kind in if case .column(_, _, let column, _) = kind { column.name == "customer_id" } else { false } }
+            guard screen == "menu" else {
+                if let column { explorer.select(column) }
+                return
+            }
+            var item: PostgresTreeItem?
+            switch defaults.string(forKey: "DBMenuRow") ?? "table" {
+            case "connection": item = explorer.treeItem(for: .connection(id))
+            case "database": item = explorer.treeItem(for: .database(id, database))
+            case "schema": item = explorer.treeItem(for: .schema(id, database: database, schema: "public"))
+            case "folder": item = explorer.treeItem(for: .folder(id, database: database, schema: "public", .tables))
+            case "view":
+                item = explorer.treeItem(for: .relation(id, PGRelationRef(database: database, schema: "public", name: "big_spenders")))
+            case "matview":
+                await connection.database(database)?.schema("analytics")?.loadObjects()
+                explorer.reveal(.folder(id, database: database, schema: "analytics", .materializedViews))
+                await settle()
+                item = explorer.treeItem(for: .relation(id, PGRelationRef(database: database, schema: "analytics", name: "daily_sales")))
+            case "function":
+                explorer.reveal(.folder(id, database: database, schema: "public", .functions))
+                if let function = schema?.functions?.first(where: { $0.name == "customer_lifetime_value" }) {
+                    item = explorer.treeItem(for: .function(id, database: database, schema: "public", oid: function.oid))
+                }
+            case "column": item = column
+            case "index":
+                item = treeChild(of: folder(.indexes)) { kind in if case .index(_, _, let index) = kind { index.name == "orders_open_idx" } else { false } }
+            default: item = explorer.treeItem(for: .relation(id, table))
+            }
+            await settle()
+            if let item { explorer.popUpMenu(for: item) }
+        case "structure":
+            let model = await structure()
+            if let name = defaults.string(forKey: "DBSection"), let section = PostgresStructureModel.Section.allCases.first(where: { "\($0)" == name }) {
+                model?.section = section
+            }
+            model?.selectedColumn = "customer_id"
+        case "ddl":
+            switch defaults.string(forKey: "DBObject") ?? "table" {
+            case "function":
+                if let function = schema?.functions?.first(where: { $0.name == "top_products" }) {
+                    workspace.openDDL(.function(database: database, oid: function.oid), named: function.name, schema: "public", in: connection)
+                }
+            case "index": workspace.openDDL(.index(table, name: "orders_open_idx"), named: "orders_open_idx", schema: "public", in: connection)
+            case "schema": workspace.openDDL(.schema(database: database, name: "public"), named: "public", schema: nil, in: connection)
+            case "database": workspace.openDDL(.database(database), named: database, schema: nil, in: connection)
+            default: workspace.openDDL(.relation(table), named: table.name, schema: table.schema, in: connection)
+            }
+        case "new-table":
+            workspace.treeSelection = .schema(id, database: database, schema: "public")
+            controller.newTable(nil)
+            if let form = await form(PostgresNewTableForm.self) {
+                form.name = "pets"
+                form.comment = "The customers’ pugs."
+                form.rows = [
+                    .init(column: .init(name: "id", type: "bigint", identity: .always, isPrimaryKey: true)),
+                    .init(column: .init(name: "name", type: "text", isNotNull: true)),
+                    .init(column: .init(name: "owner_id", type: "integer", isNotNull: true)),
+                    .init(column: .init(name: "born", type: "date")),
+                    .init(column: .init(name: "adopted_at", type: "timestamptz", isNotNull: true, defaultExpression: "now()")),
+                ]
+            }
+        case "new-schema":
+            workspace.treeSelection = .database(id, database)
+            controller.newSchema(nil)
+            if let form = await form(PostgresNewSchemaForm.self) {
+                form.name = "reports"
+                form.comment = "Queries the shop runs every month."
+            }
+        case "new-database":
+            controller.addDatabase(nil)
+            if let form = await form(PostgresNewDatabaseForm.self) { form.name = "pugshop_archive" }
+        case "rename":
+            controller.renameRelation(nil)
+            if let form = await form(PostgresRenameForm.self) { form.name = "orders_2026" }
+        case "add-column":
+            await structure()?.addColumn()
+            if let form = await form(PostgresColumnForm.self) {
+                form.name = "gift_message"
+                form.type = "varchar(280)"
+                form.defaultExpression = "''"
+                form.isNotNull = true
+                form.comment = "Written on the card, if it’s a gift."
+            }
+        case "edit-column":
+            await structure()?.editColumn("note")
+            if let form = await form(PostgresColumnForm.self) {
+                form.name = "delivery_note"
+                form.type = "varchar(500)"
+                form.comment = "What the courier should know."
+            }
+        case "add-index":
+            await structure()?.addIndex()
+            if let form = await form(PostgresIndexForm.self) {
+                form.keys = [.init(text: "customer_id"), .init(text: "ordered_at", isDescending: true)]
+                form.usesCondition = true
+                form.condition = "status <> 'cancelled'"
+                form.concurrently = true
+            }
+        case "add-foreign-key":
+            await structure()?.addForeignKey(on: "customer_id")
+            if let form = await form(PostgresForeignKeyForm.self) {
+                for _ in 0..<50 where form.targets.isEmpty { try? await Task.sleep(for: .milliseconds(30)) }
+                await form.choose(PGRelationRef(database: database, schema: "public", name: "customers"))
+                form.onDelete = .restrict
+            }
+        case "add-check":
+            await structure()?.addConstraint(.check)
+            if let form = await form(PostgresConstraintForm.self) {
+                form.name = "orders_shipped_after_ordered"
+                form.expression = "shipped_at IS NULL OR shipped_at >= ordered_at"
+            }
+        case "add-unique":
+            await structure()?.addConstraint(.unique)
+            if let form = await form(PostgresConstraintForm.self) {
+                form.columns = [.init(name: "customer_id"), .init(name: "ordered_at")]
+            }
+        case "drop-table": controller.dropRelation(nil)
+        case "truncate": controller.truncateTable(nil)
+        case "vacuum": controller.vacuumTable(nil)
+        case "drop-column": await structure()?.dropColumn("note")
+        case "drop-index":
+            let model = await structure()
+            model?.section = .indexes
+            model?.dropIndex("orders_open_idx")
+        case "drop-schema":
+            workspace.treeSelection = .schema(id, database: database, schema: "public")
+            controller.dropSchema(nil)
+        case "drop-database":
+            workspace.treeSelection = .database(id, database)
+            controller.dropDatabase(nil)
+        default:
+            break
+        }
+        if defaults.bool(forKey: "DBReview") {
+            await settle()
+            PostgresFormFlow.shown?.showReview()
+        }
     }
 }
 #endif

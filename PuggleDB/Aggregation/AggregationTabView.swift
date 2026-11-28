@@ -84,7 +84,7 @@ private struct AggregationHeader: View {
                 Divider()
                 Button("Open in Shell") {
                     if let statement = try? model.query.shellStatement(collection: model.namespace.collection) {
-                        app.workspace.openShell(in: model.connection, database: model.namespace.database, script: statement)
+                        model.connection.workspace?.openShell(in: model.connection, database: model.namespace.database, script: statement)
                     }
                 }
                 Button("Create View…") { createView() }
@@ -453,7 +453,7 @@ private struct AggregationLowerPane: View {
                 }
             case .queryCode:
                 QueryCodeView(input: model.queryCodeInput, connection: model.connection, settings: app.settings) { code in
-                    app.workspace.openShell(in: model.connection, database: model.namespace.database, script: code)
+                    model.connection.workspace?.openShell(in: model.connection, database: model.namespace.database, script: code)
                 }
             case .explain:
                 ExplainView(model: model.output)

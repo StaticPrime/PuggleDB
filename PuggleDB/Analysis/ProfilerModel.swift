@@ -139,19 +139,19 @@ final class ProfilerModel {
         guard let query = operation.query else { return }
         switch query {
         case .find(let namespace, let spec):
-            let model = app.workspace.openCollection(namespace, in: connection)
+            let model = connection.workspace?.openCollection(namespace, in: connection)
             model?.run(find: spec)
             if explaining { model?.explain() }
         case .aggregate(let namespace, let pipeline, let options):
-            let model = app.workspace.openAggregation(namespace, in: connection,
-                                                      query: AggregationQuery(stages: pipeline.map(PipelineStage.init(document:)), options: options))
+            let model = connection.workspace?.openAggregation(namespace, in: connection,
+                                                              query: AggregationQuery(stages: pipeline.map(PipelineStage.init(document:)), options: options))
             if explaining { model?.explain() } else { model?.run() }
         }
     }
 
     func openInShell(_ operation: ProfiledOperation) {
         guard let query = operation.query else { return }
-        app.workspace.openShell(in: connection, database: database, script: QueryCode.generate(query, language: .shell))
+        connection.workspace?.openShell(in: connection, database: database, script: QueryCode.generate(query, language: .shell))
     }
 
     func showJSON(_ operation: ProfiledOperation) {

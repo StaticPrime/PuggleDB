@@ -161,7 +161,8 @@ final class GridFSTabModel {
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder), !isFolder.boolValue else { continue }
             let name = url.lastPathComponent
             let metadata: BSONDocument? = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType.map { ["contentType": .string($0)] }
-            operations.start("Upload \(name)", detail: "to \(bucket.database).\(bucket.name)", symbol: "arrow.up.doc") { stop, progress in
+            operations.start("Upload \(name)", detail: "to \(bucket.database).\(bucket.name)", symbol: "arrow.up.doc",
+                             connections: [connection.id]) { stop, progress in
                 do {
                     _ = try await bucket.upload(contentsOf: url, filename: name, metadata: metadata, stop: stop, progress: progress)
                     return TransferReport(documents: 1)
@@ -206,7 +207,8 @@ final class GridFSTabModel {
 
     func download(_ file: GridFSFile, to url: URL) {
         let bucket = bucket
-        operations.start("Download \(file.filename)", detail: "to \(url.deletingLastPathComponent().lastPathComponent)", symbol: "arrow.down.doc") { stop, progress in
+        operations.start("Download \(file.filename)", detail: "to \(url.deletingLastPathComponent().lastPathComponent)", symbol: "arrow.down.doc",
+                         connections: [connection.id]) { stop, progress in
             do {
                 try await bucket.download(file, to: url, stop: stop, progress: progress)
                 return TransferReport(documents: 1, output: url)

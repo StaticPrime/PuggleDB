@@ -179,8 +179,8 @@ final class UpdateController {
         let arguments = UserDefaults.standard
         if arguments.object(forKey: "ShowsSplash") != nil, !arguments.bool(forKey: "ShowsSplash") { return false }
         #if DEBUG
-        // Automated runs (the self-test, snapshots) open straight away. The sample data on its own still shows it.
-        if arguments.bool(forKey: "DBSelfTest") || arguments.string(forKey: "DBSnapshot") != nil { return false }
+        // Automated runs (the self-tests, snapshots) open straight away. The sample data on its own still shows it.
+        if DebugLaunchOptions.isAutomated { return false }
         #endif
         return true
     }

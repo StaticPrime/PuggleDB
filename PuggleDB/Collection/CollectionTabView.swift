@@ -180,7 +180,7 @@ struct ResultsArea: View {
                 ExplainView(model: model)
             case .queryCode:
                 QueryCodeView(input: model.queryCodeInput, connection: model.connection, settings: app.settings) { code in
-                    app.workspace.openShell(in: model.connection, database: model.namespace.database, script: code)
+                    model.connection.workspace?.openShell(in: model.connection, database: model.namespace.database, script: code)
                 }
             }
         }

@@ -4,7 +4,6 @@ import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var app: AppModel!
-    private(set) var windowController: MainWindowController?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: ["NSFullScreenMenuItemEverywhere": false])
@@ -45,17 +44,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// What opening PuggleDB does once the splash screen is gone: the window opens, with the Connection Manager in
-    /// front of it when nothing is connected yet.
+    /// What opening PuggleDB does once the splash screen is gone: a window of the kind used last opens, with the
+    /// Connection Manager in front of it when nothing is connected yet.
     private func finishOpening() {
-        showMainWindow(nil)
+        var kind = app.settings.lastWindowKind
+        #if DEBUG
+        if let debugKind = DebugLaunchOptions.windowKind { kind = debugKind }
+        #endif
+        let window = app.showFrontmostWindow(opening: kind)
         #if DEBUG
         DebugLaunchOptions.runIfRequested(self)
         SelfTest.runIfRequested(self)
+        SelfTest.runPostgresIfRequested(self)
         if DebugLaunchOptions.isAutomated { return }
         #endif
         if app.settings.showsConnectionManagerAtLaunch {
-            windowController?.showConnectionManager(nil)
+            window.showConnectionManager(nil)
         }
         // Scheduled tasks run while PuggleDB is open; one missed while it was closed runs now.
         app.tasks.startScheduler()
@@ -77,16 +81,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Windows
 
+    /// Window ▸ PuggleDB (and the Dock icon): the database window in front comes forward, or one opens.
     @objc func showMainWindow(_ sender: Any?) {
         // Not while PuggleDB is still opening (or updating as it opens): the window opens once it has.
         guard UpdateController.shared.hasLaunched else { return }
-        if windowController == nil {
-            windowController = MainWindowController(app: app)
-            windowController?.window?.center()
-            windowController?.window?.setFrameAutosaveName("PuggleDBMainWindow")
-        }
-        windowController?.showWindow(nil)
-        windowController?.window?.makeKeyAndOrderFront(nil)
+        app.showFrontmostWindow()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -104,6 +103,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if DEBUG
         if DebugLaunchOptions.isAutomated { return .terminateNow }
         #endif
+        // Consoles with transactions open lose them, and table tabs their changes that haven't been submitted.
+        if PostgresConsoleModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
+        if PostgresTableModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
         let running = app.operations.running
         guard !running.isEmpty else { return .terminateNow }
         let alert = NSAlert()
@@ -120,21 +122,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Links
 
-    /// `mongodb://` and `mongodb+srv://` links from other apps open a new connection with those settings, once
-    /// PuggleDB has opened (in the new version, should PuggleDB restart to finish updating first).
+    /// `mongodb://`, `mongodb+srv://`, `postgresql://` and `postgres://` links from other apps open a new connection
+    /// with those settings, once PuggleDB has opened (in the new version, should PuggleDB restart to finish updating
+    /// first).
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls where ["mongodb", "mongodb+srv"].contains(url.scheme?.lowercased() ?? "") {
+        for url in urls where ["mongodb", "mongodb+srv", "postgresql", "postgres"].contains(url.scheme?.lowercased() ?? "") {
             let handoff = LaunchHandoff.connectionString(url.absoluteString)
             UpdateController.shared.whenLaunched(handoff: handoff.encoded) { [weak self] in self?.perform(handoff) }
         }
     }
 
-    /// Opens what a link asked for, here or in the copy before this one, which handed it over.
+    /// Opens what a link asked for, here or in the copy before this one, which handed it over: the Connection Manager,
+    /// over the window in front, where connecting sends the connection to a window of its kind.
     private func perform(_ handoff: LaunchHandoff) {
         switch handoff {
         case let .connectionString(text):
-            showMainWindow(nil)
-            windowController?.newConnection(fromConnectionString: text)
+            guard UpdateController.shared.hasLaunched else { return }
+            app.showFrontmostWindow().newConnection(fromConnectionString: text)
         }
     }
 

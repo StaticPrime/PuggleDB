@@ -25,11 +25,12 @@ final class OperationsModel {
     }
 
     /// Starts a job and lists it. `finished` runs on the main actor once it ends well or is stopped (not when it
-    /// fails): to refresh the connection tree, or open what it made.
+    /// fails): to refresh the connection tree, or open what it made. `connections` are the ones it works on, so closing
+    /// their window asks first; `unit` is what it counts.
     @discardableResult
-    func start(_ title: String, detail: String? = nil, symbol: String, work: @escaping Work,
-               finished: ((TransferReport) -> Void)? = nil) -> Operation {
-        let operation = Operation(title: title, detail: detail, symbol: symbol)
+    func start(_ title: String, detail: String? = nil, symbol: String, connections: [ConnectionProfile.ID] = [], unit: OperationUnit = .documents,
+               work: @escaping Work, finished: ((TransferReport) -> Void)? = nil) -> Operation {
+        let operation = Operation(title: title, detail: detail, symbol: symbol, connections: Set(connections), unit: unit)
         operations.insert(operation, at: 0)
         revealRequest &+= 1
         let signal = operation.stopSignal
@@ -63,6 +64,11 @@ final class OperationsModel {
         for operation in running { operation.stop() }
     }
 
+    /// The running jobs that work on any of these connections.
+    func running(on connections: (ConnectionProfile.ID) -> Bool) -> [Operation] {
+        running.filter { $0.connectionIDs.contains(where: connections) }
+    }
+
     /// One job in the list.
     @Observable
     final class Operation: Identifiable {
@@ -78,6 +84,10 @@ final class OperationsModel {
         /// "to orders.json", "into shop.customers", "from shop to archive".
         let detail: String?
         let symbol: String
+        /// The connections it works on.
+        let connectionIDs: Set<ConnectionProfile.ID>
+        /// What it counts: documents, rows, statements.
+        let unit: OperationUnit
         let started = Date()
         private(set) var progress = TransferProgress()
         private(set) var state: State = .running
@@ -87,10 +97,12 @@ final class OperationsModel {
         @ObservationIgnored let stopSignal = TransferStopSignal()
         @ObservationIgnored fileprivate var task: Task<Void, Never>?
 
-        init(title: String, detail: String?, symbol: String) {
+        init(title: String, detail: String?, symbol: String, connections: Set<ConnectionProfile.ID> = [], unit: OperationUnit = .documents) {
             self.title = title
             self.detail = detail
             self.symbol = symbol
+            connectionIDs = connections
+            self.unit = unit
         }
 
         var isRunning: Bool {
@@ -128,23 +140,23 @@ final class OperationsModel {
             switch state {
             case .running:
                 if isStopping { return "Stopping…" }
-                return Self.progressText(progress)
+                return Self.progressText(progress, unit: unit)
             case .finished(let report):
-                return Self.reportText(report)
+                return Self.reportText(report, unit: unit)
             case .failed(let message):
                 return message
             }
         }
 
-        static func progressText(_ progress: TransferProgress) -> String {
+        static func progressText(_ progress: TransferProgress, unit: OperationUnit = .documents) -> String {
             var parts: [String] = []
             if let item = progress.item { parts.append(item) }
             if let expected = progress.expectedBytes, expected > 0 {
                 parts.append("\(bytes(progress.bytes)) of \(bytes(expected))")
             } else if let expected = progress.expectedDocuments {
-                parts.append("\(progress.documents.formatted()) of \(expected.formatted()) \(expected == 1 ? "document" : "documents")")
+                parts.append("\(progress.documents.formatted()) of \(unit.count(expected))")
             } else if progress.documents > 0 {
-                parts.append("\(progress.documents.formatted()) \(progress.documents == 1 ? "document" : "documents")")
+                parts.append(unit.count(progress.documents))
             } else if progress.bytes > 0 {
                 parts.append(bytes(progress.bytes))
             } else {
@@ -153,9 +165,9 @@ final class OperationsModel {
             return parts.joined(separator: " · ")
         }
 
-        static func reportText(_ report: TransferReport) -> String {
+        static func reportText(_ report: TransferReport, unit: OperationUnit = .documents) -> String {
             var text = report.wasStopped ? "Stopped after \(report.documents.formatted())" : "Done: \(report.documents.formatted())"
-            text += report.documents == 1 ? " document" : " documents"
+            text += " " + (report.documents == 1 ? unit.singular : unit.plural)
             if !report.wasStopped { text += " in \(duration(report.duration))" }
             var extras: [String] = []
             if report.skipped > 0 { extras.append("\(report.skipped.formatted()) skipped") }
@@ -174,6 +186,21 @@ final class OperationsModel {
             if seconds < 60 { return String(format: "%.1f s", seconds) }
             return Duration.seconds(seconds.rounded()).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
         }
+    }
+}
+
+/// What an operation counts as it goes: MongoDB's documents, PostgreSQL's rows, a script's statements.
+nonisolated struct OperationUnit: Hashable, Sendable {
+    var singular: String
+    var plural: String
+
+    static let documents = OperationUnit(singular: "document", plural: "documents")
+    static let rows = OperationUnit(singular: "row", plural: "rows")
+    static let statements = OperationUnit(singular: "statement", plural: "statements")
+
+    /// "1 row", "1,204 rows".
+    func count(_ number: Int) -> String {
+        "\(number.formatted()) \(number == 1 ? singular : plural)"
     }
 }
 

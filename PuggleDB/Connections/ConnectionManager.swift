@@ -29,6 +29,7 @@ enum ConnectionManager {
             return
         }
         let state = ConnectionManagerState(app: app)
+        state.sourceWindow = window
         state.open(start, askingIn: nil)
         shownState = state
         let host = NSHostingController(rootView: ConnectionManagerView(state: state))
@@ -63,8 +64,10 @@ final class ConnectionManagerState {
     enum Page {
         case list
         case chooseKind
-        case pasteOrManual
+        /// A new connection's string, or setting it up by hand, for a kind of database.
+        case pasteOrManual(DatabaseKind)
         case editor(ConnectionEditorState)
+        case postgresEditor(PostgresConnectionEditorState)
     }
 
     let app: AppModel
@@ -74,6 +77,13 @@ final class ConnectionManagerState {
     var pastedString = ""
     var usesPastedString = true
     var pasteProblem: String?
+    /// The kind of database `pastedString` was pasted for.
+    private var pastedKind: DatabaseKind?
+    /// "Open in a new window": the connections made here get a window of their own. Off each time the Connection
+    /// Manager opens.
+    var opensInNewWindow = false
+    /// The window the Connection Manager shows over, which connections are made from (see `AppModel.connect`).
+    @ObservationIgnored weak var sourceWindow: NSWindow?
     var close: () -> Void = {}
 
     /// Goes to the page a request asked for. Leaving a connection whose changes aren't saved asks first, in `window`.
@@ -85,17 +95,16 @@ final class ConnectionManagerState {
         case .newConnection:
             next = .chooseKind
         case .connectionString(let text):
-            let draft = ConnectionDraft(connectionString: text, library: app.library) ?? ConnectionDraft(library: app.library)
-            next = .editor(ConnectionEditorState(app: app, draft: draft, isNew: true))
+            next = editorPage(forConnectionString: text)
         case .edit(let id):
             guard let saved = app.library[id] else { return }
-            next = .editor(ConnectionEditorState(app: app, draft: ConnectionDraft(saved: saved), isNew: false))
+            next = editorPage(for: saved)
         }
-        guard case .editor(let editor) = page, editor.hasChanges, let window else {
+        guard let editing = openEditor, editing.hasChanges, let window else {
             page = next
             return
         }
-        let name = editor.draft.profile.name.trimmingCharacters(in: .whitespaces)
+        let name = editing.name.trimmingCharacters(in: .whitespaces)
         let alert = NSAlert()
         alert.messageText = name.isEmpty ? "Discard the new connection’s settings?" : "Discard your changes to “\(name)”?"
         alert.informativeText = "Another connection was asked for while you were editing this one, and its changes aren’t saved."
@@ -110,6 +119,48 @@ final class ConnectionManagerState {
         self.app = app
     }
 
+    /// The editor showing, if one is: whether its settings changed, and the connection's name.
+    private var openEditor: (hasChanges: Bool, name: String)? {
+        switch page {
+        case .editor(let editor): (editor.hasChanges, editor.draft.profile.name)
+        case .postgresEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
+        case .list, .chooseKind, .pasteOrManual: nil
+        }
+    }
+
+    /// The editor for a saved connection: the one for its kind of database.
+    private func editorPage(for saved: SavedConnection) -> Page {
+        switch saved.settings {
+        case .mongoDB:
+            .editor(ConnectionEditorState(app: app, draft: ConnectionDraft(saved: saved), isNew: false))
+        case .postgreSQL:
+            .postgresEditor(PostgresConnectionEditorState(app: app, draft: PostgresConnectionDraft(saved: saved), isNew: false))
+        }
+    }
+
+    /// A new connection's editor, filled in from a connection string: PostgreSQL's for a PostgreSQL string, MongoDB's
+    /// otherwise. A string that can't be read leaves the editor blank.
+    private func editorPage(forConnectionString text: String) -> Page {
+        if Self.kind(ofConnectionString: text) == .postgreSQL {
+            let draft = (try? PostgresConnectionDraft(parsing: text, library: library)) ?? PostgresConnectionDraft()
+            return .postgresEditor(PostgresConnectionEditorState(app: app, draft: draft, isNew: true))
+        }
+        let draft = ConnectionDraft(connectionString: text, library: library) ?? ConnectionDraft(library: library)
+        return .editor(ConnectionEditorState(app: app, draft: draft, isNew: true))
+    }
+
+    /// After the editor: the saved connection selected in the list, or connected to (Save & Connect).
+    func finishEditing(_ saved: SavedConnection?, connect: Bool) {
+        if let saved {
+            selection = [saved.id]
+            if connect {
+                self.connect(saved.id)
+                return
+            }
+        }
+        page = .list
+    }
+
     var library: LibraryModel { app.library }
 
     /// Connections whose name or server has the filter text.
@@ -117,7 +168,7 @@ final class ConnectionManagerState {
         let text = filter.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty else { return true }
         return connection.name.localizedCaseInsensitiveContains(text)
-            || connection.mongoDB.endpoint.allHostsDescription.localizedCaseInsensitiveContains(text)
+            || connection.serverDescription.localizedCaseInsensitiveContains(text)
     }
 
     var matchCount: Int { library.connections.filter(matches).count }
@@ -125,19 +176,27 @@ final class ConnectionManagerState {
     func connectSelected() {
         let selected = library.connections.filter { selection.contains($0.id) }
         guard !selected.isEmpty else { return }
-        for connection in selected { app.workspace.connect(connection) }
-        close()
+        connect(selected)
     }
 
+    /// Connects to one connection: Connect on a row, and the editor's Save & Connect.
     func connect(_ id: ConnectionProfile.ID) {
         guard let connection = library[id] else { return }
-        app.workspace.connect(connection)
+        connect([connection])
+    }
+
+    /// Closes the Connection Manager, then opens the connections in the windows the app picks for them: a window of
+    /// their kind, a new one when "Open in a new window" is checked (see `WindowRouting`).
+    private func connect(_ connections: [SavedConnection]) {
+        let source = sourceWindow
+        let inNewWindow = opensInNewWindow
         close()
+        app.connect(connections, from: source, inNewWindow: inNewWindow)
     }
 
     func edit(_ id: ConnectionProfile.ID?) {
         guard let id = id ?? selection.first, let saved = library[id] else { return }
-        page = .editor(ConnectionEditorState(app: app, draft: ConnectionDraft(saved: saved), isNew: false))
+        page = editorPage(for: saved)
     }
 
     func duplicateSelected() {
@@ -158,7 +217,7 @@ final class ConnectionManagerState {
         alert.addButton(withTitle: "Cancel")
         Task {
             guard await CollectionTabModel.confirm(alert, over: window) else { return }
-            for connection in doomed { app.workspace.disconnect(connection.id) }
+            for connection in doomed { app.disconnect(connection.id) }
             await library.delete(doomed.map(\.id))
             selection = []
         }
@@ -185,36 +244,81 @@ final class ConnectionManagerState {
 
     /// Copies the selected connections' strings (without passwords) to the clipboard.
     func copyConnectionStrings() {
-        let strings = library.connections.filter { selection.contains($0.id) }.map { ConnectionString.format($0.mongoDB) }
+        let strings = library.connections.filter { selection.contains($0.id) }.map { connection in
+            switch connection.settings {
+            case .mongoDB(let profile): ConnectionString.format(profile)
+            case .postgreSQL(let profile): PostgresConnectionString.format(profile)
+            }
+        }
         guard !strings.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(strings.joined(separator: "\n"), forType: .string)
     }
 
-    /// A connection string from the clipboard, when there's one.
-    static var clipboardConnectionString: String? {
+    /// The kind of database a connection string is for, or nil when it isn't one: MongoDB's (`mongodb://`,
+    /// `mongodb+srv://`) or PostgreSQL's (a URI or key=value pairs).
+    static func kind(ofConnectionString text: String) -> DatabaseKind? {
+        if text.hasPrefix("mongodb://") || text.hasPrefix("mongodb+srv://") { return .mongoDB }
+        if !text.isEmpty, PostgresConnectionString.looksLikeConnectionString(text) { return .postgreSQL }
+        return nil
+    }
+
+    /// A connection string from the clipboard, of either kind, when there's one.
+    static var clipboardConnectionString: String? { clipboardConnection?.text }
+
+    /// The clipboard's connection string and the kind of database it's for, when it holds one.
+    static var clipboardConnection: (text: String, kind: DatabaseKind)? {
         let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return text.hasPrefix("mongodb://") || text.hasPrefix("mongodb+srv://") ? text : nil
+        return kind(ofConnectionString: text).map { (text, $0) }
     }
 
     func importFromClipboard() {
         guard let text = Self.clipboardConnectionString else { return }
-        page = .editor(ConnectionEditorState(app: app, draft: ConnectionDraft(connectionString: text, library: library)
-            ?? ConnectionDraft(library: library), isNew: true))
+        page = editorPage(forConnectionString: text)
     }
 
-    /// The pasted string (or a blank connection) in the editor.
-    func continueFromPaste() {
-        if usesPastedString {
-            let text = pastedString.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// The page for pasting a new connection's string, or setting it up by hand. What was pasted for another kind of
+    /// database is cleared.
+    func choosePasteOrManual(_ kind: DatabaseKind) {
+        if pastedKind != kind {
+            pastedString = ""
+            usesPastedString = true
+            pasteProblem = nil
+            pastedKind = kind
+        }
+        page = .pasteOrManual(kind)
+    }
+
+    /// The pasted string (or a blank connection) in the editor for its kind of database.
+    func continueFromPaste(_ kind: DatabaseKind) {
+        let text = pastedString.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch kind {
+        case .postgreSQL:
+            guard usesPastedString else {
+                page = .postgresEditor(PostgresConnectionEditorState(app: app, draft: PostgresConnectionDraft(), isNew: true))
+                return
+            }
+            do {
+                let draft = try PostgresConnectionDraft(parsing: text, library: library)
+                page = .postgresEditor(PostgresConnectionEditorState(app: app, draft: draft, isNew: true))
+            } catch {
+                pasteProblem = Self.kind(ofConnectionString: text) == .mongoDB
+                    ? "That’s a MongoDB connection string. To use it, go Back and choose MongoDB."
+                    : (error as? LocalizedError)?.errorDescription ?? "That isn’t a connection string PuggleDB can read."
+            }
+        default:
+            guard usesPastedString else {
+                page = .editor(ConnectionEditorState(app: app, draft: ConnectionDraft(library: library), isNew: true))
+                return
+            }
             do {
                 let draft = try ConnectionDraft(parsing: text, library: library)
                 page = .editor(ConnectionEditorState(app: app, draft: draft, isNew: true))
             } catch {
-                pasteProblem = (error as? LocalizedError)?.errorDescription ?? "That isn’t a connection string PuggleDB can read."
+                pasteProblem = Self.kind(ofConnectionString: text) == .postgreSQL
+                    ? "That’s a PostgreSQL connection string. To use it, go Back and choose PostgreSQL."
+                    : (error as? LocalizedError)?.errorDescription ?? "That isn’t a connection string PuggleDB can read."
             }
-        } else {
-            page = .editor(ConnectionEditorState(app: app, draft: ConnectionDraft(library: library), isNew: true))
         }
     }
 
@@ -232,19 +336,12 @@ private struct ConnectionManagerView: View {
                 ConnectionListPage(state: state)
             case .chooseKind:
                 ChooseKindPage(state: state)
-            case .pasteOrManual:
-                PasteOrManualPage(state: state)
+            case .pasteOrManual(let kind):
+                PasteOrManualPage(state: state, kind: kind)
             case .editor(let editor):
-                ConnectionEditorView(editor: editor) { saved, connect in
-                    if let saved {
-                        state.selection = [saved.id]
-                        if connect {
-                            state.connect(saved.id)
-                            return
-                        }
-                    }
-                    state.page = .list
-                }
+                ConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
+            case .postgresEditor(let editor):
+                PostgresConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
             }
         }
     }
@@ -268,7 +365,7 @@ private struct ConnectionListPage: View {
             }
             if state.library.connections.isEmpty && state.library.folders.isEmpty {
                 EmptyStateView(symbol: "powerplug", title: "No Connections Yet",
-                               message: "Make a connection to a MongoDB server: paste its connection string, or fill in its settings.",
+                               message: "Make a connection to a MongoDB or PostgreSQL server: paste its connection string, or fill in its settings.",
                                buttonTitle: "New Connection…") { state.page = .chooseKind }
             } else {
                 ConnectionTable(state: state)
@@ -349,6 +446,10 @@ private struct ConnectionListPage: View {
                                                    set: { state.app.settings.showsConnectionManagerAtLaunch = $0 }))
                 .toggleStyle(.checkbox)
             Spacer()
+            Toggle("Open in a new window", isOn: $state.opensInNewWindow)
+                .toggleStyle(.checkbox)
+                .help("Open the connection in a window of its own, rather than in this one")
+                .padding(.trailing, 6)
             Button("Close") { state.close() }
                 .keyboardShortcut(.cancelAction)
             Button("Connect") { state.connectSelected() }
@@ -419,7 +520,8 @@ private struct ConnectionTable: View {
                     }
                 }
             } primaryAction: { ids in
-                if let id = ids.first { state.connect(id) }
+                guard let id = ids.first else { return }
+                state.connect(id)
             }
         }
     }
@@ -432,7 +534,7 @@ private struct ConnectionTable: View {
         Task {
             for id in ids {
                 guard var saved = state.library[id] else { continue }
-                saved.mongoDB.color = color
+                saved.color = color
                 try? await state.library.save(saved, secrets: nil)
             }
         }
@@ -503,36 +605,36 @@ private struct ConnectionRow: View {
     let connection: SavedConnection
     let state: ConnectionManagerState
 
-    private var profile: ConnectionProfile { connection.mongoDB }
-
     var body: some View {
         HStack(spacing: 0) {
             HStack(spacing: 7) {
-                ColorDot(color: Theme.connectionColor(profile.color), size: 9)
-                Text(connection.name.isEmpty ? profile.endpoint.suggestedConnectionName : connection.name)
+                ColorDot(color: Theme.connectionColor(connection.color), size: 9)
+                DatabaseLogo(kind: connection.kind, size: 18)
+                    .help(connection.kind.displayName)
+                Text(connection.displayName)
                     .font(.db(13))
                     .lineLimit(1)
-                if profile.isReadOnly {
+                if connection.isReadOnly {
                     Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(Theme.textTertiary)
                         .accessibilityLabel("read-only")
                 }
-                if state.app.workspace.connection(connection.id) != nil {
+                if state.app.isConnected(connection.id) {
                     Text("Connected").font(.db(10, .medium)).foregroundStyle(Theme.success)
                 }
             }
             .frame(minWidth: 220, maxWidth: .infinity, alignment: .leading)
-            Text(profile.endpoint.hostsDescription)
+            Text(Self.hosts(connection))
                 .font(.code(11.5))
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
                 .frame(width: 230, alignment: .leading)
-                .help(profile.endpoint.allHostsDescription)
-            Text(Self.security(profile))
+                .help(connection.serverDescription)
+            Text(Self.security(connection))
                 .font(.db(11.5))
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
                 .frame(width: 170, alignment: .leading)
-            Text(profile.lastConnectedAt.map { Self.relative($0) } ?? "Never")
+            Text(connection.lastConnectedAt.map { Self.relative($0) } ?? "Never")
                 .font(.db(11.5))
                 .foregroundStyle(Theme.textSecondary)
                 .frame(width: 130, alignment: .leading)
@@ -540,15 +642,29 @@ private struct ConnectionRow: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// "[TLS] root @ admin", "None".
-    static func security(_ profile: ConnectionProfile) -> String {
+    /// The servers, short: "cluster0.example.net", "db.example.com:5432".
+    static func hosts(_ connection: SavedConnection) -> String {
+        switch connection.settings {
+        case .mongoDB(let profile): profile.endpoint.hostsDescription
+        case .postgreSQL(let profile): profile.serverDescription
+        }
+    }
+
+    /// "[TLS] root @ admin", "None"; for PostgreSQL, "[TLS] postgres @ shop".
+    static func security(_ connection: SavedConnection) -> String {
         var parts: [String] = []
-        if profile.usesTLS { parts.append("[TLS]") }
-        if profile.auth.requiresCredentials {
-            let user = profile.auth.username.isEmpty ? "certificate" : profile.auth.username
-            parts.append("\(user) @ \(profile.auth.resolvedSource(defaultDatabase: profile.defaultDatabase))")
-        } else {
-            parts.append("None")
+        switch connection.settings {
+        case .mongoDB(let profile):
+            if profile.usesTLS { parts.append("[TLS]") }
+            if profile.auth.requiresCredentials {
+                let user = profile.auth.username.isEmpty ? "certificate" : profile.auth.username
+                parts.append("\(user) @ \(profile.auth.resolvedSource(defaultDatabase: profile.defaultDatabase))")
+            } else {
+                parts.append("None")
+            }
+        case .postgreSQL(let profile):
+            if profile.sslMode.requiresTLS { parts.append("[TLS]") }
+            parts.append((profile.username.isEmpty ? "(no user)" : profile.username) + " @ " + profile.initialDatabase)
         }
         return parts.joined(separator: " ")
     }
@@ -593,8 +709,8 @@ private struct ChooseKindPage: View {
     private func choose(_ kind: DatabaseKind) {
         guard kind.isSupported else { return }
         switch kind {
-        case .mongoDB: state.page = .pasteOrManual
-        case .mySQL, .postgreSQL, .sqlite, .sqlServer, .azureSQL, .auroraMySQL, .redis: break
+        case .mongoDB, .postgreSQL: state.choosePasteOrManual(kind)
+        case .mySQL, .sqlite, .sqlServer, .azureSQL, .auroraMySQL, .redis: break
         }
     }
 }
@@ -661,14 +777,16 @@ private struct KindTile: View {
     }
 }
 
-/// Paste a connection string (standard or SRV), or set the connection up by hand.
+/// Paste a connection string, or set the connection up by hand: for MongoDB a standard or SRV string, for PostgreSQL a
+/// URI or key=value pairs.
 private struct PasteOrManualPage: View {
     @Bindable var state: ConnectionManagerState
+    let kind: DatabaseKind
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("New MongoDB Connection").font(.db(17, .bold))
-            Text("If you have a connection string (standard or SRV), paste it here and PuggleDB fills in the connection’s settings for you.")
+            Text("New \(kind.displayName) Connection").font(.db(17, .bold))
+            Text(explanation)
                 .font(.db(12.5))
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -678,7 +796,7 @@ private struct PasteOrManualPage: View {
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
-            TextField("mongodb+srv://user@cluster0.example.net/", text: $state.pastedString, axis: .vertical)
+            TextField(placeholder, text: $state.pastedString, axis: .vertical)
                 .font(.code(12))
                 .lineLimit(3...6)
                 .textFieldStyle(.roundedBorder)
@@ -692,7 +810,7 @@ private struct PasteOrManualPage: View {
                 Spacer()
                 Button("Cancel") { state.page = .list }
                     .keyboardShortcut(.cancelAction)
-                Button("Next") { state.continueFromPaste() }
+                Button("Next") { state.continueFromPaste(kind) }
                     .keyboardShortcut(.defaultAction)
                     .disabled(state.usesPastedString && state.pastedString.trimmingCharacters(in: .whitespaces).isEmpty)
             }
@@ -700,10 +818,20 @@ private struct PasteOrManualPage: View {
         .padding(22)
         .frame(width: 560)
         .onAppear {
-            if state.pastedString.isEmpty, let clipboard = ConnectionManagerState.clipboardConnectionString {
-                state.pastedString = clipboard
+            // A string of this kind on the clipboard fills the field.
+            if state.pastedString.isEmpty, let clipboard = ConnectionManagerState.clipboardConnection, clipboard.kind == kind {
+                state.pastedString = clipboard.text
             }
         }
+    }
+
+    private var explanation: String {
+        let forms = kind == .postgreSQL ? "a postgresql:// URI or key=value pairs" : "standard or SRV"
+        return "If you have a connection string (\(forms)), paste it here and PuggleDB fills in the connection’s settings for you."
+    }
+
+    private var placeholder: String {
+        kind == .postgreSQL ? "postgresql://user@db.example.com:5432/postgres" : "mongodb+srv://user@cluster0.example.net/"
     }
 }
 

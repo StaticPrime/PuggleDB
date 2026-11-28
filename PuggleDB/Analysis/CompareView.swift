@@ -152,12 +152,12 @@ struct CollectionChooser: View {
     @State private var database = ""
     @State private var collection = ""
 
-    private var connection: OpenConnection? { connectionID.flatMap { app.workspace.connection($0) } }
+    private var connection: OpenConnection? { connectionID.flatMap { app.openConnection($0) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Picker("Connection", selection: $connectionID) {
-                ForEach(app.workspace.connections.filter { $0.session != nil }) { connection in
+                ForEach(app.mongoConnections.filter { $0.session != nil }) { connection in
                     Text(connection.name).tag(Optional(connection.id))
                 }
             }
@@ -188,7 +188,7 @@ struct CollectionChooser: View {
         .padding(14)
         .frame(width: 340)
         .onAppear {
-            connectionID = side?.connectionID ?? app.workspace.connections.first { $0.session != nil }?.id
+            connectionID = side?.connectionID ?? app.mongoConnections.first { $0.session != nil }?.id
             database = side?.namespace.database ?? ""
             collection = side?.namespace.collection ?? ""
         }

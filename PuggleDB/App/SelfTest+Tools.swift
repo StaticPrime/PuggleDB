@@ -7,8 +7,7 @@ import PuggleDBKit
 /// (`selftest_…`), dropped at the end, and close the tabs they open.
 extension SelfTest {
     static func checkTools(app: AppModel, open: OpenConnection, window: NSWindow) async {
-        guard let session = open.session else { return }
-        let workspace = app.workspace
+        guard let session = open.session, let workspace = open.workspace else { return }
         let tabsBefore = Set(workspace.tabs.map(\.id))
         let customers = CollectionNamespace(database: "shop", collection: "customers")
         let imported = CollectionNamespace(database: "shop", collection: "selftest_import")

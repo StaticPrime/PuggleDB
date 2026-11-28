@@ -9,7 +9,6 @@ extension MainWindowController {
 
     /// The connection, database and collection the commands act on: the tree's selection, else the selected tab's.
     var target: (connection: OpenConnection, database: String?, namespace: CollectionNamespace?)? {
-        let workspace = app.workspace
         if let selection = workspace.treeSelection, let connection = workspace.connection(selection.connectionID) {
             return (connection, selection.database, selection.namespace)
         }
@@ -65,7 +64,7 @@ extension MainWindowController {
                     target.connection.addDatabaseNode(database)
                     await target.connection.loadDatabases()
                     await target.connection.database(database)?.loadCollections()
-                    self?.app.workspace.treeSelection = .database(target.connection.id, database)
+                    self?.workspace.treeSelection = .database(target.connection.id, database)
                 } catch {
                     self?.alert("The database couldn’t be added.", OpenConnection.message(error))
                 }
@@ -81,7 +80,7 @@ extension MainWindowController {
             Task {
                 do {
                     try await session.dropDatabase(database)
-                    self?.app.workspace.closeTabs { $0.connectionID == target.connection.id && $0.database == database }
+                    self?.workspace.closeTabs { $0.connectionID == target.connection.id && $0.database == database }
                     target.connection.removeDatabaseNode(database)
                     await target.connection.loadDatabases()
                 } catch {
@@ -114,7 +113,7 @@ extension MainWindowController {
                     let namespace = CollectionNamespace(database: database, collection: name)
                     try await session.createCollection(namespace, options: [:])
                     await target.connection.database(database)?.loadCollections()
-                    self?.app.workspace.treeSelection = .collection(target.connection.id, namespace)
+                    self?.workspace.treeSelection = .collection(target.connection.id, namespace)
                 } catch {
                     self?.alert("The collection couldn’t be added.", OpenConnection.message(error))
                 }
@@ -155,9 +154,9 @@ extension MainWindowController {
             Task {
                 do {
                     try await session.renameCollection(namespace, to: name, dropTarget: false)
-                    self?.app.workspace.closeTabs { $0.connectionID == target.connection.id && $0.namespace == namespace }
+                    self?.workspace.closeTabs { $0.connectionID == target.connection.id && $0.namespace == namespace }
                     await target.connection.database(namespace.database)?.loadCollections()
-                    self?.app.workspace.treeSelection = .collection(target.connection.id, CollectionNamespace(database: namespace.database, collection: name))
+                    self?.workspace.treeSelection = .collection(target.connection.id, CollectionNamespace(database: namespace.database, collection: name))
                 } catch {
                     self?.alert("The collection couldn’t be renamed.", OpenConnection.message(error))
                 }
@@ -173,7 +172,7 @@ extension MainWindowController {
             Task {
                 do {
                     let result = try await session.delete([DeleteStatement(filter: [:], limit: .all)], in: namespace, options: WriteOptions())
-                    self?.app.workspace.tabs.compactMap(\.collection).filter { $0.namespace == namespace && $0.connection.id == target.connection.id }
+                    self?.workspace.tabs.compactMap(\.collection).filter { $0.namespace == namespace && $0.connection.id == target.connection.id }
                         .forEach { $0.refresh() }
                     self?.alert("\(result.deleted.formatted()) \(result.deleted == 1 ? "document was" : "documents were") deleted.", nil, style: .informational)
                 } catch {
@@ -191,9 +190,9 @@ extension MainWindowController {
             Task {
                 do {
                     try await session.dropCollection(namespace)
-                    self?.app.workspace.closeTabs { $0.connectionID == target.connection.id && $0.namespace == namespace }
+                    self?.workspace.closeTabs { $0.connectionID == target.connection.id && $0.namespace == namespace }
                     await target.connection.database(namespace.database)?.loadCollections()
-                    self?.app.workspace.treeSelection = .database(target.connection.id, namespace.database)
+                    self?.workspace.treeSelection = .database(target.connection.id, namespace.database)
                 } catch {
                     self?.alert("The collection couldn’t be dropped.", OpenConnection.message(error))
                 }
@@ -203,14 +202,14 @@ extension MainWindowController {
 
     @objc func insertDocumentIntoSelectedCollection(_ sender: Any?) {
         guard let target, let namespace = target.namespace else { return }
-        let model = app.workspace.openCollection(namespace, in: target.connection, reuse: true)
+        let model = workspace.openCollection(namespace, in: target.connection, reuse: true)
         model?.requestInsert()
     }
 
     /// Opens the Index Manager on the collection.
     @objc func showIndexes(_ sender: Any?) {
         guard let target, let namespace = target.namespace, session(target.connection) != nil else { return }
-        app.workspace.openIndexes(namespace, in: target.connection)
+        workspace.openIndexes(namespace, in: target.connection)
     }
 
     @objc func showCollectionStatistics(_ sender: Any?) {
@@ -257,78 +256,6 @@ extension MainWindowController {
     @objc func showDeleteDialog(_ sender: Any?) {
         guard let model = selectedCollection, !model.isReadOnly else { return }
         UpdateDialog.show(.delete, model: model, over: window)
-    }
-
-    @objc func showKeyboardShortcuts(_ sender: Any?) {
-        KeyboardShortcutsSheet.show(over: window)
-    }
-
-    // MARK: Asking
-
-    func alert(_ title: String, _ message: String?, style: NSAlert.Style = .warning) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message ?? ""
-        alert.alertStyle = style
-        if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
-    }
-
-    /// Asks for one or more values in a sheet; `completion` gets them in order when the action button is clicked.
-    func prompt(_ title: String, _ message: String, fields: [(String, String)], action: String,
-                completion: @escaping ([String]) -> Void) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 6
-        var textFields: [NSTextField] = []
-        for (label, value) in fields {
-            let caption = NSTextField(labelWithString: label + ":")
-            caption.font = .systemFont(ofSize: 11)
-            let field = NSTextField(string: value)
-            field.placeholderString = label
-            field.font = label == "Pipeline" ? Theme.codeFont(12) : .systemFont(ofSize: 13)
-            field.translatesAutoresizingMaskIntoConstraints = false
-            field.widthAnchor.constraint(equalToConstant: 300).isActive = true
-            stack.addArrangedSubview(caption)
-            stack.addArrangedSubview(field)
-            textFields.append(field)
-        }
-        stack.frame = NSRect(x: 0, y: 0, width: 300, height: CGFloat(fields.count) * 46)
-        alert.accessoryView = stack
-        alert.addButton(withTitle: action)
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = textFields.first
-        let finish: (NSApplication.ModalResponse) -> Void = { response in
-            if response == .alertFirstButtonReturn { completion(textFields.map(\.stringValue)) }
-        }
-        if let window { alert.beginSheetModal(for: window, completionHandler: finish) } else { finish(alert.runModal()) }
-    }
-
-    /// Asks before something that can't be undone: the action button only works once the name is typed.
-    func confirmByTyping(title: String, message: String, name: String, action: String, perform: @escaping () -> Void) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message
-        alert.alertStyle = .critical
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
-        field.placeholderString = name
-        alert.accessoryView = field
-        let button = alert.addButton(withTitle: action)
-        button.hasDestructiveAction = true
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = field
-        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard response == .alertFirstButtonReturn else { return }
-            guard field.stringValue == name else {
-                self?.alert("Nothing was changed.", "The name typed wasn’t “\(name)”.", style: .informational)
-                return
-            }
-            perform()
-        }
-        if let window { alert.beginSheetModal(for: window, completionHandler: finish) } else { finish(alert.runModal()) }
     }
 }
 

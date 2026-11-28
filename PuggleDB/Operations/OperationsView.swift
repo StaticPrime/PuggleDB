@@ -8,6 +8,8 @@ final class OperationsToolbarItem: NSToolbarItem {
     private let model: OperationsModel
     private let popover = NSPopover()
     private var lastReveal = 0
+    /// Whether a job that starts shows the popover from this item: with several windows open, only the frontmost's does.
+    var revealsHere: () -> Bool = { true }
 
     init(identifier: NSToolbarItem.Identifier, model: OperationsModel) {
         self.model = model
@@ -35,7 +37,7 @@ final class OperationsToolbarItem: NSToolbarItem {
                 guard let self else { return }
                 if model.revealRequest != lastReveal {
                     lastReveal = model.revealRequest
-                    showPopover()
+                    if revealsHere() { showPopover() }
                 }
                 followReveals()
             }
@@ -188,7 +190,7 @@ private struct OperationRow: View {
                 if let report = operation.report, !report.issues.isEmpty || report.parts.count > 1 {
                     Button(report.issues.isEmpty ? "Show Details…" : "Show \(report.failed + report.skipped > 0 ? "Issues" : "Details")…") {
                         close()
-                        TransferReportSheet.show(report, title: operation.title)
+                        TransferReportSheet.show(report, title: operation.title, unit: operation.unit)
                     }
                     .buttonStyle(.link)
                     .font(.db(11))
@@ -260,15 +262,15 @@ enum OperationsWindow {
 /// What a finished job did, in full: its numbers, each collection's, and every issue it kept.
 @MainActor
 enum TransferReportSheet {
-    static func show(_ report: TransferReport, title: String) {
+    static func show(_ report: TransferReport, title: String, unit: OperationUnit = .documents) {
         let closer = SheetCloser()
-        let host = NSHostingController(rootView: TransferReportView(report: report, title: title, closer: closer))
+        let host = NSHostingController(rootView: TransferReportView(report: report, title: title, unit: unit, closer: closer))
         let window = NSWindow(contentViewController: host)
         window.title = title
         window.styleMask = [.titled, .closable, .resizable]
         window.setContentSize(NSSize(width: 560, height: 460))
         closer.window = window
-        let parent = NSApp.windows.first { $0.windowController is MainWindowController }
+        let parent = DatabaseWindowController.frontmost?.window
         if let parent { parent.beginSheet(window) } else { window.center(); window.makeKeyAndOrderFront(nil) }
     }
 }
@@ -276,19 +278,20 @@ enum TransferReportSheet {
 private struct TransferReportView: View {
     let report: TransferReport
     let title: String
+    let unit: OperationUnit
     let closer: SheetCloser
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(title).font(.db(15, .semibold))
-                Text(OperationsModel.Operation.reportText(report)).font(.db(12)).foregroundStyle(Theme.textSecondary)
+                Text(OperationsModel.Operation.reportText(report, unit: unit)).font(.db(12)).foregroundStyle(Theme.textSecondary)
             }
             .padding(16)
             Divider()
             List {
                 if report.parts.count > 1 {
-                    Section("Collections") {
+                    Section(unit == .documents ? "Collections" : "Tables") {
                         ForEach(Array(report.parts.enumerated()), id: \.offset) { _, part in
                             HStack {
                                 Text(part.name).font(.db(12))
@@ -327,14 +330,14 @@ private struct TransferReportView: View {
     }
 
     private func partText(_ part: TransferReport.Part) -> String {
-        var text = "\(part.documents.formatted()) \(part.documents == 1 ? "document" : "documents")"
+        var text = unit.count(part.documents)
         if part.skipped > 0 { text += ", \(part.skipped.formatted()) skipped" }
         if part.failed > 0 { text += ", \(part.failed.formatted()) failed" }
         return text
     }
 
     private var text: String {
-        var lines = [title, OperationsModel.Operation.reportText(report)]
+        var lines = [title, OperationsModel.Operation.reportText(report, unit: unit)]
         for part in report.parts where report.parts.count > 1 { lines.append("\(part.name): \(partText(part))") }
         for issue in report.issues { lines.append("\(issue.location): \(issue.message)") }
         return lines.joined(separator: "\n")

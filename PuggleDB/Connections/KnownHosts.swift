@@ -107,7 +107,7 @@ private final class HostKeyPrompt {
     /// Whether the person trusts the key: false when they cancel or the question is taken away.
     func answer() async -> Bool {
         guard !isDismissed else { return false }
-        var window = NSApp.windows.first { $0.windowController is MainWindowController }
+        var window = DatabaseWindowController.frontmost?.window
         while let sheet = window?.attachedSheet { window = sheet }
         if let window, window.isVisible, !window.isMiniaturized {
             parent = window

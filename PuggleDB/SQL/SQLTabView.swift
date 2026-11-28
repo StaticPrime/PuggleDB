@@ -82,17 +82,17 @@ struct SQLTabView: View {
         let namespace = CollectionNamespace(database: model.database, collection: translation.collection)
         switch translation.query {
         case .find(let spec):
-            app.workspace.openAggregation(namespace, in: model.connection, query: AggregationQuery(find: spec))
+            model.connection.workspace?.openAggregation(namespace, in: model.connection, query: AggregationQuery(find: spec))
         case .aggregate(let pipeline, let options):
-            app.workspace.openAggregation(namespace, in: model.connection,
-                                          query: AggregationQuery(stages: pipeline.map(PipelineStage.init(document:)), options: options))
+            model.connection.workspace?.openAggregation(namespace, in: model.connection,
+                                                        query: AggregationQuery(stages: pipeline.map(PipelineStage.init(document:)), options: options))
         }
     }
 
     private func openInShell() {
         guard let translation = model.translation else { return }
         let code = QueryCode.generate(translation.queryCodeInput(database: model.database), language: .shell)
-        app.workspace.openShell(in: model.connection, database: model.database, script: code)
+        model.connection.workspace?.openShell(in: model.connection, database: model.database, script: code)
     }
 }
 

@@ -29,7 +29,6 @@ extension MainWindowController {
 
     /// The bucket the tree has selected, or the selected GridFS tab's.
     private var selectedBucket: (connection: OpenConnection, database: String, bucket: String)? {
-        let workspace = app.workspace
         if let selection = workspace.treeSelection, case .bucket(let id, let database, let bucket) = selection,
            let connection = workspace.connection(id), connection.session != nil {
             return (connection, database, bucket)
@@ -44,18 +43,18 @@ extension MainWindowController {
 
     @objc func manageUsers(_ sender: Any?) {
         guard let target, let database = target.database else { return }
-        app.workspace.openUsers(database, in: target.connection)
+        workspace.openUsers(database, in: target.connection)
     }
 
     @objc func manageRoles(_ sender: Any?) {
         guard let target, let database = target.database else { return }
-        app.workspace.openRoles(database, in: target.connection)
+        workspace.openRoles(database, in: target.connection)
     }
 
     /// Add Index… from the tree: the Index Manager with its Add Index sheet open.
     @objc func addIndexToSelectedCollection(_ sender: Any?) {
         guard let target, let namespace = target.namespace, !target.connection.isReadOnly else { return }
-        app.workspace.openIndexes(namespace, in: target.connection)?.add()
+        workspace.openIndexes(namespace, in: target.connection)?.add()
     }
 
     // MARK: Validation
@@ -69,27 +68,27 @@ extension MainWindowController {
 
     @objc func showServerStatus(_ sender: Any?) {
         guard let connection = selectedConnection else { return }
-        app.workspace.openServerStatus(in: connection)
+        workspace.openServerStatus(in: connection)
     }
 
     /// Current Operations, limited to the selected database or collection when there is one.
     @objc func showCurrentOperations(_ sender: Any?) {
         guard let connection = selectedConnection else { return }
-        let selection = app.workspace.treeSelection
+        let selection = workspace.treeSelection
         let namespace = selection?.namespace?.description ?? selection?.database
-        app.workspace.openServerStatus(in: connection, pane: .operations, namespace: namespace)
+        workspace.openServerStatus(in: connection, pane: .operations, namespace: namespace)
     }
 
     // MARK: GridFS
 
     @objc func openGridFSBucket(_ sender: Any?) {
         guard let bucket = selectedBucket else { return }
-        app.workspace.openGridFS(bucket.bucket, database: bucket.database, in: bucket.connection)
+        workspace.openGridFS(bucket.bucket, database: bucket.database, in: bucket.connection)
     }
 
     @objc func uploadFilesToBucket(_ sender: Any?) {
         guard let bucket = selectedBucket else { return }
-        app.workspace.openGridFS(bucket.bucket, database: bucket.database, in: bucket.connection)?.chooseFilesToUpload()
+        workspace.openGridFS(bucket.bucket, database: bucket.database, in: bucket.connection)?.chooseFilesToUpload()
     }
 
     @objc func addGridFSBucket(_ sender: Any?) {
@@ -103,8 +102,8 @@ extension MainWindowController {
                 do {
                     _ = try await GridFSBucket.create(named: name, in: database, session: session)
                     await connection.database(database)?.loadCollections()
-                    self?.app.workspace.treeSelection = .bucket(connection.id, database, name)
-                    self?.app.workspace.openGridFS(name, database: database, in: connection)
+                    self?.workspace.treeSelection = .bucket(connection.id, database, name)
+                    self?.workspace.openGridFS(name, database: database, in: connection)
                 } catch {
                     self?.alert("The bucket couldn’t be added.", OpenConnection.message(error))
                 }
@@ -120,12 +119,12 @@ extension MainWindowController {
             Task {
                 do {
                     try await GridFSBucket(session: session, database: bucket.database, name: bucket.bucket).drop()
-                    self?.app.workspace.closeTabs {
+                    self?.workspace.closeTabs {
                         $0.gridFS.map { $0.bucket.name == bucket.bucket && $0.bucket.database == bucket.database } == true
                             && $0.connectionID == bucket.connection.id
                     }
                     await bucket.connection.database(bucket.database)?.loadCollections()
-                    self?.app.workspace.treeSelection = .database(bucket.connection.id, bucket.database)
+                    self?.workspace.treeSelection = .database(bucket.connection.id, bucket.database)
                 } catch {
                     self?.alert("The bucket couldn’t be dropped.", OpenConnection.message(error))
                 }

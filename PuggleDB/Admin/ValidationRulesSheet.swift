@@ -152,7 +152,7 @@ final class ValidationRulesState {
     /// Opens the documents that fail the rules in a collection tab.
     func showFailing() {
         guard case .success(let rules) = rules() else { return }
-        let model = app.workspace.openCollection(namespace, in: connection)
+        let model = connection.workspace?.openCollection(namespace, in: connection)
         model?.query = QueryText(filter: ShellSyntax.format(.document(rules.failingFilter)))
         model?.run()
         closer.close()

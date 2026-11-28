@@ -8,7 +8,7 @@ enum KeyboardShortcutsSheet {
     static let groups: [(String, [(String, String)])] = [
         ("Connections", [
             ("Connection Manager", "⌘N"), ("New Connection", "⇧⌘N"), ("Disconnect", "⌃⌥D"), ("Open the selected collection", "Return or ⌘T"),
-            ("Open the aggregation editor", "⇧⌘A"), ("Open a shell", "⌘L"), ("Open SQL", "⇧⌘L"),
+            ("Open the aggregation editor", "⇧⌘A"), ("Open a shell", "⌘L"), ("Open SQL", "⇧⌘L"), ("New SQL console (PostgreSQL)", "⌥⌘N"),
             ("Copy the selected collection or database (in the tree)", "⌘C"), ("Paste collections into the selected database", "⌘V"),
         ]),
         ("Moving data", [
@@ -23,6 +23,17 @@ enum KeyboardShortcutsSheet {
         ("Shell and aggregation editor", [
             ("Run the statement at the cursor, or the selection / Run the pipeline", "⌘↩"), ("Run the whole script", "⇧⌘↩"),
             ("Completions in the shell", "⌃Space or Esc"), ("Stop", "⌘."),
+        ]),
+        ("PostgreSQL console", [
+            ("Run the statement at the cursor, or the selection", "⌘↩"), ("Run All, stopping at the first error", "⇧⌘↩"), ("Stop", "⌘."),
+            ("Explain / Explain Analyze", "⇧⌘E / ⌥⇧⌘E"), ("Format SQL", "⌥⇧⌘F"), ("Comment or uncomment lines", "⌥⌘/"),
+            ("Commit / roll back the transaction", "⌥⌘↩ / ⌥⌘."), ("Completions", "⌃Space or Esc"),
+        ]),
+        ("PostgreSQL tables", [
+            ("Run the query", "⌘↩, or Return in the filter bar"), ("Edit a cell", "Return, double-click, or start typing"),
+            ("Open a value in the value editor", "⌥↩"), ("Move between cells / back to whole rows", "← → / Esc"),
+            ("Add Row / Duplicate Row", "⌘D / ⇧⌘D"), ("Delete Rows", "Delete"), ("Submit Changes", "⇧⌘S"),
+            ("Table View / Record View", "⌥⌘2 / ⌥⌘4"),
         ]),
         ("Queries", [
             ("Run Query", "⌘↩, or Return in the query bar"), ("Refresh", "⌘R"), ("Stop", "⌘."), ("Explain", "⇧⌘E"),

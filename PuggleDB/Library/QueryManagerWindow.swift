@@ -58,7 +58,7 @@ final class QueryManagerState {
     }
 
     func load(_ query: SavedQuery) {
-        if let problem = app.workspace.load(query) {
+        if let problem = app.load(query) {
             let alert = NSAlert()
             alert.messageText = "“\(query.name)” couldn’t be opened."
             alert.informativeText = problem
@@ -261,6 +261,7 @@ private struct QueryList: View {
         case .aggregation: "square.stack.3d.up"
         case .script: "terminal"
         case .sql: "text.word.spacing"
+        case .postgreSQL: "tablecells"
         }
     }
 }

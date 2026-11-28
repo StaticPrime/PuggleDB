@@ -2,10 +2,14 @@ import AppKit
 import PuggleDBKit
 
 /// Builds the menu bar: PuggleDB, File, Edit, View, Connection, Collection, Document, Query, Window and Help.
-/// Commands travel the responder chain: the results views answer the editing ones (Copy Value, Delete…), and the main
-/// window answers the rest, acting on the selected tab or what the connection tree has selected.
+/// Commands travel the responder chain: the results views answer the editing ones (Copy Value, Delete…), and the key
+/// window answers the rest, acting on the selected tab or what its sidebar has selected. A MongoDB window
+/// (`MainWindowController`) and a PostgreSQL one (`PostgresWindowController`) answer the commands they share under
+/// the same selectors (`DatabaseWindowController` has the ones every window has); a command only one kind answers is
+/// disabled in the other's windows.
 enum MenuBuilder {
     typealias W = MainWindowController
+    typealias P = PostgresWindowController
 
     static func item(_ title: String, _ action: Selector?, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command,
                      symbol: String? = nil) -> NSMenuItem {
@@ -87,12 +91,15 @@ enum MenuBuilder {
             item("Open Aggregation Editor", #selector(W.openAggregationEditor(_:)), "a", [.command, .shift]),
             item("Open Shell", #selector(W.openShell(_:)), "l"),
             item("Open SQL", #selector(W.openSQL(_:)), "l", [.command, .shift]),
+            item("New Console", #selector(P.newConsole(_:)), "n", [.command, .option]),
             .separator(),
             item("Save Query…", #selector(W.saveQuery(_:)), "s"),
             item("Saved Queries…", #selector(W.showSavedQueries(_:)), "o"),
             .separator(),
             item("Import…", #selector(W.importDocuments(_:)), "i", [.command, .shift]),
             item("Export…", #selector(W.exportDocuments(_:)), "x", [.command, .shift]),
+            item("Dump to SQL File…", #selector(P.dumpToSQLFile(_:))),
+            item("Restore from SQL File…", #selector(P.restoreSQLFile(_:))),
             .separator(),
             item("Close Tab", #selector(W.closeTab(_:)), "w"),
             item("Close Window", #selector(NSWindow.performClose(_:)), "w", [.command, .shift]),
@@ -137,6 +144,7 @@ enum MenuBuilder {
             item("Tree View", #selector(W.showTree(_:)), "1", [.command, .option], symbol: ResultView.tree.symbol),
             item("Table View", #selector(W.showTable(_:)), "2", [.command, .option], symbol: ResultView.table.symbol),
             item("JSON View", #selector(W.showJSON(_:)), "3", [.command, .option], symbol: ResultView.json.symbol),
+            item("Record View", #selector(P.showRecordView(_:)), "4", [.command, .option], symbol: "list.bullet.rectangle"),
             .separator(),
             item("Show Visual Query Builder", #selector(W.toggleQueryBuilder(_:)), "b"),
             sidebar,
@@ -158,13 +166,21 @@ enum MenuBuilder {
             .separator(),
             item("Add Database…", #selector(W.addDatabase(_:))),
             item("Drop Database…", #selector(W.dropDatabase(_:))),
+            // PostgreSQL's schemas.
+            item("New Schema…", #selector(P.newSchema(_:))),
+            item("Drop Schema…", #selector(P.dropSchema(_:))),
             .separator(),
             item("Server Status", #selector(W.showServerStatus(_:)), "s", [.command, .option]),
             item("Current Operations", #selector(W.showCurrentOperations(_:))),
+            item("Server Activity", #selector(P.showServerActivity(_:))),
+            item("Locks", #selector(P.showServerLocks(_:))),
+            item("Server Settings", #selector(P.showServerSettings(_:))),
             .separator(),
             item("Manage Users", #selector(W.manageUsers(_:))),
             item("Manage Roles", #selector(W.manageRoles(_:))),
+            item("Privileges", #selector(P.showPrivileges(_:))),
             item("Database Statistics", #selector(W.showDatabaseStatistics(_:))),
+            item("Table Health", #selector(P.showTableHealth(_:))),
             item("Query Profiler", #selector(W.showQueryProfiler(_:))),
             .separator(),
             item("Add GridFS Bucket…", #selector(W.addGridFSBucket(_:))),
@@ -187,12 +203,23 @@ enum MenuBuilder {
             item("Copy Collection", #selector(W.copyCollections(_:))),
             item("Paste Collections…", #selector(W.pasteCollections(_:))),
             item("Duplicate Collection…", #selector(W.duplicateCollection(_:))),
+            item("Copy Table", #selector(P.copyTables(_:))),
+            item("Paste Tables…", #selector(P.pasteTables(_:))),
+            item("Duplicate Table…", #selector(P.duplicateTable(_:))),
             .separator(),
             item("Indexes", #selector(W.showIndexes(_:)), "i", [.command, .option]),
             item("Validation Rules…", #selector(W.showValidationRules(_:))),
             item("Analyze Schema", #selector(W.analyzeSchema(_:))),
             item("Compare To…", #selector(W.compareCollection(_:))),
             item("Statistics", #selector(W.showCollectionStatistics(_:))),
+            // PostgreSQL's tables (Add View… above makes a view in either kind of window).
+            .separator(),
+            item("New Table…", #selector(P.newTable(_:))),
+            item("Structure", #selector(P.showStructure(_:))),
+            item("Show DDL", #selector(P.showDDL(_:))),
+            item("Rename Table…", #selector(P.renameTable(_:))),
+            item("Truncate Table…", #selector(P.truncateTable(_:))),
+            item("Drop Table…", #selector(P.dropTable(_:))),
         ]
     }
 
@@ -215,6 +242,28 @@ enum MenuBuilder {
             item("Add Field to Query", #selector(ResultActions.addFieldToQuery(_:))),
             item("Add Field to Projection", #selector(ResultActions.addFieldToProjection(_:))),
             item("Add Field to Sort", #selector(ResultActions.addFieldToSort(_:))),
+        ] + postgresRowItems()
+    }
+
+    /// A PostgreSQL table tab's rows (Add Row is Insert Document's ⌘D there).
+    private static func postgresRowItems() -> [NSMenuItem] {
+        // Its action only lets the window say whether there's anything to list.
+        let referencing = NSMenuItem(title: "Rows Referencing This", action: #selector(P.openReferencingRows(_:)), keyEquivalent: "")
+        referencing.submenu = PostgresReferencingRowsMenu.makeMenu()
+        return [
+            .separator(),
+            item("Duplicate Row", #selector(P.duplicateRows(_:)), "d", [.command, .shift]),
+            item("Delete Rows", #selector(P.deleteRows(_:))),
+            item("Edit Value…", #selector(P.editCellValue(_:))),
+            item("Set NULL", #selector(P.setCellNull(_:))),
+            item("Set DEFAULT", #selector(P.setCellDefault(_:))),
+            .separator(),
+            item("Submit Changes", #selector(P.submitChanges(_:)), "s", [.command, .shift]),
+            item("Revert Changes", #selector(P.revertChanges(_:))),
+            item("Preview SQL…", #selector(P.previewChanges(_:))),
+            .separator(),
+            item("Go to Referenced Row", #selector(P.goToReferencedRow(_:))),
+            referencing,
         ]
     }
 
@@ -234,11 +283,19 @@ enum MenuBuilder {
             item("Stop", #selector(W.stopQuery(_:)), "."),
             item("Count Documents", #selector(W.countDocuments(_:))),
             item("Explain", #selector(W.explainQuery(_:)), "e", [.command, .shift]),
+            item("Explain Analyze", #selector(P.explainAnalyze(_:)), "e", [.command, .option, .shift]),
             item("Show Query Code", #selector(W.showQueryCode(_:))),
             item("Clear Query", #selector(W.clearQuery(_:))),
             .separator(),
+            item("Format SQL", #selector(P.formatSQL(_:)), "f", [.command, .option, .shift]),
+            item("Comment or Uncomment Lines", #selector(P.toggleComment(_:)), "/", [.command, .option]),
+            .separator(),
+            item("Commit Transaction", #selector(P.commitTransaction(_:)), "\r", [.command, .option]),
+            item("Roll Back Transaction", #selector(P.rollbackTransaction(_:)), ".", [.command, .option]),
+            .separator(),
             item("Query History…", #selector(W.showQueryHistory(_:)), "y"),
             item("Open Query in Aggregation Editor", #selector(W.openQueryInAggregationEditor(_:))),
+            item("Open Query in Console", #selector(P.openQueryInConsole(_:))),
             .separator(),
             item("First Page", #selector(W.firstPage(_:)), "[", [.command, .option]),
             item("Previous Page", #selector(W.previousPage(_:)), "["),
@@ -246,6 +303,74 @@ enum MenuBuilder {
             item("Last Page", #selector(W.lastPage(_:)), "]", [.command, .option]),
             pageSize,
         ]
+    }
+}
+
+// MARK: - Following the window in front
+
+extension MenuBuilder {
+    /// The results' commands only MongoDB's views answer (a PostgreSQL grid answers Copy Value too).
+    private static let mongoResultActions: Set<Selector> = [
+        #selector(ResultActions.copyField(_:)), #selector(ResultActions.copyFieldPath(_:)), #selector(ResultActions.copyDocuments(_:)),
+        #selector(ResultActions.pasteDocuments(_:)), #selector(ResultActions.viewDocument(_:)), #selector(ResultActions.editDocument(_:)),
+        #selector(ResultActions.duplicateDocument(_:)), #selector(ResultActions.deleteDocuments(_:)), #selector(ResultActions.editValue(_:)),
+        #selector(ResultActions.addField(_:)), #selector(ResultActions.renameField(_:)), #selector(ResultActions.removeField(_:)),
+        #selector(ResultActions.addFieldToQuery(_:)), #selector(ResultActions.addFieldToProjection(_:)), #selector(ResultActions.addFieldToSort(_:)),
+    ]
+
+    /// Menus and commands named for MongoDB, and what a PostgreSQL window calls them (as its explorer does).
+    private static let postgresNames: [String: String] = [
+        "Collection": "Table", "Document": "Row", "Add Database…": "New Database…", "Add View…": "New View…",
+        "Open Collection in New Tab": "Open Table in New Tab",
+    ]
+
+    /// The kind of database whose window in front the menu bar follows; nil until a window comes forward.
+    @MainActor private static var followedKind: DatabaseKind?
+
+    /// The kind of database a command belongs to: the one whose windows alone answer it, else nil (both kinds' windows
+    /// answer it, or neither does, as with the app's own commands and the text views').
+    private static func kind(of action: Selector) -> DatabaseKind? {
+        let mongo = W.instancesRespond(to: action) || mongoResultActions.contains(action)
+        let postgres = P.instancesRespond(to: action)
+        guard mongo != postgres else { return nil }
+        return mongo ? .mongoDB : .postgreSQL
+    }
+
+    /// The menu bar for the kind of database in the window in front: the other kind's commands are hidden, and a
+    /// PostgreSQL window's menus and commands are named in its words (the Table and Row menus, New Database…).
+    @MainActor static func follow(_ kind: DatabaseKind) {
+        guard kind != followedKind, let main = NSApp.mainMenu else { return }
+        followedKind = kind
+        let mongoNames = Dictionary(uniqueKeysWithValues: postgresNames.map { ($1, $0) })
+        func name(_ title: String) -> String? {
+            kind == .postgreSQL ? postgresNames[title] : mongoNames[title]
+        }
+        for top in main.items {
+            guard let menu = top.submenu, menu !== NSApp.servicesMenu else { continue }
+            if let renamed = name(menu.title) {
+                menu.title = renamed
+                top.title = renamed
+            }
+            for item in menu.items where !item.isSeparatorItem {
+                if let renamed = name(item.title) { item.title = renamed }
+                if let action = item.action, let owner = self.kind(of: action) { item.isHidden = owner != kind }
+            }
+            hideLoneSeparators(in: menu)
+        }
+    }
+
+    /// Hides separators with nothing shown between them and the one before, or before or after everything shown.
+    private static func hideLoneSeparators(in menu: NSMenu) {
+        var afterSeparator = true
+        for item in menu.items {
+            if item.isSeparatorItem {
+                item.isHidden = afterSeparator
+                afterSeparator = true
+            } else if !item.isHidden {
+                afterSeparator = false
+            }
+        }
+        if let last = menu.items.last(where: { !$0.isHidden }), last.isSeparatorItem { last.isHidden = true }
     }
 }
 

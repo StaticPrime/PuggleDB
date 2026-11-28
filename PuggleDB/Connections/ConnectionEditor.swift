@@ -1,7 +1,6 @@
 import AppKit
 import PuggleDBKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// How a connection reaches its servers, as the editor's Server tab chooses it.
 enum ServerType: String, CaseIterable, Identifiable {
@@ -17,13 +16,6 @@ enum ServerType: String, CaseIterable, Identifiable {
         case .srv: "DNS Seed List (mongodb+srv)"
         }
     }
-}
-
-/// A host and port row in the editor.
-struct HostRow: Identifiable, Equatable {
-    let id = UUID()
-    var host: String
-    var port: String
 }
 
 /// A connection being made or edited: its settings, plus what the form shows separately (how it reaches its servers,
@@ -52,7 +44,7 @@ struct ConnectionDraft: Equatable {
     }
 
     init(saved: SavedConnection) {
-        self.init(profile: saved.mongoDB, folderID: saved.folderID)
+        self.init(profile: saved.mongoDB ?? ConnectionProfile(id: saved.id, name: saved.name), folderID: saved.folderID)
     }
 
     private init(profile: ConnectionProfile, folderID: UUID?) {
@@ -295,13 +287,12 @@ struct ConnectionEditorView: View {
     @Bindable var editor: ConnectionEditorState
     /// Called with the saved connection (nil when cancelled), and whether to connect to it.
     let finish: (SavedConnection?, Bool) -> Void
-    @State private var uriText = ""
     @State private var showsURISheet = false
-    @State private var uriProblem: String?
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            ConnectionEditorHeader(title: editor.isNew ? "New Connection" : "Edit Connection", name: $editor.draft.profile.name,
+                                   color: $editor.draft.profile.color, folderID: $editor.draft.folderID, folders: editor.app.library.folders)
             Divider()
             Picker("", selection: $editor.tab) {
                 ForEach(ConnectionEditorState.Tab.allCases) { tab in Text(tab.rawValue).tag(tab) }
@@ -316,8 +307,12 @@ struct ConnectionEditorView: View {
                     case .server: ServerTab(editor: editor, showURI: { showsURISheet = true })
                     case .authentication: AuthenticationTab(editor: editor)
                     case .tls: TLSTab(editor: editor)
-                    case .ssh: SSHTab(editor: editor)
-                    case .proxy: ProxyTab(editor: editor)
+                    case .ssh:
+                        SSHTunnelForm(transport: $editor.draft.profile.transport, settings: $editor.draft.profile.ssh, password: $editor.draft.sshPassword,
+                                      privateKey: $editor.draft.sshPrivateKey, passphrase: $editor.draft.sshPrivateKeyPassphrase)
+                    case .proxy:
+                        ProxyForm(settings: $editor.draft.profile.proxy, password: $editor.draft.proxyPassword,
+                                  throughSSH: editor.draft.profile.transport == .ssh)
                     case .advanced: AdvancedTab(editor: editor)
                     }
                 }
@@ -326,161 +321,22 @@ struct ConnectionEditorView: View {
             }
             .frame(minHeight: 330)
             if let problem = editor.problem {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger)
-                    Text(problem).font(.db(12)).foregroundStyle(Theme.danger)
-                    Spacer()
-                }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 6)
+                ConnectionEditorProblem(text: problem)
             }
             Divider()
-            footer
+            ConnectionEditorFooter(canSave: editor.canSave, test: { editor.test() }, cancel: { finish(nil, false) }) { connect in
+                Task { if let saved = await editor.save() { finish(saved, connect) } }
+            }
         }
         .frame(width: 700)
         .sheet(isPresented: $editor.showsTest) { TestConnectionView(editor: editor) }
-        .sheet(isPresented: $showsURISheet) { uriSheet }
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(editor.isNew ? "New Connection" : "Edit Connection").font(.db(15, .bold))
-            HStack(spacing: 10) {
-                Text("Name:").font(.db(12.5)).frame(width: 60, alignment: .trailing)
-                TextField("Connection name", text: $editor.draft.profile.name)
-                    .textFieldStyle(.roundedBorder)
-                ColorSwatches(color: $editor.draft.profile.color)
-            }
-            HStack(spacing: 10) {
-                Text("Folder:").font(.db(12.5)).frame(width: 60, alignment: .trailing)
-                Picker("Folder", selection: $editor.draft.folderID) {
-                    Text("Top Level").tag(UUID?.none)
-                    ForEach(editor.app.library.folders) { folder in
-                        Text(folder.name).tag(UUID?.some(folder.id))
-                    }
-                }
-                .labelsHidden()
-                .fixedSize()
-                Spacer()
-            }
+        .sheet(isPresented: $showsURISheet) {
+            ConnectionStringSheet(placeholder: "mongodb://",
+                                  explanation: "Paste a connection string to fill in the settings, or copy the one these settings make. The password is never shown here.",
+                                  current: { editor.draft.connectionString },
+                                  use: { try editor.draft.apply(connectionString: $0) },
+                                  close: { showsURISheet = false })
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
-    }
-
-    private var footer: some View {
-        HStack(spacing: 8) {
-            Button {
-                editor.test()
-            } label: {
-                Label("Test Connection", systemImage: "bolt.horizontal")
-            }
-            Spacer()
-            Button("Cancel") { finish(nil, false) }
-                .keyboardShortcut(.cancelAction)
-            Button("Save") {
-                Task { if let saved = await editor.save() { finish(saved, false) } }
-            }
-            .disabled(!editor.canSave)
-            Button("Save & Connect") {
-                Task { if let saved = await editor.save() { finish(saved, true) } }
-            }
-            .keyboardShortcut(.defaultAction)
-            .disabled(!editor.canSave)
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 50)
-    }
-
-    private var uriSheet: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Connection String").font(.db(14, .bold))
-            Text("Paste a connection string to fill in the settings, or copy the one these settings make. The password is never shown here.")
-                .font(.db(12)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
-            TextField("mongodb://", text: $uriText, axis: .vertical)
-                .font(.code(12))
-                .lineLimit(3...8)
-                .textFieldStyle(.roundedBorder)
-            if let uriProblem { Text(uriProblem).font(.db(11.5)).foregroundStyle(Theme.danger) }
-            HStack {
-                Button("Copy") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(uriText, forType: .string)
-                }
-                Spacer()
-                Button("Cancel") { showsURISheet = false }
-                    .keyboardShortcut(.cancelAction)
-                Button("Use This String") {
-                    do {
-                        try editor.draft.apply(connectionString: uriText)
-                        showsURISheet = false
-                    } catch {
-                        uriProblem = (error as? LocalizedError)?.errorDescription ?? "That isn’t a connection string PuggleDB can read."
-                    }
-                }
-                .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(20)
-        .frame(width: 560)
-        .onAppear {
-            uriText = editor.draft.connectionString
-            uriProblem = nil
-        }
-    }
-}
-
-/// The connection's color: a row of swatches, the chosen one ringed.
-private struct ColorSwatches: View {
-    @Binding var color: ConnectionColor
-
-    var body: some View {
-        HStack(spacing: 5) {
-            ForEach(ConnectionColor.allCases) { option in
-                Button {
-                    color = option
-                } label: {
-                    Circle()
-                        .fill(Theme.connectionColor(option) ?? .gray)
-                        .frame(width: 14, height: 14)
-                        .overlay(Circle().strokeBorder(Theme.textPrimary, lineWidth: option == color ? 2 : 0).padding(-3))
-                        .padding(3)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help(option.displayName)
-                .accessibilityLabel(option.displayName)
-                .accessibilityAddTraits(option == color ? .isSelected : [])
-            }
-        }
-        .help("The connection’s color, shown beside it in the tree and on its tabs: red for production, say")
-    }
-}
-
-/// A label and its control, lined up in the editor's tabs.
-private struct FormRow<Content: View>: View {
-    let label: String
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(label).font(.db(12.5)).frame(width: 160, alignment: .trailing)
-            content
-            Spacer(minLength: 0)
-        }
-    }
-}
-
-private struct Note: View {
-    let text: String
-    var color: Color = Theme.textSecondary
-
-    var body: some View {
-        Text(text)
-            .font(.db(11))
-            .foregroundStyle(color)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.leading, 170)
     }
 }
 
@@ -815,224 +671,14 @@ private struct TLSTab: View {
     }
 
     private func chooseCA() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: "pem"), UTType(filenameExtension: "crt"), UTType(filenameExtension: "cer"), .x509Certificate]
-            .compactMap { $0 }
-        panel.message = "Choose the certificate authority’s certificate (PEM)."
-        guard panel.runModal() == .OK, let url = panel.url, let text = try? String(contentsOf: url, encoding: .utf8),
-              text.contains("-----BEGIN CERTIFICATE-----") else {
-            return
-        }
-        editor.draft.profile.tls.caCertificate = CACertificate(fileName: url.lastPathComponent, pem: text)
+        guard let ca = CertificateChooser.certificateAuthority() else { return }
+        editor.draft.profile.tls.caCertificate = ca
     }
 
     private func chooseClientCertificate() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: "p12"), UTType(filenameExtension: "pfx"), .pkcs12].compactMap { $0 }
-        panel.message = "Choose your client certificate (.p12)."
-        guard panel.runModal() == .OK, let url = panel.url, let data = try? Data(contentsOf: url) else { return }
-        editor.draft.clientCertificate = data
-        editor.draft.clientCertificateName = url.lastPathComponent
-    }
-}
-
-// MARK: - SSH
-
-private struct SSHTab: View {
-    @Bindable var editor: ConnectionEditorState
-    /// What the chosen key file is, or what's wrong with it, checked off the main thread (a passphrase's key
-    /// derivation can take a moment).
-    @State private var keyStatus: KeyStatus?
-
-    struct KeyStatus: Equatable {
-        /// nil when the file isn't a private key PuggleDB reads.
-        var needsPassphrase: Bool?
-        var text: String
-        var isError: Bool
-    }
-
-    private struct KeyCheck: Equatable {
-        var key: Data?
-        var passphrase: String
-    }
-
-    private var ssh: Binding<SSHSettings> {
-        Binding(get: { editor.draft.profile.ssh ?? SSHSettings() }, set: { editor.draft.profile.ssh = $0 })
-    }
-
-    private var usesSSH: Binding<Bool> {
-        Binding(get: { editor.draft.profile.transport == .ssh }, set: { on in
-            editor.draft.profile.transport = on ? .ssh : .direct
-            if on, editor.draft.profile.ssh == nil { editor.draft.profile.ssh = SSHSettings() }
-        })
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            FormRow(label: "") {
-                Toggle("Connect through an SSH tunnel", isOn: usesSSH).toggleStyle(.checkbox)
-            }
-            if editor.draft.profile.transport == .ssh {
-                FormRow(label: "SSH server:") {
-                    TextField("bastion.example.com", text: ssh.host).textFieldStyle(.roundedBorder).frame(width: 240)
-                    Text("Port:")
-                    TextField("22", value: ssh.port, format: .number.grouping(.never)).textFieldStyle(.roundedBorder).frame(width: 60)
-                }
-                FormRow(label: "User name:") {
-                    TextField("", text: ssh.username).textFieldStyle(.roundedBorder).frame(width: 240)
-                }
-                FormRow(label: "Sign in with:") {
-                    Picker("Sign in with", selection: ssh.authMethod) {
-                        Text("A password").tag(SSHSettings.AuthMethod.password)
-                        Text("A private key").tag(SSHSettings.AuthMethod.privateKey)
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.radioGroup)
-                    .horizontalRadioGroupLayout()
-                }
-                if editor.draft.profile.ssh?.authMethod == .privateKey {
-                    FormRow(label: "Private key:") {
-                        if editor.draft.sshPrivateKey != nil {
-                            Text(editor.draft.profile.ssh?.privateKeyFileName ?? "Saved key").font(.code(12))
-                            Button("Remove") {
-                                editor.draft.sshPrivateKey = nil
-                                editor.draft.profile.ssh?.privateKeyFileName = nil
-                                editor.draft.sshPrivateKeyPassphrase = ""
-                            }
-                        }
-                        Button("Choose…", action: chooseKey)
-                    }
-                    if editor.draft.sshPrivateKey != nil, keyStatus?.needsPassphrase != false {
-                        FormRow(label: "Passphrase:") {
-                            SecureField("The key’s passphrase", text: $editor.draft.sshPrivateKeyPassphrase).textFieldStyle(.roundedBorder).frame(width: 240)
-                        }
-                    }
-                    if let keyStatus, editor.draft.sshPrivateKey != nil {
-                        Note(text: keyStatus.text, color: keyStatus.isError ? Theme.danger : Theme.textSecondary)
-                    }
-                    Note(text: "Ed25519, ECDSA and RSA keys, in the OpenSSH format, PEM or PKCS #8. PuggleDB keeps a copy of the key and its passphrase in your keychain.")
-                } else {
-                    FormRow(label: "Password:") {
-                        SecureField("", text: $editor.draft.sshPassword).textFieldStyle(.roundedBorder).frame(width: 240)
-                    }
-                    Note(text: "The password is kept in your keychain, never in PuggleDB’s files.")
-                }
-                Note(text: "The servers are reached from the SSH server, by the names and ports on the Server tab. The first time PuggleDB connects to an SSH server, it shows the server’s key to check, and remembers it.")
-            } else {
-                Note(text: "Use an SSH tunnel to reach servers that are only open to a bastion or jump host.")
-            }
-        }
-        .padding(.top, 4)
-        .task(id: KeyCheck(key: editor.draft.sshPrivateKey, passphrase: editor.draft.sshPrivateKeyPassphrase)) {
-            guard let key = editor.draft.sshPrivateKey else {
-                keyStatus = nil
-                return
-            }
-            // Waits for typing to pause before deriving a key from the passphrase.
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-            let passphrase = editor.draft.sshPrivateKeyPassphrase
-            let status = await Task.detached { Self.check(key, passphrase: passphrase) }.value
-            if !Task.isCancelled { keyStatus = status }
-        }
-    }
-
-    /// The key's type and fingerprint, or why it can't be used.
-    nonisolated static func check(_ key: Data, passphrase: String) -> KeyStatus {
-        let needsPassphrase = SSHPrivateKeyInfo.needsPassphrase(key)
-        do {
-            let info = try SSHPrivateKeyInfo(keyFile: key, passphrase: passphrase.isEmpty ? nil : passphrase)
-            return KeyStatus(needsPassphrase: needsPassphrase, text: "\(info.typeDescription) key, \(info.fingerprint)", isError: false)
-        } catch {
-            // A key waiting for its passphrase isn't a mistake yet.
-            let waiting = needsPassphrase == true && passphrase.isEmpty
-            return KeyStatus(needsPassphrase: needsPassphrase, text: waiting ? "Enter the key’s passphrase." : (error.errorDescription ?? "PuggleDB can’t read this key."),
-                             isError: !waiting)
-        }
-    }
-
-    private func chooseKey() {
-        let panel = NSOpenPanel()
-        panel.message = "Choose your SSH private key."
-        panel.showsHiddenFiles = true
-        guard panel.runModal() == .OK, let url = panel.url, let data = try? Data(contentsOf: url) else { return }
-        editor.draft.sshPrivateKey = data
-        editor.draft.profile.ssh?.privateKeyFileName = url.lastPathComponent
-    }
-}
-
-// MARK: - Proxy
-
-private struct ProxyTab: View {
-    @Bindable var editor: ConnectionEditorState
-
-    private enum Choice: String, CaseIterable, Identifiable {
-        case none = "Connect directly"
-        case socks5 = "SOCKS5 proxy"
-        case httpConnect = "HTTP proxy (CONNECT)"
-        var id: Self { self }
-    }
-
-    private var choice: Binding<Choice> {
-        Binding(get: {
-            switch editor.draft.profile.proxy?.kind {
-            case nil: .none
-            case .socks5?: .socks5
-            case .httpConnect?: .httpConnect
-            }
-        }, set: { choice in
-            switch choice {
-            case .none: editor.draft.profile.proxy = nil
-            case .socks5:
-                var proxy = editor.draft.profile.proxy ?? ProxySettings(kind: .socks5, port: Self.socksPort)
-                if proxy.kind == .httpConnect, proxy.port == Self.httpPort { proxy.port = Self.socksPort }
-                proxy.kind = .socks5
-                editor.draft.profile.proxy = proxy
-            case .httpConnect:
-                var proxy = editor.draft.profile.proxy ?? ProxySettings(kind: .httpConnect, port: Self.httpPort)
-                if proxy.kind == .socks5, proxy.port == Self.socksPort { proxy.port = Self.httpPort }
-                proxy.kind = .httpConnect
-                editor.draft.profile.proxy = proxy
-            }
-        })
-    }
-
-    /// The ports the two kinds of proxy usually listen on.
-    private static let socksPort = 1080
-    private static let httpPort = 3128
-
-    private var proxy: Binding<ProxySettings> {
-        Binding(get: { editor.draft.profile.proxy ?? ProxySettings() }, set: { editor.draft.profile.proxy = $0 })
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            FormRow(label: "Connect:") {
-                Picker("Connect", selection: choice) {
-                    ForEach(Choice.allCases) { choice in Text(choice.rawValue).tag(choice) }
-                }
-                .labelsHidden()
-                .pickerStyle(.radioGroup)
-            }
-            if editor.draft.profile.proxy != nil {
-                FormRow(label: "Proxy server:") {
-                    TextField("proxy.example.com", text: proxy.host).textFieldStyle(.roundedBorder).frame(width: 240)
-                    Text("Port:")
-                    TextField(String(editor.draft.profile.proxy?.kind == .httpConnect ? Self.httpPort : Self.socksPort), value: proxy.port,
-                              format: .number.grouping(.never)).textFieldStyle(.roundedBorder).frame(width: 60)
-                }
-                FormRow(label: "User name:") {
-                    TextField("If the proxy asks", text: proxy.username).textFieldStyle(.roundedBorder).frame(width: 240)
-                }
-                FormRow(label: "Password:") {
-                    SecureField("", text: $editor.draft.proxyPassword).textFieldStyle(.roundedBorder).frame(width: 240)
-                }
-                Note(text: editor.draft.profile.transport == .ssh
-                     ? "The connection to the SSH server goes through the proxy."
-                     : "Every connection to the servers goes through the proxy. Its password is kept in your keychain.")
-            }
-        }
-        .padding(.top, 4)
+        guard let certificate = CertificateChooser.clientCertificate() else { return }
+        editor.draft.clientCertificate = certificate.data
+        editor.draft.clientCertificateName = certificate.fileName
     }
 }
 
@@ -1099,103 +745,15 @@ private struct AdvancedTab: View {
 
 // MARK: - Test Connection
 
-/// Test Connection's sheet: each step as it happens, then Connected (with the server's version) or what failed.
+/// Test Connection's sheet for a MongoDB connection: Connected says the server's version and what it is.
 private struct TestConnectionView: View {
     @Bindable var editor: ConnectionEditorState
-    @State private var showsDetails = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                ColorDot(color: Theme.connectionColor(editor.draft.profile.color), size: 10)
-                Text(editor.isTesting ? "Testing connection to \(name)…" : (editor.testResult != nil ? "Connected to \(name)" : "Couldn’t connect to \(name)"))
-                    .font(.db(14, .semibold))
-            }
-            if editor.isTesting {
-                ProgressView().progressViewStyle(.linear)
-            }
-            if showsDetails {
-                VStack(spacing: 0) {
-                    HStack {
-                        Text("Step").font(.db(11, .semibold)).foregroundStyle(Theme.textSecondary)
-                        Spacer()
-                        Text("Status").font(.db(11, .semibold)).foregroundStyle(Theme.textSecondary)
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 22)
-                    Divider()
-                    ForEach(editor.testSteps) { step in
-                        HStack(alignment: .top) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(Self.title(step.kind)).font(.db(12.5))
-                                if !step.detail.isEmpty {
-                                    Text(step.detail).font(.db(11)).foregroundStyle(Theme.textSecondary).textSelection(.enabled)
-                                }
-                            }
-                            Spacer()
-                            status(step.outcome)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        Divider()
-                    }
-                    if let result = editor.testResult {
-                        HStack {
-                            Text("Connected: MongoDB \(result.server.version), \(Self.topology(result.server))").font(.db(12.5, .semibold))
-                            Spacer()
-                            Text("OK").font(.db(12, .bold)).foregroundStyle(Theme.success)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Theme.selection.opacity(0.6))
-                    }
-                }
-                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.divider))
-            }
-            if let failure = editor.testFailure {
-                Text(failure).font(.db(12)).foregroundStyle(Theme.danger).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Button(showsDetails ? "Hide Details" : "Show Details") { showsDetails.toggle() }
-                Spacer()
-                if editor.isTesting {
-                    Button("Stop") { editor.stopTest() }
-                        .keyboardShortcut(".", modifiers: .command)
-                }
-                Button("OK") { editor.showsTest = false }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(editor.isTesting)
-            }
-        }
-        .padding(20)
-        .frame(width: 520)
-    }
-
-    private var name: String {
-        let name = editor.draft.profile.name.trimmingCharacters(in: .whitespaces)
-        return name.isEmpty ? "the server" : "“\(name)”"
-    }
-
-    @ViewBuilder private func status(_ outcome: ConnectionTestStep.Outcome) -> some View {
-        switch outcome {
-        case .running: ProgressView().controlSize(.mini)
-        case .succeeded: Text("OK").font(.db(12, .bold)).foregroundStyle(Theme.success)
-        case .failed: Text("FAILED").font(.db(12, .bold)).foregroundStyle(Theme.danger)
-        case .skipped: Text("N/A").font(.db(12)).foregroundStyle(Theme.textTertiary)
-        }
-    }
-
-    static func title(_ kind: ConnectionTestStep.Kind) -> String {
-        switch kind {
-        case .tunneling: "Opening the SSH tunnel"
-        case .resolving: "Looking up the cluster’s DNS records"
-        case .connecting: "Connecting to the server"
-        case .authenticating: "Signing in"
-        case .discovering: "Finding the servers"
-        case .serverVersion: "Reading the server’s version"
-        case .listingDatabases: "Listing the databases you can use"
-        }
+        ConnectionTestSheet(connectionName: editor.draft.profile.name, color: editor.draft.profile.color, isTesting: editor.isTesting,
+                            steps: editor.testSteps,
+                            connected: editor.testResult.map { "MongoDB \($0.server.version), \(Self.topology($0.server))" },
+                            failure: editor.testFailure, stop: { editor.stopTest() }, done: { editor.showsTest = false })
     }
 
     static func topology(_ server: ServerSummary) -> String {

@@ -44,7 +44,7 @@ final class CompareModel {
     }
 
     func connection(_ side: Side?) -> OpenConnection? {
-        side.flatMap { app.workspace.connection($0.connectionID) }
+        side.flatMap { app.openConnection($0.connectionID) }
     }
 
     /// "shop.orders on Local".

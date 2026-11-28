@@ -100,6 +100,16 @@ final class TasksWindowState {
     }
 
     func editScript() {
+        if let task = selected, case .postgresScript(var script) = task.job, case .text(let text) = script.script {
+            Task {
+                guard let edited = await askForScript(text) else { return }
+                script.script = .text(edited)
+                var changed = task
+                changed.job = .postgresScript(script)
+                model.save(changed)
+            }
+            return
+        }
         guard let task = selected, case .script(let script) = task.job else { return }
         Task {
             guard let text = await askForScript(script.script) else { return }
@@ -107,6 +117,12 @@ final class TasksWindowState {
             edited.job = .script(ScriptTask(connectionID: script.connectionID, database: script.database, script: text))
             model.save(edited)
         }
+    }
+
+    /// Whether the selected task runs SQL kept with it, which can be edited.
+    var selectedHasPostgresScript: Bool {
+        guard let task = selected, case .postgresScript(let script) = task.job, case .text = script.script else { return false }
+        return true
     }
 
     private func askForScript(_ script: String) async -> String? {
@@ -142,6 +158,9 @@ private struct TasksView: View {
                 }
                 BarDivider()
                 BarButton(symbol: "pencil", help: "Rename", isDisabled: state.selected == nil) { state.rename() }
+                if state.selectedHasPostgresScript {
+                    BarButton(symbol: "curlybraces", help: "Edit the script") { state.editScript() }
+                }
                 if let allows = state.selectedScriptAllowsChanges {
                     BarButton(symbol: "curlybraces", help: "Edit the script") { state.editScript() }
                     Toggle("Allow changes without asking", isOn: Binding(get: { allows }, set: { _ in state.toggleAllowsChanges() }))
@@ -152,7 +171,7 @@ private struct TasksView: View {
                 BarButton(symbol: "plus.square.on.square", help: "Duplicate", isDisabled: state.selected == nil) { state.duplicate() }
                 BarButton(symbol: "trash", help: "Delete", isDisabled: state.selection.isEmpty) { state.delete() }
                 Spacer()
-                Text("Save a task from the Export, Import, Paste Collections, shell or Compare screens.")
+                Text("Save a task from the Export, Import, Paste, Dump, Restore, shell or Compare screens.")
                     .font(.db(11)).foregroundStyle(Theme.textTertiary)
             }
             .padding(.horizontal, 12)
@@ -165,7 +184,7 @@ private struct TasksView: View {
             }
             if state.model.library.tasks.isEmpty {
                 EmptyStateView(symbol: "checklist", title: "No Tasks",
-                               message: "Save an export, an import, a copy of collections, a shell script or a comparison as a task to run it again, now or on a schedule. Tasks run while PuggleDB is open.")
+                               message: "Save an export, an import, a copy of collections or tables, a dump, a script or a comparison as a task to run it again, now or on a schedule. Tasks run while PuggleDB is open.")
             } else {
                 VSplitView {
                     taskTable.frame(minHeight: 200, idealHeight: 340)
@@ -240,8 +259,12 @@ private struct TasksView: View {
         case .importData: "square.and.arrow.down"
         case .copy: "doc.on.doc"
         case .restore: "square.and.arrow.down.on.square"
-        case .script: "terminal"
+        case .script, .postgresScript: "terminal"
         case .compare: "arrow.left.arrow.right"
+        case .postgresExport: "square.and.arrow.up"
+        case .postgresImport: "square.and.arrow.down"
+        case .postgresCopy: "doc.on.doc"
+        case .postgresDump: "externaldrive"
         }
     }
 
@@ -269,6 +292,7 @@ private struct RunsList: View {
 
     var body: some View {
         let runs = state.selected.map { state.model.library.runs(of: $0.id) } ?? []
+        let unit = state.selected?.job.unit ?? .documents
         VStack(alignment: .leading, spacing: 0) {
             Text(state.selected.map { "Runs of “\($0.name)”" } ?? "Select a task to see its runs")
                 .font(.db(12, .semibold)).foregroundStyle(Theme.textSecondary).padding(10)
@@ -280,7 +304,7 @@ private struct RunsList: View {
                 TableColumn("Result") { run in
                     HStack(spacing: 4) {
                         Image(systemName: TasksView.symbol(run.outcome)).foregroundStyle(TasksView.color(run.outcome))
-                        Text(Self.text(run)).lineLimit(1)
+                        Text(Self.text(run, unit: unit)).lineLimit(1)
                     }
                 }
                 TableColumn("") { run in
@@ -297,7 +321,7 @@ private struct RunsList: View {
         }
         .sheet(item: $shownOutput) { run in
             VStack(alignment: .leading, spacing: 10) {
-                Text(Self.text(run)).font(.db(13, .semibold))
+                Text(Self.text(run, unit: unit)).font(.db(13, .semibold))
                 CodeEditor(text: .constant(([run.output].compactMap { $0 } + run.issues).joined(separator: "\n")), isEditable: false, wraps: true, highlights: false)
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.divider))
                 HStack { Spacer(); Button("Done") { shownOutput = nil }.keyboardShortcut(.defaultAction) }
@@ -307,13 +331,13 @@ private struct RunsList: View {
         }
     }
 
-    static func text(_ run: TaskRun) -> String {
+    static func text(_ run: TaskRun, unit: OperationUnit = .documents) -> String {
         let scheduled = run.wasScheduled ? " (scheduled)" : ""
         switch run.outcome {
         case .failed(let message): return message + scheduled
-        case .stopped: return "Stopped after \(run.documents.formatted()) documents" + scheduled
+        case .stopped: return "Stopped after \(run.documents.formatted()) \(unit.plural)" + scheduled
         case .succeeded:
-            var text = "\(run.documents.formatted()) \(run.documents == 1 ? "document" : "documents")"
+            var text = unit.count(run.documents)
             if run.skipped > 0 { text += ", \(run.skipped.formatted()) skipped" }
             if run.failed > 0 { text += ", \(run.failed.formatted()) failed" }
             return text + scheduled

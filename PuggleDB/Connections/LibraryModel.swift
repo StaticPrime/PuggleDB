@@ -55,8 +55,7 @@ final class LibraryModel {
     @discardableResult
     func duplicate(_ id: ConnectionProfile.ID) async throws -> SavedConnection? {
         guard let original = library[id] else { return nil }
-        var copy = original
-        copy.mongoDB = original.mongoDB.duplicate(id: ConnectionProfile.ID(UUID()))
+        let copy = original.duplicate(id: ConnectionProfile.ID(UUID()))
         try await secrets.copySecrets(from: original.id, to: copy.id)
         library.save(copy)
         persist()
@@ -75,7 +74,7 @@ final class LibraryModel {
     /// Notes when a connection last connected, for the Connection Manager's Last Accessed column.
     func markConnected(_ id: ConnectionProfile.ID, at date: Date = Date()) {
         guard var connection = library[id] else { return }
-        connection.mongoDB.lastConnectedAt = date
+        connection.lastConnectedAt = date
         library.save(connection)
         persist()
     }

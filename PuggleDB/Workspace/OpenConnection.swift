@@ -27,14 +27,16 @@ final class OpenConnection: Identifiable {
     }
 
     var id: ConnectionProfile.ID { saved.id }
-    var name: String { saved.name.isEmpty ? saved.mongoDB.endpoint.suggestedConnectionName : saved.name }
-    var profile: ConnectionProfile { saved.mongoDB }
+    var name: String { saved.displayName }
+    /// The MongoDB settings: a workspace only ever opens MongoDB connections (PostgreSQL ones open in a window of
+    /// their own).
+    var profile: ConnectionProfile { saved.mongoDB ?? ConnectionProfile(id: saved.id, name: saved.name) }
 
     var session: (any MongoSession)? {
         if case .connected(let session) = state { session } else { nil }
     }
 
-    var isReadOnly: Bool { saved.mongoDB.isReadOnly }
+    var isReadOnly: Bool { saved.isReadOnly }
 
     // MARK: Connecting
 
@@ -48,7 +50,8 @@ final class OpenConnection: Identifiable {
         task = Task { [weak self] in
             do {
                 let secrets = try await app.library.secrets(for: saved.id)
-                let session = try await app.connector.connect(ConnectionRequest(profile: saved.mongoDB, secrets: secrets))
+                guard let profile = saved.mongoDB else { throw DatabaseError.configuration(message: "This isn’t a MongoDB connection.") }
+                let session = try await app.connector.connect(ConnectionRequest(profile: profile, secrets: secrets))
                 guard let self, !Task.isCancelled else {
                     await session.disconnect()
                     return

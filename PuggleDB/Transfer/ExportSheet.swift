@@ -303,7 +303,7 @@ final class ExportSheetState {
         }
         let session = session
         let toClipboard = destination == .clipboard
-        app.operations.start("Export \(name)", detail: detail, symbol: "square.and.arrow.up") { stop, progress in
+        app.operations.start("Export \(name)", detail: detail, symbol: "square.and.arrow.up", connections: [connection.id]) { stop, progress in
             try await job.run(session: session, stop: stop, progress: progress)
         } finished: { report in
             if toClipboard, let text = report.text, !report.wasStopped {

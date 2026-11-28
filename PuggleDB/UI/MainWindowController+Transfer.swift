@@ -13,12 +13,12 @@ extension MainWindowController {
         case #selector(copyCollections(_:)):
             return collectionsToCopy() != nil
         case #selector(pasteCollections(_:)):
-            guard CollectionClipboard.read() != nil, let selection = app.workspace.treeSelection,
-                  let connection = app.workspace.connection(selection.connectionID) else { return false }
+            guard CollectionClipboard.read() != nil, let selection = workspace.treeSelection,
+                  let connection = workspace.connection(selection.connectionID) else { return false }
             return connection.session != nil && !connection.isReadOnly
         case #selector(duplicateCollection(_:)):
-            guard let selection = app.workspace.treeSelection, let namespace = selection.namespace,
-                  let connection = app.workspace.connection(selection.connectionID) else { return false }
+            guard let selection = workspace.treeSelection, let namespace = selection.namespace,
+                  let connection = workspace.connection(selection.connectionID) else { return false }
             return connection.session != nil && !connection.isReadOnly && !namespace.collection.hasPrefix("system.")
         case #selector(showOperations(_:)):
             return true
@@ -32,7 +32,6 @@ extension MainWindowController {
     /// What Export works on: the selected tab's results when the tabs have the keyboard (or nothing's selected in the
     /// tree), else the tree's collection or database.
     func exportSource(preferringTab: Bool = false) -> (choices: [ExportSheetState.SourceChoice], name: String, connection: OpenConnection)? {
-        let workspace = app.workspace
         if preferringTab || isContentFocused || workspace.treeSelection == nil, let tab = workspace.selectedTab,
            let source = tabExportChoices(tab) {
             return source
@@ -136,7 +135,6 @@ extension MainWindowController {
     }
 
     private func importTarget() -> (String?, String?) {
-        let workspace = app.workspace
         if isContentFocused, let namespace = workspace.selectedTab?.namespace { return (namespace.database, namespace.collection) }
         if let selection = workspace.treeSelection { return (selection.database, selection.namespace?.collection) }
         return (workspace.selectedTab?.namespace?.database, workspace.selectedTab?.namespace?.collection)
@@ -146,7 +144,6 @@ extension MainWindowController {
 
     /// The collections Copy takes from the tree: a collection, a bucket's two, or a database's (without system ones).
     private func collectionsToCopy() -> (connection: OpenConnection, namespaces: [CollectionNamespace], database: String?)? {
-        let workspace = app.workspace
         guard let selection = workspace.treeSelection, let connection = workspace.connection(selection.connectionID), connection.session != nil else {
             return nil
         }
@@ -170,8 +167,8 @@ extension MainWindowController {
     }
 
     @objc func pasteCollections(_ sender: Any?) {
-        guard let clipboard = CollectionClipboard.read(), let selection = app.workspace.treeSelection,
-              let connection = app.workspace.connection(selection.connectionID) else { return }
+        guard let clipboard = CollectionClipboard.read(), let selection = workspace.treeSelection,
+              let connection = workspace.connection(selection.connectionID) else { return }
         PasteCollectionsSheet.show(clipboard, into: connection, database: selection.database, app: app, over: window)
     }
 
@@ -185,19 +182,8 @@ extension MainWindowController {
     }
 
     @objc func duplicateCollection(_ sender: Any?) {
-        guard let selection = app.workspace.treeSelection, let namespace = selection.namespace,
-              let connection = app.workspace.connection(selection.connectionID) else { return }
+        guard let selection = workspace.treeSelection, let namespace = selection.namespace,
+              let connection = workspace.connection(selection.connectionID) else { return }
         PasteCollectionsSheet.duplicate(namespace, in: connection, app: app, over: window)
-    }
-
-    // MARK: Operations
-
-    /// The Operations list: the toolbar button's popover, or a small window when the button isn't in the toolbar.
-    @objc func showOperations(_ sender: Any?) {
-        if let item = operationsItem, item.view?.window != nil, window?.toolbar?.isVisible == true {
-            item.togglePopover()
-        } else {
-            OperationsWindow.show(app.operations)
-        }
     }
 }

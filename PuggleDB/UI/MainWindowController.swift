@@ -3,58 +3,43 @@ import Observation
 import PuggleDBKit
 import SwiftUI
 
-/// The main window: the connection tree in the sidebar, and the tabs (collections and the other tools) beside it,
-/// under a standard macOS toolbar. Menu commands come here through the responder chain.
-final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation, NSToolbarItemValidation {
-    let app: AppModel
-    private let split = NSSplitViewController()
+/// A MongoDB window: the connection tree in the sidebar, and the tabs (collections and the other tools) beside it,
+/// under a standard macOS toolbar. Its connections and tabs are its own (`workspace`). Menu commands come here through
+/// the responder chain.
+final class MainWindowController: DatabaseWindowController, NSToolbarDelegate, NSMenuItemValidation, NSToolbarItemValidation {
+    /// The window's connections and tabs.
+    let workspace: WorkspaceModel
     private let tree: ConnectionTreeController
-    private var observation: (any NSObjectProtocol)?
-    /// The toolbar's Operations button, which shows the background jobs' popover.
-    private(set) var operationsItem: OperationsToolbarItem?
 
     init(app: AppModel) {
-        self.app = app
-        tree = ConnectionTreeController(app: app)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                              backing: .buffered, defer: false)
-        window.title = "PuggleDB"
-        window.minSize = NSSize(width: 900, height: 560)
-        window.isRestorable = false
-        window.tabbingMode = .disallowed
-        super.init(window: window)
-        window.delegate = self
-
-        let sidebar = NSSplitViewItem(sidebarWithViewController: tree)
-        sidebar.minimumThickness = 200
-        sidebar.maximumThickness = 420
-        sidebar.preferredThicknessFraction = 0.21
-        sidebar.canCollapse = true
-        split.addSplitViewItem(sidebar)
-        let host = NSHostingController(rootView: WorkspaceView(app: app, window: self))
+        workspace = WorkspaceModel(app: app)
+        tree = ConnectionTreeController(app: app, workspace: workspace)
+        super.init(app: app, kind: .mongoDB)
+        let host = NSHostingController(rootView: WorkspaceView(app: app, workspace: workspace, window: self))
         host.sizingOptions = []
-        let content = NSSplitViewItem(viewController: host)
-        content.minimumThickness = 600
-        split.addSplitViewItem(content)
-        split.splitView.autosaveName = "PuggleDBMainSplit"
-        window.contentViewController = split
-        window.setContentSize(NSSize(width: 1280, height: 820))
-
-        let toolbar = NSToolbar(identifier: "PuggleDBMainWindow")
-        toolbar.delegate = self
-        toolbar.displayMode = .iconAndLabel
-        toolbar.allowsUserCustomization = true
-        toolbar.autosavesConfiguration = true
-        window.toolbar = toolbar
-        window.toolbarStyle = .unified
-        app.workspace.hostWindow = window
+        install(sidebar: tree, content: host, splitAutosaveName: "PuggleDBMainSplit", toolbarIdentifier: "PuggleDBMainWindow",
+                toolbarDelegate: self)
+        workspace.hostWindow = window
         tree.onConnect = { [weak self] in self?.showConnectionManager(nil) }
         tree.windowController = self
         followTitle()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    // MARK: The window's connections
+
+    override var hasConnections: Bool { !workspace.connections.isEmpty }
+
+    override func hasConnection(_ id: ConnectionProfile.ID) -> Bool { workspace.connection(id) != nil }
+
+    override func open(_ saved: SavedConnection) {
+        workspace.connect(saved)
+    }
+
+    override func disconnectAll() {
+        for connection in workspace.connections { workspace.disconnect(connection.id) }
+    }
 
     /// The window's title and subtitle follow what's in front: the selected tab's connection, and its database and
     /// collection.
@@ -68,7 +53,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private func updateTitle() {
         guard let window else { return }
-        let workspace = app.workspace
         if let tab = workspace.selectedTab, let model = tab.collection {
             window.title = model.connection.name
             window.subtitle = (model.isReadOnly ? "Read-Only · " : "") + model.namespace.description
@@ -145,9 +129,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case Item.export:
             return button(identifier, "Export", "square.and.arrow.up", "Export to JSON, CSV or a Dump (⇧⌘X)", #selector(exportDocuments(_:)))
         case Item.operations:
-            let item = OperationsToolbarItem(identifier: identifier, model: app.operations)
-            if flag { operationsItem = item }
-            return item
+            return makeOperationsItem(identifier, willBeInserted: flag)
         case Item.serverStatus:
             return button(identifier, "Status", "gauge.with.dots.needle.33percent", "Server Status (⌥⌘S)", #selector(showServerStatus(_:)))
         case Item.users:
@@ -197,6 +179,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if action == #selector(runQuery(_:)) {
             menuItem.title = selectedShell != nil || selectedSQL != nil ? "Run Statement" : selectedAggregation != nil ? "Run Pipeline" : "Run Query"
         }
+        if action == #selector(runScript(_:)) {
+            // A PostgreSQL window calls it Run All.
+            menuItem.title = "Run Entire Script"
+        }
+        // A PostgreSQL window calls these Count Rows and Add Row: their own names come back here.
+        if action == #selector(countDocuments(_:)) { menuItem.title = "Count Documents" }
+        if action == #selector(insertDocument(_:)) { menuItem.title = "Insert Document…" }
         if action == #selector(disconnectSelected(_:)) {
             let name = selectedConnection?.name
             menuItem.title = name.map { "Disconnect “\($0)”" } ?? "Disconnect"
@@ -213,7 +202,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if let allowed = canPerformAdminCommand(action) { return allowed }
         if let allowed = canPerformAnalysisCommand(action) { return allowed }
         if let allowed = canPerformCatalogCommand(action) { return allowed }
-        let workspace = app.workspace
         switch action {
         case #selector(disconnectSelected(_:)), #selector(editSelectedConnection(_:)):
             return selectedConnection != nil
@@ -245,27 +233,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     /// The connection the tree has selected, or the selected tab's.
     var selectedConnection: OpenConnection? {
-        let workspace = app.workspace
         if let id = workspace.treeSelection?.connectionID { return workspace.connection(id) }
         return workspace.selectedTab.flatMap { workspace.connection($0.connectionID) }
     }
 
-    var selectedCollection: CollectionTabModel? { app.workspace.selectedTab?.collection }
+    var selectedCollection: CollectionTabModel? { workspace.selectedTab?.collection }
 
     // MARK: Actions
-
-    @objc func showConnectionManager(_ sender: Any?) {
-        ConnectionManager.show(app: app, over: window)
-    }
-
-    @objc func newConnection(_ sender: Any?) {
-        ConnectionManager.show(app: app, over: window, startingWith: .newConnection)
-    }
-
-    /// A connection string from a link: the connection editor opens with its settings, ready to save.
-    func newConnection(fromConnectionString text: String) {
-        ConnectionManager.show(app: app, over: window, startingWith: .connectionString(text))
-    }
 
     @objc func editSelectedConnection(_ sender: Any?) {
         guard let connection = selectedConnection else { return }
@@ -274,11 +248,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     @objc func disconnectSelected(_ sender: Any?) {
         guard let connection = selectedConnection else { return }
-        app.workspace.disconnect(connection.id)
+        workspace.disconnect(connection.id)
     }
 
     @objc func refreshSelected(_ sender: Any?) {
-        if let model = selectedCollection, sender is NSMenuItem || app.workspace.treeSelection == nil || isContentFocused {
+        if let model = selectedCollection, sender is NSMenuItem || workspace.treeSelection == nil || isContentFocused {
             model.refresh()
             return
         }
@@ -294,7 +268,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// Opens the selected collection in a new tab; a bucket opens its files (from its menu's Open the Files Collection,
     /// as a collection).
     @objc func openSelectedCollection(_ sender: Any?) {
-        let workspace = app.workspace
         guard let selection = workspace.treeSelection, let namespace = selection.openableNamespace,
               let connection = workspace.connection(selection.connectionID) else { return }
         if case .bucket(_, let database, let bucket) = selection, !(sender is NSMenuItem) {
@@ -338,17 +311,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc func showJSON(_ sender: Any?) { selectedCollection?.view = .json }
 
     @objc func closeTab(_ sender: Any?) {
-        guard let tab = app.workspace.selectedTab else { return }
-        app.workspace.closeTab(tab.id)
+        guard let tab = workspace.selectedTab else { return }
+        workspace.closeTab(tab.id)
     }
 
-    @objc func showNextTab(_ sender: Any?) { app.workspace.selectTab(offset: 1) }
+    @objc func showNextTab(_ sender: Any?) { workspace.selectTab(offset: 1) }
 
     /// Opens a collection's Indexes folder in the connection tree.
     func revealIndexes(of namespace: CollectionNamespace, in connection: OpenConnection) {
         tree.revealIndexes(of: namespace, in: connection.id)
     }
-    @objc func showPreviousTab(_ sender: Any?) { app.workspace.selectTab(offset: -1) }
+    @objc func showPreviousTab(_ sender: Any?) { workspace.selectTab(offset: -1) }
 }
 
 extension ResultView {

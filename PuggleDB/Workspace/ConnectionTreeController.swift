@@ -49,6 +49,8 @@ final class TreeItem: NSObject {
 /// opens it in a new tab; each row's context menu has what can be done to it.
 final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate, NSMenuItemValidation {
     private let app: AppModel
+    /// The window's connections and tabs.
+    private let workspace: WorkspaceModel
     private let outline = TreeOutlineView()
     private var items: [String: TreeItem] = [:]
     private var childRows: [String: [TreeItem]] = [:]
@@ -61,8 +63,9 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
     /// The main window, for the sheets that dragging onto the tree opens (Paste Collections, Import).
     weak var windowController: MainWindowController?
 
-    init(app: AppModel) {
+    init(app: AppModel, workspace: WorkspaceModel) {
         self.app = app
+        self.workspace = workspace
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -121,8 +124,8 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
 
     private func followWorkspace() {
         withObservationTracking {
-            _ = app.workspace.treeRevision
-            _ = app.workspace.treeSelection
+            _ = workspace.treeRevision
+            _ = workspace.treeSelection
         } onChange: { [weak self] in
             DispatchQueue.main.async {
                 self?.reload()
@@ -145,7 +148,7 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
             return item
         }
         var newRoots: [TreeItem] = []
-        for connection in app.workspace.connections {
+        for connection in workspace.connections {
             let id = connection.id
             let connectionKey = "c/\(id)"
             newRoots.append(make(connectionKey, .connection(id)))
@@ -190,9 +193,9 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
         // A connection that just appeared opens to show its databases.
         for item in isNewConnection { outline.expandItem(item) }
         // Keep the selection on the same row (an index row stands for its collection), or follow the workspace's selection.
-        if let selectedKey, let item = items[selectedKey], item.selection == app.workspace.treeSelection {
+        if let selectedKey, let item = items[selectedKey], item.selection == workspace.treeSelection {
             revealAndSelect(item)
-        } else if let wanted = app.workspace.treeSelection, let key = key(for: wanted), let item = items[key] {
+        } else if let wanted = workspace.treeSelection, let key = key(for: wanted), let item = items[key] {
             revealAndSelect(item)
         } else if let selectedKey, let item = items[selectedKey] {
             revealAndSelect(item)
@@ -301,16 +304,16 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
         guard let item = item as? TreeItem else { return nil }
         switch item.kind {
         case .collection(let id, let namespace, _):
-            guard let connection = app.workspace.connection(id), !namespace.collection.hasPrefix("system.") else { return nil }
+            guard let connection = workspace.connection(id), !namespace.collection.hasPrefix("system.") else { return nil }
             return CollectionClipboard(connection: connection, namespaces: [namespace]).pasteboardItem
         case .bucket(let id, let database, let bucket):
-            guard let connection = app.workspace.connection(id) else { return nil }
+            guard let connection = workspace.connection(id) else { return nil }
             return CollectionClipboard(connection: connection, namespaces: [".files", ".chunks"].map {
                 CollectionNamespace(database: database, collection: bucket + $0)
             }).pasteboardItem
         case .database(let id, let name):
             // A database drags as all its collections, once they're listed.
-            guard let connection = app.workspace.connection(id), let collections = connection.database(name)?.collections else { return nil }
+            guard let connection = workspace.connection(id), let collections = connection.database(name)?.collections else { return nil }
             let namespaces = collections.filter { !$0.isSystem }.map { CollectionNamespace(database: name, collection: $0.name) }
             return namespaces.isEmpty ? nil : CollectionClipboard(connection: connection, namespaces: namespaces, database: name).pasteboardItem
         default:
@@ -329,7 +332,7 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
 
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: any NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
         guard let target = dropTarget(for: item as? TreeItem, info: info), let windowController,
-              let place = dropPlace(target), let connection = app.workspace.connection(place.connectionID) else { return false }
+              let place = dropPlace(target), let connection = workspace.connection(place.connectionID) else { return false }
         let pasteboard = info.draggingPasteboard
         if let clipboard = CollectionClipboard.read(from: pasteboard) {
             windowController.paste(clipboard, into: connection, database: place.database)
@@ -361,7 +364,7 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
         case .message, .indexFolder, .index:
             return nil
         }
-        guard let place = dropPlace(target), let connection = app.workspace.connection(place.connectionID),
+        guard let place = dropPlace(target), let connection = workspace.connection(place.connectionID),
               connection.session != nil, !connection.isReadOnly else { return nil }
         return target
     }
@@ -412,7 +415,7 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let item = item as? TreeItem else { return nil }
         let cell = outlineView.makeView(withIdentifier: TreeCellView.identifier, owner: self) as? TreeCellView ?? TreeCellView()
-        cell.configure(item, workspace: app.workspace)
+        cell.configure(item, workspace: workspace)
         return cell
     }
 
@@ -424,8 +427,8 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !isReloading else { return }
         let item = outline.item(atRow: outline.selectedRow) as? TreeItem
-        if app.workspace.treeSelection != item?.selection {
-            app.workspace.treeSelection = item?.selection
+        if workspace.treeSelection != item?.selection {
+            workspace.treeSelection = item?.selection
         }
     }
 
@@ -433,11 +436,11 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
         guard !isReloading, let item = notification.userInfo?["NSObject"] as? TreeItem else { return }
         switch item.kind {
         case .database(let id, let name):
-            guard let database = app.workspace.connection(id)?.database(name), database.collections == nil, !database.isLoading else { return }
+            guard let database = workspace.connection(id)?.database(name), database.collections == nil, !database.isLoading else { return }
             Task { await database.loadCollections() }
         case .indexFolder(let id, let namespace), .collection(let id, let namespace, _):
             // Opening a collection lists its indexes, so its Indexes folder shows how many.
-            guard let database = app.workspace.connection(id)?.database(namespace.database), database.indexes[namespace.collection] == nil else { return }
+            guard let database = workspace.connection(id)?.database(namespace.database), database.indexes[namespace.collection] == nil else { return }
             Task { await database.loadIndexes(namespace.collection) }
         default:
             break
@@ -449,14 +452,14 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
         guard row >= 0, let item = outline.item(atRow: row) as? TreeItem else { return }
         switch item.kind {
         case .collection(let id, let namespace, _):
-            guard let connection = app.workspace.connection(id) else { return }
-            app.workspace.openCollection(namespace, in: connection)
+            guard let connection = workspace.connection(id) else { return }
+            workspace.openCollection(namespace, in: connection)
         case .bucket(let id, let database, let bucket):
-            guard let connection = app.workspace.connection(id) else { return }
-            app.workspace.openGridFS(bucket, database: database, in: connection)
+            guard let connection = workspace.connection(id) else { return }
+            workspace.openGridFS(bucket, database: database, in: connection)
         case .indexFolder(let id, let namespace), .index(let id, let namespace, _):
-            guard let connection = app.workspace.connection(id) else { return }
-            let manager = app.workspace.openIndexes(namespace, in: connection)
+            guard let connection = workspace.connection(id) else { return }
+            let manager = workspace.openIndexes(namespace, in: connection)
             if case .index(_, _, let index) = item.kind { manager?.select(index.name) }
         case .message(_, _, let retry?):
             retry()
@@ -483,16 +486,16 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
     private func refresh(_ item: TreeItem) {
         switch item.kind {
         case .connection(let id):
-            guard let connection = app.workspace.connection(id) else { return }
+            guard let connection = workspace.connection(id) else { return }
             if case .failed = connection.state { connection.start() } else { Task { await connection.loadDatabases() } }
         case .database(let id, let name), .folder(let id, let name, _), .bucket(let id, let name, _):
-            guard let database = app.workspace.connection(id)?.database(name) else { return }
+            guard let database = workspace.connection(id)?.database(name) else { return }
             Task { await database.loadCollections() }
         case .collection(let id, let namespace, _):
-            guard let database = app.workspace.connection(id)?.database(namespace.database) else { return }
+            guard let database = workspace.connection(id)?.database(namespace.database) else { return }
             Task { await database.loadCollections() }
         case .indexFolder(let id, let namespace), .index(let id, let namespace, _):
-            guard let database = app.workspace.connection(id)?.database(namespace.database) else { return }
+            guard let database = workspace.connection(id)?.database(namespace.database) else { return }
             Task { await database.loadIndexes(namespace.collection) }
         case .message(_, _, let retry):
             retry?()
@@ -542,7 +545,7 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
             add("Current Operations", #selector(W.showCurrentOperations(_:)), symbol: "list.bullet.rectangle")
             menu.addItem(.separator())
             add("Edit Connection…", #selector(W.editSelectedConnection(_:)), symbol: "pencil")
-            if let connection = app.workspace.connection(id) {
+            if let connection = workspace.connection(id) {
                 addCopy("Copy Connection String", ConnectionString.format(connection.profile))
             }
             menu.addItem(.separator())
@@ -605,7 +608,7 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
             let open = NSMenuItem(title: "Edit Index…", action: #selector(editIndexClicked(_:)), keyEquivalent: "")
             open.target = self
             open.representedObject = item
-            open.isEnabled = index.name != "_id_" && app.workspace.connection(id)?.isReadOnly == false
+            open.isEnabled = index.name != "_id_" && workspace.connection(id)?.isReadOnly == false
             menu.addItem(open)
             let manager = NSMenuItem(title: "Show in Index Manager", action: #selector(showIndexClicked(_:)), keyEquivalent: "")
             manager.target = self
@@ -636,15 +639,15 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
 
     @objc private func editIndexClicked(_ sender: NSMenuItem) {
         guard let item = sender.representedObject as? TreeItem, case .index(let id, let namespace, let index) = item.kind,
-              let connection = app.workspace.connection(id), let manager = app.workspace.openIndexes(namespace, in: connection) else { return }
+              let connection = workspace.connection(id), let manager = workspace.openIndexes(namespace, in: connection) else { return }
         manager.select(index.name)
         manager.edit(index)
     }
 
     @objc private func showIndexClicked(_ sender: NSMenuItem) {
         guard let item = sender.representedObject as? TreeItem, case .index(let id, let namespace, let index) = item.kind,
-              let connection = app.workspace.connection(id) else { return }
-        app.workspace.openIndexes(namespace, in: connection)?.select(index.name)
+              let connection = workspace.connection(id) else { return }
+        workspace.openIndexes(namespace, in: connection)?.select(index.name)
     }
 
     @objc private func refreshClicked(_ sender: NSMenuItem) {
@@ -670,15 +673,16 @@ private final class TreeOutlineView: NSOutlineView {
     }
 }
 
-/// One row's view: an icon (or a connection's colored dot), the name, and details on the right.
+/// One row's view: an icon (or a connection's colored dot), the name, and details on the right. The PostgreSQL
+/// explorer's rows are these too (see `PostgresExplorerController`).
 final class TreeCellView: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("TreeCell")
-    private let icon = NSImageView()
-    private let dot = NSView()
-    private let label = NSTextField(labelWithString: "")
-    private let detail = NSTextField(labelWithString: "")
-    private let spinner = NSProgressIndicator()
-    private let lock = NSImageView()
+    let icon = NSImageView()
+    let dot = NSView()
+    let label = NSTextField(labelWithString: "")
+    let detail = NSTextField(labelWithString: "")
+    let spinner = NSProgressIndicator()
+    let lock = NSImageView()
 
     init() {
         super.init(frame: .zero)
@@ -730,7 +734,9 @@ final class TreeCellView: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func configure(_ item: TreeItem, workspace: WorkspaceModel) {
+    /// Clears what the row showed before it was reused: no dot, lock, spinner or details, the label as plain text and
+    /// the icon in the accent color.
+    func reset() {
         dot.isHidden = true
         icon.isHidden = false
         lock.isHidden = true
@@ -739,6 +745,10 @@ final class TreeCellView: NSTableCellView {
         label.textColor = .labelColor
         label.font = .systemFont(ofSize: NSFont.systemFontSize)
         icon.contentTintColor = Theme.accentNS
+    }
+
+    func configure(_ item: TreeItem, workspace: WorkspaceModel) {
+        reset()
         switch item.kind {
         case .connection(let id):
             let connection = workspace.connection(id)

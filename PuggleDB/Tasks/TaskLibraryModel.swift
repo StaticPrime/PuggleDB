@@ -64,9 +64,10 @@ final class TaskLibraryModel {
         guard !running.contains(task.id), let app else { return }
         running.insert(task.id)
         let lender = SessionLender(app: app)
-        let runner = TaskRunner(sessions: { id in try await lender.session(for: id) })
+        let runner = TaskRunner(sessions: { id in try await lender.session(for: id) }, postgresSessions: { id in try await lender.postgresSession(for: id) })
         let result = TaskRunHolder()
-        let operation = app.operations.start(task.name, detail: scheduled ? "Scheduled task" : task.summary, symbol: "checklist") { stop, progress in
+        let operation = app.operations.start(task.name, detail: scheduled ? "Scheduled task" : task.summary, symbol: "checklist",
+                                             connections: task.connectionIDs, unit: task.job.unit) { stop, progress in
             let run = await runner.run(task, scheduled: scheduled, stop: stop, progress: progress)
             await lender.closeOpened()
             result.run = run
@@ -132,24 +133,25 @@ nonisolated private final class TaskRunHolder: @unchecked Sendable {
     }
 }
 
-/// Lends a task the sessions it needs: a connection that's open in the window is used as it is; any other saved
+/// Lends a task the sessions it needs: a connection that's open in a window is used as it is; any other saved
 /// connection is connected for the task alone, and disconnected when it's done.
 actor SessionLender {
     private let app: AppModel
     private var opened: [ConnectionProfile.ID: any MongoSession] = [:]
+    private var openedPostgres: [ConnectionProfile.ID: any PostgresSession] = [:]
 
     init(app: AppModel) {
         self.app = app
     }
 
     func session(for id: ConnectionProfile.ID) async throws -> any MongoSession {
-        if let open = await MainActor.run(body: { app.workspace.connection(id)?.session }) { return open }
+        if let open = await MainActor.run(body: { app.openConnection(id)?.session }) { return open }
         if let session = opened[id] { return session }
         let request = try await MainActor.run { () throws -> (ConnectionProfile, AppModel) in
-            guard let saved = app.library.connections.first(where: { $0.id == id }) else {
+            guard let saved = app.library.connections.first(where: { $0.id == id }), let profile = saved.mongoDB else {
                 throw TaskRunner.MissingConnection(id)
             }
-            return (saved.mongoDB, app)
+            return (profile, app)
         }
         let secrets = try await request.1.library.secrets(for: id)
         let session = try await request.1.connector.connect(ConnectionRequest(profile: request.0, secrets: secrets))
@@ -157,9 +159,39 @@ actor SessionLender {
         return session
     }
 
+    /// A PostgreSQL connection's session: the one open in a window, else one connected with its saved settings and
+    /// the keychain's secrets. A connection that's gone, or isn't a PostgreSQL one, is `MissingConnection`.
+    func postgresSession(for id: ConnectionProfile.ID) async throws -> any PostgresSession {
+        if let open = await MainActor.run(body: { app.openPostgresConnection(id)?.session }) { return open }
+        if let session = openedPostgres[id] { return session }
+        let request = try await MainActor.run { () throws -> (PostgresProfile, AppModel) in
+            guard let saved = app.library.connections.first(where: { $0.id == id }), let profile = saved.postgreSQL else {
+                throw TaskRunner.MissingConnection(id)
+            }
+            return (profile, app)
+        }
+        let secrets = try await request.1.library.secrets(for: id)
+        let session = try await request.1.postgresConnector.connect(PostgresConnectionRequest(profile: request.0, secrets: secrets))
+        openedPostgres[id] = session
+        return session
+    }
+
     func closeOpened() async {
         for session in opened.values { await session.disconnect() }
+        for session in openedPostgres.values { await session.disconnect() }
         opened = [:]
+        openedPostgres = [:]
+    }
+}
+
+extension TaskDefinition.Job {
+    /// What a run of the job counts: a PostgreSQL job's rows (a script's statements), a MongoDB job's documents.
+    var unit: OperationUnit {
+        switch self {
+        case .postgresScript: .statements
+        case .postgresExport, .postgresImport, .postgresCopy, .postgresDump: .rows
+        case .export, .importData, .copy, .restore, .script, .compare: .documents
+        }
     }
 }
 

@@ -15,6 +15,17 @@
 				<string>mongodb+srv</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>PostgreSQL Connection String</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>postgresql</string>
+				<string>postgres</string>
+			</array>
+		</dict>
 	</array>
 	<key>PuggleUpdateURL</key>
 	<string>https://github.com/StaticPrime/PuggleDB/releases/latest/download/update.json</string>

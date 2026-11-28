@@ -2,11 +2,12 @@ import AppKit
 import Observation
 import PuggleDBKit
 
-/// The main window's contents: the servers PuggleDB is connected to (the connection tree) and the open tabs.
+/// A MongoDB window's contents: the servers it's connected to (the connection tree) and its open tabs. Each window
+/// has its own (`MainWindowController.workspace`).
 @Observable
 final class WorkspaceModel {
     weak var app: AppModel!
-    /// The main window, for the tabs' sheets.
+    /// The window, for the tabs' sheets.
     @ObservationIgnored weak var hostWindow: NSWindow?
     /// Connected servers, in the order they were connected, as the connection tree lists them.
     private(set) var connections: [OpenConnection] = []
@@ -16,6 +17,10 @@ final class WorkspaceModel {
     var treeSelection: TreeSelection?
     /// Bumped when the tree must reload (a connection opened or closed, a database or collection listed).
     private(set) var treeRevision = 0
+
+    init(app: AppModel) {
+        self.app = app
+    }
 
     var selectedTab: WorkspaceTab? { tabs.first { $0.id == selectedTabID } }
 
@@ -231,7 +236,7 @@ final class WorkspaceModel {
 
     /// Opens a saved query where it runs: a find in a collection tab, an aggregation in the aggregation editor, a
     /// script in a shell, on its target (connecting first if need be) or, without one, on the selected tab's
-    /// collection or connection. Returns what went wrong, if anything.
+    /// collection or connection. Returns what went wrong, if anything. (`AppModel.load` picks the window.)
     func load(_ query: SavedQuery) -> String? {
         let selected = selectedTab
         let connection: OpenConnection?
@@ -268,6 +273,9 @@ final class WorkspaceModel {
                 openShell(in: connection, database: database, script: script)?.markSaved(as: query.id)
             case .sql(let sql):
                 openSQL(in: connection, database: database, script: sql)?.markSaved(as: query.id)
+            case .postgreSQL:
+                // PostgreSQL queries open in a PostgreSQL window (`AppModel.load` sends them there).
+                break
             }
         }
         return nil
@@ -297,6 +305,12 @@ final class WorkspaceModel {
     /// Tabs on a collection that was dropped or renamed away close; a database dropped closes all of its tabs.
     func closeTabs(where shouldClose: (WorkspaceTab) -> Bool) {
         for tab in tabs where shouldClose(tab) { closeTab(tab.id) }
+    }
+}
+
+extension WorkspaceModel: TabStripModel {
+    func connectionColor(of tab: WorkspaceTab) -> ConnectionColor? {
+        connection(tab.connectionID)?.profile.color
     }
 }
 
@@ -337,9 +351,9 @@ enum TreeSelection: Hashable {
     }
 }
 
-/// One tab in the main window.
+/// One tab in a MongoDB window.
 @Observable
-final class WorkspaceTab: Identifiable {
+final class WorkspaceTab: Identifiable, TabStripTab {
     enum Kind {
         case collection(CollectionTabModel)
         case aggregation(AggregationTabModel)

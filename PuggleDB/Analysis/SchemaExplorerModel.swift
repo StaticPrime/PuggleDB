@@ -109,7 +109,7 @@ final class SchemaExplorerModel {
         if let base = try? ShellSyntax.parseDocument(filterText), !filterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             filter = ["$and": .array([.document(base), .document(filter)])]
         }
-        let model = app.workspace.openCollection(namespace, in: connection)
+        let model = connection.workspace?.openCollection(namespace, in: connection)
         model?.query = QueryText(filter: ShellSyntax.format(.document(filter)))
         model?.run()
     }

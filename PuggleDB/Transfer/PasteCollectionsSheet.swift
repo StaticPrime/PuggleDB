@@ -65,7 +65,7 @@ enum PasteCollectionsSheet {
     /// Asks how to paste `clipboard` into `database` of `target` (or, without a database, into a database named on the
     /// sheet). Says why not, when the source isn't connected.
     static func show(_ clipboard: CollectionClipboard, into target: OpenConnection, database: String?, app: AppModel, over window: NSWindow?) {
-        guard let source = app.workspace.connection(clipboard.connectionID), let sourceSession = source.session else {
+        guard let source = app.openConnection(clipboard.connectionID), let sourceSession = source.session else {
             let alert = NSAlert()
             alert.messageText = "“\(clipboard.connectionName)” isn’t connected."
             alert.informativeText = "The collections are copied from it: connect to it, then paste again."
@@ -109,11 +109,11 @@ enum PasteCollectionsSheet {
             guard response == .alertFirstButtonReturn, !newName.isEmpty, newName != namespace.collection else { return }
             let target = CollectionNamespace(database: namespace.database, collection: newName)
             let copy = CollectionCopy(source: .collection(namespace), target: target, existing: .append)
-            let workspace = app.workspace
-            app.operations.start("Duplicate \(namespace.collection)", detail: "as \(newName)", symbol: "plus.square.on.square") { stop, progress in
+            app.operations.start("Duplicate \(namespace.collection)", detail: "as \(newName)", symbol: "plus.square.on.square",
+                                 connections: [connection.id]) { stop, progress in
                 try await copy.run(from: session, to: session, stop: stop, progress: progress)
             } finished: { _ in
-                ImportSheetState.refresh(databases: [namespace.database], in: connection, workspace: workspace)
+                ImportSheetState.refresh(databases: [namespace.database], in: connection)
             }
         }
         if let window { alert.beginSheetModal(for: window, completionHandler: finish) } else { finish(alert.runModal()) }
@@ -213,13 +213,12 @@ final class PasteCollectionsState {
         let sourceSession = sourceSession
         let targetSession = targetSession
         let target = target
-        let workspace = app.workspace
         let detail = source.id == target.id ? "into \(database)" : "into \(target.name) · \(database)"
         app.operations.start(rows.count == 1 ? "Copy \(rows[0].source.collection)" : "Copy \(rows.count) collections", detail: detail,
-                             symbol: "doc.on.doc") { stop, progress in
+                             symbol: "doc.on.doc", connections: [source.id, target.id]) { stop, progress in
             try await copy.run(from: sourceSession, to: targetSession, stop: stop, progress: progress)
         } finished: { _ in
-            ImportSheetState.refresh(databases: [database], in: target, workspace: workspace)
+            ImportSheetState.refresh(databases: [database], in: target)
         }
         closer.close()
     }

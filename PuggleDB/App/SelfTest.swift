@@ -7,8 +7,8 @@ import PuggleDBKit
 /// keychain or a real server, and doesn't need PuggleDB to be in front.
 @MainActor
 enum SelfTest {
-    private static var passed = 0
-    private static var failed = 0
+    private(set) static var passed = 0
+    private(set) static var failed = 0
 
     static func runIfRequested(_ delegate: AppDelegate) {
         guard UserDefaults.standard.bool(forKey: "DBSelfTest") else { return }
@@ -46,13 +46,13 @@ enum SelfTest {
     }
 
     private static func run(_ delegate: AppDelegate) async {
-        guard let app = delegate.app, let controller = delegate.windowController else {
+        guard let app = delegate.app, let controller = app.frontmostWindow as? MainWindowController else {
             check("the main window opens", false)
             return
         }
-        let workspace = app.workspace
+        let workspace = controller.workspace
         check("the window opens with nothing connected", workspace.connections.isEmpty && workspace.tabs.isEmpty)
-        check("the sample connections are listed", app.library.connections.count == 3)
+        check("the sample connections are listed", app.library.connections.count == 4 && app.library.connections.last?.kind == .postgreSQL)
 
         // MARK: Connecting and browsing
         guard let saved = app.library.connections.first else { return }
@@ -287,7 +287,7 @@ enum SelfTest {
         }
 
         // MARK: Read-only connections refuse writes
-        if let readOnlySaved = app.library.connections.first(where: { $0.mongoDB.isReadOnly }) {
+        if let readOnlySaved = app.library.connections.first(where: { $0.isReadOnly }) {
             let readOnly = workspace.connect(readOnlySaved)
             _ = await waitFor { readOnly.session != nil }
             if let session = readOnly.session {
@@ -310,13 +310,14 @@ enum SelfTest {
               plan.stages.map(\.name).joined(separator: " → "))
 
         // MARK: Saved connections
+        let sampleCount = app.library.connections.count
         var draft = ConnectionDraft(library: app.library)
         draft.profile.name = "Self-Test"
         draft.password = "secret"
         draft.profile.auth = Authentication(mechanism: .scramSHA256, username: "pug")
         let editor = ConnectionEditorState(app: app, draft: draft, isNew: true)
         let savedConnection = await editor.save()
-        check("a new connection is saved", savedConnection != nil && app.library.connections.count == 4)
+        check("a new connection is saved", savedConnection != nil && app.library.connections.count == sampleCount + 1)
         if let savedConnection {
             let secrets = try? await app.library.secrets(for: savedConnection.id)
             check("its password goes to the secret store, not the settings", secrets?.password == "secret")
@@ -325,10 +326,44 @@ enum SelfTest {
             if let copy { copiedPassword = (try? await app.library.secrets(for: copy.id))?.password }
             check("Duplicate copies the connection and its password", copiedPassword == "secret")
             await app.library.delete([savedConnection.id] + (copy.map { [$0.id] } ?? []))
-            check("Delete removes connections", app.library.connections.count == 3)
+            check("Delete removes connections", app.library.connections.count == sampleCount)
         }
         let parsed = try? ConnectionDraft(parsing: "mongodb+srv://pug:pw@cluster0.example.net/shop?replicaSet=rs0", library: app.library)
         check("a pasted connection string fills in the settings", parsed?.serverType == .srv && parsed?.password == "pw" && parsed?.srvHost == "cluster0.example.net")
+
+        // MARK: PostgreSQL connections
+        var postgresDraft = PostgresConnectionDraft()
+        postgresDraft.profile.name = "Self-Test PostgreSQL"
+        postgresDraft.hosts = [HostRow(host: "pg.example.com", port: "6432"), HostRow(host: " ", port: "")]
+        postgresDraft.password = "secret"
+        let postgresEditor = PostgresConnectionEditorState(app: app, draft: postgresDraft, isNew: true)
+        let missingUser = postgresEditor.validate()
+        check("a PostgreSQL connection asks for its user name", missingUser == "Type the user name on the Authentication tab.", missingUser ?? "no problem")
+        postgresEditor.draft.profile.username = "pug"
+        postgresEditor.draft.parameters = [ParameterRow(key: "sslmode", value: "require")]
+        let ownSetting = postgresEditor.validate()
+        check("a parameter with a setting of its own is sent to its tab", ownSetting?.contains("on the TLS tab") == true, ownSetting ?? "no problem")
+        postgresEditor.draft.parameters = [ParameterRow(key: "keepalives_idle", value: "30"), ParameterRow(key: "", value: "")]
+        let savedPostgres = await postgresEditor.save()
+        check("a new PostgreSQL connection is saved, without its empty rows",
+              savedPostgres?.postgreSQL?.hosts == [PostgresHost(host: "pg.example.com", port: 6432)]
+                && savedPostgres?.postgreSQL?.extraParameters == ["keepalives_idle": "30"] && app.library.connections.count == sampleCount + 1,
+              postgresEditor.problem ?? "")
+        if let savedPostgres {
+            check("its password goes to the secret store too", (try? await app.library.secrets(for: savedPostgres.id))?.password == "secret")
+            if let window = controller.window {
+                ConnectionManager.show(app: app, over: window, startingWith: .edit(savedPostgres.id))
+                _ = await waitFor { window.attachedSheet != nil }
+                var edited = ""
+                if case .postgresEditor(let editor)? = ConnectionManager.shownState?.page {
+                    edited = editor.draft.hosts.map { "\($0.host):\($0.port)" }.joined(separator: ", ")
+                }
+                check("editing a PostgreSQL connection opens PostgreSQL’s editor", edited == "pg.example.com:6432", edited)
+                ConnectionManager.closeIfOpen()
+                _ = await waitFor { window.attachedSheet == nil }
+            }
+            await app.library.delete([savedPostgres.id])
+        }
 
         // MARK: The query history
         check("running a query records it in the history",
@@ -463,8 +498,9 @@ enum SelfTest {
         // MARK: New Connection's kinds of database
         let missingLogos = DatabaseKind.allCases.filter { (NSImage(named: $0.logoName)?.size.width ?? 0) <= 0 }
         check("every kind of database has its logo", missingLogos.isEmpty, missingLogos.map(\.displayName).joined(separator: ", "))
-        check("New Connection offers MongoDB first, then the databases still to come",
-              DatabaseKind.offered.first == .mongoDB && DatabaseKind.offered.dropFirst().allSatisfy { !$0.isSupported })
+        check("New Connection offers MongoDB and PostgreSQL first, then the databases still to come",
+              DatabaseKind.offered.prefix(2) == [.mongoDB, .postgreSQL] && DatabaseKind.offered.dropFirst(2).allSatisfy { !$0.isSupported },
+              DatabaseKind.offered.map(\.displayName).joined(separator: ", "))
         if let window = controller.window {
             ConnectionManager.show(app: app, over: window, startingWith: .newConnection)
             _ = await waitFor { window.attachedSheet != nil }
@@ -480,6 +516,10 @@ enum SelfTest {
         check("closing the tab leaves none", workspace.tabs.isEmpty)
         workspace.disconnect(open.id)
         check("disconnecting removes the connection from the tree", workspace.connections.isEmpty)
+
+        // MARK: Windows
+        checkRouting()
+        await checkWindows(app: app, launchWindow: controller)
     }
 
     /// The first view of this class in `view`'s hierarchy.
