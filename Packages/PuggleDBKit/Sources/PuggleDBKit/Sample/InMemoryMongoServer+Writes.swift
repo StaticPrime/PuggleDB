@@ -73,6 +73,7 @@ extension InMemoryMongoServer {
         var errors: [BSONDocument] = []
         var queries: [(filter: BSONDocument, hint: BSONValue?)] = []
         for (index, statement) in statements.enumerated() {
+            let started = ContinuousClock.now
             counters.update += 1
             if case .document(let parts) = statement, case .document(let filter)? = parts["q"] { queries.append((filter, parts["hint"])) }
             do {
@@ -82,8 +83,11 @@ extension InMemoryMongoServer {
                 if let id = outcome.upsertedID {
                     upserted.append(.document(["index": .integer(index), "_id": id]))
                 }
+                let counts: BSONDocument = ["nMatched": .integer(outcome.matched), "nModified": .integer(outcome.modified), "nUpserted": .integer(outcome.upsertedID == nil ? 0 : 1)]
+                noteProfiledStatement(statement, deleting: false, counts: counts, failure: nil, in: batch.target, database: database, name: name, started: started)
             } catch {
                 errors.append(Self.writeErrorEntry(index, error))
+                noteProfiledStatement(statement, deleting: false, counts: [:], failure: error, in: batch.target, database: database, name: name, started: started)
                 if ordered { break }
             }
         }
@@ -212,10 +216,16 @@ extension InMemoryMongoServer {
         var errors: [BSONDocument] = []
         var queries: [BSONDocument] = []
         for (index, statement) in parsed.enumerated() {
+            let started = ContinuousClock.now
+            let deletedBefore = deleted
             counters.delete += 1
             do {
                 let matcher = try QueryMatcher(statement.filter)
                 queries.append(statement.filter)
+                defer {
+                    noteProfiledStatement(statements[index], deleting: true, counts: ["ndeleted": .integer(deleted - deletedBefore)], failure: nil, in: target,
+                                          database: database, name: name, started: started)
+                }
                 guard var documents = target?.documents else { continue }
                 if statement.limit == 1 {
                     if let position = documents.firstIndex(where: { matcher.matches($0) }) {
@@ -230,6 +240,7 @@ extension InMemoryMongoServer {
                 target?.documents = documents
             } catch {
                 errors.append(Self.writeErrorEntry(index, error))
+                noteProfiledStatement(statements[index], deleting: true, counts: [:], failure: error, in: target, database: database, name: name, started: started)
                 if ordered { break }
             }
         }

@@ -117,7 +117,9 @@ struct ExportRunner {
             let sink: ExportSink
             switch job.destination {
             case .file(let url): sink = try ExportSink.file(url)
-            case .folder(let folder): sink = try ExportSink.file(folder.appendingPathComponent(names[index] + "." + job.format.fileExtension, isDirectory: false))
+            case .folder(let folder):
+                let name = names[index] + job.fileNameSuffix + "." + job.format.fileExtension
+                sink = try ExportSink.file(folder.appendingPathComponent(name, isDirectory: false))
             case .text: sink = ExportSink.text()
             }
             guard let written = try await writeText(source, to: sink) else {

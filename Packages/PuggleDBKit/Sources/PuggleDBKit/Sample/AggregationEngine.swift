@@ -5,7 +5,8 @@ import Foundation
 /// Stages: `$match`, `$project`, `$addFields`/`$set`, `$unset`, `$sort`, `$skip`, `$limit`, `$count`, `$group`
 /// (`_id` expression; `$sum`, `$avg`, `$min`, `$max`, `$first`, `$last`, `$push`, `$addToSet`, `$count`,
 /// `$mergeObjects`), `$unwind` (a path, or `{ path, includeArrayIndex, preserveNullAndEmptyArrays }`), `$sortByCount`,
-/// `$sample` (a fixed seed, so results repeat), `$lookup` (`localField`/`foreignField`, same database), `$facet`,
+/// `$sample` (a fixed seed, so results repeat), `$lookup` (`localField`/`foreignField`, `let` and `pipeline`, or both;
+/// same database), `$facet`,
 /// `$replaceRoot`/`$replaceWith`, `$unionWith` and `$documents`. The server also answers `$collStats`, `$indexStats`
 /// and `$currentOp` as a first stage. Other stages, `$out` and `$merge` among them, fail with the server's errors.
 public struct AggregationPipeline: Sendable {
@@ -64,6 +65,7 @@ indirect enum AggregationStage: Sendable {
     case sortByCount(AggregationExpression)
     case sample(Int)
     case lookup(from: String, localField: [String], foreignField: [String], as: [String])
+    case lookupPipeline(LookupPipeline)
     case facet([(name: String, pipeline: [AggregationStage])])
     case replaceRoot(AggregationExpression)
     case unionWith(collection: String, pipeline: [AggregationStage])
@@ -261,7 +263,7 @@ indirect enum AggregationStage: Sendable {
     private static func parseLookup(_ operand: BSONValue) throws(ServerError) -> AggregationStage {
         guard case .document(let specification) = operand else { throw .failedToParse("the $lookup specification must be an Object") }
         if specification["pipeline"] != nil || specification["let"] != nil {
-            throw .unsupported("$lookup with a pipeline")
+            return .lookupPipeline(try LookupPipeline(specification))
         }
         guard case .string(let from)? = specification["from"] else { throw .failedToParse("must specify 'from' field for a $lookup") }
         guard case .string(let local)? = specification["localField"] else { throw .failedToParse("must specify 'localField' field for a $lookup") }
@@ -276,7 +278,10 @@ indirect enum AggregationStage: Sendable {
     func run(_ documents: [BSONDocument], context: AggregationContext) throws(ServerError) -> [BSONDocument] {
         switch self {
         case .match(let matcher, _):
-            return documents.filter { matcher.matches($0) }
+            // `$expr` sees the pipeline's `$$NOW`.
+            return try AggregationVariables.binding(AggregationVariables.bound, now: context.now) { () throws(ServerError) in
+                documents.filter { matcher.matches($0) }
+            }
         case .project(let projection):
             return try documents.map { document throws(ServerError) in try projection.apply(to: document, position: nil, now: context.now) }
         case .addFields(let fields):
@@ -310,16 +315,11 @@ indirect enum AggregationStage: Sendable {
         case .lookup(let from, let localField, let foreignField, let output):
             let foreign = try context.collection(from)
             return documents.map { document in
-                let local = DocumentPath.aggregationValue(localField[...], in: document)
-                let values: [BSONValue]
-                if case .array(let elements)? = local { values = elements } else { values = [local ?? .null] }
-                let node = MatchNode.or(values.map { .path(foreignField, .equal($0)) })
-                let matched = foreign.filter { candidate in
-                    var position: Int?
-                    return !values.isEmpty && node.matches(candidate, position: &position)
-                }
+                let matched = LookupPipeline.matching(document, localField: localField, foreignField: foreignField, in: foreign)
                 return document.settingPath(output, to: .array(matched.map(BSONValue.document)))
             }
+        case .lookupPipeline(let lookup):
+            return try lookup.run(documents, context: context)
         case .facet(let facets):
             var result = BSONDocument()
             for facet in facets {
@@ -369,6 +369,105 @@ indirect enum AggregationStage: Sendable {
             }
         }
         return output
+    }
+}
+
+// MARK: - $lookup with a pipeline
+
+/// A `$lookup` that runs a pipeline on the other collection for each document, with `let`'s variables bound to the
+/// document's values; with `localField` and `foreignField` too, on the documents they match.
+struct LookupPipeline: Sendable {
+    let from: String
+    let equality: (localField: [String], foreignField: [String])?
+    let variables: [(name: String, expression: AggregationExpression)]
+    let pipeline: [AggregationStage]
+    let output: [String]
+
+    init(_ specification: BSONDocument) throws(ServerError) {
+        guard case .string(let from)? = specification["from"] else { throw .failedToParse("must specify 'from' field for a $lookup") }
+        guard case .string(let output)? = specification["as"] else { throw .failedToParse("must specify 'as' field for a $lookup") }
+        switch (specification["localField"], specification["foreignField"]) {
+        case (nil, nil):
+            equality = nil
+        case (.string(let local)?, .string(let foreign)?):
+            equality = (DocumentPath.components(local), DocumentPath.components(foreign))
+        default:
+            throw .failedToParse("$lookup requires both or neither of 'localField' and 'foreignField' to be specified")
+        }
+        var variables: [(name: String, expression: AggregationExpression)] = []
+        if let definitions = specification["let"] {
+            guard case .document(let document) = definitions else {
+                throw .failedToParse("$lookup argument 'let' must be an object, is type \(definitions.type.queryAlias)")
+            }
+            for element in document {
+                try Self.checkVariableName(element.key)
+                variables.append((element.key, try AggregationExpression.parse(element.value, in: "$lookup")))
+            }
+        }
+        let stageValues: [BSONValue]
+        switch specification["pipeline"] {
+        case nil: stageValues = []
+        case .array(let values)?: stageValues = values
+        case let other?: throw .failedToParse("$lookup argument 'pipeline' must be an array, is type \(other.type.queryAlias)")
+        }
+        pipeline = try AggregationVariables.defining(variables.map(\.name)) { () throws(ServerError) in
+            var stages: [AggregationStage] = []
+            for (index, value) in stageValues.enumerated() {
+                guard case .document(let stage) = value else { throw .location(40171, "subpipeline stages must be objects") }
+                if let name = stage.keys.first, ["$out", "$merge"].contains(name) {
+                    throw .location(51047, "\(name) is not allowed within a $lookup's sub-pipeline")
+                }
+                stages.append(try AggregationStage.parse(stage, isFirst: index == 0))
+            }
+            return stages
+        }
+        self.from = from
+        self.variables = variables
+        self.output = DocumentPath.components(output)
+    }
+
+    /// MongoDB's rule: a user variable starts with a lowercase letter or a non-ASCII character, and holds only letters,
+    /// digits and `_`.
+    private static func checkVariableName(_ name: String) throws(ServerError) {
+        guard let first = name.unicodeScalars.first, ("a"..."z").contains(first) || !first.isASCII else {
+            throw .failedToParse("'\(name)' starts with an invalid character for a user variable name")
+        }
+        for scalar in name.unicodeScalars where scalar.isASCII && !(scalar.properties.isAlphabetic || ("0"..."9").contains(scalar) || scalar == "_") {
+            throw .failedToParse("'\(name)' contains an invalid character for a variable name: '\(scalar)'")
+        }
+    }
+
+    func run(_ documents: [BSONDocument], context: AggregationContext) throws(ServerError) -> [BSONDocument] {
+        let foreign = try context.collection(from)
+        var results: [BSONDocument] = []
+        for document in documents {
+            let scope = ExpressionScope(document, now: context.now)
+            var bindings = scope.variables
+            for (name, expression) in variables { bindings[name] = try expression.evaluate(scope) }
+            var candidates = foreign
+            if let equality {
+                candidates = Self.matching(document, localField: equality.localField, foreignField: equality.foreignField, in: foreign)
+            }
+            let matched = try AggregationVariables.binding(bindings, now: context.now) { () throws(ServerError) in
+                for stage in pipeline { candidates = try stage.run(candidates, context: context) }
+                return candidates
+            }
+            results.append(document.settingPath(output, to: .array(matched.map(BSONValue.document))))
+        }
+        return results
+    }
+
+    /// The documents of `foreign` whose `foreignField` equals the document's `localField`, or one of its elements; a
+    /// missing field counts as null, as MongoDB's `$lookup` has it.
+    static func matching(_ document: BSONDocument, localField: [String], foreignField: [String], in foreign: [BSONDocument]) -> [BSONDocument] {
+        let local = DocumentPath.aggregationValue(localField[...], in: document)
+        let values: [BSONValue]
+        if case .array(let elements)? = local { values = elements } else { values = [local ?? .null] }
+        let node = MatchNode.or(values.map { .path(foreignField, .equal($0)) })
+        return foreign.filter { candidate in
+            var position: Int?
+            return !values.isEmpty && node.matches(candidate, position: &position)
+        }
     }
 }
 

@@ -1,7 +1,8 @@
 import Foundation
 
 /// An aggregation expression, parsed once and evaluated per document: field paths (`"$a.b"`), the `$$ROOT`,
-/// `$$CURRENT`, `$$REMOVE` and `$$NOW` variables, literals, object and array expressions, and these operators:
+/// `$$CURRENT`, `$$REMOVE` and `$$NOW` variables and those a `$lookup`'s `let` defines, literals, object and array
+/// expressions, and these operators:
 ///
 /// - arithmetic: `$add` (numbers and a date), `$subtract`, `$multiply`, `$divide`, `$mod`, `$abs`, `$ceil`, `$floor`,
 ///   `$round`, `$trunc`, `$sqrt`, `$pow`, `$exp`, `$ln`, `$log10`
@@ -12,7 +13,8 @@ import Foundation
 /// - comparison and logic: `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$cmp`, `$and`, `$or`, `$not`
 /// - conditions: `$cond`, `$ifNull`, `$switch`, `$literal`
 /// - types: `$type`, `$isNumber`, `$toString`, `$toInt`, `$toLong`, `$toDouble`, `$toDecimal`, `$toBool`,
-///   `$toObjectId`, `$toDate`
+///   `$toObjectId`, `$toDate`, and `$convert` to those types (with `onError` and `onNull`)
+/// - fields: `$getField`, for a name a path can't hold (a dot, a leading `$`)
 /// - dates (UTC, a fixed offset or a time zone name): `$year`, `$month`, `$dayOfMonth`, `$hour`, `$minute`,
 ///   `$second`, `$millisecond`, `$dayOfWeek`, `$dayOfYear`, `$dateToString`
 /// - over an array or several values: `$sum`, `$avg`, `$min`, `$max`; and `$mergeObjects`
@@ -31,6 +33,8 @@ indirect enum AggregationExpression: Sendable {
     case datePart(String, date: AggregationExpression, timezone: AggregationExpression?)
     case trim(String, input: AggregationExpression, chars: AggregationExpression?)
     case regexMatch(input: AggregationExpression, regex: AggregationExpression, options: AggregationExpression?)
+    case convert(input: AggregationExpression, to: AggregationExpression, onError: AggregationExpression?, onNull: AggregationExpression?)
+    case getField(AggregationExpression, input: AggregationExpression?)
 }
 
 struct ExpressionField: Sendable {
@@ -48,11 +52,38 @@ struct ExpressionScope {
     var root: BSONDocument
     var current: BSONDocument
     var now: BSONDate
+    /// The `$$name` variables bound where it's evaluated: a `$lookup`'s `let`.
+    var variables: [String: BSONValue]
 
     init(_ document: BSONDocument, now: BSONDate) {
         root = document
         current = document
         self.now = now
+        variables = AggregationVariables.bound
+    }
+}
+
+/// The variables a `$lookup`'s `let` defines for its pipeline: their names while the pipeline is parsed, their values
+/// while it runs for each document, and the pipeline's `$$NOW` for `$expr` in a `$match`. Task-local, so the stages,
+/// filters and expressions inside it take no extra arguments.
+enum AggregationVariables {
+    @TaskLocal static var defined: Set<String> = []
+    @TaskLocal static var bound: [String: BSONValue] = [:]
+    @TaskLocal static var now: BSONDate?
+
+    /// `body`'s result with `defined` holding `names` too.
+    static func defining<Result>(_ names: [String], _ body: () throws(ServerError) -> Result) throws(ServerError) -> Result {
+        let outcome = $defined.withValue(defined.union(names)) { Swift.Result { () throws(ServerError) in try body() } }
+        return try outcome.get()
+    }
+
+    /// `body`'s result with the variables bound and `$$NOW` set.
+    static func binding<Result>(_ variables: [String: BSONValue], now: BSONDate,
+                                _ body: () throws(ServerError) -> Result) throws(ServerError) -> Result {
+        let outcome = $bound.withValue(variables) {
+            $now.withValue(now) { Swift.Result { () throws(ServerError) in try body() } }
+        }
+        return try outcome.get()
     }
 }
 
@@ -81,8 +112,8 @@ extension AggregationExpression {
 
     /// MongoDB operators the sample server doesn't evaluate.
     private static let unsupported: Set<String> = [
-        "$map", "$filter", "$reduce", "$let", "$function", "$accumulator", "$convert", "$dateFromString", "$dateFromParts",
-        "$dateToParts", "$dateAdd", "$dateSubtract", "$dateDiff", "$dateTrunc", "$getField", "$setField", "$unsetField",
+        "$map", "$filter", "$reduce", "$let", "$function", "$accumulator", "$dateFromString", "$dateFromParts",
+        "$dateToParts", "$dateAdd", "$dateSubtract", "$dateDiff", "$dateTrunc", "$setField", "$unsetField",
         "$regexFind", "$regexFindAll", "$replaceOne", "$replaceAll", "$zip", "$setUnion", "$setIntersection",
         "$setDifference", "$setEquals", "$setIsSubset", "$anyElementTrue", "$allElementsTrue", "$range", "$indexOfArray",
         "$indexOfBytes", "$indexOfCP", "$meta", "$rand", "$sampleRate", "$binarySize", "$bsonSize", "$toHashedIndexKey",
@@ -93,7 +124,8 @@ extension AggregationExpression {
         "$createObjectId", "$encStrStartsWith",
     ]
 
-    /// Parses an expression. `stage` names where it appears ("$project", "$group", …) for error messages.
+    /// Parses an expression. `stage` names where it appears ("$project", "$group", …) for error messages; `$expr`'s is
+    /// empty, as MongoDB names no stage there.
     static func parse(_ value: BSONValue, in stage: String) throws(ServerError) -> AggregationExpression {
         switch value {
         case .string(let string):
@@ -109,7 +141,7 @@ extension AggregationExpression {
             var fields: [ExpressionField] = []
             for element in document {
                 if element.key.contains(".") {
-                    throw .location(40181, "Invalid \(stage) :: caused by :: FieldPath field names may not contain '.'.")
+                    throw .location(40181, caused(stage, "FieldPath field names may not contain '.'."))
                 }
                 fields.append(ExpressionField(name: element.key, expression: try parse(element.value, in: stage)))
             }
@@ -125,15 +157,15 @@ extension AggregationExpression {
         if string.hasPrefix("$$") {
             let parts = DocumentPath.components(String(string.dropFirst(2)))
             let name = parts[0]
-            guard ["ROOT", "CURRENT", "REMOVE", "NOW"].contains(name) else {
-                throw .location(17276, "Invalid \(stage) :: caused by :: Use of undefined variable: \(name)")
+            guard ["ROOT", "CURRENT", "REMOVE", "NOW"].contains(name) || AggregationVariables.defined.contains(name) else {
+                throw .location(17276, caused(stage, "Use of undefined variable: \(name)"))
             }
             return .variable(name, Array(parts.dropFirst()))
         }
         if string.hasPrefix("$") {
             let path = DocumentPath.components(String(string.dropFirst()))
             guard !path.contains(where: \.isEmpty) else {
-                throw .location(15998, "Invalid \(stage) :: caused by :: FieldPath field names may not be empty strings.")
+                throw .location(15998, caused(stage, "FieldPath field names may not be empty strings."))
             }
             return .fieldPath(path)
         }
@@ -198,6 +230,28 @@ extension AggregationExpression {
                 throw .location(50696, "\(name) requires an 'input' field")
             }
             return .trim(name, input: try parse(input, in: stage), chars: try spec["chars"].map { value throws(ServerError) in try parse(value, in: stage) })
+        case "$convert":
+            guard case .document(let spec) = operand else {
+                throw .failedToParse("$convert expects an object of named arguments but found: \(ServerText.typeName(operand))")
+            }
+            for key in spec.keys where !["input", "to", "onError", "onNull"].contains(key) {
+                throw .failedToParse("$convert found an unknown argument: \(key)")
+            }
+            guard let input = spec["input"] else { throw .failedToParse("Missing 'input' parameter to $convert") }
+            guard let to = spec["to"] else { throw .failedToParse("Missing 'to' parameter to $convert") }
+            return .convert(input: try parse(input, in: stage), to: try parse(to, in: stage),
+                            onError: try spec["onError"].map { value throws(ServerError) in try parse(value, in: stage) },
+                            onNull: try spec["onNull"].map { value throws(ServerError) in try parse(value, in: stage) })
+        case "$getField":
+            // `{ $getField: name }`, or `{ $getField: { field: name, input: document } }`; the name may be an expression.
+            var field = operand
+            var input: AggregationExpression?
+            if case .document(let spec) = operand, spec.keys.first?.hasPrefix("$") != true {
+                guard let named = spec["field"] else { throw .location(3041702, "$getField requires 'field' to be specified") }
+                field = named
+                input = try spec["input"].map { value throws(ServerError) in try parse(value, in: stage) }
+            }
+            return .getField(try parse(field, in: stage), input: input)
         case "$regexMatch":
             guard case .document(let spec) = operand, let input = spec["input"], let regex = spec["regex"] else {
                 throw .location(51105, "$regexMatch requires 'input' and 'regex' parameters")
@@ -219,7 +273,7 @@ extension AggregationExpression {
         guard let arity = arities[name] else {
             if unsupported.contains(name) { throw .unsupported(name) }
             if stage == "$project" { throw .location(31325, "Invalid $project :: caused by :: Unknown expression \(name)") }
-            throw .invalidPipelineOperator("Invalid \(stage) :: caused by :: Unrecognized expression '\(name)'")
+            throw .invalidPipelineOperator(caused(stage, "Unrecognized expression '\(name)'"))
         }
         let parts = try arguments(operand, in: stage)
         guard arity.contains(parts.count) else {
@@ -246,7 +300,10 @@ extension AggregationExpression {
             case "ROOT": base = .document(scope.root)
             case "CURRENT": base = .document(scope.current)
             case "NOW": base = .date(scope.now)
-            default: return nil
+            case "REMOVE": return nil
+            default:
+                guard let bound = scope.variables[name] else { return nil }
+                base = bound
             }
             guard !path.isEmpty else { return base }
             guard case .document(let document) = base else { return nil }
@@ -285,6 +342,28 @@ extension AggregationExpression {
             return try Self.trim(name, try input.evaluate(scope), try chars?.evaluate(scope))
         case .regexMatch(let input, let regex, let options):
             return try Self.regexMatch(try input.evaluate(scope), try regex.evaluate(scope), try options?.evaluate(scope))
+        case .convert(let input, let to, let onError, let onNull):
+            let value = try input.evaluate(scope)
+            if value == nil || value == .null || value == .undefined { return try onNull?.evaluate(scope) ?? .null }
+            let target = try Self.conversion(try to.evaluate(scope))
+            do {
+                return try Self.convert(value, name: target)
+            } catch {
+                guard let onError else { throw error }
+                return try onError.evaluate(scope)
+            }
+        case .getField(let field, let input):
+            let name = try field.evaluate(scope)
+            guard case .string(let text)? = name else {
+                throw .location(3041704, "$getField requires 'field' to evaluate to type String, but got \(ServerText.typeName(name))")
+            }
+            let source = try input.map { expression throws(ServerError) in try expression.evaluate(scope) } ?? .document(scope.current)
+            // A missing input, or one that isn't a document, gives a missing value; null gives null.
+            switch source {
+            case .document(let document)?: return document[text]
+            case .null?, .undefined?: return .null
+            default: return nil
+            }
         case .call(let name, let arguments):
             return try Self.call(name, arguments, scope)
         }
@@ -799,7 +878,37 @@ extension AggregationExpression {
         }
     }
 
+    /// A parse error's message, after the stage it's in when there is one: "Invalid $project :: caused by :: …".
+    private static func caused(_ stage: String, _ message: String) -> String {
+        stage.isEmpty ? message : "Invalid \(stage) :: caused by :: \(message)"
+    }
+
     // MARK: Conversions
+
+    /// The `$toX` operator for a `$convert`'s `to`: a type's name or number.
+    private static func conversion(_ target: BSONValue?) throws(ServerError) -> String {
+        let names: [String: String] = [
+            "double": "$toDouble", "string": "$toString", "objectId": "$toObjectId", "bool": "$toBool", "date": "$toDate",
+            "int": "$toInt", "long": "$toLong", "decimal": "$toDecimal",
+        ]
+        let numbers: [Int: String] = [1: "$toDouble", 2: "$toString", 7: "$toObjectId", 8: "$toBool", 9: "$toDate", 16: "$toInt",
+                                      18: "$toLong", 19: "$toDecimal"]
+        switch target {
+        case .string(let name)?:
+            guard let operatorName = names[name] else {
+                if BSONType.allCases.contains(where: { $0.queryAlias == name }) { throw .unsupported("$convert to \(name)") }
+                throw .badValue("Unknown type name: \(name)")
+            }
+            return operatorName
+        case let value? where value.isNumber:
+            guard let code = value.exactInteger, let operatorName = numbers[code] else {
+                throw .unsupported("$convert to type \(ServerText.value(value))")
+            }
+            return operatorName
+        default:
+            throw .failedToParse("$convert's 'to' argument must be a string or number, but is \(ServerText.typeName(target))")
+        }
+    }
 
     private static func convert(_ value: BSONValue?, name: String) throws(ServerError) -> BSONValue? {
         guard let value, value != .null, value != .undefined else { return .null }

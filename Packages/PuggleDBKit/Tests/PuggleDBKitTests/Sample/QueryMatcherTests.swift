@@ -132,7 +132,7 @@ struct QueryMatcherTests {
         (#"{ a: { $options: "i" } }"#, "2 $options needs a $regex"),
         (#"{ a: { $where: "x" } }"#, "2 $where cannot be applied to a field"),
         (#"{ $where: "this.a > 1" }"#, "2 PuggleDB's sample server can't run $where"),
-        (#"{ $expr: { $gt: ["$a", 1] } }"#, "2 PuggleDB's sample server can't run $expr"),
+        (#"{ a: { $elemMatch: { $expr: { $gt: ["$b", 1] } } } }"#, "2 $expr can only be applied to the top-level document"),
         (#"{ $text: { $search: "pug" } }"#, "2 PuggleDB's sample server can't run $text"),
         ("{ loc: { $near: [0, 0] } }", "2 PuggleDB's sample server can't run $near"),
     ]

@@ -142,6 +142,9 @@ public struct ExportJob: Sendable {
     public var destination: ExportDestination
     /// Documents asked for per batch.
     public var batchSize: Int
+    /// Added to each file's name before its extension in a folder of JSON or CSV files: a task's date and time
+    /// (" 2026-11-28 03.00"), so each of its runs writes files of its own.
+    var fileNameSuffix = ""
 
     public init(source: ExportSource, format: ExportFormat, destination: ExportDestination, batchSize: Int = 1000) {
         self.source = source

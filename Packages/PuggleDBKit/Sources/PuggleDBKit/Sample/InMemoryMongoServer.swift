@@ -10,7 +10,8 @@ import Foundation
 /// (collections, views, capped and time-series collections, validators), `collMod` (validation rules, views, hiding
 /// indexes and their TTLs), `drop`, `dropDatabase`, `renameCollection`, `collStats`, `dbStats`, `find`, `getMore`,
 /// `killCursors`, `count`, `distinct`, `aggregate`, `insert`, `update`, `delete`, `findAndModify`, `explain`,
-/// `currentOp` and `$currentOp`, `killOp`, `replSetGetStatus` (as a standalone does), `getCmdLineOpts`, `hostInfo`,
+/// `currentOp` and `$currentOp`, `killOp`, `profile` (with the profiler's entries in `system.profile`,
+/// `InMemoryMongoServer+Profiler`), `replSetGetStatus` (as a standalone does), `getCmdLineOpts`, `hostInfo`,
 /// `usersInfo`, `rolesInfo`, the user commands (`createUser`, `updateUser`, `dropUser`, `dropAllUsersFromDatabase`,
 /// `grantRolesToUser`, `revokeRolesFromUser`), the role commands (`createRole`, `updateRole`, `dropRole`,
 /// `dropAllRolesFromDatabase`, `grantPrivilegesToRole`, `revokePrivilegesFromRole`, `grantRolesToRole`,
@@ -91,6 +92,7 @@ public actor InMemoryMongoServer: MongoCommandHandler {
     var objectIdCounter: UInt32
     var timestampIncrement: UInt32 = 0
     var counters = OperationCounters()
+    var profiler = ProfilerState()
     let startDate: Date
     /// `topologyVersion.processId` in `hello`.
     let processID: ObjectId
@@ -171,12 +173,17 @@ public actor InMemoryMongoServer: MongoCommandHandler {
             return ServerError(code: 20, codeName: "IllegalOperation",
                                message: "Transaction numbers are only allowed on a replica set member or mongos").replyDocument
         }
+        let started = ContinuousClock.now
+        let reply: BSONDocument
         do {
-            return try run(name, command, database: database, connectionID: connectionID)
+            try refuseProfileWrites(name, command, database: database)
+            reply = try run(name, command, database: database, connectionID: connectionID)
         } catch {
             counters.userAsserts += 1
-            return error.replyDocument
+            reply = error.replyDocument
         }
+        profileFinished(name, command, database: database, reply: reply, elapsed: started.duration(to: .now), connectionID: connectionID)
+        return reply
     }
 
     private func run(_ name: String, _ command: BSONDocument, database: String, connectionID: Int) throws(ServerError) -> BSONDocument {
@@ -211,6 +218,7 @@ public actor InMemoryMongoServer: MongoCommandHandler {
         case "explain": return try explain(command, database: database)
         case "currentOp": return try currentOp(command, database: database, connectionID: connectionID)
         case "killOp": return try killOp(command, database: database)
+        case "profile": return try profile(command, database: database)
         case "replSetGetStatus": return try replSetGetStatus(database: database)
         case "saslStart": return try saslStart(command, database: database, connectionID: connectionID)
         case "saslContinue": return try saslContinue(command, connectionID: connectionID)

@@ -6,11 +6,12 @@ import Foundation
 /// `$lte` `$in` `$nin` `$exists` `$type` (names, numbers, "number", arrays of them) `$regex`/`$options` and regex
 /// literals, `$not`, `$and` `$or` `$nor`, `$all`, `$size`, `$elemMatch` (on values or documents), `$mod`,
 /// `$comment` and `$jsonSchema` (`JSONSchema`, at the top level and inside `$and`, `$or`, `$nor` and `$elemMatch` as
-/// MongoDB allows it). Dotted paths go through arrays as MongoDB's do: `{ "items.sku": "A" }` matches when any element
+/// MongoDB allows it), and `$expr` (`AggregationExpression`; one that fails to evaluate doesn't match, where MongoDB
+/// fails the query). Dotted paths go through arrays as MongoDB's do: `{ "items.sku": "A" }` matches when any element
 /// of `items` has that sku, `{ tags: "x" }` matches when `tags` is `"x"` or an array holding it (or equal to it), and
 /// `{ field: null }` also matches documents without the field. Numbers compare by value across types.
 ///
-/// Operators the sample server can't run (`$where`, `$expr`, `$text`, geospatial and bitwise operators) make `init`
+/// Operators the sample server can't run (`$where`, `$text`, geospatial and bitwise operators) make `init`
 /// throw a BadValue error, as do malformed filters, with MongoDB's own messages.
 public struct QueryMatcher: Sendable {
     let root: MatchNode
@@ -36,7 +37,7 @@ public struct QueryMatcher: Sendable {
     // MARK: Parsing
 
     /// Top-level operators that exist in MongoDB but that the sample server doesn't run.
-    private static let unsupportedTopLevel: Set<String> = ["$where", "$expr", "$text", "$sampleRate", "$alwaysTrue", "$alwaysFalse"]
+    private static let unsupportedTopLevel: Set<String> = ["$where", "$text", "$sampleRate", "$alwaysTrue", "$alwaysFalse"]
 
     /// Field operators that exist in MongoDB but that the sample server doesn't run.
     private static let unsupportedFieldOperators: Set<String> = [
@@ -70,6 +71,8 @@ public struct QueryMatcher: Sendable {
                     continue
                 case "$jsonSchema":
                     nodes.append(.schema(try JSONSchema(element.value)))
+                case "$expr":
+                    nodes.append(.expr(try AggregationExpression.parse(element.value, in: "")))
                 default:
                     if unsupportedTopLevel.contains(key) { throw .unsupported(key) }
                     throw .badValue("unknown top level operator: \(key). If you have a field name that starts with a '$' symbol, consider using $getField or $setField.")
@@ -194,6 +197,7 @@ public struct QueryMatcher: Sendable {
 
     private static func parseElemMatch(_ spec: BSONDocument) throws(ServerError) -> PathCondition {
         let logical: Set<String> = ["$and", "$or", "$nor", "$where", "$expr", "$text", "$comment", "$jsonSchema"]
+        if spec.keys.contains("$expr") { throw .badValue("$expr can only be applied to the top-level document") }
         if let first = spec.keys.first, first.hasPrefix("$"), !logical.contains(first) {
             return .elemMatchValue(try parseOperators(spec))
         }
@@ -280,6 +284,9 @@ indirect enum MatchNode: Sendable {
     case nor([MatchNode])
     case path([String], PathCondition)
     case schema(JSONSchema)
+    /// `$expr`: an aggregation expression that must be true. Its `$$NOW` is the pipeline's time in a `$match`, and the
+    /// current time in a find.
+    case expr(AggregationExpression)
 
     func matches(_ document: BSONDocument, position: inout Int?) -> Bool {
         switch self {
@@ -303,6 +310,9 @@ indirect enum MatchNode: Sendable {
             return condition.matches(&candidates, position: &position)
         case .schema(let schema):
             return schema.matches(.document(document))
+        case .expr(let expression):
+            let scope = ExpressionScope(document, now: AggregationVariables.now ?? BSONDate(Date()))
+            return ((try? expression.evaluate(scope)) ?? nil).isTruthyExpressionValue
         }
     }
 

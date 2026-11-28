@@ -530,7 +530,7 @@ extension InMemoryMongoServer {
     }
 
     /// The filter's shape: its fields and operators, without values.
-    private static func shapeText(_ filter: BSONDocument) -> String {
+    static func shapeText(_ filter: BSONDocument) -> String {
         func shape(_ value: BSONValue) -> String {
             switch value {
             case .document(let document): "{" + document.map { "\($0.key):\(shape($0.value))" }.joined(separator: ",") + "}"
@@ -542,7 +542,7 @@ extension InMemoryMongoServer {
     }
 
     /// Eight hex digits (FNV-1a), like a plan cache hash.
-    private static func shortHash(_ text: String) -> String {
+    static func shortHash(_ text: String) -> String {
         var hash: UInt32 = 0x811C_9DC5
         for byte in text.utf8 {
             hash ^= UInt32(byte)

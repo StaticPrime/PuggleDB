@@ -285,7 +285,7 @@ struct DocumentValidationTests {
         let modded = try await SampleTest.run(server, #"{ collMod: "c", validator: { $where: "true" } }"#)
         #expect(modded["errmsg"] == .string("Parsing of collection validator failed :: caused by :: $where is not allowed in this context"))
         // A validator MongoDB accepts but the sample server can't run is kept, and not enforced.
-        #expect(SampleTest.isOK(try await SampleTest.run(server, #"{ create: "expr", validator: { $expr: { $gt: ["$a", 5] } } }"#)))
-        #expect(try await SampleTest.run(server, #"{ insert: "expr", documents: [{ a: 1 }] }"#)["n"] == .int32(1))
+        #expect(SampleTest.isOK(try await SampleTest.run(server, #"{ create: "bits", validator: { a: { $bitsAllSet: 1 } } }"#)))
+        #expect(try await SampleTest.run(server, #"{ insert: "bits", documents: [{ a: 2 }] }"#)["n"] == .int32(1))
     }
 }
