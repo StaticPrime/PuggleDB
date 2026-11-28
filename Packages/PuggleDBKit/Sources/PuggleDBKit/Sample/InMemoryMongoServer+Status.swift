@@ -52,6 +52,9 @@ extension InMemoryMongoServer {
         ]
     }
 
+    /// MongoDB 8.0's sections, in its order, with the types it sends. Every command counts as a request of 180 bytes
+    /// answered with 1,400. Only the asking command is ever running, so `globalLock` queues nothing and has no active
+    /// clients. The in-memory engine has no cache section: there's no `wiredTiger` here, as on a server without it.
     func serverStatus() -> BSONDocument {
         let current = configuration.clock()
         let uptime = max(current.timeIntervalSince(startDate), 0)
@@ -59,6 +62,9 @@ extension InMemoryMongoServer {
             total + database.collections.values.reduce(0) { $0 + $1.documents.reduce(0) { $0 + BSONSize.of($1) } }
         }
         let residentMB = 64 + dataSize / 1_048_576 * 3
+        let bytesIn = counters.requests * 180
+        let bytesOut = counters.requests * 1_400
+        let none: BSONDocument = ["total": .int32(0), "readers": .int32(0), "writers": .int32(0)]
         return [
             "host": .string(configuration.hostName),
             "version": .string(Self.version),
@@ -75,25 +81,52 @@ extension InMemoryMongoServer {
             "connections": .document([
                 "current": .integer(connections.count), "available": .int32(838_860 - Int32(clamping: connections.count)),
                 "totalCreated": .integer(totalConnectionsCreated), "rejected": .int32(0), "active": .int32(1),
-                "threaded": .integer(connections.count), "exhaustIsMaster": .int32(0), "exhaustHello": .int32(0),
-                "awaitingTopologyChanges": .int32(0),
+                "threaded": .integer(connections.count), "exhaustIsMaster": .int64(0), "exhaustHello": .int64(0),
+                "awaitingTopologyChanges": .int64(0),
+            ]),
+            "globalLock": .document([
+                "totalTime": .int64(Int64(uptime * 1_000_000)), "currentQueue": .document(none), "activeClients": .document(none),
             ]),
             "network": .document([
-                "bytesIn": .int64(counters.requests * 180), "bytesOut": .int64(counters.requests * 1_400),
+                "bytesIn": .int64(bytesIn), "bytesOut": .int64(bytesOut), "physicalBytesIn": .int64(bytesIn),
+                "physicalBytesOut": .int64(bytesOut), "numSlowDNSOperations": .int64(0), "numSlowSSLOperations": .int64(0),
                 "numRequests": .int64(counters.requests),
             ]),
             "opcounters": .document([
                 "insert": .int64(counters.insert), "query": .int64(counters.query), "update": .int64(counters.update),
                 "delete": .int64(counters.delete), "getmore": .int64(counters.getmore), "command": .int64(counters.command),
             ]),
-            "mem": .document([
-                "bits": .int32(64), "resident": .integer(residentMB), "virtual": .integer(residentMB + 1_536), "supported": .bool(true),
-            ]),
             "storageEngine": .document([
                 "name": .string("inMemory"), "supportsCommittedReads": .bool(true), "persistent": .bool(false),
             ]),
+            "mem": .document([
+                "bits": .int32(64), "resident": .integer(residentMB), "virtual": .integer(residentMB + 1_536), "supported": .bool(true),
+            ]),
             "ok": .double(1),
         ]
+    }
+
+    /// `replSetGetStatus`, on `admin`: this is a standalone, which isn't in a replica set.
+    func replSetGetStatus(database: String) throws(ServerError) -> BSONDocument {
+        guard database == "admin" else { throw .unauthorized("replSetGetStatus may only be run against the admin database.") }
+        throw ServerError(code: 76, codeName: "NoReplicationEnabled", message: "not running with --replSet")
+    }
+
+    /// `getCmdLineOpts`, on `admin`: the command line a standalone with the in-memory engine would have been started
+    /// with, and the options it sets. With users, access control is on.
+    func commandLineOptions(database: String) throws(ServerError) -> BSONDocument {
+        guard database == "admin" else { throw .unauthorized("getCmdLineOpts may only be run against the admin database.") }
+        var argv: [BSONValue] = [
+            .string("mongod"), .string("--storageEngine"), .string("inMemory"), .string("--port"), .string(String(configuration.port)),
+            .string("--bind_ip"), .string(configuration.hostName),
+        ]
+        var parsed: BSONDocument = ["net": .document(["bindIp": .string(configuration.hostName), "port": .integer(configuration.port)])]
+        if !users.isEmpty {
+            argv.append(.string("--auth"))
+            parsed.append("security", .document(["authorization": .string("enabled")]))
+        }
+        parsed.append("storage", .document(["engine": .string("inMemory")]))
+        return ["argv": .array(argv), "parsed": .document(parsed), "ok": .double(1)]
     }
 
     func connectionStatus(_ command: BSONDocument, connectionID: Int) -> BSONDocument {
@@ -105,7 +138,7 @@ extension InMemoryMongoServer {
         }
         var authInfo: BSONDocument = ["authenticatedUsers": .array(users), "authenticatedUserRoles": .array(roles)]
         if command["showPrivileges"]?.isTruthyQueryFlag == true {
-            let privileges: [BSONValue] = users.isEmpty && !self.users.isEmpty ? [] : [
+            let privileges: [BSONValue] = users.isEmpty && requiresAuthentication ? [] : [
                 .document(["resource": .document(["anyResource": .bool(true)]), "actions": .array([.string("anyAction")])]),
             ]
             authInfo.append("authenticatedUserPrivileges", .array(privileges))

@@ -21,10 +21,13 @@ extension InMemoryMongoServer {
         let singleBatch = try fields.bool("singleBatch") ?? false
         if try fields.bool("tailable") == true { throw .unsupported("tailable cursors") }
         try checkHint(command["hint"], database: database, collection: name)
+        let filter = try fields.document("filter") ?? [:]
+        let sort = try fields.document("sort")
         let outcome = try runFind(
-            database: database, collection: name, filter: try fields.document("filter") ?? [:],
-            projection: try fields.document("projection"), sort: try fields.document("sort"), skip: skip, limit: limit
+            database: database, collection: name, filter: filter,
+            projection: try fields.document("projection"), sort: sort, skip: skip, limit: limit
         )
+        recordIndexUse(database: database, collection: name, filter: filter, sort: sort, hint: command["hint"])
         return cursorReply(outcome.documents, namespace: namespace, batchSize: batchSize ?? 101, singleBatch: singleBatch)
     }
 
@@ -76,11 +79,13 @@ extension InMemoryMongoServer {
         return false
     }
 
+    /// The index a hint names; a hidden index can't be hinted, as the planner doesn't see it.
     func hintedIndex(_ hint: BSONValue, in collection: StoredCollection) -> BSONDocument? {
+        let visible = allIndexes(collection).filter { $0["hidden"]?.isTruthyQueryFlag != true }
         switch hint {
-        case .string(let name): return allIndexes(collection).first { $0["name"]?.stringValue == name }
+        case .string(let name): return visible.first { $0["name"]?.stringValue == name }
         case .document(let key) where !key.isEmpty:
-            return allIndexes(collection).first { $0["key"].map { $0.isEquivalent(to: .document(key)) } == true }
+            return visible.first { $0["key"].map { $0.isEquivalent(to: .document(key)) } == true }
         default: return nil
         }
     }
@@ -150,6 +155,7 @@ extension InMemoryMongoServer {
         try checkHint(command["hint"], database: database, collection: name)
         let matcher = try QueryMatcher(filter)
         var count = try readableDocuments(database, name).reduce(0) { $0 + (matcher.matches($1) ? 1 : 0) }
+        recordIndexUse(database: database, collection: name, filter: filter, hint: command["hint"])
         count = max(count - skip, 0)
         if limit > 0 { count = min(count, limit) }
         return ["n": .integer(count), "ok": .double(1)]
@@ -161,7 +167,9 @@ extension InMemoryMongoServer {
         guard let key = try fields.string("key") else {
             throw .location(40414, "BSON field 'distinct.key' is missing but a required field")
         }
-        let matcher = try QueryMatcher(try fields.document("query") ?? [:])
+        let query = try fields.document("query") ?? [:]
+        let matcher = try QueryMatcher(query)
+        recordIndexUse(database: database, collection: name, filter: query)
         let path = DocumentPath.components(key)
         var seen: Set<BSONEquivalenceKey> = []
         var values: [BSONValue] = []
@@ -203,6 +211,10 @@ extension InMemoryMongoServer {
                 stages.removeFirst()
             } else {
                 input = try readableDocuments(database, name)
+                if !explains {
+                    let query = Self.leadingQuery(stages)
+                    recordIndexUse(database: database, collection: name, filter: query.filter, sort: query.sort, hint: command["hint"])
+                }
             }
             if explains { return try explainAggregate(command, stages: stages, database: database, collection: name) }
         case let value? where value.isNumber && NumericValue(value)?.doubleValue == 1:
@@ -238,10 +250,12 @@ extension InMemoryMongoServer {
         }
         guard collection.kind != .view else { throw .viewNotCollection(namespace) }
         if stage.keys.first == "$indexStats" {
+            // Each index's uses since it was made, or since the server started (IndexUsage).
             return allIndexes(collection).map { index in
-                [
+                let usage = index["name"]?.stringValue.flatMap { collection.indexUsage[$0] } ?? IndexUsage(since: BSONDate(startDate))
+                return [
                     "name": index["name"] ?? .string(""), "key": index["key"] ?? .document([:]), "host": .string(host),
-                    "accesses": .document(["ops": .int64(0), "since": .date(BSONDate(startDate))]), "spec": .document(index),
+                    "accesses": .document(["ops": .int64(usage.operations), "since": .date(usage.since)]), "spec": .document(index),
                 ]
             }
         }

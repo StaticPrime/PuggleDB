@@ -15,12 +15,17 @@ public struct SampleUser: Hashable, Sendable {
     public var database: String
     /// The mechanisms the user has credentials for. Both by default, as MongoDB creates users.
     public var mechanisms: [Mechanism]
+    /// The roles `usersInfo` lists for the user. The sample server doesn't enforce them: a signed-in user may do
+    /// anything.
+    public var roles: [RoleName]
 
-    public init(username: String, password: String, database: String = "admin", mechanisms: [Mechanism] = [.scramSHA256, .scramSHA1]) {
+    public init(username: String, password: String, database: String = "admin", mechanisms: [Mechanism] = [.scramSHA256, .scramSHA1],
+                roles: [RoleName] = []) {
         self.username = username
         self.password = password
         self.database = database
         self.mechanisms = mechanisms
+        self.roles = roles
     }
 }
 
@@ -33,20 +38,44 @@ struct ScramCredential: Sendable {
     let serverKey: [UInt8]
 }
 
-/// A user as the server stores them.
+/// A user as the server stores them: the credentials that check a sign-in, and what `usersInfo` shows.
 struct StoredUser: Sendable {
     let username: String
     let database: String
-    let credentials: [SampleUser.Mechanism: ScramCredential]
+    var credentials: [SampleUser.Mechanism: ScramCredential]
+    var roles: [RoleName]
+    var customData: BSONDocument?
+    /// As `createUser` or `updateUser` gave them: `{ clientSource, serverAddress }` documents.
+    var authenticationRestrictions: [BSONDocument]
+    let userID: UUID
 
     init(_ user: SampleUser) {
-        username = user.username
-        database = user.database
-        var credentials: [SampleUser.Mechanism: ScramCredential] = [:]
-        for mechanism in user.mechanisms {
-            credentials[mechanism] = Scram.credential(username: user.username, password: user.password, database: user.database, mechanism: mechanism)
+        self.init(username: user.username, database: user.database, password: user.password, mechanisms: user.mechanisms, roles: user.roles)
+    }
+
+    init(username: String, database: String, password: String?, mechanisms: [SampleUser.Mechanism], roles: [RoleName],
+         customData: BSONDocument? = nil, authenticationRestrictions: [BSONDocument] = []) {
+        self.username = username
+        self.database = database
+        credentials = [:]
+        self.roles = roles
+        self.customData = customData
+        self.authenticationRestrictions = authenticationRestrictions
+        userID = InMemoryMongoServer.uuid(for: "user|\(database).\(username)")
+        if let password { setPassword(password, mechanisms: mechanisms) }
+    }
+
+    /// Derives the mechanisms' credentials from the password, replacing any the user had.
+    mutating func setPassword(_ password: String, mechanisms: [SampleUser.Mechanism]) {
+        credentials = [:]
+        for mechanism in mechanisms {
+            credentials[mechanism] = Scram.credential(username: username, password: password, database: database, mechanism: mechanism)
         }
-        self.credentials = credentials
+    }
+
+    /// The mechanisms the user has credentials for, in MongoDB's order (SCRAM-SHA-1 first).
+    var mechanisms: [SampleUser.Mechanism] {
+        SampleUser.Mechanism.allCases.filter { credentials[$0] != nil }
     }
 }
 

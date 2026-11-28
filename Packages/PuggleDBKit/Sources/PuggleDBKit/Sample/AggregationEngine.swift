@@ -6,8 +6,8 @@ import Foundation
 /// (`_id` expression; `$sum`, `$avg`, `$min`, `$max`, `$first`, `$last`, `$push`, `$addToSet`, `$count`,
 /// `$mergeObjects`), `$unwind` (a path, or `{ path, includeArrayIndex, preserveNullAndEmptyArrays }`), `$sortByCount`,
 /// `$sample` (a fixed seed, so results repeat), `$lookup` (`localField`/`foreignField`, same database), `$facet`,
-/// `$replaceRoot`/`$replaceWith`, `$unionWith` and `$documents`. The server also answers `$collStats` and
-/// `$indexStats` as a first stage. Other stages, `$out` and `$merge` among them, fail with the server's errors.
+/// `$replaceRoot`/`$replaceWith`, `$unionWith` and `$documents`. The server also answers `$collStats`, `$indexStats`
+/// and `$currentOp` as a first stage. Other stages, `$out` and `$merge` among them, fail with the server's errors.
 public struct AggregationPipeline: Sendable {
     let stages: [AggregationStage]
 
@@ -72,9 +72,9 @@ indirect enum AggregationStage: Sendable {
     /// MongoDB stages the sample server doesn't run.
     private static let unsupported: Set<String> = [
         "$out", "$merge", "$geoNear", "$graphLookup", "$bucket", "$bucketAuto", "$redact", "$setWindowFields", "$densify",
-        "$fill", "$search", "$searchMeta", "$vectorSearch", "$listSessions", "$listLocalSessions", "$currentOp",
-        "$planCacheStats", "$changeStream", "$changeStreamSplitLargeEvent", "$listSearchIndexes", "$listSampledQueries",
-        "$shardedDataDistribution", "$queryStats", "$querySettings", "$listClusterCatalog", "$rankFusion", "$score",
+        "$fill", "$search", "$searchMeta", "$vectorSearch", "$listSessions", "$listLocalSessions", "$planCacheStats",
+        "$changeStream", "$changeStreamSplitLargeEvent", "$listSearchIndexes", "$listSampledQueries", "$shardedDataDistribution",
+        "$queryStats", "$querySettings", "$listClusterCatalog", "$rankFusion", "$score",
     ]
 
     static func parse(_ stage: BSONDocument, isFirst: Bool) throws(ServerError) -> AggregationStage {
@@ -168,7 +168,7 @@ indirect enum AggregationStage: Sendable {
                 var pipeline: [AggregationStage] = []
                 for stageValue in stageValues {
                     guard case .document(let subStage) = stageValue else { throw .location(40171, "subpipeline stages must be objects") }
-                    if let subName = subStage.keys.first, ["$facet", "$out", "$merge", "$collStats", "$indexStats"].contains(subName) {
+                    if let subName = subStage.keys.first, ["$facet", "$out", "$merge", "$collStats", "$indexStats", "$currentOp"].contains(subName) {
                         throw .location(40600, "\(subName) is not allowed to be used within a $facet stage")
                     }
                     pipeline.append(try parse(subStage, isFirst: false))
@@ -209,7 +209,7 @@ indirect enum AggregationStage: Sendable {
                 guard case .document(let document) = value else { throw .location(5858203, "error during $documents: an array of objects is expected") }
                 return document
             })
-        case "$collStats", "$indexStats":
+        case "$collStats", "$indexStats", "$currentOp":
             throw .location(40602, "\(name) is only valid as the first stage in a pipeline")
         default:
             if unsupported.contains(name) { throw .unsupported(name) }

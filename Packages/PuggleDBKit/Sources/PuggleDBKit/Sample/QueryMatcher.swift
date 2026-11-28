@@ -4,13 +4,14 @@ import Foundation
 ///
 /// Supported: implicit equality (documents and arrays compare whole, in field order), `$eq` `$ne` `$gt` `$gte` `$lt`
 /// `$lte` `$in` `$nin` `$exists` `$type` (names, numbers, "number", arrays of them) `$regex`/`$options` and regex
-/// literals, `$not`, `$and` `$or` `$nor`, `$all`, `$size`, `$elemMatch` (on values or documents), `$mod` and
-/// `$comment`. Dotted paths go through arrays as MongoDB's do: `{ "items.sku": "A" }` matches when any element of
-/// `items` has that sku, `{ tags: "x" }` matches when `tags` is `"x"` or an array holding it (or equal to it), and
+/// literals, `$not`, `$and` `$or` `$nor`, `$all`, `$size`, `$elemMatch` (on values or documents), `$mod`,
+/// `$comment` and `$jsonSchema` (`JSONSchema`, at the top level and inside `$and`, `$or`, `$nor` and `$elemMatch` as
+/// MongoDB allows it). Dotted paths go through arrays as MongoDB's do: `{ "items.sku": "A" }` matches when any element
+/// of `items` has that sku, `{ tags: "x" }` matches when `tags` is `"x"` or an array holding it (or equal to it), and
 /// `{ field: null }` also matches documents without the field. Numbers compare by value across types.
 ///
-/// Operators the sample server can't run (`$where`, `$expr`, `$text`, `$jsonSchema`, geospatial and bitwise
-/// operators) make `init` throw a BadValue error, as do malformed filters, with MongoDB's own messages.
+/// Operators the sample server can't run (`$where`, `$expr`, `$text`, geospatial and bitwise operators) make `init`
+/// throw a BadValue error, as do malformed filters, with MongoDB's own messages.
 public struct QueryMatcher: Sendable {
     let root: MatchNode
 
@@ -35,13 +36,13 @@ public struct QueryMatcher: Sendable {
     // MARK: Parsing
 
     /// Top-level operators that exist in MongoDB but that the sample server doesn't run.
-    private static let unsupportedTopLevel: Set<String> = ["$where", "$expr", "$text", "$jsonSchema", "$sampleRate", "$alwaysTrue", "$alwaysFalse"]
+    private static let unsupportedTopLevel: Set<String> = ["$where", "$expr", "$text", "$sampleRate", "$alwaysTrue", "$alwaysFalse"]
 
     /// Field operators that exist in MongoDB but that the sample server doesn't run.
     private static let unsupportedFieldOperators: Set<String> = [
         "$geoWithin", "$geoIntersects", "$near", "$nearSphere", "$within", "$box", "$center", "$centerSphere", "$polygon",
         "$geometry", "$maxDistance", "$minDistance", "$bitsAllSet", "$bitsAnySet", "$bitsAllClear", "$bitsAnyClear",
-        "$_internalSchemaType", "$expr", "$text", "$jsonSchema",
+        "$_internalSchemaType", "$expr", "$text",
     ]
 
     static func parseFilter(_ filter: BSONDocument) throws(ServerError) -> MatchNode {
@@ -67,6 +68,8 @@ public struct QueryMatcher: Sendable {
                     }
                 case "$comment":
                     continue
+                case "$jsonSchema":
+                    nodes.append(.schema(try JSONSchema(element.value)))
                 default:
                     if unsupportedTopLevel.contains(key) { throw .unsupported(key) }
                     throw .badValue("unknown top level operator: \(key). If you have a field name that starts with a '$' symbol, consider using $getField or $setField.")
@@ -190,7 +193,7 @@ public struct QueryMatcher: Sendable {
     }
 
     private static func parseElemMatch(_ spec: BSONDocument) throws(ServerError) -> PathCondition {
-        let logical: Set<String> = ["$and", "$or", "$nor", "$where", "$expr", "$text", "$comment"]
+        let logical: Set<String> = ["$and", "$or", "$nor", "$where", "$expr", "$text", "$comment", "$jsonSchema"]
         if let first = spec.keys.first, first.hasPrefix("$"), !logical.contains(first) {
             return .elemMatchValue(try parseOperators(spec))
         }
@@ -269,12 +272,14 @@ public struct QueryMatcher: Sendable {
 
 // MARK: - The parsed filter
 
-/// A node of a parsed filter: a logical operator, or one path's condition.
+/// A node of a parsed filter: a logical operator, one path's condition, or a `$jsonSchema` the whole document must
+/// pass.
 indirect enum MatchNode: Sendable {
     case and([MatchNode])
     case or([MatchNode])
     case nor([MatchNode])
     case path([String], PathCondition)
+    case schema(JSONSchema)
 
     func matches(_ document: BSONDocument, position: inout Int?) -> Bool {
         switch self {
@@ -296,6 +301,8 @@ indirect enum MatchNode: Sendable {
         case .path(let path, let condition):
             var candidates = CandidateSet(path: path, document: document)
             return condition.matches(&candidates, position: &position)
+        case .schema(let schema):
+            return schema.matches(.document(document))
         }
     }
 

@@ -247,6 +247,7 @@ extension InMemoryMongoServer {
     }
 
     /// The index the planner would use: a hinted one, else the one whose leading fields the filter constrains most.
+    /// Hidden indexes aren't considered.
     func accessPlan(filter: BSONDocument, hint: BSONValue?, collection: StoredCollection?) -> Access {
         guard let collection, collection.kind != .view else { return .endOfFile }
         if let hint, Self.isNaturalHint(hint) { return .collectionScan }
@@ -256,7 +257,7 @@ extension InMemoryMongoServer {
             chosen = index
         } else {
             var best = 0
-            for index in allIndexes(collection) {
+            for index in allIndexes(collection) where index["hidden"]?.isTruthyQueryFlag != true {
                 guard case .document(let key)? = index["key"] else { continue }
                 var score = 0
                 for field in key.keys {

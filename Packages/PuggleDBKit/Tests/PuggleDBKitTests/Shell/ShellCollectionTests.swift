@@ -312,7 +312,8 @@ struct ShellCollectionTests {
             let users = try await ShellTest.run(shell, "show users").documents()
             #expect(users.isEmpty)
             let roles = try await ShellTest.run(shell, "show roles").documents()
-            #expect(roles.compactMap { $0["role"]?.stringValue } == ["dbAdmin", "dbOwner", "read", "readWrite", "userAdmin"])
+            // MongoDB 8.0's built-in roles of every database, enableSharding among them.
+            #expect(roles.compactMap { $0["role"]?.stringValue } == ["dbAdmin", "dbOwner", "enableSharding", "read", "readWrite", "userAdmin"])
             let unknown = await ShellTest.run(shell, "show things")
             #expect(unknown.failure?.message == "“things” isn't something show knows; try show dbs, show collections, show users, show roles or show profile")
             #expect(await ShellTest.run(shell, "help").outputs.first?.hasPrefix("Shell commands") == true)

@@ -39,7 +39,8 @@ struct InMemoryServerTests {
         #expect(build["version"] == .string("8.0.4"))
         #expect(build["versionArray"] == .array([.int32(8), .int32(0), .int32(4), .int32(0)]))
         #expect(try await SampleTest.run(server, "{ ping: 1 }") == ["ok": .double(1)])
-        #expect(try await SampleTest.run(server, "{ currentOp: 1 }", on: "admin") == ["inprog": .array([]), "ok": .double(1)])
+        let inprog = try await SampleTest.run(server, "{ currentOp: 1 }", on: "admin")["inprog"]?.arrayValue
+        #expect(inprog?.compactMap { $0.documentValue?["command"]?.documentValue?["currentOp"] } == [.int32(1)])
         #expect(try await SampleTest.run(server, "{ killOp: 1, op: 12 }", on: "admin")["info"] == .string("attempting to kill op"))
         let unknown = try await SampleTest.run(server, "{ fooBar: 1 }")
         #expect(unknown == ["ok": .double(0), "errmsg": .string("no such command: 'fooBar'"), "code": .int32(59), "codeName": .string("CommandNotFound")])

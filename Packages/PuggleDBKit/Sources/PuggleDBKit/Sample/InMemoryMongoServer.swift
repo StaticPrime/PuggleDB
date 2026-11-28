@@ -7,17 +7,25 @@ import Foundation
 ///
 /// It's a standalone server. It answers the handshake (`hello`/`isMaster`), `buildInfo`, `ping`, `serverStatus`,
 /// `connectionStatus`, `listDatabases`, `listCollections`, `listIndexes`, `createIndexes`, `dropIndexes`, `create`
-/// (collections, views, capped and time-series collections, validators), `drop`, `dropDatabase`, `renameCollection`,
-/// `collStats`, `dbStats`, `find`, `getMore`, `killCursors`, `count`, `distinct`, `aggregate`, `insert`, `update`,
-/// `delete`, `findAndModify`, `explain`, `currentOp`, `killOp`, `usersInfo`, `rolesInfo`, `saslStart`/`saslContinue`
-/// and a few session and diagnostic commands; anything else is CommandNotFound. Queries, projections, updates and
-/// pipelines follow MongoDB's semantics (`QueryMatcher`, `QueryProjection`, `UpdateApplier`, `AggregationPipeline`).
-/// Unique indexes (`_id` and any created `unique`) are enforced; other indexes, validators and TTLs are kept as
-/// metadata only. A pipeline's last `$out` or `$merge` writes its results (`InMemoryMongoServer+Out`). Transactions and
-/// server-side JavaScript aren't supported.
+/// (collections, views, capped and time-series collections, validators), `collMod` (validation rules, views, hiding
+/// indexes and their TTLs), `drop`, `dropDatabase`, `renameCollection`, `collStats`, `dbStats`, `find`, `getMore`,
+/// `killCursors`, `count`, `distinct`, `aggregate`, `insert`, `update`, `delete`, `findAndModify`, `explain`,
+/// `currentOp` and `$currentOp`, `killOp`, `replSetGetStatus` (as a standalone does), `getCmdLineOpts`, `hostInfo`,
+/// `usersInfo`, `rolesInfo`, the user commands (`createUser`, `updateUser`, `dropUser`, `dropAllUsersFromDatabase`,
+/// `grantRolesToUser`, `revokeRolesFromUser`), the role commands (`createRole`, `updateRole`, `dropRole`,
+/// `dropAllRolesFromDatabase`, `grantPrivilegesToRole`, `revokePrivilegesFromRole`, `grantRolesToRole`,
+/// `revokeRolesFromRole`), `saslStart`/`saslContinue` and a few session and diagnostic commands; anything else is
+/// CommandNotFound. Queries, projections, updates and pipelines follow MongoDB's semantics (`QueryMatcher` with
+/// `$jsonSchema`, `QueryProjection`, `UpdateApplier`, `AggregationPipeline`). Unique indexes (`_id` and any created
+/// `unique`) are enforced, and so are validators, with their levels and actions (`InMemoryMongoServer+Writes`); other
+/// indexes and TTLs are kept as metadata, with the uses `$indexStats` counts. A pipeline's last `$out` or `$merge` writes
+/// its results (`InMemoryMongoServer+Out`). Transactions and server-side JavaScript aren't supported.
 ///
-/// With users (`init(users:)`), connections must sign in with SCRAM-SHA-256 or SCRAM-SHA-1 before anything but the
-/// handshake, and proofs are checked for real. Without users, everything is allowed.
+/// With users at `init(users:)`, connections must sign in with SCRAM-SHA-256 or SCRAM-SHA-1 before anything but the
+/// handshake, and proofs are checked for real. Without them, everything is allowed, even after `createUser` adds
+/// users: whether sign-in is required is decided once. Users and roles are kept with their roles, privileges and
+/// restrictions (`InMemoryMongoServer+UserAdmin`), but authorization isn't enforced: a signed-in user may do anything,
+/// whatever their roles, and authentication restrictions don't limit where they sign in from.
 ///
 /// `handle(_:)` answers as one shared connection. For connections with their own sign-in state, open them with
 /// `openConnection()`.
@@ -68,7 +76,11 @@ public actor InMemoryMongoServer: MongoCommandHandler {
     let configuration: Configuration
     var storage: [String: StoredDatabase]
     /// Users by "database.username".
-    let users: [String: StoredUser]
+    var users: [String: StoredUser]
+    /// Whether connections must sign in: there were users at `init`.
+    let requiresAuthentication: Bool
+    /// User-defined roles by "database.role".
+    var roles: [String: StoredRole] = [:]
     var connections: [Int: ConnectionState] = [:]
     var nextConnectionID = 1
     var totalConnectionsCreated = 0
@@ -92,6 +104,7 @@ public actor InMemoryMongoServer: MongoCommandHandler {
         var stored: [String: StoredUser] = [:]
         for user in users { stored["\(user.database).\(user.username)"] = StoredUser(user) }
         self.users = stored
+        requiresAuthentication = !stored.isEmpty
         cursorIDGenerator = SampleRandom(seed: configuration.seed)
         objectIdCounter = configuration.objectIdCounterStart & 0xFF_FFFF
         startDate = configuration.clock()
@@ -151,7 +164,7 @@ public actor InMemoryMongoServer: MongoCommandHandler {
             return ServerError.location(40571, "OP_MSG requests require a $db argument").replyDocument
         }
         counters.record(name)
-        if !users.isEmpty, connections[connectionID]?.user == nil, !Self.commandsAllowedBeforeAuthentication.contains(name) {
+        if requiresAuthentication, connections[connectionID]?.user == nil, !Self.commandsAllowedBeforeAuthentication.contains(name) {
             return ServerError.unauthorized("Command \(name) requires authentication").replyDocument
         }
         if command["txnNumber"] != nil || command["startTransaction"] != nil || command["autocommit"] != nil {
@@ -189,14 +202,16 @@ public actor InMemoryMongoServer: MongoCommandHandler {
         case "killCursors": return try killCursors(command, database: database)
         case "count": return try count(command, database: database)
         case "distinct": return try distinct(command, database: database)
+        case "aggregate" where Self.runsCurrentOp(command): return try currentOpAggregate(command, database: database, connectionID: connectionID)
         case "aggregate": return try aggregate(command, database: database)
         case "insert": return try insert(command, database: database)
         case "update": return try update(command, database: database)
         case "delete": return try delete(command, database: database)
         case "findAndModify", "findandmodify": return try findAndModify(command, database: database)
         case "explain": return try explain(command, database: database)
-        case "currentOp": return ["inprog": .array([]), "ok": .double(1)]
-        case "killOp": return ["info": .string("attempting to kill op"), "ok": .double(1)]
+        case "currentOp": return try currentOp(command, database: database, connectionID: connectionID)
+        case "killOp": return try killOp(command, database: database)
+        case "replSetGetStatus": return try replSetGetStatus(database: database)
         case "saslStart": return try saslStart(command, database: database, connectionID: connectionID)
         case "saslContinue": return try saslContinue(command, connectionID: connectionID)
         case "logout":
@@ -205,10 +220,23 @@ public actor InMemoryMongoServer: MongoCommandHandler {
         case "endSessions", "killSessions", "killAllSessions", "refreshSessions": return ["ok": .double(1)]
         case "startSession": return startSession()
         case "getParameter": return try getParameter(command)
-        case "getCmdLineOpts": return ["argv": .array([.string("mongod")]), "parsed": .document([:]), "ok": .double(1)]
+        case "getCmdLineOpts": return try commandLineOptions(database: database)
         case "hostInfo": return hostInfo()
         case "usersInfo": return try usersInfo(command, database: database)
         case "rolesInfo": return try rolesInfo(command, database: database)
+        case "createUser": return try createUser(command, database: database)
+        case "updateUser": return try updateUser(command, database: database)
+        case "dropUser": return try dropUser(command, database: database)
+        case "dropAllUsersFromDatabase": return dropAllUsers(database: database)
+        case "grantRolesToUser", "revokeRolesFromUser": return try changeUserRoles(command, database: database, granting: name == "grantRolesToUser")
+        case "createRole": return try createRole(command, database: database)
+        case "updateRole": return try updateRole(command, database: database)
+        case "dropRole": return try dropRole(command, database: database)
+        case "dropAllRolesFromDatabase": return dropAllRoles(database: database)
+        case "grantPrivilegesToRole", "revokePrivilegesFromRole":
+            return try changeRolePrivileges(command, database: database, granting: name == "grantPrivilegesToRole")
+        case "grantRolesToRole", "revokeRolesFromRole": return try changeRoleRoles(command, database: database, granting: name == "grantRolesToRole")
+        case "collMod": return try collMod(command, database: database)
         case "whatsmyuri": return ["you": .string("127.0.0.1:\(52_000 + connectionID)"), "ok": .double(1)]
         case "getLog": return ["totalLinesWritten": .int32(0), "log": .array([]), "ok": .double(1)]
         default: throw ServerError(code: 59, codeName: "CommandNotFound", message: "no such command: '\(name)'")
@@ -404,6 +432,8 @@ struct StoredCollection: Sendable {
     /// Every index but `_id_`, as `listIndexes` reports them: `{ v: 2, key, name, … }`.
     var indexes: [BSONDocument]
     var uuid: UUID
+    /// What `$indexStats` reports, by index name; an index without an entry hasn't been used since the server started.
+    var indexUsage: [String: IndexUsage] = [:]
 
     init(kind: Kind, options: BSONDocument, documents: [BSONDocument], indexes: [BSONDocument], uuid: UUID) {
         self.kind = kind
@@ -442,6 +472,8 @@ struct StoredCollection: Sendable {
         index.append("key", .document(key))
         index.append("name", specification["name"] ?? .string(defaultIndexName(key)))
         for element in specification where !["v", "key", "name", "ns", "background"].contains(element.key) {
+            // The simple collation is no collation: a server keeps no `collation` for it.
+            if element.key == "collation", element.value.documentValue?["locale"] == .string("simple") { continue }
             index.append(element.key, element.value)
         }
         return index

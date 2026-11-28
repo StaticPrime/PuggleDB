@@ -1,6 +1,8 @@
 import Foundation
 
-/// insert, update, delete and findAndModify, with unique indexes enforced and capped collections trimmed.
+/// insert, update, delete and findAndModify, with unique indexes and validation rules enforced (`DocumentValidation`)
+/// and capped collections trimmed. The filters of updates, deletes and findAndModify count as uses of the index they'd
+/// use (`IndexUsage`).
 extension InMemoryMongoServer {
     func insert(_ command: BSONDocument, database: String) throws(ServerError) -> BSONDocument {
         let fields = CommandFields(command)
@@ -11,6 +13,7 @@ extension InMemoryMongoServer {
         }
         try Self.checkBatchSize(values.count)
         let ordered = try fields.bool("ordered") ?? true
+        let bypass = try fields.bool("bypassDocumentValidation") ?? false
         if let existing = collection(database, name), existing.kind == .view {
             return Self.writeReply(count: 0, errors: [Self.writeErrorEntry(0, ServerError.viewNotCollection(namespace))])
         }
@@ -21,6 +24,7 @@ extension InMemoryMongoServer {
             try Self.validateNamespace(database: database, collection: name)
             target = StoredCollection(kind: .collection, options: [:], documents: [], indexes: [], uuid: Self.uuid(for: namespace))
         }
+        let validation = DocumentValidation(collection: target, bypass: bypass)
         var unique = UniqueIndexes(collection: target, namespace: namespace)
         var inserted = 0
         var errors: [BSONDocument] = []
@@ -30,6 +34,7 @@ extension InMemoryMongoServer {
                     throw ServerError.typeMismatch("BSON field 'insert.documents.\(index)' is the wrong type '\(value.type.queryAlias)', expected type 'object'")
                 }
                 let prepared = try prepareForInsert(document, into: target)
+                try validation?.check(prepared, replacing: nil)
                 try unique.check(prepared)
                 unique.add(prepared)
                 target.documents.append(prepared)
@@ -54,20 +59,24 @@ extension InMemoryMongoServer {
         }
         try Self.checkBatchSize(statements.count)
         let ordered = try fields.bool("ordered") ?? true
+        let bypass = try fields.bool("bypassDocumentValidation") ?? false
         if let existing = collection(database, name), existing.kind == .view {
             var reply = Self.writeReply(count: 0, errors: [Self.writeErrorEntry(0, ServerError.viewNotCollection(namespace))])
             reply = Self.inserting("nModified", .int32(0), before: "ok", in: reply)
             return reply
         }
         var batch = WriteBatch(target: collection(database, name), namespace: namespace)
+        let validation = DocumentValidation(collection: batch.target, bypass: bypass)
         var matchedTotal = 0
         var modifiedTotal = 0
         var upserted: [BSONValue] = []
         var errors: [BSONDocument] = []
+        var queries: [(filter: BSONDocument, hint: BSONValue?)] = []
         for (index, statement) in statements.enumerated() {
             counters.update += 1
+            if case .document(let parts) = statement, case .document(let filter)? = parts["q"] { queries.append((filter, parts["hint"])) }
             do {
-                let outcome = try performUpdate(statement, batch: &batch, database: database, name: name)
+                let outcome = try performUpdate(statement, batch: &batch, database: database, name: name, validation: validation)
                 matchedTotal += outcome.matched
                 modifiedTotal += outcome.modified
                 if let id = outcome.upsertedID {
@@ -79,6 +88,7 @@ extension InMemoryMongoServer {
             }
         }
         if let target = batch.target { storage[database, default: StoredDatabase()].collections[name] = target }
+        for query in queries { recordIndexUse(database: database, collection: name, filter: query.filter, hint: query.hint) }
         var reply: BSONDocument = ["n": .integer(matchedTotal + upserted.count)]
         if !upserted.isEmpty { reply.append("upserted", .array(upserted)) }
         if !errors.isEmpty { reply.append("writeErrors", .array(errors.map(BSONValue.document))) }
@@ -108,7 +118,9 @@ extension InMemoryMongoServer {
 
     /// One update statement. Documents it changes stay changed even when a later document fails, as on a real
     /// server; the statement's counts are only reported when it succeeds.
-    private func performUpdate(_ statementValue: BSONValue, batch: inout WriteBatch, database: String, name: String) throws -> UpdateOutcome {
+    private func performUpdate(
+        _ statementValue: BSONValue, batch: inout WriteBatch, database: String, name: String, validation: DocumentValidation?
+    ) throws -> UpdateOutcome {
         guard case .document(let statement) = statementValue else {
             throw ServerError.typeMismatch("BSON field 'update.updates' is the wrong type '\(statementValue.type.queryAlias)', expected type 'object'")
         }
@@ -132,6 +144,7 @@ extension InMemoryMongoServer {
                 outcome.matched += 1
                 let updated = try applier.apply(to: document, position: position, isInsert: false, now: now, timestamp: makeTimestamp())
                 if updated != document {
+                    try validation?.check(updated, replacing: document)
                     batch.unique.remove(document)
                     do {
                         try batch.unique.check(updated)
@@ -153,6 +166,7 @@ extension InMemoryMongoServer {
             }
             let seed = try applier.upsertDocument(filter: matcher, now: now, timestamp: makeTimestamp())
             let document = try prepareForInsert(seed, into: batch.target)
+            try validation?.check(document, replacing: nil)
             try batch.unique.check(document)
             batch.unique.add(document)
             batch.target?.documents.append(document)
@@ -196,10 +210,12 @@ extension InMemoryMongoServer {
         var target = collection(database, name)
         var deleted = 0
         var errors: [BSONDocument] = []
+        var queries: [BSONDocument] = []
         for (index, statement) in parsed.enumerated() {
             counters.delete += 1
             do {
                 let matcher = try QueryMatcher(statement.filter)
+                queries.append(statement.filter)
                 guard var documents = target?.documents else { continue }
                 if statement.limit == 1 {
                     if let position = documents.firstIndex(where: { matcher.matches($0) }) {
@@ -218,6 +234,7 @@ extension InMemoryMongoServer {
             }
         }
         if let target { storage[database]?.collections[name] = target }
+        for filter in queries { recordIndexUse(database: database, collection: name, filter: filter) }
         return Self.writeReply(count: deleted, errors: errors)
     }
 
@@ -231,6 +248,7 @@ extension InMemoryMongoServer {
         let returnsNew = try fields.bool("new") ?? false
         let projection = try fields.document("fields")
         let upsert = try fields.bool("upsert") ?? false
+        let bypass = try fields.bool("bypassDocumentValidation") ?? false
         let update = command["update"]
         if remove, update != nil { throw .failedToParse("Cannot specify both an update and remove=true") }
         if !remove, update == nil { throw .failedToParse("Either an update or remove=true must be specified") }
@@ -241,6 +259,9 @@ extension InMemoryMongoServer {
         if let existing = collection(database, name), existing.kind == .view { throw .viewNotCollection(namespace) }
         let matcher = try QueryMatcher(filter)
         let projector = try projection.map { projection throws(ServerError) in try QueryProjection(projection, flavor: .find) }
+        // Counted before the collection is read below, so writing it back keeps the count.
+        recordIndexUse(database: database, collection: name, filter: filter, sort: sort, hint: command["hint"])
+        let validation = DocumentValidation(collection: collection(database, name), bypass: bypass)
         let sortSpecification = try sort.flatMap { sort throws(ServerError) in sort.isEmpty ? nil : try SortSpecification(sort) }
         var matches: [(index: Int, position: Int?)] = []
         for (index, document) in (collection(database, name)?.documents ?? []).enumerated() {
@@ -270,6 +291,11 @@ extension InMemoryMongoServer {
         if let match = matches.first, let original = batch.target?.documents[match.index] {
             let updated = try applier.apply(to: original, position: match.position, isInsert: false, now: now, timestamp: makeTimestamp())
             if updated != original {
+                do throws(DocumentValidationFailure) {
+                    try validation?.check(updated, replacing: original)
+                } catch {
+                    return Self.validationFailureReply(error)
+                }
                 batch.unique.remove(original)
                 do {
                     try batch.unique.check(updated)
@@ -294,6 +320,11 @@ extension InMemoryMongoServer {
         }
         let seed = try applier.upsertDocument(filter: matcher, now: now, timestamp: makeTimestamp())
         let document = try prepareForInsert(seed, into: batch.target)
+        do throws(DocumentValidationFailure) {
+            try validation?.check(document, replacing: nil)
+        } catch {
+            return Self.validationFailureReply(error)
+        }
         do {
             try batch.unique.check(document)
         } catch {
@@ -341,6 +372,11 @@ extension InMemoryMongoServer {
 
     /// One `writeErrors` entry: `{ index, code, errmsg }`, with `keyPattern` and `keyValue` for a duplicate key.
     static func writeErrorEntry(_ index: Int, _ error: any Error) -> BSONDocument {
+        if let failure = error as? DocumentValidationFailure {
+            return [
+                "index": .integer(index), "code": .int32(121), "errmsg": .string(DocumentValidationFailure.message), "errInfo": .document(failure.errInfo),
+            ]
+        }
         if let duplicate = error as? UniqueIndexes.Duplicate {
             return [
                 "index": .integer(index), "code": .int32(11000), "errmsg": .string(duplicate.error.message),
@@ -363,6 +399,13 @@ extension InMemoryMongoServer {
         let position = elements.firstIndex { $0.key.utf8.elementsEqual(existing.utf8) } ?? elements.endIndex
         elements.insert(BSONElement(key: key, value: value), at: position)
         return BSONDocument(elements: elements)
+    }
+
+    /// A findAndModify whose document failed validation fails as a whole, with the failure's `errInfo` beside the error.
+    private static func validationFailureReply(_ failure: DocumentValidationFailure) -> BSONDocument {
+        var reply = failure.serverError.prefixed("Plan executor error during findAndModify :: caused by :: ").replyDocument
+        reply.append("errInfo", .document(failure.errInfo))
+        return reply
     }
 
     /// A findAndModify that hit a duplicate key fails as a whole, with the key's details beside the error.

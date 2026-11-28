@@ -152,6 +152,8 @@ extension InMemoryMongoServer {
                 }
             }
             target.indexes.append(index)
+            // `$indexStats` counts a new index's uses from now.
+            target.indexUsage[indexName] = IndexUsage(since: now)
         }
         storage[database, default: StoredDatabase()].collections[name] = target
         let after = allIndexes(target).count
@@ -263,6 +265,7 @@ extension InMemoryMongoServer {
             options["timeseries"] = .document(StoredCollection.normalizedTimeseries(timeseries))
             new = StoredCollection(kind: .timeseries, options: options, documents: [], indexes: [], uuid: Self.uuid(for: namespace))
         } else {
+            try DocumentValidation.checkOptions(options, command: "create")
             if options["capped"]?.isTruthyQueryFlag == true {
                 guard let size = options["size"], size.isNumber else { throw .invalidOptions("the 'size' field is required when 'capped' is true") }
                 options["size"] = size
