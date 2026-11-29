@@ -4,29 +4,30 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// What the value editor puts in a cell.
-enum PostgresValueEdit: Equatable {
+enum RelationalValueEdit: Equatable {
     /// A value, nil for NULL.
     case value(String?)
-    /// A new row's cell left to its default.
+    /// A new row’s cell left to its default.
     case setDefault
 }
 
-/// A cell's whole value in a sheet: long text, JSON laid out to read, bytea as hex (saved to a file, or read from
-/// one), anything else as its text. A cell that can be changed is edited here, checked as it's typed; one that can't
-/// is shown to read and copy.
+/// A cell’s whole value in a sheet: long text, JSON laid out to read, binary as its text (saved to a file, or read from
+/// one), anything else as its text. A cell that can be changed is edited here, checked as it’s typed against the
+/// kind’s rules (`RelationalValueSemantics`); one that can’t is shown to read and copy.
 @MainActor
-enum PostgresValueEditor {
-    private static var open: [(NSWindowController, PostgresValueEditorState)] = []
+enum RelationalValueEditor {
+    private static var open: [(NSWindowController, RelationalValueEditorState)] = []
 
-    /// The editor shown last, while it's open (for the self-test).
-    static var shown: PostgresValueEditorState? { open.last?.1 }
+    /// The editor shown last, while it’s open (for the self-tests).
+    static var shown: RelationalValueEditorState? { open.last?.1 }
 
     /// Shows a value over `window`. With `commit`, it can be changed (NULL, and DEFAULT when `canSetDefault`); without,
-    /// it's read-only.
-    static func show(column: PostgresGridColumn, value: String?, isDefault: Bool = false, canSetDefault: Bool = false, over window: NSWindow?,
-                     commit: ((PostgresValueEdit) -> Void)?) {
-        let state = PostgresValueEditorState(column: column, value: value, isDefault: isDefault, canSetDefault: canSetDefault, commit: commit)
-        let host = NSHostingController(rootView: PostgresValueEditorView(state: state))
+    /// it’s read-only.
+    static func show(column: RelationalGridColumn, value: String?, isDefault: Bool = false, canSetDefault: Bool = false,
+                     values: any RelationalValueSemantics, over window: NSWindow?, commit: ((RelationalValueEdit) -> Void)?) {
+        let state = RelationalValueEditorState(column: column, value: value, isDefault: isDefault, canSetDefault: canSetDefault, values: values,
+                                               commit: commit)
+        let host = NSHostingController(rootView: RelationalValueEditorView(state: state))
         let sheet = NSWindow(contentViewController: host)
         sheet.title = commit == nil ? "Value of \(column.name)" : "Edit \(column.name)"
         sheet.styleMask = [.titled, .closable, .resizable]
@@ -48,15 +49,15 @@ enum PostgresValueEditor {
     }
 }
 
-/// The value editor's text and switches.
+/// The value editor’s text and switches.
 @MainActor
 @Observable
-final class PostgresValueEditorState {
-    let column: PostgresGridColumn
+final class RelationalValueEditorState {
+    let column: RelationalGridColumn
     let original: String?
     let wasDefault: Bool
     let canSetDefault: Bool
-    /// The value's text. Typing into a NULL or DEFAULT value makes it a value.
+    /// The value’s text. Typing into a NULL or DEFAULT value makes it a value.
     var text: String {
         didSet {
             if text != oldValue, !text.isEmpty {
@@ -69,15 +70,18 @@ final class PostgresValueEditorState {
     var isDefault: Bool
     var wraps = true
     var close: () -> Void = {}
-    @ObservationIgnored private let commitHandler: ((PostgresValueEdit) -> Void)?
+    @ObservationIgnored private let values: any RelationalValueSemantics
+    @ObservationIgnored private let commitHandler: ((RelationalValueEdit) -> Void)?
 
-    init(column: PostgresGridColumn, value: String?, isDefault: Bool, canSetDefault: Bool, commit: ((PostgresValueEdit) -> Void)?) {
+    init(column: RelationalGridColumn, value: String?, isDefault: Bool, canSetDefault: Bool, values: any RelationalValueSemantics,
+         commit: ((RelationalValueEdit) -> Void)?) {
         self.column = column
         original = value
         wasDefault = isDefault
         self.canSetDefault = canSetDefault
+        self.values = values
         commitHandler = commit
-        text = value.map { column.type.category == .json ? PGValues.prettyJSON($0) : $0 } ?? ""
+        text = value.map { values.editingText($0, type: column.type) } ?? ""
         isNull = value == nil && !isDefault
         self.isDefault = isDefault
     }
@@ -87,18 +91,21 @@ final class PostgresValueEditorState {
     var isBinary: Bool { column.type.category == .binary }
     var canEditText: Bool { !isReadOnly }
 
-    /// Why the value can't be set as it is (the server checks the rest).
+    /// Why the value can’t be set as it is (the server checks the rest).
     var problem: String? {
         guard !isReadOnly, !isDefault else { return nil }
         if isNull { return column.isNullable ? nil : "“\(column.name)” can’t be NULL." }
-        return PGValues.problem(with: text, for: column.type)
+        return values.problem(with: text, for: column.type)
     }
 
-    /// "1,204 characters", "2 lines", "16 bytes".
+    /// The bytes of a binary value’s text, when it reads as bytes.
+    var bytes: Data? { values.bytes(of: text, type: column.type) }
+
+    /// “1,204 characters”, “2 lines”, “16 bytes”.
     var sizeText: String {
         if isNull { return "NULL" }
         if isDefault { return "DEFAULT" }
-        if isBinary, let bytes = PGValues.bytes(ofBytea: text) {
+        if isBinary, let bytes {
             return bytes.count == 1 ? "1 byte" : "\(bytes.count.formatted()) bytes"
         }
         let characters = text.count
@@ -109,7 +116,7 @@ final class PostgresValueEditorState {
 
     func format() {
         guard isJSON else { return }
-        text = PGValues.prettyJSON(text)
+        text = values.editingText(text, type: column.type)
     }
 
     /// Sets the value (only what changed) and closes.
@@ -119,7 +126,7 @@ final class PostgresValueEditorState {
             if !wasDefault { commitHandler(.setDefault) }
         } else if isNull {
             if original != nil || wasDefault { commitHandler(.value(nil)) }
-        } else if let original, !wasDefault, text == original || (isJSON && text == PGValues.prettyJSON(original)) {
+        } else if let original, !wasDefault, text == original || text == values.editingText(original, type: column.type) {
             // Unchanged.
         } else {
             commitHandler(.value(text))
@@ -132,43 +139,45 @@ final class PostgresValueEditorState {
         NSPasteboard.general.setString(isNull ? "NULL" : text, forType: .string)
     }
 
-    /// bytea: the bytes saved to a file.
+    /// Binary: the bytes saved to a file.
     func saveToFile() {
-        guard let bytes = PGValues.bytes(ofBytea: text) else { return }
+        guard let bytes else { return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = column.name + ".bin"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         try? bytes.write(to: url)
     }
 
-    /// bytea: a file's bytes as the value.
+    /// Binary: a file’s bytes as the value.
     func loadFromFile() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url, let data = try? Data(contentsOf: url) else { return }
-        text = "\\x" + data.map { String(format: "%02x", $0) }.joined()
+        text = values.text(ofBytes: data, type: column.type)
         isNull = false
         isDefault = false
     }
 }
 
-private struct PostgresValueEditorView: View {
-    @Bindable var state: PostgresValueEditorState
+private struct RelationalValueEditorView: View {
+    @Bindable var state: RelationalValueEditorState
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 if state.column.isPrimaryKey {
-                    Image(systemName: "key.fill").font(.system(size: 10)).foregroundStyle(Color(nsColor: PostgresGridStyle.primaryKeyNS))
+                    Image(systemName: "key.fill").font(.system(size: 10)).foregroundStyle(Color(nsColor: RelationalGridStyle.primaryKeyNS))
+                        .accessibilityLabel("Primary key")
                 }
                 if state.column.foreignKey != nil {
-                    Image(systemName: "link").font(.system(size: 10)).foregroundStyle(Color(nsColor: PostgresGridStyle.foreignKeyNS))
+                    Image(systemName: "link").font(.system(size: 10)).foregroundStyle(Color(nsColor: RelationalGridStyle.foreignKeyNS))
+                        .accessibilityLabel("Foreign key")
                 }
                 Text(state.column.name)
                     .font(.code(12.5, .semibold))
                     .foregroundStyle(Theme.textPrimary)
-                Text(state.column.column.typeName.isEmpty ? state.column.type.name : state.column.column.typeName)
+                Text(state.column.typeLabel)
                     .font(.code(11.5))
                     .foregroundStyle(Theme.textSecondary)
                 Spacer()
@@ -227,7 +236,7 @@ private struct PostgresValueEditorView: View {
                 }
                 if state.isBinary {
                     Button("Save to File…") { state.saveToFile() }
-                        .disabled(state.isNull || PGValues.bytes(ofBytea: state.text) == nil)
+                        .disabled(state.isNull || state.bytes == nil)
                     if !state.isReadOnly {
                         Button("Load from File…") { state.loadFromFile() }
                     }

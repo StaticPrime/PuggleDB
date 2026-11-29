@@ -1,27 +1,28 @@
 import AppKit
 import PuggleDBKit
 
-/// The grid's table view and what it does: cells drawn by their type, row numbers, headers with keys and types, rows
+/// The grid’s table view and what it does: cells drawn by their type, row numbers, headers with keys and types, rows
 /// or a cell selected and moved through with the keyboard, copying, dragging a cell or a header out, and editing in
-/// place (`PostgresResultsGridModel` holds the rows; this class shows them).
+/// place (`RelationalResultsGridModel` holds the rows; this class shows them). Values read through the model’s
+/// `values`, and SQL is written by its `dialect`.
 @MainActor
-final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate, NSTextFieldDelegate {
-    unowned let model: PostgresResultsGridModel
+final class RelationalResultsGridController: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate, NSTextFieldDelegate {
+    unowned let model: RelationalResultsGridModel
     let scrollView = NSScrollView()
-    let tableView = PostgresGridTableView()
-    private let headerView = PostgresGridHeaderView()
+    let tableView = RelationalGridTableView()
+    private let headerView = RelationalGridHeaderView()
     private let cellMenu = NSMenu()
     private let headerMenu = NSMenu()
     /// The cell being typed into.
     private var editing: (row: Int, column: Int)?
-    /// Set while the table's selection is being made to match the model's.
+    /// Set while the table’s selection is being made to match the model’s.
     private var isApplyingSelection = false
     /// The column a click is about to focus (nil for the row numbers), until the selection follows it.
     private var clickedFocus: Int??
 
     static let numberID = NSUserInterfaceItemIdentifier("#")
 
-    init(model: PostgresResultsGridModel) {
+    init(model: RelationalResultsGridModel) {
         self.model = model
         super.init()
         tableView.controller = self
@@ -62,7 +63,7 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
 
     // MARK: Columns
 
-    /// The model's column a table column shows, nil for the row numbers.
+    /// The model’s column a table column shows, nil for the row numbers.
     func modelColumn(_ tableColumn: NSTableColumn) -> Int? {
         let raw = tableColumn.identifier.rawValue
         guard raw.hasPrefix("c") else { return nil }
@@ -74,14 +75,14 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
         return modelColumn(tableView.tableColumns[index])
     }
 
-    /// Where a model's column is in the table now (columns move), nil when it's hidden.
+    /// Where a model’s column is in the table now (columns move), nil when it’s hidden.
     func tableColumnIndex(for column: Int) -> Int? {
         let index = tableView.column(withIdentifier: NSUserInterfaceItemIdentifier("c\(column)"))
         guard index >= 0, !tableView.tableColumns[index].isHidden else { return nil }
         return index
     }
 
-    /// The model's columns as they're shown: in the table's order, the hidden ones left out.
+    /// The model’s columns as they’re shown: in the table’s order, the hidden ones left out.
     var shownColumns: [Int] {
         tableView.tableColumns.compactMap { $0.isHidden ? nil : modelColumn($0) }
     }
@@ -94,7 +95,7 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
         for column in tableView.tableColumns { tableView.removeTableColumn(column) }
         let number = NSTableColumn(identifier: Self.numberID)
         number.title = "#"
-        number.headerCell = PostgresGridHeaderCell(textCell: "#")
+        number.headerCell = RelationalGridHeaderCell(textCell: "#")
         number.headerCell.font = .systemFont(ofSize: 11, weight: .semibold)
         number.headerCell.alignment = .right
         number.minWidth = 30
@@ -104,12 +105,12 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
         sizeNumberColumn()
         for (index, gridColumn) in model.columns.enumerated() {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("c\(index)"))
-            let header = PostgresGridHeaderCell(textCell: gridColumn.name)
+            let header = RelationalGridHeaderCell(textCell: gridColumn.name)
             header.font = .systemFont(ofSize: 11, weight: .semibold)
             header.keys = (gridColumn.isPrimaryKey ? 1 : 0) | (gridColumn.foreignKey != nil ? 2 : 0)
             column.headerCell = header
             column.title = gridColumn.name
-            column.headerToolTip = gridColumn.headerHelp
+            column.headerToolTip = gridColumn.headerHelp(using: model.dialect)
             column.minWidth = 40
             column.maxWidth = 2000
             column.resizingMask = .userResizingMask
@@ -127,10 +128,10 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
         let font = Theme.codeFont(12)
         let icon: CGFloat = gridColumn.type.category == .boolean ? 18 : 0
         let rows = count.map { Array(model.rows.prefix($0)) } ?? model.rows
-        // Room for a new row's DEFAULT.
+        // Room for a new row’s DEFAULT.
         if model.isEditable { widest = max(widest, ("DEFAULT" as NSString).size(withAttributes: [.font: Theme.codeFont(11)]).width + 16) }
         for row in rows {
-            let text = row.value(column).map { PGValues.display($0, type: gridColumn.type, limit: 120) } ?? "NULL"
+            let text = row.value(column).map { model.values.display($0, type: gridColumn.type, limit: 120) } ?? "NULL"
             widest = max(widest, (text as NSString).size(withAttributes: [.font: font]).width + 16 + icon)
         }
         return min(max(widest, 56), limit)
@@ -185,7 +186,7 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
         guard !valid.isEmpty else { return }
         tableView.reloadData(forRowIndexes: valid, columnIndexes: IndexSet(integersIn: 0..<tableView.numberOfColumns))
         for row in valid {
-            (tableView.rowView(atRow: row, makeIfNecessary: false) as? PostgresGridRowView)?.state = rowState(row)
+            (tableView.rowView(atRow: row, makeIfNecessary: false) as? RelationalGridRowView)?.state = rowState(row)
         }
         updateFocusDrawing()
     }
@@ -232,7 +233,7 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
         clickedFocus = .some(modelColumn(atTableColumn: index))
     }
 
-    /// The click is over: the focus is where it landed, even when the selection didn't change.
+    /// The click is over: the focus is where it landed, even when the selection didn’t change.
     func didClick() {
         if let focus = clickedFocus {
             model.selectionChanged(rows: tableView.selectedRowIndexes, column: tableView.selectedRowIndexes.isEmpty ? nil : focus)
@@ -247,7 +248,7 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
         let selected = model.selectedRows
         tableView.enumerateAvailableRowViews { rowView, row in
             for index in 0..<rowView.numberOfColumns {
-                guard let cell = rowView.view(atColumn: index) as? PostgresGridCellView else { continue }
+                guard let cell = rowView.view(atColumn: index) as? RelationalGridCellView else { continue }
                 let column = self.modelColumn(atTableColumn: index)
                 cell.isFocusedCell = column != nil && column == focus && selected.contains(row)
             }
@@ -290,11 +291,11 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let tableColumn, model.rows.indices.contains(row) else { return nil }
         guard let column = modelColumn(tableColumn) else {
-            let cell = tableView.makeView(withIdentifier: Self.numberID, owner: self) as? PostgresGridCellView
-                ?? PostgresGridCellView(identifier: Self.numberID)
+            let cell = tableView.makeView(withIdentifier: Self.numberID, owner: self) as? RelationalGridCellView
+                ?? RelationalGridCellView(identifier: Self.numberID)
             let gridRow = model.rows[row]
             let label = gridRow.isNew ? "New" : "\(model.rowNumberOffset + row + 1)"
-            let color: NSColor = gridRow.isNew ? PostgresGridStyle.newRowTextNS : Theme.textTertiaryNS
+            let color: NSColor = gridRow.isNew ? RelationalGridStyle.newRowTextNS : Theme.textTertiaryNS
             cell.show(text: label, color: color, font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular), alignment: .right,
                       struck: gridRow.isDeleted)
             cell.toolTip = gridRow.isNew ? "A new row, added when the changes are submitted"
@@ -305,12 +306,12 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
         }
         guard model.columns.indices.contains(column) else { return nil }
         let identifier = NSUserInterfaceItemIdentifier("Cell")
-        let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? PostgresGridCellView ?? PostgresGridCellView(identifier: identifier)
+        let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? RelationalGridCellView ?? RelationalGridCellView(identifier: identifier)
         configure(cell, row: row, column: column)
         return cell
     }
 
-    private func configure(_ cell: PostgresGridCellView, row: Int, column: Int) {
+    private func configure(_ cell: RelationalGridCellView, row: Int, column: Int) {
         let gridRow = model.rows[row]
         let gridColumn = model.columns[column]
         let type = gridColumn.type
@@ -321,27 +322,28 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
             cell.toolTip = gridColumn.defaultDescription.map { "Left to its default: \($0)" }
                 ?? "Left out of the INSERT: the server puts NULL here, unless it has a default"
         } else if let value = gridRow.value(column) {
-            let text = PGValues.display(value, type: type, limit: 500)
+            let text = model.values.display(value, type: type, limit: 500)
             var symbol: String?
             var symbolColor = Theme.textTertiaryNS
             if type.category == .boolean {
-                symbol = value == "t" ? "checkmark.square.fill" : "square"
-                symbolColor = value == "t" ? Theme.boolNS : Theme.textTertiaryNS
+                let isTrue = RelationalGridStyle.isTrue(value)
+                symbol = isTrue ? "checkmark.square.fill" : "square"
+                symbolColor = isTrue ? Theme.boolNS : Theme.textTertiaryNS
             }
-            cell.show(text: text, color: PostgresGridStyle.color(for: type.category), font: font, alignment: alignment, symbol: symbol,
+            cell.show(text: text, color: RelationalGridStyle.color(for: type.category), font: font, alignment: alignment, symbol: symbol,
                       symbolColor: symbolColor, struck: gridRow.isDeleted)
-            cell.toolTip = Self.help(for: value, type: type, shown: text)
+            cell.toolTip = help(for: value, type: type, shown: text)
         } else {
             cell.show(text: "NULL", color: Theme.nullNS, font: Theme.codeFont(11), alignment: alignment, struck: gridRow.isDeleted)
             cell.toolTip = "NULL"
         }
-        cell.tint = gridRow.edited.contains(column) && !gridRow.isNew ? PostgresGridStyle.editedCellNS : nil
+        cell.tint = gridRow.edited.contains(column) && !gridRow.isNew ? RelationalGridStyle.editedCellNS : nil
         cell.isFocusedCell = model.focusedColumn == column && model.selectedRows.contains(row)
     }
 
     /// The whole value on hover (up to a long page of it), when the cell shows less than all of it.
-    private static func help(for value: String, type: PGType, shown: String) -> String? {
-        let whole = type.category == .json ? PGValues.prettyJSON(value) : value
+    private func help(for value: String, type: RelationalColumnType, shown: String) -> String? {
+        let whole = type.category == .json ? model.values.editingText(value, type: type) : value
         if whole == shown, whole.count <= 40 { return nil }
         let limit = 6000
         guard whole.count > limit else { return whole }
@@ -349,13 +351,13 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        let view = tableView.makeView(withIdentifier: NSUserInterfaceItemIdentifier("Row"), owner: self) as? PostgresGridRowView ?? PostgresGridRowView()
+        let view = tableView.makeView(withIdentifier: NSUserInterfaceItemIdentifier("Row"), owner: self) as? RelationalGridRowView ?? RelationalGridRowView()
         view.identifier = NSUserInterfaceItemIdentifier("Row")
         view.state = rowState(row)
         return view
     }
 
-    private func rowState(_ row: Int) -> PostgresGridRowView.State {
+    private func rowState(_ row: Int) -> RelationalGridRowView.State {
         guard model.rows.indices.contains(row) else { return .normal }
         let gridRow = model.rows[row]
         if gridRow.isDeleted { return .deleted }
@@ -371,10 +373,10 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
             clearFocus()
             return
         }
-        sort(PostgresGridSortRequest(column: column, ascending: nil, adding: NSEvent.modifierFlags.contains(.shift)))
+        sort(RelationalGridSortRequest(column: column, ascending: nil, adding: NSEvent.modifierFlags.contains(.shift)))
     }
 
-    func sort(_ request: PostgresGridSortRequest) {
+    func sort(_ request: RelationalGridSortRequest) {
         if let onSort = model.onSort { onSort(request) } else { model.sortRows(request) }
     }
 
@@ -441,16 +443,16 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
 
     // MARK: Editing in place
 
-    /// Values edited in the value editor rather than in their cell: JSON (laid out), bytea, XML, and long or
+    /// Values edited in the value editor rather than in their cell: JSON (laid out), binary, XML, and long or
     /// multi-line text.
-    static func editsInSheet(_ value: String?, type: PGType) -> Bool {
+    static func editsInSheet(_ value: String?, type: RelationalColumnType) -> Bool {
         if [.json, .binary, .xml].contains(type.category) { return true }
         guard let value else { return false }
         return value.count > 300 || value.contains(where: \.isNewline)
     }
 
-    /// A value as its cell's editor shows it: booleans as true and false, NULL empty.
-    static func editingText(_ value: String?, type: PGType) -> String {
+    /// A value as its cell’s editor shows it: booleans written `t` and `f` as true and false, NULL empty.
+    static func editingText(_ value: String?, type: RelationalColumnType) -> String {
         guard let value else { return "" }
         if type.category == .boolean {
             if value == "t" { return "true" }
@@ -476,7 +478,7 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
         guard let index = tableColumnIndex(for: column) else { return }
         tableView.scrollRowToVisible(row)
         tableView.scrollColumnToVisible(index)
-        guard let cell = tableView.view(atColumn: index, row: row, makeIfNecessary: true) as? PostgresGridCellView else { return }
+        guard let cell = tableView.view(atColumn: index, row: row, makeIfNecessary: true) as? RelationalGridCellView else { return }
         editing = (row, column)
         model.editProblem = nil
         cell.beginEditing(text: typed ?? (isDefault ? "" : Self.editingText(gridRow.value(column), type: type)), delegate: self)
@@ -516,7 +518,7 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
         guard let field = notification.object as? NSTextField, let editing else { return }
         self.editing = nil
         let text = field.stringValue
-        (field.superview as? PostgresGridCellView)?.endEditing()
+        (field.superview as? RelationalGridCellView)?.endEditing()
         let movement = notification.userInfo?["NSTextMovement"] as? Int
         if movement != NSTextMovement.cancel.rawValue, let value = typedValue(text, row: editing.row, column: editing.column) {
             model.setValue(value, row: editing.row, column: editing.column)
@@ -556,7 +558,7 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
         guard let editing else { return }
         self.editing = nil
         if let index = tableColumnIndex(for: editing.column), editing.row < tableView.numberOfRows,
-           let cell = tableView.view(atColumn: index, row: editing.row, makeIfNecessary: false) as? PostgresGridCellView {
+           let cell = tableView.view(atColumn: index, row: editing.row, makeIfNecessary: false) as? RelationalGridCellView {
             cell.label.abortEditing()
             cell.endEditing()
             if editing.row < model.rows.count { configure(cell, row: editing.row, column: editing.column) }
@@ -570,12 +572,13 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
         let gridRow = model.rows[row]
         let isDefault = gridRow.isNew && gridRow.defaults.contains(column)
         let editable = model.canEdit(row: row, column: column)
-        PostgresValueEditor.show(column: model.columns[column], value: isDefault ? nil : gridRow.value(column), isDefault: isDefault,
-                                 canSetDefault: model.canSetDefault(row: row, column: column), over: model.hostWindow ?? tableView.window,
-                                 commit: editable ? { [weak self] edit in self?.apply(edit, row: row, column: column) } : nil)
+        RelationalValueEditor.show(column: model.columns[column], value: isDefault ? nil : gridRow.value(column), isDefault: isDefault,
+                                   canSetDefault: model.canSetDefault(row: row, column: column), values: model.values,
+                                   over: model.hostWindow ?? tableView.window,
+                                   commit: editable ? { [weak self] edit in self?.apply(edit, row: row, column: column) } : nil)
     }
 
-    private func apply(_ edit: PostgresValueEdit, row: Int, column: Int) {
+    private func apply(_ edit: RelationalValueEdit, row: Int, column: Int) {
         switch edit {
         case .value(let value): model.setValue(value, row: row, column: column)
         case .setDefault: model.setDefault(row: row, column: column)
@@ -591,7 +594,7 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
     }
 
     @objc private func copyAs(_ sender: NSMenuItem) {
-        guard let format = PGRowsText.Format(rawValue: sender.representedObject as? String ?? ""), !model.selectedRows.isEmpty else { return }
+        guard let format = RelationalCopyFormat(rawValue: sender.representedObject as? String ?? ""), !model.selectedRows.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(model.text(rows: model.selectedRows, format: format), forType: .string)
     }
@@ -610,7 +613,7 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
         // One cell at a time: the one the drag started on.
         guard row == self.tableView.lastClickedRow, let column = modelColumn(atTableColumn: self.tableView.lastClickedColumn),
               editing == nil, let drag = model.drag(row: row, column: column) else { return nil }
-        return drag.pasteboardItem()
+        return drag.pasteboardItem(using: model.dialect)
     }
 
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint,
@@ -628,7 +631,7 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
     /// A header began to be dragged down out of the header: its column goes to the query builder.
     func beginHeaderDrag(tableColumn index: Int, event: NSEvent) {
         guard let column = modelColumn(atTableColumn: index), let drag = model.drag(row: nil, column: column) else { return }
-        let item = NSDraggingItem(pasteboardWriter: drag.pasteboardItem())
+        let item = NSDraggingItem(pasteboardWriter: drag.pasteboardItem(using: model.dialect))
         let frame = headerView.headerRect(ofColumn: index)
         item.setDraggingFrame(frame, contents: Self.image(of: frame, in: headerView))
         headerView.beginDraggingSession(with: [item], event: event, source: headerView)
@@ -649,7 +652,7 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
 
     // MARK: Context menus
 
-    /// A right-click on a row that isn't selected selects it, and the cell clicked takes the focus, so the menu's
+    /// A right-click on a row that isn’t selected selects it, and the cell clicked takes the focus, so the menu’s
     /// commands act on what was clicked.
     func prepareContextMenu(row: Int, tableColumn: Int) {
         guard row >= 0 else { return }
@@ -662,7 +665,7 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
         }
     }
 
-    /// Shows the selected cell's context menu (or its column header's) where it is, as a right-click there would.
+    /// Shows the selected cell’s context menu (or its column header’s) where it is, as a right-click there would.
     func showContextMenu(forHeader: Bool) {
         if forHeader {
             guard let column = model.focusedColumn ?? shownColumns.first, let index = tableColumnIndex(for: column) else { return }
@@ -696,9 +699,8 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
         menu.addItem(copy)
         let copyAs = NSMenuItem(title: count == 1 ? "Copy Row As" : "Copy \(count) Rows As", action: nil, keyEquivalent: "")
         let formats = NSMenu(title: "Copy As")
-        for (format, title) in [(PGRowsText.Format.csv, "CSV"), (.tsv, "Tab-Separated Values"), (.json, "JSON"), (.sqlInsert, "SQL INSERT"),
-                                (.markdown, "Markdown Table"), (.html, "HTML Table")] {
-            let formatItem = item(title, #selector(copyAs(_:)))
+        for format in RelationalCopyFormat.allCases {
+            let formatItem = item(format.title, #selector(copyAs(_:)))
             formatItem.representedObject = format.rawValue
             formats.addItem(formatItem)
         }
@@ -790,7 +792,7 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
 
     @objc private func sortClicked(_ sender: NSMenuItem) {
         guard let values = sender.representedObject as? [Int], values.count == 2 else { return }
-        sort(PostgresGridSortRequest(column: values[0], ascending: values[1] == 1, adding: false))
+        sort(RelationalGridSortRequest(column: values[0], ascending: values[1] == 1, adding: false))
     }
 
     @objc private func hideColumnClicked(_ sender: NSMenuItem) {
@@ -813,10 +815,10 @@ final class PostgresResultsGridController: NSObject, NSTableViewDataSource, NSTa
 
 // MARK: - The table view
 
-/// The grid's table: it remembers where the last click was (the cell a drag or a command is about), answers the
-/// grid's keys, and copies.
-final class PostgresGridTableView: NSTableView, NSMenuItemValidation {
-    weak var controller: PostgresResultsGridController?
+/// The grid’s table: it remembers where the last click was (the cell a drag or a command is about), answers the
+/// grid’s keys, and copies.
+final class RelationalGridTableView: NSTableView, NSMenuItemValidation {
+    weak var controller: RelationalResultsGridController?
     private(set) var lastClickedColumn = -1
     private(set) var lastClickedRow = -1
 
@@ -866,10 +868,10 @@ final class PostgresGridTableView: NSTableView, NSMenuItemValidation {
 
 // MARK: - Headers
 
-/// The header row: right-clicking a header gives that column's menu, and dragging a header down out of the row
+/// The header row: right-clicking a header gives that column’s menu, and dragging a header down out of the row
 /// carries its column to the query builder (sideways it moves the column, as ever).
-final class PostgresGridHeaderView: NSTableHeaderView, NSDraggingSource {
-    weak var controller: PostgresResultsGridController?
+final class RelationalGridHeaderView: NSTableHeaderView, NSDraggingSource {
+    weak var controller: RelationalResultsGridController?
     /// The column the menu is for.
     var menuColumn = -1
 
@@ -882,11 +884,11 @@ final class PostgresGridHeaderView: NSTableHeaderView, NSDraggingSource {
         let start = convert(event.locationInWindow, from: nil)
         let index = column(at: start)
         guard index >= 0, let window, controller?.canDragHeader(index) == true else { return super.mouseDown(with: event) }
-        // Near a column's edge is where it's resized.
+        // Near a column’s edge is where it’s resized.
         let rect = headerRect(ofColumn: index)
         guard start.x > rect.minX + 4, start.x < rect.maxX - 6 else { return super.mouseDown(with: event) }
         // Peek at the mouse until it has gone somewhere: down (or up) out of the header drags the column out;
-        // anything else is the header's own click or drag, which gets the events from here.
+        // anything else is the header’s own click or drag, which gets the events from here.
         while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture, inMode: .eventTracking, dequeue: false) {
             guard next.type == .leftMouseDragged else { break }
             let point = convert(next.locationInWindow, from: nil)
@@ -913,7 +915,7 @@ final class PostgresGridHeaderView: NSTableHeaderView, NSDraggingSource {
 
 /// A header with a key before its name: a gold key for the primary key, a blue link for a foreign key. (Only plain
 /// values are kept here: AppKit copies header cells bit for bit.)
-final class PostgresGridHeaderCell: NSTableHeaderCell {
+final class RelationalGridHeaderCell: NSTableHeaderCell {
     /// 1: primary key, 2: foreign key, 3: both.
     var keys: UInt8 = 0
 
@@ -921,7 +923,7 @@ final class PostgresGridHeaderCell: NSTableHeaderCell {
         guard keys != 0 else { return super.drawInterior(withFrame: cellFrame, in: controlView) }
         var frame = cellFrame
         var x = frame.minX + 4
-        for (bit, symbol, color) in [(UInt8(1), "key.fill", PostgresGridStyle.primaryKeyNS), (2, "link", PostgresGridStyle.foreignKeyNS)]
+        for (bit, symbol, color) in [(UInt8(1), "key.fill", RelationalGridStyle.primaryKeyNS), (2, "link", RelationalGridStyle.foreignKeyNS)]
             where keys & bit != 0 {
             let configuration = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold).applying(.init(paletteColors: [color]))
             if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(configuration) {
@@ -939,9 +941,9 @@ final class PostgresGridHeaderCell: NSTableHeaderCell {
 
 // MARK: - Cells and rows
 
-/// A cell: its value (a boolean with a box), NULL dimmed, DEFAULT in a new row; tinted when it's edited, outlined when
-/// it's the focused cell, struck through in a deleted row; typed into when it's edited in place.
-final class PostgresGridCellView: NSTableCellView {
+/// A cell: its value (a boolean with a box), NULL dimmed, DEFAULT in a new row; tinted when it’s edited, outlined when
+/// it’s the focused cell, struck through in a deleted row; typed into when it’s edited in place.
+final class RelationalGridCellView: NSTableCellView {
     let label = NSTextField(labelWithString: "")
     private let icon = NSImageView()
     private var labelLeading: NSLayoutConstraint!
@@ -1020,7 +1022,7 @@ final class PostgresGridCellView: NSTableCellView {
         didSet { applyTextColor() }
     }
 
-    /// Selected rows' text is white on the accent color.
+    /// Selected rows’ text is white on the accent color.
     private func applyTextColor() {
         guard !isEditingValue else { return }
         label.textColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : textColor
@@ -1061,9 +1063,9 @@ final class PostgresGridCellView: NSTableCellView {
     }
 }
 
-/// A row: tinted green when it's new, red when it's to be deleted, with a stripe in the same color at its start that
+/// A row: tinted green when it’s new, red when it’s to be deleted, with a stripe in the same color at its start that
 /// shows through the selection.
-final class PostgresGridRowView: NSTableRowView {
+final class RelationalGridRowView: NSTableRowView {
     enum State {
         case normal, new, deleted
     }
@@ -1075,8 +1077,8 @@ final class PostgresGridRowView: NSTableRowView {
     private var color: NSColor? {
         switch state {
         case .normal: nil
-        case .new: PostgresGridStyle.newRowNS
-        case .deleted: PostgresGridStyle.deletedRowNS
+        case .new: RelationalGridStyle.newRowNS
+        case .deleted: RelationalGridStyle.deletedRowNS
         }
     }
 
@@ -1099,21 +1101,26 @@ final class PostgresGridRowView: NSTableRowView {
     }
 }
 
-/// The grid's colors.
-enum PostgresGridStyle {
+/// The grid’s colors.
+enum RelationalGridStyle {
     /// The color values of a kind are written in: numbers, dates, booleans and the like each have theirs; text is
     /// plain.
-    static func color(for category: PGTypeCategory) -> NSColor {
+    static func color(for category: RelationalValueCategory) -> NSColor {
         switch category {
         case .integer, .decimal, .floatingPoint, .money: Theme.numberNS
         case .boolean: Theme.boolNS
-        case .date, .time, .timestamp, .interval: Theme.dateNS
+        case .date, .time, .timestamp, .timestampWithTimeZone, .interval: Theme.dateNS
         case .uuid: Theme.objectIdNS
         case .json: Theme.codeNS
         case .binary: Theme.binaryNS
         case .network, .bitString: Theme.regexNS
         default: Theme.textPrimaryNS
         }
+    }
+
+    /// Whether a boolean’s text is true: `t` (PostgreSQL), `true` or `1` (SQL Server’s bit).
+    static func isTrue(_ value: String) -> Bool {
+        value == "t" || value == "1" || value.caseInsensitiveCompare("true") == .orderedSame
     }
 
     static let editedCellNS = Theme.dynamicNS(light: 0xF6B93B, dark: 0xC98A1B, lightAlpha: 0.30, darkAlpha: 0.30)

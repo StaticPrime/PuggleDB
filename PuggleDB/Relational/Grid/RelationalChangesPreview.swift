@@ -2,16 +2,30 @@ import AppKit
 import PuggleDBKit
 import SwiftUI
 
-/// Preview SQL: the statements Submit sends for a table tab's changes, between BEGIN and COMMIT, with their values
-/// written in, to read or copy before sending them.
+/// What Preview SQL works on: a table tab with changes waiting. Every SQL kind’s table model conforms.
 @MainActor
-enum PostgresChangesPreview {
+protocol RelationalChangesSubmitting: AnyObject {
+    /// The table the changes go to, as SQL names it (“public.orders”, “[dbo].[Orders]”).
+    var changesTarget: String { get }
+    /// The kind’s SQL, for coloring the statements.
+    var changesSyntax: any RelationalSyntax { get }
+    var isSubmitting: Bool { get }
+    /// The statements Submit sends, with their values written in, inside the transaction’s own; “” for none.
+    func previewSQL() throws -> String
+    /// Sends the changes; true when everything was saved.
+    func submit() async -> Bool
+}
+
+/// Preview SQL: the statements Submit sends for a table tab’s changes, in their transaction, with their values written
+/// in, to read or copy before sending them.
+@MainActor
+enum RelationalChangesPreview {
     private static var open: [NSWindowController] = []
 
-    /// Whether the preview is showing (for the self-test).
+    /// Whether the preview is showing (for the self-tests).
     static var isShown: Bool { !open.isEmpty }
 
-    static func show(for model: PostgresTableModel, over window: NSWindow?) {
+    static func show(for model: any RelationalChangesSubmitting, over window: NSWindow?) {
         let sql: String
         let problem: String?
         do {
@@ -22,7 +36,7 @@ enum PostgresChangesPreview {
             problem = OpenConnection.message(error)
         }
         let closer = SheetCloser()
-        let host = NSHostingController(rootView: PostgresChangesPreviewView(model: model, sql: sql, problem: problem, closer: closer))
+        let host = NSHostingController(rootView: RelationalChangesPreviewView(model: model, sql: sql, problem: problem, closer: closer))
         let sheet = NSWindow(contentViewController: host)
         sheet.title = "Preview SQL"
         sheet.styleMask = [.titled, .closable, .resizable]
@@ -42,8 +56,8 @@ enum PostgresChangesPreview {
     }
 }
 
-private struct PostgresChangesPreviewView: View {
-    let model: PostgresTableModel
+private struct RelationalChangesPreviewView: View {
+    let model: any RelationalChangesSubmitting
     let sql: String
     let problem: String?
     let closer: SheetCloser
@@ -52,7 +66,7 @@ private struct PostgresChangesPreviewView: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: "doc.plaintext").foregroundStyle(Theme.accent)
-                Text("What Submit sends to \(model.relation.qualifiedName), in one transaction")
+                Text("What Submit sends to \(model.changesTarget), in one transaction")
                     .font(.db(12.5, .semibold))
                     .foregroundStyle(Theme.textPrimary)
                 Spacer()
@@ -65,7 +79,7 @@ private struct PostgresChangesPreviewView: View {
                 EmptyStateView(symbol: "doc.plaintext", title: "No SQL to Show", message: problem)
                     .background(Theme.surface)
             } else {
-                PostgresReadOnlySQLView(sql: sql)
+                RelationalReadOnlySQLView(sql: sql, syntax: model.changesSyntax)
             }
             Divider()
             HStack(spacing: 8) {

@@ -2,13 +2,28 @@ import AppKit
 import PuggleDBKit
 import SwiftUI
 
-/// One row at a time, its fields listed down the page: each column's name, keys and type, and its value in full (JSON
-/// laid out, NULL dimmed), tinted as the grid tints what's waiting to be submitted. A value opens in the value editor
-/// (to change it, when it can be); the arrows step through the page's rows.
-struct PostgresRecordView: View {
-    let model: PostgresTableModel
+/// What the record view works on: a table tab’s grid and the commands it offers on a field. Every SQL kind’s table
+/// model conforms.
+@MainActor
+protocol RelationalRecordHost: AnyObject {
+    var grid: RelationalResultsGridModel { get }
+    /// The rows on the page that came from the server: new rows are numbered after them.
+    var pageRowCount: Int { get }
+    /// Back to the grid.
+    func showAsTable()
+    /// Sets the selected cells to NULL, saying why when one can’t be.
+    func setSelectionToNull()
+    /// Opens the row the focused cell’s foreign key points at.
+    func goToReferencedRow()
+}
 
-    private var grid: PostgresResultsGridModel { model.grid }
+/// One row at a time, its fields listed down the page: each column’s name, keys and type, and its value in full (JSON
+/// laid out, NULL dimmed), tinted as the grid tints what’s waiting to be submitted. A value opens in the value editor
+/// (to change it, when it can be); the arrows step through the page’s rows.
+struct RelationalRecordView: View {
+    let model: any RelationalRecordHost
+
+    private var grid: RelationalResultsGridModel { model.grid }
     private var row: Int? {
         if let selected = grid.selectedRow, grid.rows.indices.contains(selected) { return selected }
         return grid.rows.isEmpty ? nil : 0
@@ -25,7 +40,7 @@ struct PostgresRecordView: View {
                     .foregroundStyle(Theme.textSecondary)
                     .padding(.leading, 4)
                 Spacer()
-                Button("Show as Table") { model.view = .grid }
+                Button("Show as Table") { model.showAsTable() }
                     .buttonStyle(.link)
                     .font(.db(12))
             }
@@ -37,7 +52,7 @@ struct PostgresRecordView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(grid.columns.indices, id: \.self) { column in
-                            RecordField(model: model, row: row, column: column)
+                            RelationalRecordField(model: model, row: row, column: column)
                             Divider()
                         }
                     }
@@ -67,13 +82,13 @@ struct PostgresRecordView: View {
 }
 
 /// One field of the record: the column on the left, its value on the right.
-private struct RecordField: View {
-    let model: PostgresTableModel
+private struct RelationalRecordField: View {
+    let model: any RelationalRecordHost
     let row: Int
     let column: Int
     @State private var hovering = false
 
-    private var grid: PostgresResultsGridModel { model.grid }
+    private var grid: RelationalResultsGridModel { model.grid }
 
     var body: some View {
         let gridColumn = grid.columns[column]
@@ -85,30 +100,32 @@ private struct RecordField: View {
             VStack(alignment: .trailing, spacing: 2) {
                 HStack(spacing: 4) {
                     if gridColumn.isPrimaryKey {
-                        Image(systemName: "key.fill").font(.system(size: 9)).foregroundStyle(Color(nsColor: PostgresGridStyle.primaryKeyNS))
+                        Image(systemName: "key.fill").font(.system(size: 9)).foregroundStyle(Color(nsColor: RelationalGridStyle.primaryKeyNS))
+                            .accessibilityLabel("Primary key")
                     }
                     if gridColumn.foreignKey != nil {
-                        Image(systemName: "link").font(.system(size: 9)).foregroundStyle(Color(nsColor: PostgresGridStyle.foreignKeyNS))
+                        Image(systemName: "link").font(.system(size: 9)).foregroundStyle(Color(nsColor: RelationalGridStyle.foreignKeyNS))
+                            .accessibilityLabel("Foreign key")
                     }
                     Text(gridColumn.name)
                         .font(.code(12, .semibold))
                         .foregroundStyle(Theme.textPrimary)
                         .lineLimit(1)
                 }
-                Text(gridColumn.column.typeName.isEmpty ? gridColumn.type.name : gridColumn.column.typeName)
+                Text(gridColumn.typeLabel)
                     .font(.code(10.5))
                     .foregroundStyle(Theme.textTertiary)
                     .lineLimit(1)
             }
             .frame(width: 190, alignment: .trailing)
-            .help(gridColumn.headerHelp)
+            .help(gridColumn.headerHelp(using: grid.dialect))
             Group {
                 if isDefault {
                     Text("DEFAULT").font(.code(11.5)).foregroundStyle(Theme.textTertiary)
                 } else if let value {
-                    Text(Self.text(value, type: gridColumn.type))
+                    Text(text(value, type: gridColumn.type))
                         .font(.code(12))
-                        .foregroundStyle(Color(nsColor: PostgresGridStyle.color(for: gridColumn.type.category)))
+                        .foregroundStyle(Color(nsColor: RelationalGridStyle.color(for: gridColumn.type.category)))
                         .strikethrough(gridRow.isDeleted)
                         .textSelection(.enabled)
                 } else {
@@ -117,16 +134,17 @@ private struct RecordField: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
-            SmallIcon(symbol: editable ? "pencil" : "arrow.up.left.and.arrow.down.right", help: editable ? "Edit Value…" : "View Value…") {
+            IconButton(symbol: editable ? "pencil" : "arrow.up.left.and.arrow.down.right", help: editable ? "Edit Value…" : "View Value…", size: 22,
+                       iconSize: 10) {
                 grid.openValueEditor(row: row, column: column)
             }
             .opacity(hovering ? 1 : 0)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
-        .background(gridRow.edited.contains(column) && !gridRow.isNew ? Color(nsColor: PostgresGridStyle.editedCellNS) : .clear)
-        .background(gridRow.isNew ? Color(nsColor: PostgresGridStyle.newRowNS).opacity(0.08) : gridRow.isDeleted
-                    ? Color(nsColor: PostgresGridStyle.deletedRowNS).opacity(0.08) : .clear)
+        .background(gridRow.edited.contains(column) && !gridRow.isNew ? Color(nsColor: RelationalGridStyle.editedCellNS) : .clear)
+        .background(gridRow.isNew ? Color(nsColor: RelationalGridStyle.newRowNS).opacity(0.08) : gridRow.isDeleted
+                    ? Color(nsColor: RelationalGridStyle.deletedRowNS).opacity(0.08) : .clear)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture(count: 2) {
@@ -162,22 +180,18 @@ private struct RecordField: View {
         }
     }
 
-    /// A value in full: JSON laid out, booleans as true and false, bytea as hex (cut short when it's long).
-    static func text(_ value: String, type: PGType) -> String {
+    /// A value in full: JSON and XML laid out as the kind lays them out, booleans and binary as the grid shows them
+    /// (cut short when it’s long), long text cut at 20,000 characters.
+    private func text(_ value: String, type: RelationalColumnType) -> String {
         switch type.category {
-        case .json: return PGValues.prettyJSON(value)
-        case .boolean, .binary: return PGValues.display(value, type: type, limit: 4000)
-        default: return value.count > 20000 ? String(value.prefix(20000)) + "…" : value
+        case .json: return grid.values.editingText(value, type: type)
+        case .xml: return Self.cut(grid.values.editingText(value, type: type))
+        case .boolean, .binary: return grid.values.display(value, type: type, limit: 4000)
+        default: return Self.cut(value)
         }
     }
-}
 
-private struct SmallIcon: View {
-    let symbol: String
-    let help: String
-    let action: () -> Void
-
-    var body: some View {
-        IconButton(symbol: symbol, help: help, size: 22, iconSize: 10, action: action)
+    private static func cut(_ text: String) -> String {
+        text.count > 20000 ? String(text.prefix(20000)) + "…" : text
     }
 }
