@@ -4,7 +4,7 @@ import Foundation
 /// types for an import’s guesses, `GO` between the statements of scripts the transfers write, and the server, database
 /// and object identities that tell a table reached through two connections.
 extension SQLServerDialect: RelationalTransferDialect {
-    func identityInsertStatements(for table: RelationalObjectRef) -> (enable: [String], disable: [String]) {
+    func transferIdentityInsert(for table: RelationalObjectRef) -> (enable: [String], disable: [String]) {
         let name = SQLServerTransferSQL.qualifiedName(table)
         return (["SET IDENTITY_INSERT " + name + " ON"], ["SET IDENTITY_INSERT " + name + " OFF"])
     }
@@ -12,7 +12,7 @@ extension SQLServerDialect: RelationalTransferDialect {
     /// `bit`, `int`, `bigint`, `decimal(p,s)`, `float`, `date`, `datetime2(n)`, `datetimeoffset(n)`, `uniqueidentifier`,
     /// `json` where the server has it (`nvarchar(max)` otherwise), and `nvarchar` long enough for the longest value,
     /// rounded up to 50, 100, 255, 500, 1,000, 2,000 or 4,000 characters, or `nvarchar(max)` past that.
-    func typeName(for guess: RelationalImportGuess) -> String {
+    func transferTypeName(for guess: RelationalImportGuess) -> String {
         switch guess {
         case .boolean: return "bit"
         case .integer: return "int"
@@ -31,13 +31,13 @@ extension SQLServerDialect: RelationalTransferDialect {
     }
 
     /// datetime2 and datetimeoffset keep seven digits of a second.
-    var maxFractionDigits: Int { 7 }
+    var transferFractionDigits: Int { 7 }
 
-    var batchSeparator: String? { "GO" }
+    var transferBatchSeparator: String? { "GO" }
 
     /// The server’s name, when the database and the object were created, and the object’s ID: a row that two
     /// connections reaching one table give alike, and two tables never do.
-    func identitySQL(for object: RelationalObjectRef) -> String? {
+    func transferIdentitySQL(for object: RelationalObjectRef) -> String? {
         let name = SQLServerTransferSQL.literal(SQLServerTransferSQL.qualifiedName(object))
         return """
             SELECT CONVERT(nvarchar(256), SERVERPROPERTY('ServerName')),

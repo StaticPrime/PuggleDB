@@ -9,21 +9,21 @@ import Foundation
 protocol RelationalTransferDialect: Sendable {
     /// The statements that let INSERTs on one connection give `table`’s identity column its values (`enable`), and those
     /// that put it back (`disable`): SQL Server’s `SET IDENTITY_INSERT … ON` and `OFF`.
-    func identityInsertStatements(for table: RelationalObjectRef) -> (enable: [String], disable: [String])
+    func transferIdentityInsert(for table: RelationalObjectRef) -> (enable: [String], disable: [String])
 
     /// The type a new table’s column gets for what an import found in the file: `int`, `nvarchar(255)`, `datetime2(3)`.
-    func typeName(for guess: RelationalImportGuess) -> String
+    func transferTypeName(for guess: RelationalImportGuess) -> String
 
     /// The most digits of a second the kind keeps in a time: more than that and an import keeps the values as text.
-    var maxFractionDigits: Int { get }
+    var transferFractionDigits: Int { get }
 
     /// The line that ends a batch in a script the transfers write (T-SQL’s `GO`); nil when statements need none.
-    var batchSeparator: String? { get }
+    var transferBatchSeparator: String? { get }
 
     /// A query whose one row tells an object apart from every other on any server (the server’s, the database’s and the
     /// object’s own identities), so a copy can refuse to write a table onto itself reached through another connection;
     /// nil when the kind can’t tell. A row with a NULL in it means the object isn’t there.
-    func identitySQL(for object: RelationalObjectRef) -> String?
+    func transferIdentitySQL(for object: RelationalObjectRef) -> String?
 }
 
 /// The transfers’ view of a dialect: its own `RelationalTransferDialect` answers, else the plain defaults.
@@ -37,19 +37,19 @@ struct RelationalTransferKind: Sendable {
     private var extra: (any RelationalTransferDialect)? { dialect as? any RelationalTransferDialect }
 
     func identityInsertStatements(for table: RelationalObjectRef) -> (enable: [String], disable: [String]) {
-        extra?.identityInsertStatements(for: table) ?? ([], [])
+        extra?.transferIdentityInsert(for: table) ?? ([], [])
     }
 
     func typeName(for guess: RelationalImportGuess) -> String {
-        extra?.typeName(for: guess) ?? guess.standardTypeName
+        extra?.transferTypeName(for: guess) ?? guess.standardTypeName
     }
 
-    var maxFractionDigits: Int { extra?.maxFractionDigits ?? 6 }
+    var maxFractionDigits: Int { extra?.transferFractionDigits ?? 6 }
 
-    var batchSeparator: String? { extra?.batchSeparator }
+    var batchSeparator: String? { extra?.transferBatchSeparator }
 
     func identitySQL(for object: RelationalObjectRef) -> String? {
-        extra?.identitySQL(for: object)
+        extra?.transferIdentitySQL(for: object)
     }
 
     /// The session’s or the dialect’s bulk loader, when the dialect says the kind has one (`.bulkLoad`).

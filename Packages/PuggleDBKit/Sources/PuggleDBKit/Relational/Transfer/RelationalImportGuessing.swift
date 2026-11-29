@@ -1,7 +1,7 @@
 import Foundation
 
 /// What an import found a column’s values to be: the narrowest type that holds every one of them exactly. A kind names
-/// it in its own words (`RelationalTransferDialect.typeName(for:)`).
+/// it in its own words (`RelationalTransferDialect.transferTypeName(for:)`).
 enum RelationalImportGuess: Hashable, Sendable {
     /// true and false, in any case.
     case boolean

@@ -79,11 +79,11 @@ struct SQLServerBulkLoaderTests {
     func dialectAdditions() throws {
         let dialect = SQLServerDialect(server: nil)
         let odd = RelationalObjectRef(database: "shop", schema: "sales", name: "o'brien]s")
-        let statements = dialect.identityInsertStatements(for: odd)
+        let statements = dialect.transferIdentityInsert(for: odd)
         #expect(statements.enable == ["SET IDENTITY_INSERT [sales].[o'brien]]s] ON"] && statements.disable == ["SET IDENTITY_INSERT [sales].[o'brien]]s] OFF"])
-        let identity = try #require(dialect.identitySQL(for: odd))
+        let identity = try #require(dialect.transferIdentitySQL(for: odd))
         #expect(identity.contains("OBJECT_ID(N'[sales].[o''brien]]s]')") && identity.contains("SERVERPROPERTY('ServerName')"))
-        #expect(dialect.batchSeparator == "GO" && dialect.maxFractionDigits == 7)
+        #expect(dialect.transferBatchSeparator == "GO" && dialect.transferFractionDigits == 7)
         #expect(SQLServerBulkLoader.baseTypeName("sys.geography") == "geography" && SQLServerBulkLoader.baseTypeName("NVARCHAR(40)") == "nvarchar")
     }
 }

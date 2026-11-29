@@ -80,7 +80,7 @@ struct RelationalExportTests {
     @Test("INSERT statements of a query go into the table the format names, and a query without one is refused before it runs: catches INSERT INTO nothing")
     func queryInserts() async throws {
         var dialect = TransferTestDialect()
-        dialect.batchSeparator = nil
+        dialect.transferBatchSeparator = nil
         let target = RelationalObjectRef(database: "", schema: "archive", name: "orders 2026")
         let session = Self.session(dialect: dialect)
         let job = RelationalExportJob(source: .query(sql: "SELECT * FROM x", database: ""), format: .sqlInserts(table: target, rowsPerStatement: 100), destination: .text)

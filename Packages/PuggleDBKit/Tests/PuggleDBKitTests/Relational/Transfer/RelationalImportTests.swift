@@ -297,10 +297,10 @@ struct RelationalTypeGuessTests {
     @Test("SQL Server names each guess, rounding text up and keeping json for servers that have it: catches nvarchar(37) or a json column on SQL Server 2022")
     func sqlServerNames() {
         let dialect = SQLServerDialect(server: nil)
-        #expect(dialect.typeName(for: .text(length: 0)) == "nvarchar(50)" && dialect.typeName(for: .text(length: 256)) == "nvarchar(500)")
-        #expect(dialect.typeName(for: .text(length: 4001)) == "nvarchar(max)" && dialect.typeName(for: .json) == "nvarchar(max)")
-        #expect(SQLServerDialect(server: SQLServerServerInfo(majorVersion: 17)).typeName(for: .json) == "json")
-        #expect(dialect.typeName(for: .timestamp(fractionDigits: 3)) == "datetime2(3)" && dialect.typeName(for: .decimal(precision: 5, scale: 2)) == "decimal(5,2)")
+        #expect(dialect.transferTypeName(for: .text(length: 0)) == "nvarchar(50)" && dialect.transferTypeName(for: .text(length: 256)) == "nvarchar(500)")
+        #expect(dialect.transferTypeName(for: .text(length: 4001)) == "nvarchar(max)" && dialect.transferTypeName(for: .json) == "nvarchar(max)")
+        #expect(SQLServerDialect(server: SQLServerServerInfo(majorVersion: 17)).transferTypeName(for: .json) == "json")
+        #expect(dialect.transferTypeName(for: .timestamp(fractionDigits: 3)) == "datetime2(3)" && dialect.transferTypeName(for: .decimal(precision: 5, scale: 2)) == "decimal(5,2)")
         #expect(RelationalImportGuess.boolean.standardTypeName == "boolean" && RelationalImportGuess.text(length: 9).standardTypeName == "text")
     }
 }

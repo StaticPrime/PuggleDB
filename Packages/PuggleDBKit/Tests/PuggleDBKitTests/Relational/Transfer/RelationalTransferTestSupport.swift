@@ -17,7 +17,7 @@ struct TransferTestDialect: RelationalDialect, RelationalScripting, RelationalTr
     var scripting = TransferTestScripting()
     /// Writes `SET IDENTITY_INSERT … ON` and `OFF` around INSERTs that keep identity values.
     var identityInserts = true
-    var batchSeparator: String? = "GO"
+    var transferBatchSeparator: String? = "GO"
     /// Types bulk loads refuse, by name.
     var refusedBulkTypes: Set<String> = []
 
@@ -221,18 +221,18 @@ struct TransferTestDialect: RelationalDialect, RelationalScripting, RelationalTr
 
     // MARK: Transfers
 
-    func identityInsertStatements(for table: RelationalObjectRef) -> (enable: [String], disable: [String]) {
+    func transferIdentityInsert(for table: RelationalObjectRef) -> (enable: [String], disable: [String]) {
         guard identityInserts else { return ([], []) }
         return (["SET IDENTITY_INSERT " + qualifiedName(table) + " ON"], ["SET IDENTITY_INSERT " + qualifiedName(table) + " OFF"])
     }
 
-    func typeName(for guess: RelationalImportGuess) -> String {
-        SQLServerDialect(server: nil).typeName(for: guess)
+    func transferTypeName(for guess: RelationalImportGuess) -> String {
+        SQLServerDialect(server: nil).transferTypeName(for: guess)
     }
 
-    var maxFractionDigits: Int { 7 }
+    var transferFractionDigits: Int { 7 }
 
-    func identitySQL(for object: RelationalObjectRef) -> String? { "SELECT IDENTITY OF " + qualifiedName(object) }
+    func transferIdentitySQL(for object: RelationalObjectRef) -> String? { "SELECT IDENTITY OF " + qualifiedName(object) }
 
     func load(_ rows: AsyncThrowingStream<[RelationalRow], any Error>, into table: RelationalObjectRef, columns: [RelationalColumnInfo],
               on connection: any RelationalConnection) async throws -> Int {
