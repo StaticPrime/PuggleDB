@@ -1,19 +1,19 @@
 import Foundation
 
-/// A query plan: each statement's tree of operators, with estimates and, for an actual plan, what really happened.
+/// A query plan: each statement’s tree of operators, with estimates and, for an actual plan, what really happened.
 public struct RelationalPlan: Hashable, Sendable {
     /// What the server sent the plan as.
     public enum SourceFormat: String, Hashable, Sendable, Codable, CaseIterable {
-        /// SQL Server's showplan XML.
+        /// SQL Server’s showplan XML.
         case xml
-        /// PostgreSQL's `EXPLAIN (FORMAT JSON)`.
+        /// PostgreSQL’s `EXPLAIN (FORMAT JSON)`.
         case json
         case text
     }
 
-    /// The batch's statements, in order: several for a T-SQL batch, one for a PostgreSQL statement.
+    /// The batch’s statements, in order: several for a T-SQL batch, one for a PostgreSQL statement.
     public var statements: [RelationalPlanStatement]
-    /// Measured while running (an actual plan, PostgreSQL's ANALYZE), rather than estimated.
+    /// Measured while running (an actual plan, PostgreSQL’s ANALYZE), rather than estimated.
     public var isActual: Bool
     /// The plan as the server sent it, for saving and for showing as text.
     public var source: String
@@ -26,26 +26,26 @@ public struct RelationalPlan: Hashable, Sendable {
         self.sourceFormat = sourceFormat
     }
 
-    /// The first statement's top operator.
+    /// The first statement’s top operator.
     public var root: RelationalPlanNode? { statements.first?.root }
 
-    /// Every statement's operators, depth first.
+    /// Every statement’s operators, depth first.
     public var nodes: [RelationalPlanNode] { statements.flatMap(\.nodes) }
 }
 
-/// One statement's plan.
+/// One statement’s plan.
 public struct RelationalPlanStatement: Hashable, Sendable, Identifiable {
     /// Its number in the batch, from 1.
     public var id: Int
-    /// The statement's text.
+    /// The statement’s text.
     public var text: String
     /// What kind of statement it is, as the server says: "SELECT", "INSERT", "COND", "ASSIGN".
     public var kind: String
     /// Its top operator; nil for a statement without a plan (a SET, a DECLARE).
     public var root: RelationalPlanNode?
-    /// The estimated cost of the whole statement, in the server's units.
+    /// The estimated cost of the whole statement, in the server’s units.
     public var estimatedCost: Double?
-    /// Its share of the batch's estimated cost, from 0 to 1.
+    /// Its share of the batch’s estimated cost, from 0 to 1.
     public var costShare: Double?
     /// Milliseconds spent planning, running and compiling, when the server says.
     public var planningTime: Double?
@@ -99,14 +99,14 @@ public struct RelationalPlanStatement: Hashable, Sendable, Identifiable {
 
 /// One operator of a plan, with its inputs as children.
 public struct RelationalPlanNode: Hashable, Sendable, Identifiable {
-    /// Its number in the statement's plan (SQL Server's NodeId; PostgreSQL's nodes are numbered depth first).
+    /// Its number in the statement’s plan (SQL Server’s NodeId; PostgreSQL’s nodes are numbered depth first).
     public var id: Int
     /// The name to show: "Clustered Index Seek", "Hash Match (Inner Join)", "Seq Scan".
     public var operation: String
-    /// SQL Server's physical and logical operator names.
+    /// SQL Server’s physical and logical operator names.
     public var physicalOperation: String?
     public var logicalOperation: String?
-    /// The operator's key for its icon ("clusteredIndexSeek", "hashMatch", "seqScan"), as the kind names them.
+    /// The operator’s key for its icon ("clusteredIndexSeek", "hashMatch", "seqScan"), as the kind names them.
     public var symbol: String
     /// The table or view it reads, as the plan names it.
     public var object: String?
@@ -126,7 +126,7 @@ public struct RelationalPlanNode: Hashable, Sendable, Identifiable {
     public var estimatedIO: Double?
     public var estimatedCPU: Double?
     public var estimatedExecutions: Double?
-    /// What happened, in an actual plan: rows returned and read, executions (PostgreSQL's loops), and time.
+    /// What happened, in an actual plan: rows returned and read, executions (PostgreSQL’s loops), and time.
     public var actualRows: Double?
     public var actualRowsRead: Double?
     public var actualExecutions: Double?
@@ -193,7 +193,7 @@ public struct RelationalPlanProperty: Hashable, Sendable {
 
 /// Something the server flagged about a plan or an operator: an implicit conversion, a spill, a missing statistic.
 public struct RelationalPlanWarning: Hashable, Sendable {
-    /// The warning's kind, in the server's words: "SpillToTempDb", "PlanAffectingConvert", "NoJoinPredicate".
+    /// The warning’s kind, in the server’s words: "SpillToTempDb", "PlanAffectingConvert", "NoJoinPredicate".
     public var kind: String
     /// What it means, in a sentence.
     public var message: String
@@ -206,7 +206,7 @@ public struct RelationalPlanWarning: Hashable, Sendable {
 
 /// An index the optimizer would have liked to use.
 public struct RelationalMissingIndex: Hashable, Sendable {
-    /// How much it expects the statement's cost to drop, in percent.
+    /// How much it expects the statement’s cost to drop, in percent.
     public var impact: Double
     public var database: String
     public var schema: String

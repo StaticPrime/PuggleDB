@@ -2,10 +2,10 @@ import Foundation
 
 // MARK: Types
 
-/// How a column's values behave in PuggleDB, whatever the database: how they line up, sort, edit and turn into
-/// literals. Each kind maps its own types onto these; shared code never looks at a kind's type names.
+/// How a column’s values behave in PuggleDB, whatever the database: how they line up, sort, edit and turn into
+/// literals. Each kind maps its own types onto these; shared code never looks at a kind’s type names.
 public enum RelationalValueCategory: String, Hashable, Sendable, Codable, CaseIterable {
-    /// true or false: PostgreSQL's `boolean`, SQL Server's `bit`.
+    /// true or false: PostgreSQL’s `boolean`, SQL Server’s `bit`.
     case boolean
     /// Whole numbers of any size.
     case integer
@@ -37,9 +37,9 @@ public enum RelationalValueCategory: String, Hashable, Sendable, Codable, CaseIt
     case network
     /// Bit strings: `bit(n)`, `bit varying`.
     case bitString
-    /// PostgreSQL's points, lines, boxes and polygons.
+    /// PostgreSQL’s points, lines, boxes and polygons.
     case geometric
-    /// Spatial data written as text: SQL Server's `geometry` and `geography`, PostGIS types.
+    /// Spatial data written as text: SQL Server’s `geometry` and `geography`, PostGIS types.
     case spatial
     /// Full-text search documents and queries.
     case textSearch
@@ -51,7 +51,7 @@ public enum RelationalValueCategory: String, Hashable, Sendable, Codable, CaseIt
     case enumeration
     /// A row of named fields.
     case composite
-    /// A position in a tree: SQL Server's `hierarchyid`, PostgreSQL's `ltree`.
+    /// A position in a tree: SQL Server’s `hierarchyid`, PostgreSQL’s `ltree`.
     case hierarchy
     /// A vector of numbers for similarity search.
     case vector
@@ -62,18 +62,18 @@ public enum RelationalValueCategory: String, Hashable, Sendable, Codable, CaseIt
     public var isNumeric: Bool { self == .integer || self == .decimal || self == .floatingPoint || self == .money }
 }
 
-/// A column's or a parameter's type: its name as the database writes it, how its values behave, and the kind's own
+/// A column’s or a parameter’s type: its name as the database writes it, how its values behave, and the kind’s own
 /// identity for it.
 public struct RelationalColumnType: Hashable, Sendable, Codable {
     /// The type as the database writes it: "integer", "nvarchar(40)", "decimal(10,2)", "character varying(255)".
     public var name: String
     /// How its values behave.
     public var category: RelationalValueCategory
-    /// An enumeration's labels in order; nil for other types.
+    /// An enumeration’s labels in order; nil for other types.
     public var enumLabels: [String]?
-    /// An array's element type, as the database writes it; nil for other types.
+    /// An array’s element type, as the database writes it; nil for other types.
     public var elementName: String?
-    /// The kind's own identity for the type (a PostgreSQL OID, a TDS type with its length and collation), as text. Only
+    /// The kind’s own identity for the type (a PostgreSQL OID, a TDS type with its length and collation), as text. Only
     /// the kind that made it reads it; shared code passes it along untouched.
     public var nativeID: String
 
@@ -89,7 +89,7 @@ public struct RelationalColumnType: Hashable, Sendable, Codable {
 
 // MARK: Result columns and rows
 
-/// Where a result column's values come from: a table's or view's column, when the server says.
+/// Where a result column’s values come from: a table’s or view’s column, when the server says.
 public struct RelationalColumnOrigin: Hashable, Sendable, Codable {
     public var object: RelationalObjectRef
     public var column: String
@@ -102,7 +102,7 @@ public struct RelationalColumnOrigin: Hashable, Sendable, Codable {
 
 /// One column of a result, as the server describes it.
 public struct RelationalColumn: Hashable, Sendable, Codable {
-    /// The column's name in the result. It may be empty (an expression without an alias), and names may repeat.
+    /// The column’s name in the result. It may be empty (an expression without an alias), and names may repeat.
     public var name: String
     public var type: RelationalColumnType
     /// The table column it comes from, when the server says; nil for expressions.
@@ -115,7 +115,7 @@ public struct RelationalColumn: Hashable, Sendable, Codable {
     }
 }
 
-/// One row: each column's value as its **canonical text**, nil for NULL. Every kind writes values the same way for a
+/// One row: each column’s value as its **canonical text**, nil for NULL. Every kind writes values the same way for a
 /// category (exact decimals, ISO dates and times with all their fractional digits, binary as `0x…` or `\x…` as the
 /// kind writes it, JSON and XML as their text), so grids, editors, exports and row changes are shared.
 public typealias RelationalRow = [String?]

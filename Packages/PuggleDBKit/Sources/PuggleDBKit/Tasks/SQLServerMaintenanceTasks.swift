@@ -1,12 +1,12 @@
 import Foundation
 
-/// SQL Server's routine maintenance as a task: integrity checks, index maintenance by fragmentation, and statistics.
+/// SQL Server’s routine maintenance as a task: integrity checks, index maintenance by fragmentation, and statistics.
 /// Decodes fields missing from what was saved as their defaults.
 public struct SQLServerMaintenanceTask: Hashable, Sendable {
     public var connectionID: ConnectionProfile.ID
     /// The databases it maintains; empty means every user database the login can reach.
     public var databases: [String]
-    /// Checks each database's integrity (DBCC CHECKDB).
+    /// Checks each database’s integrity (DBCC CHECKDB).
     public var checksIntegrity: Bool
     /// Checks only the physical structure (PHYSICAL_ONLY), which is much faster on big databases.
     public var physicalOnly: Bool
@@ -16,7 +16,7 @@ public struct SQLServerMaintenanceTask: Hashable, Sendable {
     public var reorganizeAbove: Double
     /// Fragmentation, in percent, above which an index is rebuilt instead.
     public var rebuildAbove: Double
-    /// Indexes with fewer pages than this are left alone: their fragmentation doesn't matter.
+    /// Indexes with fewer pages than this are left alone: their fragmentation doesn’t matter.
     public var minimumPageCount: Int
     /// Rebuilds without blocking writes (ONLINE = ON), where the edition allows it.
     public var rebuildsOnline: Bool

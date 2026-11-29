@@ -83,7 +83,7 @@ struct RelationalTaskTests {
         #expect(TaskDefinition(name: "Copy", job: try Self.jobs()[6]).connectionIDs == [Self.local, Self.archive])
     }
 
-    @Test("Until they're built, the new jobs fail with a sentence instead of crashing, even without relational sessions: catches a scheduled run that ends the app")
+    @Test("Until they’re built, the new jobs fail with a sentence instead of crashing, even without relational sessions: catches a scheduled run that ends the app")
     func stubsFailPolitely() async throws {
         let runner = TaskRunner(sessions: { throw TaskRunner.MissingConnection($0) }, calendar: TaskTest.newYork, now: { TaskTest.runTime })
         for job in try Self.jobs() {

@@ -79,13 +79,13 @@ public enum ConnectionStringError: Error, Hashable, Sendable, LocalizedError {
     // SQL Server connection strings
     /// Nothing was entered where a SQL Server connection string was expected.
     case emptySQLServer
-    /// Not `key=value` settings, ODBC's or JDBC's, or a `sqlserver://` or `mssql://` URL.
+    /// Not `key=value` settings (plain or with `Driver=`), a `jdbc:sqlserver://` string, or a `sqlserver://` or `mssql://` URL.
     case notSQLServer
     /// A quoted value whose quote never closes (the keyword is named, never the value).
     case unterminatedSQLServerQuote(String)
-    /// A keyword with a value it doesn't take: the keyword, the value (never a secret's), and what it takes.
+    /// A keyword with a value it doesn’t take: the keyword, the value (never a secret’s), and what it takes.
     case invalidSQLServerValue(keyword: String, value: String, expected: String)
-    /// A setting PuggleDB can't use on a Mac (named pipes, LocalDB, attaching a file), with why.
+    /// A setting PuggleDB can’t use on a Mac (named pipes, LocalDB, attaching a file), with why.
     case unsupportedSQLServerSetting(keyword: String, reason: String)
 
     public var errorDescription: String? {
@@ -159,9 +159,9 @@ public enum ConnectionStringError: Error, Hashable, Sendable, LocalizedError {
         case .invalidRedisDatabase(let database):
             "“\(database)” isn’t a database number. Redis numbers its databases from 0, like redis://localhost:6379/2."
         case .emptySQLServer:
-            "Enter a connection string like Server=db.example.com;Database=shop, or one that starts with sqlserver://, mssql:// or jdbc:sqlserver://."
+            "Enter a connection string like Server=db.example.com;Database=shop, or one that starts with sqlserver:// or mssql://."
         case .notSQLServer:
-            "A SQL Server connection string lists settings like Server=db.example.com;Database=shop, or starts with sqlserver://, mssql:// or jdbc:sqlserver://."
+            "A SQL Server connection string lists settings like Server=db.example.com;Database=shop, or starts with sqlserver:// or mssql://."
         case .unterminatedSQLServerQuote(let keyword): "The value of \(keyword) opens a quote that never closes."
         case let .invalidSQLServerValue(keyword, value, expected): "“\(value)” isn’t a value \(keyword) takes. Use \(expected)."
         case let .unsupportedSQLServerSetting(keyword, reason): "\(keyword) isn’t supported: \(reason)"

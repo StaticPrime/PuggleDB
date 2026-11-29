@@ -2,11 +2,11 @@ import Foundation
 import Testing
 @testable import PuggleDBKit
 
-/// The shared relational model: the builder's saved form, its SQL through a dialect, row identity, columns, script
+/// The shared relational model: the builder’s saved form, its SQL through a dialect, row identity, columns, script
 /// options and rows as text.
 @Suite("Relational model", .timeLimit(.minutes(1)))
 struct RelationalModelTests {
-    /// A builder as PostgreSQL's table tabs saved it before the model was shared, keys sorted.
+    /// A builder as PostgreSQL’s table tabs saved it before the model was shared, keys sorted.
     private static let savedBuilder = #"{"columns":[{"column":"id","id":"00000000-0000-0000-0000-000000000005"}],"isSortEnabled":false,"isWhereEnabled":true,"#
         + #""root":{"id":"00000000-0000-0000-0000-000000000001","isEnabled":true,"items":[{"condition":{"_0":{"column":"status","id":"00000000-0000-0000-0000-000000000002","#
         + #""isEnabled":true,"op":"=","values":["new"],"valuesAreExpressions":false}}},{"group":{"_0":{"id":"00000000-0000-0000-0000-000000000003","isEnabled":true,"#
@@ -48,7 +48,7 @@ struct RelationalModelTests {
         #expect(builder.whereClause(using: dialect, types: [:]) == "" && builder.orderByClause(using: dialect) == "")
     }
 
-    @Test("A dropped column changes an operator its category can't take to equals, and takes a dragged value: catches @> left on a text column")
+    @Test("A dropped column changes an operator its category can’t take to equals, and takes a dragged value: catches @> left on a text column")
     func dropColumnByCategory() throws {
         var builder = RelationalQueryBuilder()
         let contains = RelationalCondition(op: .containsValue)
@@ -67,7 +67,7 @@ struct RelationalModelTests {
 
     // MARK: Tables and columns
 
-    @Test("Rows are found by the primary key, else a unique not-null key, else a unique index that isn't filtered: catches tables wrongly read-only")
+    @Test("Rows are found by the primary key, else a unique not-null key, else a unique index that isn’t filtered: catches tables wrongly read-only")
     func rowIdentity() {
         let object = RelationalObject(ref: RelationalObjectRef(database: "shop", schema: "dbo", name: "t"), kind: .table)
         let columns = [RelationalColumnInfo(name: "id", position: 1, type: RelationalTestTypes.int, isNullable: false),
@@ -84,7 +84,7 @@ struct RelationalModelTests {
         #expect(RelationalTableDetails(object: object, columns: columns, indexes: [filtered, nullable]).rowIdentity.isEmpty)
     }
 
-    @Test("Computed, row-version, generated-always and always-identity columns aren't written, and what may be left out is: catches an INSERT naming a computed column")
+    @Test("Computed, row-version, generated-always and always-identity columns aren’t written, and what may be left out is: catches an INSERT naming a computed column")
     func columnFlags() {
         func column(_ change: (inout RelationalColumnInfo) -> Void) -> RelationalColumnInfo {
             var info = RelationalColumnInfo(name: "c", position: 1, type: RelationalTestTypes.int, isNullable: false)
@@ -106,7 +106,7 @@ struct RelationalModelTests {
         #expect(try JSONDecoder().decode(RelationalScriptOptions.self, from: JSONEncoder().encode(all)) == all)
     }
 
-    @Test("Definition targets name their object and database, and capabilities don't share bits: catches two options read as one")
+    @Test("Definition targets name their object and database, and capabilities don’t share bits: catches two options read as one")
     func targetsAndCapabilities() {
         let ref = RelationalObjectRef(database: "shop", schema: "dbo", name: "orders")
         #expect(RelationalDefinitionTarget.index(ref, "ix").name == "ix" && RelationalDefinitionTarget.index(ref, "ix").database == "shop")
@@ -121,7 +121,7 @@ struct RelationalModelTests {
 
     // MARK: Rows as text
 
-    @Test("Rows as text read each column's category: numbers and booleans bare in JSON (1 and 0 too), JSON values as JSON: catches money written as a string")
+    @Test("Rows as text read each column’s category: numbers and booleans bare in JSON (1 and 0 too), JSON values as JSON: catches money written as a string")
     func rowsText() {
         let columns = [RelationalColumn(name: "total", type: RelationalColumnType(name: "money", category: .money)),
                        RelationalColumn(name: "paid", type: RelationalTestTypes.bit),
@@ -134,7 +134,7 @@ struct RelationalModelTests {
     }
 }
 
-/// A dialect's clause writing, enough for the builder's helpers: names in brackets, values as string literals.
+/// A dialect’s clause writing, enough for the builder’s helpers: names in brackets, values as string literals.
 private struct ClauseDialect: RelationalQueryWriting {
     var conditionOperators: [RelationalConditionOperator] { [.equals] }
     var transactionVerbs: (begin: String, commit: String, rollback: String) { ("BEGIN TRANSACTION", "COMMIT", "ROLLBACK") }

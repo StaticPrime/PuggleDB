@@ -6,11 +6,11 @@ import Foundation
 public struct RelationalDatabase: Hashable, Sendable, Identifiable, Codable {
     public var name: String
     public var owner: String
-    /// The system's own (`master`, `msdb`, a template database).
+    /// The system’s own (`master`, `msdb`, a template database).
     public var isSystem: Bool
     /// Whether new connections to it are allowed.
     public var allowsConnections: Bool
-    /// Its state in the server's words: "ONLINE", "OFFLINE", "RESTORING"; empty when the kind has none.
+    /// Its state in the server’s words: "ONLINE", "OFFLINE", "RESTORING"; empty when the kind has none.
     public var state: String
     /// Bytes on disk, when the user may read it.
     public var sizeBytes: Int64?
@@ -40,17 +40,17 @@ public protocol RelationalConnection: AnyObject, Sendable {
 
     /// Runs SQL (a whole T-SQL batch, or PostgreSQL statements) and streams what the server sends, in order. See
     /// `RelationalEvent` for how the stream ends. Cancelling the iterating task, or ending the iteration early, cancels
-    /// what's left on the server, and the connection goes on.
+    /// what’s left on the server, and the connection goes on.
     func run(_ sql: String, parameters: [RelationalParameter], options: RelationalExecuteOptions) -> AsyncThrowingStream<RelationalEvent, any Error>
 
-    /// Runs SQL and gathers what it returned: a result for each result set and each count, in order. The server's first
+    /// Runs SQL and gathers what it returned: a result for each result set and each count, in order. The server’s first
     /// error message is thrown, once the run has ended, as a `RelationalServerError`; every message also goes to the
     /// message handler. A default implementation gathers `run`.
     func execute(_ sql: String, parameters: [RelationalParameter], options: RelationalExecuteOptions) async throws -> [RelationalResult]
 
     /// Runs one query and hands its rows over a batch at a time (about `batchSize` rows), as they arrive, without keeping
-    /// them: exports, copies, a result's later pages. `columns` comes first. Returns what the server said the query did.
-    /// Only the first result set's rows are handed over. An error message the server sends is thrown, and a throw from
+    /// them: exports, copies, a result’s later pages. `columns` comes first. Returns what the server said the query did.
+    /// Only the first result set’s rows are handed over. An error message the server sends is thrown, and a throw from
     /// `columns` or `rows` stops the query; the connection goes on either way. A default implementation streams `run`.
     func stream(_ sql: String, parameters: [RelationalParameter], batchSize: Int, columns: @Sendable ([RelationalColumn]) async throws -> Void,
                 rows: @Sendable ([RelationalRow]) async throws -> Void) async throws -> String
@@ -59,7 +59,7 @@ public protocol RelationalConnection: AnyObject, Sendable {
     func cancel() async
 
     /// Where every message the server sends goes as it arrives (PRINT output, information, warnings and errors),
-    /// whatever is running; a run's stream has them as `.message` events too. Nil drops them.
+    /// whatever is running; a run’s stream has them as `.message` events too. Nil drops them.
     func setMessageHandler(_ handler: (@Sendable (RelationalMessage) -> Void)?) async
 
     /// Closes the connection; a transaction left open is rolled back by the server.
@@ -95,27 +95,27 @@ extension RelationalConnection {
 // MARK: Sessions
 
 /// A connected server of any SQL kind: connections to any of its databases, pooled for short work (the explorer, a
-/// table's pages, catalog reads), and dedicated ones on request (consoles, transactions, SET options).
+/// table’s pages, catalog reads), and dedicated ones on request (consoles, transactions, SET options).
 public protocol RelationalSession: AnyObject, Sendable {
     var kind: DatabaseKind { get }
-    /// The kind's SQL and server facts.
+    /// The kind’s SQL and server facts.
     var dialect: any RelationalDialect { get }
     /// The server in a line: "SQL Server 2022 (16.0.4135.4), Developer Edition".
     var serverDescription: String { get }
-    /// The server's version number as text: "16.0.4135.4", "17.2".
+    /// The server’s version number as text: "16.0.4135.4", "17.2".
     var serverVersion: String { get }
     /// The user the session signed in as.
     var user: String { get }
-    /// The connection is read-only: PuggleDB refuses writes before they're sent.
+    /// The connection is read-only: PuggleDB refuses writes before they’re sent.
     var isReadOnly: Bool { get }
-    /// The database a connection opens when none is named: the profile's, else the login's default.
+    /// The database a connection opens when none is named: the profile’s, else the login’s default.
     var defaultDatabase: String { get }
 
-    /// The databases the user can see, the system's included (`isSystem`), in name order.
+    /// The databases the user can see, the system’s included (`isSystem`), in name order.
     func databases() async throws -> [RelationalDatabase]
 
     /// Runs SQL on a pooled connection to `database` and gathers what it returned (see `RelationalConnection.execute`).
-    /// SQL that changes a connection's state (SET, BEGIN without COMMIT, temporary tables) belongs on a dedicated
+    /// SQL that changes a connection’s state (SET, BEGIN without COMMIT, temporary tables) belongs on a dedicated
     /// connection. A default implementation borrows a pooled connection.
     func execute(_ sql: String, parameters: [RelationalParameter], in database: String, options: RelationalExecuteOptions) async throws -> [RelationalResult]
 
@@ -124,7 +124,7 @@ public protocol RelationalSession: AnyObject, Sendable {
     func run(_ sql: String, parameters: [RelationalParameter], in database: String, options: RelationalExecuteOptions)
         -> AsyncThrowingStream<RelationalEvent, any Error>
 
-    /// A pooled connection to `database` for `body`, given back to the pool afterwards (closed instead when it's left in
+    /// A pooled connection to `database` for `body`, given back to the pool afterwards (closed instead when it’s left in
     /// a transaction).
     func withConnection<T: Sendable>(to database: String, _ body: @Sendable (any RelationalConnection) async throws -> T) async throws -> T
 
@@ -173,7 +173,7 @@ extension RelationalSession {
     }
 }
 
-/// Gathering and streaming a run's events, as the conveniences do.
+/// Gathering and streaming a run’s events, as the conveniences do.
 enum RelationalRuns {
     /// The results of a run; its first error message is thrown once the run has ended.
     static func gather(_ events: AsyncThrowingStream<RelationalEvent, any Error>) async throws -> [RelationalResult] {
@@ -185,7 +185,7 @@ enum RelationalRuns {
         return collector.finish()
     }
 
-    /// Hands a run's first result set over a batch at a time; returns its summary.
+    /// Hands a run’s first result set over a batch at a time; returns its summary.
     static func stream(_ events: AsyncThrowingStream<RelationalEvent, any Error>, batchSize: Int,
                        columns: @Sendable ([RelationalColumn]) async throws -> Void, rows: @Sendable ([RelationalRow]) async throws -> Void) async throws -> String {
         let size = max(batchSize, 1)
@@ -220,8 +220,8 @@ enum RelationalRuns {
 
 // MARK: Bulk loading
 
-/// A faster way to load rows than INSERTs: SQL Server's bulk load, later PostgreSQL's COPY. Optional: the transfer jobs
-/// use it when a session's dialect or client has it.
+/// A faster way to load rows than INSERTs: SQL Server’s bulk load, later PostgreSQL’s COPY. Optional: the transfer jobs
+/// use it when a session’s dialect or client has it.
 public protocol RelationalBulkLoading: Sendable {
     /// Loads rows (canonical text, nil for NULL, in `columns`' order) into a table on a connection, and returns how many
     /// went in. A throw from `rows` stops the load.
@@ -250,12 +250,12 @@ public struct RelationalTestResult: Hashable, Sendable {
 /// tests reach every kind through it.
 public protocol RelationalConnecting: Sendable {
     /// Connects with settings that may not be saved yet, reporting each step as it goes (`tunneling`, `resolving`,
-    /// `connecting` with TLS, `authenticating`, `serverVersion`, `listingDatabases`; steps that don't apply are
-    /// skipped), and disconnects. Throws the failing step's error after reporting it; cancelling the task stops it.
+    /// `connecting` with TLS, `authenticating`, `serverVersion`, `listingDatabases`; steps that don’t apply are
+    /// skipped), and disconnects. Throws the failing step’s error after reporting it; cancelling the task stops it.
     func test(_ saved: SavedConnection, secrets: ConnectionSecrets, progress: @escaping @Sendable (ConnectionTestStep) -> Void) async throws
         -> RelationalTestResult
 
-    /// A live session for a saved connection. Throws `DatabaseError` (or the kind's own error) with a sentence when the
-    /// server can't be reached or refuses the sign-in; cancelling the task stops it.
+    /// A live session for a saved connection. Throws `DatabaseError` (or the kind’s own error) with a sentence when the
+    /// server can’t be reached or refuses the sign-in; cancelling the task stops it.
     func connect(_ saved: SavedConnection, secrets: ConnectionSecrets) async throws -> any RelationalSession
 }

@@ -1,7 +1,7 @@
 import Foundation
 
-/// T-SQL and SQL Server's facts, for the shared relational code: built from what the server said about itself once
-/// connected (or without it, for an editor that isn't connected yet), so what it offers can depend on the version and
+/// T-SQL and SQL Server’s facts, for the shared relational code: built from what the server said about itself once
+/// connected (or without it, for an editor that isn’t connected yet), so what it offers can depend on the version and
 /// the edition.
 ///
 /// Its members live in one extension file per area: syntax in `SQL/SQLServerDialect+Syntax.swift`, query writing and
@@ -21,10 +21,10 @@ public struct SQLServerDialect: RelationalDialect, RelationalScripting {
     /// The catalog reader for this server.
     public var catalog: any RelationalCatalogReader { SQLServerCatalogReader(server: server) }
 
-    /// The explorer's tree for this server.
+    /// The explorer’s tree for this server.
     public var explorer: any RelationalExplorerTree { SQLServerExplorerTree(server: server) }
 
-    /// What T-SQL always has, and what this server's version and edition add: temporal tables from SQL Server 2016,
+    /// What T-SQL always has, and what this server’s version and edition add: temporal tables from SQL Server 2016,
     /// graph tables from 2017, ledger tables from 2022; switching databases and naming other databases everywhere but
     /// Azure SQL Database.
     public var capabilities: RelationalCapabilities {

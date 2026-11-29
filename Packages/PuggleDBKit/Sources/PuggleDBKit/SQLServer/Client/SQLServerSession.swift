@@ -3,13 +3,13 @@ import Foundation
 // MARK: Sessions and connections
 
 /// A connected SQL Server, Azure SQL Database or Managed Instance: everything a `RelationalSession` does, with SQL
-/// Server's facts and its own kind of connection.
+/// Server’s facts and its own kind of connection.
 public protocol SQLServerSession: RelationalSession {
     var profile: SQLServerProfile { get }
     /// What the server said about itself after signing in.
     var server: SQLServerServerInfo { get }
 
-    /// A connection of its own, outside the pool, to `database` (nil: the login's default database), for the caller to
+    /// A connection of its own, outside the pool, to `database` (nil: the login’s default database), for the caller to
     /// keep and close: a console, an import, a restore. `openConnection(to:)` gives the same connection as a
     /// `RelationalConnection`.
     func openConnection(database: String?) async throws -> any SQLServerConnection
@@ -18,7 +18,7 @@ public protocol SQLServerSession: RelationalSession {
 /// One connection to SQL Server, with what SQL Server adds to a `RelationalConnection`: its session ID, procedure calls
 /// with output parameters, bulk loads and SET options.
 public protocol SQLServerConnection: RelationalConnection {
-    /// The server's session ID for the connection (`@@SPID`), for the activity list and KILL.
+    /// The server’s session ID for the connection (`@@SPID`), for the activity list and KILL.
     var processID: Int { get }
     /// The database it works in now: `USE` in a batch changes it.
     var currentDatabase: String { get async }
@@ -27,13 +27,13 @@ public protocol SQLServerConnection: RelationalConnection {
     /// sets and messages, then `.outputParameters` and `.returnStatus`.
     func callProcedure(_ name: String, parameters: [SQLServerParameter], options: RelationalExecuteOptions) -> AsyncThrowingStream<RelationalEvent, any Error>
 
-    /// Loads rows into a table with SQL Server's bulk load, far faster than INSERTs, and returns how many went in. Each
+    /// Loads rows into a table with SQL Server’s bulk load, far faster than INSERTs, and returns how many went in. Each
     /// row holds the columns' values as canonical text (nil for NULL), in `columns`' order. A throw from `rows` stops
-    /// the load, and what the current batch held isn't kept.
+    /// the load, and what the current batch held isn’t kept.
     func bulkLoad(into table: RelationalObjectRef, columns: [SQLServerBulkColumn], rows: AsyncThrowingStream<[RelationalRow], any Error>,
                   options: SQLServerBulkLoadOptions) async throws -> Int
 
-    /// Sends the SET options (`SQLServerSessionOptions.setStatements`), which stay with the connection until it's reset.
+    /// Sends the SET options (`SQLServerSessionOptions.setStatements`), which stay with the connection until it’s reset.
     func apply(_ options: SQLServerSessionOptions) async throws
 
     /// Resets the connection to how it was after signing in: temporary tables, SET options and an open transaction go
@@ -65,7 +65,7 @@ public enum SQLServerEngineEdition: Hashable, Sendable, Codable {
     case synapseServerless
     /// A Microsoft Fabric SQL database (12).
     case fabricSQLDatabase
-    /// A value PuggleDB doesn't know.
+    /// A value PuggleDB doesn’t know.
     case unknown(Int)
 
     /// The edition for `SERVERPROPERTY('EngineEdition')`'s value.
@@ -138,12 +138,12 @@ public enum SQLServerEngineEdition: Hashable, Sendable, Codable {
     }
 }
 
-/// What a server said about itself after signing in: its identity, version, edition and the session's facts. Features
+/// What a server said about itself after signing in: its identity, version, edition and the session’s facts. Features
 /// that depend on the version are computed from it.
 public struct SQLServerServerInfo: Hashable, Sendable, Codable {
     /// `SERVERPROPERTY('ServerName')`: "DBHOST\SQLEXPRESS".
     public var serverName: String
-    /// A named instance's name; nil for the default instance.
+    /// A named instance’s name; nil for the default instance.
     public var instanceName: String?
     /// `SERVERPROPERTY('ProductVersion')`: "16.0.4135.4".
     public var productVersion: String
@@ -156,7 +156,7 @@ public struct SQLServerServerInfo: Hashable, Sendable, Codable {
     /// `SERVERPROPERTY('Edition')`: "Developer Edition (64-bit)".
     public var edition: String
     public var engineEdition: SQLServerEngineEdition
-    /// The server's collation: "SQL_Latin1_General_CP1_CI_AS".
+    /// The server’s collation: "SQL_Latin1_General_CP1_CI_AS".
     public var collation: String
     /// The login the session signed in as (`SUSER_SNAME()`).
     public var login: String
@@ -242,7 +242,7 @@ public struct SQLServerServerInfo: Hashable, Sendable, Codable {
 
 // MARK: Calls and loads
 
-/// A procedure's parameter: its name, SQL type and value as canonical text.
+/// A procedure’s parameter: its name, SQL type and value as canonical text.
 public struct SQLServerParameter: Hashable, Sendable {
     /// The name as the procedure declares it: "@customer_id".
     public var name: String
@@ -264,10 +264,10 @@ public struct SQLServerParameter: Hashable, Sendable {
 /// A column a bulk load writes.
 public struct SQLServerBulkColumn: Hashable, Sendable {
     public var name: String
-    /// The column's type as T-SQL writes it: "nvarchar(40)", "datetime2(7)".
+    /// The column’s type as T-SQL writes it: "nvarchar(40)", "datetime2(7)".
     public var typeName: String
     public var isNullable: Bool
-    /// A character column's collation, when it isn't the database's.
+    /// A character column’s collation, when it isn’t the database’s.
     public var collation: String?
 
     public init(name: String, typeName: String, isNullable: Bool = true, collation: String? = nil) {
@@ -278,13 +278,13 @@ public struct SQLServerBulkColumn: Hashable, Sendable {
     }
 }
 
-/// How a bulk load writes, as SQL Server's bulk load hints name the choices.
+/// How a bulk load writes, as SQL Server’s bulk load hints name the choices.
 public struct SQLServerBulkLoadOptions: Hashable, Sendable, Codable {
     /// Locks the whole table for the load (TABLOCK), which is faster.
     public var tableLock: Bool
-    /// Checks the table's CHECK and FOREIGN KEY constraints (CHECK_CONSTRAINTS); without it they're left untrusted.
+    /// Checks the table’s CHECK and FOREIGN KEY constraints (CHECK_CONSTRAINTS); without it they’re left untrusted.
     public var checkConstraints: Bool
-    /// Runs the table's insert triggers (FIRE_TRIGGERS).
+    /// Runs the table’s insert triggers (FIRE_TRIGGERS).
     public var fireTriggers: Bool
     /// Writes NULL for empty values rather than the columns' defaults (KEEP_NULLS).
     public var keepNulls: Bool
@@ -306,7 +306,7 @@ public struct SQLServerBulkLoadOptions: Hashable, Sendable, Codable {
 
 // MARK: SET options
 
-/// The SET options a console's connection runs with. The defaults are SQL Server's for interactive work: ARITHABORT
+/// The SET options a console’s connection runs with. The defaults are SQL Server’s for interactive work: ARITHABORT
 /// on (applications usually run with it off), READ COMMITTED, and the ANSI options on.
 public struct SQLServerSessionOptions: Hashable, Sendable, Codable {
     /// Transaction isolation levels, as SET TRANSACTION ISOLATION LEVEL names them.
@@ -331,7 +331,7 @@ public struct SQLServerSessionOptions: Hashable, Sendable, Codable {
     public var textSize: Int
     /// Leaves out "(n rows affected)" (SET NOCOUNT).
     public var noCount: Bool
-    /// Compiles statements without running them (SET NOEXEC). It also stops PuggleDB's own queries, so it's sent
+    /// Compiles statements without running them (SET NOEXEC). It also stops PuggleDB’s own queries, so it’s sent
     /// around a run (`beforeRunStatements`), never kept on the connection.
     public var noExec: Bool
     /// Checks statements' syntax without compiling or running them (SET PARSEONLY), around a run like `noExec`.
@@ -340,17 +340,17 @@ public struct SQLServerSessionOptions: Hashable, Sendable, Codable {
     /// Ends a statement on an overflow or division by zero (SET ARITHABORT). Plans are cached per setting, so a query
     /// can run differently here than in an application that leaves it off.
     public var arithAbort: Bool
-    /// Reports each statement's reads (SET STATISTICS IO) and times (SET STATISTICS TIME) as messages.
+    /// Reports each statement’s reads (SET STATISTICS IO) and times (SET STATISTICS TIME) as messages.
     public var statisticsIO: Bool
     public var statisticsTime: Bool
     public var isolationLevel: IsolationLevel
     public var deadlockPriority: DeadlockPriority
-    /// Milliseconds to wait for a lock (SET LOCK_TIMEOUT); -1 waits as long as it takes, 0 doesn't wait.
+    /// Milliseconds to wait for a lock (SET LOCK_TIMEOUT); -1 waits as long as it takes, 0 doesn’t wait.
     public var lockTimeout: Int
     /// Refuses queries whose estimated cost is above this (SET QUERY_GOVERNOR_COST_LIMIT); 0 means no limit.
     public var queryGovernorCostLimit: Int
-    /// Rolls back the whole transaction on a run-time error (SET XACT_ABORT). Sent only when on, so a server's own
-    /// default of on isn't turned off.
+    /// Rolls back the whole transaction on a run-time error (SET XACT_ABORT). Sent only when on, so a server’s own
+    /// default of on isn’t turned off.
     public var xactAbort: Bool
     public var ansiNulls: Bool
     public var ansiNullDefaultOn: Bool
@@ -390,8 +390,8 @@ public struct SQLServerSessionOptions: Hashable, Sendable, Codable {
         self.quotedIdentifier = quotedIdentifier
     }
 
-    /// The SET statements that put a connection in these options, in the order SQL Server's own tools send them. The
-    /// statistics options are sent on or off; NOEXEC and PARSEONLY aren't (see `beforeRunStatements`).
+    /// The SET statements that put a connection in these options, in the order SQL Server’s own tools send them. The
+    /// statistics options are sent on or off; NOEXEC and PARSEONLY aren’t (see `beforeRunStatements`).
     public var setStatements: [String] {
         func onOff(_ value: Bool) -> String { value ? "ON" : "OFF" }
         var statements = [
@@ -420,12 +420,12 @@ public struct SQLServerSessionOptions: Hashable, Sendable, Codable {
         return statements
     }
 
-    /// What runs, in a batch of its own, just before a console's run: NOEXEC or PARSEONLY when they're on.
+    /// What runs, in a batch of its own, just before a console’s run: NOEXEC or PARSEONLY when they’re on.
     public var beforeRunStatements: [String] {
         (noExec ? ["SET NOEXEC ON"] : []) + (parseOnly ? ["SET PARSEONLY ON"] : [])
     }
 
-    /// What runs, in a batch of its own, just after a console's run, turning `beforeRunStatements` off again.
+    /// What runs, in a batch of its own, just after a console’s run, turning `beforeRunStatements` off again.
     public var afterRunStatements: [String] {
         (parseOnly ? ["SET PARSEONLY OFF"] : []) + (noExec ? ["SET NOEXEC OFF"] : [])
     }
@@ -436,7 +436,7 @@ public struct SQLServerSessionOptions: Hashable, Sendable, Codable {
         case cursorCloseOnCommit, implicitTransactions, quotedIdentifier
     }
 
-    /// Options missing from what was saved read as SQL Server's interactive defaults.
+    /// Options missing from what was saved read as SQL Server’s interactive defaults.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = SQLServerSessionOptions()

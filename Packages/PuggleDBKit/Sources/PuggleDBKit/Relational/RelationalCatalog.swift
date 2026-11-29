@@ -6,7 +6,7 @@ import Foundation
 /// never quoted; the dialect quotes them (`RelationalSyntax.qualifiedName`).
 public struct RelationalObjectRef: Hashable, Sendable, Codable {
     public var database: String
-    /// The schema it's in; empty for kinds without schemas (MySQL's database is its schema).
+    /// The schema it’s in; empty for kinds without schemas (MySQL’s database is its schema).
     public var schema: String
     public var name: String
 
@@ -20,18 +20,18 @@ public struct RelationalObjectRef: Hashable, Sendable, Codable {
     public var displayName: String { schema.isEmpty ? name : schema + "." + name }
 }
 
-/// What kind of object a table-like object is. Variations a kind has more of (SQL Server's temporal, ledger, graph or
+/// What kind of object a table-like object is. Variations a kind has more of (SQL Server’s temporal, ledger, graph or
 /// memory-optimized tables) are `RelationalObjectTraits`, so this stays small.
 public enum RelationalObjectKind: String, Hashable, Sendable, Codable, CaseIterable {
     case table
-    /// PostgreSQL's partitioned table, the parent of its partitions. SQL Server's partitioned tables are tables with
+    /// PostgreSQL’s partitioned table, the parent of its partitions. SQL Server’s partitioned tables are tables with
     /// the `.partitioned` trait.
     case partitionedTable
     case view
     case materializedView
     /// A table another server holds, reached through a foreign data wrapper.
     case foreignTable
-    /// A table over data outside the database (SQL Server's PolyBase external tables).
+    /// A table over data outside the database (SQL Server’s PolyBase external tables).
     case externalTable
     case sequence
     /// Another name for an object, maybe on another server.
@@ -51,11 +51,11 @@ public enum RelationalObjectKind: String, Hashable, Sendable, Codable, CaseItera
         }
     }
 
-    /// Whether its rows can be browsed in a table tab (a synonym's are its target's).
+    /// Whether its rows can be browsed in a table tab (a synonym’s are its target’s).
     public var hasRows: Bool { self != .sequence }
 }
 
-/// Variations on an object's kind that change what PuggleDB shows and allows.
+/// Variations on an object’s kind that change what PuggleDB shows and allows.
 public struct RelationalObjectTraits: OptionSet, Hashable, Sendable, Codable {
     public let rawValue: UInt32
 
@@ -63,7 +63,7 @@ public struct RelationalObjectTraits: OptionSet, Hashable, Sendable, Codable {
         self.rawValue = rawValue
     }
 
-    /// The system's own (`sys`, `pg_catalog`, `information_schema`), shown only when asked for.
+    /// The system’s own (`sys`, `pg_catalog`, `information_schema`), shown only when asked for.
     public static let system = RelationalObjectTraits(rawValue: 1 << 0)
     /// A system-versioned temporal table, with a history table.
     public static let temporal = RelationalObjectTraits(rawValue: 1 << 1)
@@ -71,9 +71,9 @@ public struct RelationalObjectTraits: OptionSet, Hashable, Sendable, Codable {
     public static let historyTable = RelationalObjectTraits(rawValue: 1 << 2)
     /// A ledger table, whose rows can be verified.
     public static let ledger = RelationalObjectTraits(rawValue: 1 << 3)
-    /// A graph's node table.
+    /// A graph’s node table.
     public static let graphNode = RelationalObjectTraits(rawValue: 1 << 4)
-    /// A graph's edge table.
+    /// A graph’s edge table.
     public static let graphEdge = RelationalObjectTraits(rawValue: 1 << 5)
     /// A memory-optimized table.
     public static let memoryOptimized = RelationalObjectTraits(rawValue: 1 << 6)
@@ -83,7 +83,7 @@ public struct RelationalObjectTraits: OptionSet, Hashable, Sendable, Codable {
     public static let external = RelationalObjectTraits(rawValue: 1 << 8)
     /// Partitioned (`.partitionedTable` objects have it too).
     public static let partitioned = RelationalObjectTraits(rawValue: 1 << 9)
-    /// A module whose definition is encrypted, so it can't be shown or scripted.
+    /// A module whose definition is encrypted, so it can’t be shown or scripted.
     public static let encryptedModule = RelationalObjectTraits(rawValue: 1 << 10)
 }
 
@@ -92,7 +92,7 @@ public struct RelationalSchema: Hashable, Sendable, Identifiable, Codable {
     public var name: String
     public var owner: String
     public var comment: String?
-    /// The system's own (`sys`, `INFORMATION_SCHEMA`, `pg_catalog`…).
+    /// The system’s own (`sys`, `INFORMATION_SCHEMA`, `pg_catalog`…).
     public var isSystem: Bool
 
     public var id: String { name }
@@ -110,15 +110,15 @@ public struct RelationalObject: Hashable, Sendable, Identifiable, Codable {
     public var ref: RelationalObjectRef
     public var kind: RelationalObjectKind
     public var traits: RelationalObjectTraits
-    /// The kind's own identity for it (an OID, an `object_id`), as text.
+    /// The kind’s own identity for it (an OID, an `object_id`), as text.
     public var objectID: String
     public var owner: String
-    /// The server's estimate of its rows; -1 when it has none.
+    /// The server’s estimate of its rows; -1 when it has none.
     public var estimatedRows: Int64
     /// The table with its indexes, in bytes, when the user may read it.
     public var totalSize: Int64?
     public var comment: String?
-    /// The table it's a partition of (it's listed under it), as a name to show.
+    /// The table it’s a partition of (it’s listed under it), as a name to show.
     public var partitionOf: String?
 
     public var id: RelationalObjectRef { ref }
@@ -152,13 +152,13 @@ public struct RelationalForeignKeyTarget: Hashable, Sendable, Codable {
 
 /// A column of a table or view, with everything the structure tab and row editing need.
 public struct RelationalColumnInfo: Hashable, Sendable, Identifiable, Codable {
-    /// Whether the server numbers the column's values.
+    /// Whether the server numbers the column’s values.
     public enum Identity: String, Hashable, Sendable, Codable {
         case none
-        /// The server always picks the value: PostgreSQL's GENERATED ALWAYS, and SQL Server's IDENTITY (an explicit
+        /// The server always picks the value: PostgreSQL’s GENERATED ALWAYS, and SQL Server’s IDENTITY (an explicit
         /// value needs OVERRIDING SYSTEM VALUE or IDENTITY_INSERT, and an identity column is never updated).
         case always
-        /// The server picks a value only when none is given: PostgreSQL's GENERATED BY DEFAULT.
+        /// The server picks a value only when none is given: PostgreSQL’s GENERATED BY DEFAULT.
         case byDefault
     }
 
@@ -167,22 +167,22 @@ public struct RelationalColumnInfo: Hashable, Sendable, Identifiable, Codable {
     public var position: Int
     public var type: RelationalColumnType
     public var isNullable: Bool
-    /// The default's expression (`now()`, `(getdate())`); nil without one.
+    /// The default’s expression (`now()`, `(getdate())`); nil without one.
     public var defaultExpression: String?
-    /// The name of the default constraint that holds the default (SQL Server); nil when it has none or the kind doesn't
+    /// The name of the default constraint that holds the default (SQL Server); nil when it has none or the kind doesn’t
     /// name defaults.
     public var defaultConstraintName: String?
     public var identity: Identity
-    /// An identity column's first value and step, as text ("1"); nil when it isn't one or the kind doesn't say.
+    /// An identity column’s first value and step, as text ("1"); nil when it isn’t one or the kind doesn’t say.
     public var identitySeed: String?
     public var identityIncrement: String?
-    /// A computed (generated) column's expression; nil for a stored column.
+    /// A computed (generated) column’s expression; nil for a stored column.
     public var computedExpression: String?
-    /// A computed column whose values are stored (SQL Server's PERSISTED, PostgreSQL's STORED).
+    /// A computed column whose values are stored (SQL Server’s PERSISTED, PostgreSQL’s STORED).
     public var isPersisted: Bool
     /// A row version (`rowversion`, `timestamp`): the server writes it on every change.
     public var isRowVersion: Bool
-    /// The server fills it in and never takes a value: a temporal table's period columns, a ledger table's columns.
+    /// The server fills it in and never takes a value: a temporal table’s period columns, a ledger table’s columns.
     public var isGeneratedAlways: Bool
     /// Left out of `SELECT *` (a HIDDEN period column).
     public var isHidden: Bool
@@ -238,9 +238,10 @@ public struct RelationalColumnInfo: Hashable, Sendable, Identifiable, Codable {
 
 /// A constraint on a table.
 public struct RelationalConstraint: Hashable, Sendable, Identifiable, Codable {
+    /// What a constraint enforces.
     public enum Kind: String, Hashable, Sendable, Codable, CaseIterable {
         case primaryKey, unique, foreignKey, check, exclusion, notNull
-        /// A named default (SQL Server's default constraints).
+        /// A named default (SQL Server’s default constraints).
         case `default`
     }
 
@@ -256,17 +257,17 @@ public struct RelationalConstraint: Hashable, Sendable, Identifiable, Codable {
     public var name: String
     public var kind: Kind
     public var columns: [String]
-    /// The constraint as the database writes it: "FOREIGN KEY (customer_id) REFERENCES customers(id)", a check's or a
-    /// default's expression.
+    /// The constraint as the database writes it: "FOREIGN KEY (customer_id) REFERENCES customers(id)", a check’s or a
+    /// default’s expression.
     public var definition: String
     public var foreignKey: RelationalForeignKeyTarget?
     public var onUpdate: Action?
     public var onDelete: Action?
-    /// PostgreSQL's DEFERRABLE.
+    /// PostgreSQL’s DEFERRABLE.
     public var isDeferrable: Bool
     /// Checked on writes (SQL Server can disable foreign keys and checks).
     public var isEnabled: Bool
-    /// Known to hold for every row: PostgreSQL's validated constraint, SQL Server's trusted one (WITH CHECK).
+    /// Known to hold for every row: PostgreSQL’s validated constraint, SQL Server’s trusted one (WITH CHECK).
     public var isTrusted: Bool
     /// The index that enforces a primary key or unique constraint.
     public var index: String?
@@ -294,7 +295,7 @@ public struct RelationalConstraint: Hashable, Sendable, Identifiable, Codable {
 
 /// One key of an index: a column, or an expression, in its order.
 public struct RelationalIndexKey: Hashable, Sendable, Codable {
-    /// A column's name, or with `isExpression` the expression as written.
+    /// A column’s name, or with `isExpression` the expression as written.
     public var column: String
     public var isDescending: Bool
     public var isExpression: Bool
@@ -310,26 +311,26 @@ public struct RelationalIndexKey: Hashable, Sendable, Codable {
 public struct RelationalIndex: Hashable, Sendable, Identifiable, Codable {
     public var name: String
     public var keys: [RelationalIndexKey]
-    /// Columns carried at the leaf level without being keys (SQL Server's and PostgreSQL's INCLUDE).
+    /// Columns carried at the leaf level without being keys (SQL Server’s and PostgreSQL’s INCLUDE).
     public var includedColumns: [String]
-    /// How it's built, in the kind's words: "btree", "gin", "nonclustered", "clustered columnstore", "spatial".
+    /// How it’s built, in the kind’s words: "btree", "gin", "nonclustered", "clustered columnstore", "spatial".
     public var method: String
     public var isUnique: Bool
     public var isPrimary: Bool
-    /// The table's rows are stored in this index's order (SQL Server).
+    /// The table’s rows are stored in this index’s order (SQL Server).
     public var isClustered: Bool
-    /// A filtered or partial index's WHERE, without the word.
+    /// A filtered or partial index’s WHERE, without the word.
     public var predicate: String?
     /// The statement that creates it, as the database writes it; may be empty.
     public var definition: String
     /// Bytes on disk, when the user may read it.
     public var size: Int64?
-    /// Reads that used it since the server's statistics were reset.
+    /// Reads that used it since the server’s statistics were reset.
     public var scans: Int64?
-    /// False for an index that can't be used: disabled (SQL Server), or a failed concurrent build (PostgreSQL).
+    /// False for an index that can’t be used: disabled (SQL Server), or a failed concurrent build (PostgreSQL).
     public var isValid: Bool
     public var comment: String?
-    /// The primary key or unique constraint it enforces: it's made and dropped with the constraint.
+    /// The primary key or unique constraint it enforces: it’s made and dropped with the constraint.
     public var constraint: String?
 
     public var id: String { name }
@@ -406,11 +407,11 @@ public struct RelationalTableDetails: Hashable, Sendable, Codable {
     public var triggers: [RelationalTrigger]
     /// Foreign keys in other tables that point at this one.
     public var referencedBy: [RelationalConstraintReference]
-    /// A view's definition.
+    /// A view’s definition.
     public var viewDefinition: String?
-    /// A temporal table's history table.
+    /// A temporal table’s history table.
     public var historyTable: RelationalObjectRef?
-    /// The table's data and its indexes, in bytes, when the user may read them.
+    /// The table’s data and its indexes, in bytes, when the user may read them.
     public var tableSize: Int64?
     public var indexesSize: Int64?
     /// Facts the kind knows that the shared views list as they are, by title (“Filegroup”: “PRIMARY”).
@@ -432,7 +433,7 @@ public struct RelationalTableDetails: Hashable, Sendable, Codable {
         self.properties = properties
     }
 
-    /// The columns that identify a row for editing: the primary key's, else a unique, not-null key's; empty when there's
+    /// The columns that identify a row for editing: the primary key’s, else a unique, not-null key’s; empty when there’s
     /// none (rows can then be added, but not changed or deleted).
     public var rowIdentity: [String] {
         if let primary = constraints.first(where: { $0.kind == .primaryKey }) { return primary.columns }
@@ -440,7 +441,7 @@ public struct RelationalTableDetails: Hashable, Sendable, Codable {
         if let unique = constraints.first(where: { $0.kind == .unique && !$0.columns.isEmpty && $0.columns.allSatisfy(notNull.contains) }) {
             return unique.columns
         }
-        // A unique index that isn't a constraint identifies rows too (SQL Server often has these).
+        // A unique index that isn’t a constraint identifies rows too (SQL Server often has these).
         let index = indexes.first { $0.isUnique && $0.isValid && $0.predicate == nil && !$0.keys.isEmpty
             && $0.keys.allSatisfy { !$0.isExpression && notNull.contains($0.column) } }
         return index?.keys.map(\.column) ?? []
@@ -451,10 +452,11 @@ public struct RelationalTableDetails: Hashable, Sendable, Codable {
 
 /// A function, procedure or aggregate.
 public struct RelationalRoutine: Hashable, Sendable, Identifiable, Codable {
+    /// What kind of routine it is.
     public enum Kind: String, Hashable, Sendable, Codable, CaseIterable {
         /// Returns a value.
         case function
-        /// Returns a table (SQL Server's inline and multi-statement table-valued functions, PostgreSQL's RETURNS TABLE).
+        /// Returns a table (SQL Server’s inline and multi-statement table-valued functions, PostgreSQL’s RETURNS TABLE).
         case tableFunction
         case procedure
         case aggregate
@@ -464,7 +466,7 @@ public struct RelationalRoutine: Hashable, Sendable, Identifiable, Codable {
     public var database: String
     public var schema: String
     public var name: String
-    /// The kind's own identity for it (an OID, an `object_id`), as text.
+    /// The kind’s own identity for it (an OID, an `object_id`), as text.
     public var routineID: String
     public var kind: Kind
     /// The arguments as the database writes them: "customer_id integer, since date", "@id int, @since date = NULL".
@@ -501,7 +503,7 @@ public enum RelationalDefinitionTarget: Hashable, Sendable, Codable {
     case schema(database: String, name: String)
     case index(RelationalObjectRef, String)
     case trigger(RelationalObjectRef, String)
-    /// Any other kind of object, in the kind's own words: a login, a job, a type, a user, a database ("login", "job",
+    /// Any other kind of object, in the kind’s own words: a login, a job, a type, a user, a database ("login", "job",
     /// "type", "user", "database"…). `parent` is the table it belongs to, when it belongs to one.
     case other(kind: String, database: String?, schema: String?, name: String, parent: RelationalObjectRef?)
 
@@ -516,7 +518,7 @@ public enum RelationalDefinitionTarget: Hashable, Sendable, Codable {
         }
     }
 
-    /// The database it's in; nil for server-level objects (a login, a job).
+    /// The database it’s in; nil for server-level objects (a login, a job).
     public var database: String? {
         switch self {
         case .object(let ref, _), .index(let ref, _), .trigger(let ref, _): ref.database
@@ -531,7 +533,7 @@ public enum RelationalDefinitionTarget: Hashable, Sendable, Codable {
 public struct RelationalObjectFolder: Hashable, Sendable, Identifiable {
     public var id: String
     public var title: String
-    /// An SF Symbol's name.
+    /// An SF Symbol’s name.
     public var symbol: String
     /// The kinds of object it holds.
     public var kinds: [RelationalObjectKind]
@@ -547,54 +549,54 @@ public struct RelationalObjectFolder: Hashable, Sendable, Identifiable {
     }
 }
 
-/// Reads a kind's catalog: what's in a database, and each object's structure and definition. Every call runs on the
-/// session's pooled connections.
+/// Reads a kind’s catalog: what’s in a database, and each object’s structure and definition. Every call runs on the
+/// session’s pooled connections.
 public protocol RelationalCatalogReader: Sendable {
     /// What the explorer shows under a schema, in order.
     var folders: [RelationalObjectFolder] { get }
 
-    /// Every schema in name order, the system's included (`isSystem`).
+    /// Every schema in name order, the system’s included (`isSystem`).
     func schemas(in database: String, session: any RelationalSession) async throws -> [RelationalSchema]
 
-    /// A schema's tables, views and other table-like objects, in name order (partitions after their parents).
+    /// A schema’s tables, views and other table-like objects, in name order (partitions after their parents).
     func objects(in schema: String, database: String, session: any RelationalSession) async throws -> [RelationalObject]
 
     /// Every table-like object in the database, schema by schema, without sizes: for completions and choosers.
     func allObjects(in database: String, session: any RelationalSession) async throws -> [RelationalObject]
 
-    /// An object's columns in order. One that isn't there throws the server's error.
+    /// An object’s columns in order. One that isn’t there throws the server’s error.
     func columns(of object: RelationalObjectRef, session: any RelationalSession) async throws -> [RelationalColumnInfo]
 
     /// The columns of every table and view in a schema at once, keyed by object name: for completions.
     func columnsByObject(in schema: String, database: String, session: any RelationalSession) async throws -> [String: [RelationalColumnInfo]]
 
     /// The object with its columns, constraints, indexes, triggers, the foreign keys that point at it, its view
-    /// definition and sizes. One that isn't there throws the server's error.
+    /// definition and sizes. One that isn’t there throws the server’s error.
     func details(of object: RelationalObjectRef, session: any RelationalSession) async throws -> RelationalTableDetails
 
-    /// A schema's functions, procedures and aggregates, by name.
+    /// A schema’s functions, procedures and aggregates, by name.
     func routines(in schema: String, database: String, session: any RelationalSession) async throws -> [RelationalRoutine]
 
     /// The SQL that creates the target as it is now, ending with a newline.
     func definition(of target: RelationalDefinitionTarget, session: any RelationalSession) async throws -> String
 
-    /// The exact number of rows, within `timeout` (it's cancelled then, and throws a timeout).
+    /// The exact number of rows, within `timeout` (it’s cancelled then, and throws a timeout).
     func exactRowCount(of object: RelationalObjectRef, session: any RelationalSession, timeout: Duration) async throws -> Int64
 }
 
 // MARK: Completions
 
-/// What completions know of a database: its schemas, objects, columns and routines, as far as they've been read.
+/// What completions know of a database: its schemas, objects, columns and routines, as far as they’ve been read.
 public struct RelationalCompletionCatalog: Hashable, Sendable {
     /// The database the editor works in.
     public var database: String
     /// Every database on the server, for three-part names.
     public var databases: [String]
     public var schemas: [String]
-    /// The schemas a bare name is looked up in, in order (PostgreSQL's search path, SQL Server's default schema).
+    /// The schemas a bare name is looked up in, in order (PostgreSQL’s search path, SQL Server’s default schema).
     public var defaultSchemas: [String]
     public var objects: [RelationalObject]
-    /// Columns of the objects read so far; an object without an entry hasn't been read yet.
+    /// Columns of the objects read so far; an object without an entry hasn’t been read yet.
     public var columns: [RelationalObjectRef: [RelationalColumnInfo]]
     public var routines: [RelationalRoutine]
 

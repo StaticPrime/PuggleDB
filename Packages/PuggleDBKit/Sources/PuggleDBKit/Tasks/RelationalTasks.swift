@@ -12,7 +12,7 @@ public enum RelationalExportFormat: Hashable, Sendable {
     /// JSON: an array of objects (indented when `pretty`), or one object per line; numbers, booleans and JSON values as
     /// JSON, NULL as null, anything else as a string of its text.
     case json(lines: Bool, pretty: Bool)
-    /// INSERT statements into `table` (the source's own when nil; a query has none, so it needs one), `rowsPerStatement`
+    /// INSERT statements into `table` (the source’s own when nil; a query has none, so it needs one), `rowsPerStatement`
     /// rows each.
     case sqlInserts(table: RelationalObjectRef?, rowsPerStatement: Int)
 
@@ -34,11 +34,11 @@ public enum RelationalImportFormat: Hashable, Sendable {
     case json
 }
 
-/// How an import's rows go in.
+/// How an import’s rows go in.
 public enum RelationalImportMethod: String, Hashable, Sendable, Codable, CaseIterable {
     /// INSERTs in batches: a bad row is reported and skipped, and the rest go in.
     case insert
-    /// The kind's bulk load (`RelationalBulkLoading`): fastest, a batch at a time.
+    /// The kind’s bulk load (`RelationalBulkLoading`): fastest, a batch at a time.
     case bulkLoad
 }
 
@@ -48,7 +48,7 @@ public enum RelationalExistingTablePolicy: String, Hashable, Sendable, Codable, 
     case append
     /// Empties it first, then copies.
     case truncate
-    /// Drops it, then creates it from the source's definition.
+    /// Drops it, then creates it from the source’s definition.
     case replace
 }
 
@@ -62,7 +62,7 @@ public enum RelationalDumpScope: Hashable, Sendable {
 // MARK: Tasks
 
 /// SQL run on a database a batch at a time: a script kept with the task, or a SQL file read as it runs. What each
-/// batch did is kept as the run's output.
+/// batch did is kept as the run’s output.
 public struct RelationalScriptTask: Hashable, Sendable {
     /// Where the script comes from.
     public enum Script: Hashable, Sendable {
@@ -91,7 +91,7 @@ public struct RelationalScriptTask: Hashable, Sendable {
 public struct RelationalExportTask: Hashable, Sendable {
     /// The rows it reads.
     public enum Source: Hashable, Sendable {
-        /// A table's or view's rows, filtered and sorted as a table tab shows them (nil: every row).
+        /// A table’s or view’s rows, filtered and sorted as a table tab shows them (nil: every row).
         case object(RelationalObjectRef, RelationalTableQuery?)
         case query(sql: String, database: String)
         /// Several tables, each to its own file in a folder.
@@ -101,10 +101,10 @@ public struct RelationalExportTask: Hashable, Sendable {
     public var connectionID: ConnectionProfile.ID
     public var source: Source
     public var format: RelationalExportFormat
-    /// A file (one object's or a query's rows), or a folder.
+    /// A file (one object’s or a query’s rows), or a folder.
     public var destination: TaskLocation
     /// Each run writes a file of its own, its name ending with the date and time ("dbo.orders 2026-11-28 03.00.csv"),
-    /// rather than replacing the last run's.
+    /// rather than replacing the last run’s.
     public var datesFileNames: Bool
 
     public init(connectionID: ConnectionProfile.ID, source: Source, format: RelationalExportFormat, destination: TaskLocation, datesFileNames: Bool = false) {
@@ -134,10 +134,10 @@ public struct RelationalImportTask: Hashable, Sendable {
     public var source: TaskLocation
     public var format: RelationalImportFormat
     public var target: RelationalObjectRef
-    /// Creates `target` first, with `createColumns` (or, when empty, the file's columns with their guessed types).
+    /// Creates `target` first, with `createColumns` (or, when empty, the file’s columns with their guessed types).
     public var createsTable: Bool
     public var createColumns: [Column]
-    /// The file's columns (by position) to the table's; nil skips one. Empty: by name, then by position.
+    /// The file’s columns (by position) to the table’s; nil skips one. Empty: by name, then by position.
     public var mapping: [String?]
     public var method: RelationalImportMethod
     /// Empties the table first.
@@ -164,7 +164,7 @@ public struct RelationalCopyTask: Hashable, Sendable {
     public var sources: [RelationalObjectRef]
     public var targetDatabase: String
     public var targetSchema: String
-    /// A target name other than the source's, by source.
+    /// A target name other than the source’s, by source.
     public var renames: [RelationalObjectRef: String]
     public var existing: RelationalExistingTablePolicy
     public var createsTables: Bool
@@ -197,7 +197,7 @@ public struct RelationalDumpTask: Hashable, Sendable {
     public var connectionID: ConnectionProfile.ID
     public var scope: RelationalDumpScope
     public var options: RelationalScriptOptions
-    /// The script's file.
+    /// The script’s file.
     public var destination: TaskLocation
     /// Each run writes a script of its own, its name ending with the date and time ("shop 2026-11-28 03.00.sql").
     public var datesFileNames: Bool
@@ -540,7 +540,7 @@ extension RelationalImportTask: Codable {
 }
 
 /// Renames are kept as a list (`[{ "source": {…}, "name": "orders_copy" }]`) in the sources' order, since an object
-/// isn't a JSON key and the file shouldn't change when nothing did.
+/// isn’t a JSON key and the file shouldn’t change when nothing did.
 extension RelationalCopyTask: Codable {
     private enum CodingKeys: String, CodingKey {
         case sourceConnectionID, targetConnectionID, sources, targetDatabase, targetSchema, renames, existing, createsTables, copiesRows, copiesIndexes

@@ -48,7 +48,7 @@ public struct PGTableQuery: Hashable, Sendable, Codable {
 
 // MARK: The visual query builder
 
-/// The visual query builder: the shared model (`RelationalQueryBuilder`), under the name PostgreSQL's code knows. The
+/// The visual query builder: the shared model (`RelationalQueryBuilder`), under the name PostgreSQL’s code knows. The
 /// types are the same, and so is their JSON, so saved table filters read as before.
 public typealias PGQueryBuilder = RelationalQueryBuilder
 /// A group of conditions: `RelationalConditionGroup`.
@@ -64,8 +64,8 @@ public typealias PGSortColumn = RelationalSortColumn
 /// A column to show: `RelationalSelectColumn`.
 public typealias PGSelectColumn = RelationalSelectColumn
 
-/// The builder's SQL as PostgreSQL writes and reads it. Members without a PostgreSQL type in their signature have a
-/// `postgres` prefix, so another kind's code can't pick up PostgreSQL's quoting by accident.
+/// The builder’s SQL as PostgreSQL writes and reads it. Members without a PostgreSQL type in their signature have a
+/// `postgres` prefix, so another kind’s code can’t pick up PostgreSQL’s quoting by accident.
 extension PGQueryBuilder {
     /// The WHERE condition the enabled, complete rows make ("" for none, or when the section is switched off). Column
     /// names and values are quoted and typed with the columns' types when known: a value is a string literal, which
@@ -119,7 +119,7 @@ extension PGQueryBuilder {
 
 // MARK: Editing rows
 
-/// Changes made in a table tab and not sent yet: the shared model (`RelationalRowChanges`), under the name PostgreSQL's
+/// Changes made in a table tab and not sent yet: the shared model (`RelationalRowChanges`), under the name PostgreSQL’s
 /// code knows.
 public typealias PGRowChanges = RelationalRowChanges
 

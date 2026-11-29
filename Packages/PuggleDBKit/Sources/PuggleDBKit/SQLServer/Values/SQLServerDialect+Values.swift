@@ -1,12 +1,12 @@
 import Foundation
 
 extension SQLServerDialect {
-    /// How SQL Server's values are shown, compared, checked and edited.
+    /// How SQL Server’s values are shown, compared, checked and edited.
     public var values: any RelationalValueSemantics { SQLServerValueSemantics(server: server) }
 }
 
-/// SQL Server's values, from their canonical text: money with four decimals, `datetime`'s 1/300-second ticks,
-/// `datetimeoffset` with its offset, GUIDs in SQL Server's sort order, binary as `0x…`, spatial values as WKT.
+/// SQL Server’s values, from their canonical text: money with four decimals, `datetime`'s 1/300-second ticks,
+/// `datetimeoffset` with its offset, GUIDs in SQL Server’s sort order, binary as `0x…`, spatial values as WKT.
 public struct SQLServerValueSemantics: RelationalValueSemantics {
     /// What the server said about itself; nil before connecting.
     public var server: SQLServerServerInfo?

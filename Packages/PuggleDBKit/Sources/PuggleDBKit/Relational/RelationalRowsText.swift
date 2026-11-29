@@ -1,7 +1,7 @@
 import Foundation
 
 /// Rows written out as text for the pasteboard or a quick export, whatever the database: CSV, TSV, JSON, Markdown or an
-/// HTML table. SQL INSERTs are the dialect's to write (`RelationalQueryWriting.insertStatements`).
+/// HTML table. SQL INSERTs are the dialect’s to write (`RelationalQueryWriting.insertStatements`).
 ///
 /// CSV follows RFC 4180: commas between cells, CRLF between records, a cell in double quotes (a quote in it doubled)
 /// when it holds a comma, a quote or a line break; NULL is an empty cell and an empty string `""`. TSV has tabs and
@@ -16,7 +16,7 @@ public enum RelationalRowsText {
         case csv, tsv, json, markdown, html
     }
 
-    /// What a column's values are, for JSON and alignment.
+    /// What a column’s values are, for JSON and alignment.
     public enum ValueKind: Hashable, Sendable {
         /// Written bare in JSON when the text is a JSON number, and aligned right.
         case number
@@ -32,7 +32,7 @@ public enum RelationalRowsText {
         text(names: columns.map(\.name), kinds: columns.map { kind(of: $0.type.category) }, rows: rows, format: format, includesHeader: includesHeader)
     }
 
-    /// How a category's values are written: numbers and money as numbers, booleans, JSON, and the rest as text.
+    /// How a category’s values are written: numbers and money as numbers, booleans, JSON, and the rest as text.
     public static func kind(of category: RelationalValueCategory) -> ValueKind {
         switch category {
         case .integer, .decimal, .floatingPoint, .money: .number
@@ -186,7 +186,7 @@ public enum RelationalRowsText {
 
 /// JSON text indented two spaces a level, its strings and numbers kept exactly as written.
 enum JSONIndenter {
-    /// The JSON indented as if it started `level` levels deep (its first line isn't indented), or nil when it isn't
+    /// The JSON indented as if it started `level` levels deep (its first line isn’t indented), or nil when it isn’t
     /// JSON.
     static func indented(_ text: String, level: Int) -> String? {
         let units = Array(text.utf8)

@@ -274,7 +274,7 @@ public struct TaskDefinition: Identifiable, Hashable, Sendable, Codable {
         case sqlServerBackup(SQLServerBackupTask)
         /// A SQL Server database restored from backup files on the server.
         case sqlServerRestore(SQLServerRestoreTask)
-        /// SQL Server's integrity checks, index maintenance and statistics.
+        /// SQL Server’s integrity checks, index maintenance and statistics.
         case sqlServerMaintenance(SQLServerMaintenanceTask)
     }
 
@@ -509,7 +509,7 @@ public struct TaskRunner: Sendable {
     public typealias RedisSessions = @Sendable (ConnectionProfile.ID) async throws -> any RedisSession
 
     /// A live session for a saved connection of a SQL kind after PostgreSQL (SQL Server, Azure SQL Database), as
-    /// `Sessions` is for MongoDB ones: `MissingConnection` for one that's no longer saved (or isn't of such a kind).
+    /// `Sessions` is for MongoDB ones: `MissingConnection` for one that’s no longer saved (or isn’t of such a kind).
     public typealias RelationalSessions = @Sendable (ConnectionProfile.ID) async throws -> any RelationalSession
 
     /// What `sessions` throws for a connection that isn't saved any more: the run fails with "Its connection was

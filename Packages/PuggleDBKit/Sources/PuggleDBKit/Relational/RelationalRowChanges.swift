@@ -28,5 +28,6 @@ public struct RelationalRowChanges: Hashable, Sendable {
         self.deletes = deletes
     }
 
+    /// Nothing is waiting to be sent.
     public var isEmpty: Bool { updates.isEmpty && inserts.isEmpty && deletes.isEmpty }
 }

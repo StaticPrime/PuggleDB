@@ -62,7 +62,7 @@ struct TaskExecution {
         }
     }
 
-    /// A SQL Server session for a connection, for SQL Server's own tasks; a connection of another kind fails the run.
+    /// A SQL Server session for a connection, for SQL Server’s own tasks; a connection of another kind fails the run.
     func sqlServerSession(_ id: ConnectionProfile.ID) async throws -> any SQLServerSession {
         guard let session = try await relationalSession(id) as? any SQLServerSession else {
             throw TransferError("Its connection isn’t a SQL Server or Azure SQL Database connection.")

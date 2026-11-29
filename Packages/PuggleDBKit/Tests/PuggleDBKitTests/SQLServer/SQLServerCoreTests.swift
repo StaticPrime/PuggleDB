@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import PuggleDBKit
 
-/// SQL Server's core types: profiles and how the library keeps them, server facts, collations and TDS types, SET
-/// options, the dialect's capabilities, and the seams SQL Server added to shared types.
+/// SQL Server’s core types: profiles and how the library keeps them, server facts, collations and TDS types, SET
+/// options, the dialect’s capabilities, and the seams SQL Server added to shared types.
 @Suite("SQL Server core", .timeLimit(.minutes(1)))
 struct SQLServerCoreTests {
     private static let id = ConnectionProfile.ID(UUID(uuidString: "6F9619FF-8B86-D011-B42D-00C04FC964FF")!)
@@ -27,7 +27,7 @@ struct SQLServerCoreTests {
         #expect(try JSONDecoder().decode(SQLServerProfile.self, from: JSONEncoder().encode(full)) == full)
     }
 
-    @Test("Every sign-in reads back as it was saved, and one this version doesn't know fails rather than signing in another way",
+    @Test("Every sign-in reads back as it was saved, and one this version doesn’t know fails rather than signing in another way",
           arguments: [SQLServerAuthentication.sqlLogin(user: "sa"), .windows(user: "pug", domain: "CORP"), .kerberos(principal: nil),
                       .kerberos(principal: "pug@CORP.EXAMPLE"), .entraInteractive(loginHint: "pug@example.com"), .entraDeviceCode,
                       .entraServicePrincipal(clientID: "a", tenantID: "b"), .entraAccessToken])
@@ -48,7 +48,7 @@ struct SQLServerCoreTests {
         #expect(copy.name == "Shop copy" && copy.lastConnectedAt == nil && copy.id == Self.id)
     }
 
-    @Test("SQL Server and Azure SQL Database connections both keep their settings under one key, the entry's kind saying which: catches an Azure tile turned into SQL Server")
+    @Test("SQL Server and Azure SQL Database connections both keep their settings under one key, the entry’s kind saying which: catches an Azure tile turned into SQL Server")
     func libraryEntries() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("puggledb-sqlserver-\(UUID().uuidString)/Connections.json")
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -64,7 +64,7 @@ struct SQLServerCoreTests {
         #expect(loaded[0].displayName == "Cloud" && loaded[1].serverDescription == "localhost" && loaded[0].sqlServer?.kind == .azureSQL)
     }
 
-    @Test("Azure SQL Database opens in SQL Server windows and Aurora MySQL in MySQL's; the rest in their own: catches an Azure connection in a window of its own")
+    @Test("Azure SQL Database opens in SQL Server windows and Aurora MySQL in MySQL’s; the rest in their own: catches an Azure connection in a window of its own")
     func windowKinds() {
         #expect(DatabaseKind.azureSQL.windowKind == .sqlServer && DatabaseKind.auroraMySQL.windowKind == .mySQL)
         #expect([DatabaseKind.mongoDB, .postgreSQL, .redis, .sqlServer, .mySQL, .sqlite].allSatisfy { $0.windowKind == $0 })
@@ -72,7 +72,7 @@ struct SQLServerCoreTests {
 
     // MARK: The server
 
-    @Test("Engine editions keep SQL Server's numbers, unknown ones included, and only Azure's services count as the cloud")
+    @Test("Engine editions keep SQL Server’s numbers, unknown ones included, and only Azure’s services count as the cloud")
     func engineEditions() throws {
         for value in [1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 99] {
             #expect(SQLServerEngineEdition(rawValue: value).rawValue == value)
@@ -83,7 +83,7 @@ struct SQLServerCoreTests {
         #expect(try JSONDecoder().decode(SQLServerEngineEdition.self, from: JSONEncoder().encode(SQLServerEngineEdition.unknown(42))) == .unknown(42))
     }
 
-    @Test("Features follow the version, and Azure's version 12 counts as newer than any installed one: catches Azure SQL Database treated as SQL Server 2014")
+    @Test("Features follow the version, and Azure’s version 12 counts as newer than any installed one: catches Azure SQL Database treated as SQL Server 2014")
     func serverFeatures() {
         func server(_ major: Int, _ edition: SQLServerEngineEdition = .enterprise, level: String = "RTM") -> SQLServerServerInfo {
             SQLServerServerInfo(productVersion: "\(major).0.1000.0", majorVersion: major, productLevel: level, edition: "Developer Edition (64-bit)",
@@ -110,7 +110,7 @@ struct SQLServerCoreTests {
 
     // MARK: Values
 
-    @Test("A collation reads from TDS's five bytes and writes them back, with its UTF-8 flag: catches varchar decoded in the wrong code page")
+    @Test("A collation reads from TDS’s five bytes and writes them back, with its UTF-8 flag: catches varchar decoded in the wrong code page")
     func collations() throws {
         let latin = try #require(SQLServerCollation(bytes: [0x09, 0x04, 0xD0, 0x00, 0x34]))
         #expect(latin.lcid == 0x0409 && latin.flags == 0x0D && latin.version == 0 && latin.sortID == 52 && !latin.isUTF8 && !latin.isRaw)
@@ -132,7 +132,7 @@ struct SQLServerCoreTests {
 
     // MARK: Sessions
 
-    @Test("SET options start at SQL Server's interactive defaults, sent in its tools' order, with XACT_ABORT only when on: catches ARITHABORT left off")
+    @Test("SET options start at SQL Server’s interactive defaults, sent in its tools' order, with XACT_ABORT only when on: catches ARITHABORT left off")
     func sessionOptions() throws {
         let defaults = SQLServerSessionOptions()
         #expect(Array(defaults.setStatements.prefix(17)) == [
@@ -151,7 +151,7 @@ struct SQLServerCoreTests {
         #expect(try JSONDecoder().decode(SQLServerSessionOptions.self, from: Data(#"{"noCount": true}"#.utf8)) == SQLServerSessionOptions(noCount: true))
     }
 
-    @Test("A read-only connection's EXEC allowlist holds only SQL Server's reading procedures, in lower case: catches sp_executesql let through")
+    @Test("A read-only connection’s EXEC allowlist holds only SQL Server’s reading procedures, in lower case: catches sp_executesql let through")
     func readOnlyProcedures() {
         let list = SQLServerStatementSafety.readOnlyProcedures
         #expect(list.allSatisfy { $0 == $0.lowercased() } && list.isSuperset(of: ["sp_help", "sp_helptext", "sp_who2", "sp_spaceused", "sp_describe_first_result_set"]))
@@ -160,7 +160,7 @@ struct SQLServerCoreTests {
 
     // MARK: Shared seams
 
-    @Test("A service principal's client secret goes to the keychain as its own kind and never prints: catches a secret lost between runs, or logged")
+    @Test("A service principal’s client secret goes to the keychain as its own kind and never prints: catches a secret lost between runs, or logged")
     func clientSecret() async throws {
         var secrets = ConnectionSecrets(password: "pw")
         secrets[.clientSecret] = Data("s3cret".utf8)
@@ -171,14 +171,14 @@ struct SQLServerCoreTests {
         #expect(try await store.secrets(for: Self.id) == secrets)
     }
 
-    @Test("A SQL Server query reads back from the library as it was saved, under its own kind: catches T-SQL opened as another kind's query")
+    @Test("A SQL Server query reads back from the library as it was saved, under its own kind: catches T-SQL opened as another kind’s query")
     func savedQueries() throws {
         let body = QueryBody.sqlServer("SELECT TOP (10) * FROM dbo.orders;\nGO")
         let decoded = try JSONDecoder().decode(QueryBody.self, from: JSONEncoder().encode(body))
         #expect(decoded == body && decoded.kind == .sqlServer && decoded.text.hasPrefix("SELECT TOP") && QueryBody.Kind.sqlServer.displayName == "SQL Server Query")
     }
 
-    @Test("The live helpers split addresses and name scratch databases so nothing else is ever dropped: catches a sweep matching someone's database")
+    @Test("The live helpers split addresses and name scratch databases so nothing else is ever dropped: catches a sweep matching someone’s database")
     func liveHelpers() {
         #expect(SQLServerLive.hostAndPort("127.0.0.1:14322") == ("127.0.0.1", 14322) && SQLServerLive.hostAndPort("[::1]:1500") == ("::1", 1500))
         #expect(SQLServerLive.hostAndPort("db.example.com") == ("db.example.com", 1433))

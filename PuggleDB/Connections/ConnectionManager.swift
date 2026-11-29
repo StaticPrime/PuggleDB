@@ -145,7 +145,7 @@ final class ConnectionManagerState {
         case .redis:
             .redisEditor(RedisConnectionEditorState(app: app, draft: RedisConnectionDraft(saved: saved), isNew: false))
         case .sqlServer:
-            // SQL Server connections can't be edited yet.
+            // SQL Server connections can’t be edited yet.
             .list
         }
     }
@@ -335,7 +335,7 @@ final class ConnectionManagerState {
             case .mongoDB(let profile): ConnectionString.format(profile)
             case .postgreSQL(let profile): PostgresConnectionString.format(profile)
             case .redis(let profile): RedisConnectionString.format(profile)
-            // SQL Server connection strings aren't written yet.
+            // SQL Server connection strings aren’t written yet.
             case .sqlServer: nil
             }
         }

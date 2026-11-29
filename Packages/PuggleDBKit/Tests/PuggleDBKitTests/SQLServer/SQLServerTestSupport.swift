@@ -4,18 +4,18 @@ import Foundation
 // Shared by the SQL Server suites; add to it rather than writing another.
 
 /// Live tests against real SQL Servers, gated by environment variables (each suite:
-/// `.enabled(if: SQLServerLive.isAvailable)`). Live runs go through the scratchpad's `wt7/live-run.sh`, one run at a time,
+/// `.enabled(if: SQLServerLive.isAvailable)`). Live runs go through the scratchpad’s `wt7/live-run.sh`, one run at a time,
 /// which starts the servers a run names and exports:
 ///
 /// - `PUGGLEDB_LIVE_SQLSERVER`: `host:port` of SQL Server 2022, encrypted with its own self-signed certificate;
 /// - `PUGGLEDB_LIVE_SQLSERVER_2025`: `host:port` of SQL Server 2025, likewise;
 /// - `PUGGLEDB_LIVE_SQLSERVER_TLS`: `host:port` of a server that forces encryption, with a certificate from a test CA;
 /// - `PUGGLEDB_LIVE_SQLSERVER_STRICT`: `host:port` of a server that takes only strict encryption (TDS 8.0);
-/// - `PUGGLEDB_LIVE_SQLSERVER_TLS_CA`: the test CA's PEM file, for the last two;
+/// - `PUGGLEDB_LIVE_SQLSERVER_TLS_CA`: the test CA’s PEM file, for the last two;
 /// - `PUGGLEDB_LIVE_SQLSERVER_USER` (`sa` when unset) and `PUGGLEDB_LIVE_SQLSERVER_PASSWORD`.
 ///
 /// The servers are shared by every suite: work in a scratch database of your own (`withScratchDatabase`), name anything
-/// server-level you make `puggledb_t_…` and remove it, put server settings back, and never touch what you didn't make.
+/// server-level you make `puggledb_t_…` and remove it, put server settings back, and never touch what you didn’t make.
 enum SQLServerLive {
     /// The live servers a test can ask for.
     enum Server: String, CaseIterable, Sendable {
@@ -23,9 +23,9 @@ enum SQLServerLive {
         case sql2022
         /// SQL Server 2025, self-signed certificate.
         case sql2025
-        /// Forced encryption, with the test CA's certificate.
+        /// Forced encryption, with the test CA’s certificate.
         case tls
-        /// Strict encryption only (TDS 8.0), with the test CA's certificate.
+        /// Strict encryption only (TDS 8.0), with the test CA’s certificate.
         case strict
 
         /// The variable that holds its `host:port`.
@@ -44,10 +44,10 @@ enum SQLServerLive {
     /// The login every live server takes.
     static var user: String { environment["PUGGLEDB_LIVE_SQLSERVER_USER"] ?? "sa" }
     static var password: String? { environment["PUGGLEDB_LIVE_SQLSERVER_PASSWORD"] }
-    /// The test CA's certificate file, for the TLS and strict servers.
+    /// The test CA’s certificate file, for the TLS and strict servers.
     static var caPath: String? { environment["PUGGLEDB_LIVE_SQLSERVER_TLS_CA"] }
 
-    /// A server's `host:port`, when it's running.
+    /// A server’s `host:port`, when it’s running.
     static func address(of server: Server) -> String? {
         environment[server.variable].flatMap { $0.isEmpty ? nil : $0 }
     }
@@ -63,7 +63,7 @@ enum SQLServerLive {
     static var isTLSAvailable: Bool { isAvailable(.tls) }
     static var isStrictAvailable: Bool { isAvailable(.strict) }
 
-    /// The profile that reaches a live server, opening `database` (the login's default when empty).
+    /// The profile that reaches a live server, opening `database` (the login’s default when empty).
     static func profile(for server: Server = .sql2022, database: String = "") -> SQLServerProfile {
         let (host, port) = hostAndPort(address(of: server) ?? "127.0.0.1:1433")
         var profile = SQLServerProfile(name: "Live \(server.rawValue)", host: host, port: port, database: database, authentication: .sqlLogin(user: user))
@@ -83,7 +83,7 @@ enum SQLServerLive {
     /// The secrets the live servers' login needs.
     static var secrets: ConnectionSecrets { ConnectionSecrets(password: password) }
 
-    /// A session to a live server, opening `database` (the login's default when empty).
+    /// A session to a live server, opening `database` (the login’s default when empty).
     static func session(for server: Server = .sql2022, database: String = "") async throws -> any SQLServerSession {
         guard isAvailable(server) else { throw DatabaseError.configuration(message: "\(server.variable) and PUGGLEDB_LIVE_SQLSERVER_PASSWORD aren’t set.") }
         return try await SQLServerConnector(appVersion: "test").connect(profile(for: server, database: database), secrets: secrets)
@@ -130,7 +130,7 @@ enum SQLServerLive {
 
     // MARK: Names
 
-    /// `puggledb_t_<suite>_<8 hex>`, the suite's name in lower case with anything but letters, digits and underscores
+    /// `puggledb_t_<suite>_<8 hex>`, the suite’s name in lower case with anything but letters, digits and underscores
     /// made underscores.
     static func scratchName(_ suite: String) -> String {
         let cleaned = String(suite.lowercased().map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "_" })
@@ -138,7 +138,7 @@ enum SQLServerLive {
         return "puggledb_t_" + cleaned.prefix(40) + "_" + hex
     }
 
-    /// Whether a name is a scratch database's, so nothing else is ever dropped.
+    /// Whether a name is a scratch database’s, so nothing else is ever dropped.
     static func isScratchName(_ name: String) -> Bool {
         name.hasPrefix("puggledb_t_") && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }
     }

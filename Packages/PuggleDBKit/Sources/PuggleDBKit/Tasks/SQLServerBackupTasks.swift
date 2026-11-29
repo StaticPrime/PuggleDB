@@ -1,7 +1,7 @@
 import Foundation
 
-// SQL Server's backup and restore as tasks. Backup files are on the server, so their paths are the server's (a Linux
-// or Windows path), never the Mac's. Each payload decodes fields missing from what was saved as their defaults.
+// SQL Server’s backup and restore as tasks. Backup files are on the server, so their paths are the server’s (a Linux
+// or Windows path), never the Mac’s. Each payload decodes fields missing from what was saved as their defaults.
 
 // MARK: Backup
 
@@ -28,7 +28,7 @@ public struct SQLServerBackupTask: Hashable, Sendable {
 
     /// Whether the backup is compressed.
     public enum Compression: String, Hashable, Sendable, Codable, CaseIterable {
-        /// The server's own default (`backup compression default`).
+        /// The server’s own default (`backup compression default`).
         case serverDefault
         case compressed
         case uncompressed
@@ -37,18 +37,18 @@ public struct SQLServerBackupTask: Hashable, Sendable {
     public var connectionID: ConnectionProfile.ID
     public var database: String
     public var kind: Kind
-    /// The folder on the server the file goes in ("/var/opt/mssql/backup"); empty means the server's default backup
+    /// The folder on the server the file goes in ("/var/opt/mssql/backup"); empty means the server’s default backup
     /// folder.
     public var folder: String
-    /// The file's name, with tokens replaced each run: `{database}`, `{kind}`, `{date}` (2026-11-28) and `{time}`
-    /// (03-00-00), in the server's time.
+    /// The file’s name, with tokens replaced each run: `{database}`, `{kind}`, `{date}` (2026-11-28) and `{time}`
+    /// (03-00-00), in the server’s time.
     public var fileNameTemplate: String
-    /// A backup outside the usual sequence, which doesn't change what later differential or log backups are based on.
+    /// A backup outside the usual sequence, which doesn’t change what later differential or log backups are based on.
     public var copyOnly: Bool
     public var compression: Compression
-    /// Checksums the pages as they're written (CHECKSUM).
+    /// Checksums the pages as they’re written (CHECKSUM).
     public var checksum: Bool
-    /// Checks the backup can be restored once it's written (RESTORE VERIFYONLY).
+    /// Checks the backup can be restored once it’s written (RESTORE VERIFYONLY).
     public var verify: Bool
     /// Replaces the backups the file already holds (INIT), rather than adding to them.
     public var overwrites: Bool
@@ -86,9 +86,9 @@ public struct SQLServerRestoreTask: Hashable, Sendable {
         case standby
     }
 
-    /// Where one of the backup's files goes on this server (WITH MOVE).
+    /// Where one of the backup’s files goes on this server (WITH MOVE).
     public struct FileMove: Hashable, Sendable, Codable {
-        /// The file's logical name in the backup.
+        /// The file’s logical name in the backup.
         public var logicalName: String
         /// Its path on this server.
         public var path: String
@@ -100,7 +100,7 @@ public struct SQLServerRestoreTask: Hashable, Sendable {
     }
 
     public var connectionID: ConnectionProfile.ID
-    /// The backup files on the server, in the order they're restored: a full backup, then a differential, then logs.
+    /// The backup files on the server, in the order they’re restored: a full backup, then a differential, then logs.
     public var backupFiles: [String]
     /// The database restored into: a new one, or an existing one to overwrite with `replaces`.
     public var targetDatabase: String
@@ -109,7 +109,7 @@ public struct SQLServerRestoreTask: Hashable, Sendable {
     public var recovery: Recovery
     /// The undo file on the server, for `.standby`.
     public var standbyFile: String?
-    /// Where the backup's files go on this server; empty keeps their original paths.
+    /// Where the backup’s files go on this server; empty keeps their original paths.
     public var fileMoves: [FileMove]
     /// Closes other connections to the database first (SINGLE_USER WITH ROLLBACK IMMEDIATE), and opens it to everyone
     /// again after.

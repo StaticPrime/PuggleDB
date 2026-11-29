@@ -1,6 +1,6 @@
 import Foundation
 
-/// Reads SQL Server's catalog (`sys.*`) on SQL Server 2017 to 2025, Azure SQL Database and Managed Instance: schemas,
+/// Reads SQL Server’s catalog (`sys.*`) on SQL Server 2017 to 2025, Azure SQL Database and Managed Instance: schemas,
 /// objects with their traits, columns, table details, routines, definitions and exact counts.
 public struct SQLServerCatalogReader: RelationalCatalogReader {
     /// What the server said about itself; nil before connecting.

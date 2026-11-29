@@ -67,7 +67,7 @@ public enum TDSTypeID: UInt8, Hashable, Sendable, Codable, CaseIterable {
     case numeric = 0x3F
     /// varbinary(n) and varbinary(max).
     case bigVarBinary = 0xA5
-    /// varchar(n) and varchar(max), in the collation's code page (or UTF-8).
+    /// varchar(n) and varchar(max), in the collation’s code page (or UTF-8).
     case bigVarChar = 0xA7
     /// binary(n), and timestamp/rowversion (user type 0x50).
     case bigBinary = 0xAD
@@ -81,7 +81,7 @@ public enum TDSTypeID: UInt8, Hashable, Sendable, Codable, CaseIterable {
     case xml = 0xF1
     /// CLR types: geometry, geography, hierarchyid and user types.
     case udt = 0xF0
-    /// text (deprecated), in the collation's code page.
+    /// text (deprecated), in the collation’s code page.
     case text = 0x23
     /// image (deprecated).
     case image = 0x22
@@ -96,7 +96,7 @@ public enum TDSTypeID: UInt8, Hashable, Sendable, Codable, CaseIterable {
     /// vector (SQL Server 2025 and Azure).
     case vector = 0xF5
 
-    /// A fixed-length type's size in bytes; nil for types whose values carry a length.
+    /// A fixed-length type’s size in bytes; nil for types whose values carry a length.
     public var fixedLength: Int? {
         switch self {
         case .null: 0
@@ -126,7 +126,7 @@ public enum TDSTypeID: UInt8, Hashable, Sendable, Codable, CaseIterable {
 
 // MARK: Collations
 
-/// A collation as TDS carries it, in five bytes: a Windows locale ID, comparison flags, a version and, for SQL Server's
+/// A collation as TDS carries it, in five bytes: a Windows locale ID, comparison flags, a version and, for SQL Server’s
 /// own `SQL_…` collations, a sort ID. Decoding `varchar` needs its code page.
 public struct SQLServerCollation: Hashable, Sendable, Codable {
     /// The Windows locale ID (20 bits): its low 16 bits are the language.
@@ -134,9 +134,9 @@ public struct SQLServerCollation: Hashable, Sendable, Codable {
     /// Comparison flags: ignore case (0x01), ignore accents (0x02), ignore kana and width (0x04 and 0x08, in an order
     /// sources disagree on), binary (0x10), binary2 (0x20), UTF-8 (0x40).
     public var flags: UInt8
-    /// The collation's version (0 for SQL Server 2000's, 1 for `_90`, 2 for `_100`, 3 for `_140`).
+    /// The collation’s version (0 for SQL Server 2000’s, 1 for `_90`, 2 for `_100`, 3 for `_140`).
     public var version: UInt8
-    /// A SQL collation's sort ID (52 is `SQL_Latin1_General_CP1_CI_AS`); 0 for a Windows collation.
+    /// A SQL collation’s sort ID (52 is `SQL_Latin1_General_CP1_CI_AS`); 0 for a Windows collation.
     public var sortID: UInt8
 
     public init(lcid: UInt32, flags: UInt8, version: UInt8, sortID: UInt8) {
@@ -146,7 +146,7 @@ public struct SQLServerCollation: Hashable, Sendable, Codable {
         self.sortID = sortID
     }
 
-    /// The collation in TDS's five bytes (`09 04 D0 00 34`), or nil when there aren't five.
+    /// The collation in TDS’s five bytes (`09 04 D0 00 34`), or nil when there aren’t five.
     public init?(bytes: some Collection<UInt8>) {
         let bytes = Array(bytes)
         guard bytes.count == 5 else { return nil }
@@ -166,7 +166,7 @@ public struct SQLServerCollation: Hashable, Sendable, Codable {
     /// All five bytes are zero: the "raw" collation, which says nothing.
     public var isRaw: Bool { lcid == 0 && flags == 0 && version == 0 && sortID == 0 }
 
-    /// The Windows code page `varchar` values use (1252, 932, 65001 for UTF-8…); nil when it can't be told.
+    /// The Windows code page `varchar` values use (1252, 932, 65001 for UTF-8…); nil when it can’t be told.
     public var codePage: Int? {
         fatalError("SQLServerCollation.codePage isn't built yet")
     }
@@ -174,16 +174,15 @@ public struct SQLServerCollation: Hashable, Sendable, Codable {
 
 // MARK: Type info
 
-/// A column's or parameter's type as TDS describes it (TYPE_INFO): the type byte and whatever follows it.
+/// A column’s or parameter’s type as TDS describes it (TYPE_INFO): the type byte and whatever follows it.
 public struct TDSTypeInfo: Hashable, Sendable, Codable {
-    /// A CLR type's names.
+    /// A CLR type’s names.
     public struct UDT: Hashable, Sendable, Codable {
         public var database: String
         public var schema: String
-        /// "geometry", "geography", "hierarchyid", or a user type's name.
+        /// "geometry", "geography", "hierarchyid", or a user type’s name.
         public var typeName: String
-        /// The .NET type that holds it: "Microsoft.SqlServer.Types.SqlGeography, Microsoft.SqlServer.Types, …"; empty
-        /// in parameters.
+        /// The .NET type that holds it, as the server names it with its assembly and version; empty in parameters.
         public var assemblyQualifiedName: String
 
         public init(database: String = "", schema: String = "", typeName: String, assemblyQualifiedName: String = "") {
@@ -194,7 +193,7 @@ public struct TDSTypeInfo: Hashable, Sendable, Codable {
         }
     }
 
-    /// Typed XML's schema collection.
+    /// Typed XML’s schema collection.
     public struct XMLSchema: Hashable, Sendable, Codable {
         public var database: String
         public var owningSchema: String
@@ -211,19 +210,19 @@ public struct TDSTypeInfo: Hashable, Sendable, Codable {
     /// The maximum length in bytes (`nvarchar(50)` is 100; 0xFFFF for a `(max)` type), or the length of an `…N` type
     /// (`intN` of 4 is int); nil when the type carries none.
     public var length: Int?
-    /// decimal's and numeric's precision.
+    /// decimal’s and numeric’s precision.
     public var precision: Int?
-    /// decimal's and numeric's scale, time types' fractional digits, or vector's element type (0 float32, 1 float16).
+    /// decimal’s and numeric’s scale, time types' fractional digits, or vector’s element type (0 float32, 1 float16).
     public var scale: Int?
-    /// A character type's collation.
+    /// A character type’s collation.
     public var collation: SQLServerCollation?
-    /// A CLR type's names.
+    /// A CLR type’s names.
     public var udt: UDT?
-    /// Typed XML's schema collection.
+    /// Typed XML’s schema collection.
     public var xmlSchema: XMLSchema?
     /// Values come in partially length-prefixed chunks (PLP): `(max)` types, xml, json and CLR types.
     public var isPLP: Bool
-    /// The column's user type: 0x50 marks timestamp/rowversion.
+    /// The column’s user type: 0x50 marks timestamp/rowversion.
     public var userType: UInt32
 
     public init(type: TDSTypeID, length: Int? = nil, precision: Int? = nil, scale: Int? = nil, collation: SQLServerCollation? = nil, udt: UDT? = nil,
@@ -252,11 +251,11 @@ public struct TDSTypeInfo: Hashable, Sendable, Codable {
     public var isRowVersion: Bool { type == .bigBinary && userType == Self.rowVersionUserType }
 }
 
-/// One value as TDS sent it, before it's turned into text.
+/// One value as TDS sent it, before it’s turned into text.
 public struct TDSValue: Hashable, Sendable {
-    /// The value's bytes, as they came off the wire (PLP chunks joined); nil for NULL.
+    /// The value’s bytes, as they came off the wire (PLP chunks joined); nil for NULL.
     public var bytes: Data?
-    /// The value's whole length in bytes, when the server said and it differs from what's held (a cut value); nil when
+    /// The value’s whole length in bytes, when the server said and it differs from what’s held (a cut value); nil when
     /// `bytes` is all of it or the length is unknown.
     public var totalLength: Int?
     /// `bytes` holds only the start of the value: the rest was skipped to keep big values out of memory.

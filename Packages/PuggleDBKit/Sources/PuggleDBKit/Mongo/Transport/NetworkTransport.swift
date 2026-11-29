@@ -419,7 +419,7 @@ final class TrustFailure: Sendable {
         case postgreSQL
         /// Redis's TLS settings, where the TLS server name (SNI) is the name checked when it's set.
         case redis
-        /// SQL Server's settings, where the host name in the certificate is the name checked when it's set.
+        /// SQL Server’s settings, where the host name in the certificate is the name checked when it’s set.
         case sqlServer
     }
 

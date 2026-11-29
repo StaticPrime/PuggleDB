@@ -77,6 +77,6 @@ public enum SecretKind: String, Hashable, Sendable, Codable, CaseIterable {
     case awsSessionToken
     /// The password Redis sentinels ask for.
     case sentinelPassword
-    /// A Microsoft Entra ID service principal's client secret.
+    /// A Microsoft Entra ID service principal’s client secret.
     case clientSecret
 }

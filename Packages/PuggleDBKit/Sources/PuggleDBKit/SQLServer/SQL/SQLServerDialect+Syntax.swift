@@ -1,6 +1,6 @@
 import Foundation
 
-/// T-SQL's syntax: `[names]`, `N'…'` literals, `@variables`, `GO` batches, statements whose semicolons are optional,
+/// T-SQL’s syntax: `[names]`, `N'…'` literals, `@variables`, `GO` batches, statements whose semicolons are optional,
 /// read-only checks, formatting and completions.
 extension SQLServerDialect {
     public func quoteIdentifier(_ name: String) -> String {

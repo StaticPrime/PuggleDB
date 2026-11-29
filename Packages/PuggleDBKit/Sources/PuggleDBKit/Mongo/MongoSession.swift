@@ -48,7 +48,7 @@ public struct ConnectionSecrets: Hashable, Sendable, CustomStringConvertible, Cu
     public var awsSessionToken: String?
     /// The password Redis sentinels ask for (the primary's own is `password`).
     public var sentinelPassword: String?
-    /// A Microsoft Entra ID service principal's client secret, for SQL Server and Azure SQL Database.
+    /// A Microsoft Entra ID service principal’s client secret, for SQL Server and Azure SQL Database.
     public var clientSecret: String?
 
     public init(password: String? = nil, clientCertificate: Data? = nil, clientCertificatePassword: String? = nil, sshPassword: String? = nil,

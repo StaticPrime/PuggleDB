@@ -3,14 +3,14 @@ import Foundation
 // MARK: Settings
 
 /// How a SQL Server or Azure SQL Database connection signs in. Secrets are never here: a password or client secret is a
-/// keychain item (`ConnectionSecrets`) under the profile's ID, and a pasted access token lives only in memory.
+/// keychain item (`ConnectionSecrets`) under the profile’s ID, and a pasted access token lives only in memory.
 public enum SQLServerAuthentication: Hashable, Sendable {
     /// A SQL Server login and its password (`ConnectionSecrets.password`).
     case sqlLogin(user: String)
     /// A Windows account, signed in with NTLM and its password (`ConnectionSecrets.password`). `domain` is empty when
     /// `user` is written `user@domain.example`.
     case windows(user: String, domain: String)
-    /// Kerberos with the Mac's ticket: its default one, or the one for `principal` (`alice@EXAMPLE.COM`).
+    /// Kerberos with the Mac’s ticket: its default one, or the one for `principal` (`alice@EXAMPLE.COM`).
     case kerberos(principal: String?)
     /// Microsoft Entra ID in the browser, where the person signs in; `loginHint` fills in the account.
     case entraInteractive(loginHint: String?)
@@ -19,7 +19,7 @@ public enum SQLServerAuthentication: Hashable, Sendable {
     /// A Microsoft Entra ID service principal: its application (client) ID and its directory (tenant) ID, with its
     /// client secret in the keychain (`ConnectionSecrets.clientSecret`).
     case entraServicePrincipal(clientID: String, tenantID: String)
-    /// A Microsoft Entra ID access token the person pastes for this run of the app; it's never stored.
+    /// A Microsoft Entra ID access token the person pastes for this run of the app; it’s never stored.
     case entraAccessToken
 
     /// What the editor and lists call it: "SQL Server Login", "Microsoft Entra ID (Browser)".
@@ -64,7 +64,7 @@ public enum SQLServerAuthentication: Hashable, Sendable {
     }
 }
 
-/// How a SQL Server connection encrypts its traffic. TLS for the sign-in alone isn't possible here, so a connection is
+/// How a SQL Server connection encrypts its traffic. TLS for the sign-in alone isn’t possible here, so a connection is
 /// either encrypted throughout or not at all.
 public enum SQLServerEncryption: String, Hashable, Sendable, Codable, CaseIterable {
     /// Encrypted when the server can be (Encrypt=Optional): PuggleDB asks for encryption, and goes on without it only
@@ -77,7 +77,7 @@ public enum SQLServerEncryption: String, Hashable, Sendable, Codable, CaseIterab
     case strict
 }
 
-/// What a connection tells the server it's for (ApplicationIntent): read-only work can be routed to a readable
+/// What a connection tells the server it’s for (ApplicationIntent): read-only work can be routed to a readable
 /// secondary of an availability group.
 public enum SQLServerApplicationIntent: String, Hashable, Sendable, Codable, CaseIterable {
     case readWrite
@@ -92,6 +92,7 @@ public enum SQLServerEnvironment: String, Hashable, Sendable, Codable, CaseItera
     /// Asks more: every change is confirmed, and bulk or destructive ones are typed to confirm.
     case production
 
+    /// What the editor calls it: "Production".
     public var displayName: String {
         switch self {
         case .unspecified: "Unspecified"
@@ -103,12 +104,13 @@ public enum SQLServerEnvironment: String, Hashable, Sendable, Codable, CaseItera
 
 // MARK: The profile
 
-/// A saved SQL Server or Azure SQL Database connection's settings. Secrets (the password, the client secret, SSH and
-/// proxy secrets) are never here: they're keychain items (`ConnectionSecrets`) under the same `id`.
+/// A saved SQL Server or Azure SQL Database connection’s settings. Secrets (the password, the client secret, SSH and
+/// proxy secrets) are never here: they’re keychain items (`ConnectionSecrets`) under the same `id`.
 public struct SQLServerProfile: Hashable, Sendable, Codable, Identifiable {
+    /// Connections of every kind share one kind of ID.
     public typealias ID = ConnectionProfile.ID
 
-    /// The port SQL Server's default instance listens on.
+    /// The port SQL Server’s default instance listens on.
     public static let defaultPort = 1433
 
     public var id: ID
@@ -116,48 +118,48 @@ public struct SQLServerProfile: Hashable, Sendable, Codable, Identifiable {
     public var color: ConnectionColor
     /// `.sqlServer` or `.azureSQL`: the tile and logo it has. Both open in SQL Server windows (`DatabaseKind.windowKind`).
     public var kind: DatabaseKind
-    /// The server's host name or address, without `tcp:`, a port or an instance.
+    /// The server’s host name or address, without `tcp:`, a port or an instance.
     public var host: String
     /// The TCP port; nil means 1433, or for a named instance the port the SQL Server Browser gives.
     public var port: Int?
     /// A named instance (`host\SQLEXPRESS`), found through the SQL Server Browser unless `port` is set.
     public var instanceName: String?
-    /// The database a connection opens first; empty means the login's default database. Azure SQL Database connects
-    /// to one database at a time, so it's usually set there.
+    /// The database a connection opens first; empty means the login’s default database. Azure SQL Database connects
+    /// to one database at a time, so it’s usually set there.
     public var database: String
     /// Whether the explorer lists every database the login can see, or only `database`.
     public var showsAllDatabases: Bool
-    /// Hides the system databases and system objects in the explorer; they're always reachable from SQL.
+    /// Hides the system databases and system objects in the explorer; they’re always reachable from SQL.
     public var hidesSystemObjects: Bool
     public var authentication: SQLServerAuthentication
     public var encryption: SQLServerEncryption
-    /// Accepts the server's certificate without checking it (TrustServerCertificate). Strict encryption always checks.
+    /// Accepts the server’s certificate without checking it (TrustServerCertificate). Strict encryption always checks.
     public var trustServerCertificate: Bool
-    /// The name the server's certificate must carry when it isn't `host` (HostNameInCertificate).
+    /// The name the server’s certificate must carry when it isn’t `host` (HostNameInCertificate).
     public var hostNameInCertificate: String?
-    /// The server's own certificate, pinned: the connection accepts that certificate and no other (ServerCertificate).
+    /// The server’s own certificate, pinned: the connection accepts that certificate and no other (ServerCertificate).
     public var serverCertificate: CACertificate?
-    /// The certificate authority to trust (`caCertificate`, a private CA's); the other `TLSSettings` fields don't apply.
+    /// The certificate authority to trust (`caCertificate`, a private CA’s); the other `TLSSettings` fields don’t apply.
     public var tls: TLSSettings
     public var transport: Transport
     public var ssh: SSHSettings?
     public var proxy: ProxySettings?
-    /// The name connections give themselves (`APP_NAME()`, the server's activity list).
+    /// The name connections give themselves (`APP_NAME()`, the server’s activity list).
     public var applicationName: String
     public var applicationIntent: SQLServerApplicationIntent
-    /// Tries all of the server's addresses at once and keeps the first that answers (MultiSubnetFailover), for
+    /// Tries all of the server’s addresses at once and keeps the first that answers (MultiSubnetFailover), for
     /// availability group listeners and failover cluster instances.
     public var multiSubnetFailover: Bool
-    /// A database mirroring partner to try when the server can't be reached (Failover Partner).
+    /// A database mirroring partner to try when the server can’t be reached (Failover Partner).
     public var failoverPartner: String?
     /// Seconds to wait for a connection, from connecting to signed in; nil means 15, and 0 waits as long as it takes.
     public var connectTimeoutSeconds: Int?
-    /// Seconds a statement may run before it's cancelled; nil or 0 means no limit.
+    /// Seconds a statement may run before it’s cancelled; nil or 0 means no limit.
     public var commandTimeoutSeconds: Int?
-    /// Bytes in each TDS packet, from 512 to 32,767; nil means the server's choice.
+    /// Bytes in each TDS packet, from 512 to 32,767; nil means the server’s choice.
     public var packetSize: Int?
     public var environment: SQLServerEnvironment
-    /// PuggleDB changes nothing: statements that write are refused before they're sent, and editing is off.
+    /// PuggleDB changes nothing: statements that write are refused before they’re sent, and editing is off.
     public var isReadOnly: Bool
     public var lastConnectedAt: Date?
     /// Connection string keywords PuggleDB has no field for, kept as written.
@@ -263,6 +265,7 @@ public struct SQLServerProfile: Hashable, Sendable, Codable, Identifiable {
         return database.isEmpty ? server : server + "/" + database
     }
 
+    /// Connections go through an SSH tunnel.
     public var usesSSH: Bool { transport == .ssh && ssh != nil }
 
     /// A copy with a new ID and " copy" added to the name, never connected.
@@ -277,7 +280,7 @@ public struct SQLServerProfile: Hashable, Sendable, Codable, Identifiable {
 
 // MARK: Coding
 
-/// Kept as `{ "kind": "sqlLogin", "user": "sa" }`, with named fields for each sign-in's settings.
+/// Kept as `{ "kind": "sqlLogin", "user": "sa" }`, with named fields for each sign-in’s settings.
 extension SQLServerAuthentication: Codable {
     private enum CodingKeys: String, CodingKey {
         case kind, user, domain, principal, loginHint, clientID, tenantID

@@ -31,8 +31,8 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
         self == .mongoDB || self == .postgreSQL || self == .redis
     }
 
-    /// The kind of window its connections open in: Azure SQL Database's open in SQL Server windows, and Amazon Aurora
-    /// MySQL's in MySQL windows.
+    /// The kind of window its connections open in: Azure SQL Database’s open in SQL Server windows, and Amazon Aurora
+    /// MySQL’s in MySQL windows.
     public var windowKind: DatabaseKind {
         switch self {
         case .azureSQL: .sqlServer
@@ -72,7 +72,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case mongoDB(ConnectionProfile)
         case postgreSQL(PostgresProfile)
         case redis(RedisProfile)
-        /// A SQL Server or Azure SQL Database connection: the profile's `kind` says which.
+        /// A SQL Server or Azure SQL Database connection: the profile’s `kind` says which.
         case sqlServer(SQLServerProfile)
     }
 
@@ -443,7 +443,7 @@ private struct LibraryFile: Codable {
 
 /// One connection in the file: `{ "kind": "mongodb", "folder": "…", "tags": […], "mongodb": { … } }`, or the same
 /// with `"postgresql"` or `"redis"`. SQL Server and Azure SQL Database connections both keep their settings under
-/// `"sqlserver"`, with the entry's kind saying which (`"sqlserver"` or `"azuresql"`). Entries this version can't read
+/// `"sqlserver"`, with the entry’s kind saying which (`"sqlserver"` or `"azuresql"`). Entries this version can’t read
 /// keep their JSON.
 private struct LibraryEntry: Codable {
     var connection: SavedConnection?

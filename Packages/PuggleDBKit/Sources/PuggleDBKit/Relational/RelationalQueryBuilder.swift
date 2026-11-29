@@ -1,15 +1,15 @@
 import Foundation
 
-// MARK: A table's rows
+// MARK: A table’s rows
 
-/// What a table tab shows for any SQL database: an object's rows, filtered by a WHERE clause and sorted by an ORDER BY,
+/// What a table tab shows for any SQL database: an object’s rows, filtered by a WHERE clause and sorted by an ORDER BY,
 /// both typed as SQL (the filter bar) or made by the visual query builder. The dialect writes its SQL
 /// (`RelationalQueryWriting.pageSQL`, `countSQL`, `selectSQL`).
 public struct RelationalTableQuery: Hashable, Sendable, Codable {
     public var object: RelationalObjectRef
     /// The condition without the word WHERE ("status = 'shipped' AND total > 100"); empty for every row.
     public var whereClause: String
-    /// Without the words ORDER BY ("created_at DESC, id"); empty for the server's order.
+    /// Without the words ORDER BY ("created_at DESC, id"); empty for the server’s order.
     public var orderBy: String
     /// The columns to show, quoted as the dialect needs; empty for all of them (`*`).
     public var columns: [String]
@@ -25,11 +25,11 @@ public struct RelationalTableQuery: Hashable, Sendable, Codable {
 // MARK: The visual query builder
 
 /// The visual query builder for SQL tables: conditions in nested AND/OR groups that write the WHERE clause, sort columns
-/// that write the ORDER BY, and columns to show. Reading the filter bar's text back keeps the rows that didn't change,
-/// so the two follow each other live, as MongoDB's builder does; whatever it has no condition for is kept as a custom
+/// that write the ORDER BY, and columns to show. Reading the filter bar’s text back keeps the rows that didn’t change,
+/// so the two follow each other live, as MongoDB’s builder does; whatever it has no condition for is kept as a custom
 /// row, as written.
 ///
-/// The builder holds no SQL of its own: a dialect writes and reads it (`RelationalQueryWriting`), and PostgreSQL's
+/// The builder holds no SQL of its own: a dialect writes and reads it (`RelationalQueryWriting`), and PostgreSQL’s
 /// writers carry a `postgres` prefix (`postgresOrderByClause()`) or a PostgreSQL type in their signature.
 public struct RelationalQueryBuilder: Hashable, Sendable, Codable {
     public var root: RelationalConditionGroup
@@ -47,17 +47,20 @@ public struct RelationalQueryBuilder: Hashable, Sendable, Codable {
         self.isSortEnabled = isSortEnabled
     }
 
+    /// It has no conditions, sorts or columns.
     public var isEmpty: Bool { root.items.isEmpty && sort.isEmpty && columns.isEmpty }
 
+    /// The group with this ID, anywhere in the builder (the root’s included).
     public func group(_ id: UUID) -> RelationalConditionGroup? {
         root.group(id)
     }
 
+    /// The condition with this ID, anywhere in the builder.
     public func condition(_ id: UUID) -> RelationalCondition? {
         root.condition(id)
     }
 
-    /// The group holding the item with this ID, and the item's position in it.
+    /// The group holding the item with this ID, and the item’s position in it.
     public func location(of id: UUID) -> (group: UUID, index: Int)? {
         root.location(of: id)
     }
@@ -72,6 +75,7 @@ public struct RelationalQueryBuilder: Hashable, Sendable, Codable {
         insert(.group(RelationalConditionGroup(match: match, items: conditions.map(RelationalConditionItem.condition))), into: groupID, at: index)
     }
 
+    /// Removes the condition or group with this ID, wherever it is.
     public mutating func remove(_ id: UUID) {
         _ = root.removeItem(id)
     }
@@ -81,17 +85,19 @@ public struct RelationalQueryBuilder: Hashable, Sendable, Codable {
         moveItem(id, to: groupID, at: index)
     }
 
+    /// Changes the condition with this ID in place.
     public mutating func updateCondition(_ id: UUID, _ change: (inout RelationalCondition) -> Void) {
         root.updateCondition(id, change)
     }
 
+    /// Changes the group with this ID in place.
     public mutating func updateGroup(_ id: UUID, _ change: (inout RelationalConditionGroup) -> Void) {
         root.updateGroup(id, change)
     }
 
     /// A column (and a value from a cell, when one was dragged) dropped onto a condition: the condition takes the
-    /// column, and the value when it has none yet. A custom row becomes "equals", and so does an operator the column's
-    /// category can't take (`@>` but for JSON, arrays and ranges; `?` but for JSON; IS TRUE but for booleans).
+    /// column, and the value when it has none yet. A custom row becomes "equals", and so does an operator the column’s
+    /// category can’t take (`@>` but for JSON, arrays and ranges; `?` but for JSON; IS TRUE but for booleans).
     public mutating func dropColumn(_ column: String, value: String?, category: RelationalValueCategory?, onto conditionID: UUID) {
         drop(column: column, value: value, category: category, onto: conditionID)
     }
@@ -199,7 +205,7 @@ public struct RelationalQueryBuilder: Hashable, Sendable, Codable {
 
 /// A group of conditions, matching all, any or none of them.
 public struct RelationalConditionGroup: Hashable, Sendable, Codable, Identifiable {
-    /// How a group's items combine.
+    /// How a group’s items combine.
     public enum Match: String, Hashable, Sendable, Codable, CaseIterable {
         /// AND
         case all
@@ -234,6 +240,7 @@ public enum RelationalConditionItem: Hashable, Sendable, Codable, Identifiable {
         }
     }
 
+    /// Whether the condition or group is switched on.
     public var isEnabled: Bool {
         switch self {
         case .condition(let condition): condition.isEnabled
@@ -241,16 +248,18 @@ public enum RelationalConditionItem: Hashable, Sendable, Codable, Identifiable {
         }
     }
 
+    /// The condition, when it’s one.
     public var condition: RelationalCondition? {
         if case .condition(let condition) = self { condition } else { nil }
     }
 
+    /// The group, when it’s one.
     public var group: RelationalConditionGroup? {
         if case .group(let group) = self { group } else { nil }
     }
 }
 
-/// The comparisons a condition makes. The raw values are what saved builders store (PostgreSQL's operators first had
+/// The comparisons a condition makes. The raw values are what saved builders store (PostgreSQL’s operators first had
 /// them); each dialect offers the ones it can write (`RelationalQueryWriting.conditionOperators`).
 public enum RelationalConditionOperator: String, Hashable, Sendable, Codable, CaseIterable {
     case equals = "="
@@ -261,14 +270,14 @@ public enum RelationalConditionOperator: String, Hashable, Sendable, Codable, Ca
     case greaterOrEqual = ">="
     case like = "LIKE"
     case notLike = "NOT LIKE"
-    /// LIKE ignoring case (PostgreSQL's ILIKE).
+    /// LIKE ignoring case (PostgreSQL’s ILIKE).
     case iLike = "ILIKE"
     case notILike = "NOT ILIKE"
     /// Contains, starts with, ends with: LIKE with the value escaped and wrapped in `%`.
     case contains
     case startsWith
     case endsWith
-    /// A regular expression match (PostgreSQL's `~`), and one ignoring case (`~*`).
+    /// A regular expression match (PostgreSQL’s `~`), and one ignoring case (`~*`).
     case matchesRegex = "~"
     case matchesRegexIgnoringCase = "~*"
     case isIn = "IN"
@@ -279,9 +288,9 @@ public enum RelationalConditionOperator: String, Hashable, Sendable, Codable, Ca
     case isNotNull = "IS NOT NULL"
     case isTrue = "IS TRUE"
     case isFalse = "IS FALSE"
-    /// JSON and arrays: contains this value (PostgreSQL's `@>`).
+    /// JSON and arrays: contains this value (PostgreSQL’s `@>`).
     case containsValue = "@>"
-    /// JSON: has this key (PostgreSQL's `?`).
+    /// JSON: has this key (PostgreSQL’s `?`).
     case hasKey = "?"
     /// Written as typed, from the filter bar: `values[0]` holds the SQL.
     case custom
@@ -352,7 +361,7 @@ public struct RelationalCondition: Hashable, Sendable, Codable, Identifiable {
 /// A column (or expression) to sort by.
 public struct RelationalSortColumn: Hashable, Sendable, Codable, Identifiable {
     public var id: UUID
-    /// A column's name, or with `isExpression` the SQL to sort by.
+    /// A column’s name, or with `isExpression` the SQL to sort by.
     public var column: String
     public var ascending: Bool
     /// NULLS FIRST / NULLS LAST, nil for the default.

@@ -1,6 +1,6 @@
 import Foundation
 
-/// T-SQL for table tabs, the query builder, row editing and plans: OFFSET/FETCH pages, the builder's clauses written and
+/// T-SQL for table tabs, the query builder, row editing and plans: OFFSET/FETCH pages, the builder’s clauses written and
 /// read back, row changes with OUTPUT, and showplan XML read into plans.
 extension SQLServerDialect {
     public var conditionOperators: [RelationalConditionOperator] {

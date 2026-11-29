@@ -2,15 +2,15 @@ import Foundation
 import Testing
 @testable import PuggleDBKit
 
-/// How a run's events become results: the collector, the `execute` and `stream` conveniences every kind gets, and the
-/// session's pooled runs.
+/// How a run’s events become results: the collector, the `execute` and `stream` conveniences every kind gets, and the
+/// session’s pooled runs.
 @Suite("Relational runs", .timeLimit(.minutes(1)))
 struct RelationalRunTests {
     private static let ids = Scripted.resultSet(["id"], [["1"], ["2"]], types: [RelationalTestTypes.int])
 
     // MARK: The collector
 
-    @Test("Result sets, counts and messages gather in server order, with the run's state beside them: catches a count or a message lost between result sets")
+    @Test("Result sets, counts and messages gather in server order, with the run’s state beside them: catches a count or a message lost between result sets")
     func collectsInOrder() {
         var collector = RelationalResultCollector(clock: nil)
         let events: [RelationalEvent] = Self.ids + [.message(Scripted.info("Done.")), Scripted.affected(3), .returnStatus(2),
@@ -49,7 +49,7 @@ struct RelationalRunTests {
 
     // MARK: Conveniences
 
-    @Test("execute gathers the whole run, then throws its first error as a server error: catches a batch's later results run but an error hidden")
+    @Test("execute gathers the whole run, then throws its first error as a server error: catches a batch’s later results run but an error hidden")
     func executeThrowsFirstError() async throws {
         let session = ScriptedRelationalSession { _, _, _ in
             Self.ids + [.message(Scripted.error("Invalid object name 'nope'.", number: 208, line: 2))] + [Scripted.affected(1)]
@@ -70,7 +70,7 @@ struct RelationalRunTests {
         #expect(try await connection.query("SELECT id FROM t").rows.count == 2)
     }
 
-    @Test("stream hands over the first result set's rows in batches and returns its summary: catches a short last batch dropped, or a second result set mixed in")
+    @Test("stream hands over the first result set’s rows in batches and returns its summary: catches a short last batch dropped, or a second result set mixed in")
     func streamBatches() async throws {
         let rows: [RelationalRow] = (1...5).map { [String($0)] }
         let connection = ScriptedRelationalConnection(database: "shop") { _, _, _ in
@@ -85,7 +85,7 @@ struct RelationalRunTests {
         #expect(batches.value == [[["1"], ["2"]], [["3"], ["4"]], [["5"]]])
     }
 
-    @Test("stream ends with the server's error: catches an export that finishes quietly after a failed query")
+    @Test("stream ends with the server’s error: catches an export that finishes quietly after a failed query")
     func streamError() async throws {
         let connection = ScriptedRelationalConnection(database: "shop") { _, _, _ in [.message(Scripted.error("Conversion failed."))] }
         await #expect(throws: RelationalStatementError.self) {
@@ -93,7 +93,7 @@ struct RelationalRunTests {
         }
     }
 
-    @Test("A session's pooled run streams the connection's events, and a lost connection ends it with the error: catches events swallowed by the pool")
+    @Test("A session’s pooled run streams the connection’s events, and a lost connection ends it with the error: catches events swallowed by the pool")
     func sessionRun() async throws {
         let session = ScriptedRelationalSession { sql, _, _ in
             guard sql != "fail" else { throw DatabaseError.connection(message: "The connection was lost.") }
@@ -119,7 +119,7 @@ struct RelationalRunTests {
         #expect(results[0].truncatedCells == [RelationalCellIndex(row: 0, column: 0)])
     }
 
-    @Test("Transaction events change the connection's status, and a closed connection refuses runs: catches a console that thinks a transaction is still open")
+    @Test("Transaction events change the connection’s status, and a closed connection refuses runs: catches a console that thinks a transaction is still open")
     func scriptedState() async throws {
         let connection = ScriptedRelationalConnection(database: "shop") { sql, _, _ in
             [.transactionStatus(sql == "BEGIN TRANSACTION" ? .inTransaction : .idle)]

@@ -2,7 +2,7 @@ import Foundation
 
 /// Rows written out for the pasteboard.
 ///
-/// CSV, TSV, JSON, Markdown and HTML are `RelationalRowsText`'s, with each column's kind read from its PostgreSQL type.
+/// CSV, TSV, JSON, Markdown and HTML are `RelationalRowsText`'s, with each column’s kind read from its PostgreSQL type.
 /// SQL is one INSERT per row, numbers and booleans bare and the rest string literals.
 enum PGRowsTextWriter {
     /// What a column's values are, for JSON, SQL and alignment.

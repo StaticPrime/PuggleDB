@@ -5,7 +5,7 @@ import Foundation
 
 /// A relational session with no server behind it: every run is answered by `respond` with the events a server would
 /// send, and every call is recorded. Pooled work and dedicated connections both go to the same responder; the
-/// session's `execute` and `run` are the protocol's own, over `withConnection`.
+/// session’s `execute` and `run` are the protocol’s own, over `withConnection`.
 final class ScriptedRelationalSession: RelationalSession, @unchecked Sendable {
     // Unchecked: `log`, `connections` and `databaseList` are only touched under `lock`.
 
@@ -19,7 +19,7 @@ final class ScriptedRelationalSession: RelationalSession, @unchecked Sendable {
         var isDedicated: Bool
     }
 
-    /// Answers a run: the events the server sends for `sql` in `database`. A throw ends the run's stream with that
+    /// Answers a run: the events the server sends for `sql` in `database`. A throw ends the run’s stream with that
     /// error, as a lost connection or a timeout would.
     typealias Responder = @Sendable (_ sql: String, _ parameters: [RelationalParameter], _ database: String) throws -> [RelationalEvent]
 
@@ -103,7 +103,7 @@ final class ScriptedRelationalSession: RelationalSession, @unchecked Sendable {
 
 /// A connection from a `ScriptedRelationalSession`, or made on its own: runs go to `respond`, and the stream applies the
 /// options as a client does (at most `maxRows` rows of each result set, values cut at `maxValueLength` and marked).
-/// Messages go to the message handler as they're sent, and transaction events update `transactionStatus`.
+/// Messages go to the message handler as they’re sent, and transaction events update `transactionStatus`.
 final class ScriptedRelationalConnection: RelationalConnection, @unchecked Sendable {
     // Unchecked: mutable state is only touched under `lock`.
     typealias Responder = @Sendable (_ sql: String, _ parameters: [RelationalParameter], _ options: RelationalExecuteOptions) throws -> [RelationalEvent]
