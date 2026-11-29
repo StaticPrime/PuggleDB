@@ -26,10 +26,12 @@ enum DebugLaunchOptions {
 
     /// A self-test or a snapshot: no Connection Manager at launch, no splash.
     static var isAutomated: Bool {
-        defaults.bool(forKey: "DBSelfTest") || defaults.bool(forKey: "DBSelfTestPostgres") || defaults.string(forKey: "DBSnapshot") != nil
+        defaults.bool(forKey: "DBSelfTest") || defaults.bool(forKey: "DBSelfTestPostgres") || defaults.bool(forKey: "DBSelfTestRedis")
+            || defaults.string(forKey: "DBSnapshot") != nil
     }
 
-    /// `-DBWindowKind postgresql` (or `mongodb`): the kind of window PuggleDB opens with, whatever was used last.
+    /// `-DBWindowKind postgresql` (or `mongodb`, or `redis`): the kind of window PuggleDB opens with, whatever was used
+    /// last.
     static var windowKind: DatabaseKind? {
         defaults.string(forKey: "DBWindowKind").flatMap { DatabaseKind(rawValue: $0.lowercased()) }
     }
@@ -50,6 +52,22 @@ enum DebugLaunchOptions {
         return defaults.bool(forKey: "DBSelfTest") || (windowKind == .postgreSQL && defaults.string(forKey: "DBConnect") != nil)
     }
 
+    /// The sample Redis connection's port: 56379, or `-DBRedisPort` for a server of one's own.
+    static var sampleRedisPort: Int {
+        let port = defaults.integer(forKey: "DBRedisPort")
+        return port > 0 ? port : 56379
+    }
+
+    /// The sample Redis server (`SampleRedis`) in place of PuggleDB's Redis client: for the main self-test, and for a
+    /// Redis window's sample connections (`-DBWindowKind redis -DBConnect …`). Other sample runs, and the Redis self-test,
+    /// reach the sample Redis connection's server on this Mac.
+    static var usesSampleRedis: Bool {
+        // `-DBLiveRedis YES` keeps PuggleDB's Redis client, for screenshots against a real server (the sample
+        // connection's 127.0.0.1:56379, or `-DBRedisPort`'s).
+        if defaults.bool(forKey: "DBLiveRedis") { return false }
+        return defaults.bool(forKey: "DBSelfTest") || (windowKind == .redis && defaults.string(forKey: "DBConnect") != nil)
+    }
+
     /// A fresh folder for what sample runs keep (downloaded updates), so the real ones are never touched.
     static let sampleStorage = FileManager.default.temporaryDirectory
         .appendingPathComponent("PuggleDB Sample \(UUID().uuidString)", isDirectory: true)
@@ -63,7 +81,8 @@ enum DebugLaunchOptions {
     }()
 
     /// The sample connections, all to the in-memory sample server: one as it is, one read-only (as production should
-    /// be), and one in a folder; then one to PostgreSQL on this Mac (127.0.0.1:55432: a throwaway server in Docker, say).
+    /// be), and one in a folder; then one to PostgreSQL on this Mac (127.0.0.1:55432: a throwaway server in Docker, say)
+    /// and one to Redis on this Mac (127.0.0.1:56379, database 0).
     static func makeSampleAppModel() -> AppModel {
         // `-DBLiveURI mongodb://…`: one connection to a real server instead (a throwaway one in Docker, say), with the
         // sample settings and nothing saved.
@@ -94,11 +113,14 @@ enum DebugLaunchOptions {
             SavedConnection(postgreSQL: PostgresProfile(id: PostgresProfile.ID(UUID()), name: "Pug Shop (PostgreSQL)", color: .blue,
                                                         hosts: [PostgresHost(host: "127.0.0.1", port: samplePostgresPort)], database: "pugshop",
                                                         username: "postgres")),
+            SavedConnection(redis: RedisProfile(id: RedisProfile.ID(UUID()), name: "Pug Cache (Redis)", color: .orange,
+                                                hosts: [RedisHost(host: "127.0.0.1", port: sampleRedisPort)], database: 0)),
         ])
         return AppModel(store: nil, secrets: MemorySecretStore(), connector: connector, defaults: sampleDefaults, initialLibrary: library,
                         queries: sampleQueries(connection: library.connections[0]),
                         postgresConnector: usesSamplePostgres ? SamplePostgres.connector : nil,
-                        postgresCatalog: usesSamplePostgres ? SamplePostgres.catalog : .live)
+                        postgresCatalog: usesSamplePostgres ? SamplePostgres.catalog : .live,
+                        redisConnector: usesSampleRedis ? SampleRedis.connector : nil)
     }
 
     /// A few saved queries and some history on the sample connection, kept in memory only.
@@ -146,7 +168,8 @@ enum DebugLaunchOptions {
     /// `-DBStepInto items` steps the table into a field; `-DBExpand YES` opens the tree's first document;
     /// `-DBSelectRow 2` selects a document; `-DBExplain YES` runs Explain; `-DBManager YES` (or `new`, `paste`,
     /// `editor`, `edit`, `mongodb-paste`; for PostgreSQL `postgres-new`, `postgres-edit` (the sample connection),
-    /// `postgres-string` and `postgres-paste`) shows the Connection Manager on a page; `-DBEditorTab authentication|tls|ssh|proxy|advanced` picks
+    /// `postgres-string` and `postgres-paste`; for Redis `redis-new`, `redis-edit` and `redis-paste`) shows the
+    /// Connection Manager on a page; `-DBEditorTab authentication|tls|ssh|proxy|advanced` picks
     /// the editor's tab (`-DBEditorFill YES` fills in sample SSH and proxy settings, with `-DBEditorKey path` and `-DBEditorPassphrase` for a key,
     /// and in PostgreSQL's editor a second server, certificates and the advanced settings too; `-DBEditorAuth` picks PostgreSQL's sign-in method:
     /// `password`, `none`, `clientCertificate`, `kerberos`, `awsIAM`); `-DBTest YES` runs its Test Connection; `-DBInsert YES`, `-DBEdit YES`, `-DBFieldSheet edit|add|rename`,
@@ -156,7 +179,8 @@ enum DebugLaunchOptions {
     /// `roles`, `role-editor`, `status`, `operations`, `info`, `gridfs`, `export`, `export-csv`, `import`, `paste`,
     /// `stats`, `dbstats`, `jobs` (runs an export and shows Operations), `sql`, `sql-group`, `sql-join`, `schema` (with
     /// `-DBField path`), `compare`, `profiler` or `tasks`. With `-DBWindowKind postgresql` the window is a PostgreSQL
-    /// one, empty; `-DBConnect` connects it to the made-up sample server instead (see `connectSamplePostgres`).
+    /// one, empty; `-DBConnect` connects it to the made-up sample server instead (see `connectSamplePostgres`). With
+    /// `-DBWindowKind redis` it's a Redis one; `-DBConnect` connects it to the sample Redis (see `connectSampleRedis`).
     static func setUp(_ delegate: AppDelegate) {
         guard let app = delegate.app, let front = app.frontmostWindow, let window = front.window else { return }
         if let width = Double(defaults.string(forKey: "DBWindowWidth") ?? ""),
@@ -189,7 +213,20 @@ enum DebugLaunchOptions {
                 if let sample = app.library.connections.first(where: { $0.kind == .postgreSQL }) {
                     ConnectionManager.show(app: app, over: window, startingWith: .edit(sample.id))
                 }
+            case "redis-paste":
+                ConnectionManager.show(app: app, over: window)
+                ConnectionManager.shownState?.choosePasteOrManual(.redis)
+            case "redis-new":
+                ConnectionManager.show(app: app, over: window)
+                ConnectionManager.shownState?.page = .redisEditor(RedisConnectionEditorState(app: app, draft: RedisConnectionDraft(), isNew: true))
+            case "redis-edit", "redis":
+                if let sample = app.library.connections.first(where: { $0.kind == .redis }) {
+                    ConnectionManager.show(app: app, over: window, startingWith: .edit(sample.id))
+                }
             default: ConnectionManager.show(app: app, over: window)
+            }
+            if case .redisEditor(let editor)? = ConnectionManager.shownState?.page, defaults.bool(forKey: "DBTest") {
+                editor.test()
             }
             if case .postgresEditor(let editor)? = ConnectionManager.shownState?.page {
                 setUpPostgresEditor(editor)
@@ -221,6 +258,10 @@ enum DebugLaunchOptions {
         guard let connect = defaults.string(forKey: "DBConnect") else { return }
         if let postgres = front as? PostgresWindowController {
             connectSamplePostgres(connect, in: postgres, app: app)
+            return
+        }
+        if let redis = front as? RedisWindowController {
+            connectSampleRedis(connect, in: redis, app: app)
             return
         }
         guard let controller = front as? MainWindowController else { return }

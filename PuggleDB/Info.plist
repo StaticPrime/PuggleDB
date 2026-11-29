@@ -26,6 +26,17 @@
 				<string>postgres</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Redis Connection String</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>redis</string>
+				<string>rediss</string>
+			</array>
+		</dict>
 	</array>
 	<key>PuggleUpdateURL</key>
 	<string>https://github.com/StaticPrime/PuggleDB/releases/latest/download/update.json</string>

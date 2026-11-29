@@ -187,7 +187,7 @@ private struct OperationRow: View {
                     .foregroundStyle(statusColor)
                     .lineLimit(3)
                     .textSelection(.enabled)
-                if let report = operation.report, !report.issues.isEmpty || report.parts.count > 1 {
+                if let report = operation.report, !report.issues.isEmpty || TransferReportSheet.listsParts(report, unit: operation.unit) {
                     Button(report.issues.isEmpty ? "Show Details…" : "Show \(report.failed + report.skipped > 0 ? "Issues" : "Details")…") {
                         close()
                         TransferReportSheet.show(report, title: operation.title, unit: operation.unit)
@@ -259,9 +259,26 @@ enum OperationsWindow {
     }
 }
 
-/// What a finished job did, in full: its numbers, each collection's, and every issue it kept.
+/// What a finished job did, in full: its numbers, each collection's (or for a copy of Redis keys, how many went each
+/// way), and every issue it kept.
 @MainActor
 enum TransferReportSheet {
+    /// Whether the report lists its parts: a job of several collections or tables, or a copy of Redis keys (whose parts
+    /// say how the keys went: with COPY, whole, or by type).
+    static func listsParts(_ report: TransferReport, unit: OperationUnit) -> Bool {
+        report.parts.count > 1 || (unit == .keys && !report.parts.isEmpty)
+    }
+
+    /// The heading over the parts: what they are for the job's unit.
+    static func partsTitle(_ unit: OperationUnit) -> String {
+        switch unit {
+        case .documents: "Collections"
+        case .rows: "Tables"
+        case .keys: "How the Keys Went"
+        default: "Parts"
+        }
+    }
+
     static func show(_ report: TransferReport, title: String, unit: OperationUnit = .documents) {
         let closer = SheetCloser()
         let host = NSHostingController(rootView: TransferReportView(report: report, title: title, unit: unit, closer: closer))
@@ -290,9 +307,10 @@ private struct TransferReportView: View {
             .padding(16)
             Divider()
             List {
-                if report.parts.count > 1 {
-                    Section(unit == .documents ? "Collections" : "Tables") {
-                        ForEach(Array(report.parts.enumerated()), id: \.offset) { _, part in
+                if TransferReportSheet.listsParts(report, unit: unit) {
+                    Section(TransferReportSheet.partsTitle(unit)) {
+                        ForEach(report.parts.indices.map { "part \($0)" }, id: \.self) { key in
+                            let part = report.parts[Int(key.dropFirst(5)) ?? 0]
                             HStack {
                                 Text(part.name).font(.db(12))
                                 Spacer()
@@ -304,7 +322,8 @@ private struct TransferReportView: View {
                 if !report.issues.isEmpty {
                     Section(report.failed + report.skipped > report.issues.count
                             ? "Issues (the first \(report.issues.count))" : "Issues") {
-                        ForEach(Array(report.issues.enumerated()), id: \.offset) { _, issue in
+                        ForEach(report.issues.indices.map { "issue \($0)" }, id: \.self) { key in
+                            let issue = report.issues[Int(key.dropFirst(6)) ?? 0]
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(issue.location).font(.db(11, .semibold)).foregroundStyle(Theme.textSecondary)
                                 Text(issue.message).font(.db(12)).textSelection(.enabled)
@@ -338,7 +357,7 @@ private struct TransferReportView: View {
 
     private var text: String {
         var lines = [title, OperationsModel.Operation.reportText(report, unit: unit)]
-        for part in report.parts where report.parts.count > 1 { lines.append("\(part.name): \(partText(part))") }
+        for part in report.parts where TransferReportSheet.listsParts(report, unit: unit) { lines.append("\(part.name): \(partText(part))") }
         for issue in report.issues { lines.append("\(issue.location): \(issue.message)") }
         return lines.joined(separator: "\n")
     }

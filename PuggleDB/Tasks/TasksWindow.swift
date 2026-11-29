@@ -4,7 +4,8 @@ import SwiftUI
 
 /// The Tasks window (Window ▸ Tasks, ⌥⌘T): every saved task with what it does, when it runs by itself and how its
 /// last run went, and each task's recent runs. Tasks are saved from the Export, Import, Paste Collections, shell and
-/// Compare screens (Save as Task…).
+/// Compare screens, and from a Redis window's Export Keys…, Import Keys…, Copy Keys To… and Upload Commands… (Save as
+/// Task…); a Redis task can be edited here (Edit…).
 @MainActor
 final class TasksWindowController: NSWindowController {
     private static var shared: TasksWindowController?
@@ -37,6 +38,8 @@ final class TasksWindowState {
     let model: TaskLibraryModel
     var selection: Set<UUID> = []
     var editingSchedule: ScheduleEditorState?
+    /// The Redis task being edited.
+    var editingRedis: RedisTaskEditorState?
     @ObservationIgnored weak var window: NSWindow?
 
     init(model: TaskLibraryModel) {
@@ -83,6 +86,18 @@ final class TasksWindowState {
     func editSchedule() {
         guard let task = selected else { return }
         editingSchedule = ScheduleEditorState(task: task, model: model)
+    }
+
+    /// Whether the selected task is a Redis one, which Edit… changes.
+    var selectedIsRedis: Bool {
+        guard let task = selected else { return false }
+        return RedisTaskEditorState.isRedis(task.job)
+    }
+
+    /// Edit…: the selected Redis task's settings.
+    func editRedisTask() {
+        guard let task = selected else { return }
+        editingRedis = RedisTaskEditorState(task: task, model: model)
     }
 
     /// Lets a script task change data without asking (a task can't ask), or not.
@@ -142,6 +157,13 @@ final class TasksWindowState {
     func connectionName(_ id: ConnectionProfile.ID) -> String {
         model.app?.library.connections.first { $0.id == id }?.name ?? "a deleted connection"
     }
+
+    /// What a task does, in a line; a Redis task names its connections and databases (“Export keys matching user:* from
+    /// Pug Cache db0 as JSON Lines to keys.jsonl”).
+    func summary(_ task: TaskDefinition) -> String {
+        guard RedisTaskEditorState.isRedis(task.job) else { return task.summary }
+        return task.summary { id in model.app?.library.connections.first { $0.id == id }?.displayName }
+    }
 }
 
 private struct TasksView: View {
@@ -161,6 +183,9 @@ private struct TasksView: View {
                 if state.selectedHasPostgresScript {
                     BarButton(symbol: "curlybraces", help: "Edit the script") { state.editScript() }
                 }
+                if state.selectedIsRedis {
+                    BarButton(symbol: "slider.horizontal.3", help: "Edit the task’s keys, connections, file and options") { state.editRedisTask() }
+                }
                 if let allows = state.selectedScriptAllowsChanges {
                     BarButton(symbol: "curlybraces", help: "Edit the script") { state.editScript() }
                     Toggle("Allow changes without asking", isOn: Binding(get: { allows }, set: { _ in state.toggleAllowsChanges() }))
@@ -171,7 +196,7 @@ private struct TasksView: View {
                 BarButton(symbol: "plus.square.on.square", help: "Duplicate", isDisabled: state.selected == nil) { state.duplicate() }
                 BarButton(symbol: "trash", help: "Delete", isDisabled: state.selection.isEmpty) { state.delete() }
                 Spacer()
-                Text("Save a task from the Export, Import, Paste, Dump, Restore, shell or Compare screens.")
+                Text("Save a task from the Export, Import, Copy, Paste, Dump, Restore, Upload, shell or Compare screens.")
                     .font(.db(11)).foregroundStyle(Theme.textTertiary)
             }
             .padding(.horizontal, 12)
@@ -184,7 +209,7 @@ private struct TasksView: View {
             }
             if state.model.library.tasks.isEmpty {
                 EmptyStateView(symbol: "checklist", title: "No Tasks",
-                               message: "Save an export, an import, a copy of collections or tables, a dump, a script or a comparison as a task to run it again, now or on a schedule. Tasks run while PuggleDB is open.")
+                               message: "Save an export, an import, a copy of collections, tables or keys, a dump, a script, an upload of Redis commands or a comparison as a task to run it again, now or on a schedule. Tasks run while PuggleDB is open.")
             } else {
                 VSplitView {
                     taskTable.frame(minHeight: 200, idealHeight: 340)
@@ -194,6 +219,7 @@ private struct TasksView: View {
         }
         .frame(minWidth: 760, minHeight: 420)
         .sheet(item: $state.editingSchedule) { editor in ScheduleEditor(state: editor) { state.editingSchedule = nil } }
+        .sheet(item: $state.editingRedis) { editor in RedisTaskEditor(state: editor) { state.editingRedis = nil } }
     }
 
     /// A date in a table: without its year when it's this year's ("Nov 28, 3:00 AM").
@@ -213,7 +239,7 @@ private struct TasksView: View {
                 }
             }
             .width(min: 140, ideal: 180)
-            TableColumn("What It Does") { task in Text(task.summary).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("What It Does") { task in Text(state.summary(task)).foregroundStyle(Theme.textSecondary).lineLimit(1).help(state.summary(task)) }
                 .width(min: 140, ideal: 200)
             TableColumn("Schedule") { task in
                 Text(task.schedule.map { $0.isEnabled ? $0.summary() : "Off" } ?? "Not scheduled")
@@ -242,6 +268,9 @@ private struct TasksView: View {
             Button("Run Now") { state.selection = ids; state.runSelected() }
             if ids.count == 1 {
                 Button("Schedule…") { state.selection = ids; state.editSchedule() }
+                if let id = ids.first, let task = state.model.library[id], RedisTaskEditorState.isRedis(task.job) {
+                    Button("Edit…") { state.selection = ids; state.editRedisTask() }
+                }
                 Button("Rename…") { state.selection = ids; state.rename() }
                 Button("Duplicate") { state.selection = ids; state.duplicate() }
             }
@@ -265,6 +294,10 @@ private struct TasksView: View {
         case .postgresImport: "square.and.arrow.down"
         case .postgresCopy: "doc.on.doc"
         case .postgresDump: "externaldrive"
+        case .redisExport: "square.and.arrow.up"
+        case .redisImport: "square.and.arrow.down"
+        case .redisCopy: "doc.on.doc"
+        case .redisUpload: "terminal"
         }
     }
 

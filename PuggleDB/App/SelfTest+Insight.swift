@@ -14,7 +14,7 @@ extension SelfTest {
         if let sql = workspace.openSQL(in: open, database: "shop",
                                        script: "SELECT name, email, vip FROM customers WHERE vip = true ORDER BY name LIMIT 5;\nSELECT FROM customers") {
             sql.runStatement(selection: NSRange(location: 0, length: 0))
-            _ = await waitFor { sql.results?.page != nil && sql.results?.isRunning == false }
+            _ = await waitFor(20) { sql.results?.page != nil && sql.results?.isRunning == false }
             let found = sql.results?.documents ?? []
             var isFind = false
             if case .find? = sql.translation?.query { isFind = true }

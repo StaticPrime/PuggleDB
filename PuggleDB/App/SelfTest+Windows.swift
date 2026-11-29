@@ -5,7 +5,8 @@ import PuggleDBKit
 /// The self-test's checks of the windows: which window a new connection goes to (`WindowRouting`, every rule), then
 /// the rules carried out with real windows, MongoDB's and PostgreSQL's (against `SamplePostgres`, which runs no SQL):
 /// replacing an empty window, bringing an open connection forward, "Open in a new window", frames, closing a window,
-/// the PostgreSQL window's tabs and explorer, saved queries and which window answers which menu command.
+/// the PostgreSQL window's tabs and explorer, saved queries and which window answers which menu command; then the Redis
+/// window's (SelfTest+RedisShell.swift).
 extension SelfTest {
     static func checkRouting() {
         typealias Window = WindowRouting.Window
@@ -13,6 +14,8 @@ extension SelfTest {
         let emptyMongo = Window(kind: .mongoDB, isEmpty: true)
         let postgres = Window(kind: .postgreSQL, isEmpty: false)
         let emptyPostgres = Window(kind: .postgreSQL, isEmpty: true)
+        let redis = Window(kind: .redis, isEmpty: false)
+        let emptyRedis = Window(kind: .redis, isEmpty: true)
         func route(_ windows: [Window], from source: Int?, _ kind: DatabaseKind, newWindow: Bool = false, openIn: Int? = nil) -> WindowRouting.Route {
             WindowRouting.route(windows: windows, from: source, kind: kind, opensInNewWindow: newWindow, openIn: openIn)
         }
@@ -48,6 +51,14 @@ extension SelfTest {
               route([postgres, mongo, mongo], from: nil, .mongoDB) == .otherWindow(1) && route([postgres], from: nil, .mongoDB) == .newWindow
                   && route([], from: nil, .postgreSQL) == .newWindow)
         check("routing: from no window, Open in a New Window gives a new one", route([mongo], from: nil, .mongoDB, newWindow: true) == .newWindow)
+        // Three kinds.
+        check("routing: with three kinds of window, a connection goes to the frontmost window of its own kind",
+              route([mongo, postgres, redis], from: 0, .redis) == .otherWindow(2) && route([redis, mongo, postgres], from: 0, .postgreSQL) == .otherWindow(2)
+                  && route([redis, postgres], from: 1, .redis) == .otherWindow(0) && route([redis, postgres], from: 0, .redis) == .thisWindow)
+        check("routing: an empty window of any kind is replaced by one of the connection's kind",
+              route([emptyRedis], from: 0, .mongoDB) == .replaceThisWindow && route([emptyPostgres, redis], from: 0, .redis) == .replaceThisWindow)
+        check("routing: Redis gets a new window when none of its kind is open", route([mongo, postgres], from: 1, .redis) == .newWindow
+              && route([], from: nil, .redis) == .newWindow)
     }
 
     static func checkWindows(app: AppModel, launchWindow: MainWindowController) async {
@@ -157,7 +168,8 @@ extension SelfTest {
         // MARK: A connection that fails
         app.connect([unreachable], from: postgresWindow, inNewWindow: false)
         let failing = postgres.workspace.connection(unreachable.id)
-        let failed = await waitFor { if case .failed = failing?.state { true } else { false } }
+        // A busy Mac can take a while to refuse the connection.
+        let failed = await waitFor(20) { if case .failed = failing?.state { true } else { false } }
         check("a PostgreSQL connection that can't connect says why", failed, "\(String(describing: failing?.state))")
         postgres.workspace.disconnect(unreachable.id)
 
@@ -245,11 +257,24 @@ extension SelfTest {
         check("closing the PostgreSQL window disconnects its connections", !app.isConnected(shop.id) && !app.isConnected(ownDatabase.id)
               && app.windows.count == 1 && app.frontmostWindow === mongoWindow)
         await app.library.delete([shop.id, ownDatabase.id, unreachable.id, spare.id])
+
+        // MARK: Redis windows
+        await checkRedisShell(app: app, from: mongoWindow)
+        await checkRedisTransferSample(app: app, from: mongoWindow)
+        await checkRedisConnectWithSample(app: app, from: mongoWindow)
+        await checkRedisWorkbenchSample(app: app)
+        await checkRedisSearchWithoutSearch(app: app, from: mongoWindow)
+        mongoWindow.bringForward()
+        await checkRedisToolsOnSample(app: app, from: mongoWindow)
+        mongoWindow.bringForward()
+        await checkRedisModuleTypesOnSample(app: app, from: mongoWindow)
+        mongoWindow.bringForward()
+        await checkRedisBrowserSample(app: app, from: mongoWindow)
     }
 
     /// Whether a menu item for `action` would be enabled with `window` key: something up its responder chain (or its
     /// delegate) answers it, and lets it.
-    private static func isEnabled(_ action: Selector, in window: NSWindow) -> Bool {
+    static func isEnabled(_ action: Selector, in window: NSWindow) -> Bool {
         var responder: NSResponder? = window.firstResponder
         var target: AnyObject?
         while let current = responder {

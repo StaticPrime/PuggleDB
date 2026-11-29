@@ -3,18 +3,22 @@ import PuggleDBKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-// What every connection editor is made of, whatever the kind of database: the header and the footer, the form's rows
-// and notes, From URI / To URI, the SSH and Proxy tabs, and Test Connection's sheet.
+// What every connection editor is made of, whatever the kind of database: the header (with the connection's tags) and
+// the footer, the form's rows and notes, From URI / To URI, the SSH and Proxy tabs, and Test Connection's sheet.
 
 // MARK: - Header and footer
 
-/// The top of a connection editor: its title, the connection's name and color, and the folder it's in.
+/// The top of a connection editor: its title, the connection's name and color, the folder it's in, and its tags.
 struct ConnectionEditorHeader: View {
     let title: String
     @Binding var name: String
     @Binding var color: ConnectionColor
     @Binding var folderID: UUID?
     let folders: [ConnectionFolder]
+    /// The connection's tags, when the editor shows them.
+    var tags: Binding<[ConnectionTag]>?
+    /// Tags the library's other connections have, offered to add.
+    var tagSuggestions: [ConnectionTag] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -37,9 +41,303 @@ struct ConnectionEditorHeader: View {
                 .fixedSize()
                 Spacer()
             }
+            if let tags {
+                HStack(alignment: .top, spacing: 10) {
+                    Text("Tags:").font(.db(12.5)).frame(width: 60, alignment: .trailing).padding(.top, 3)
+                    TagsEditor(tags: tags, suggestions: tagSuggestions)
+                }
+            }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
+    }
+}
+
+// MARK: - Tags
+
+/// Reads a tag typed as “key: value” by the rules every connection's tags follow: a key of at most 64 characters and a
+/// value of at most 128, both of letters, digits, spaces and `- _ . + @ :` (the key without the colon), in lower case,
+/// and at most one tag with each key on a connection.
+enum ConnectionTagInput {
+    /// Why typed text isn't a tag, in a sentence.
+    struct Problem: Error, Equatable {
+        let message: String
+    }
+
+    /// What a key and a value may hold besides letters and digits.
+    static let punctuation: Set<Character> = [" ", "-", "_", ".", "+", "@", ":"]
+
+    /// Keys the tags editor offers to start a tag with.
+    static let commonKeys = ["env", "team", "owner", "app", "region"]
+
+    /// The tag `text` makes (“Env: Production ” is env: production), or why it can't be one, given the connection's
+    /// other tags.
+    static func tag(from text: String, besides tags: [ConnectionTag]) -> Result<ConnectionTag, Problem> {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .failure(Problem(message: "Type a tag as a key and a value, like env: production.")) }
+        guard let colon = trimmed.firstIndex(of: ":") else {
+            return .failure(Problem(message: "Type a tag as a key and a value with a colon between them, like env: production."))
+        }
+        let key = trimmed[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+        let value = trimmed[trimmed.index(after: colon)...].trimmingCharacters(in: .whitespaces).lowercased()
+        guard !key.isEmpty else { return .failure(Problem(message: "A tag needs a key before its colon: env, in env: production.")) }
+        guard !value.isEmpty else { return .failure(Problem(message: "A tag needs a value after its colon: production, in env: production.")) }
+        guard key.count <= ConnectionTag.maxKeyLength else {
+            return .failure(Problem(message: "A tag’s key is at most \(ConnectionTag.maxKeyLength) characters; this one has \(key.count)."))
+        }
+        guard value.count <= ConnectionTag.maxValueLength else {
+            return .failure(Problem(message: "A tag’s value is at most \(ConnectionTag.maxValueLength) characters; this one has \(value.count)."))
+        }
+        if let character = (key + value).first(where: { !($0.isLetter || $0.isNumber || punctuation.contains($0)) }) {
+            return .failure(Problem(message: "A tag can’t hold “\(character)”: use letters, digits, spaces and - _ . + @ :."))
+        }
+        if let existing = tags.first(where: { $0.key == key }) {
+            return .failure(Problem(message: "This connection is tagged \(existing) already. Remove that tag to give \(key) another value."))
+        }
+        return .success(ConnectionTag(key: key, value: value))
+    }
+
+    /// The tags the library's other connections have and this one doesn't, each once, in order.
+    static func suggestions(from connections: [SavedConnection], excluding id: ConnectionProfile.ID) -> [ConnectionTag] {
+        Array(Set(connections.filter { $0.id != id }.flatMap(\.tags))).sorted()
+    }
+}
+
+/// A connection's tags as capsules, each with a button that removes it, and a field to add one: “env: production”, then
+/// Return. Text is lower-cased as it's typed. The tag button offers the tags other connections have, and keys to start
+/// one with.
+struct TagsEditor: View {
+    @Binding var tags: [ConnectionTag]
+    /// Tags the library's other connections have.
+    let suggestions: [ConnectionTag]
+    @State private var text = ""
+    @State private var problem: String?
+    /// Changed to put the keyboard in the field.
+    @State private var focusRequest = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            FlowLayout(spacing: 5, lineSpacing: 5) {
+                ForEach(tags, id: \.self) { tag in
+                    TagCapsule(tag: tag) { remove(tag) }
+                }
+                InlineEntryField(text: $text, placeholder: tags.isEmpty ? "Add a tag, like env: production" : "Add a tag", focusRequest: focusRequest, submit: add)
+                    .frame(width: tags.isEmpty ? 200 : 120)
+                    .onChange(of: text) { _, _ in problem = nil }
+                if !offeredTags.isEmpty || !offeredKeys.isEmpty {
+                    suggestionMenu
+                }
+            }
+            if let problem {
+                Text(problem).font(.db(11)).foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// Other connections' tags this one could have: none whose key it has already.
+    private var offeredTags: [ConnectionTag] {
+        suggestions.filter { suggestion in !tags.contains { $0.key == suggestion.key } }
+    }
+
+    /// Common keys this connection has no tag for, and no other connection's tags offer.
+    private var offeredKeys: [String] {
+        ConnectionTagInput.commonKeys.filter { key in !tags.contains { $0.key == key } && !offeredTags.contains { $0.key == key } }
+    }
+
+    private var suggestionMenu: some View {
+        Menu {
+            if !offeredTags.isEmpty {
+                Section("On Other Connections") {
+                    ForEach(offeredTags, id: \.self) { tag in
+                        Button(tag.description) { insert(tag) }
+                    }
+                }
+            }
+            if !offeredKeys.isEmpty {
+                Section("Start a Tag") {
+                    ForEach(offeredKeys, id: \.self) { key in
+                        Button("\(key): …") {
+                            text = key + ": "
+                            focusRequest += 1
+                        }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "tag")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Add a tag another connection has, or start one")
+        .accessibilityLabel("Suggested tags")
+    }
+
+    /// Adds the typed tag, or says why it can't be one.
+    private func add() {
+        switch ConnectionTagInput.tag(from: text, besides: tags) {
+        case .success(let tag):
+            insert(tag)
+            text = ""
+        case .failure(let failure):
+            // Return in an empty field does nothing.
+            problem = text.trimmingCharacters(in: .whitespaces).isEmpty ? nil : failure.message
+        }
+    }
+
+    private func insert(_ tag: ConnectionTag) {
+        guard !tags.contains(where: { $0.key == tag.key }) else { return }
+        tags.append(tag)
+        problem = nil
+    }
+
+    private func remove(_ tag: ConnectionTag) {
+        tags.removeAll { $0 == tag }
+    }
+}
+
+/// A tag as a small capsule, “env: production”, with a button that removes it when `remove` is given.
+struct TagCapsule: View {
+    let tag: ConnectionTag
+    var fontSize: CGFloat = 11
+    var remove: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            (Text(tag.key + ": ").foregroundStyle(Theme.onFieldChip.opacity(0.75)) + Text(tag.value).foregroundStyle(Theme.onFieldChip))
+                .font(.db(fontSize))
+                .lineLimit(1)
+            if let remove {
+                Button(action: remove) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: fontSize - 4, weight: .bold))
+                        .foregroundStyle(Theme.onFieldChip.opacity(0.8))
+                        .frame(width: 12, height: 12)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Remove this tag")
+                .accessibilityLabel("Remove the tag \(tag.description)")
+            }
+        }
+        .padding(.leading, 7)
+        .padding(.trailing, remove == nil ? 7 : 4)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(Theme.fieldChip))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Tag \(tag.description)")
+    }
+}
+
+/// Lays its views out in rows, left to right, starting a new row when one is full, each view centered in its row:
+/// tags, say.
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 5
+    var lineSpacing: CGFloat = 5
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let lines = lines(for: proposal.width ?? .infinity, subviews: subviews)
+        let width = lines.map { line in line.reduce(0) { $0 + $1.size.width } + spacing * CGFloat(max(line.count - 1, 0)) }.max() ?? 0
+        let height = lines.reduce(0) { $0 + ($1.map(\.size.height).max() ?? 0) } + lineSpacing * CGFloat(max(lines.count - 1, 0))
+        return CGSize(width: proposal.width.map { min($0, width) } ?? width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for line in lines(for: bounds.width, subviews: subviews) {
+            let height = line.map(\.size.height).max() ?? 0
+            var x = bounds.minX
+            for item in line {
+                subviews[item.index].place(at: CGPoint(x: x, y: y + (height - item.size.height) / 2), proposal: ProposedViewSize(item.size))
+                x += item.size.width + spacing
+            }
+            y += height + lineSpacing
+        }
+    }
+
+    /// The views in rows no wider than `width` (a view wider than that has a row of its own).
+    private func lines(for width: CGFloat, subviews: Subviews) -> [[(index: Int, size: CGSize)]] {
+        var lines: [[(index: Int, size: CGSize)]] = [[]]
+        var x: CGFloat = 0
+        for (index, view) in subviews.enumerated() {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width {
+                lines.append([])
+                x = 0
+            }
+            lines[lines.count - 1].append((index, size))
+            x += size.width + spacing
+        }
+        return lines.filter { !$0.isEmpty }
+    }
+}
+
+/// A small text field whose Return adds what's typed (a tag, a key delimiter) rather than pressing the sheet's default
+/// button, with what's typed lower-cased as it's typed when `lowercases` is set.
+struct InlineEntryField: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    /// What VoiceOver calls the field.
+    var accessibilityName = "Add a tag"
+    var lowercases = true
+    /// Changed to put the keyboard in the field.
+    var focusRequest = 0
+    let submit: () -> Void
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField(string: text)
+        field.placeholderString = placeholder
+        field.font = .systemFont(ofSize: 12)
+        field.controlSize = .small
+        field.bezelStyle = .roundedBezel
+        field.lineBreakMode = .byTruncatingTail
+        field.cell?.isScrollable = true
+        field.delegate = context.coordinator
+        field.setAccessibilityLabel(accessibilityName)
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if field.stringValue != text { field.stringValue = text }
+        field.placeholderString = placeholder
+        if context.coordinator.focusRequest != focusRequest {
+            context.coordinator.focusRequest = focusRequest
+            DispatchQueue.main.async {
+                guard let window = field.window else { return }
+                window.makeFirstResponder(field)
+                field.currentEditor()?.selectedRange = NSRange(location: field.stringValue.utf16.count, length: 0)
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: InlineEntryField
+        var focusRequest: Int
+
+        init(_ parent: InlineEntryField) {
+            self.parent = parent
+            focusRequest = parent.focusRequest
+        }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            let typed = parent.lowercases ? field.stringValue.lowercased() : field.stringValue
+            if typed != field.stringValue {
+                let selection = field.currentEditor()?.selectedRange
+                field.stringValue = typed
+                if let selection { field.currentEditor()?.selectedRange = selection }
+            }
+            parent.text = typed
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+            parent.text = parent.lowercases ? textView.string.lowercased() : textView.string
+            parent.submit()
+            return true
+        }
     }
 }
 
@@ -454,6 +752,8 @@ struct ConnectionTestSheet: View {
     let failure: String?
     let stop: () -> Void
     let done: () -> Void
+    /// What the editor adds under the steps (a Redis test that found a sentinel offers to switch to Sentinel).
+    var accessory: AnyView?
     @State private var showsDetails = true
 
     var body: some View {
@@ -507,6 +807,9 @@ struct ConnectionTestSheet: View {
             }
             if let failure {
                 Text(failure).font(.db(12)).foregroundStyle(Theme.danger).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            if let accessory {
+                accessory
             }
             HStack {
                 Button(showsDetails ? "Hide Details" : "Show Details") { showsDetails.toggle() }

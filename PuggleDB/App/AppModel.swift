@@ -12,6 +12,8 @@ final class AppModel {
     let postgresConnector: any PostgresConnector
     /// What the PostgreSQL explorer reads from a server's catalog.
     let postgresCatalog: PostgresExplorerCatalog
+    /// Redis servers: PuggleDB's own client.
+    let redisConnector: any RedisConnector
     let settings: AppSettings
     /// The database windows, each with its connections and tabs, the one in front first. They open, come forward and
     /// close through `AppModel+Windows`, which decides where a new connection goes.
@@ -25,11 +27,13 @@ final class AppModel {
 
     init(store: ConnectionLibraryStore?, secrets: any SecretStore, connector: any MongoConnector, defaults: UserDefaults,
          initialLibrary: ConnectionLibrary = ConnectionLibrary(), queries: QueryLibraryModel? = nil, tasks: TaskLibraryModel? = nil,
-         postgresConnector: (any PostgresConnector)? = nil, postgresCatalog: PostgresExplorerCatalog = .live) {
+         postgresConnector: (any PostgresConnector)? = nil, postgresCatalog: PostgresExplorerCatalog = .live,
+         redisConnector: (any RedisConnector)? = nil) {
         library = LibraryModel(store: store, secrets: secrets, initial: initialLibrary)
         self.connector = connector
         self.postgresConnector = postgresConnector ?? AppModel.livePostgresConnector()
         self.postgresCatalog = postgresCatalog
+        self.redisConnector = redisConnector ?? AppModel.liveRedisConnector()
         settings = AppSettings(defaults: defaults)
         self.queries = queries ?? QueryLibraryModel(libraryStore: nil, historyStore: nil)
         self.tasks = tasks ?? TaskLibraryModel(store: nil)
@@ -59,6 +63,11 @@ final class AppModel {
     /// PostgreSQL over the network, with the app's known SSH hosts.
     static func livePostgresConnector() -> any PostgresConnector {
         PostgresClientConnector(appVersion: AboutView.shortVersion, sshHostKeys: KnownHosts.shared)
+    }
+
+    /// Redis over the network, with the app's known SSH hosts.
+    static func liveRedisConnector() -> any RedisConnector {
+        RedisClientConnector(appVersion: AboutView.shortVersion, sshHostKeys: KnownHosts.shared)
     }
 
     /// The real servers: MongoDB over the network, with the system's DNS for `mongodb+srv` connections.

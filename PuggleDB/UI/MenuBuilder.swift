@@ -4,12 +4,17 @@ import PuggleDBKit
 /// Builds the menu bar: PuggleDB, File, Edit, View, Connection, Collection, Document, Query, Window and Help.
 /// Commands travel the responder chain: the results views answer the editing ones (Copy Value, Delete…), and the key
 /// window answers the rest, acting on the selected tab or what its sidebar has selected. A MongoDB window
-/// (`MainWindowController`) and a PostgreSQL one (`PostgresWindowController`) answer the commands they share under
-/// the same selectors (`DatabaseWindowController` has the ones every window has); a command only one kind answers is
-/// disabled in the other's windows.
+/// (`MainWindowController`), a PostgreSQL one (`PostgresWindowController`) and a Redis one (`RedisWindowController`)
+/// answer the commands they share under the same selectors (`DatabaseWindowController` has the ones every window has),
+/// so one item serves every kind; the menu bar follows the window in front (`follow`), hiding the other kinds' commands
+/// and naming the rest in its words (a Redis window's Collection and Document menus are its Key and Value menus).
+///
+/// Every key equivalent is the menu bar's only one: a hidden item still answers its key equivalent, so two items may
+/// never share one, even when they never show together.
 enum MenuBuilder {
     typealias W = MainWindowController
     typealias P = PostgresWindowController
+    typealias R = RedisWindowController
 
     static func item(_ title: String, _ action: Selector?, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command,
                      symbol: String? = nil) -> NSMenuItem {
@@ -26,7 +31,7 @@ enum MenuBuilder {
         main.addItem(appItem)
         let menus: [(String, [NSMenuItem])] = [
             ("File", fileItems()), ("Edit", editItems()), ("View", viewItems()), ("Connection", connectionItems()),
-            ("Collection", collectionItems()), ("Document", documentItems()), ("Query", queryItems()),
+            ("Collection", collectionItems()), ("Document", documentItems()), ("Query", queryItems()), ("Tools", redisToolItems()),
         ]
         for (title, items) in menus {
             let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
@@ -46,6 +51,7 @@ enum MenuBuilder {
         helpItem.submenu = helpMenu
         main.addItem(helpItem)
         NSApp.helpMenu = helpMenu
+        rememberCanonicalTitles(in: main)
         return main
     }
 
@@ -100,6 +106,12 @@ enum MenuBuilder {
             item("Export…", #selector(W.exportDocuments(_:)), "x", [.command, .shift]),
             item("Dump to SQL File…", #selector(P.dumpToSQLFile(_:))),
             item("Restore from SQL File…", #selector(P.restoreSQLFile(_:))),
+            // Redis's (Import… and Export… are its Import Keys… and Export Keys…).
+            item("Upload Commands…", #selector(R.uploadCommands(_:))),
+            item("Copy Keys To…", #selector(R.copyKeysTo(_:))),
+            .separator(),
+            item("Import Redis Connections…", #selector(R.importRedisConnections(_:))),
+            item("Export Redis Connections…", #selector(R.exportRedisConnections(_:))),
             .separator(),
             item("Close Tab", #selector(W.closeTab(_:)), "w"),
             item("Close Window", #selector(NSWindow.performClose(_:)), "w", [.command, .shift]),
@@ -148,6 +160,15 @@ enum MenuBuilder {
             .separator(),
             item("Show Visual Query Builder", #selector(W.toggleQueryBuilder(_:)), "b"),
             sidebar,
+            // A Redis window's drawer and inspector.
+            .separator(),
+            item("Show CLI", #selector(R.toggleCLI(_:)), "l", [.command, .option], symbol: RedisDrawerModel.Panel.cli.symbol),
+            item("Clear CLI", #selector(R.clearCLI(_:))),
+            item("Show Command Helper", #selector(R.toggleCommandHelper(_:)), symbol: RedisDrawerModel.Panel.commandHelper.symbol),
+            item("Show Profiler", #selector(R.toggleProfiler(_:)), symbol: RedisDrawerModel.Panel.profiler.symbol),
+            item("Show Tips", #selector(R.toggleTips(_:)), "0", [.command, .option], symbol: RedisInspectorModel.Pane.tips.symbol),
+            item("Show Tutorials", #selector(R.toggleTutorials(_:)), symbol: RedisInspectorModel.Pane.tutorials.symbol),
+            overviewUpdatesItem(),
             .separator(),
             // ⇧⌘[ arrives as "{", so the shortcut is bound to the braces.
             item("Show Previous Tab", #selector(W.showPreviousTab(_:)), "{"),
@@ -163,12 +184,19 @@ enum MenuBuilder {
             item("Edit Connection…", #selector(W.editSelectedConnection(_:))),
             item("Disconnect", #selector(W.disconnectSelected(_:)), "d", [.control, .option]),
             item("Refresh Connection", #selector(W.refreshTree(_:))),
+            switchDatabaseItem(),
+            // Redis's tabs (New Workbench is File ▸ New Console's place).
+            .separator(),
+            item("Open Browser", #selector(R.openBrowser(_:)), "b", [.command, .option], symbol: RedisTab.Category.browser.symbol),
+            item("Search Indexes", #selector(R.showSearchIndexes(_:)), "f", [.command, .shift], symbol: RedisTab.Category.search.symbol),
+            item("New Search Index…", #selector(R.newSearchIndex(_:))),
             .separator(),
             item("Add Database…", #selector(W.addDatabase(_:))),
             item("Drop Database…", #selector(W.dropDatabase(_:))),
             // PostgreSQL's schemas.
             item("New Schema…", #selector(P.newSchema(_:))),
             item("Drop Schema…", #selector(P.dropSchema(_:))),
+            item("Flush Database…", #selector(R.flushDatabase(_:))),
             .separator(),
             item("Server Status", #selector(W.showServerStatus(_:)), "s", [.command, .option]),
             item("Current Operations", #selector(W.showCurrentOperations(_:))),
@@ -181,6 +209,13 @@ enum MenuBuilder {
             item("Privileges", #selector(P.showPrivileges(_:))),
             item("Database Statistics", #selector(W.showDatabaseStatistics(_:))),
             item("Table Health", #selector(P.showTableHealth(_:))),
+            // Redis's tools (Query Profiler is its Profiler).
+            item("Database Analysis", #selector(R.showDatabaseAnalysis(_:)), symbol: RedisTab.Category.analysis.symbol),
+            item("Slow Log", #selector(R.showSlowLog(_:)), symbol: RedisTab.Category.slowLog.symbol),
+            item("Pub/Sub", #selector(R.showPubSub(_:)), symbol: RedisTab.Category.pubSub.symbol),
+            item("Cluster Details", #selector(R.showClusterDetails(_:)), symbol: RedisTab.Category.cluster.symbol),
+            item("Clients", #selector(R.showClients(_:)), symbol: RedisTab.Category.clients.symbol),
+            item("Server Configuration", #selector(R.showServerConfig(_:)), symbol: RedisTab.Category.serverConfig.symbol),
             item("Query Profiler", #selector(W.showQueryProfiler(_:))),
             .separator(),
             item("Add GridFS Bucket…", #selector(W.addGridFSBucket(_:))),
@@ -220,6 +255,29 @@ enum MenuBuilder {
             item("Rename Table…", #selector(P.renameTable(_:))),
             item("Truncate Table…", #selector(P.truncateTable(_:))),
             item("Drop Table…", #selector(P.dropTable(_:))),
+        ] + redisKeyItems()
+    }
+
+    /// A Redis window's Key menu (its Collection menu): the selected Browser's keys.
+    private static func redisKeyItems() -> [NSMenuItem] {
+        [
+            .separator(),
+            item("New Key…", #selector(R.newKey(_:)), "k", [.command, .shift]),
+            item("Rename Key…", #selector(R.renameKey(_:))),
+            item("Duplicate Key…", #selector(R.duplicateKey(_:))),
+            item("Delete Key…", #selector(R.deleteKey(_:))),
+            .separator(),
+            item("Set Time to Live…", #selector(R.setKeyTTL(_:))),
+            item("Remove Time to Live", #selector(R.persistKey(_:))),
+            item("Copy Key Name", #selector(R.copyKeyName(_:))),
+            .separator(),
+            item("Refresh Key", #selector(R.refreshKey(_:)), "r", [.command, .option]),
+            item("Auto-Refresh", #selector(R.toggleKeyAutoRefresh(_:))),
+            .separator(),
+            item("Scan More", #selector(R.scanMore(_:))),
+            item("Scan to the End", #selector(R.scanToEnd(_:))),
+            .separator(),
+            item("Delete Keys Matching…", #selector(R.deleteKeysMatching(_:))),
         ]
     }
 
@@ -242,7 +300,85 @@ enum MenuBuilder {
             item("Add Field to Query", #selector(ResultActions.addFieldToQuery(_:))),
             item("Add Field to Projection", #selector(ResultActions.addFieldToProjection(_:))),
             item("Add Field to Sort", #selector(ResultActions.addFieldToSort(_:))),
-        ] + postgresRowItems()
+        ] + postgresRowItems() + redisValueItems()
+    }
+
+    /// A Redis window's Value menu (its Document menu) beyond the items it shares with MongoDB's (Add Element… is Insert
+    /// Document…, Delete Element… is Delete Document…, Edit Value is Edit Value / Type…): how the selected key's value
+    /// is shown, and the whole of a big one.
+    private static func redisValueItems() -> [NSMenuItem] {
+        let format = NSMenuItem(title: "Format", action: nil, keyEquivalent: "")
+        let formats = NSMenu(title: "Format")
+        // A separator between the formats' groups (text views, text formats, serializations, vectors, timestamps).
+        let groupStarts = Set(RedisValueFormat.menuGroups.dropFirst().compactMap { $0.first?.id })
+        for (index, entry) in R.valueFormats.enumerated() {
+            if groupStarts.contains(entry.id) { formats.addItem(.separator()) }
+            let formatItem = item(entry.title, #selector(R.setValueFormat(_:)))
+            formatItem.tag = index
+            formatItem.representedObject = entry.id
+            formats.addItem(formatItem)
+        }
+        format.submenu = formats
+        return [
+            .separator(),
+            format,
+            .separator(),
+            item("Load Whole Value", #selector(R.loadWholeValue(_:))),
+            item("Save Value to File…", #selector(R.saveValueToFile(_:))),
+        ]
+    }
+
+    /// Connection ▸ Switch Database ▸ db0…dbN (a Redis window's): its submenu lists the logical databases of the
+    /// connection in front as it opens. Its own action only makes it a Redis window's item.
+    private static func switchDatabaseItem() -> NSMenuItem {
+        let switchItem = NSMenuItem(title: "Switch Database", action: #selector(R.switchDatabase(_:)), keyEquivalent: "")
+        switchItem.submenu = RedisDatabaseMenu.makeMenu()
+        return switchItem
+    }
+
+    /// View ▸ Overview Updates ▸ Every Second…Every 30 Seconds (a Redis window's): how often the toolbar's overview
+    /// reads the server in front. Each item's tag is its seconds.
+    private static func overviewUpdatesItem() -> NSMenuItem {
+        let updates = NSMenuItem(title: "Overview Updates", action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: "Overview Updates")
+        for seconds in RedisRefreshInterval.choices {
+            let intervalItem = item(RedisRefreshInterval.title(seconds), #selector(R.setOverviewInterval(_:)))
+            intervalItem.tag = Int(seconds)
+            menu.addItem(intervalItem)
+        }
+        updates.submenu = menu
+        return updates
+    }
+
+    /// A Redis window's Tools menu: what its server tools do, each acting on its tool's tab in front (the Profiler,
+    /// wherever it is). It shows in Redis windows only; the tools themselves open from the Connection menu.
+    private static func redisToolItems() -> [NSMenuItem] {
+        [
+            item("New Analysis Report", #selector(R.runDatabaseAnalysis(_:)), symbol: RedisTab.Category.analysis.symbol),
+            item("Stop Analysis", #selector(R.stopDatabaseAnalysis(_:))),
+            item("Delete Analysis Report…", #selector(R.deleteAnalysisReport(_:))),
+            .separator(),
+            item("Configure Slow Log…", #selector(R.configureSlowLog(_:)), symbol: RedisTab.Category.slowLog.symbol),
+            item("Clear Slow Log…", #selector(R.clearSlowLog(_:))),
+            item("Show Durations in Microseconds", #selector(R.toggleSlowLogUnit(_:))),
+            item("Refresh Automatically", #selector(R.toggleToolAutoRefresh(_:))),
+            .separator(),
+            item("Start Profiler", #selector(R.startProfiler(_:)), symbol: RedisDrawerModel.Panel.profiler.symbol),
+            item("Pause Profiler", #selector(R.pauseProfiler(_:))),
+            item("Stop Profiler", #selector(R.stopProfiler(_:))),
+            item("Clear Profiler", #selector(R.clearProfiler(_:))),
+            item("Save Profiler Log…", #selector(R.saveProfilerLog(_:))),
+            .separator(),
+            item("Subscribe", #selector(R.subscribeToChannels(_:)), symbol: RedisTab.Category.pubSub.symbol),
+            item("Unsubscribe from All", #selector(R.unsubscribeFromAll(_:))),
+            item("Publish", #selector(R.publishMessage(_:))),
+            item("Clear Messages", #selector(R.clearPubSubMessages(_:))),
+            .separator(),
+            item("Kill Client…", #selector(R.killClient(_:)), symbol: RedisTab.Category.clients.symbol),
+            .separator(),
+            item("Edit Setting…", #selector(R.editServerSetting(_:)), symbol: RedisTab.Category.serverConfig.symbol),
+            item("Rewrite Configuration File…", #selector(R.rewriteServerConfig(_:))),
+        ]
     }
 
     /// A PostgreSQL table tab's rows (Add Row is Insert Document's ⌘D there).
@@ -286,6 +422,12 @@ enum MenuBuilder {
             item("Explain Analyze", #selector(P.explainAnalyze(_:)), "e", [.command, .option, .shift]),
             item("Show Query Code", #selector(W.showQueryCode(_:))),
             item("Clear Query", #selector(W.clearQuery(_:))),
+            // A Redis Workbench's or Search's results.
+            .separator(),
+            item("Raw Output", #selector(R.toggleRawOutput(_:))),
+            item("Group Results", #selector(R.toggleGroupResults(_:))),
+            item("Run on Every Primary", #selector(R.toggleRunOnEveryPrimary(_:))),
+            item("Clear Results", #selector(R.clearResults(_:))),
             .separator(),
             item("Format SQL", #selector(P.formatSQL(_:)), "f", [.command, .option, .shift]),
             item("Comment or Uncomment Lines", #selector(P.toggleComment(_:)), "/", [.command, .option]),
@@ -309,54 +451,123 @@ enum MenuBuilder {
 // MARK: - Following the window in front
 
 extension MenuBuilder {
-    /// The results' commands only MongoDB's views answer (a PostgreSQL grid answers Copy Value too).
-    private static let mongoResultActions: Set<Selector> = [
-        #selector(ResultActions.copyField(_:)), #selector(ResultActions.copyFieldPath(_:)), #selector(ResultActions.copyDocuments(_:)),
-        #selector(ResultActions.pasteDocuments(_:)), #selector(ResultActions.viewDocument(_:)), #selector(ResultActions.editDocument(_:)),
-        #selector(ResultActions.duplicateDocument(_:)), #selector(ResultActions.deleteDocuments(_:)), #selector(ResultActions.editValue(_:)),
-        #selector(ResultActions.addField(_:)), #selector(ResultActions.renameField(_:)), #selector(ResultActions.removeField(_:)),
-        #selector(ResultActions.addFieldToQuery(_:)), #selector(ResultActions.addFieldToProjection(_:)), #selector(ResultActions.addFieldToSort(_:)),
+    /// The commands each kind's views answer (rather than its window controller), up the responder chain: MongoDB's
+    /// results views answer the editing ones, a PostgreSQL grid answers Copy Value. A Redis window's controller answers
+    /// its own.
+    private static let viewActions: [DatabaseKind: Set<Selector>] = [
+        .mongoDB: [
+            #selector(ResultActions.copyValue(_:)), #selector(ResultActions.copyField(_:)), #selector(ResultActions.copyFieldPath(_:)),
+            #selector(ResultActions.copyDocuments(_:)), #selector(ResultActions.pasteDocuments(_:)), #selector(ResultActions.viewDocument(_:)),
+            #selector(ResultActions.editDocument(_:)), #selector(ResultActions.duplicateDocument(_:)), #selector(ResultActions.deleteDocuments(_:)),
+            #selector(ResultActions.editValue(_:)), #selector(ResultActions.addField(_:)), #selector(ResultActions.renameField(_:)),
+            #selector(ResultActions.removeField(_:)), #selector(ResultActions.addFieldToQuery(_:)),
+            #selector(ResultActions.addFieldToProjection(_:)), #selector(ResultActions.addFieldToSort(_:)),
+        ],
+        .postgreSQL: [#selector(ResultActions.copyValue(_:))],
+        .redis: [],
     ]
 
-    /// Menus and commands named for MongoDB, and what a PostgreSQL window calls them (as its explorer does).
-    private static let postgresNames: [String: String] = [
-        "Collection": "Table", "Document": "Row", "Add Database…": "New Database…", "Add View…": "New View…",
-        "Open Collection in New Tab": "Open Table in New Tab",
+    /// Menus and commands named for MongoDB (their titles as built), and what the other kinds' windows call them: a
+    /// PostgreSQL window as its explorer does (the Table and Row menus), a Redis window in its words (the Key and Value
+    /// menus, New Workbench, Add Element…).
+    private static let names: [DatabaseKind: [String: String]] = [
+        .postgreSQL: [
+            "Collection": "Table", "Document": "Row", "Add Database…": "New Database…", "Add View…": "New View…",
+            "Open Collection in New Tab": "Open Table in New Tab",
+        ],
+        .redis: [
+            "Collection": "Key", "Document": "Value", "New Console": "New Workbench", "Import…": "Import Keys…", "Export…": "Export Keys…",
+            "Insert Document…": "Add Element…", "Delete Document…": "Delete Element…", "Edit Value / Type…": "Edit Value",
+            "Tree View": "Show Keys as Tree", "Table View": "Show Keys as List", "Run Query": "Run", "Run Entire Script": "Run All",
+            "Explain Analyze": "Profile", "Query Profiler": "Profiler",
+        ],
     ]
+
+    /// The window kinds the menu bar can follow.
+    private static let windowKinds: Set<DatabaseKind> = [.mongoDB, .postgreSQL, .redis]
 
     /// The kind of database whose window in front the menu bar follows; nil until a window comes forward.
     @MainActor private static var followedKind: DatabaseKind?
 
-    /// The kind of database a command belongs to: the one whose windows alone answer it, else nil (both kinds' windows
-    /// answer it, or neither does, as with the app's own commands and the text views').
-    private static func kind(of action: Selector) -> DatabaseKind? {
-        let mongo = W.instancesRespond(to: action) || mongoResultActions.contains(action)
-        let postgres = P.instancesRespond(to: action)
-        guard mongo != postgres else { return nil }
-        return mongo ? .mongoDB : .postgreSQL
+    /// Each item's title as built (MongoDB's), by item: the title it's given back, or renamed from, as the menu bar
+    /// follows another kind of window, whatever a window's validation called it since.
+    @MainActor private static var canonicalTitles: [ObjectIdentifier: String] = [:]
+
+    /// Remembers every item's title as built, menus and submenus too (the menus filled as they open aren't built yet,
+    /// and keep their own titles).
+    @MainActor private static func rememberCanonicalTitles(in menu: NSMenu) {
+        for item in menu.items where !item.isSeparatorItem {
+            canonicalTitles[ObjectIdentifier(item)] = item.title
+            if let submenu = item.submenu, submenu !== NSApp.servicesMenu {
+                canonicalTitles[ObjectIdentifier(submenu)] = submenu.title
+                rememberCanonicalTitles(in: submenu)
+            }
+        }
     }
 
-    /// The menu bar for the kind of database in the window in front: the other kind's commands are hidden, and a
-    /// PostgreSQL window's menus and commands are named in its words (the Table and Row menus, New Database…).
+    /// The kinds of database whose windows answer a command: those whose window controllers have it, or whose views
+    /// answer it. Empty for the app's own commands and the text views'.
+    static func owners(of action: Selector) -> Set<DatabaseKind> {
+        var owners: Set<DatabaseKind> = []
+        if W.instancesRespond(to: action) || viewActions[.mongoDB]?.contains(action) == true { owners.insert(.mongoDB) }
+        if P.instancesRespond(to: action) || viewActions[.postgreSQL]?.contains(action) == true { owners.insert(.postgreSQL) }
+        if R.instancesRespond(to: action) || viewActions[.redis]?.contains(action) == true { owners.insert(.redis) }
+        return owners
+    }
+
+    /// Whether an item shows in a kind's windows: a command only some kinds answer is hidden in the others'. An item
+    /// with a submenu and no command of its own (AppKit gives it `submenuAction:`) shows when anything in its submenu
+    /// does.
+    static func shows(_ item: NSMenuItem, in kind: DatabaseKind) -> Bool {
+        if let action = item.action, action != #selector(NSMenu.submenuAction(_:)) {
+            let owners = owners(of: action)
+            return owners.isEmpty || owners.contains(kind) || owners.isSuperset(of: windowKinds)
+        }
+        guard let submenu = item.submenu, submenu !== NSApp.servicesMenu else { return true }
+        let items = submenu.items.filter { !$0.isSeparatorItem }
+        return items.isEmpty || items.contains { shows($0, in: kind) }
+    }
+
+    /// The title an item has in the followed kind's windows: its name there, else its title as built. Nil for an item
+    /// the menu bar didn't build (one a menu fills as it opens). Windows start from it as they set titles for what they
+    /// show (`RedisWindowController.validateMenuItem`).
+    @MainActor static func followedTitle(of item: NSMenuItem) -> String? {
+        guard let canonical = canonicalTitles[ObjectIdentifier(item)] else { return nil }
+        return followedKind.flatMap { names[$0]?[canonical] } ?? canonical
+    }
+
+    /// The menu bar for the kind of database in the window in front: the other kinds' commands are hidden (and a menu
+    /// with nothing left in it), and the menus and commands are named in its words (a PostgreSQL window's Table and Row
+    /// menus, a Redis window's Key and Value menus).
     @MainActor static func follow(_ kind: DatabaseKind) {
         guard kind != followedKind, let main = NSApp.mainMenu else { return }
         followedKind = kind
-        let mongoNames = Dictionary(uniqueKeysWithValues: postgresNames.map { ($1, $0) })
-        func name(_ title: String) -> String? {
-            kind == .postgreSQL ? postgresNames[title] : mongoNames[title]
-        }
         for top in main.items {
             guard let menu = top.submenu, menu !== NSApp.servicesMenu else { continue }
-            if let renamed = name(menu.title) {
-                menu.title = renamed
-                top.title = renamed
+            if let canonical = canonicalTitles[ObjectIdentifier(menu)] {
+                let title = names[kind]?[canonical] ?? canonical
+                menu.title = title
+                top.title = title
             }
-            for item in menu.items where !item.isSeparatorItem {
-                if let renamed = name(item.title) { item.title = renamed }
-                if let action = item.action, let owner = self.kind(of: action) { item.isHidden = owner != kind }
+            apply(kind, to: menu)
+            if canonicalTitles[ObjectIdentifier(top)] != nil {
+                top.isHidden = !menu.items.contains { !$0.isSeparatorItem && !$0.isHidden }
             }
-            hideLoneSeparators(in: menu)
         }
+    }
+
+    /// Names and shows or hides a menu's items (and its submenus') for a kind of window. Only the items the menu bar
+    /// built are touched: the ones AppKit adds (Start Dictation, the windows in the Window menu…) keep what AppKit set.
+    @MainActor private static func apply(_ kind: DatabaseKind, to menu: NSMenu) {
+        for item in menu.items where !item.isSeparatorItem {
+            guard let canonical = canonicalTitles[ObjectIdentifier(item)] else { continue }
+            item.title = names[kind]?[canonical] ?? canonical
+            item.isHidden = !shows(item, in: kind)
+            if let submenu = item.submenu, submenu !== NSApp.servicesMenu, canonicalTitles[ObjectIdentifier(submenu)] != nil {
+                apply(kind, to: submenu)
+            }
+        }
+        hideLoneSeparators(in: menu)
     }
 
     /// Hides separators with nothing shown between them and the one before, or before or after everything shown.

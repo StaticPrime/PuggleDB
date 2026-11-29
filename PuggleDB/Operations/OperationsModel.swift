@@ -189,7 +189,8 @@ final class OperationsModel {
     }
 }
 
-/// What an operation counts as it goes: MongoDB's documents, PostgreSQL's rows, a script's statements.
+/// What an operation counts as it goes: MongoDB's documents, PostgreSQL's rows, a script's statements, Redis's keys
+/// and commands.
 nonisolated struct OperationUnit: Hashable, Sendable {
     var singular: String
     var plural: String
@@ -197,6 +198,8 @@ nonisolated struct OperationUnit: Hashable, Sendable {
     static let documents = OperationUnit(singular: "document", plural: "documents")
     static let rows = OperationUnit(singular: "row", plural: "rows")
     static let statements = OperationUnit(singular: "statement", plural: "statements")
+    static let keys = OperationUnit(singular: "key", plural: "keys")
+    static let commands = OperationUnit(singular: "command", plural: "commands")
 
     /// "1 row", "1,204 rows".
     func count(_ number: Int) -> String {

@@ -262,6 +262,8 @@ private struct QueryList: View {
         case .script: "terminal"
         case .sql: "text.word.spacing"
         case .postgreSQL: "tablecells"
+        case .redis: "chevron.left.forwardslash.chevron.right"
+        case .redisSearch: "text.magnifyingglass"
         }
     }
 }

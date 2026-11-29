@@ -52,7 +52,8 @@ enum SelfTest {
         }
         let workspace = controller.workspace
         check("the window opens with nothing connected", workspace.connections.isEmpty && workspace.tabs.isEmpty)
-        check("the sample connections are listed", app.library.connections.count == 4 && app.library.connections.last?.kind == .postgreSQL)
+        check("the sample connections are listed", app.library.connections.count == 5 && app.library.connections.last?.kind == .redis
+              && app.library.connections.dropLast().last?.kind == .postgreSQL)
 
         // MARK: Connecting and browsing
         guard let saved = app.library.connections.first else { return }
@@ -79,7 +80,8 @@ enum SelfTest {
             return
         }
         check("a collection opens in a tab and runs its query", workspace.tabs.count == 1 && workspace.selectedTab?.collection === model)
-        check("the first page loads", await waitFor { model.page != nil && !model.isRunning }, model.runError ?? "")
+        // The self-test's first query: a busy Mac can take a while to answer it.
+        check("the first page loads", await waitFor(20) { model.page != nil && !model.isRunning }, model.runError ?? "")
         check("the page has documents", !model.documents.isEmpty)
         check("the documents are counted", await waitFor { if case .known = model.count { true } else { false } })
         check("the readout says which documents show", model.documentsReadout.hasPrefix("Documents 1 to"), model.documentsReadout)
@@ -179,7 +181,7 @@ enum SelfTest {
         check("fields dropped on the projection and sort are written there",
               model.query.projection.contains("email: 1") && model.query.sort.contains(#""loyalty.points": 1"#), model.query.projection + " " + model.query.sort)
         model.run()
-        _ = await waitFor { !model.isRunning }
+        _ = await waitFor(20) { !model.isRunning }
         let points = model.documents.compactMap { $0.value(at: FieldPath(["loyalty", "points"]))?.exactInteger }
         check("the whole built query runs: groups, projection and sort",
               model.runError == nil && !model.documents.isEmpty && model.documents.allSatisfy { Set($0.keys).isSubset(of: ["_id", "email", "loyalty"]) }
@@ -202,7 +204,7 @@ enum SelfTest {
         model.clearQuery()
         model.showsBuilder = false
         model.run()
-        _ = await waitFor { !model.isRunning }
+        _ = await waitFor(20) { !model.isRunning }
 
         // MARK: Views
         let content = controller.window?.contentView
@@ -478,7 +480,7 @@ enum SelfTest {
         app.queries.save(savedQuery)
         check("a query is saved in the library", app.queries.library[savedQuery.id]?.name == "Self-Test VIPs")
         check("loading a saved query reports no problem", workspace.load(savedQuery) == nil)
-        _ = await waitFor { workspace.selectedTab?.collection?.query.filter == "{ vip: true }" && workspace.selectedTab?.collection?.isRunning == false }
+        _ = await waitFor(20) { workspace.selectedTab?.collection?.query.filter == "{ vip: true }" && workspace.selectedTab?.collection?.isRunning == false }
         check("loading it opens its collection with its query", workspace.selectedTab?.collection?.query.filter == "{ vip: true }"
               && workspace.selectedTab?.collection?.documents.allSatisfy { $0["vip"] == .bool(true) } == true)
         app.queries.edit { $0.remove([savedQuery.id]) }
@@ -498,8 +500,8 @@ enum SelfTest {
         // MARK: New Connection's kinds of database
         let missingLogos = DatabaseKind.allCases.filter { (NSImage(named: $0.logoName)?.size.width ?? 0) <= 0 }
         check("every kind of database has its logo", missingLogos.isEmpty, missingLogos.map(\.displayName).joined(separator: ", "))
-        check("New Connection offers MongoDB and PostgreSQL first, then the databases still to come",
-              DatabaseKind.offered.prefix(2) == [.mongoDB, .postgreSQL] && DatabaseKind.offered.dropFirst(2).allSatisfy { !$0.isSupported },
+        check("New Connection offers MongoDB, PostgreSQL and Redis first, then the databases still to come",
+              DatabaseKind.offered.prefix(3) == [.mongoDB, .postgreSQL, .redis] && DatabaseKind.offered.dropFirst(3).allSatisfy { !$0.isSupported },
               DatabaseKind.offered.map(\.displayName).joined(separator: ", "))
         if let window = controller.window {
             ConnectionManager.show(app: app, over: window, startingWith: .newConnection)

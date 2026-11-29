@@ -4,7 +4,7 @@ import PuggleDBKit
 /// A window for one kind of database: its connections in the sidebar, their tabs beside it, under a unified toolbar.
 /// Each window has connections and tabs of its own; `AppModel` keeps the open ones (`AppModel.windows`) and decides
 /// which one a new connection goes to (see `WindowRouting`). MongoDB's is `MainWindowController`, PostgreSQL's
-/// `PostgresWindowController`.
+/// `PostgresWindowController` and Redis's `RedisWindowController`.
 ///
 /// Menu commands reach the key window's controller through the responder chain: the ones every kind has (the
 /// Connection Manager, New Connection, Operations, Tasks, Saved Queries…) are here, the rest in each kind's controller,
@@ -37,10 +37,11 @@ class DatabaseWindowController: NSWindowController, NSWindowDelegate {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    /// Lays the window out: the sidebar and the content side by side, under a toolbar whose items `toolbarDelegate`
-    /// makes. The sidebar is as wide as it was last; the first time, `initialSidebarWidth` when it's given.
-    func install(sidebar: NSViewController, content: NSViewController, splitAutosaveName: String, toolbarIdentifier: String,
-                 toolbarDelegate: any NSToolbarDelegate, initialSidebarWidth: CGFloat? = nil) {
+    /// Lays the window out: the sidebar and the content side by side (with an inspector on the right when one is given,
+    /// as a Redis window has), under a toolbar whose items `toolbarDelegate` makes. The sidebar is as wide as it was
+    /// last; the first time, `initialSidebarWidth` when it's given. The inspector shows as it did last.
+    func install(sidebar: NSViewController, content: NSViewController, inspector: NSSplitViewItem? = nil, splitAutosaveName: String,
+                 toolbarIdentifier: String, toolbarDelegate: any NSToolbarDelegate, initialSidebarWidth: CGFloat? = nil) {
         guard let window else { return }
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         sidebarItem.minimumThickness = 200
@@ -51,6 +52,7 @@ class DatabaseWindowController: NSWindowController, NSWindowDelegate {
         let contentItem = NSSplitViewItem(viewController: content)
         contentItem.minimumThickness = 600
         split.addSplitViewItem(contentItem)
+        if let inspector { split.addSplitViewItem(inspector) }
         split.splitView.autosaveName = splitAutosaveName
         window.contentViewController = split
         window.setContentSize(NSSize(width: 1280, height: 820))
@@ -77,9 +79,14 @@ class DatabaseWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// The name the first window of each kind keeps its frame under: "PuggleDBMainWindow" for MongoDB, as it always
-    /// was, and "PuggleDBPostgresWindow" for PostgreSQL. The others cascade from the window they came from.
+    /// was, "PuggleDBPostgresWindow" for PostgreSQL and "PuggleDBRedisWindow" for Redis. The others cascade from the
+    /// window they came from.
     static func frameAutosaveName(for kind: DatabaseKind) -> String {
-        kind == .postgreSQL ? "PuggleDBPostgresWindow" : "PuggleDBMainWindow"
+        switch kind {
+        case .postgreSQL: "PuggleDBPostgresWindow"
+        case .redis: "PuggleDBRedisWindow"
+        case .mongoDB, .mySQL, .sqlite, .sqlServer, .azureSQL, .auroraMySQL: "PuggleDBMainWindow"
+        }
     }
 
     /// The database window in front, for sheets that belong to no window in particular (an SSH server's key to trust,
@@ -203,12 +210,20 @@ class DatabaseWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: Asking
 
+    /// Where an alert goes: over the window, or over the sheet in front of it (a sheet already on the window would keep
+    /// a new one waiting until it closes).
+    var presentingWindow: NSWindow? {
+        var front = window
+        while let sheet = front?.attachedSheet { front = sheet }
+        return front
+    }
+
     func alert(_ title: String, _ message: String?, style: NSAlert.Style = .warning) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message ?? ""
         alert.alertStyle = style
-        if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
+        if let window = presentingWindow { alert.beginSheetModal(for: window) } else { alert.runModal() }
     }
 
     /// Asks for one or more values in a sheet; `completion` gets them in order when the action button is clicked.
@@ -245,8 +260,10 @@ class DatabaseWindowController: NSWindowController, NSWindowDelegate {
         if let window { alert.beginSheetModal(for: window, completionHandler: finish) } else { finish(alert.runModal()) }
     }
 
-    /// Asks before something that can't be undone: the action button only works once the name is typed.
-    func confirmByTyping(title: String, message: String, name: String, action: String, perform: @escaping () -> Void) {
+    /// Asks before something that can't be undone: the action button only works once the name is typed. `otherwise`
+    /// runs when it isn't done: cancelled, or the name typed wrong.
+    func confirmByTyping(title: String, message: String, name: String, action: String, perform: @escaping () -> Void,
+                         otherwise: (() -> Void)? = nil) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
@@ -259,13 +276,17 @@ class DatabaseWindowController: NSWindowController, NSWindowDelegate {
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
         let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard response == .alertFirstButtonReturn else { return }
+            guard response == .alertFirstButtonReturn else {
+                otherwise?()
+                return
+            }
             guard field.stringValue == name else {
                 self?.alert("Nothing was changed.", "The name typed wasn’t “\(name)”.", style: .informational)
+                otherwise?()
                 return
             }
             perform()
         }
-        if let window { alert.beginSheetModal(for: window, completionHandler: finish) } else { finish(alert.runModal()) }
+        if let window = presentingWindow { alert.beginSheetModal(for: window, completionHandler: finish) } else { finish(alert.runModal()) }
     }
 }

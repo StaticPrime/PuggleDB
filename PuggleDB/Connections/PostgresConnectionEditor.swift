@@ -15,6 +15,8 @@ struct ParameterRow: Identifiable, Equatable {
 struct PostgresConnectionDraft: Equatable {
     var profile: PostgresProfile
     var folderID: UUID?
+    /// The connection's tags ("env: production").
+    var tags: [ConnectionTag] = []
     var hosts: [HostRow]
     var parameters: [ParameterRow]
     /// The password, or for AWS IAM the secret access key.
@@ -36,6 +38,7 @@ struct PostgresConnectionDraft: Equatable {
 
     init(saved: SavedConnection) {
         self.init(profile: saved.postgreSQL ?? PostgresProfile(id: saved.id, name: saved.name), folderID: saved.folderID)
+        tags = saved.tags
     }
 
     private init(profile: PostgresProfile, folderID: UUID?) {
@@ -207,7 +210,8 @@ final class PostgresConnectionEditorState {
         guard problem == nil else { return nil }
         isSaving = true
         defer { isSaving = false }
-        let saved = SavedConnection(postgreSQL: draft.makeProfile(), folderID: draft.folderID)
+        var saved = SavedConnection(postgreSQL: draft.makeProfile(), folderID: draft.folderID)
+        saved.tags = draft.tags
         do {
             try await app.library.save(saved, secrets: draft.secrets)
             return saved
@@ -349,7 +353,9 @@ struct PostgresConnectionEditorView: View {
     var body: some View {
         VStack(spacing: 0) {
             ConnectionEditorHeader(title: editor.isNew ? "New PostgreSQL Connection" : "Edit PostgreSQL Connection", name: $editor.draft.profile.name,
-                                   color: $editor.draft.profile.color, folderID: $editor.draft.folderID, folders: editor.app.library.folders)
+                                   color: $editor.draft.profile.color, folderID: $editor.draft.folderID, folders: editor.app.library.folders,
+                                   tags: $editor.draft.tags,
+                                   tagSuggestions: ConnectionTagInput.suggestions(from: editor.app.library.connections, excluding: editor.draft.profile.id))
             Divider()
             Picker("", selection: $editor.tab) {
                 ForEach(PostgresConnectionEditorState.Tab.allCases) { tab in Text(tab.rawValue).tag(tab) }
@@ -377,7 +383,7 @@ struct PostgresConnectionEditorView: View {
                 .padding(.bottom, 12)
             }
             // A long list of other parameters scrolls rather than making the sheet taller than its window.
-            .frame(minHeight: 330, maxHeight: 620)
+            .frame(minHeight: 330, maxHeight: 580)
             if let problem = editor.problem {
                 ConnectionEditorProblem(text: problem)
             }

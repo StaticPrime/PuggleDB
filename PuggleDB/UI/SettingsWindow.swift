@@ -2,7 +2,8 @@ import AppKit
 import PuggleDBKit
 import SwiftUI
 
-/// PuggleDB ▸ Settings: General (the Connection Manager at launch, updates), Results (how documents show) and Queries.
+/// PuggleDB ▸ Settings: General (the Connection Manager at launch, updates), Results (how documents, rows and Redis keys
+/// show) and Queries (running them, and the Redis Workbench's pipelines and timeout).
 final class SettingsWindowController: NSWindowController {
     private static var shared: SettingsWindowController?
 
@@ -153,11 +154,33 @@ private struct ResultsSettings: View {
                 Picker("Show dates in", selection: $settings.dateDisplay) {
                     ForEach(DateDisplay.allCases) { display in Text(display.title).tag(display) }
                 }
-                Text("MongoDB keeps dates in UTC. The JSON view always shows them as they’re stored.")
+                Picker("Write Redis timestamps as", selection: $settings.redisTimestampFormat) {
+                    let now = Date()
+                    ForEach(RedisTimestampFormat.allCases) { format in
+                        Text(format.string(from: now, timeZone: settings.dateDisplay == .utc ? TimeZone(identifier: "UTC") ?? .current : .current)).tag(format)
+                    }
+                }
+                Text("MongoDB keeps dates in UTC. The JSON view always shows them as they’re stored. Redis timestamps, such as a slow log entry’s or a stream entry’s, are shown in the time zone chosen here too.")
+                    .font(.db(11.5)).foregroundStyle(.secondary)
+            }
+            Section("Redis Browser") {
+                LabeledContent("Keys to scan for each page") {
+                    HStack(spacing: 4) {
+                        TextField("Keys to scan for each page", value: $settings.redisKeysToScan, format: .number)
+                            .labelsHidden()
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 90)
+                        Stepper("Keys to scan for each page", value: $settings.redisKeysToScan, in: RedisKeyScanner.minimumKeysToScan...10_000_000, step: 500)
+                            .labelsHidden()
+                    }
+                }
+                Text("When a filter matches few keys, the Browser stops after looking at this many and offers Scan More, so a big database doesn’t keep it busy. At least 500.")
                     .font(.db(11.5)).foregroundStyle(.secondary)
             }
             Section("Safety") {
-                Toggle("Ask before deleting documents", isOn: $settings.confirmsDeletes)
+                Toggle("Ask before deleting documents and keys", isOn: $settings.confirmsDeletes)
+                Text("Production Redis connections always ask, and development ones never do.")
+                    .font(.db(11.5)).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -183,6 +206,24 @@ private struct QuerySettings: View {
                     Text("Never").tag(0)
                 }
                 Text("The server stops a collection’s or a table’s query that runs longer than this, so a slow query can’t keep running unseen.")
+                    .font(.db(11.5)).foregroundStyle(.secondary)
+            }
+            Section("Redis Workbench") {
+                Picker("Commands sent together", selection: $settings.redisWorkbenchBatchSize) {
+                    Text("One at a time").tag(1)
+                    ForEach([5, 10, 25, 50, 100, 500], id: \.self) { size in Text("\(size)").tag(size) }
+                }
+                Text("The Workbench sends a script’s commands to the server in pipelines of this many, which is faster than one at a time. A script’s parameters line can set its own.")
+                    .font(.db(11.5)).foregroundStyle(.secondary)
+                Picker("Wait for a reply for", selection: $settings.redisCommandTimeoutSeconds) {
+                    Text("10 seconds").tag(10)
+                    Text("30 seconds").tag(30)
+                    Text("1 minute").tag(60)
+                    Text("5 minutes").tag(300)
+                    Text("15 minutes").tag(900)
+                    Text("As long as it takes").tag(0)
+                }
+                Text("When a command takes longer, PuggleDB stops waiting and closes the Workbench’s connection to the server, which may still finish the command.")
                     .font(.db(11.5)).foregroundStyle(.secondary)
             }
         }

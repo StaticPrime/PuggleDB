@@ -35,6 +35,27 @@ enum KeyboardShortcutsSheet {
             ("Add Row / Duplicate Row", "⌘D / ⇧⌘D"), ("Delete Rows", "Delete"), ("Submit Changes", "⇧⌘S"),
             ("Table View / Record View", "⌥⌘2 / ⌥⌘4"),
         ]),
+        ("Redis windows", [
+            ("Open the Browser on the selected database", "⌥⌘B"), ("New Workbench", "⌥⌘N"), ("Search Indexes", "⇧⌘F"),
+            ("Open the selected database or index (in the sidebar)", "Return or double-click"), ("Show or hide the CLI", "⌥⌘L"),
+            ("Show or hide Tips", "⌥⌘0"), ("Import Keys / Export Keys", "⇧⌘I / ⇧⌘X"), ("Disconnect", "⌃⌥D"),
+        ]),
+        ("Redis Browser", [
+            ("New Key", "⇧⌘K"), ("Add Element", "⌘D"), ("Edit Value", "⌘E"), ("Copy Value", "⌥⌘C"), ("Refresh the keys / the selected key", "⌘R / ⌥⌘R"),
+            ("Show keys as a tree / as a list", "⌥⌘1 / ⌥⌘2"),
+        ]),
+        ("Redis Workbench and Search", [
+            ("Run (the selection, when there is one)", "⌘↩"), ("Run All", "⇧⌘↩"), ("Stop", "⌘."), ("Explain / Profile", "⇧⌘E / ⌥⇧⌘E"),
+            ("Show or hide the Visual Query Builder", "⌘B"), ("Save Query / Query History", "⌘S / ⌘Y"),
+            ("Completions in the Workbench", "⌃Space or Esc"), ("Comment or uncomment lines", "⌥⌘/"),
+        ]),
+        ("Redis CLI", [
+            ("Run the line", "Return"), ("Walk back and forward through what you typed", "↑ / ↓"), ("Complete a command’s name", "Tab / ⇧Tab"),
+            ("Clear the output", "⌘K, or type clear"), ("Stop a running command", "⌃C"),
+        ]),
+        ("Connection editors", [
+            ("Save & Connect", "Return"), ("Cancel", "Esc"), ("Add the tag (or Redis key delimiter) typed", "Return in its field"),
+        ]),
         ("Queries", [
             ("Run Query", "⌘↩, or Return in the query bar"), ("Refresh", "⌘R"), ("Stop", "⌘."), ("Explain", "⇧⌘E"),
             ("Show or hide the Visual Query Builder", "⌘B"), ("Next page / previous page", "⌘] / ⌘["),

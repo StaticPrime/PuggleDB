@@ -4,8 +4,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// The Connection Manager: every saved connection, in folders, as a sheet on the main window. Connect, make, edit,
-/// duplicate and delete connections, arrange them in folders (drag a connection onto a folder), and bring one in from
-/// a connection string.
+/// duplicate and delete connections, arrange them in folders (drag a connection onto a folder), find them by name,
+/// server or tag, bring one in from a connection string, and import and export Redis connections.
 @MainActor
 enum ConnectionManager {
     /// What the Connection Manager opens with.
@@ -68,12 +68,18 @@ final class ConnectionManagerState {
         case pasteOrManual(DatabaseKind)
         case editor(ConnectionEditorState)
         case postgresEditor(PostgresConnectionEditorState)
+        case redisEditor(RedisConnectionEditorState)
     }
 
     let app: AppModel
     var page: Page = .list
     var selection: Set<ConnectionProfile.ID> = []
+    /// The search field's text: a connection matches when its name, its servers or one of its tags has it
+    /// ("env:production", "production").
     var filter = ""
+    /// The tags the list is narrowed to: a connection passes when, for each key chosen, it has one of the values chosen
+    /// for that key. The filter and the search both apply.
+    var tagFilter: Set<ConnectionTag> = []
     var pastedString = ""
     var usesPastedString = true
     var pasteProblem: String?
@@ -124,6 +130,7 @@ final class ConnectionManagerState {
         switch page {
         case .editor(let editor): (editor.hasChanges, editor.draft.profile.name)
         case .postgresEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
+        case .redisEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
         case .list, .chooseKind, .pasteOrManual: nil
         }
     }
@@ -135,18 +142,25 @@ final class ConnectionManagerState {
             .editor(ConnectionEditorState(app: app, draft: ConnectionDraft(saved: saved), isNew: false))
         case .postgreSQL:
             .postgresEditor(PostgresConnectionEditorState(app: app, draft: PostgresConnectionDraft(saved: saved), isNew: false))
+        case .redis:
+            .redisEditor(RedisConnectionEditorState(app: app, draft: RedisConnectionDraft(saved: saved), isNew: false))
         }
     }
 
-    /// A new connection's editor, filled in from a connection string: PostgreSQL's for a PostgreSQL string, MongoDB's
-    /// otherwise. A string that can't be read leaves the editor blank.
+    /// A new connection's editor, filled in from a connection string: PostgreSQL's for a PostgreSQL string, Redis's for
+    /// a Redis one, MongoDB's otherwise. A string that can't be read leaves the editor blank.
     private func editorPage(forConnectionString text: String) -> Page {
-        if Self.kind(ofConnectionString: text) == .postgreSQL {
+        switch Self.kind(ofConnectionString: text) {
+        case .postgreSQL?:
             let draft = (try? PostgresConnectionDraft(parsing: text, library: library)) ?? PostgresConnectionDraft()
             return .postgresEditor(PostgresConnectionEditorState(app: app, draft: draft, isNew: true))
+        case .redis?:
+            let draft = (try? RedisConnectionDraft(parsing: text, library: library)) ?? RedisConnectionDraft()
+            return .redisEditor(RedisConnectionEditorState(app: app, draft: draft, isNew: true))
+        default:
+            let draft = ConnectionDraft(connectionString: text, library: library) ?? ConnectionDraft(library: library)
+            return .editor(ConnectionEditorState(app: app, draft: draft, isNew: true))
         }
-        let draft = ConnectionDraft(connectionString: text, library: library) ?? ConnectionDraft(library: library)
-        return .editor(ConnectionEditorState(app: app, draft: draft, isNew: true))
     }
 
     /// After the editor: the saved connection selected in the list, or connected to (Save & Connect).
@@ -163,15 +177,79 @@ final class ConnectionManagerState {
 
     var library: LibraryModel { app.library }
 
-    /// Connections whose name or server has the filter text.
+    /// Whether a connection shows in the list: it matches the search and the tag filter.
     func matches(_ connection: SavedConnection) -> Bool {
-        let text = filter.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else { return true }
-        return connection.name.localizedCaseInsensitiveContains(text)
-            || connection.serverDescription.localizedCaseInsensitiveContains(text)
+        Self.matches(connection, search: filter) && Self.matches(connection, tagFilter: tagFilter)
     }
 
+    /// Whether a connection's name, servers or tags have the search's text. A tag matches as "key:value" (the search may
+    /// have spaces around its colon), so "env:production", "env: production" and "prod" all find env: production.
+    static func matches(_ connection: SavedConnection, search: String) -> Bool {
+        let text = search.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return true }
+        if connection.displayName.localizedCaseInsensitiveContains(text) || connection.serverDescription.localizedCaseInsensitiveContains(text) {
+            return true
+        }
+        let compact = text.lowercased().replacingOccurrences(of: #"\s*:\s*"#, with: ":", options: .regularExpression)
+        return connection.tags.contains { ($0.key + ":" + $0.value).contains(compact) }
+    }
+
+    /// Whether a connection passes a tag filter: for each key chosen, it has one of the values chosen (values of one key
+    /// combine with OR, keys with AND).
+    static func matches(_ connection: SavedConnection, tagFilter: Set<ConnectionTag>) -> Bool {
+        let wanted = Dictionary(grouping: tagFilter, by: \.key)
+        return wanted.allSatisfy { key, tags in connection.tags.contains { $0.key == key && tags.contains($0) } }
+    }
+
+    /// Whether the list is narrowed: by the search or by tags.
+    var isFiltering: Bool { !filter.trimmingCharacters(in: .whitespaces).isEmpty || !tagFilter.isEmpty }
+
     var matchCount: Int { library.connections.filter(matches).count }
+
+    /// Every tag the saved connections have, by key, each key's values in order: the tag filter's choices.
+    var tagChoices: [(key: String, values: [String])] {
+        Dictionary(grouping: Set(library.connections.flatMap(\.tags)), by: \.key)
+            .map { (key: $0.key, values: $0.value.map(\.value).sorted()) }
+            .sorted { $0.key < $1.key }
+    }
+
+    /// Whether a folder shows: always, unless the list is narrowed and nothing in it (or in its folders) matches.
+    func showsFolder(_ id: UUID) -> Bool {
+        guard isFiltering else { return true }
+        let contents = library.library.contents(of: id)
+        return contents.connections.contains(where: matches) || contents.folders.contains { showsFolder($0.id) }
+    }
+
+    /// The tag filter's button: "Tags", the one tag chosen, or how many are.
+    var tagFilterTitle: String {
+        switch tagFilter.count {
+        case 0: "Tags"
+        case 1: tagFilter.first?.description ?? "Tags"
+        default: "\(tagFilter.count) Tags"
+        }
+    }
+
+    // MARK: Importing and exporting Redis connections
+
+    /// Import Redis Connections…: a file of them, read and saved, with what happened; the list shows, with the
+    /// connections imported selected.
+    func importRedisConnections(over window: NSWindow?) {
+        RedisConnectionTransfer.chooseAndImport(app: app, over: window, finished: { [weak self] report in
+            guard let self, !report.savedIDs.isEmpty else { return }
+            filter = ""
+            tagFilter = []
+            selection = Set(report.savedIDs)
+            page = .list
+        })
+    }
+
+    /// Export Redis Connections…: the selected Redis connections checked to export (all of them when none is selected).
+    func exportRedisConnections(over window: NSWindow?) {
+        let selected = library.connections.filter { selection.contains($0.id) && $0.kind == .redis }.map(\.id)
+        RedisConnectionExportSheet.show(app: app, preselecting: selected, over: window)
+    }
+
+    var hasRedisConnections: Bool { library.connections.contains { $0.kind == .redis } }
 
     func connectSelected() {
         let selected = library.connections.filter { selection.contains($0.id) }
@@ -219,6 +297,11 @@ final class ConnectionManagerState {
             guard await CollectionTabModel.confirm(alert, over: window) else { return }
             for connection in doomed { app.disconnect(connection.id) }
             await library.delete(doomed.map(\.id))
+            // A Redis connection's Workbench runs, CLI lines, analysis reports and tips go with it.
+            for connection in doomed where connection.kind == .redis {
+                RedisCommandHistories.deleteHistory(of: connection.id)
+                RedisToolsStorage.deleteData(of: connection.id)
+            }
             selection = []
         }
     }
@@ -248,6 +331,7 @@ final class ConnectionManagerState {
             switch connection.settings {
             case .mongoDB(let profile): ConnectionString.format(profile)
             case .postgreSQL(let profile): PostgresConnectionString.format(profile)
+            case .redis(let profile): RedisConnectionString.format(profile)
             }
         }
         guard !strings.isEmpty else { return }
@@ -256,14 +340,16 @@ final class ConnectionManagerState {
     }
 
     /// The kind of database a connection string is for, or nil when it isn't one: MongoDB's (`mongodb://`,
-    /// `mongodb+srv://`) or PostgreSQL's (a URI or key=value pairs).
+    /// `mongodb+srv://`), Redis's (`redis://`, `rediss://`) or PostgreSQL's (a URI or key=value pairs). Redis's is
+    /// recognized before PostgreSQL's, whose key=value form a Redis URI with options would look like.
     static func kind(ofConnectionString text: String) -> DatabaseKind? {
         if text.hasPrefix("mongodb://") || text.hasPrefix("mongodb+srv://") { return .mongoDB }
+        if RedisConnectionString.looksLikeConnectionString(text) { return .redis }
         if !text.isEmpty, PostgresConnectionString.looksLikeConnectionString(text) { return .postgreSQL }
         return nil
     }
 
-    /// A connection string from the clipboard, of either kind, when there's one.
+    /// A connection string from the clipboard, of any kind, when there's one.
     static var clipboardConnectionString: String? { clipboardConnection?.text }
 
     /// The clipboard's connection string and the kind of database it's for, when it holds one.
@@ -289,22 +375,49 @@ final class ConnectionManagerState {
         page = .pasteOrManual(kind)
     }
 
-    /// The pasted string (or a blank connection) in the editor for its kind of database.
+    /// The pasted string (or a blank connection) in the editor for its kind of database. A string of another kind
+    /// says which kind it is.
     func continueFromPaste(_ kind: DatabaseKind) {
         let text = pastedString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pastedKind = Self.kind(ofConnectionString: text)
+        func problem(_ error: any Error) -> String {
+            if let pastedKind, pastedKind != kind {
+                return "That’s a \(pastedKind.displayName) connection string. To use it, go Back and choose \(pastedKind.displayName)."
+            }
+            return (error as? LocalizedError)?.errorDescription ?? "That isn’t a connection string PuggleDB can read."
+        }
         switch kind {
         case .postgreSQL:
             guard usesPastedString else {
                 page = .postgresEditor(PostgresConnectionEditorState(app: app, draft: PostgresConnectionDraft(), isNew: true))
                 return
             }
+            // A Redis URI with options passes for key=value pairs: it's never read as PostgreSQL's.
+            guard pastedKind != .redis else {
+                pasteProblem = problem(ConnectionStringError.notPostgres)
+                return
+            }
             do {
                 let draft = try PostgresConnectionDraft(parsing: text, library: library)
                 page = .postgresEditor(PostgresConnectionEditorState(app: app, draft: draft, isNew: true))
             } catch {
-                pasteProblem = Self.kind(ofConnectionString: text) == .mongoDB
-                    ? "That’s a MongoDB connection string. To use it, go Back and choose MongoDB."
-                    : (error as? LocalizedError)?.errorDescription ?? "That isn’t a connection string PuggleDB can read."
+                pasteProblem = problem(error)
+            }
+        case .redis:
+            guard usesPastedString else {
+                page = .redisEditor(RedisConnectionEditorState(app: app, draft: RedisConnectionDraft(), isNew: true))
+                return
+            }
+            guard pastedKind == .redis else {
+                pasteProblem = pastedKind.map { "That’s a \($0.displayName) connection string. To use it, go Back and choose \($0.displayName)." }
+                    ?? "That isn’t a Redis connection string: it starts with redis:// or rediss://."
+                return
+            }
+            do {
+                let draft = try RedisConnectionDraft(parsing: text, library: library)
+                page = .redisEditor(RedisConnectionEditorState(app: app, draft: draft, isNew: true))
+            } catch {
+                pasteProblem = problem(error)
             }
         default:
             guard usesPastedString else {
@@ -315,9 +428,7 @@ final class ConnectionManagerState {
                 let draft = try ConnectionDraft(parsing: text, library: library)
                 page = .editor(ConnectionEditorState(app: app, draft: draft, isNew: true))
             } catch {
-                pasteProblem = Self.kind(ofConnectionString: text) == .postgreSQL
-                    ? "That’s a PostgreSQL connection string. To use it, go Back and choose PostgreSQL."
-                    : (error as? LocalizedError)?.errorDescription ?? "That isn’t a connection string PuggleDB can read."
+                pasteProblem = problem(error)
             }
         }
     }
@@ -342,6 +453,8 @@ private struct ConnectionManagerView: View {
                 ConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
             case .postgresEditor(let editor):
                 PostgresConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
+            case .redisEditor(let editor):
+                RedisConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
             }
         }
     }
@@ -365,15 +478,15 @@ private struct ConnectionListPage: View {
             }
             if state.library.connections.isEmpty && state.library.folders.isEmpty {
                 EmptyStateView(symbol: "powerplug", title: "No Connections Yet",
-                               message: "Make a connection to a MongoDB or PostgreSQL server: paste its connection string, or fill in its settings.",
+                               message: "Make a connection to a MongoDB, PostgreSQL or Redis server: paste its connection string, or fill in its settings.",
                                buttonTitle: "New Connection…") { state.page = .chooseKind }
             } else {
-                ConnectionTable(state: state)
+                ConnectionTable(state: state, window: window)
             }
             Divider()
             footer
         }
-        .frame(minWidth: 780, idealWidth: 860, minHeight: 420, idealHeight: 500)
+        .frame(minWidth: 900, idealWidth: 920, minHeight: 420, idealHeight: 500)
         .background(WindowReader(window: $window))
     }
 
@@ -412,21 +525,65 @@ private struct ConnectionListPage: View {
                 }
                 .disabled(state.selection.isEmpty)
                 .help("Copy the selected connections’ strings, without passwords")
+                Menu {
+                    Button("Import Redis Connections…") { state.importRedisConnections(over: window) }
+                    Button("Export Redis Connections…") { state.exportRedisConnections(over: window) }
+                        .disabled(!state.hasRedisConnections)
+                } label: {
+                    Image(systemName: "square.and.arrow.up.on.square")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.visible)
+                .help("Import or export Redis connections")
+                .accessibilityLabel("Import or export Redis connections")
             }
             .fixedSize()
             Spacer(minLength: 8)
+            tagFilterMenu
             TextField("Filter connections", text: $state.filter)
                 .textFieldStyle(.roundedBorder)
                 .frame(minWidth: 120, maxWidth: 200)
-            if !state.filter.isEmpty {
-                Text("\(state.matchCount) \(state.matchCount == 1 ? "match" : "matches")")
-                    .font(.db(11)).foregroundStyle(Theme.textSecondary)
-                    .fixedSize()
-            }
         }
         .controlSize(.small)
         .padding(.horizontal, 12)
         .frame(height: 42)
+    }
+
+    /// The tag filter: each key with its values to check, values of one key combining with OR.
+    private var tagFilterMenu: some View {
+        Menu {
+            ForEach(state.tagChoices, id: \.key) { choice in
+                Section(choice.key) {
+                    ForEach(choice.values, id: \.self) { value in
+                        Toggle(value, isOn: tagBinding(ConnectionTag(key: choice.key, value: value)))
+                    }
+                }
+            }
+            if !state.tagFilter.isEmpty {
+                Divider()
+                Button("Show Every Tag") { state.tagFilter = [] }
+            }
+        } label: {
+            // The icon, and how many tags are chosen: the rows show which.
+            if state.tagFilter.isEmpty {
+                Image(systemName: "tag")
+            } else {
+                Label("\(state.tagFilter.count)", systemImage: "tag.fill")
+                    .labelStyle(.titleAndIcon)
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .disabled(state.tagChoices.isEmpty)
+        .help(state.tagChoices.isEmpty ? "Tag connections in their settings to filter by tag"
+              : state.tagFilter.isEmpty ? "Show only connections with these tags" : "Showing connections tagged \(state.tagFilter.sorted().map(\.description).joined(separator: ", "))")
+        .accessibilityLabel(state.tagFilter.isEmpty ? "Filter by tag" : "Filter by tag: \(state.tagFilterTitle)")
+    }
+
+    private func tagBinding(_ tag: ConnectionTag) -> Binding<Bool> {
+        Binding(get: { state.tagFilter.contains(tag) }, set: { on in
+            if on { state.tagFilter.insert(tag) } else { state.tagFilter.remove(tag) }
+        })
     }
 
     private func problemBar(_ text: String, dismiss: @escaping () -> Void) -> some View {
@@ -445,6 +602,11 @@ private struct ConnectionListPage: View {
             Toggle("Show on Launch", isOn: Binding(get: { state.app.settings.showsConnectionManagerAtLaunch },
                                                    set: { state.app.settings.showsConnectionManagerAtLaunch = $0 }))
                 .toggleStyle(.checkbox)
+            if state.isFiltering {
+                Text("\(state.matchCount) of \(state.library.connections.count) connections match")
+                    .font(.db(11)).foregroundStyle(Theme.textSecondary)
+                    .padding(.leading, 8)
+            }
             Spacer()
             Toggle("Open in a new window", isOn: $state.opensInNewWindow)
                 .toggleStyle(.checkbox)
@@ -461,9 +623,11 @@ private struct ConnectionListPage: View {
     }
 }
 
-/// The folders and connections, with Name, Server, Security and Last Connected columns.
+/// The folders and connections, with Name (and tags), Server, Security and Last Connected columns.
 private struct ConnectionTable: View {
     @Bindable var state: ConnectionManagerState
+    /// The Connection Manager's window, for the sheets its context menu opens.
+    var window: NSWindow?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -505,6 +669,12 @@ private struct ConnectionTable: View {
                     Button("Copy Connection String") {
                         state.selection = ids
                         state.copyConnectionStrings()
+                    }
+                    if ids.contains(where: { state.library[$0]?.kind == .redis }) {
+                        Button("Export Redis Connections…") {
+                            state.selection = ids
+                            state.exportRedisConnections(over: window)
+                        }
                     }
                     Divider()
                     Menu("Color") {
@@ -548,7 +718,7 @@ private struct FolderContents: View {
 
     var body: some View {
         let contents = state.library.library.contents(of: folderID)
-        ForEach(contents.folders) { folder in
+        ForEach(contents.folders.filter { state.showsFolder($0.id) }) { folder in
             DisclosureGroup {
                 FolderContents(folderID: folder.id, state: state)
             } label: {
@@ -614,12 +784,16 @@ private struct ConnectionRow: View {
                 Text(connection.displayName)
                     .font(.db(13))
                     .lineLimit(1)
+                    .layoutPriority(1)
                 if connection.isReadOnly {
                     Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(Theme.textTertiary)
                         .accessibilityLabel("read-only")
                 }
                 if state.app.isConnected(connection.id) {
                     Text("Connected").font(.db(10, .medium)).foregroundStyle(Theme.success)
+                }
+                if !connection.tags.isEmpty {
+                    tags
                 }
             }
             .frame(minWidth: 220, maxWidth: .infinity, alignment: .leading)
@@ -642,11 +816,42 @@ private struct ConnectionRow: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// The tags as small capsules, as many as fit after the name, then "+2" for the rest; all of them in the help tag.
+    private var tags: some View {
+        let sorted = connection.tags.sorted()
+        return ViewThatFits(in: .horizontal) {
+            capsules(sorted, shown: 3)
+            capsules(sorted, shown: 2)
+            capsules(sorted, shown: 1)
+            capsules(sorted, shown: 0)
+        }
+        .help(sorted.map(\.description).joined(separator: ", "))
+    }
+
+    private func capsules(_ tags: [ConnectionTag], shown: Int) -> some View {
+        HStack(spacing: 4) {
+            ForEach(tags.prefix(shown), id: \.self) { tag in
+                TagCapsule(tag: tag, fontSize: 10)
+            }
+            if tags.count > shown {
+                Text("+\(tags.count - shown)")
+                    .font(.db(10, .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Theme.hover))
+                    .accessibilityLabel("\(tags.count - shown) more \(tags.count - shown == 1 ? "tag" : "tags")")
+            }
+        }
+        .fixedSize()
+    }
+
     /// The servers, short: "cluster0.example.net", "db.example.com:5432".
     static func hosts(_ connection: SavedConnection) -> String {
         switch connection.settings {
         case .mongoDB(let profile): profile.endpoint.hostsDescription
         case .postgreSQL(let profile): profile.serverDescription
+        case .redis(let profile): profile.serverDescription
         }
     }
 
@@ -665,11 +870,16 @@ private struct ConnectionRow: View {
         case .postgreSQL(let profile):
             if profile.sslMode.requiresTLS { parts.append("[TLS]") }
             parts.append((profile.username.isEmpty ? "(no user)" : profile.username) + " @ " + profile.initialDatabase)
+        case .redis(let profile):
+            if profile.usesTLS { parts.append("[TLS]") }
+            parts.append((profile.username.isEmpty ? "default" : profile.username) + " @ db\(profile.database)")
         }
         return parts.joined(separator: " ")
     }
 
     static func relative(_ date: Date) -> String {
+        // A connection made a moment ago would read "in 0 seconds".
+        if abs(date.timeIntervalSinceNow) < 60 { return "Just now" }
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
         return formatter.localizedString(for: date, relativeTo: Date())
@@ -709,8 +919,8 @@ private struct ChooseKindPage: View {
     private func choose(_ kind: DatabaseKind) {
         guard kind.isSupported else { return }
         switch kind {
-        case .mongoDB, .postgreSQL: state.choosePasteOrManual(kind)
-        case .mySQL, .sqlite, .sqlServer, .azureSQL, .auroraMySQL, .redis: break
+        case .mongoDB, .postgreSQL, .redis: state.choosePasteOrManual(kind)
+        case .mySQL, .sqlite, .sqlServer, .azureSQL, .auroraMySQL: break
         }
     }
 }
@@ -778,10 +988,11 @@ private struct KindTile: View {
 }
 
 /// Paste a connection string, or set the connection up by hand: for MongoDB a standard or SRV string, for PostgreSQL a
-/// URI or key=value pairs.
+/// URI or key=value pairs, for Redis a redis:// or rediss:// URI.
 private struct PasteOrManualPage: View {
     @Bindable var state: ConnectionManagerState
     let kind: DatabaseKind
+    @State private var window: NSWindow?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -805,6 +1016,11 @@ private struct PasteOrManualPage: View {
             if let problem = state.pasteProblem {
                 Text(problem).font(.db(11.5)).foregroundStyle(Theme.danger)
             }
+            if kind == .redis {
+                Button("Import Redis Connections from a File…") { state.importRedisConnections(over: window) }
+                    .buttonStyle(.link)
+                    .help("Import the connections PuggleDB, or other Redis apps, exported to a file")
+            }
             HStack {
                 Button("Back") { state.page = .chooseKind }
                 Spacer()
@@ -817,6 +1033,7 @@ private struct PasteOrManualPage: View {
         }
         .padding(22)
         .frame(width: 560)
+        .background(WindowReader(window: $window))
         .onAppear {
             // A string of this kind on the clipboard fills the field.
             if state.pastedString.isEmpty, let clipboard = ConnectionManagerState.clipboardConnection, clipboard.kind == kind {
@@ -826,12 +1043,20 @@ private struct PasteOrManualPage: View {
     }
 
     private var explanation: String {
-        let forms = kind == .postgreSQL ? "a postgresql:// URI or key=value pairs" : "standard or SRV"
+        let forms = switch kind {
+        case .postgreSQL: "a postgresql:// URI or key=value pairs"
+        case .redis: "a redis:// or rediss:// URI"
+        default: "standard or SRV"
+        }
         return "If you have a connection string (\(forms)), paste it here and PuggleDB fills in the connection’s settings for you."
     }
 
     private var placeholder: String {
-        kind == .postgreSQL ? "postgresql://user@db.example.com:5432/postgres" : "mongodb+srv://user@cluster0.example.net/"
+        switch kind {
+        case .postgreSQL: "postgresql://user@db.example.com:5432/postgres"
+        case .redis: "rediss://user@cache.example.com:6379/0"
+        default: "mongodb+srv://user@cluster0.example.net/"
+        }
     }
 }
 

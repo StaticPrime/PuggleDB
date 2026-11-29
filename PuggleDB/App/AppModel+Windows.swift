@@ -19,6 +19,9 @@ extension AppModel {
     /// The PostgreSQL windows, the one in front first.
     var postgresWindows: [PostgresWindowController] { windows.compactMap { $0 as? PostgresWindowController } }
 
+    /// The Redis windows, the one in front first.
+    var redisWindows: [RedisWindowController] { windows.compactMap { $0 as? RedisWindowController } }
+
     /// Every MongoDB connection open in a window (connecting, connected or failed), the frontmost window's first.
     var mongoConnections: [OpenConnection] { mongoWindows.flatMap(\.workspace.connections) }
 
@@ -30,6 +33,11 @@ extension AppModel {
     /// A PostgreSQL connection, in whichever window has it.
     func openPostgresConnection(_ id: ConnectionProfile.ID) -> PostgresOpenConnection? {
         postgresWindows.lazy.compactMap { $0.workspace.connection(id) }.first
+    }
+
+    /// A Redis connection, in whichever window has it.
+    func openRedisConnection(_ id: ConnectionProfile.ID) -> RedisOpenConnection? {
+        redisWindows.lazy.compactMap { $0.workspace.connection(id) }.first
     }
 
     /// The window a connection is open in (connecting, connected or failed), if any.
@@ -93,11 +101,14 @@ extension AppModel {
         return openWindow(kind ?? settings.lastWindowKind)
     }
 
+    /// A new window for a kind of database. Only MongoDB, PostgreSQL and Redis connections can be made so far, so a
+    /// kind still to come (which `AppSettings.lastWindowKind` and the windows never ask for) gets a MongoDB window.
     private func makeWindow(_ kind: DatabaseKind) -> DatabaseWindowController {
         switch kind {
+        case .mongoDB: MainWindowController(app: self)
         case .postgreSQL: PostgresWindowController(app: self)
-        // Only MongoDB and PostgreSQL connections can be made so far; a window for any other kind is MongoDB's.
-        default: MainWindowController(app: self)
+        case .redis: RedisWindowController(app: self)
+        case .mySQL, .sqlite, .sqlServer, .azureSQL, .auroraMySQL: MainWindowController(app: self)
         }
     }
 
@@ -166,6 +177,7 @@ extension AppModel {
     func disconnect(_ id: ConnectionProfile.ID) {
         for window in mongoWindows where window.workspace.connection(id) != nil { window.workspace.disconnect(id) }
         for window in postgresWindows where window.workspace.connection(id) != nil { window.workspace.disconnect(id) }
+        for window in redisWindows where window.workspace.connection(id) != nil { window.workspace.disconnect(id) }
     }
 
     // MARK: Saved queries
@@ -185,8 +197,11 @@ extension AppModel {
             return load(query, in: connect([saved], from: frontmostWindow?.window, inNewWindow: false))
         }
         guard let window = frontmostWindow(of: kind) else {
-            return kind == .postgreSQL ? "Connect to a PostgreSQL server first: the query has no connection of its own."
-                : "Open a collection first: the query has no target of its own."
+            switch kind {
+            case .postgreSQL: return "Connect to a PostgreSQL server first: the query has no connection of its own."
+            case .redis: return "Connect to a Redis server first: the query has no connection of its own."
+            default: return "Open a collection first: the query has no target of its own."
+            }
         }
         window.bringForward()
         return load(query, in: window)
@@ -196,6 +211,7 @@ extension AppModel {
         switch window {
         case let window as MainWindowController: window.workspace.load(query)
         case let window as PostgresWindowController: window.workspace.load(query)
+        case let window as RedisWindowController: window.workspace.load(query)
         default: "The query couldn’t be opened."
         }
     }
@@ -207,6 +223,7 @@ extension QueryBody {
         switch self {
         case .find, .aggregation, .script, .sql: .mongoDB
         case .postgreSQL: .postgreSQL
+        case .redis, .redisSearch: .redis
         }
     }
 }

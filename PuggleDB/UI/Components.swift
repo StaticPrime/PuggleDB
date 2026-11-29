@@ -47,7 +47,8 @@ struct BarButton: View {
                 if let symbol {
                     Image(systemName: symbol).font(.system(size: 12, weight: isProminent ? .semibold : .regular))
                 }
-                if let title { Text(title).font(.db(12, isProminent ? .semibold : .regular)) }
+                // One line always: in a narrow bar a title is cut short rather than broken across lines.
+                if let title { Text(title).font(.db(12, isProminent ? .semibold : .regular)).lineLimit(1) }
             }
             .foregroundStyle(isProminent ? Theme.onAccent : (isOn ? Theme.accent : Theme.textPrimary))
             .padding(.horizontal, title == nil ? 6 : 9)

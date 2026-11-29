@@ -23,6 +23,8 @@ enum ServerType: String, CaseIterable, Identifiable {
 struct ConnectionDraft: Equatable {
     var profile: ConnectionProfile
     var folderID: UUID?
+    /// The connection's tags ("env: production").
+    var tags: [ConnectionTag] = []
     var serverType: ServerType
     var hosts: [HostRow]
     var srvHost: String
@@ -45,6 +47,7 @@ struct ConnectionDraft: Equatable {
 
     init(saved: SavedConnection) {
         self.init(profile: saved.mongoDB ?? ConnectionProfile(id: saved.id, name: saved.name), folderID: saved.folderID)
+        tags = saved.tags
     }
 
     private init(profile: ConnectionProfile, folderID: UUID?) {
@@ -199,7 +202,8 @@ final class ConnectionEditorState {
         guard problem == nil else { return nil }
         isSaving = true
         defer { isSaving = false }
-        let saved = SavedConnection(mongoDB: draft.makeProfile(), folderID: draft.folderID)
+        var saved = SavedConnection(mongoDB: draft.makeProfile(), folderID: draft.folderID)
+        saved.tags = draft.tags
         do {
             try await app.library.save(saved, secrets: draft.secrets)
             return saved
@@ -292,7 +296,9 @@ struct ConnectionEditorView: View {
     var body: some View {
         VStack(spacing: 0) {
             ConnectionEditorHeader(title: editor.isNew ? "New Connection" : "Edit Connection", name: $editor.draft.profile.name,
-                                   color: $editor.draft.profile.color, folderID: $editor.draft.folderID, folders: editor.app.library.folders)
+                                   color: $editor.draft.profile.color, folderID: $editor.draft.folderID, folders: editor.app.library.folders,
+                                   tags: $editor.draft.tags,
+                                   tagSuggestions: ConnectionTagInput.suggestions(from: editor.app.library.connections, excluding: editor.draft.profile.id))
             Divider()
             Picker("", selection: $editor.tab) {
                 ForEach(ConnectionEditorState.Tab.allCases) { tab in Text(tab.rawValue).tag(tab) }

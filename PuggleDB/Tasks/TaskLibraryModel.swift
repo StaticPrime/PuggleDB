@@ -64,7 +64,8 @@ final class TaskLibraryModel {
         guard !running.contains(task.id), let app else { return }
         running.insert(task.id)
         let lender = SessionLender(app: app)
-        let runner = TaskRunner(sessions: { id in try await lender.session(for: id) }, postgresSessions: { id in try await lender.postgresSession(for: id) })
+        let runner = TaskRunner(sessions: { id in try await lender.session(for: id) }, postgresSessions: { id in try await lender.postgresSession(for: id) },
+                                redisSessions: { id in try await lender.redisSession(for: id) })
         let result = TaskRunHolder()
         let operation = app.operations.start(task.name, detail: scheduled ? "Scheduled task" : task.summary, symbol: "checklist",
                                              connections: task.connectionIDs, unit: task.job.unit) { stop, progress in
@@ -133,12 +134,13 @@ nonisolated private final class TaskRunHolder: @unchecked Sendable {
     }
 }
 
-/// Lends a task the sessions it needs: a connection that's open in a window is used as it is; any other saved
-/// connection is connected for the task alone, and disconnected when it's done.
+/// Lends a task (or a copy of Redis keys) the sessions it needs: a connection that's open in a window is used as it
+/// is; any other saved connection is connected for the task alone, and disconnected when it's done.
 actor SessionLender {
     private let app: AppModel
     private var opened: [ConnectionProfile.ID: any MongoSession] = [:]
     private var openedPostgres: [ConnectionProfile.ID: any PostgresSession] = [:]
+    private var openedRedis: [ConnectionProfile.ID: any RedisSession] = [:]
 
     init(app: AppModel) {
         self.app = app
@@ -176,20 +178,47 @@ actor SessionLender {
         return session
     }
 
+    /// A Redis connection's session: the one open in a window, else one connected with its saved settings and the
+    /// keychain's secrets (closed by `closeOpened`). A connection that's gone, or isn't a Redis one, is
+    /// `MissingConnection`.
+    func redisSession(for id: ConnectionProfile.ID) async throws -> any RedisSession {
+        if let open = await MainActor.run(body: { app.openRedisConnection(id)?.session }) { return open }
+        if let session = openedRedis[id] { return session }
+        let request = try await MainActor.run { () throws -> (RedisProfile, AppModel) in
+            guard let saved = app.library.connections.first(where: { $0.id == id }), let profile = saved.redis else {
+                throw TaskRunner.MissingConnection(id)
+            }
+            return (profile, app)
+        }
+        let secrets = try await request.1.library.secrets(for: id)
+        let session = try await request.1.redisConnector.connect(RedisConnectionRequest(profile: request.0, secrets: secrets))
+        openedRedis[id] = session
+        return session
+    }
+
+    /// Whether the lender connected a Redis connection itself (rather than lending a window's).
+    func hasOpenedRedis(_ id: ConnectionProfile.ID) -> Bool { openedRedis[id] != nil }
+
     func closeOpened() async {
         for session in opened.values { await session.disconnect() }
         for session in openedPostgres.values { await session.disconnect() }
+        for session in openedRedis.values { await session.disconnect() }
         opened = [:]
         openedPostgres = [:]
+        openedRedis = [:]
     }
 }
 
 extension TaskDefinition.Job {
-    /// What a run of the job counts: a PostgreSQL job's rows (a script's statements), a MongoDB job's documents.
+    /// What a run of the job counts: a PostgreSQL job's rows (a script's statements), a Redis job's keys (an upload's
+    /// commands), a MongoDB job's documents.
     var unit: OperationUnit {
         switch self {
         case .postgresScript: .statements
         case .postgresExport, .postgresImport, .postgresCopy, .postgresDump: .rows
+        case .redisExport, .redisCopy: .keys
+        case .redisImport(let task): task.format == .commands ? .commands : .keys
+        case .redisUpload: .commands
         case .export, .importData, .copy, .restore, .script, .compare: .documents
         }
     }
