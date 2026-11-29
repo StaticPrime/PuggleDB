@@ -124,6 +124,6 @@ extension SQLServerDialect {
     /// The plan in the results of running `explainScript`: every showplan document they hold, read into one plan with
     /// every statement. Throws a sentence when there’s none.
     public func plan(from results: [RelationalResult], analyze: Bool) throws -> RelationalPlan {
-        fatalError("SQLServerDialect.plan isn't built yet")
+        try SQLServerShowplan.plan(fromDocuments: SQLServerShowplan.documents(in: results), isActual: analyze)
     }
 }

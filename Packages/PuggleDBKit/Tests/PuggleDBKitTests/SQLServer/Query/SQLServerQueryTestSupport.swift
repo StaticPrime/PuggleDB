@@ -50,3 +50,40 @@ enum SQLServerQueryTables {
         return RelationalTableDetails(object: RelationalObject(ref: orders, kind: .table), columns: columns, constraints: constraints, triggers: triggers)
     }
 }
+
+/// What scripted servers answer with in the plan tests.
+enum SQLServerQueryTestSupport {
+    /// The events of a showplan result set, as SET STATISTICS XML and SET SHOWPLAN_XML send one.
+    static func showplanEvents(_ xml: String) -> [RelationalEvent] {
+        [.columns([RelationalColumn(name: SQLServerShowplan.resultColumnName, type: RelationalTestTypes.nvarchar)]),
+         .rows(RelationalRowBatch(rows: [[xml]])), .resultEnded(rowCount: 1, summary: "")]
+    }
+}
+
+/// The SQL a scripted connection or session was sent, in order, safe to add to from any thread.
+final class SQLServerQueryTestLog: @unchecked Sendable {
+    // Unchecked: `items` is only touched under `lock`.
+    private let lock = NSLock()
+    private var items: [String] = []
+
+    func append(_ entry: String) {
+        lock.withLock { items.append(entry) }
+    }
+
+    var entries: [String] { lock.withLock { items } }
+}
+
+/// Rows handed out one reply at a time, the last one again once they run out.
+final class SQLServerQueryTestReplies: @unchecked Sendable {
+    // Unchecked: `replies` is only touched under `lock`.
+    private let lock = NSLock()
+    private var replies: [[RelationalRow]]
+
+    init(_ replies: [[RelationalRow]]) {
+        self.replies = replies
+    }
+
+    func next() -> [RelationalRow] {
+        lock.withLock { replies.count > 1 ? replies.removeFirst() : (replies.first ?? []) }
+    }
+}
