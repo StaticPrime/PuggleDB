@@ -1,0 +1,212 @@
+import Foundation
+
+// SQL Server's bulk load: an INSERT BULK statement names the columns and the load's options, then a BULKLOAD message
+// carries the rows as column metadata, ROW tokens and a DONE. Each pair is one statement, committed by itself outside
+// a transaction; `batchSize` rows go in each.
+
+extension TDSClientConnection {
+    func bulkLoad(into table: RelationalObjectRef, columns: [SQLServerBulkColumn], rows: AsyncThrowingStream<[RelationalRow], any Error>,
+                  options: SQLServerBulkLoadOptions) async throws -> Int {
+        if readOnlyRefusal != nil { throw DatabaseError.readOnly }
+        guard !columns.isEmpty else { throw DatabaseError.invalidWrite(message: "Choose at least one column to load.") }
+        let target = Self.bulkTarget(table)
+        let names = columns.map { Self.quote($0.name) }.joined(separator: ", ")
+        // The columns' exact types, collations included, from the table itself.
+        let described = try await runInternal("SELECT TOP (0) \(names) FROM \(target)").first(where: \.hasResultSet)?.columns ?? []
+        guard described.count == columns.count else {
+            throw DatabaseError.invalidWrite(message: "\(table.displayName) didn’t describe the \(columns.count) columns to load.")
+        }
+        let types = zip(described, columns).map { column, bulk in
+            TDSTypeInfo(nativeID: column.type.nativeID) ?? TDSTypeNames.typeInfo(forName: bulk.typeName, collation: collation)
+                ?? TDSTypeInfo(type: .nVarChar, length: TDSTypeInfo.maxLength, collation: collation, isPLP: true)
+        }
+        let sent = types.map(Self.bulkType)
+        let declarations = zip(columns, sent).map { column, type in
+            "\(Self.quote(column.name)) \(TDSTypeNames.declaration(for: type))" + (column.collation.map { " COLLATE \($0)" } ?? "")
+        }
+        var hints: [String] = []
+        if options.tableLock { hints.append("TABLOCK") }
+        if options.checkConstraints { hints.append("CHECK_CONSTRAINTS") }
+        if options.fireTriggers { hints.append("FIRE_TRIGGERS") }
+        if options.keepNulls { hints.append("KEEP_NULLS") }
+        if options.keepIdentity { hints.append("KEEPIDENTITY") }
+        let statement = "INSERT BULK \(target) (\(declarations.joined(separator: ", ")))" + (hints.isEmpty ? "" : " WITH (\(hints.joined(separator: ", ")))")
+        let metadata = TDSRequests.bulkMetadata(zip(columns, sent).map { (name: $0.name, type: $1, isNullable: $0.isNullable) })
+        let isJSON = types.map { $0.type == .json }
+
+        try await turns.acquire()
+        let number: Int
+        do {
+            number = try beginOperation()
+        } catch {
+            turns.release()
+            throw error
+        }
+        var loader = BulkBatch(connection: self, operation: number, statement: statement, metadata: metadata)
+        var total = 0
+        var rowNumber = 0
+        do {
+            for try await chunk in rows {
+                for row in chunk {
+                    rowNumber += 1
+                    if Task.isCancelled || isStopping(number) { throw CancellationError() }
+                    var values: [[UInt8]?] = []
+                    values.reserveCapacity(sent.count)
+                    for (index, type) in sent.enumerated() {
+                        guard index < row.count, let text = row[index] else {
+                            values.append(nil)
+                            continue
+                        }
+                        do {
+                            values.append(isJSON[index] ? Array(text.utf8) : try TDSValues.encode(text, as: type))
+                        } catch let error as TDSValueError {
+                            throw DatabaseError.invalidWrite(message: "Row \(rowNumber), column \(columns[index].name): \(error.message)")
+                        }
+                    }
+                    var writer = TDSWriter(capacity: 64)
+                    TDSRequests.bulkRow(values, types: sent, into: &writer)
+                    try await loader.add(writer.bytes)
+                    if let size = options.batchSize, size > 0, loader.rows >= size {
+                        total += try await loader.commit()
+                    }
+                }
+            }
+            total += try await loader.commit()
+        } catch {
+            await loader.abort()
+            let outcome = endOperation(number)
+            turns.release()
+            if let attention = outcome.attention, !(error is DatabaseError) { throw attention.error }
+            throw error
+        }
+        endOperation(number)
+        turns.release()
+        return total
+    }
+
+    /// The table as INSERT BULK names it: `[database].[schema].[name]`, leaving out empty parts.
+    static func bulkTarget(_ table: RelationalObjectRef) -> String {
+        [table.database, table.schema, table.name].filter { !$0.isEmpty }.map(quote).joined(separator: ".")
+    }
+
+    static func quote(_ name: String) -> String {
+        "[" + name.replacingOccurrences(of: "]", with: "]]") + "]"
+    }
+
+    /// The type a bulk load sends a column’s values as: xml as nvarchar(max), CLR types as varbinary(max) and json as
+    /// UTF-8 varchar(max), as TDS requires; the rest as themselves.
+    static func bulkType(_ type: TDSTypeInfo) -> TDSTypeInfo {
+        switch type.type {
+        case .xml: TDSTypeInfo(type: .nVarChar, length: TDSTypeInfo.maxLength, collation: SQLServerCollation(bytes: [0, 0, 0, 0, 0]), isPLP: true)
+        case .udt: TDSTypeInfo(type: .bigVarBinary, length: TDSTypeInfo.maxLength, isPLP: true)
+        case .json: TDSTypeInfo(type: .bigVarChar, length: TDSTypeInfo.maxLength, collation: SQLServerCollation(bytes: [0, 0, 0, 0, 0]), isPLP: true)
+        default: type.forSending
+        }
+    }
+
+    /// Reads one whole response of operation `number` (and an attention’s acknowledgement after it): its rows count and
+    /// errors. Messages go to the handler.
+    func readResponse(_ number: Int) async throws -> (rows: Int, errors: [TDSServerMessage]) {
+        var errors: [TDSServerMessage] = []
+        var count = 0
+        while true {
+            if reader.isMessageComplete {
+                guard awaitsAcknowledgement(number) else { break }
+                reader.beginMessage()
+                continue
+            }
+            guard let token = try await reader.nextToken(rows: .skip) else { continue }
+            switch token {
+            case .message(let message):
+                deliver(message.relationalMessage)
+                if message.isError, message.level > 10 { errors.append(message) }
+            case .environment(let change):
+                _ = apply(change)
+            case .done(let done):
+                if done.status.contains(.attention) { acknowledgeAttention(number) }
+                if done.hasCount { count += Int(clamping: done.rowCount) }
+            default:
+                break
+            }
+        }
+        return (count, errors)
+    }
+
+    /// Marks operation `number`’s request as going out, for a request sent packet by packet.
+    func markSending(_ number: Int) {
+        requestSent(operation: number, phase: .sending)
+    }
+}
+
+/// The batch of a bulk load being sent: its INSERT BULK has been answered, and its rows go out a packet at a time.
+private struct BulkBatch {
+    let connection: TDSClientConnection
+    let operation: Int
+    let statement: String
+    let metadata: [UInt8]
+    private var packetizer: TDSPacketizer?
+    private(set) var rows = 0
+
+    init(connection: TDSClientConnection, operation: Int, statement: String, metadata: [UInt8]) {
+        self.connection = connection
+        self.operation = operation
+        self.statement = statement
+        self.metadata = metadata
+    }
+
+    /// Adds a row’s bytes, starting the batch (its INSERT BULK) first when none is open.
+    mutating func add(_ row: [UInt8]) async throws {
+        if packetizer == nil { try await open() }
+        packetizer?.append(row)
+        rows += 1
+        for packet in packetizer?.takeFull() ?? [] {
+            try await connection.sendPacket(packet, isLast: false)
+        }
+    }
+
+    private mutating func open() async throws {
+        connection.reader.beginMessage()
+        try await connection.sendRequest(.sqlBatch, payload: TDSRequests.sqlBatch(statement, transaction: connection.transactionDescriptor), operation: operation)
+        let response = try await connection.readResponse(operation)
+        if let error = response.errors.first { throw SQLServerError(error) }
+        var packetizer = TDSPacketizer(type: .bulkLoad, size: connection.packetSize)
+        packetizer.append(metadata)
+        self.packetizer = packetizer
+        connection.markSending(operation)
+    }
+
+    /// Ends the batch’s rows and returns how many the server took; nothing when no batch is open.
+    mutating func commit() async throws -> Int {
+        guard var current = packetizer else { return 0 }
+        packetizer = nil
+        rows = 0
+        current.append(TDSRequests.bulkDone)
+        connection.reader.beginMessage()
+        let packets = current.finish()
+        for (index, packet) in packets.enumerated() {
+            try await connection.sendPacket(packet, isLast: index == packets.count - 1)
+        }
+        connection.requestSent(operation: operation)
+        let response = try await connection.readResponse(operation)
+        if let error = response.errors.first { throw SQLServerError(error) }
+        return response.rows
+    }
+
+    /// Drops the open batch: its last packet goes out marked IGNORE, so the server keeps none of its rows.
+    mutating func abort() async {
+        guard var current = packetizer, connection.isUsable else { return }
+        packetizer = nil
+        rows = 0
+        connection.reader.beginMessage()
+        let packets = current.finish(extra: .ignore)
+        do {
+            for (index, packet) in packets.enumerated() {
+                try await connection.sendPacket(packet, isLast: index == packets.count - 1)
+            }
+            connection.requestSent(operation: operation, phase: .aborted)
+            _ = try await connection.readResponse(operation)
+        } catch {
+            connection.fail(TDSClientConnection.readFailure(error, place: connection.place))
+        }
+    }
+}
