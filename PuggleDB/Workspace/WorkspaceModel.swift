@@ -273,8 +273,9 @@ final class WorkspaceModel {
                 openShell(in: connection, database: database, script: script)?.markSaved(as: query.id)
             case .sql(let sql):
                 openSQL(in: connection, database: database, script: sql)?.markSaved(as: query.id)
-            case .postgreSQL, .redis, .redisSearch:
-                // PostgreSQL and Redis queries open in windows of their own kind (`AppModel.load` sends them there).
+            case .postgreSQL, .redis, .redisSearch, .sqlServer:
+                // PostgreSQL, Redis and SQL Server queries open in windows of their own kind (`AppModel.load` sends them
+                // there).
                 break
             }
         }

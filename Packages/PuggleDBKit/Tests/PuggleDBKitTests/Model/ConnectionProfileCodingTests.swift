@@ -274,7 +274,7 @@ struct ConnectionProfileCodingTests {
         #expect(Transport.ssh.rawValue == "ssh")
         #expect(SecretKind.allCases.map(\.rawValue) == [
             "password", "clientCertificate", "clientCertificatePassword", "sshPassword", "sshPrivateKey", "sshPrivateKeyPassphrase",
-            "proxyPassword", "awsSessionToken", "sentinelPassword",
+            "proxyPassword", "awsSessionToken", "sentinelPassword", "clientSecret",
         ])
         #expect(ProxySettings.Kind.allCases.map(\.rawValue) == ["socks5", "httpConnect"])
         #expect(SSHSettings.AuthMethod.allCases.map(\.rawValue) == ["password", "privateKey"])

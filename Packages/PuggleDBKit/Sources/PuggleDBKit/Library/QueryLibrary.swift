@@ -22,7 +22,7 @@ public struct QueryTarget: Hashable, Sendable, Codable {
 }
 
 /// What a saved query (or a history entry) holds: a find as the query bar had it, an aggregation as the aggregation
-/// editor had it, a shell script, SQL, or Redis commands or a Redis search.
+/// editor had it, a shell script, SQL, Redis commands or a Redis search, or T-SQL.
 public enum QueryBody: Hashable, Sendable {
     case find(QueryText)
     case aggregation(AggregationQuery)
@@ -34,9 +34,11 @@ public enum QueryBody: Hashable, Sendable {
     case redis(String)
     /// A search on a Redis search index, written by hand or built in the visual query builder.
     case redisSearch(RedisSavedSearch)
+    /// SQL run on a SQL Server or Azure SQL Database connection, as written (one batch or a script of several).
+    case sqlServer(String)
 
     public enum Kind: String, Hashable, Sendable, Codable, CaseIterable {
-        case find, aggregation, script, sql, postgreSQL, redis, redisSearch
+        case find, aggregation, script, sql, postgreSQL, redis, redisSearch, sqlServer
 
         public var displayName: String {
             switch self {
@@ -47,6 +49,7 @@ public enum QueryBody: Hashable, Sendable {
             case .postgreSQL: "PostgreSQL Query"
             case .redis: "Redis Commands"
             case .redisSearch: "Redis Search"
+            case .sqlServer: "SQL Server Query"
             }
         }
     }
@@ -60,6 +63,7 @@ public enum QueryBody: Hashable, Sendable {
         case .postgreSQL: .postgreSQL
         case .redis: .redis
         case .redisSearch: .redisSearch
+        case .sqlServer: .sqlServer
         }
     }
 
@@ -78,7 +82,7 @@ public enum QueryBody: Hashable, Sendable {
                 (stage.isEnabled ? "" : "// ") + "{ " + stage.operatorName + ": " + stage.body.replacingOccurrences(of: "\n", with: " ") + " }"
             }
             return stages.isEmpty ? "[]" : "[\n  " + stages.joined(separator: ",\n  ") + "\n]"
-        case .script(let script), .sql(let script), .postgreSQL(let script), .redis(let script):
+        case .script(let script), .sql(let script), .postgreSQL(let script), .redis(let script), .sqlServer(let script):
             return script
         case .redisSearch(let search):
             return search.command
@@ -88,7 +92,7 @@ public enum QueryBody: Hashable, Sendable {
 
 extension QueryBody: Codable {
     private enum CodingKeys: String, CodingKey {
-        case kind, find, aggregation, script, sql, postgreSQL, redis, redisSearch
+        case kind, find, aggregation, script, sql, postgreSQL, redis, redisSearch, sqlServer
     }
 
     public init(from decoder: any Decoder) throws {
@@ -101,6 +105,7 @@ extension QueryBody: Codable {
         case .postgreSQL: self = .postgreSQL(try container.decode(String.self, forKey: .postgreSQL))
         case .redis: self = .redis(try container.decode(String.self, forKey: .redis))
         case .redisSearch: self = .redisSearch(try container.decode(RedisSavedSearch.self, forKey: .redisSearch))
+        case .sqlServer: self = .sqlServer(try container.decode(String.self, forKey: .sqlServer))
         }
     }
 
@@ -115,6 +120,7 @@ extension QueryBody: Codable {
         case .postgreSQL(let sql): try container.encode(sql, forKey: .postgreSQL)
         case .redis(let commands): try container.encode(commands, forKey: .redis)
         case .redisSearch(let search): try container.encode(search, forKey: .redisSearch)
+        case .sqlServer(let sql): try container.encode(sql, forKey: .sqlServer)
         }
     }
 }

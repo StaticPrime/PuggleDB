@@ -264,6 +264,7 @@ private struct QueryList: View {
         case .postgreSQL: "tablecells"
         case .redis: "chevron.left.forwardslash.chevron.right"
         case .redisSearch: "text.magnifyingglass"
+        case .sqlServer: "cylinder"
         }
     }
 }

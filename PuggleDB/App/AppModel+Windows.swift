@@ -200,6 +200,7 @@ extension AppModel {
             switch kind {
             case .postgreSQL: return "Connect to a PostgreSQL server first: the query has no connection of its own."
             case .redis: return "Connect to a Redis server first: the query has no connection of its own."
+            case .sqlServer, .azureSQL: return "SQL Server queries can’t be opened yet."
             default: return "Open a collection first: the query has no target of its own."
             }
         }
@@ -224,6 +225,7 @@ extension QueryBody {
         case .find, .aggregation, .script, .sql: .mongoDB
         case .postgreSQL: .postgreSQL
         case .redis, .redisSearch: .redis
+        case .sqlServer: .sqlServer
         }
     }
 }
