@@ -1,0 +1,314 @@
+{
+  "dictionary.zst": {
+    "algorithm": "zstd",
+    "expect": "error",
+    "sha256": "3ae992d6fed3d146672fd7bd3c18dcc58972c0d65ad79e981b7c976577e2a388",
+    "size": 74
+  },
+  "empty.bin-3.zst": {
+    "algorithm": "zstd",
+    "expect": "ok",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0
+  },
+  "empty.bin-6.zlib": {
+    "algorithm": "phpGZCompress",
+    "expect": "ok",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0
+  },
+  "empty.bin-q5.br": {
+    "algorithm": "brotli",
+    "expect": "ok",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0
+  },
+  "empty.bin.gz": {
+    "algorithm": "gzip",
+    "expect": "ok",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0
+  },
+  "empty.bin.lz4": {
+    "algorithm": "lz4",
+    "expect": "ok",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0
+  },
+  "empty.bin.snappy": {
+    "algorithm": "snappy",
+    "expect": "ok",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0
+  },
+  "low-symbols.bin-3.zst": {
+    "algorithm": "zstd",
+    "expect": "ok",
+    "sha256": "f4f851368e778868712404ea42d2aef2d83cb1a8c56369e5e6ab2f42da9a1418",
+    "size": 4096
+  },
+  "multi-frame.lz4": {
+    "algorithm": "lz4",
+    "expect": "ok",
+    "sha256": "27c5457873709ddf277844eef1f33f567de021eb058fffa549df47b0743b2ae9",
+    "size": 20125
+  },
+  "multi-frame.zst": {
+    "algorithm": "zstd",
+    "expect": "ok",
+    "sha256": "27c5457873709ddf277844eef1f33f567de021eb058fffa549df47b0743b2ae9",
+    "size": 20125
+  },
+  "multi-member.gz": {
+    "algorithm": "gzip",
+    "expect": "ok",
+    "sha256": "27c5457873709ddf277844eef1f33f567de021eb058fffa549df47b0743b2ae9",
+    "size": 20125
+  },
+  "no-sequences.bin-3.zst": {
+    "algorithm": "zstd",
+    "expect": "ok",
+    "sha256": "139c6836d1ba770adbf66082c8acb6e69535d26d1c49b1a3433e7c9558f8026b",
+    "size": 4096
+  },
+  "random.bin-3.zst": {
+    "algorithm": "zstd",
+    "expect": "ok",
+    "sha256": "110ac3413d046f884013d58f4d72ef86b15e610fa5cc169a650b086f6e69c1b2",
+    "size": 8192
+  },
+  "random.bin-6.zlib": {
+    "algorithm": "phpGZCompress",
+    "expect": "ok",
+    "sha256": "110ac3413d046f884013d58f4d72ef86b15e610fa5cc169a650b086f6e69c1b2",
+    "size": 8192
+  },
+  "random.bin-q5.br": {
+    "algorithm": "brotli",
+    "expect": "ok",
+    "sha256": "110ac3413d046f884013d58f4d72ef86b15e610fa5cc169a650b086f6e69c1b2",
+    "size": 8192
+  },
+  "random.bin.gz": {
+    "algorithm": "gzip",
+    "expect": "ok",
+    "sha256": "110ac3413d046f884013d58f4d72ef86b15e610fa5cc169a650b086f6e69c1b2",
+    "size": 8192
+  },
+  "random.bin.lz4": {
+    "algorithm": "lz4",
+    "expect": "ok",
+    "sha256": "110ac3413d046f884013d58f4d72ef86b15e610fa5cc169a650b086f6e69c1b2",
+    "size": 8192
+  },
+  "random.bin.snappy": {
+    "algorithm": "snappy",
+    "expect": "ok",
+    "sha256": "110ac3413d046f884013d58f4d72ef86b15e610fa5cc169a650b086f6e69c1b2",
+    "size": 8192
+  },
+  "rle-literals.bin-15.zst": {
+    "algorithm": "zstd",
+    "expect": "ok",
+    "sha256": "e7b609ab8614e9dcddc3229bcae44ac6a0fbe730cb0e157cd139aa8dd3cf4728",
+    "size": 181072
+  },
+  "rle-sequences.bin-1.zst": {
+    "algorithm": "zstd",
+    "expect": "ok",
+    "sha256": "cf9f986f81dc045a80063a5bcbc2ec5f6e5643410c50e8da65f26ae3b5792c05",
+    "size": 262144
+  },
+  "run.bin-3.zst": {
+    "algorithm": "zstd",
+    "expect": "ok",
+    "sha256": "2287d207f24a941ff3b56c04c8a25ad56b63e3023207b3bb5b4ac0c9869d74be",
+    "size": 200000
+  },
+  "run.bin.lz4": {
+    "algorithm": "lz4",
+    "expect": "ok",
+    "sha256": "2287d207f24a941ff3b56c04c8a25ad56b63e3023207b3bb5b4ac0c9869d74be",
+    "size": 200000
+  },
+  "run.bin.snappy": {
+    "algorithm": "snappy",
+    "expect": "ok",
+    "sha256": "2287d207f24a941ff3b56c04c8a25ad56b63e3023207b3bb5b4ac0c9869d74be",
+    "size": 200000
+  },
+  "small.json-1.zst": {
+    "algorithm": "zstd",
+    "expect": "ok",
+    "sha256": "6cdefc22ed81df6fec93f1fe33425b4111ad5d82e1970f44cb416b0f192a7754",
+    "size": 125
+  },
+  "small.json-19.zst": {
+    "algorithm": "zstd",
+    "expect": "ok",
+    "sha256": "6cdefc22ed81df6fec93f1fe33425b4111ad5d82e1970f44cb416b0f192a7754",
+    "size": 125
+  },
+  "small.json-6.zlib": {
+    "algorithm": "phpGZCompress",
+    "expect": "ok",
+    "sha256": "6cdefc22ed81df6fec93f1fe33425b4111ad5d82e1970f44cb416b0f192a7754",
+    "size": 125
+  },
+  "small.json-all-flags.gz": {
+    "algorithm": "gzip",
+    "expect": "ok",
+    "sha256": "6cdefc22ed81df6fec93f1fe33425b4111ad5d82e1970f44cb416b0f192a7754",
+    "size": 125
+  },
+  "small.json-dictionary.zlib": {
+    "algorithm": "phpGZCompress",
+    "expect": "error",
+    "sha256": "6cdefc22ed81df6fec93f1fe33425b4111ad5d82e1970f44cb416b0f192a7754",
+    "size": 125
+  },
+  "small.json-framed.snappy": {
+    "algorithm": "snappy",
+    "expect": "ok",
+    "sha256": "6cdefc22ed81df6fec93f1fe33425b4111ad5d82e1970f44cb416b0f192a7754",
+    "size": 125
+  },
+  "small.json-named.gz": {
+    "algorithm": "gzip",
+    "expect": "ok",
+    "sha256": "6cdefc22ed81df6fec93f1fe33425b4111ad5d82e1970f44cb416b0f192a7754",
+    "size": 125
+  },
+  "small.json-q11.br": {
+    "algorithm": "brotli",
+    "expect": "ok",
+    "sha256": "6cdefc22ed81df6fec93f1fe33425b4111ad5d82e1970f44cb416b0f192a7754",
+    "size": 125
+  },
+  "small.json.gz": {
+    "algorithm": "gzip",
+    "expect": "ok",
+    "sha256": "6cdefc22ed81df6fec93f1fe33425b4111ad5d82e1970f44cb416b0f192a7754",
+    "size": 125
+  },
+  "small.json.lz4": {
+    "algorithm": "lz4",
+    "expect": "ok",
+    "sha256": "6cdefc22ed81df6fec93f1fe33425b4111ad5d82e1970f44cb416b0f192a7754",
+    "size": 125
+  },
+  "small.json.snappy": {
+    "algorithm": "snappy",
+    "expect": "ok",
+    "sha256": "6cdefc22ed81df6fec93f1fe33425b4111ad5d82e1970f44cb416b0f192a7754",
+    "size": 125
+  },
+  "text-20k.txt-1.zlib": {
+    "algorithm": "phpGZCompress",
+    "expect": "ok",
+    "sha256": "d22fbb28e13ebb2e3819bc1370f9680c98d953e8aaf09e2c5b0423a67a4112dd",
+    "size": 20000
+  },
+  "text-20k.txt-9.zlib": {
+    "algorithm": "phpGZCompress",
+    "expect": "ok",
+    "sha256": "d22fbb28e13ebb2e3819bc1370f9680c98d953e8aaf09e2c5b0423a67a4112dd",
+    "size": 20000
+  },
+  "text-20k.txt-content-size.lz4": {
+    "algorithm": "lz4",
+    "expect": "ok",
+    "sha256": "d22fbb28e13ebb2e3819bc1370f9680c98d953e8aaf09e2c5b0423a67a4112dd",
+    "size": 20000
+  },
+  "text-20k.txt-hc.lz4": {
+    "algorithm": "lz4",
+    "expect": "ok",
+    "sha256": "d22fbb28e13ebb2e3819bc1370f9680c98d953e8aaf09e2c5b0423a67a4112dd",
+    "size": 20000
+  },
+  "text-20k.txt-legacy.lz4": {
+    "algorithm": "lz4",
+    "expect": "ok",
+    "sha256": "d22fbb28e13ebb2e3819bc1370f9680c98d953e8aaf09e2c5b0423a67a4112dd",
+    "size": 20000
+  },
+  "text-20k.txt-q1.br": {
+    "algorithm": "brotli",
+    "expect": "ok",
+    "sha256": "d22fbb28e13ebb2e3819bc1370f9680c98d953e8aaf09e2c5b0423a67a4112dd",
+    "size": 20000
+  },
+  "text-20k.txt-q11.br": {
+    "algorithm": "brotli",
+    "expect": "ok",
+    "sha256": "d22fbb28e13ebb2e3819bc1370f9680c98d953e8aaf09e2c5b0423a67a4112dd",
+    "size": 20000
+  },
+  "text-20k.txt-stream.zst": {
+    "algorithm": "zstd",
+    "expect": "ok",
+    "sha256": "d22fbb28e13ebb2e3819bc1370f9680c98d953e8aaf09e2c5b0423a67a4112dd",
+    "size": 20000
+  },
+  "text-20k.txt.gz": {
+    "algorithm": "gzip",
+    "expect": "ok",
+    "sha256": "d22fbb28e13ebb2e3819bc1370f9680c98d953e8aaf09e2c5b0423a67a4112dd",
+    "size": 20000
+  },
+  "text-20k.txt.lz4": {
+    "algorithm": "lz4",
+    "expect": "ok",
+    "sha256": "d22fbb28e13ebb2e3819bc1370f9680c98d953e8aaf09e2c5b0423a67a4112dd",
+    "size": 20000
+  },
+  "text-20k.txt.snappy": {
+    "algorithm": "snappy",
+    "expect": "ok",
+    "sha256": "d22fbb28e13ebb2e3819bc1370f9680c98d953e8aaf09e2c5b0423a67a4112dd",
+    "size": 20000
+  },
+  "text-70k.txt-block-checksums.lz4": {
+    "algorithm": "lz4",
+    "expect": "ok",
+    "sha256": "dc6496c0fe376bb0412a7b0e62fda0b1a46cfbb61d4214d40374e37f7c1fb67d",
+    "size": 70000
+  },
+  "text-70k.txt-framed.snappy": {
+    "algorithm": "snappy",
+    "expect": "ok",
+    "sha256": "dc6496c0fe376bb0412a7b0e62fda0b1a46cfbb61d4214d40374e37f7c1fb67d",
+    "size": 70000
+  },
+  "text-70k.txt-linked.lz4": {
+    "algorithm": "lz4",
+    "expect": "ok",
+    "sha256": "dc6496c0fe376bb0412a7b0e62fda0b1a46cfbb61d4214d40374e37f7c1fb67d",
+    "size": 70000
+  },
+  "text-70k.txt-window16.br": {
+    "algorithm": "brotli",
+    "expect": "ok",
+    "sha256": "dc6496c0fe376bb0412a7b0e62fda0b1a46cfbb61d4214d40374e37f7c1fb67d",
+    "size": 70000
+  },
+  "text.txt-1.zst": {
+    "algorithm": "zstd",
+    "expect": "ok",
+    "sha256": "e1c117f868ecd498076f4abebe5c3cb6a5a705419d2f6714fdf773319978363e",
+    "size": 200000
+  },
+  "text.txt-19.zst": {
+    "algorithm": "zstd",
+    "expect": "ok",
+    "sha256": "e1c117f868ecd498076f4abebe5c3cb6a5a705419d2f6714fdf773319978363e",
+    "size": 200000
+  },
+  "text.txt-no-check.zst": {
+    "algorithm": "zstd",
+    "expect": "ok",
+    "sha256": "e1c117f868ecd498076f4abebe5c3cb6a5a705419d2f6714fdf773319978363e",
+    "size": 200000
+  }
+}

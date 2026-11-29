@@ -1,0 +1,1 @@
+a:6:{s:4:"name";s:7:"Biscuit";s:3:"age";i:3;s:4:"toys";a:2:{i:0;s:4:"ball";i:1;s:4:"rope";}i:5;s:4:"five";i:-3;s:11:"minus three";s:3:"007";s:4:"bond";}

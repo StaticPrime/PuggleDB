@@ -1,0 +1,9 @@
+eyJhIjoxLCJiIjpbMSwyLHsiYyI6bnVsbH1dfQ==	a:2:{s:1:"a";i:1;s:1:"b";a:3:{i:0;i:1;i:1;i:2;i:2;a:1:{s:1:"c";N;}}}
+W10=	a:0:{}
+e30=	a:0:{}
+eyIwIjoiemVybyIsIjEiOiJvbmUifQ==	a:2:{i:0;s:4:"zero";i:1;s:3:"one";}
+eyI1IjoieCIsIi0zIjoieSIsIjAwNyI6InoiLCItMCI6IncifQ==	a:4:{i:5;s:1:"x";i:-3;s:1:"y";s:3:"007";s:1:"z";s:2:"-0";s:1:"w";}
+WzEuMCwwLjUsMWUyNSwtMC4wLDEuNWUtNywxMDAuMF0=	a:6:{i:0;d:1;i:1;d:0.5;i:2;d:1.0E+25;i:3;d:-0;i:4;d:1.5E-7;i:5;d:100;}
+eyJuYW1lIjoiQmlzY3VpdCIsIndlaWdodCI6OC4yNSwiZ29vZCI6dHJ1ZX0=	a:3:{s:4:"name";s:7:"Biscuit";s:6:"weight";d:8.25;s:4:"good";b:1;}
+ImjDqWxsbyDimJUi	s:10:"héllo ☕";
+W1tdLFtbXV0seyJrIjp7fX1d	a:3:{i:0;a:0:{}i:1;a:1:{i:0;a:0:{}}i:2;a:1:{s:1:"k";a:0:{}}}

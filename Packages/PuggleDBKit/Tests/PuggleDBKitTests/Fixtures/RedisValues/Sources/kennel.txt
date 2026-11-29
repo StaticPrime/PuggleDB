@@ -1,0 +1,20 @@
+pugs {
+  name: "Biscuit"
+  age: 3
+  weight: 8.25
+  good: true
+  toys: "ball"
+  toys: "rope"
+  owner { name: "Sam" since: 2019 }
+  mood: -2
+  tag: 42
+  height: 1.5
+  scores: [1, 2, 300]
+  photo: "\x89PNG\x00\x01"
+  debt: -5
+  counts { key: "naps" value: 12 }
+  balance: -1234567890123
+  big: 18446744073709551615
+}
+pugs { name: "Waffle" age: 1 }
+city: "Montréal"

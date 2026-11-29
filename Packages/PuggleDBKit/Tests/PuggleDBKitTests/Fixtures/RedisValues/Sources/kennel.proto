@@ -1,0 +1,32 @@
+// The messages the Protocol Buffers fixtures hold, encoded by protoc from kennel.txt and nested.txt.
+syntax = "proto3";
+
+package kennel;
+
+message Owner {
+  string name = 1;
+  int64 since = 2;
+}
+
+message Pug {
+  string name = 1;
+  int32 age = 2;
+  double weight = 3;
+  bool good = 4;
+  repeated string toys = 5;
+  Owner owner = 6;
+  sint32 mood = 7;
+  fixed32 tag = 8;
+  float height = 9;
+  repeated int32 scores = 10;
+  bytes photo = 11;
+  int32 debt = 12;
+  map<string, int32> counts = 13;
+  sfixed64 balance = 14;
+  uint64 big = 15;
+}
+
+message Kennel {
+  repeated Pug pugs = 1;
+  string city = 2;
+}
