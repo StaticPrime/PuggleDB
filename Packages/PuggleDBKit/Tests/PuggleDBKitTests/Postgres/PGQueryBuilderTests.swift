@@ -142,7 +142,7 @@ struct PGQueryBuilderTests {
     func customRows() {
         let builder = Self.builder(.all, PGCondition(column: "status", values: ["a"]), PGCondition(op: .custom, values: ["f(x) OR g(y)"]),
                                    PGCondition(op: .custom, values: ["  lower(name) = 'x'  "]), PGCondition(op: .custom, values: ["   "]))
-        #expect(builder.whereClause() == "status = 'a' AND (f(x) OR g(y)) AND lower(name) = 'x'")
+        #expect(builder.whereClause(types: [:]) == "status = 'a' AND (f(x) OR g(y)) AND lower(name) = 'x'")
     }
 
     @Test("ORDER BY: names quoted, DESC and NULLS as asked, expressions as written, each column once")
@@ -150,16 +150,16 @@ struct PGQueryBuilderTests {
         var builder = PGQueryBuilder(sort: [PGSortColumn(column: "created_at", ascending: false), PGSortColumn(column: "Order Total", nullsFirst: true),
                                             PGSortColumn(column: "lower(note)", ascending: false, nullsFirst: false, isExpression: true),
                                             PGSortColumn(column: "created_at"), PGSortColumn(column: "")])
-        #expect(builder.orderByClause == #"created_at DESC, "Order Total" NULLS FIRST, lower(note) DESC NULLS LAST"#)
+        #expect(builder.postgresOrderByClause() == #"created_at DESC, "Order Total" NULLS FIRST, lower(note) DESC NULLS LAST"#)
         builder.isSortEnabled = false
-        #expect(builder.orderByClause == "")
+        #expect(builder.postgresOrderByClause() == "")
     }
 
     // MARK: Reading
 
     /// The rows a WHERE clause reads as, without their IDs.
     private static func read(_ whereClause: String) -> [String] {
-        PGQueryBuilder().reading(whereClause: whereClause, orderBy: "").root.items.map(describe)
+        PGQueryBuilder().postgresReading(whereClause: whereClause, orderBy: "").root.items.map(describe)
     }
 
     private static func describe(_ item: PGConditionItem) -> String {
@@ -212,7 +212,7 @@ struct PGQueryBuilderTests {
     @Test("Reading AND, OR and NOT with parentheses: AND before OR, parentheses make groups, NOT makes a none group")
     func readingNesting() {
         #expect(Self.read("a = 1 OR b = 2 AND c = 3") == [#"a equals ["1"]"#, #"all(b equals ["2"]; c equals ["3"])"#])
-        #expect(PGQueryBuilder().reading(whereClause: "a = 1 OR b = 2", orderBy: "").root.match == .any)
+        #expect(PGQueryBuilder().postgresReading(whereClause: "a = 1 OR b = 2", orderBy: "").root.match == .any)
         #expect(Self.read("a = 1 AND (b = 2 OR c = 3)") == [#"a equals ["1"]"#, #"any(b equals ["2"]; c equals ["3"])"#])
         #expect(Self.read("NOT (a = 1 OR b = 2) AND NOT c = 3 AND NOT (d = 4 AND e = 5)") ==
                     [#"none(a equals ["1"]; b equals ["2"])"#, #"none(c equals ["3"])"#, #"none(all(d equals ["4"]; e equals ["5"]))"#])
@@ -231,12 +231,12 @@ struct PGQueryBuilderTests {
 
     @Test("Reading ORDER BY: names, DESC, NULLS, and expressions as written")
     func readingOrderBy() {
-        let sort = PGQueryBuilder().reading(whereClause: "", orderBy: #"created_at DESC, "Order Total" NULLS FIRST, lower(note) ASC NULLS LAST, 2, x USING >"#).sort
+        let sort = PGQueryBuilder().postgresReading(whereClause: "", orderBy: #"created_at DESC, "Order Total" NULLS FIRST, lower(note) ASC NULLS LAST, 2, x USING >"#).sort
         #expect(sort.map(\.column) == ["created_at", "Order Total", "lower(note)", "2", "x USING >"])
         #expect(sort.map(\.ascending) == [false, true, true, true, true])
         #expect(sort.map(\.nullsFirst) == [nil, true, false, nil, nil])
         #expect(sort.map(\.isExpression) == [false, false, true, true, true])
-        #expect(PGQueryBuilder().reading(whereClause: "", orderBy: "ORDER BY Name").sort.map(\.column) == ["name"])
+        #expect(PGQueryBuilder().postgresReading(whereClause: "", orderBy: "ORDER BY Name").sort.map(\.column) == ["name"])
     }
 
     // MARK: Round trips
@@ -313,8 +313,8 @@ struct PGQueryBuilderTests {
         for builder in Self.builders {
             for types in [PGTestTypes.orders, [:]] {
                 let whereClause = builder.whereClause(types: types)
-                let read = builder.reading(whereClause: whereClause, orderBy: builder.orderByClause)
-                #expect(read == builder, "\(whereClause) ORDER BY \(builder.orderByClause)")
+                let read = builder.postgresReading(whereClause: whereClause, orderBy: builder.postgresOrderByClause())
+                #expect(read == builder, "\(whereClause) ORDER BY \(builder.postgresOrderByClause())")
             }
         }
     }
@@ -326,7 +326,7 @@ struct PGQueryBuilderTests {
         let b = PGCondition(column: "total", op: .greater, values: ["5"])
         let c = PGCondition(column: "paid", op: .isTrue)
         let builder = PGQueryBuilder(root: PGConditionGroup(items: [.condition(a), .condition(off), .condition(b), .condition(c)]))
-        let read = builder.reading(whereClause: "status = 'new' AND total > 50 AND paid IS TRUE AND id = 1", orderBy: "")
+        let read = builder.postgresReading(whereClause: "status = 'new' AND total > 50 AND paid IS TRUE AND id = 1", orderBy: "")
         let items = read.root.items
         #expect(items.count == 5)
         #expect(items[0] == .condition(a))
@@ -338,7 +338,7 @@ struct PGQueryBuilderTests {
         // A section that's switched off isn't in the text, so it stays as it was.
         var off2 = builder
         off2.isWhereEnabled = false
-        #expect(off2.reading(whereClause: "", orderBy: "").root == builder.root)
+        #expect(off2.postgresReading(whereClause: "", orderBy: "").root == builder.root)
     }
 
     // MARK: Changing rows
@@ -367,7 +367,7 @@ struct PGQueryBuilderTests {
         builder.updateCondition(c.id) { $0.values = ["4"] }
         #expect(builder.condition(c.id)?.values == ["4"])
         builder.updateGroup(group.id) { $0.match = .none }
-        #expect(builder.whereClause() == "b = '2' AND NOT (a = '1' OR c = '4')")
+        #expect(builder.whereClause(types: [:]) == "b = '2' AND NOT (a = '1' OR c = '4')")
         builder.remove(group.id)
         #expect(builder.root.items.map(\.id) == [b.id])
         #expect(builder.location(of: b.id)?.index == 0)
@@ -409,28 +409,28 @@ struct PGQueryBuilderTests {
         builder.sortBy("a", ascending: true, at: 2)
         #expect(builder.sort.map(\.column) == ["b", "a"])
         builder.sortBy("c", ascending: true, at: 0)
-        #expect(builder.orderByClause == "c, b DESC, a")
-        #expect(builder.selectColumns == ["id", #""Order Total""#])
+        #expect(builder.postgresOrderByClause() == "c, b DESC, a")
+        #expect(builder.postgresSelectColumns() == ["id", #""Order Total""#])
         let query = builder.tableQuery(for: PGRelationRef(database: "shop", schema: "public", name: "orders"))
-        #expect(query.orderBy == "c, b DESC, a" && query.columns == builder.selectColumns)
+        #expect(query.orderBy == "c, b DESC, a" && query.columns == builder.postgresSelectColumns())
     }
 
     @Test("Sort rows and columns to show change by ID, so a row added empty takes the column chosen for it: catches rows stuck on their first column")
     func sortAndColumnRowsByID() {
         var builder = PGQueryBuilder(sort: [PGSortColumn(column: ""), PGSortColumn(column: "")], columns: [PGSelectColumn(column: "")])
-        #expect(builder.orderByClause == "" && builder.selectColumns.isEmpty)
+        #expect(builder.postgresOrderByClause() == "" && builder.postgresSelectColumns().isEmpty)
         let (first, second) = (builder.sort[0].id, builder.sort[1].id)
         builder.updateSort(second) { $0.column = "Order Total" }
         builder.updateSort(first) { $0.column = "status" }
         builder.updateSort(second) { $0.ascending = false }
         builder.updateSort(second) { $0.nullsFirst = false }
         builder.updateColumn(builder.columns[0].id) { $0.column = "status" }
-        #expect(builder.orderByClause == #"status, "Order Total" DESC NULLS LAST"#)
-        #expect(builder.selectColumns == ["status"])
+        #expect(builder.postgresOrderByClause() == #"status, "Order Total" DESC NULLS LAST"#)
+        #expect(builder.postgresSelectColumns() == ["status"])
         // Two rows on one column: each changes on its own, and the first is the one written.
         builder.updateSort(second) { $0.column = "status" }
         #expect(builder.sort.map(\.ascending) == [true, false])
-        #expect(builder.orderByClause == "status")
+        #expect(builder.postgresOrderByClause() == "status")
         builder.updateColumn(UUID()) { $0.column = "missing" }
         #expect(builder.columns.map(\.column) == ["status"])
         let query = builder.tableQuery(for: PGRelationRef(database: "shop", schema: "public", name: "orders"))

@@ -81,7 +81,7 @@ final class PostgresTableModel {
         showsBuilder = settings.opensQueryBuilder
         whereText = whereClause
         checkFilter()
-        if !whereClause.isEmpty { builder = builder.reading(whereClause: whereClause, orderBy: "") }
+        if !whereClause.isEmpty { builder = builder.postgresReading(whereClause: whereClause, orderBy: "") }
         grid.relation = relation
         grid.hostWindow = workspace?.hostWindow
         grid.onSort = { [weak self] request in self?.sort(request) }
@@ -103,7 +103,7 @@ final class PostgresTableModel {
 
     /// What the rows are filtered and sorted by now: the filter bar's text, and the builder's columns.
     var currentQuery: PGTableQuery {
-        PGTableQuery(relation: relation, whereClause: whereText, orderBy: orderByText, columns: builder.selectColumns)
+        PGTableQuery(relation: relation, whereClause: whereText, orderBy: orderByText, columns: builder.postgresSelectColumns())
     }
 
     /// The columns' types by name, for the builder's SQL.
@@ -427,14 +427,14 @@ final class PostgresTableModel {
         } else {
             sorts = [PGSortColumn(id: current?.id ?? UUID(), column: name, ascending: ascending)]
         }
-        orderByText = PGQueryBuilder(sort: sorts).orderByClause
+        orderByText = PGQueryBuilder(sort: sorts).postgresOrderByClause()
         readBarIntoBuilder()
         run()
     }
 
     /// The columns an ORDER BY sorts by.
     static func sorts(in orderBy: String) -> [PGSortColumn] {
-        PGQueryBuilder().reading(whereClause: "", orderBy: orderBy).sort
+        PGQueryBuilder().postgresReading(whereClause: "", orderBy: orderBy).sort
     }
 
     /// Reverse Sort: every column sorted ascending descends, and every one descending ascends; the rows run again.
@@ -444,7 +444,7 @@ final class PostgresTableModel {
             guard let self else { return }
             var sorts = Self.sorts(in: orderByText)
             for index in sorts.indices { sorts[index].ascending.toggle() }
-            orderByText = PGQueryBuilder(sort: sorts).orderByClause
+            orderByText = PGQueryBuilder(sort: sorts).postgresOrderByClause()
             readBarIntoBuilder()
             run()
         }
@@ -465,7 +465,7 @@ final class PostgresTableModel {
         isWritingBar = true
         defer { isWritingBar = false }
         whereText = builder.whereClause(types: columnTypes)
-        orderByText = builder.orderByClause
+        orderByText = builder.postgresOrderByClause()
     }
 
     /// The filter bar's text changed (someone typed in it): the builder follows once typing pauses.
@@ -489,7 +489,7 @@ final class PostgresTableModel {
             builderNote = "The \(part) in the filter bar has a mistake, so the builder shows it as it was before. Fix it, or change something here to replace it."
             return false
         }
-        builder = builder.reading(whereClause: whereText, orderBy: orderByText)
+        builder = builder.postgresReading(whereClause: whereText, orderBy: orderByText)
         builderNote = nil
         return true
     }

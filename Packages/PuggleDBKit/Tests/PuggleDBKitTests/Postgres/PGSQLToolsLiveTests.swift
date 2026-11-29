@@ -103,7 +103,7 @@ struct PGSQLToolsLiveTests {
                 let whereClause = builder.whereClause(types: Self.types)
                 let result = try await session.query(PGTableQuery(relation: relation, whereClause: whereClause).countSQL, in: database)
                 #expect(result.rows.count == 1, "\(whereClause)")
-                #expect(builder.reading(whereClause: whereClause, orderBy: "") == builder, "\(whereClause)")
+                #expect(builder.postgresReading(whereClause: whereClause, orderBy: "") == builder, "\(whereClause)")
             }
         }
     }

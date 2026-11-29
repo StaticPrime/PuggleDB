@@ -48,28 +48,25 @@ public struct PGTableQuery: Hashable, Sendable, Codable {
 
 // MARK: The visual query builder
 
-/// The visual query builder for SQL tables: conditions in nested AND/OR groups that write the WHERE clause, sort
-/// columns that write the ORDER BY, and columns to show. Reading the filter bar's text back keeps the rows that didn't
-/// change, so the two follow each other live, as MongoDB's builder does; whatever it has no condition for is kept as
-/// a custom row, as written.
-public struct PGQueryBuilder: Hashable, Sendable, Codable {
-    public var root: PGConditionGroup
-    public var sort: [PGSortColumn]
-    public var columns: [PGSelectColumn]
-    public var isWhereEnabled: Bool
-    public var isSortEnabled: Bool
+/// The visual query builder: the shared model (`RelationalQueryBuilder`), under the name PostgreSQL's code knows. The
+/// types are the same, and so is their JSON, so saved table filters read as before.
+public typealias PGQueryBuilder = RelationalQueryBuilder
+/// A group of conditions: `RelationalConditionGroup`.
+public typealias PGConditionGroup = RelationalConditionGroup
+/// A condition or a group: `RelationalConditionItem`.
+public typealias PGConditionItem = RelationalConditionItem
+/// The comparisons a condition makes: `RelationalConditionOperator`.
+public typealias PGConditionOperator = RelationalConditionOperator
+/// One condition: `RelationalCondition`.
+public typealias PGCondition = RelationalCondition
+/// A sort column: `RelationalSortColumn`.
+public typealias PGSortColumn = RelationalSortColumn
+/// A column to show: `RelationalSelectColumn`.
+public typealias PGSelectColumn = RelationalSelectColumn
 
-    public init(root: PGConditionGroup = PGConditionGroup(), sort: [PGSortColumn] = [], columns: [PGSelectColumn] = [],
-                isWhereEnabled: Bool = true, isSortEnabled: Bool = true) {
-        self.root = root
-        self.sort = sort
-        self.columns = columns
-        self.isWhereEnabled = isWhereEnabled
-        self.isSortEnabled = isSortEnabled
-    }
-
-    public var isEmpty: Bool { root.items.isEmpty && sort.isEmpty && columns.isEmpty }
-
+/// The builder's SQL as PostgreSQL writes and reads it. Members without a PostgreSQL type in their signature have a
+/// `postgres` prefix, so another kind's code can't pick up PostgreSQL's quoting by accident.
+extension PGQueryBuilder {
     /// The WHERE condition the enabled, complete rows make ("" for none, or when the section is switched off). Column
     /// names and values are quoted and typed with the columns' types when known: a value is a string literal, which
     /// takes the column's type without a cast, a number or true/false bare for a numeric or boolean column, an
@@ -77,14 +74,25 @@ public struct PGQueryBuilder: Hashable, Sendable, Codable {
     /// jsonb for json with `@>` and `?`, `'{"a":1}'::jsonb`, `ARRAY['a']` cast to the column's array type. Groups go
     /// in parentheses, a none group as `NOT (… OR …)`, a custom row as written (in parentheses when it holds an AND or
     /// OR of its own).
-    public func whereClause(types: [String: PGType] = [:]) -> String {
+    public func whereClause(types: [String: PGType]) -> String {
         isWhereEnabled ? PGConditionWriter(types: types).whereClause(root) : ""
     }
 
     /// The ORDER BY list ("" for none, or when the section is switched off): names quoted, DESC and NULLS FIRST/LAST
     /// as set, expressions as written.
-    public var orderByClause: String {
+    public func postgresOrderByClause() -> String {
         isSortEnabled ? PGConditionWriter(types: [:]).orderBy(sort) : ""
+    }
+
+    /// The columns to show as `PGTableQuery.columns` takes them: quoted as needed, empty for all.
+    public func postgresSelectColumns() -> [String] {
+        var seen: Set<String> = []
+        return columns.map(\.column).filter { !$0.isEmpty && seen.insert($0).inserted }.map(PostgresSQL.quoteIdentifier)
+    }
+
+    /// The table query this builder makes for a relation: its WHERE (typed with `types`), ORDER BY and columns.
+    public func tableQuery(for relation: PGRelationRef, types: [String: PGType] = [:]) -> PGTableQuery {
+        PGTableQuery(relation: relation, whereClause: whereClause(types: types), orderBy: postgresOrderByClause(), columns: postgresSelectColumns())
     }
 
     /// The builder for this WHERE and ORDER BY text, keeping this builder's rows (their IDs, switched-off rows) where
@@ -97,262 +105,25 @@ public struct PGQueryBuilder: Hashable, Sendable, Codable {
     /// that changed keeps the ID of the one it replaced, and rows that write nothing (switched off, incomplete, empty
     /// groups) stay among their neighbors; a section that's switched off stays as it is. Writing, then reading, gives
     /// the same builder.
-    public func reading(whereClause: String, orderBy: String) -> PGQueryBuilder {
+    public func postgresReading(whereClause: String, orderBy: String) -> PGQueryBuilder {
         readingText(whereClause: whereClause, orderBy: orderBy)
-    }
-
-    public func group(_ id: UUID) -> PGConditionGroup? {
-        root.group(id)
-    }
-
-    public func condition(_ id: UUID) -> PGCondition? {
-        root.condition(id)
-    }
-
-    /// Adds a condition to a group (the root by default), at the end or at `index`.
-    public mutating func add(_ condition: PGCondition, to groupID: UUID? = nil, at index: Int? = nil) {
-        insert(.condition(condition), into: groupID, at: index)
-    }
-
-    /// Adds an empty group matching `match`, holding `conditions`.
-    public mutating func addGroup(_ match: PGConditionGroup.Match, to groupID: UUID? = nil, at index: Int? = nil, conditions: [PGCondition] = []) {
-        insert(.group(PGConditionGroup(match: match, items: conditions.map(PGConditionItem.condition))), into: groupID, at: index)
-    }
-
-    public mutating func remove(_ id: UUID) {
-        _ = root.removeItem(id)
-    }
-
-    /// Moves a condition or group (by drag and drop) into a group, at an index.
-    public mutating func move(_ id: UUID, to groupID: UUID, at index: Int) {
-        moveItem(id, to: groupID, at: index)
-    }
-
-    public mutating func updateCondition(_ id: UUID, _ change: (inout PGCondition) -> Void) {
-        root.updateCondition(id, change)
-    }
-
-    public mutating func updateGroup(_ id: UUID, _ change: (inout PGConditionGroup) -> Void) {
-        root.updateGroup(id, change)
     }
 
     /// A column (and a value from a cell, when one was dragged) dropped onto a condition: the condition takes the
     /// column, and the value when it has none yet. A custom row becomes "equals", and so does an operator the column's
     /// type can't take (`@>` and `?` but for JSON, arrays and ranges; IS TRUE but for booleans).
     public mutating func dropColumn(_ column: String, value: String?, type: PGType?, onto conditionID: UUID) {
-        drop(column: column, value: value, type: type, onto: conditionID)
-    }
-
-    /// Sorts by a column (dropped on the sort area), replacing an earlier sort on it (moved to `index` when one is
-    /// given).
-    public mutating func sortBy(_ column: String, ascending: Bool, at index: Int? = nil) {
-        sort(by: column, ascending: ascending, at: index)
-    }
-
-    /// Changes one sort column in place (its column, direction or NULLs), found by its ID, so two rows on the same
-    /// column (or on none yet) are told apart.
-    public mutating func updateSort(_ id: UUID, _ change: (inout PGSortColumn) -> Void) {
-        guard let index = sort.firstIndex(where: { $0.id == id }) else { return }
-        change(&sort[index])
-    }
-
-    /// Changes one of the columns to show in place, found by its ID.
-    public mutating func updateColumn(_ id: UUID, _ change: (inout PGSelectColumn) -> Void) {
-        guard let index = columns.firstIndex(where: { $0.id == id }) else { return }
-        change(&columns[index])
-    }
-
-    /// Removes every condition, sort and column, and switches both sections back on.
-    public mutating func clear() {
-        root = PGConditionGroup(id: root.id)
-        sort = []
-        columns = []
-        isWhereEnabled = true
-        isSortEnabled = true
-    }
-}
-
-public struct PGConditionGroup: Hashable, Sendable, Codable, Identifiable {
-    public enum Match: String, Hashable, Sendable, Codable, CaseIterable {
-        /// AND
-        case all
-        /// OR
-        case any
-        /// NOT (… OR …)
-        case none
-    }
-
-    public var id: UUID
-    public var match: Match
-    public var items: [PGConditionItem]
-    public var isEnabled: Bool
-
-    public init(id: UUID = UUID(), match: Match = .all, items: [PGConditionItem] = [], isEnabled: Bool = true) {
-        self.id = id
-        self.match = match
-        self.items = items
-        self.isEnabled = isEnabled
-    }
-}
-
-public enum PGConditionItem: Hashable, Sendable, Codable, Identifiable {
-    case condition(PGCondition)
-    case group(PGConditionGroup)
-
-    public var id: UUID {
-        switch self {
-        case .condition(let condition): condition.id
-        case .group(let group): group.id
-        }
-    }
-}
-
-/// The comparisons a condition makes.
-public enum PGConditionOperator: String, Hashable, Sendable, Codable, CaseIterable {
-    case equals = "="
-    case notEquals = "<>"
-    case less = "<"
-    case lessOrEqual = "<="
-    case greater = ">"
-    case greaterOrEqual = ">="
-    case like = "LIKE"
-    case notLike = "NOT LIKE"
-    case iLike = "ILIKE"
-    case notILike = "NOT ILIKE"
-    /// Contains, starts with, ends with: LIKE with the value escaped and wrapped in `%`.
-    case contains
-    case startsWith
-    case endsWith
-    /// `~` and `~*`.
-    case matchesRegex = "~"
-    case matchesRegexIgnoringCase = "~*"
-    case isIn = "IN"
-    case notIn = "NOT IN"
-    case between = "BETWEEN"
-    case notBetween = "NOT BETWEEN"
-    case isNull = "IS NULL"
-    case isNotNull = "IS NOT NULL"
-    case isTrue = "IS TRUE"
-    case isFalse = "IS FALSE"
-    /// jsonb and arrays: `@>`.
-    case containsValue = "@>"
-    /// jsonb: `?` (has this key).
-    case hasKey = "?"
-    /// Written as typed, from the filter bar: `value` holds the SQL.
-    case custom
-
-    /// How many values it takes: 0 (IS NULL), 1, 2 (BETWEEN) or any number (IN).
-    public var valueCount: Int? {
-        switch self {
-        case .isNull, .isNotNull, .isTrue, .isFalse: 0
-        case .between, .notBetween: 2
-        case .isIn, .notIn: nil
-        default: 1
-        }
-    }
-}
-
-/// One condition: a column, an operator and its values (as text; quoted and cast when written out).
-public struct PGCondition: Hashable, Sendable, Codable, Identifiable {
-    public var id: UUID
-    public var column: String
-    public var op: PGConditionOperator
-    /// The values as typed: one, two for BETWEEN, any number for IN. For `.custom`, the SQL in `values[0]`.
-    public var values: [String]
-    /// A value is an expression, written without quotes (`now() - interval '7 days'`), not a literal.
-    public var valuesAreExpressions: Bool
-    public var isEnabled: Bool
-
-    public init(id: UUID = UUID(), column: String = "", op: PGConditionOperator = .equals, values: [String] = [], valuesAreExpressions: Bool = false,
-                isEnabled: Bool = true) {
-        self.id = id
-        self.column = column
-        self.op = op
-        self.values = values
-        self.valuesAreExpressions = valuesAreExpressions
-        self.isEnabled = isEnabled
-    }
-
-    /// Ready to be written: a column, and as many values as the operator takes (expressions not blank); a custom row
-    /// needs only its SQL.
-    public var isComplete: Bool {
-        isCompleteForWriting
-    }
-}
-
-public struct PGSortColumn: Hashable, Sendable, Codable, Identifiable {
-    public var id: UUID
-    /// A column's name, or with `isExpression` the SQL to sort by.
-    public var column: String
-    public var ascending: Bool
-    /// NULLS FIRST / NULLS LAST, nil for the default.
-    public var nullsFirst: Bool?
-    /// Written as typed, from the filter bar: `column` holds an expression (`lower(name)`, `2`), the way a custom
-    /// condition holds its SQL.
-    public var isExpression: Bool
-
-    public init(id: UUID = UUID(), column: String, ascending: Bool = true, nullsFirst: Bool? = nil, isExpression: Bool = false) {
-        self.id = id
-        self.column = column
-        self.ascending = ascending
-        self.nullsFirst = nullsFirst
-        self.isExpression = isExpression
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case id, column, ascending, nullsFirst, isExpression
-    }
-
-    /// Sorts saved before `isExpression` existed read as columns.
-    public init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(UUID.self, forKey: .id)
-        column = try container.decode(String.self, forKey: .column)
-        ascending = try container.decodeIfPresent(Bool.self, forKey: .ascending) ?? true
-        nullsFirst = try container.decodeIfPresent(Bool.self, forKey: .nullsFirst)
-        isExpression = try container.decodeIfPresent(Bool.self, forKey: .isExpression) ?? false
-    }
-}
-
-public struct PGSelectColumn: Hashable, Sendable, Codable, Identifiable {
-    public var id: UUID
-    public var column: String
-
-    public init(id: UUID = UUID(), column: String) {
-        self.id = id
-        self.column = column
+        dropColumn(column, value: value, category: type.map { RelationalValueCategory(rawValue: $0.category.rawValue) ?? .other }, onto: conditionID)
     }
 }
 
 // MARK: Editing rows
 
-/// Changes made in a table tab and not sent yet: edited cells, new rows, deleted rows. Sent together, in one
-/// transaction, as UPDATE, INSERT and DELETE statements that find rows by `rowIdentity`.
-public struct PGRowChanges: Hashable, Sendable {
-    /// A row as it was read: its identity columns' values, to find it with.
-    public struct RowKey: Hashable, Sendable {
-        public var values: [String: String?]
+/// Changes made in a table tab and not sent yet: the shared model (`RelationalRowChanges`), under the name PostgreSQL's
+/// code knows.
+public typealias PGRowChanges = RelationalRowChanges
 
-        public init(values: [String: String?]) {
-            self.values = values
-        }
-    }
-
-    public var updates: [RowKey: [String: String?]]
-    public var inserts: [[String: String?]]
-    /// Columns of new rows left to their defaults (not written in the INSERT).
-    public var insertDefaults: [Set<String>]
-    public var deletes: Set<RowKey>
-
-    public init(updates: [RowKey: [String: String?]] = [:], inserts: [[String: String?]] = [], insertDefaults: [Set<String>] = [], deletes: Set<RowKey> = []) {
-        self.updates = updates
-        self.inserts = inserts
-        self.insertDefaults = insertDefaults
-        self.deletes = deletes
-    }
-
-    public var isEmpty: Bool { updates.isEmpty && inserts.isEmpty && deletes.isEmpty }
-
+extension PGRowChanges {
     /// The statements that make the changes, in order (deletes, updates, inserts), each with its parameters (text
     /// values, nil for NULL, cast to the columns' types in the SQL). Each UPDATE and DELETE must touch one row, which
     /// the caller checks with its tag. Throws when the table has no row identity and rows were changed or deleted.

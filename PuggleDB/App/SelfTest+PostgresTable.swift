@@ -336,7 +336,7 @@ extension SelfTest {
         }
         if let explorerPart = PostgresBuilderParts.part(from: QueryPartDrag.field("ordered_at", value: nil).data) {
             orders.drop([explorerPart], on: .columns(nil))
-            check("PostgreSQL: a plain column drag (the explorer's) goes into the columns shown", orders.builder.selectColumns == ["ordered_at"])
+            check("PostgreSQL: a plain column drag (the explorer's) goes into the columns shown", orders.builder.postgresSelectColumns() == ["ordered_at"])
         }
         let foreign = PostgresColumnDrag(column: "name", relation: relation("customers"))
         let conditionsBefore = orders.builder.root.items.count
@@ -352,7 +352,7 @@ extension SelfTest {
             builder.columns.append(PGSelectColumn(column: ""))
         }
         check("PostgreSQL: a sort row or column without a column yet is left out",
-              orders.orderByText == "customer_id" && orders.builder.selectColumns == ["ordered_at"], orders.orderByText)
+              orders.orderByText == "customer_id" && orders.builder.postgresSelectColumns() == ["ordered_at"], orders.orderByText)
         if let newSort = orders.builder.sort.last, let newColumn = orders.builder.columns.last {
             orders.editBuilder { $0.updateSort(newSort.id) { $0.column = "ordered_at" } }
             orders.editBuilder { $0.updateSort(newSort.id) { $0.ascending = false } }

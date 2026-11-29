@@ -749,7 +749,7 @@ private struct ColumnList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if model.builder.selectColumns.isEmpty {
+            if model.builder.postgresSelectColumns().isEmpty {
                 Text("Every column (*)")
                     .font(.db(11.5))
                     .foregroundStyle(Theme.textTertiary)
@@ -774,7 +774,7 @@ private struct ColumnList: View {
             DropZone(text: "Drag columns here to show only them, or double-click", isTargeted: isTargeted)
                 .onTapGesture(count: 2) { model.editBuilder { $0.columns.append(PGSelectColumn(column: "")) } }
                 .onDrop(of: [.queryPart], delegate: BuilderDropDelegate(model: model, target: .columns(nil), isTargeted: $isTargeted))
-            if !model.builder.selectColumns.isEmpty, model.editing == .full {
+            if !model.builder.postgresSelectColumns().isEmpty, model.editing == .full {
                 Text("The key columns come along too, so the rows can still be edited.")
                     .font(.db(10.5))
                     .foregroundStyle(Theme.textTertiary)
