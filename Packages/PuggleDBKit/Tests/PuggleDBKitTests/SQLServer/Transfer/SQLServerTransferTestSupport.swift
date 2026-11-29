@@ -56,3 +56,67 @@ final class RecordingSQLServerConnection: SQLServerConnection, @unchecked Sendab
     func setMessageHandler(_ handler: (@Sendable (RelationalMessage) -> Void)?) async {}
     func close() async {}
 }
+
+/// A live SQL Server session seen through another dialect: the transfer jobs run over the real client and the real
+/// bulk loader, with the test dialect’s plain T-SQL writing their statements, so they’re checked against a real server
+/// whatever SQL Server’s own dialect has built so far.
+final class SwappedDialectSession: RelationalSession, RelationalBulkLoading, @unchecked Sendable {
+    // Unchecked: both properties are constants of Sendable types.
+    let base: any SQLServerSession
+    let dialect: any RelationalDialect
+
+    init(_ base: any SQLServerSession, dialect: any RelationalDialect) {
+        self.base = base
+        self.dialect = dialect
+    }
+
+    var kind: DatabaseKind { base.kind }
+    var serverDescription: String { base.serverDescription }
+    var serverVersion: String { base.serverVersion }
+    var user: String { base.user }
+    var isReadOnly: Bool { base.isReadOnly }
+    var defaultDatabase: String { base.defaultDatabase }
+
+    func databases() async throws -> [RelationalDatabase] { try await base.databases() }
+
+    func execute(_ sql: String, parameters: [RelationalParameter], in database: String, options: RelationalExecuteOptions) async throws -> [RelationalResult] {
+        try await base.execute(sql, parameters: parameters, in: database, options: options)
+    }
+
+    func run(_ sql: String, parameters: [RelationalParameter], in database: String, options: RelationalExecuteOptions) -> AsyncThrowingStream<RelationalEvent, any Error> {
+        base.run(sql, parameters: parameters, in: database, options: options)
+    }
+
+    func withConnection<T: Sendable>(to database: String, _ body: @Sendable (any RelationalConnection) async throws -> T) async throws -> T {
+        try await base.withConnection(to: database, body)
+    }
+
+    func openConnection(to database: String) async throws -> any RelationalConnection { try await base.openConnection(to: database) }
+    func disconnect() async { await base.disconnect() }
+
+    func load(_ rows: AsyncThrowingStream<[RelationalRow], any Error>, into table: RelationalObjectRef, columns: [RelationalColumnInfo],
+              on connection: any RelationalConnection) async throws -> Int {
+        try await SQLServerBulkLoader().load(rows, into: table, columns: columns, on: connection)
+    }
+}
+
+/// Live checks’ shared steps.
+enum SQLServerTransferLive {
+    /// The test dialect for a live server: plain T-SQL, with bulk loads.
+    static func dialect() -> TransferTestDialect {
+        var dialect = TransferTestDialect()
+        dialect.capabilities.insert(.bulkLoad)
+        return dialect
+    }
+
+    /// The first value of a query’s first row.
+    static func value(_ sql: String, in database: String, session: any RelationalSession) async throws -> String? {
+        try await session.query(sql, in: database).rows.first?.first ?? nil
+    }
+
+    /// Rows one query has that the other hasn’t, both ways: zero when they hold the same rows.
+    static func difference(_ left: String, _ right: String, in database: String, session: any RelationalSession) async throws -> Int {
+        let sql = "SELECT (SELECT COUNT(*) FROM (\(left) EXCEPT \(right)) AS a) + (SELECT COUNT(*) FROM (\(right) EXCEPT \(left)) AS b)"
+        return Int(try await value(sql, in: database, session: session) ?? "-1") ?? -1
+    }
+}
