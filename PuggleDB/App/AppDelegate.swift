@@ -105,10 +105,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if DebugLaunchOptions.isAutomated { return .terminateNow }
         #endif
         // Consoles with transactions open lose them, and table tabs their changes that haven't been submitted; Redis
-        // windows' Pub/Sub subscriptions and Profilers stop.
+        // windows' Pub/Sub subscriptions and Profilers stop, and SQL Server windows' event sessions and Query Profilers.
         if PostgresConsoleModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
         if PostgresTableModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
         if RedisWorkspaceModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
+        if RelationalConsoleModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
+        if RelationalTableModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
+        if SQLServerWindowController.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
         let running = app.operations.running
         guard !running.isEmpty else { return .terminateNow }
         let alert = NSAlert()
@@ -125,11 +128,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Links
 
-    /// `mongodb://`, `mongodb+srv://`, `postgresql://`, `postgres://`, `redis://` and `rediss://` links from other apps
-    /// open a new connection with those settings, once PuggleDB has opened (in the new version, should PuggleDB restart
-    /// to finish updating first).
+    /// The link schemes PuggleDB opens (its Info.plist's URL types).
+    static let connectionSchemes: Set<String> = ["mongodb", "mongodb+srv", "postgresql", "postgres", "redis", "rediss", "sqlserver", "mssql"]
+
+    /// `mongodb://`, `mongodb+srv://`, `postgresql://`, `postgres://`, `redis://`, `rediss://`, `sqlserver://` and
+    /// `mssql://` links from other apps open a new connection with those settings, once PuggleDB has opened (in the new
+    /// version, should PuggleDB restart to finish updating first). Nothing connects, and no password is saved, until
+    /// the person says so in the editor.
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls where ["mongodb", "mongodb+srv", "postgresql", "postgres", "redis", "rediss"].contains(url.scheme?.lowercased() ?? "") {
+        for url in urls where Self.connectionSchemes.contains(url.scheme?.lowercased() ?? "") {
             let handoff = LaunchHandoff.connectionString(url.absoluteString)
             UpdateController.shared.whenLaunched(handoff: handoff.encoded) { [weak self] in self?.perform(handoff) }
         }

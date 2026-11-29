@@ -28,7 +28,10 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
 
     /// Whether PuggleDB connects to it yet. The rest are offered as coming soon, and can't be chosen.
     public var isSupported: Bool {
-        self == .mongoDB || self == .postgreSQL || self == .redis
+        switch self {
+        case .mongoDB, .postgreSQL, .redis, .sqlServer, .azureSQL: true
+        case .mySQL, .sqlite, .auroraMySQL: false
+        }
     }
 
     /// The kind of window its connections open in: Azure SQL Database’s open in SQL Server windows, and Amazon Aurora
@@ -41,11 +44,12 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
         }
     }
 
-    /// Every kind in the order a new connection offers them: the ones PuggleDB supports, then the ones still to come,
-    /// each in alphabetical order of their names.
+    /// Every kind in the order a new connection offers them: MongoDB first (Return chooses it), then the other ones
+    /// PuggleDB supports, then the ones still to come, each in alphabetical order of their names.
     public static var offered: [DatabaseKind] {
         allCases.sorted { first, second in
             if first.isSupported != second.isSupported { return first.isSupported }
+            if (first == .mongoDB) != (second == .mongoDB) { return first == .mongoDB }
             return first.displayName.localizedStandardCompare(second.displayName) == .orderedAscending
         }
     }
