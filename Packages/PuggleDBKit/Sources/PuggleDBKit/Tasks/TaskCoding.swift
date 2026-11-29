@@ -56,6 +56,7 @@ extension TaskDefinition.Job {
         case importData = "import"
         case copy, restore, script, compare
         case postgresScript, postgresExport, postgresImport, postgresCopy, postgresDump
+        case redisExport, redisImport, redisCopy, redisUpload
     }
 
     public init(from decoder: any Decoder) throws {
@@ -73,6 +74,10 @@ extension TaskDefinition.Job {
         case "postgresImport": self = .postgresImport(try container.decode(PGImportTask.self, forKey: .postgresImport))
         case "postgresCopy": self = .postgresCopy(try container.decode(PGCopyTask.self, forKey: .postgresCopy))
         case "postgresDump": self = .postgresDump(try container.decode(PGDumpTask.self, forKey: .postgresDump))
+        case "redisExport": self = .redisExport(try container.decode(RedisExportTask.self, forKey: .redisExport))
+        case "redisImport": self = .redisImport(try container.decode(RedisImportTask.self, forKey: .redisImport))
+        case "redisCopy": self = .redisCopy(try container.decode(RedisCopyTask.self, forKey: .redisCopy))
+        case "redisUpload": self = .redisUpload(try container.decode(RedisUploadTask.self, forKey: .redisUpload))
         default: throw DecodingError.dataCorruptedError(forKey: .kind, in: container, debugDescription: "A task of a kind this version doesn’t know: \(kind).")
         }
     }
@@ -113,6 +118,18 @@ extension TaskDefinition.Job {
         case .postgresDump(let task):
             try container.encode("postgresDump", forKey: .kind)
             try container.encode(task, forKey: .postgresDump)
+        case .redisExport(let task):
+            try container.encode("redisExport", forKey: .kind)
+            try container.encode(task, forKey: .redisExport)
+        case .redisImport(let task):
+            try container.encode("redisImport", forKey: .kind)
+            try container.encode(task, forKey: .redisImport)
+        case .redisCopy(let task):
+            try container.encode("redisCopy", forKey: .kind)
+            try container.encode(task, forKey: .redisCopy)
+        case .redisUpload(let task):
+            try container.encode("redisUpload", forKey: .kind)
+            try container.encode(task, forKey: .redisUpload)
         }
     }
 }

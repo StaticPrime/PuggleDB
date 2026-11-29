@@ -51,7 +51,50 @@ enum TaskText {
             return "Copy \(what) from \(source) into \(target)"
         case .postgresDump(let task):
             return "Dump \(dumped(task.scope)) to \(task.destination.name)"
+        case .redisExport(let task):
+            let source = redisPlace(task.filter.database, on: connectionName(task.connectionID))
+            return "Export \(redisKeys(task.filter)) from \(source) as \(task.format.displayName) to \(task.destination.name)"
+        case .redisImport(let task):
+            return "Import \(task.source.name) into \(redisPlace(task.database, on: connectionName(task.connectionID)))" + redisRename(task.rename)
+        case .redisCopy(let task):
+            let what = redisKeys(task.filter)
+            guard task.sourceConnectionID != task.targetConnectionID else {
+                let databases = "from \(RedisTransferText.database(task.filter.database)) into \(RedisTransferText.database(task.targetDatabase))"
+                return "Copy \(what) \(databases)" + (connectionName(task.sourceConnectionID).map { " on " + $0 } ?? "") + redisRename(task.rename)
+            }
+            let source = redisPlace(task.filter.database, on: connectionName(task.sourceConnectionID))
+            let target = redisPlace(task.targetDatabase, on: connectionName(task.targetConnectionID))
+            return "Copy \(what) from \(source) into \(target)" + redisRename(task.rename)
+        case .redisUpload(let task):
+            return "Run \(task.file.name) on \(redisPlace(task.database, on: connectionName(task.connectionID)))"
         }
+    }
+
+    /// "Pug Cache db0", or "db0" when the connection's name isn't known.
+    private static func redisPlace(_ database: Int, on connection: String?) -> String {
+        (connection.map { $0 + " " } ?? "") + RedisTransferText.database(database)
+    }
+
+    /// The keys a filter takes, in words: "every key", "keys matching user:*", "hash and string keys matching
+    /// user:*", "user:1", "3 keys".
+    private static func redisKeys(_ filter: RedisTransferFilter) -> String {
+        let types = filter.types.map { $0 == .json ? "JSON" : $0.displayName.lowercased() }
+        if !filter.keys.isEmpty {
+            let count = Set(filter.keys).count
+            return count == 1 ? filter.keys[0].text : "\(TransferText.number(count)) keys"
+        }
+        let kinds = types.isEmpty ? "keys" : TransferText.list(types) + " keys"
+        guard !filter.matchesEveryName else { return types.isEmpty ? "every key" : "every " + TransferText.list(types) + " key" }
+        return kinds + " matching " + filter.patternText
+    }
+
+    /// ", adding the prefix archive:", ", renaming user: to customer:", or nothing.
+    private static func redisRename(_ rename: RedisTransferKeyRename) -> String {
+        guard !rename.keepsNames else { return "" }
+        let adding = RedisKey(rename.adding).text
+        guard !rename.removing.isEmpty else { return ", adding the prefix " + adding }
+        let removing = RedisKey(rename.removing).text
+        return rename.adding.isEmpty ? ", removing the prefix " + removing : ", renaming " + removing + " to " + adding
     }
 
     /// "shop.public.orders": a relation with its database, each part quoted as SQL needs it.

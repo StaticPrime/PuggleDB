@@ -6,6 +6,7 @@ struct TaskExecution {
     let sessions: TaskRunner.Sessions
     let postgresSessions: TaskRunner.PostgresSessions
     let postgresServices: PGTransferServices
+    let redisSessions: TaskRunner.RedisSessions
     let calendar: Calendar
     /// When the run started, which dates a dated export's names.
     let started: Date
@@ -25,6 +26,10 @@ struct TaskExecution {
         case .postgresImport(let task): try await postgresImport(task)
         case .postgresCopy(let task): try await postgresCopy(task)
         case .postgresDump(let task): try await postgresDump(task)
+        case .redisExport(let task): try await redisExport(task)
+        case .redisImport(let task): try await redisImport(task)
+        case .redisCopy(let task): try await redisCopy(task)
+        case .redisUpload(let task): try await redisUpload(task)
         }
     }
 
