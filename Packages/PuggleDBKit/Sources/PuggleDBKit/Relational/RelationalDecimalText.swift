@@ -1,8 +1,9 @@
 import Foundation
 
-/// A number written the way PostgreSQL reads and writes them, held exactly as decimal digits: `numeric` of any
-/// precision, integers of any size, `NaN` and the infinities. Never goes through a binary floating point value.
-struct PGDecimalText: Comparable {
+/// A number held exactly as decimal digits, read and written the way PostgreSQL does (which also covers SQL Server's
+/// `decimal`, `money` and integers): `numeric` of any precision, integers of any size, `NaN` and the infinities. Never
+/// goes through a binary floating point value.
+struct RelationalDecimalText: Comparable {
     enum Kind: Int, Comparable {
         case negativeInfinity, finite, positiveInfinity, notANumber
 
@@ -31,8 +32,8 @@ struct PGDecimalText: Comparable {
     /// PostgreSQL 16 and later).
     init?(_ text: some StringProtocol, integerOnly: Bool = false, nonDecimal: Bool = false, underscores: Bool = false) {
         var bytes = Array(text.utf8)[...]
-        while let first = bytes.first, PGDecimalText.isSpace(first) { bytes.removeFirst() }
-        while let last = bytes.last, PGDecimalText.isSpace(last) { bytes.removeLast() }
+        while let first = bytes.first, RelationalDecimalText.isSpace(first) { bytes.removeFirst() }
+        while let last = bytes.last, RelationalDecimalText.isSpace(last) { bytes.removeLast() }
         guard !bytes.isEmpty else { return nil }
 
         var negative = false
@@ -50,8 +51,8 @@ struct PGDecimalText: Comparable {
             self.init(kind: .notANumber)
             return
         }
-        if nonDecimal, body.count > 2, body.first == UInt8(ascii: "0"), let radix = PGDecimalText.radix(body[body.startIndex + 1]) {
-            guard let digits = PGDecimalText.nonDecimalDigits(body.dropFirst(2), radix: radix, underscores: underscores) else { return nil }
+        if nonDecimal, body.count > 2, body.first == UInt8(ascii: "0"), let radix = RelationalDecimalText.radix(body[body.startIndex + 1]) {
+            guard let digits = RelationalDecimalText.nonDecimalDigits(body.dropFirst(2), radix: radix, underscores: underscores) else { return nil }
             self.init(kind: .finite, isNegative: negative, integerDigits: digits, fractionDigits: [], exponent: 0)
             return
         }
@@ -59,12 +60,12 @@ struct PGDecimalText: Comparable {
         var integerDigits: [UInt8] = []
         var fractionDigits: [UInt8] = []
         var index = body.startIndex
-        guard let afterInteger = PGDecimalText.readDigits(body, from: index, into: &integerDigits, underscores: underscores) else { return nil }
+        guard let afterInteger = RelationalDecimalText.readDigits(body, from: index, into: &integerDigits, underscores: underscores) else { return nil }
         index = afterInteger
         if index < body.endIndex, body[index] == UInt8(ascii: ".") {
             guard !integerOnly else { return nil }
             index += 1
-            guard let afterFraction = PGDecimalText.readDigits(body, from: index, into: &fractionDigits, underscores: underscores) else { return nil }
+            guard let afterFraction = RelationalDecimalText.readDigits(body, from: index, into: &fractionDigits, underscores: underscores) else { return nil }
             index = afterFraction
         }
         guard !integerDigits.isEmpty || !fractionDigits.isEmpty else { return nil }
@@ -78,7 +79,7 @@ struct PGDecimalText: Comparable {
                 index += 1
             }
             var exponentDigits: [UInt8] = []
-            guard let afterExponent = PGDecimalText.readDigits(body, from: index, into: &exponentDigits, underscores: underscores),
+            guard let afterExponent = RelationalDecimalText.readDigits(body, from: index, into: &exponentDigits, underscores: underscores),
                   !exponentDigits.isEmpty, exponentDigits.count < 10 else { return nil }
             index = afterExponent
             exponent = exponentDigits.reduce(0) { $0 * 10 + Int($1) } * (exponentNegative ? -1 : 1)
@@ -171,16 +172,16 @@ struct PGDecimalText: Comparable {
 
     // MARK: Order
 
-    static func < (lhs: PGDecimalText, rhs: PGDecimalText) -> Bool {
+    static func < (lhs: RelationalDecimalText, rhs: RelationalDecimalText) -> Bool {
         compare(lhs, rhs) == .orderedAscending
     }
 
-    static func == (lhs: PGDecimalText, rhs: PGDecimalText) -> Bool {
+    static func == (lhs: RelationalDecimalText, rhs: RelationalDecimalText) -> Bool {
         compare(lhs, rhs) == .orderedSame
     }
 
     /// The server's order: minus infinity, the finite numbers, infinity, then NaN (which equals itself).
-    static func compare(_ lhs: PGDecimalText, _ rhs: PGDecimalText) -> ComparisonResult {
+    static func compare(_ lhs: RelationalDecimalText, _ rhs: RelationalDecimalText) -> ComparisonResult {
         if lhs.kind != rhs.kind { return lhs.kind < rhs.kind ? .orderedAscending : .orderedDescending }
         guard lhs.kind == .finite else { return .orderedSame }
         let lhsSign = lhs.digits.isEmpty ? 0 : (lhs.isNegative ? -1 : 1)
@@ -191,7 +192,7 @@ struct PGDecimalText: Comparable {
         return lhsSign > 0 ? magnitude : magnitude.reversed
     }
 
-    private static func compareMagnitude(_ lhs: PGDecimalText, _ rhs: PGDecimalText) -> ComparisonResult {
+    private static func compareMagnitude(_ lhs: RelationalDecimalText, _ rhs: RelationalDecimalText) -> ComparisonResult {
         if lhs.exponent != rhs.exponent { return lhs.exponent < rhs.exponent ? .orderedAscending : .orderedDescending }
         for (left, right) in zip(lhs.digits, rhs.digits) where left != right {
             return left < right ? .orderedAscending : .orderedDescending
@@ -203,11 +204,11 @@ struct PGDecimalText: Comparable {
     // MARK: Precision
 
     /// The number rounded to `scale` digits after the decimal point (half away from zero, as `numeric` rounds).
-    func rounded(toScale scale: Int) -> PGDecimalText {
+    func rounded(toScale scale: Int) -> RelationalDecimalText {
         guard kind == .finite, !digits.isEmpty else { return self }
         let kept = exponent + scale
         if kept >= digits.count { return self }
-        if kept < 0 { return PGDecimalText(kind: .finite) }
+        if kept < 0 { return RelationalDecimalText(kind: .finite) }
         var result = Array(digits.prefix(kept))
         var newExponent = exponent
         if digits[kept] >= 5 {
@@ -227,7 +228,7 @@ struct PGDecimalText: Comparable {
             }
         }
         while result.last == 0 { result.removeLast() }
-        return PGDecimalText(kind: .finite, isNegative: isNegative, digits: result, exponent: newExponent)
+        return RelationalDecimalText(kind: .finite, isNegative: isNegative, digits: result, exponent: newExponent)
     }
 
     /// Whether the number fits `numeric(precision, scale)`: rounded to the scale, under 10^(precision − scale).

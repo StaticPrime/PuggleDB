@@ -1,8 +1,9 @@
 import Foundation
 
-/// JSON text as `json` and `jsonb` hold it, read token by token so nothing changes on the way: numbers keep every
-/// digit, keys keep their order and duplicates. Checks it the way the server's parser does, and lays it out.
-enum PGJSONText {
+/// JSON text as a column holds it (PostgreSQL's `json` and `jsonb`, SQL Server's `json` and JSON in text), read token
+/// by token so nothing changes on the way: numbers keep every digit, keys keep their order and duplicates. Checks it
+/// the way PostgreSQL's parser does, and lays it out.
+enum RelationalJSONText {
     enum Token: Equatable {
         case beginObject, endObject, beginArray, endArray, colon, comma
         /// A string, number, true, false or null, as its exact text.
@@ -159,7 +160,7 @@ enum PGJSONText {
     private static func hexCode(_ bytes: ArraySlice<UInt8>) -> Int? {
         var code = 0
         for byte in bytes {
-            guard let value = PGDecimalText.hexValue(byte) else { return nil }
+            guard let value = RelationalDecimalText.hexValue(byte) else { return nil }
             code = code * 16 + value
         }
         return code

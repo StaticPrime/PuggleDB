@@ -1,15 +1,15 @@
 import Foundation
 
-/// JSON as PostgreSQL's transfers read and write it: numbers keep their exact text (a numeric column's
-/// `12345678901234567890.50` isn't rounded through a double), and objects keep their keys' order.
-indirect enum PGJSONValue: Hashable, Sendable {
+/// JSON as transfers read and write it: numbers keep their exact text (a decimal column's `12345678901234567890.50`
+/// isn't rounded through a double), and objects keep their keys' order.
+indirect enum RelationalJSONValue: Hashable, Sendable {
     case null
     case bool(Bool)
     /// The number as written: `-12`, `0.50`, `1e+100`.
     case number(String)
     case string(String)
-    case array([PGJSONValue])
-    case object([PGJSONMember])
+    case array([RelationalJSONValue])
+    case object([RelationalJSONMember])
 
     /// The value as a column's text: a string's own text, a number's digits, `true` or `false`, JSON text for an
     /// object or an array; nil for null.
@@ -19,25 +19,25 @@ indirect enum PGJSONValue: Hashable, Sendable {
         case .bool(let value): value ? "true" : "false"
         case .number(let text): text
         case .string(let text): text
-        case .array, .object: String(decoding: PGJSONWriter.bytes(self, pretty: false), as: UTF8.self)
+        case .array, .object: String(decoding: RelationalJSONWriter.bytes(self, pretty: false), as: UTF8.self)
         }
     }
 }
 
-struct PGJSONMember: Hashable, Sendable {
+struct RelationalJSONMember: Hashable, Sendable {
     var key: String
-    var value: PGJSONValue
+    var value: RelationalJSONValue
 }
 
 /// Why JSON text doesn't read, and where: its line and column (from 1, columns in characters).
-struct PGJSONError: Error, Hashable {
+struct RelationalJSONError: Error, Hashable {
     var message: String
     var line: Int
     var column: Int
 }
 
 /// Reads JSON (RFC 8259) strictly: one value, with nothing but white space around it.
-struct PGJSONParser {
+struct RelationalJSONParser {
     private let bytes: [UInt8]
     private var index = 0
     /// Nested arrays and objects deeper than this are refused rather than risk the stack.
@@ -47,8 +47,8 @@ struct PGJSONParser {
         self.bytes = bytes
     }
 
-    static func parse(_ bytes: [UInt8]) throws(PGJSONError) -> PGJSONValue {
-        var parser = PGJSONParser(bytes)
+    static func parse(_ bytes: [UInt8]) throws(RelationalJSONError) -> RelationalJSONValue {
+        var parser = RelationalJSONParser(bytes)
         parser.skipSpace()
         let value = try parser.value(depth: 0)
         parser.skipSpace()
@@ -56,11 +56,11 @@ struct PGJSONParser {
         return value
     }
 
-    static func parse(_ text: String) throws(PGJSONError) -> PGJSONValue {
+    static func parse(_ text: String) throws(RelationalJSONError) -> RelationalJSONValue {
         try parse(Array(text.utf8))
     }
 
-    private func error(_ message: String) -> PGJSONError {
+    private func error(_ message: String) -> RelationalJSONError {
         var line = 1
         var column = 1
         for byte in bytes[..<min(index, bytes.count)] {
@@ -71,7 +71,7 @@ struct PGJSONParser {
                 column += 1
             }
         }
-        return PGJSONError(message: message, line: line, column: column)
+        return RelationalJSONError(message: message, line: line, column: column)
     }
 
     private mutating func skipSpace() {
@@ -80,7 +80,7 @@ struct PGJSONParser {
         }
     }
 
-    private mutating func value(depth: Int) throws(PGJSONError) -> PGJSONValue {
+    private mutating func value(depth: Int) throws(RelationalJSONError) -> RelationalJSONValue {
         guard index < bytes.count else { throw error("The text ends where a value should be") }
         switch bytes[index] {
         case UInt8(ascii: "{"): return try object(depth: depth + 1)
@@ -94,7 +94,7 @@ struct PGJSONParser {
         }
     }
 
-    private mutating func word(_ text: String, _ value: PGJSONValue) throws(PGJSONError) -> PGJSONValue {
+    private mutating func word(_ text: String, _ value: RelationalJSONValue) throws(RelationalJSONError) -> RelationalJSONValue {
         let utf8 = Array(text.utf8)
         guard bytes.count - index >= utf8.count, Array(bytes[index..<index + utf8.count]) == utf8 else {
             throw error("Found an unknown word where a value should be")
@@ -103,22 +103,22 @@ struct PGJSONParser {
         return value
     }
 
-    private mutating func number() throws(PGJSONError) -> PGJSONValue {
+    private mutating func number() throws(RelationalJSONError) -> RelationalJSONValue {
         let start = index
         if bytes[index] == UInt8(ascii: "-") { index += 1 }
         let numberBytes: [UInt8] = [UInt8(ascii: "."), UInt8(ascii: "e"), UInt8(ascii: "E"), UInt8(ascii: "+"), UInt8(ascii: "-")]
-        while index < bytes.count, PGTypeTraits.isDigit(bytes[index]) || numberBytes.contains(bytes[index]) {
+        while index < bytes.count, (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(bytes[index]) || numberBytes.contains(bytes[index]) {
             index += 1
         }
         let text = String(decoding: bytes[start..<index], as: UTF8.self)
-        guard PGTypeTraits.isJSONNumber(text) else {
+        guard RelationalRowsText.isJSONNumber(text) else {
             index = start
             throw error("\(TransferText.quoted(text)) isn’t a number as JSON writes one")
         }
         return .number(text)
     }
 
-    private mutating func string() throws(PGJSONError) -> String {
+    private mutating func string() throws(RelationalJSONError) -> String {
         index += 1
         var result: [UInt8] = []
         while index < bytes.count {
@@ -170,7 +170,7 @@ struct PGJSONParser {
         throw error("A string never closes")
     }
 
-    private mutating func hexUnit() throws(PGJSONError) -> UInt32 {
+    private mutating func hexUnit() throws(RelationalJSONError) -> UInt32 {
         guard bytes.count - index >= 4, let value = UInt32(String(decoding: bytes[index..<index + 4], as: UTF8.self), radix: 16) else {
             throw error("A \\u escape needs four hexadecimal digits")
         }
@@ -178,10 +178,10 @@ struct PGJSONParser {
         return value
     }
 
-    private mutating func array(depth: Int) throws(PGJSONError) -> PGJSONValue {
+    private mutating func array(depth: Int) throws(RelationalJSONError) -> RelationalJSONValue {
         guard depth <= Self.maxDepth else { throw error("Arrays and objects nest deeper than \(Self.maxDepth) levels") }
         index += 1
-        var items: [PGJSONValue] = []
+        var items: [RelationalJSONValue] = []
         skipSpace()
         if index < bytes.count, bytes[index] == UInt8(ascii: "]") {
             index += 1
@@ -204,10 +204,10 @@ struct PGJSONParser {
         }
     }
 
-    private mutating func object(depth: Int) throws(PGJSONError) -> PGJSONValue {
+    private mutating func object(depth: Int) throws(RelationalJSONError) -> RelationalJSONValue {
         guard depth <= Self.maxDepth else { throw error("Arrays and objects nest deeper than \(Self.maxDepth) levels") }
         index += 1
-        var members: [PGJSONMember] = []
+        var members: [RelationalJSONMember] = []
         skipSpace()
         if index < bytes.count, bytes[index] == UInt8(ascii: "}") {
             index += 1
@@ -221,7 +221,7 @@ struct PGJSONParser {
             guard index < bytes.count, bytes[index] == UInt8(ascii: ":") else { throw error("Expected “:” after a name") }
             index += 1
             skipSpace()
-            members.append(PGJSONMember(key: key, value: try value(depth: depth)))
+            members.append(RelationalJSONMember(key: key, value: try value(depth: depth)))
             skipSpace()
             guard index < bytes.count else { throw error("An object never closes") }
             if bytes[index] == UInt8(ascii: ",") {
@@ -238,14 +238,14 @@ struct PGJSONParser {
 }
 
 /// Writes JSON: compact (`{"a":1,"b":[true,null]}`), or pretty with two spaces per level.
-enum PGJSONWriter {
-    static func bytes(_ value: PGJSONValue, pretty: Bool, level: Int = 0) -> [UInt8] {
+enum RelationalJSONWriter {
+    static func bytes(_ value: RelationalJSONValue, pretty: Bool, level: Int = 0) -> [UInt8] {
         var output: [UInt8] = []
         write(value, pretty: pretty, level: level, into: &output)
         return output
     }
 
-    static func write(_ value: PGJSONValue, pretty: Bool, level: Int, into output: inout [UInt8]) {
+    static func write(_ value: RelationalJSONValue, pretty: Bool, level: Int, into output: inout [UInt8]) {
         switch value {
         case .null: output += Array("null".utf8)
         case .bool(let bool): output += Array((bool ? "true" : "false").utf8)
