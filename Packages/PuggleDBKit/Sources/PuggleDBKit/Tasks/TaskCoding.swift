@@ -57,6 +57,8 @@ extension TaskDefinition.Job {
         case copy, restore, script, compare
         case postgresScript, postgresExport, postgresImport, postgresCopy, postgresDump
         case redisExport, redisImport, redisCopy, redisUpload
+        case relationalScript, relationalExport, relationalImport, relationalCopy, relationalDump
+        case sqlServerBackup, sqlServerRestore, sqlServerMaintenance
     }
 
     public init(from decoder: any Decoder) throws {
@@ -78,6 +80,14 @@ extension TaskDefinition.Job {
         case "redisImport": self = .redisImport(try container.decode(RedisImportTask.self, forKey: .redisImport))
         case "redisCopy": self = .redisCopy(try container.decode(RedisCopyTask.self, forKey: .redisCopy))
         case "redisUpload": self = .redisUpload(try container.decode(RedisUploadTask.self, forKey: .redisUpload))
+        case "relationalScript": self = .relationalScript(try container.decode(RelationalScriptTask.self, forKey: .relationalScript))
+        case "relationalExport": self = .relationalExport(try container.decode(RelationalExportTask.self, forKey: .relationalExport))
+        case "relationalImport": self = .relationalImport(try container.decode(RelationalImportTask.self, forKey: .relationalImport))
+        case "relationalCopy": self = .relationalCopy(try container.decode(RelationalCopyTask.self, forKey: .relationalCopy))
+        case "relationalDump": self = .relationalDump(try container.decode(RelationalDumpTask.self, forKey: .relationalDump))
+        case "sqlServerBackup": self = .sqlServerBackup(try container.decode(SQLServerBackupTask.self, forKey: .sqlServerBackup))
+        case "sqlServerRestore": self = .sqlServerRestore(try container.decode(SQLServerRestoreTask.self, forKey: .sqlServerRestore))
+        case "sqlServerMaintenance": self = .sqlServerMaintenance(try container.decode(SQLServerMaintenanceTask.self, forKey: .sqlServerMaintenance))
         default: throw DecodingError.dataCorruptedError(forKey: .kind, in: container, debugDescription: "A task of a kind this version doesn’t know: \(kind).")
         }
     }
@@ -130,6 +140,30 @@ extension TaskDefinition.Job {
         case .redisUpload(let task):
             try container.encode("redisUpload", forKey: .kind)
             try container.encode(task, forKey: .redisUpload)
+        case .relationalScript(let task):
+            try container.encode("relationalScript", forKey: .kind)
+            try container.encode(task, forKey: .relationalScript)
+        case .relationalExport(let task):
+            try container.encode("relationalExport", forKey: .kind)
+            try container.encode(task, forKey: .relationalExport)
+        case .relationalImport(let task):
+            try container.encode("relationalImport", forKey: .kind)
+            try container.encode(task, forKey: .relationalImport)
+        case .relationalCopy(let task):
+            try container.encode("relationalCopy", forKey: .kind)
+            try container.encode(task, forKey: .relationalCopy)
+        case .relationalDump(let task):
+            try container.encode("relationalDump", forKey: .kind)
+            try container.encode(task, forKey: .relationalDump)
+        case .sqlServerBackup(let task):
+            try container.encode("sqlServerBackup", forKey: .kind)
+            try container.encode(task, forKey: .sqlServerBackup)
+        case .sqlServerRestore(let task):
+            try container.encode("sqlServerRestore", forKey: .kind)
+            try container.encode(task, forKey: .sqlServerRestore)
+        case .sqlServerMaintenance(let task):
+            try container.encode("sqlServerMaintenance", forKey: .kind)
+            try container.encode(task, forKey: .sqlServerMaintenance)
         }
     }
 }

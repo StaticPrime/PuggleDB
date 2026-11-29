@@ -67,6 +67,14 @@ enum TaskText {
             return "Copy \(what) from \(source) into \(target)" + redisRename(task.rename)
         case .redisUpload(let task):
             return "Run \(task.file.name) on \(redisPlace(task.database, on: connectionName(task.connectionID)))"
+        case .relationalScript(let task): return task.summary(connectionName: connectionName)
+        case .relationalExport(let task): return task.summary(connectionName: connectionName)
+        case .relationalImport(let task): return task.summary(connectionName: connectionName)
+        case .relationalCopy(let task): return task.summary(connectionName: connectionName)
+        case .relationalDump(let task): return task.summary(connectionName: connectionName)
+        case .sqlServerBackup(let task): return task.summary(connectionName: connectionName)
+        case .sqlServerRestore(let task): return task.summary(connectionName: connectionName)
+        case .sqlServerMaintenance(let task): return task.summary(connectionName: connectionName)
         }
     }
 

@@ -260,6 +260,22 @@ public struct TaskDefinition: Identifiable, Hashable, Sendable, Codable {
         case redisCopy(RedisCopyTask)
         /// A file of Redis commands run on a database.
         case redisUpload(RedisUploadTask)
+        /// SQL run on a database of a SQL kind after PostgreSQL (SQL Server, Azure SQL Database): a script, or a SQL file.
+        case relationalScript(RelationalScriptTask)
+        /// SQL rows written to files.
+        case relationalExport(RelationalExportTask)
+        /// A file read into a table.
+        case relationalImport(RelationalImportTask)
+        /// Tables copied between connections of the same kind.
+        case relationalCopy(RelationalCopyTask)
+        /// A database, schemas or tables written as a SQL script.
+        case relationalDump(RelationalDumpTask)
+        /// A SQL Server database backed up to a file on the server.
+        case sqlServerBackup(SQLServerBackupTask)
+        /// A SQL Server database restored from backup files on the server.
+        case sqlServerRestore(SQLServerRestoreTask)
+        /// SQL Server's integrity checks, index maintenance and statistics.
+        case sqlServerMaintenance(SQLServerMaintenanceTask)
     }
 
     public var id: UUID
@@ -296,6 +312,14 @@ public struct TaskDefinition: Identifiable, Hashable, Sendable, Codable {
         case .redisImport(let task): [task.connectionID]
         case .redisCopy(let task): [task.sourceConnectionID, task.targetConnectionID]
         case .redisUpload(let task): [task.connectionID]
+        case .relationalScript(let task): [task.connectionID]
+        case .relationalExport(let task): [task.connectionID]
+        case .relationalImport(let task): [task.connectionID]
+        case .relationalCopy(let task): [task.sourceConnectionID, task.targetConnectionID]
+        case .relationalDump(let task): [task.connectionID]
+        case .sqlServerBackup(let task): [task.connectionID]
+        case .sqlServerRestore(let task): [task.connectionID]
+        case .sqlServerMaintenance(let task): [task.connectionID]
         }
     }
 
@@ -484,6 +508,10 @@ public struct TaskRunner: Sendable {
     /// that's no longer saved (or isn't a Redis connection).
     public typealias RedisSessions = @Sendable (ConnectionProfile.ID) async throws -> any RedisSession
 
+    /// A live session for a saved connection of a SQL kind after PostgreSQL (SQL Server, Azure SQL Database), as
+    /// `Sessions` is for MongoDB ones: `MissingConnection` for one that's no longer saved (or isn't of such a kind).
+    public typealias RelationalSessions = @Sendable (ConnectionProfile.ID) async throws -> any RelationalSession
+
     /// What `sessions` throws for a connection that isn't saved any more: the run fails with "Its connection was
     /// deleted."
     public struct MissingConnection: Error, Hashable, Sendable, LocalizedError {
@@ -499,6 +527,7 @@ public struct TaskRunner: Sendable {
     public let sessions: Sessions
     public let postgresSessions: PostgresSessions
     public let redisSessions: RedisSessions
+    public let relationalSessions: RelationalSessions
     /// Whose time zone dates a dated export's names.
     public let calendar: Calendar
     /// When runs start and finish.
@@ -510,12 +539,15 @@ public struct TaskRunner: Sendable {
     ///   - postgresSessions: sessions for PostgreSQL tasks' connections. Without it, a PostgreSQL task fails as if its
     ///     connection were deleted.
     ///   - redisSessions: sessions for Redis tasks' connections, likewise.
+    ///   - relationalSessions: sessions for the relational and SQL Server tasks' connections, likewise.
     public init(sessions: @escaping Sessions, postgresSessions: @escaping PostgresSessions = { throw MissingConnection($0) },
-                redisSessions: @escaping RedisSessions = { throw MissingConnection($0) }, calendar: Calendar = .autoupdatingCurrent,
+                redisSessions: @escaping RedisSessions = { throw MissingConnection($0) },
+                relationalSessions: @escaping RelationalSessions = { throw MissingConnection($0) }, calendar: Calendar = .autoupdatingCurrent,
                 now: @escaping @Sendable () -> Date = { Date() }) {
         self.sessions = sessions
         self.postgresSessions = postgresSessions
         self.redisSessions = redisSessions
+        self.relationalSessions = relationalSessions
         self.calendar = calendar
         self.now = now
     }
@@ -532,7 +564,8 @@ public struct TaskRunner: Sendable {
         let started = now()
         var run = TaskRun(taskID: task.id, started: started, finished: started, outcome: .succeeded, wasScheduled: scheduled)
         let execution = TaskExecution(sessions: sessions, postgresSessions: postgresSessions, postgresServices: postgresServices,
-                                      redisSessions: redisSessions, calendar: calendar, started: started, stop: stop, progress: progress)
+                                      redisSessions: redisSessions, relationalSessions: relationalSessions, calendar: calendar, started: started,
+                                      stop: stop, progress: progress)
         do {
             try await execution.perform(task.job).apply(to: &run)
         } catch {

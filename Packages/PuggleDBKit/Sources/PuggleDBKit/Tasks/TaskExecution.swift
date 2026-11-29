@@ -7,6 +7,7 @@ struct TaskExecution {
     let postgresSessions: TaskRunner.PostgresSessions
     let postgresServices: PGTransferServices
     let redisSessions: TaskRunner.RedisSessions
+    let relationalSessions: TaskRunner.RelationalSessions
     let calendar: Calendar
     /// When the run started, which dates a dated export's names.
     let started: Date
@@ -30,6 +31,14 @@ struct TaskExecution {
         case .redisImport(let task): try await redisImport(task)
         case .redisCopy(let task): try await redisCopy(task)
         case .redisUpload(let task): try await redisUpload(task)
+        case .relationalScript(let task): try await relationalScript(task)
+        case .relationalExport(let task): try await relationalExport(task)
+        case .relationalImport(let task): try await relationalImport(task)
+        case .relationalCopy(let task): try await relationalCopy(task)
+        case .relationalDump(let task): try await relationalDump(task)
+        case .sqlServerBackup(let task): try await sqlServerBackup(task)
+        case .sqlServerRestore(let task): try await sqlServerRestore(task)
+        case .sqlServerMaintenance(let task): try await sqlServerMaintenance(task)
         }
     }
 
@@ -42,6 +51,23 @@ struct TaskExecution {
         } catch is TaskRunner.MissingConnection {
             throw TransferError("Its \(role.map { $0 + " " } ?? "")connection was deleted.")
         }
+    }
+
+    /// A session for a connection of a SQL kind after PostgreSQL; `role` names it in a job of two ("source", "target").
+    func relationalSession(_ id: ConnectionProfile.ID, role: String? = nil) async throws -> any RelationalSession {
+        do {
+            return try await relationalSessions(id)
+        } catch is TaskRunner.MissingConnection {
+            throw TransferError("Its \(role.map { $0 + " " } ?? "")connection was deleted.")
+        }
+    }
+
+    /// A SQL Server session for a connection, for SQL Server's own tasks; a connection of another kind fails the run.
+    func sqlServerSession(_ id: ConnectionProfile.ID) async throws -> any SQLServerSession {
+        guard let session = try await relationalSession(id) as? any SQLServerSession else {
+            throw TransferError("Its connection isn’t a SQL Server or Azure SQL Database connection.")
+        }
+        return session
     }
 
     /// The sessions of a job that reads one connection and writes (or reads) another: one session when they're the same.

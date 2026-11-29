@@ -298,6 +298,14 @@ private struct TasksView: View {
         case .redisImport: "square.and.arrow.down"
         case .redisCopy: "doc.on.doc"
         case .redisUpload: "terminal"
+        case .relationalScript: "terminal"
+        case .relationalExport: "square.and.arrow.up"
+        case .relationalImport: "square.and.arrow.down"
+        case .relationalCopy: "doc.on.doc"
+        case .relationalDump: "externaldrive"
+        case .sqlServerBackup: "archivebox"
+        case .sqlServerRestore: "square.and.arrow.down.on.square"
+        case .sqlServerMaintenance: "wrench.and.screwdriver"
         }
     }
 
