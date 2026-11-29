@@ -3,12 +3,51 @@ import PuggleDBKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The visual query builder beside a table tab's rows: conditions in AND, OR and NOT groups that write the WHERE,
-/// columns to sort by that write the ORDER BY, and the columns to show. Columns are dragged in from the grid's headers
+/// What the visual query builder works on: a table tab’s builder, its columns, and the kind’s SQL and values. Every
+/// SQL kind’s table model conforms.
+@MainActor
+protocol RelationalQueryBuilderHost: AnyObject {
+    var builder: RelationalQueryBuilder { get }
+    /// Changes the builder and writes its WHERE and ORDER BY into the filter bar at once.
+    func editBuilder(_ change: (inout RelationalQueryBuilder) -> Void)
+    /// Why the builder couldn’t follow the filter bar just now, or nil.
+    var builderNote: String? { get }
+    var showsBuilder: Bool { get set }
+    /// The condition whose value field takes the keyboard when it appears: one just dropped in.
+    var focusConditionID: UUID? { get set }
+    /// Clear: empties the WHERE, the ORDER BY and the builder.
+    func clearFilter()
+    /// Runs the query from the first page.
+    func run()
+    /// Adds an empty condition to a group, ready to have its column chosen.
+    func addEmptyCondition(to groupID: UUID)
+    /// Something dropped on the builder: columns, or the builder’s own items being moved.
+    func drop(_ parts: [RelationalBuilderPart], on target: RelationalBuilderDropTarget)
+    /// The table’s columns and their types, in order, for the column menus.
+    var builderColumns: [RelationalBuilderColumn] { get }
+    /// The columns’ types by name, for writing conditions and fitting value fields to them.
+    var builderTypes: [String: RelationalColumnType] { get }
+    /// The kind’s SQL: the operators it offers, and each condition’s SQL.
+    var builderDialect: any RelationalQueryWriting { get }
+    /// The kind’s values, for checking what’s typed.
+    var builderValues: any RelationalValueSemantics { get }
+    /// The rows stay editable when only some columns are shown, because the key columns come along.
+    var builderAddsKeyColumns: Bool { get }
+}
+
+/// A table’s column as the builder’s menus list it.
+struct RelationalBuilderColumn: Hashable {
+    var name: String
+    var type: RelationalColumnType
+}
+
+/// The visual query builder beside a table tab’s rows: conditions in AND, OR and NOT groups that write the WHERE,
+/// columns to sort by that write the ORDER BY, and the columns to show. Columns are dragged in from the grid’s headers
 /// and cells (a cell brings its value) and from the explorer; conditions, groups and sorts are dragged around inside
-/// it. Every change is written into the filter bar as it's made, and typing in the filter bar changes the builder.
-struct PostgresQueryBuilderPanel: View {
-    let model: PostgresTableModel
+/// it. Every change is written into the filter bar as it’s made, and typing in the filter bar changes the builder. The
+/// operators are those the kind’s dialect offers.
+struct RelationalQueryBuilderPanel: View {
+    let model: any RelationalQueryBuilderHost
 
     var body: some View {
         VStack(spacing: 0) {
@@ -35,7 +74,7 @@ struct PostgresQueryBuilderPanel: View {
         .background(Theme.surface)
     }
 
-    private func binding(_ keyPath: WritableKeyPath<PGQueryBuilder, Bool>) -> Binding<Bool> {
+    private func binding(_ keyPath: WritableKeyPath<RelationalQueryBuilder, Bool>) -> Binding<Bool> {
         Binding(get: { model.builder[keyPath: keyPath] }, set: { on in model.editBuilder { $0[keyPath: keyPath] = on } })
     }
 
@@ -105,6 +144,7 @@ private struct SectionCard<Content: View>: View {
     }
 }
 
+/// Why the builder couldn’t follow the filter bar, in a warning box.
 private struct NoteView: View {
     let text: String
 
@@ -123,7 +163,7 @@ private struct NoteView: View {
 
 // MARK: - Groups
 
-extension PGConditionGroup.Match {
+extension RelationalConditionGroup.Match {
     /// How the match menu names it.
     var title: String {
         switch self {
@@ -133,7 +173,7 @@ extension PGConditionGroup.Match {
         }
     }
 
-    /// The word before a group's row at `index`.
+    /// The word before a group’s row at `index`.
     func label(at index: Int) -> String {
         switch self {
         case .all: index == 0 ? "Where" : "And"
@@ -143,9 +183,9 @@ extension PGConditionGroup.Match {
     }
 }
 
-/// The Where section: the root group's match, its rows, and a place to drop more.
+/// The Where section: the root group’s match, its rows, and a place to drop more.
 private struct RootGroupView: View {
-    let model: PostgresTableModel
+    let model: any RelationalQueryBuilderHost
 
     var body: some View {
         let root = model.builder.root
@@ -156,15 +196,16 @@ private struct RootGroupView: View {
     }
 }
 
+/// How a group’s rows combine: all, any or none of them.
 private struct MatchPicker: View {
-    let group: PGConditionGroup
-    let model: PostgresTableModel
+    let group: RelationalConditionGroup
+    let model: any RelationalQueryBuilderHost
 
     var body: some View {
         Picker("Match", selection: Binding(get: { group.match }, set: { match in
             model.editBuilder { $0.updateGroup(group.id) { $0.match = match } }
         })) {
-            ForEach(PGConditionGroup.Match.allCases, id: \.self) { match in
+            ForEach(RelationalConditionGroup.Match.allCases, id: \.self) { match in
                 Text(match.title).tag(match)
             }
         }
@@ -174,10 +215,10 @@ private struct MatchPicker: View {
     }
 }
 
-/// A group's rows, then its drop zone and "Add AND/OR group".
+/// A group’s rows, then its drop zone and “Add AND/OR group”.
 private struct GroupRows: View {
-    let group: PGConditionGroup
-    let model: PostgresTableModel
+    let group: RelationalConditionGroup
+    let model: any RelationalQueryBuilderHost
     @State private var isTargeted = false
 
     var body: some View {
@@ -217,8 +258,8 @@ private struct GroupRows: View {
 
 /// A group inside a group: its handle, match, switch and remove button, then its rows.
 private struct NestedGroupView: View {
-    let group: PGConditionGroup
-    let model: PostgresTableModel
+    let group: RelationalConditionGroup
+    let model: any RelationalQueryBuilderHost
 
     private var tint: Color {
         switch group.match {
@@ -260,12 +301,12 @@ private struct NestedGroupView: View {
 // MARK: - Conditions
 
 /// One condition: a handle to drag it, the column, the operator, Duplicate and Remove; under them the value (or
-/// values) in a field fit for the column's type, and the switch that leaves it out of the WHERE.
+/// values) in a field fit for the column’s type, and the switch that leaves it out of the WHERE.
 private struct ConditionRow: View {
-    let condition: PGCondition
-    let model: PostgresTableModel
+    let condition: RelationalCondition
+    let model: any RelationalQueryBuilderHost
 
-    private var type: PGType? { model.columnTypes[condition.column] }
+    private var type: RelationalColumnType? { model.builderTypes[condition.column] }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -277,10 +318,11 @@ private struct ConditionRow: View {
                         model.editBuilder { $0.updateCondition(condition.id) { $0.column = column } }
                     }
                 }
-                OperatorMenu(condition: condition, type: type) { op in
+                OperatorMenu(condition: condition, type: type, offered: model.builderDialect.conditionOperators) { op in
                     model.editBuilder { builder in
-                        let types = model.columnTypes
-                        builder.updateCondition(condition.id) { $0.change(to: op, types: types) }
+                        let types = model.builderTypes
+                        let dialect = model.builderDialect
+                        builder.updateCondition(condition.id) { $0.change(to: op, types: types, using: dialect) }
                     }
                 }
                 Spacer(minLength: 0)
@@ -311,18 +353,18 @@ private struct ConditionRow: View {
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.surface))
         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.divider))
         .opacity(condition.isEnabled ? 1 : 0.5)
-        .help(condition.sql(types: model.columnTypes).map { "WHERE " + $0 } ?? "Not complete yet: it’s left out of the WHERE until it is.")
+        .help(condition.sql(types: model.builderTypes, using: model.builderDialect).map { "WHERE " + $0 } ?? "Not complete yet: it’s left out of the WHERE until it is.")
     }
 }
 
-/// A column: chosen from the table's columns, or typed.
+/// A column: chosen from the table’s columns, or typed.
 private struct ColumnField: View {
     let column: String
-    let model: PostgresTableModel
+    let model: any RelationalQueryBuilderHost
     let onChange: (String) -> Void
     @State private var text = ""
 
-    private var columns: [PGColumnInfo] { model.details?.columns ?? [] }
+    private var columns: [RelationalBuilderColumn] { model.builderColumns }
 
     var body: some View {
         HStack(spacing: 2) {
@@ -362,14 +404,17 @@ private struct ColumnField: View {
     }
 }
 
+/// The operator of a condition, chosen from those that suit its column and that the kind writes.
 private struct OperatorMenu: View {
-    let condition: PGCondition
-    let type: PGType?
-    let onChange: (PGConditionOperator) -> Void
+    let condition: RelationalCondition
+    let type: RelationalColumnType?
+    /// The operators the kind writes.
+    let offered: [RelationalConditionOperator]
+    let onChange: (RelationalConditionOperator) -> Void
 
     var body: some View {
         Menu {
-            ForEach(Array(PGConditionOperator.sections(for: type).enumerated()), id: \.offset) { index, section in
+            ForEach(Array(RelationalConditionOperator.sections(for: type, offered: offered).enumerated()), id: \.offset) { index, section in
                 if index > 0 { Divider() }
                 ForEach(section, id: \.self) { op in
                     Button {
@@ -383,7 +428,7 @@ private struct OperatorMenu: View {
             Button {
                 onChange(.custom)
             } label: {
-                if condition.op == .custom { Label(PGConditionOperator.custom.title, systemImage: "checkmark") } else { Text(PGConditionOperator.custom.title) }
+                if condition.op == .custom { Label(RelationalConditionOperator.custom.title, systemImage: "checkmark") } else { Text(RelationalConditionOperator.custom.title) }
             }
         } label: {
             Text(condition.op.shortTitle).font(.db(12, .medium))
@@ -395,18 +440,18 @@ private struct OperatorMenu: View {
     }
 }
 
-/// A condition's value, in a field fit for the column's type: true or false for a boolean, a menu of an enum's
-/// labels, two values for BETWEEN, a list for IN, text checked as the column's type otherwise. "SQL" makes the value
+/// A condition’s value, in a field fit for the column’s type: true or false for a boolean, a menu of an enum’s
+/// labels, two values for BETWEEN, a list for IN, text checked as the column’s type otherwise. “SQL” makes the value
 /// an expression written as it is (`now() - interval '7 days'`).
 private struct ValueEditor: View {
-    let condition: PGCondition
-    let type: PGType?
-    let model: PostgresTableModel
+    let condition: RelationalCondition
+    let type: RelationalColumnType?
+    let model: any RelationalQueryBuilderHost
     @State private var text = ""
     @State private var secondText = ""
     @FocusState private var isFocused: Bool
 
-    /// Whether the value is checked as the column's type (comparisons, not patterns).
+    /// Whether the value is checked as the column’s type (comparisons, not patterns).
     private var checksType: Bool {
         guard !condition.valuesAreExpressions, type != nil else { return false }
         switch condition.op {
@@ -423,7 +468,7 @@ private struct ValueEditor: View {
         default: [text]
         }
         for value in values where !value.isEmpty {
-            if let problem = PGValues.problem(with: value, for: type) { return problem }
+            if let problem = model.builderValues.problem(with: value, for: type) { return problem }
         }
         return nil
     }
@@ -502,7 +547,7 @@ private struct ValueEditor: View {
         case .integer?: "42"
         case .decimal?, .floatingPoint?, .money?: "19.99"
         case .date?: "2026-11-28"
-        case .timestamp?: "2026-11-28 14:30"
+        case .timestamp?, .timestampWithTimeZone?: "2026-11-28 14:30"
         case .time?: "14:30"
         case .interval?: "1 day"
         case .uuid?: "UUID"
@@ -534,7 +579,7 @@ private struct ValueEditor: View {
         }
     }
 
-    /// Puts the fields' text in the condition.
+    /// Puts the fields’ text in the condition.
     private func commit() {
         let values: [String] = switch condition.op.valueCount {
         case nil: BuilderValue.splitList(text)
@@ -547,7 +592,7 @@ private struct ValueEditor: View {
     }
 }
 
-/// A custom row's SQL: a condition the builder shows as written in the filter bar.
+/// A custom row’s SQL: a condition the builder shows as written in the filter bar.
 private struct CustomSQLEditor: View {
     let sql: String
     let commit: (String) -> Void
@@ -569,7 +614,7 @@ private struct CustomSQLEditor: View {
     }
 }
 
-extension PGConditionOperator {
+extension RelationalConditionOperator {
     /// How the operator menu writes it.
     var title: String {
         switch self {
@@ -602,7 +647,7 @@ extension PGConditionOperator {
         }
     }
 
-    /// The operator button's short form.
+    /// The operator button’s short form.
     var shortTitle: String {
         switch self {
         case .equals: "="
@@ -625,12 +670,19 @@ extension PGConditionOperator {
         }
     }
 
-    /// The operators that suit a column's type, in sections; comparing as text comes last for types that aren't text.
-    static func sections(for type: PGType?) -> [[PGConditionOperator]] {
-        let compare: [PGConditionOperator] = [.equals, .notEquals, .less, .lessOrEqual, .greater, .greaterOrEqual]
-        let lists: [PGConditionOperator] = [.isIn, .notIn, .between, .notBetween]
-        let nulls: [PGConditionOperator] = [.isNull, .isNotNull]
-        let text: [PGConditionOperator] = [.contains, .startsWith, .endsWith, .like, .notLike, .iLike, .notILike, .matchesRegex,
+    /// The operators that suit a column’s type, in sections, keeping only those the kind writes (`offered`); comparing
+    /// as text comes last for types that aren’t text.
+    static func sections(for type: RelationalColumnType?, offered: [RelationalConditionOperator]) -> [[RelationalConditionOperator]] {
+        let writes = Set(offered)
+        return allSections(for: type).map { $0.filter(writes.contains) }.filter { !$0.isEmpty }
+    }
+
+    /// Every operator that suits a column’s type, in sections.
+    private static func allSections(for type: RelationalColumnType?) -> [[RelationalConditionOperator]] {
+        let compare: [RelationalConditionOperator] = [.equals, .notEquals, .less, .lessOrEqual, .greater, .greaterOrEqual]
+        let lists: [RelationalConditionOperator] = [.isIn, .notIn, .between, .notBetween]
+        let nulls: [RelationalConditionOperator] = [.isNull, .isNotNull]
+        let text: [RelationalConditionOperator] = [.contains, .startsWith, .endsWith, .like, .notLike, .iLike, .notILike, .matchesRegex,
                                            .matchesRegexIgnoringCase]
         switch type?.category {
         case .boolean?:
@@ -641,7 +693,7 @@ extension PGConditionOperator {
             return [[.containsValue], [.equals, .notEquals], [.contains], nulls]
         case .range?:
             return [[.containsValue], [.equals, .notEquals], nulls]
-        case .integer?, .decimal?, .floatingPoint?, .money?, .date?, .time?, .timestamp?, .interval?:
+        case .integer?, .decimal?, .floatingPoint?, .money?, .date?, .time?, .timestamp?, .timestampWithTimeZone?, .interval?:
             return [compare, lists, nulls, [.contains, .startsWith, .endsWith]]
         case .uuid?, .enumeration?:
             return [[.equals, .notEquals, .isIn, .notIn], nulls, [.contains, .startsWith, .endsWith]]
@@ -651,19 +703,20 @@ extension PGConditionOperator {
     }
 }
 
-extension PGCondition {
-    /// The condition's SQL as the WHERE writes it, or nil when it writes nothing (incomplete, switched off).
-    func sql(types: [String: PGType]) -> String? {
-        let text = PGQueryBuilder(root: PGConditionGroup(items: [.condition(self)])).whereClause(types: types)
+extension RelationalCondition {
+    /// The condition’s SQL as the WHERE writes it in the dialect, or nil when it writes nothing (incomplete, switched
+    /// off).
+    func sql(types: [String: RelationalColumnType], using dialect: any RelationalQueryWriting) -> String? {
+        let text = dialect.whereClause(RelationalConditionGroup(items: [.condition(self)]), types: types)
         return text.isEmpty ? nil : text
     }
 
     /// Changes the operator, keeping the values where they still make sense: one value becomes a one-item list (or
-    /// both ends of a range) and back; SQL (custom) takes the condition as it was written.
-    mutating func change(to newOperator: PGConditionOperator, types: [String: PGType]) {
+    /// both ends of a range) and back; SQL (custom) takes the condition as the dialect writes it.
+    mutating func change(to newOperator: RelationalConditionOperator, types: [String: RelationalColumnType], using dialect: any RelationalQueryWriting) {
         guard newOperator != op else { return }
         if newOperator == .custom {
-            values = [sql(types: types) ?? ""]
+            values = [sql(types: types, using: dialect) ?? ""]
             valuesAreExpressions = false
             op = .custom
             return
@@ -685,8 +738,9 @@ extension PGCondition {
 
 // MARK: - Sort and columns
 
+/// The Order By section: the sort columns, each with its direction and NULLs, and a place to drop more.
 private struct SortList: View {
-    let model: PostgresTableModel
+    let model: any RelationalQueryBuilderHost
     @State private var isTargeted = false
 
     var body: some View {
@@ -737,19 +791,20 @@ private struct SortList: View {
                 .onDrop(of: [.queryPart], delegate: BuilderDropDelegate(model: model, target: .sort(index)))
             }
             DropZone(text: "Drag columns here to sort by them, or double-click", isTargeted: isTargeted)
-                .onTapGesture(count: 2) { model.editBuilder { $0.sort.append(PGSortColumn(column: "")) } }
+                .onTapGesture(count: 2) { model.editBuilder { $0.sort.append(RelationalSortColumn(column: "")) } }
                 .onDrop(of: [.queryPart], delegate: BuilderDropDelegate(model: model, target: .sort(nil), isTargeted: $isTargeted))
         }
     }
 }
 
+/// The Columns section: the columns to show, and a place to drop more.
 private struct ColumnList: View {
-    let model: PostgresTableModel
+    let model: any RelationalQueryBuilderHost
     @State private var isTargeted = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if model.builder.postgresSelectColumns().isEmpty {
+            if model.builderDialect.selectList(model.builder.columns).isEmpty {
                 Text("Every column (*)")
                     .font(.db(11.5))
                     .foregroundStyle(Theme.textTertiary)
@@ -761,7 +816,7 @@ private struct ColumnList: View {
                     ColumnField(column: item.column, model: model) { column in
                         model.editBuilder { $0.updateColumn(item.id) { $0.column = column } }
                     }
-                    if let type = model.columnTypes[item.column] {
+                    if let type = model.builderTypes[item.column] {
                         Text(type.name).font(.code(11)).foregroundStyle(Theme.textTertiary).lineLimit(1)
                     }
                     Spacer(minLength: 0)
@@ -772,9 +827,9 @@ private struct ColumnList: View {
                 .onDrop(of: [.queryPart], delegate: BuilderDropDelegate(model: model, target: .columns(index)))
             }
             DropZone(text: "Drag columns here to show only them, or double-click", isTargeted: isTargeted)
-                .onTapGesture(count: 2) { model.editBuilder { $0.columns.append(PGSelectColumn(column: "")) } }
+                .onTapGesture(count: 2) { model.editBuilder { $0.columns.append(RelationalSelectColumn(column: "")) } }
                 .onDrop(of: [.queryPart], delegate: BuilderDropDelegate(model: model, target: .columns(nil), isTargeted: $isTargeted))
-            if !model.builder.postgresSelectColumns().isEmpty, model.editing == .full {
+            if !model.builderDialect.selectList(model.builder.columns).isEmpty, model.builderAddsKeyColumns {
                 Text("The key columns come along too, so the rows can still be edited.")
                     .font(.db(10.5))
                     .foregroundStyle(Theme.textTertiary)
@@ -785,9 +840,10 @@ private struct ColumnList: View {
 
 // MARK: - Dropping
 
+/// Takes what’s dropped on a place in the builder and hands it to the host.
 private struct BuilderDropDelegate: DropDelegate {
-    let model: PostgresTableModel
-    let target: PostgresBuilderDropTarget
+    let model: any RelationalQueryBuilderHost
+    let target: RelationalBuilderDropTarget
     var isTargeted: Binding<Bool>?
 
     func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: [.queryPart]) }
@@ -801,28 +857,54 @@ private struct BuilderDropDelegate: DropDelegate {
         isTargeted?.wrappedValue = false
         let model = model
         let target = target
-        return PostgresBuilderParts.load(from: info.itemProviders(for: [.queryPart])) { parts in
+        return RelationalBuilderParts.load(from: info.itemProviders(for: [.queryPart])) { parts in
             model.drop(parts, on: target)
         }
     }
 }
 
-/// Reads what was dropped on the builder: columns (from the grid, the explorer, or a MongoDB window's results), and
-/// the builder's own conditions, groups, sorts and columns being moved.
-enum PostgresBuilderParts {
-    /// The part one dropped item's data stands for.
-    static func part(from data: Data) -> PostgresBuilderPart? {
+/// Something that goes onto the builder.
+enum RelationalBuilderPart {
+    /// A column from a header, a cell (with its value) or the explorer.
+    case column(RelationalColumnDrag)
+    /// A condition or group already in the builder.
+    case item(UUID)
+    /// A sort column already in the builder.
+    case sort(UUID)
+    /// A shown column already in the builder.
+    case selectColumn(UUID)
+}
+
+/// Where something is dropped in the builder.
+enum RelationalBuilderDropTarget: Equatable {
+    /// Before the item at `index` in a group.
+    case before(group: UUID, index: Int)
+    /// Onto a condition: a column takes it over (a cell’s value too, when it has none); a moved item goes before it.
+    case onto(condition: UUID, group: UUID, index: Int)
+    /// At the end of a group.
+    case end(group: UUID)
+    /// In the ORDER BY, before the sort at an index (nil: at the end).
+    case sort(Int?)
+    /// In the columns shown, before the one at an index (nil: at the end).
+    case columns(Int?)
+}
+
+/// Reads what was dropped on the builder: columns (from the grid, the explorer, or a MongoDB window’s results), and
+/// the builder’s own conditions, groups, sorts and columns being moved.
+enum RelationalBuilderParts {
+    /// The part one dropped item’s data stands for.
+    static func part(from data: Data) -> RelationalBuilderPart? {
         guard let drag = QueryPartDrag(data: data) else { return nil }
         switch drag.kind {
-        case .field: return PostgresColumnDrag(data: data).map(PostgresBuilderPart.column)
-        case .item: return drag.id.map(PostgresBuilderPart.item)
-        case .sort: return drag.id.map(PostgresBuilderPart.sort)
-        case .projection: return drag.id.map(PostgresBuilderPart.selectColumn)
+        case .field: return RelationalColumnDrag(data: data).map(RelationalBuilderPart.column)
+        case .item: return drag.id.map(RelationalBuilderPart.item)
+        case .sort: return drag.id.map(RelationalBuilderPart.sort)
+        case .projection: return drag.id.map(RelationalBuilderPart.selectColumn)
         }
     }
 
-    /// Reads every dropped part from the drop's item providers, in order, and hands them over together.
-    static func load(from providers: [NSItemProvider], completion: @escaping @MainActor ([PostgresBuilderPart]) -> Void) -> Bool {
+    /// Reads every dropped part from the drop’s item providers, in order, and hands them over together.
+    static func load(from providers: [NSItemProvider], completion: @escaping @MainActor ([RelationalBuilderPart]) -> Void) -> Bool {
         let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.queryPart.identifier) }
         guard !matching.isEmpty else { return false }
         let collector = PartCollector(count: matching.count, completion: completion)
@@ -838,18 +920,18 @@ enum PostgresBuilderParts {
 /// Gathers the parts of one drop as they load, and hands them over once every one has.
 @MainActor
 private final class PartCollector {
-    private var parts: [PostgresBuilderPart?]
+    private var parts: [RelationalBuilderPart?]
     private var remaining: Int
-    private let completion: @MainActor ([PostgresBuilderPart]) -> Void
+    private let completion: @MainActor ([RelationalBuilderPart]) -> Void
 
-    init(count: Int, completion: @escaping @MainActor ([PostgresBuilderPart]) -> Void) {
+    init(count: Int, completion: @escaping @MainActor ([RelationalBuilderPart]) -> Void) {
         parts = Array(repeating: nil, count: count)
         remaining = count
         self.completion = completion
     }
 
     func add(_ data: Data?, at index: Int) {
-        parts[index] = data.flatMap(PostgresBuilderParts.part(from:))
+        parts[index] = data.flatMap(RelationalBuilderParts.part(from:))
         remaining -= 1
         if remaining == 0 { completion(parts.compactMap { $0 }) }
     }
@@ -882,6 +964,7 @@ private struct DropZone: View {
     }
 }
 
+/// The handle a row is dragged by.
 private struct DragHandle: View {
     var body: some View {
         Image(systemName: "line.3.horizontal")
@@ -897,6 +980,7 @@ private struct DragHandle: View {
     }
 }
 
+/// A small icon button on a builder row: Duplicate, Remove.
 private struct SmallButton: View {
     let symbol: String
     let help: String
