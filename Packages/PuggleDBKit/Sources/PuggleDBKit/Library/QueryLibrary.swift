@@ -22,7 +22,7 @@ public struct QueryTarget: Hashable, Sendable, Codable {
 }
 
 /// What a saved query (or a history entry) holds: a find as the query bar had it, an aggregation as the aggregation
-/// editor had it, a shell script, or SQL.
+/// editor had it, a shell script, SQL, or Redis commands or a Redis search.
 public enum QueryBody: Hashable, Sendable {
     case find(QueryText)
     case aggregation(AggregationQuery)
@@ -30,9 +30,13 @@ public enum QueryBody: Hashable, Sendable {
     case sql(String)
     /// SQL run on a PostgreSQL connection, as written.
     case postgreSQL(String)
+    /// Commands run in a Redis connection's Workbench, as written (one or more lines).
+    case redis(String)
+    /// A search on a Redis search index, written by hand or built in the visual query builder.
+    case redisSearch(RedisSavedSearch)
 
     public enum Kind: String, Hashable, Sendable, Codable, CaseIterable {
-        case find, aggregation, script, sql, postgreSQL
+        case find, aggregation, script, sql, postgreSQL, redis, redisSearch
 
         public var displayName: String {
             switch self {
@@ -41,6 +45,8 @@ public enum QueryBody: Hashable, Sendable {
             case .script: "Shell Script"
             case .sql: "SQL Query"
             case .postgreSQL: "PostgreSQL Query"
+            case .redis: "Redis Commands"
+            case .redisSearch: "Redis Search"
             }
         }
     }
@@ -52,6 +58,8 @@ public enum QueryBody: Hashable, Sendable {
         case .script: .script
         case .sql: .sql
         case .postgreSQL: .postgreSQL
+        case .redis: .redis
+        case .redisSearch: .redisSearch
         }
     }
 
@@ -70,15 +78,17 @@ public enum QueryBody: Hashable, Sendable {
                 (stage.isEnabled ? "" : "// ") + "{ " + stage.operatorName + ": " + stage.body.replacingOccurrences(of: "\n", with: " ") + " }"
             }
             return stages.isEmpty ? "[]" : "[\n  " + stages.joined(separator: ",\n  ") + "\n]"
-        case .script(let script), .sql(let script), .postgreSQL(let script):
+        case .script(let script), .sql(let script), .postgreSQL(let script), .redis(let script):
             return script
+        case .redisSearch(let search):
+            return search.command
         }
     }
 }
 
 extension QueryBody: Codable {
     private enum CodingKeys: String, CodingKey {
-        case kind, find, aggregation, script, sql, postgreSQL
+        case kind, find, aggregation, script, sql, postgreSQL, redis, redisSearch
     }
 
     public init(from decoder: any Decoder) throws {
@@ -89,6 +99,8 @@ extension QueryBody: Codable {
         case .script: self = .script(try container.decode(String.self, forKey: .script))
         case .sql: self = .sql(try container.decode(String.self, forKey: .sql))
         case .postgreSQL: self = .postgreSQL(try container.decode(String.self, forKey: .postgreSQL))
+        case .redis: self = .redis(try container.decode(String.self, forKey: .redis))
+        case .redisSearch: self = .redisSearch(try container.decode(RedisSavedSearch.self, forKey: .redisSearch))
         }
     }
 
@@ -101,7 +113,27 @@ extension QueryBody: Codable {
         case .script(let script): try container.encode(script, forKey: .script)
         case .sql(let sql): try container.encode(sql, forKey: .sql)
         case .postgreSQL(let sql): try container.encode(sql, forKey: .postgreSQL)
+        case .redis(let commands): try container.encode(commands, forKey: .redis)
+        case .redisSearch(let search): try container.encode(search, forKey: .redisSearch)
         }
+    }
+}
+
+/// A saved search on a Redis search index: the command the Workbench runs, and the visual builder's state when it was
+/// built there. Its target's `collection` is the index's name.
+public struct RedisSavedSearch: Hashable, Sendable, Codable {
+    /// The index it searches.
+    public var index: String
+    /// The `FT.SEARCH` or `FT.AGGREGATE` command, as a line.
+    public var command: String
+    /// The visual query builder's state (its own JSON), so the search reopens in the builder; nil for one written by
+    /// hand.
+    public var builder: Data?
+
+    public init(index: String, command: String, builder: Data? = nil) {
+        self.index = index
+        self.command = command
+        self.builder = builder
     }
 }
 

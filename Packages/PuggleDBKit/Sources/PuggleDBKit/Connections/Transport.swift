@@ -75,4 +75,6 @@ public enum SecretKind: String, Hashable, Sendable, Codable, CaseIterable {
     case proxyPassword
     /// An AWS session token, for temporary AWS credentials.
     case awsSessionToken
+    /// The password Redis sentinels ask for.
+    case sentinelPassword
 }

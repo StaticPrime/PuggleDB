@@ -28,7 +28,7 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
 
     /// Whether PuggleDB connects to it yet. The rest are offered as coming soon, and can't be chosen.
     public var isSupported: Bool {
-        self == .mongoDB || self == .postgreSQL
+        self == .mongoDB || self == .postgreSQL || self == .redis
     }
 
     /// Every kind in the order a new connection offers them: the ones PuggleDB supports, then the ones still to come,
@@ -61,10 +61,13 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
     public enum Settings: Hashable, Sendable {
         case mongoDB(ConnectionProfile)
         case postgreSQL(PostgresProfile)
+        case redis(RedisProfile)
     }
 
     public var settings: Settings
     public var folderID: UUID?
+    /// Labels the person gave it ("env: production"), for finding it in the Connection Manager.
+    public var tags: [ConnectionTag] = []
 
     public init(mongoDB: ConnectionProfile, folderID: UUID? = nil) {
         settings = .mongoDB(mongoDB)
@@ -76,10 +79,16 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         self.folderID = folderID
     }
 
+    public init(redis: RedisProfile, folderID: UUID? = nil) {
+        settings = .redis(redis)
+        self.folderID = folderID
+    }
+
     public var kind: DatabaseKind {
         switch settings {
         case .mongoDB: .mongoDB
         case .postgreSQL: .postgreSQL
+        case .redis: .redis
         }
     }
 
@@ -95,10 +104,17 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         set { if let newValue { settings = .postgreSQL(newValue) } }
     }
 
+    /// The Redis settings, nil for another kind. Setting them makes this a Redis connection.
+    public var redis: RedisProfile? {
+        get { if case .redis(let profile) = settings { profile } else { nil } }
+        set { if let newValue { settings = .redis(newValue) } }
+    }
+
     public var id: ConnectionProfile.ID {
         switch settings {
         case .mongoDB(let profile): profile.id
         case .postgreSQL(let profile): profile.id
+        case .redis(let profile): profile.id
         }
     }
 
@@ -107,6 +123,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         switch settings {
         case .mongoDB(let profile): profile.name
         case .postgreSQL(let profile): profile.name
+        case .redis(let profile): profile.name
         }
     }
 
@@ -116,6 +133,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         switch settings {
         case .mongoDB(let profile): return profile.endpoint.suggestedConnectionName
         case .postgreSQL(let profile): return profile.suggestedName
+        case .redis(let profile): return profile.suggestedName
         }
     }
 
@@ -124,6 +142,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         switch settings {
         case .mongoDB(let profile): profile.endpoint.allHostsDescription
         case .postgreSQL(let profile): profile.serverDescription
+        case .redis(let profile): profile.serverDescription
         }
     }
 
@@ -132,6 +151,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             switch settings {
             case .mongoDB(let profile): profile.color
             case .postgreSQL(let profile): profile.color
+            case .redis(let profile): profile.color
             }
         }
         set {
@@ -142,6 +162,9 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .postgreSQL(var profile):
                 profile.color = newValue
                 settings = .postgreSQL(profile)
+            case .redis(var profile):
+                profile.color = newValue
+                settings = .redis(profile)
             }
         }
     }
@@ -150,6 +173,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         switch settings {
         case .mongoDB(let profile): profile.isReadOnly
         case .postgreSQL(let profile): profile.isReadOnly
+        case .redis(let profile): profile.isReadOnly
         }
     }
 
@@ -158,6 +182,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             switch settings {
             case .mongoDB(let profile): profile.lastConnectedAt
             case .postgreSQL(let profile): profile.lastConnectedAt
+            case .redis(let profile): profile.lastConnectedAt
             }
         }
         set {
@@ -168,6 +193,9 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .postgreSQL(var profile):
                 profile.lastConnectedAt = newValue
                 settings = .postgreSQL(profile)
+            case .redis(var profile):
+                profile.lastConnectedAt = newValue
+                settings = .redis(profile)
             }
         }
     }
@@ -178,8 +206,34 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         switch settings {
         case .mongoDB(let profile): copy.settings = .mongoDB(profile.duplicate(id: id))
         case .postgreSQL(let profile): copy.settings = .postgreSQL(profile.duplicate(id: id))
+        case .redis(let profile): copy.settings = .redis(profile.duplicate(id: id))
         }
         return copy
+    }
+}
+
+/// A label on a saved connection: a key and a value ("env": "production"), both in lower case. A connection has at
+/// most one tag with each key.
+public struct ConnectionTag: Hashable, Sendable, Codable, Comparable, CustomStringConvertible {
+    /// At most 64 characters.
+    public static let maxKeyLength = 64
+    /// At most 128 characters.
+    public static let maxValueLength = 128
+
+    public var key: String
+    public var value: String
+
+    /// A tag with its key and value trimmed and lower-cased, and cut to the longest allowed.
+    public init(key: String, value: String) {
+        self.key = String(key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().prefix(Self.maxKeyLength))
+        self.value = String(value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().prefix(Self.maxValueLength))
+    }
+
+    /// "env: production".
+    public var description: String { key + ": " + value }
+
+    public static func < (lhs: ConnectionTag, rhs: ConnectionTag) -> Bool {
+        (lhs.key, lhs.value) < (rhs.key, rhs.value)
     }
 }
 
@@ -348,8 +402,8 @@ private struct LibraryFile: Codable {
     var connections: [LibraryEntry]
 }
 
-/// One connection in the file: `{ "kind": "mongodb", "folder": "…", "mongodb": { … } }` or the same with
-/// `"postgresql"`. Entries this version can't read keep their JSON.
+/// One connection in the file: `{ "kind": "mongodb", "folder": "…", "tags": […], "mongodb": { … } }`, or the same
+/// with `"postgresql"` or `"redis"`. Entries this version can't read keep their JSON.
 private struct LibraryEntry: Codable {
     var connection: SavedConnection?
     var raw: JSONValue
@@ -365,7 +419,7 @@ private struct LibraryEntry: Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, folder, mongodb, postgresql
+        case kind, folder, tags, mongodb, postgresql, redis
     }
 
     init(from decoder: any Decoder) throws {
@@ -378,8 +432,13 @@ private struct LibraryEntry: Codable {
             connection = (try? container.decode(ConnectionProfile.self, forKey: .mongodb)).map { SavedConnection(mongoDB: $0, folderID: folder) }
         case DatabaseKind.postgreSQL.rawValue?:
             connection = (try? container.decode(PostgresProfile.self, forKey: .postgresql)).map { SavedConnection(postgreSQL: $0, folderID: folder) }
+        case DatabaseKind.redis.rawValue?:
+            connection = (try? container.decode(RedisProfile.self, forKey: .redis)).map { SavedConnection(redis: $0, folderID: folder) }
         default:
             connection = nil
+        }
+        if connection != nil, let tags = try? container.decodeIfPresent([ConnectionTag].self, forKey: .tags) {
+            connection?.tags = tags
         }
     }
 
@@ -388,9 +447,11 @@ private struct LibraryEntry: Codable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(connection.kind.rawValue, forKey: .kind)
         try container.encodeIfPresent(connection.folderID, forKey: .folder)
+        if !connection.tags.isEmpty { try container.encode(connection.tags, forKey: .tags) }
         switch connection.settings {
         case .mongoDB(let profile): try container.encode(profile, forKey: .mongodb)
         case .postgreSQL(let profile): try container.encode(profile, forKey: .postgresql)
+        case .redis(let profile): try container.encode(profile, forKey: .redis)
         }
     }
 }

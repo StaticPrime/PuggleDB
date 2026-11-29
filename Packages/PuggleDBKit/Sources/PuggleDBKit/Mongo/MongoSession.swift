@@ -46,9 +46,12 @@ public struct ConnectionSecrets: Hashable, Sendable, CustomStringConvertible, Cu
     public var proxyPassword: String?
     /// An AWS session token, for temporary AWS credentials.
     public var awsSessionToken: String?
+    /// The password Redis sentinels ask for (the primary's own is `password`).
+    public var sentinelPassword: String?
 
     public init(password: String? = nil, clientCertificate: Data? = nil, clientCertificatePassword: String? = nil, sshPassword: String? = nil,
-                sshPrivateKey: Data? = nil, sshPrivateKeyPassphrase: String? = nil, proxyPassword: String? = nil, awsSessionToken: String? = nil) {
+                sshPrivateKey: Data? = nil, sshPrivateKeyPassphrase: String? = nil, proxyPassword: String? = nil, awsSessionToken: String? = nil,
+                sentinelPassword: String? = nil) {
         self.password = password
         self.clientCertificate = clientCertificate
         self.clientCertificatePassword = clientCertificatePassword
@@ -57,6 +60,7 @@ public struct ConnectionSecrets: Hashable, Sendable, CustomStringConvertible, Cu
         self.sshPrivateKeyPassphrase = sshPrivateKeyPassphrase
         self.proxyPassword = proxyPassword
         self.awsSessionToken = awsSessionToken
+        self.sentinelPassword = sentinelPassword
     }
 
     public var description: String {
@@ -65,7 +69,7 @@ public struct ConnectionSecrets: Hashable, Sendable, CustomStringConvertible, Cu
         return "ConnectionSecrets(password: \(shown(password)), clientCertificate: \(shown(clientCertificate)), "
             + "clientCertificatePassword: \(shown(clientCertificatePassword)), sshPassword: \(shown(sshPassword)), "
             + "sshPrivateKey: \(shown(sshPrivateKey)), sshPrivateKeyPassphrase: \(shown(sshPrivateKeyPassphrase)), "
-            + "proxyPassword: \(shown(proxyPassword)), awsSessionToken: \(shown(awsSessionToken)))"
+            + "proxyPassword: \(shown(proxyPassword)), awsSessionToken: \(shown(awsSessionToken)), sentinelPassword: \(shown(sentinelPassword)))"
     }
 
     public var debugDescription: String { description }

@@ -48,6 +48,7 @@ extension ConnectionSecrets {
             case .sshPrivateKeyPassphrase: sshPrivateKeyPassphrase.map { Data($0.utf8) }
             case .proxyPassword: proxyPassword.map { Data($0.utf8) }
             case .awsSessionToken: awsSessionToken.map { Data($0.utf8) }
+            case .sentinelPassword: sentinelPassword.map { Data($0.utf8) }
             }
         }
         set {
@@ -61,6 +62,7 @@ extension ConnectionSecrets {
             case .sshPrivateKeyPassphrase: sshPrivateKeyPassphrase = text
             case .proxyPassword: proxyPassword = text
             case .awsSessionToken: awsSessionToken = text
+            case .sentinelPassword: sentinelPassword = text
             }
         }
     }

@@ -69,6 +69,13 @@ public enum ConnectionStringError: Error, Hashable, Sendable, LocalizedError {
     case unterminatedQuote(String)
     /// `port` lists a number of ports that's neither one nor one per host.
     case portCountMismatch(ports: Int, hosts: Int)
+    // Redis connection strings
+    /// Nothing was entered where a Redis connection string was expected.
+    case emptyRedis
+    /// Neither a `redis://` or `rediss://` URI nor a `host[:port]`.
+    case notRedis
+    /// A database that isn't a number from 0 (`redis://host/cache`).
+    case invalidRedisDatabase(String)
 
     public var errorDescription: String? {
         switch self {
@@ -134,6 +141,12 @@ public enum ConnectionStringError: Error, Hashable, Sendable, LocalizedError {
         case .unterminatedQuote(let key): "The value of \(key) opens a quote (') that never closes."
         case let .portCountMismatch(ports, hosts):
             "The connection string has \(ports) ports for \(hosts) hosts. Give one port for every host, or one port for all of them."
+        case .emptyRedis:
+            "Enter a connection string that starts with redis:// or rediss://, or a host and port like localhost:6379."
+        case .notRedis:
+            "A Redis connection string starts with redis:// or rediss://, or is a host and port like localhost:6379."
+        case .invalidRedisDatabase(let database):
+            "“\(database)” isn’t a database number. Redis numbers its databases from 0, like redis://localhost:6379/2."
         }
     }
 

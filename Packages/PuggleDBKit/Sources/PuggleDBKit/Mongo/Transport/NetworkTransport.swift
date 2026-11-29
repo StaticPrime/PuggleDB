@@ -417,6 +417,8 @@ final class TrustFailure: Sendable {
         case mongoDB
         /// PostgreSQL's SSL modes, where verify-ca leaves out the host name check.
         case postgreSQL
+        /// Redis's TLS settings, where the TLS server name (SNI) is the name checked when it's set.
+        case redis
     }
 
     static func message(for error: CFError?, host: String, hasCustomCA: Bool, wording: Wording = .mongoDB) -> String {
@@ -428,6 +430,8 @@ final class TrustFailure: Sendable {
                 return "The server’s certificate isn’t valid for \(host). Connect with a host name the certificate lists, or allow invalid host names in the TLS settings."
             case .postgreSQL:
                 return "The server’s certificate isn’t valid for \(host). Connect with a host name the certificate lists, or use the SSL mode verify-ca, which doesn’t check the name."
+            case .redis:
+                return "The server’s certificate isn’t valid for \(host). Connect with a host name the certificate lists, set the TLS server name (SNI) to one it lists, or allow invalid host names in the TLS settings."
             }
         case errSecCertificateExpired:
             return "The server’s certificate isn’t trusted: it has expired."
