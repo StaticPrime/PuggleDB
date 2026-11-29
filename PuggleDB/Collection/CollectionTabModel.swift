@@ -123,6 +123,7 @@ final class CollectionTabModel {
         case .success(var spec):
             queryErrors = nil
             if limitOne { spec.limit = 1 }
+            if !source.isFind { forgetFields() }
             source = .find
             self.spec = spec
             pagination.pageIndex = 0
@@ -158,12 +159,14 @@ final class CollectionTabModel {
     func run(pipeline: [BSONDocument], options: AggregateOptions) {
         var options = options
         if options.maxTimeMS == nil { options.maxTimeMS = max(settings.queryTimeoutSeconds, 0) * 1000 }
+        forgetFields()
         source = .aggregation(pipeline, options)
         startShowing()
     }
 
     /// Shows documents as they are, without asking the server: a shell statement's value.
     func show(documents: [BSONDocument]) {
+        forgetFields()
         source = .documents(documents)
         startShowing()
     }
@@ -437,6 +440,7 @@ final class CollectionTabModel {
                 }
                 guard let self, !Task.isCancelled else { return }
                 self.page = page
+                learnFields(from: page.documents)
                 isRunning = false
                 revision &+= 1
             } catch is CancellationError {
@@ -639,13 +643,19 @@ final class CollectionTabModel {
         if !showsBuilder { showsBuilder = true }
     }
 
-    /// Every field path in the page's documents (objects followed, arrays of objects followed by their elements'
-    /// fields), for the builder's field menus. At most 300, in the order they first appear.
-    var knownFields: [String] {
-        if let cached = fieldCache, cached.revision == revision { return cached.fields }
-        var seen: Set<String> = []
-        var fields: [String] = []
-        var arrays: [String] = []
+    /// Every field path in the documents the results have shown (objects followed, arrays of objects followed by
+    /// their elements' fields), for the builder's field menus. A find's fields stay on offer when a later page
+    /// doesn't have them, so a field the projection leaves out can still be chosen, to sort by it or put it back;
+    /// an aggregation's or a shell value's are its own. At most 300, in the order they first appeared.
+    private(set) var knownFields: [String] = []
+    /// The array fields among `knownFields`, for an array-element group's Array menu.
+    private(set) var knownArrayFields: [String] = []
+
+    /// Adds the fields of documents the results show to `knownFields`.
+    private func learnFields(from documents: [BSONDocument]) {
+        var seen = Set(knownFields)
+        var fields = knownFields
+        var arrays = knownArrayFields
         func visit(_ document: BSONDocument, prefix: String, depth: Int) {
             for element in document where fields.count < 300 {
                 let path = prefix.isEmpty ? element.key : prefix + "." + element.key
@@ -663,17 +673,15 @@ final class CollectionTabModel {
             }
         }
         for document in documents.prefix(200) { visit(document, prefix: "", depth: 0) }
-        fieldCache = (revision, fields, arrays)
-        return fields
+        if fields != knownFields { knownFields = fields }
+        if arrays != knownArrayFields { knownArrayFields = arrays }
     }
 
-    /// The array fields among `knownFields`, for an array-element group's Array menu.
-    var knownArrayFields: [String] {
-        _ = knownFields
-        return fieldCache?.arrays ?? []
+    /// Forgets the fields learned so far, when the results start coming from somewhere else.
+    private func forgetFields() {
+        if !knownFields.isEmpty { knownFields = [] }
+        if !knownArrayFields.isEmpty { knownArrayFields = [] }
     }
-
-    @ObservationIgnored private var fieldCache: (revision: Int, fields: [String], arrays: [String])?
 
     // MARK: Changing documents
 
@@ -841,6 +849,7 @@ final class CollectionTabModel {
             guard var current = page, current.documents.indices.contains(index) else { return }
             if let replacement = fresh.documents.first {
                 current.documents[index] = replacement
+                learnFields(from: [replacement])
             } else {
                 current.documents.remove(at: index)
                 notice = Notice(text: "That document isn’t in the collection any more.", isError: false)

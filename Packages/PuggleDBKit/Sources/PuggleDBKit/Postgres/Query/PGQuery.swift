@@ -149,6 +149,19 @@ public struct PGQueryBuilder: Hashable, Sendable, Codable {
         sort(by: column, ascending: ascending, at: index)
     }
 
+    /// Changes one sort column in place (its column, direction or NULLs), found by its ID, so two rows on the same
+    /// column (or on none yet) are told apart.
+    public mutating func updateSort(_ id: UUID, _ change: (inout PGSortColumn) -> Void) {
+        guard let index = sort.firstIndex(where: { $0.id == id }) else { return }
+        change(&sort[index])
+    }
+
+    /// Changes one of the columns to show in place, found by its ID.
+    public mutating func updateColumn(_ id: UUID, _ change: (inout PGSelectColumn) -> Void) {
+        guard let index = columns.firstIndex(where: { $0.id == id }) else { return }
+        change(&columns[index])
+    }
+
     /// Removes every condition, sort and column, and switches both sections back on.
     public mutating func clear() {
         root = PGConditionGroup(id: root.id)

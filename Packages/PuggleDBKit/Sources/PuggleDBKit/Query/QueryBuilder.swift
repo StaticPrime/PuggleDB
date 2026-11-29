@@ -223,6 +223,19 @@ public struct QueryBuilder: Hashable, Sendable, Codable {
         sort.insert(SortField(field: field, ascending: ascending), at: min(max(0, index ?? sort.count), sort.count))
     }
 
+    /// Changes one projection field in place (its name, whether it's shown, its switch), found by its ID, so two
+    /// rows with the same name (or none yet) are told apart.
+    public mutating func updateProjectionField(_ id: UUID, _ change: (inout ProjectionField) -> Void) {
+        guard let index = projection.firstIndex(where: { $0.id == id }) else { return }
+        change(&projection[index])
+    }
+
+    /// Changes one sort field in place (its name, its direction, its switch), found by its ID.
+    public mutating func updateSortField(_ id: UUID, _ change: (inout SortField) -> Void) {
+        guard let index = sort.firstIndex(where: { $0.id == id }) else { return }
+        change(&sort[index])
+    }
+
     public mutating func moveProjectionField(_ id: UUID, to index: Int) {
         Self.move(id, in: &projection, to: index)
     }

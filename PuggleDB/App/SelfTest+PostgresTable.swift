@@ -346,6 +346,23 @@ extension SelfTest {
         _ = await waitFor { !orders.isRunning }
         check("PostgreSQL: the builder's columns are the page's, with the key that finds the rows",
               grid.columns.map(\.name) == ["ordered_at", "id"], grid.columns.map(\.name).joined(separator: ", "))
+        // A row added by double-clicking starts without a column, then takes the one chosen from its menu.
+        orders.editBuilder { builder in
+            builder.sort.append(PGSortColumn(column: ""))
+            builder.columns.append(PGSelectColumn(column: ""))
+        }
+        check("PostgreSQL: a sort row or column without a column yet is left out",
+              orders.orderByText == "customer_id" && orders.builder.selectColumns == ["ordered_at"], orders.orderByText)
+        if let newSort = orders.builder.sort.last, let newColumn = orders.builder.columns.last {
+            orders.editBuilder { $0.updateSort(newSort.id) { $0.column = "ordered_at" } }
+            orders.editBuilder { $0.updateSort(newSort.id) { $0.ascending = false } }
+            orders.editBuilder { $0.updateColumn(newColumn.id) { $0.column = "status" } }
+        }
+        orders.run()
+        _ = await waitFor { !orders.isRunning }
+        check("PostgreSQL: a sort row or column added empty takes the column chosen for it",
+              orders.orderByText == "customer_id, ordered_at DESC" && grid.columns.map(\.name) == ["ordered_at", "status", "id"],
+              orders.orderByText + " / " + grid.columns.map(\.name).joined(separator: ", "))
         orders.clearFilter()
 
         // MARK: Closing with changes asks first

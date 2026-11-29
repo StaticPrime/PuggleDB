@@ -115,7 +115,9 @@ final class PostgresConsoleModel {
     @ObservationIgnored private(set) var isClosed = false
     /// What completions read: the database's schemas, tables, views and functions, and columns as they're needed.
     @ObservationIgnored var completionCatalog = PostgresSQL.CompletionCatalog()
+    /// The schemas whose columns are being read or have been read, and those whose columns have been read.
     @ObservationIgnored var loadingColumns: Set<String> = []
+    @ObservationIgnored var loadedColumns: Set<String> = []
     @ObservationIgnored var catalogTask: Task<Void, Never>?
     /// Output has said this run reached `resultLimit`.
     @ObservationIgnored var isNotingResultLimit = false
@@ -317,6 +319,7 @@ final class PostgresConsoleModel {
             self.catalogTask?.cancel()
             self.completionCatalog = PostgresSQL.CompletionCatalog()
             self.loadingColumns = []
+            self.loadedColumns = []
             self.problem = nil
             self.connect()
             if let old { await old.close() }

@@ -22,6 +22,7 @@ extension PostgresConsoleModel {
             self.completionCatalog = PostgresSQL.CompletionCatalog(schemas: schemas.map(\.name), searchPath: self.searchPath,
                                                                   relations: relations, functions: functions)
             self.loadingColumns = []
+            self.loadedColumns = []
             self.schemas = schemas.filter { !$0.isSystem || (showsSystemSchemas && ["pg_catalog", "information_schema"].contains($0.name)) }
                 .map(\.name)
         }
@@ -43,8 +44,10 @@ extension PostgresConsoleModel {
         guard let session = connection.session else { return }
         let schemas = Set(relations.map(\.schema)).subtracting(loadingColumns)
         guard !schemas.isEmpty else {
-            // Their schemas were read already: a relation still missing has no columns to offer.
-            for relation in relations where completionCatalog.columns[relation] == nil && loadingColumns.contains(relation.schema) {
+            // Their schemas were read already: a relation still missing has no columns to offer. One whose schema is
+            // still being read waits for it (which asks again, through `onCompletionsReady`), rather than being taken
+            // for a relation without columns meanwhile.
+            for relation in relations where completionCatalog.columns[relation] == nil && loadedColumns.contains(relation.schema) {
                 completionCatalog.columns[relation] = []
             }
             return
@@ -59,6 +62,7 @@ extension PostgresConsoleModel {
             }
             guard let self, self.database == database else { return }
             self.completionCatalog.columns.merge(loaded) { _, new in new }
+            self.loadedColumns.formUnion(schemas)
             self.onCompletionsReady?(cursor)
         }
     }

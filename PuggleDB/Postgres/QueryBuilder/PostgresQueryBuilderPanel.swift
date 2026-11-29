@@ -702,12 +702,12 @@ private struct SortList: View {
                             .lineLimit(1)
                             .help("SQL, as written in the filter bar")
                     } else {
-                        ColumnChip(name: item.column)
+                        ColumnField(column: item.column, model: model) { column in
+                            model.editBuilder { $0.updateSort(item.id) { $0.column = column } }
+                        }
                     }
                     Picker("Direction", selection: Binding(get: { item.ascending }, set: { ascending in
-                        model.editBuilder { builder in
-                            if let position = builder.sort.firstIndex(where: { $0.id == item.id }) { builder.sort[position].ascending = ascending }
-                        }
+                        model.editBuilder { $0.updateSort(item.id) { $0.ascending = ascending } }
                     })) {
                         Text("ascending").tag(true)
                         Text("descending").tag(false)
@@ -717,9 +717,7 @@ private struct SortList: View {
                     Menu {
                         ForEach([(nil, "NULLs where they fall"), (true, "NULLs first"), (false, "NULLs last")], id: \.1) { choice in
                             Button {
-                                model.editBuilder { builder in
-                                    if let position = builder.sort.firstIndex(where: { $0.id == item.id }) { builder.sort[position].nullsFirst = choice.0 }
-                                }
+                                model.editBuilder { $0.updateSort(item.id) { $0.nullsFirst = choice.0 } }
                             } label: {
                                 if item.nullsFirst == choice.0 { Label(choice.1, systemImage: "checkmark") } else { Text(choice.1) }
                             }
@@ -738,7 +736,8 @@ private struct SortList: View {
                 }
                 .onDrop(of: [.queryPart], delegate: BuilderDropDelegate(model: model, target: .sort(index)))
             }
-            DropZone(text: "Drag columns here to sort by them", isTargeted: isTargeted)
+            DropZone(text: "Drag columns here to sort by them, or double-click", isTargeted: isTargeted)
+                .onTapGesture(count: 2) { model.editBuilder { $0.sort.append(PGSortColumn(column: "")) } }
                 .onDrop(of: [.queryPart], delegate: BuilderDropDelegate(model: model, target: .sort(nil), isTargeted: $isTargeted))
         }
     }
@@ -750,7 +749,7 @@ private struct ColumnList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if model.builder.columns.isEmpty {
+            if model.builder.selectColumns.isEmpty {
                 Text("Every column (*)")
                     .font(.db(11.5))
                     .foregroundStyle(Theme.textTertiary)
@@ -759,7 +758,9 @@ private struct ColumnList: View {
                 HStack(spacing: 6) {
                     DragHandle()
                         .onDrag { QueryPartDrag.projection(item.id).itemProvider() }
-                    ColumnChip(name: item.column)
+                    ColumnField(column: item.column, model: model) { column in
+                        model.editBuilder { $0.updateColumn(item.id) { $0.column = column } }
+                    }
                     if let type = model.columnTypes[item.column] {
                         Text(type.name).font(.code(11)).foregroundStyle(Theme.textTertiary).lineLimit(1)
                     }
@@ -770,29 +771,15 @@ private struct ColumnList: View {
                 }
                 .onDrop(of: [.queryPart], delegate: BuilderDropDelegate(model: model, target: .columns(index)))
             }
-            DropZone(text: "Drag columns here to show only them", isTargeted: isTargeted)
+            DropZone(text: "Drag columns here to show only them, or double-click", isTargeted: isTargeted)
+                .onTapGesture(count: 2) { model.editBuilder { $0.columns.append(PGSelectColumn(column: "")) } }
                 .onDrop(of: [.queryPart], delegate: BuilderDropDelegate(model: model, target: .columns(nil), isTargeted: $isTargeted))
-            if !model.builder.columns.isEmpty, model.editing == .full {
+            if !model.builder.selectColumns.isEmpty, model.editing == .full {
                 Text("The key columns come along too, so the rows can still be edited.")
                     .font(.db(10.5))
                     .foregroundStyle(Theme.textTertiary)
             }
         }
-    }
-}
-
-/// A column's name in a chip.
-private struct ColumnChip: View {
-    let name: String
-
-    var body: some View {
-        Text(name.isEmpty ? "column" : name)
-            .font(.code(12, .semibold))
-            .foregroundStyle(name.isEmpty ? Theme.textTertiary : Theme.onFieldChip)
-            .lineLimit(1)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(Theme.fieldChip))
     }
 }
 

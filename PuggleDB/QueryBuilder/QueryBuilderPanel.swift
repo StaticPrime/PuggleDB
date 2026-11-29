@@ -743,7 +743,9 @@ private struct ProjectionList: View {
                 HStack(spacing: 6) {
                     DragHandle()
                         .onDrag { QueryPartDrag.projection(field.id).itemProvider() }
-                    FieldChip(name: field.field)
+                    FieldNameField(field: field.field, suggestions: model.knownFields) { name in
+                        model.editBuilder { $0.updateProjectionField(field.id) { $0.field = name } }
+                    }
                     if let custom = field.custom {
                         Text(ShellSyntax.format(custom))
                             .font(.code(11.5))
@@ -752,7 +754,7 @@ private struct ProjectionList: View {
                             .help("Shown as written in the query bar")
                     } else {
                         Picker("Show", selection: Binding(get: { field.include }, set: { include in
-                            model.editBuilder { $0.project(field.field, include: include) }
+                            model.editBuilder { $0.updateProjectionField(field.id) { $0.include = include } }
                         })) {
                             Text("include").tag(true)
                             Text("exclude").tag(false)
@@ -765,9 +767,7 @@ private struct ProjectionList: View {
                         model.editBuilder { $0.projection.removeAll { $0.id == field.id } }
                     }
                     EnableBox(isOn: field.isEnabled, what: "field") { on in
-                        model.editBuilder { builder in
-                            if let position = builder.projection.firstIndex(where: { $0.id == field.id }) { builder.projection[position].isEnabled = on }
-                        }
+                        model.editBuilder { $0.updateProjectionField(field.id) { $0.isEnabled = on } }
                     }
                 }
                 .opacity(field.isEnabled ? 1 : 0.5)
@@ -794,7 +794,9 @@ private struct SortList: View {
                 HStack(spacing: 6) {
                     DragHandle()
                         .onDrag { QueryPartDrag.sort(field.id).itemProvider() }
-                    FieldChip(name: field.field)
+                    FieldNameField(field: field.field, suggestions: model.knownFields) { name in
+                        model.editBuilder { $0.updateSortField(field.id) { $0.field = name } }
+                    }
                     if let custom = field.custom {
                         Text(ShellSyntax.format(custom))
                             .font(.code(11.5))
@@ -803,7 +805,7 @@ private struct SortList: View {
                             .help("Shown as written in the query bar")
                     } else {
                         Picker("Direction", selection: Binding(get: { field.ascending }, set: { ascending in
-                            model.editBuilder { $0.sortBy(field.field, ascending: ascending) }
+                            model.editBuilder { $0.updateSortField(field.id) { $0.ascending = ascending } }
                         })) {
                             Text("ascending").tag(true)
                             Text("descending").tag(false)
@@ -816,9 +818,7 @@ private struct SortList: View {
                         model.editBuilder { $0.sort.removeAll { $0.id == field.id } }
                     }
                     EnableBox(isOn: field.isEnabled, what: "sort") { on in
-                        model.editBuilder { builder in
-                            if let position = builder.sort.firstIndex(where: { $0.id == field.id }) { builder.sort[position].isEnabled = on }
-                        }
+                        model.editBuilder { $0.updateSortField(field.id) { $0.isEnabled = on } }
                     }
                 }
                 .opacity(field.isEnabled ? 1 : 0.5)
@@ -828,21 +828,6 @@ private struct SortList: View {
                 .onTapGesture(count: 2) { model.editBuilder { $0.sort.append(SortField(field: "")) } }
                 .onDrop(of: [.queryPart], delegate: BuilderDropDelegate(model: model, target: .sort(nil), isTargeted: $isTargeted))
         }
-    }
-}
-
-/// A field's name in a chip (an empty one is typed in).
-private struct FieldChip: View {
-    let name: String
-
-    var body: some View {
-        Text(name.isEmpty ? "field" : name)
-            .font(.code(12, .semibold))
-            .foregroundStyle(name.isEmpty ? Theme.textTertiary : Theme.onFieldChip)
-            .lineLimit(1)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(Theme.fieldChip))
     }
 }
 

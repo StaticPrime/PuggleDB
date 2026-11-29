@@ -788,8 +788,10 @@ extension SelfTest {
             check("redis browser: visitors:today lists its members", model.length > 100 && model.rows.count == model.length, "\(model.rows.count) of \(model.length)")
         }
         if case .string(let model)? = await openValue(browser, RedisKey("cache:pet:biscuit:msgpack")) {
+            // Chosen at once, usually while the value is still being read: it comes in the format chosen, not as an
+            // empty value that can't be read.
             controller.setFormat(.messagePack)
-            _ = await waitFor(20) { model.formatted?.format == .messagePack }
+            _ = await waitFor(20) { !model.isLoading && model.formatted?.format == .messagePack }
             if case .tree(let node)? = model.formatted?.content {
                 check("redis browser: the sample’s MessagePack profile reads as a tree", node["breed"]?.stringValue == "Pug", node.oneLineText)
             } else {

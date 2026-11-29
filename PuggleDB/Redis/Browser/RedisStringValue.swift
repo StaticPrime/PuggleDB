@@ -117,7 +117,9 @@ final class RedisStringValueModel: RedisCoreValueModel {
     func reload() { load() }
 
     func formatChanged() {
-        guard !isEditing else { return }
+        // While the value is being read, the read formats it when it comes, in the format chosen by then: formatting
+        // now would show the bytes not read yet as an empty value that can't be read.
+        guard !isEditing, !isLoading else { return }
         reformat()
     }
 

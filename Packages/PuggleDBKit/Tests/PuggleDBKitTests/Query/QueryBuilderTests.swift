@@ -208,6 +208,34 @@ struct QueryBuilderTests {
         #expect(builder.sort.first?.ascending == false)
     }
 
+    @Test("Projection and sort rows change by ID, so a row added empty takes the field chosen for it: catches double-clicked rows stuck without a field")
+    func projectionAndSortRowsByID() throws {
+        var builder = QueryBuilder(projection: [ProjectionField(field: ""), ProjectionField(field: "")], sort: [SortField(field: "")])
+        #expect(builder.projectionDocument == nil && builder.sortDocument == nil)
+        let (first, second) = (builder.projection[0].id, builder.projection[1].id)
+        builder.updateProjectionField(second) { $0.field = "email" }
+        builder.updateProjectionField(first) { $0.field = "name" }
+        builder.updateSortField(builder.sort[0].id) { $0.field = "age" }
+        builder.updateSortField(builder.sort[0].id) { $0.ascending = false }
+        #expect(text(builder.projectionDocument ?? [:]) == "{ name: 1, email: 1 }")
+        #expect(text(builder.sortDocument ?? [:]) == "{ age: -1 }")
+        // Two rows on one field: each changes on its own, and the first is the one written.
+        builder.updateProjectionField(second) { $0.field = "name" }
+        builder.updateProjectionField(second) { $0.include = false }
+        #expect(builder.projection.map(\.include) == [true, false])
+        #expect(text(builder.projectionDocument ?? [:]) == "{ name: 1 }")
+        builder.updateSortField(builder.sort[0].id) { $0.isEnabled = false }
+        #expect(builder.sortDocument == nil)
+        builder.updateSortField(UUID()) { $0.field = "missing" }
+        #expect(builder.sort.map(\.field) == ["age"])
+        // A row written in the query bar the builder has no menu for keeps its value under its new name.
+        var custom = try self.builder("{}", projection: "{ items: { $slice: 2 } }", sort: #"{ score: { $meta: "textScore" } }"#)
+        custom.updateProjectionField(custom.projection[0].id) { $0.field = "lines" }
+        custom.updateSortField(custom.sort[0].id) { $0.field = "relevance" }
+        #expect(text(custom.projectionDocument ?? [:]) == "{ lines: { $slice: 2 } }")
+        #expect(text(custom.sortDocument ?? [:]) == #"{ relevance: { $meta: "textScore" } }"#)
+    }
+
     // MARK: Reading the query bar back
 
     @Test("What the builder writes reads back as the same query", arguments: [

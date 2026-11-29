@@ -415,6 +415,28 @@ struct PGQueryBuilderTests {
         #expect(query.orderBy == "c, b DESC, a" && query.columns == builder.selectColumns)
     }
 
+    @Test("Sort rows and columns to show change by ID, so a row added empty takes the column chosen for it: catches rows stuck on their first column")
+    func sortAndColumnRowsByID() {
+        var builder = PGQueryBuilder(sort: [PGSortColumn(column: ""), PGSortColumn(column: "")], columns: [PGSelectColumn(column: "")])
+        #expect(builder.orderByClause == "" && builder.selectColumns.isEmpty)
+        let (first, second) = (builder.sort[0].id, builder.sort[1].id)
+        builder.updateSort(second) { $0.column = "Order Total" }
+        builder.updateSort(first) { $0.column = "status" }
+        builder.updateSort(second) { $0.ascending = false }
+        builder.updateSort(second) { $0.nullsFirst = false }
+        builder.updateColumn(builder.columns[0].id) { $0.column = "status" }
+        #expect(builder.orderByClause == #"status, "Order Total" DESC NULLS LAST"#)
+        #expect(builder.selectColumns == ["status"])
+        // Two rows on one column: each changes on its own, and the first is the one written.
+        builder.updateSort(second) { $0.column = "status" }
+        #expect(builder.sort.map(\.ascending) == [true, false])
+        #expect(builder.orderByClause == "status")
+        builder.updateColumn(UUID()) { $0.column = "missing" }
+        #expect(builder.columns.map(\.column) == ["status"])
+        let query = builder.tableQuery(for: PGRelationRef(database: "shop", schema: "public", name: "orders"))
+        #expect(query.orderBy == "status" && query.columns == ["status"])
+    }
+
     @Test("A condition is complete with a column and the values its operator takes")
     func completeness() {
         #expect(!PGCondition(column: "", op: .equals, values: ["1"]).isComplete)

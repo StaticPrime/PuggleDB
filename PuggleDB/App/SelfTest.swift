@@ -187,6 +187,19 @@ enum SelfTest {
               model.runError == nil && !model.documents.isEmpty && model.documents.allSatisfy { Set($0.keys).isSubset(of: ["_id", "email", "loyalty"]) }
                 && points == points.sorted(),
               model.runError ?? model.query.filter)
+        check("fields the projection leaves out stay in the builder's field menus",
+              model.knownFields.contains("address.city") && model.knownFields.contains("name.first"), model.knownFields.prefix(12).joined(separator: ", "))
+        // A row added by double-clicking starts without a field, then takes the one chosen from its menu.
+        model.editBuilder { $0.projection.append(ProjectionField(field: "")) }
+        model.editBuilder { $0.sort.append(SortField(field: "")) }
+        if let newField = model.builder.projection.last, let newSort = model.builder.sort.last {
+            model.editBuilder { $0.updateProjectionField(newField.id) { $0.field = "name.first" } }
+            model.editBuilder { $0.updateSortField(newSort.id) { $0.field = "name.first" } }
+            model.editBuilder { $0.updateSortField(newSort.id) { $0.ascending = false } }
+        }
+        check("a projection or sort row added empty takes the field chosen for it",
+              model.query.projection.contains(#""name.first": 1"#) && model.query.sort.contains(#""name.first": -1"#),
+              model.query.projection + " " + model.query.sort)
         model.editBuilder { $0.isSortEnabled = false }
         check("switching a section off leaves it out of the query", model.query.sort.isEmpty)
         model.editBuilder { $0.isSortEnabled = true }
