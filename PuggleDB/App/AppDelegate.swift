@@ -57,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SelfTest.runIfRequested(self)
         SelfTest.runPostgresIfRequested(self)
         SelfTest.runRedisIfRequested(self)
+        SelfTest.runSQLServerIfRequested(self)
         if DebugLaunchOptions.isAutomated { return }
         #endif
         if app.settings.showsConnectionManagerAtLaunch {
