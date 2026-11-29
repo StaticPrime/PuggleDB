@@ -1,0 +1,16 @@
+*5
+:2
+$5
+pup:6
+*2
+$1
+$
+$263
+{"name":"Nutmeg","breed":"Beagle","age":0.7,"fee":200,"vaccinated":true,"traits":["curious","singer"],"foster":{"city":"Seattle","location":"-122.3071,47.5932"},"bio":"Practices her howl every morning at sunrise.","personality":[0.8,0.7,0.6,0.4,0.95,0.4,0.8,0.5]}
+$5
+pup:1
+*2
+$1
+$
+$292
+{"name":"Fennel","breed":"Corgi","age":0.4,"fee":250,"vaccinated":true,"traits":["fluffy","curious","snorer"],"foster":{"city":"Portland","location":"-122.6665,45.5351"},"bio":"Short legs, big ears and a bark much louder than anyone expected.","personality":[0.9,0.8,0.7,0.3,0.9,0.3,0.8,0.6]}

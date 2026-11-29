@@ -1,0 +1,64 @@
+list-v2: FT._LIST
+info-dogs-v2: FT.INFO idx:dogs
+info-pups-v2: FT.INFO idx:pups
+info-everything-v2: FT.INFO idx:everything
+info-tricky-v2: FT.INFO idx:tricky
+info-broken-v2: FT.INFO idx:broken
+info-vectors-v2: FT.INFO idx:vectors
+info-options-v2: FT.INFO idx:options
+info-alias-v2: FT.INFO dogs
+config-max-v2: FT.CONFIG GET MAXSEARCHRESULTS
+tagvals-v2: FT.TAGVALS idx:dogs breed
+search-tag-v2: FT.SEARCH idx:dogs @size:{small}
+search-nocontent-v2: FT.SEARCH idx:dogs * NOCONTENT LIMIT 0 5
+search-withscores-return-v2: FT.SEARCH idx:dogs nap WITHSCORES RETURN 2 name story
+search-sortby-withsortkeys-v2: FT.SEARCH idx:dogs "@age:[1 5]" SORTBY age DESC WITHSORTKEYS RETURN 2 name age LIMIT 0 4
+search-highlight-v2: FT.SEARCH idx:dogs @story:(nap|sunny) HIGHLIGHT FIELDS 1 story TAGS <b> </b> SUMMARIZE FIELDS 1 story FRAGS 1 LEN 6 RETURN 2 name story
+search-knn-v2: FT.SEARCH idx:dogs "(@size:{small | medium})=>[KNN 3 @personality $vec AS distance]" PARAMS 2 vec "\x85\xebQ?\x8f\xc25?\xe1z\x14?\x85\xeb\xd1>\xaeGa?\x14\xae\xc7>q=J?\xb8\x1e\x05?" SORTBY distance RETURN 3 name breed distance DIALECT 2
+search-json-v2: FT.SEARCH idx:pups @traits:{curious}
+search-json-return-v2: FT.SEARCH idx:pups @city:{Portland} RETURN 5 name $.foster.location AS where fee SORTBY fee ASC
+search-explainscore-v2: FT.SEARCH idx:dogs nap WITHSCORES EXPLAINSCORE LIMIT 0 2 RETURN 1 name
+search-withpayloads-v2: FT.SEARCH idx:dogs @size:{small} WITHPAYLOADS RETURN 1 name LIMIT 0 2
+search-return0-v2: FT.SEARCH idx:dogs @size:{small} RETURN 0 LIMIT 0 3
+search-empty-v2: FT.SEARCH idx:dogs "@breed:{Poodle} @size:{small}"
+search-nocontent-scores-sortkeys-v2: FT.SEARCH idx:dogs nap NOCONTENT WITHSCORES WITHSORTKEYS SORTBY age ASC
+search-geo-v2: FT.SEARCH idx:dogs "@location:[-122.6765 45.5231 10 km]" RETURN 2 name location
+error-syntax-v2: FT.SEARCH idx:dogs @breed:{a,b}
+error-unknown-index-v2: FT.SEARCH nope *
+error-unknown-field-v2: FT.SEARCH idx:dogs @colour:{red}
+error-vector-size-v2: FT.SEARCH idx:dogs "*=>[KNN 3 @personality $vec]" PARAMS 2 vec "\x00\x00\x00?\x00\x00\x00?" DIALECT 2
+error-param-missing-v2: FT.SEARCH idx:dogs "*=>[KNN 3 @personality $vec]" DIALECT 2
+error-not-loaded-v2: FT.AGGREGATE idx:dogs * APPLY upper(@nickname) AS shout
+error-index-exists-v2: FT.CREATE idx:dogs ON HASH PREFIX 1 dog: SCHEMA name TEXT SORTABLE breed TAG SORTABLE age NUMERIC SORTABLE size TAG weight NUMERIC good_with TAG story TEXT shelter TAG location GEO arrived NUMERIC SORTABLE personality VECTOR FLAT 6 TYPE FLOAT32 DIM 8 DISTANCE_METRIC COSINE
+error-limit-v2: FT.SEARCH idx:dogs * LIMIT 0 2000000
+error-other-database-v2: FT.CREATE idx:elsewhere ON HASH SCHEMA name TEXT
+error-unknown-argument-v2: FT.SEARCH idx:dogs * SORTBYE age
+aggregate-groupby-v2: FT.AGGREGATE idx:dogs * GROUPBY 1 @size REDUCE COUNT 0 AS dogs REDUCE AVG 1 @age AS avg_age SORTBY 2 @dogs DESC
+aggregate-apply-filter-v2: FT.AGGREGATE idx:dogs * LOAD 2 @name @age APPLY @age*7 AS dog_years FILTER @dog_years>=35 SORTBY 2 @dog_years DESC LIMIT 0 5
+aggregate-reducers-v2: FT.AGGREGATE idx:dogs * GROUPBY 1 @shelter REDUCE TOLIST 1 @name AS names REDUCE QUANTILE 2 @age 0.5 AS median_age REDUCE FIRST_VALUE 4 @name BY @age DESC AS oldest REDUCE COUNT_DISTINCT 1 @breed AS breeds REDUCE MIN 1 @weight AS lightest REDUCE MAX 1 @weight AS heaviest REDUCE SUM 1 @weight AS total_weight REDUCE STDDEV 1 @age AS age_spread REDUCE COUNT_DISTINCTISH 1 @size AS sizes SORTBY 2 @shelter ASC
+aggregate-json-v2: FT.AGGREGATE idx:pups * LOAD 4 @city $.fee AS price GROUPBY 1 @city REDUCE AVG 1 @price AS avg_fee SORTBY 2 @city ASC
+aggregate-empty-v2: FT.AGGREGATE idx:dogs "@breed:{Poodle} @size:{small}" LOAD 1 @name
+explain-complex-v2: FT.EXPLAIN idx:dogs "@breed:{Border\\ Collie | Bea*} @age:[1 (5] -@size:{large} ~@name:biscuit (@story:\"sunny spot\" | @story:%%naap%%) @name:w'Pi*' @location:[-122.6 45.5 50 km] @name:*cuit @name:*isc* @story:(long nap)" DIALECT 2
+explaincli-complex-v2: FT.EXPLAINCLI idx:dogs "@breed:{Border\\ Collie | Bea*} @age:[1 (5] -@size:{large} ~@name:biscuit (@story:\"sunny spot\" | @story:%%naap%%) @name:w'Pi*' @location:[-122.6 45.5 50 km] @name:*cuit @name:*isc* @story:(long nap)" DIALECT 2
+explain-knn-v2: FT.EXPLAIN idx:dogs "(@age:[1 5])=>[KNN 3 @personality $vec AS distance]" PARAMS 2 vec "\x85\xebQ?\x8f\xc25?\xe1z\x14?\x85\xeb\xd1>\xaeGa?\x14\xae\xc7>q=J?\xb8\x1e\x05?" DIALECT 2
+explain-range-v2: FT.EXPLAIN idx:dogs "@personality:[VECTOR_RANGE 0.2 $vec]=>{$YIELD_DISTANCE_AS: dist} @size:{small}" PARAMS 2 vec "\x85\xebQ?\x8f\xc25?\xe1z\x14?\x85\xeb\xd1>\xaeGa?\x14\xae\xc7>q=J?\xb8\x1e\x05?" DIALECT 2
+explain-wildcard-v2: FT.EXPLAIN idx:dogs *
+explain-weight-v2: FT.EXPLAIN idx:dogs "(@size:{small} | @size:{large}) => { $weight: 3 } @name:biscuit => { $weight: 2 }" DIALECT 2
+profile-search-v2: FT.PROFILE idx:dogs SEARCH QUERY "@size:{small} nap"
+profile-search-limited-v2: FT.PROFILE idx:dogs SEARCH LIMITED QUERY "@size:{small} | @age:[1 3]" DIALECT 2
+profile-aggregate-v2: FT.PROFILE idx:dogs AGGREGATE QUERY * GROUPBY 1 @size REDUCE COUNT 0 AS n
+profile-knn-v2: FT.PROFILE idx:dogs SEARCH QUERY "(@size:{small})=>[KNN 3 @personality $vec AS d]" PARAMS 2 vec "\x85\xebQ?\x8f\xc25?\xe1z\x14?\x85\xeb\xd1>\xaeGa?\x14\xae\xc7>q=J?\xb8\x1e\x05?" DIALECT 2
+geo-search-all-v2: GEOSEARCH shelters FROMLONLAT -122.6 45.5 BYRADIUS 300 km WITHCOORD WITHDIST WITHHASH ASC
+geo-search-coord-v2: GEOSEARCH shelters FROMLONLAT -122.6 45.5 BYRADIUS 300 km WITHCOORD ASC
+geo-search-plain-v2: GEOSEARCH shelters FROMLONLAT -122.6 45.5 BYRADIUS 300 km ASC
+geo-search-box-v2: GEOSEARCH shelters FROMMEMBER "Puddle Lane Rescue" BYBOX 400 500 km WITHCOORD WITHDIST ASC COUNT 3
+geo-radius-v2: GEORADIUS shelters -122.6 45.5 300 km WITHDIST WITHCOORD ASC
+geo-radiusbymember-v2: GEORADIUSBYMEMBER_RO shelters "Puddle Lane Rescue" 250 mi WITHCOORD WITHDIST WITHHASH
+geo-pos-v2: GEOPOS shelters "Puddle Lane Rescue" nowhere "Snoozy Hollow"
+dropindex-v2: FT.DROPINDEX idx:dropme
+aggregate-cursor-v2: FT.AGGREGATE idx:dogs * LOAD 2 @name @age WITHCURSOR COUNT 8
+cursor-read-v2: FT.CURSOR READ idx:dogs <cursor from aggregate-cursor> COUNT 8
+cursor-read-last-v2: FT.CURSOR READ idx:dogs <the same cursor again> COUNT 8
+cursor-read-gone-v2: FT.CURSOR READ idx:dogs <the same cursor, after it ended> COUNT 8
+aggregate-cursor-sorted-v2: FT.AGGREGATE idx:dogs * LOAD 2 @name @age SORTBY 2 @age ASC WITHCURSOR COUNT 8
+cursor-del-v2: FT.CURSOR DEL idx:dogs <a new cursor>

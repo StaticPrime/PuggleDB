@@ -1,0 +1,340 @@
+%2
++Results
+%5
++attributes
+*0
++warning
+*0
++total_results
+:16
++format
++STRING
++results
+*3
+%3
++id
+$6
+dog:12
++extra_attributes
+%1
+$4
+name
+$5
+dog12
++values
+*0
+%3
++id
+$6
+dog:13
++extra_attributes
+%1
+$4
+name
+$5
+dog13
++values
+*0
+%3
++id
+$6
+dog:16
++extra_attributes
+%1
+$4
+name
+$5
+dog16
++values
+*0
++Profile
+%2
++Shards
+*3
+%10
++Shard ID
++b8846113cb21ef021072ab5727e61c3972ccf21a
++Total profile time
+,0.488042
++Parsing time
+,0.325125
++Workers queue time
+,0.072
++Pipeline creation time
+,0.036625
++Total GIL time
+,0.033544
++Coordinator dispatch time [ms]
+,0.319167
++Warning
+*1
++None
++Iterators profile
+%4
++Type
++INTERSECT
++Time
+,0.005374
++Number of reading operations
+:4
++Child iterators
+*2
+%5
++Type
++TAG
++Term
+$5
+small
++Time
+,0.001624
++Number of reading operations
+:6
++Estimated number of matches
+:8
+%5
++Type
++NUMERIC
++Term
++1 - 30
++Time
+,0.001708
++Number of reading operations
+:4
++Estimated number of matches
+:8
++Result processors profile
+*4
+%3
++Type
++Index
++Time
+,0.007416
++Results processed
+:4
+%3
++Type
++Scorer
++Time
+,0.0010420000000000004
++Results processed
+:4
+%3
++Type
++Sorter
++Time
+,0.002543
++Results processed
+:3
+%5
++Type
++Threadsafe-Loader
++GIL-Time
+,0.017501
++Time
+,0.020375
++Results processed
+:3
++Field loads profile
+*1
+%3
++Field
+$4
+name
++Time
+,0.015583
++Results processed
+:3
+%10
++Shard ID
++44e4cb1c79d880822b25f7ef817d29d0945bbcc7
++Total profile time
+,0.510291
++Parsing time
+,0.343375
++Workers queue time
+,0.084666
++Pipeline creation time
+,0.033125
++Total GIL time
+,0.035877
++Coordinator dispatch time [ms]
+,0.319167
++Warning
+*1
++None
++Iterators profile
+%4
++Type
++INTERSECT
++Time
+,0.003501
++Number of reading operations
+:3
++Child iterators
+*2
+%5
++Type
++TAG
++Term
+$5
+small
++Time
+,0.001124
++Number of reading operations
+:5
++Estimated number of matches
+:8
+%5
++Type
++NUMERIC
++Term
++4 - 26
++Time
+,0.001167
++Number of reading operations
+:3
++Estimated number of matches
+:8
++Result processors profile
+*4
+%3
++Type
++Index
++Time
+,0.005084
++Results processed
+:3
+%3
++Type
++Scorer
++Time
+,4.580000000000001e-4
++Results processed
+:3
+%3
++Type
++Sorter
++Time
+,0.001333
++Results processed
+:3
+%5
++Type
++Threadsafe-Loader
++GIL-Time
+,0.016251
++Time
+,0.018834
++Results processed
+:3
++Field loads profile
+*1
+%3
++Field
+$4
+name
++Time
+,0.014375
++Results processed
+:3
+%10
++Shard ID
++efe069dab59a0308904e93d2d742694323dcaafe
++Total profile time
+,0.498084
++Parsing time
+,0.282875
++Workers queue time
+,0.123959
++Pipeline creation time
+,0.041125
++Total GIL time
+,0.035502
++Coordinator dispatch time [ms]
+,0.319167
++Warning
+*1
++None
++Iterators profile
+%4
++Type
++INTERSECT
++Time
+,0.005042
++Number of reading operations
+:9
++Child iterators
+*2
+%5
++Type
++TAG
++Term
+$5
+small
++Time
+,0.001293
++Number of reading operations
+:14
++Estimated number of matches
+:14
+%5
++Type
++NUMERIC
++Term
++2 - 29
++Time
+,0.001625
++Number of reading operations
+:9
++Estimated number of matches
+:14
++Result processors profile
+*4
+%3
++Type
++Index
++Time
+,0.006792
++Results processed
+:9
+%3
++Type
++Scorer
++Time
+,9.569999999999995e-4
++Results processed
+:9
+%3
++Type
++Sorter
++Time
+,0.002000000000000001
++Results processed
+:3
+%5
++Type
++Threadsafe-Loader
++GIL-Time
+,0.015584
++Time
+,0.017919
++Results processed
+:3
++Field loads profile
+*1
+%3
++Field
+$4
+name
++Time
+,0.013917
++Results processed
+:3
++Coordinator
+%3
++Total Coordinator time
+,1.452417
++Post Processing time
+,0.128042
++Coordinator queue time
+,0.030875

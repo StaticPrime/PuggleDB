@@ -1,0 +1,348 @@
+%35
++index_name
++idx:everything
++index_options
+*2
++NOFREQS
++MAXTEXTFIELDS
++index_definition
+%7
++key_type
++HASH
++prefixes
+*2
++all:
++every:
++filter
++@n>0
++language_field
++lang
++default_score
+,0.5
++score_field
++score
++payload_field
++pay
++attributes
+*8
+%5
++identifier
++title
++attribute
++headline
++type
++TEXT
++WEIGHT
+,2.5
++flags
+*4
++SORTABLE
++UNF
++NOSTEM
++WITHSUFFIXTRIE
+%5
++identifier
++tags
++attribute
++tags
++type
++TAG
++SEPARATOR
++;
++flags
+*4
++CASESENSITIVE
++SORTABLE
++UNF
++WITHSUFFIXTRIE
+%4
++identifier
++n
++attribute
++n
++type
++NUMERIC
++flags
+*3
++SORTABLE
++UNF
++NOINDEX
+%4
++identifier
++m
++attribute
++m
++type
++NUMERIC
++flags
+*0
+%4
++identifier
++g
++attribute
++g
++type
++GEO
++flags
+*1
++SORTABLE
+%5
++identifier
++shape
++attribute
++shape
++type
++GEOSHAPE
++coord_system
++FLAT
++flags
+*0
+%5
++identifier
++where
++attribute
++where
++type
++GEOSHAPE
++coord_system
++SPHERICAL
++flags
+*0
+%10
++identifier
++v
++attribute
++v
++type
++VECTOR
++algorithm
++HNSW
++data_type
++FLOAT64
++dim
+:4
++distance_metric
++IP
++M
+:8
++ef_construction
+:100
++flags
+*0
++num_docs
+:1
++max_doc_id
+:1
++num_terms
+:6
++num_records
+:10
++inverted_sz_mb
+,9.288787841796875e-4
++vector_index_sz_mb
+,0.1923370361328125
++total_inverted_index_blocks
+:512
++offset_vectors_sz_mb
+,5.7220458984375e-6
++doc_table_size_mb
+,6.771087646484375e-5
++sortable_values_size_mb
+,1.2969970703125e-4
++key_table_size_mb
+,2.765655517578125e-5
++tag_overhead_sz_mb
+,2.765655517578125e-4
++text_overhead_sz_mb
+,4.3392181396484375e-4
++total_index_memory_sz_mb
+,0.0019989013671875
++geoshapes_sz_mb
+,0.0060882568359375
++records_per_doc_avg
+,10
++bytes_per_record_avg
+,97.4000015258789
++offsets_per_term_avg
+,0.6000000238418579
++offset_bits_per_record_avg
+,8
++hash_indexing_failures
+:0
++total_indexing_time
+,0.4749999940395355
++indexing
+:0
++percent_indexed
+,1
++number_of_uses
+:2
++cleaning
+:0
++gc_stats
+%7
++bytes_collected
+,0
++total_ms_run
+,0
++total_cycles
+,0
++average_cycle_time_ms
+,nan
++last_run_time_ms
+,0
++gc_numeric_trees_missed
+,0
++gc_blocks_denied
+,0
++cursor_stats
+%4
++global_idle
+:1
++global_total
+:1
++index_capacity
+:128
++index_total
+:0
++stopwords_list
+*3
+$1
+a
+$2
+an
+$3
+the
++dialect_stats
+%4
++dialect_1
+:0
++dialect_2
+:0
++dialect_3
+:0
++dialect_4
+:0
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
++field statistics
+*8
+%3
++identifier
++title
++attribute
++headline
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++tags
++attribute
++tags
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++n
++attribute
++n
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++m
++attribute
++m
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++g
++attribute
++g
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++shape
++attribute
++shape
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++where
++attribute
++where
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++v
++attribute
++v
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A

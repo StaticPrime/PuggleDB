@@ -1,0 +1,41 @@
+*40
++INTERSECT {
++  TAG:@breed {
++    border collie
++    PREFIX{bea*}
++  }
++  NUMERIC {1.000000 <= @age < 5.000000}
++  NOT{
++    TAG:@size {
++      large
++    }
++  }
++  OPTIONAL{
++    @name:UNION {
++      @name:biscuit
++      @name:+biscuit(expanded)
++    }
++  }
++  UNION {
++    @story:EXACT {
++      @story:sunny
++      @story:spot
++    }
++    @story:FUZZY{naap}
++  }
++  @name:WILDCARD{Pi*}
++  GEO location:{-122.600000,45.500000 --> 50.000000 km}
++  @name:SUFFIX{*cuit}
++  @name:INFIX{*isc*}
++  @story:INTERSECT {
++    @story:UNION {
++      @story:long
++      @story:+long(expanded)
++    }
++    @story:UNION {
++      @story:nap
++      @story:+nap(expanded)
++    }
++  }
++}
++

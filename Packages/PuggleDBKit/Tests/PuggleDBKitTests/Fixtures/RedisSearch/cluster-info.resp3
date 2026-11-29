@@ -1,0 +1,194 @@
+%34
++index_name
++idx:c
++index_options
+*0
++index_definition
+%4
++key_type
++HASH
++prefixes
+*1
++dog:
++default_score
+,1
++indexes_all
++false
++attributes
+*3
+%5
++identifier
++name
++attribute
++name
++type
++TEXT
++WEIGHT
+,1
++flags
+*0
+%4
++identifier
++age
++attribute
++age
++type
++NUMERIC
++flags
+*2
++SORTABLE
++UNF
+%5
++identifier
++size
++attribute
++size
++type
++TAG
++SEPARATOR
++,
++flags
+*0
++gc_stats
+%7
++bytes_collected
+:0
++total_ms_run
+:0
++total_cycles
+:0
++average_cycle_time_ms
+,0
++last_run_time_ms
+:0
++gc_numeric_trees_missed
+:0
++gc_blocks_denied
+:0
++cursor_stats
+%5
++global_idle
+:0
++global_total
+:0
++index_capacity
+:384
++index_total
+:0
++index_total_internal
+:0
++dialect_stats
+%4
++dialect_1
+:1
++dialect_2
+:0
++dialect_3
+:0
++dialect_4
+:0
++num_docs
+:30
++max_doc_id
+:14
++num_terms
+:30
++num_records
+:90
++inverted_sz_mb
+,0.003814697265625
++total_inverted_index_blocks
+:36
++vector_index_sz_mb
+,0
++offset_vectors_sz_mb
+,2.86102294921875e-5
++doc_table_size_mb
+,0.025168418884277344
++sortable_values_size_mb
+,0.0011444091796875
++key_table_size_mb
+,0
++tag_overhead_sz_mb
+,1.6021728515625e-4
++text_overhead_sz_mb
+,0.0012302398681640625
++total_index_memory_sz_mb
+,0.032001495361328125
++geoshapes_sz_mb
+,0
++records_per_doc_avg
+,3
++bytes_per_record_avg
+,44.89484151204427
++offsets_per_term_avg
+,0.3333333432674408
++offset_bits_per_record_avg
+,8
++indexing
+:0
++percent_indexed
+,1
++hash_indexing_failures
+:0
++number_of_uses
+:9
++number_of_admin_ops
+:3
++cleaning
+:0
++Index Errors
+%4
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
++background indexing status
++OK
++field statistics
+*3
+%3
++identifier
++name
++attribute
++name
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++age
++attribute
++age
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++size
++attribute
++size
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A

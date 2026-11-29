@@ -1,0 +1,16 @@
+$199
+INTERSECT {
+  UNION {
+    TAG:@size {
+      small
+    }
+    TAG:@size {
+      large
+    }
+  } => { $weight: 3; }
+  @name:UNION {
+    @name:biscuit => {$weight: 2;}
+    @name:+biscuit(expanded)
+  }
+}
+

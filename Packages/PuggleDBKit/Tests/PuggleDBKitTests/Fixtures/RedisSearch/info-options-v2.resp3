@@ -1,0 +1,176 @@
+%34
++index_name
++idx:options
++index_options
+*4
++NOFREQS
++NOFIELDS
++NOOFFSETS
++NOHL
++index_definition
+%3
++key_type
++JSON
++prefixes
+*1
++opt:
++default_score
+,1
++attributes
+*3
+%5
++identifier
++$.title
++attribute
++title
++type
++TEXT
++WEIGHT
+,1
++flags
+*0
+%5
++identifier
++$.tags[*]
++attribute
++tags
++type
++TAG
++SEPARATOR
++
++flags
+*0
+%4
++identifier
++$.price
++attribute
++price
++type
++NUMERIC
++flags
+*0
++num_docs
+:0
++max_doc_id
+:0
++num_terms
+:0
++num_records
+:0
++inverted_sz_mb
+,0
++vector_index_sz_mb
+,0
++total_inverted_index_blocks
+:512
++offset_vectors_sz_mb
+,0
++doc_table_size_mb
+,0
++sortable_values_size_mb
+,0
++key_table_size_mb
+,0
++tag_overhead_sz_mb
+,0
++text_overhead_sz_mb
+,0
++total_index_memory_sz_mb
+,0
++geoshapes_sz_mb
+,0
++records_per_doc_avg
+,nan
++bytes_per_record_avg
+,nan
++offsets_per_term_avg
+,nan
++offset_bits_per_record_avg
+,nan
++hash_indexing_failures
+:0
++total_indexing_time
+,0
++indexing
+:0
++percent_indexed
+,1
++number_of_uses
+:2
++cleaning
+:0
++cursor_stats
+%4
++global_idle
+:1
++global_total
+:1
++index_capacity
+:128
++index_total
+:0
++stopwords_list
+*0
++dialect_stats
+%4
++dialect_1
+:0
++dialect_2
+:0
++dialect_3
+:0
++dialect_4
+:0
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
++field statistics
+*3
+%3
++identifier
++$.title
++attribute
++title
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++$.tags[*]
++attribute
++tags
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++$.price
++attribute
++price
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A

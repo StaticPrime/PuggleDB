@@ -1,0 +1,8 @@
+$187
+INTERSECT {
+  VECTOR {Vectors that are within 0.2 distance radius from `$vec` in vector index associated with field @personality, yields distance as `dist`}
+  TAG:@size {
+    small
+  }
+}
+

@@ -1,0 +1,47 @@
+*7
+:3
+$7
+shape:1
+*10
+$4
+name
+$12
+small square
+$4
+area
+$34
+POLYGON((0 0, 0 2, 2 2, 2 0, 0 0))
+$4
+kind
+$3
+box
+$1
+n
+$1
+1
+$5
+where
+$18
+POINT(-122.6 45.5)
+$7
+shape:2
+*6
+$4
+name
+$0
+
+$4
+area
+$10
+POINT(1 1)
+$4
+kind
+$0
+
+$7
+shape:3
+*2
+$4
+area
+$10
+POINT(5 5)

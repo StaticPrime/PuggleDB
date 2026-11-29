@@ -1,0 +1,55 @@
+%5
++attributes
+*0
++format
++STRING
++results
+*2
+%4
++id
+$5
+dog:8
++score
+*2
+,4
+*2
++Final TFIDF : words TFIDF 4.00 * document score 1.00 / norm 1 / slop 1
+*1
+*2
++(Weight 1.00 * total children TFIDF 4.00)
+*1
++(TFIDF 4.00 = Weight 1.00 * TF 1 * IDF 4.00)
++extra_attributes
+%1
+$4
+name
+$8
+Dumpling
++values
+*0
+%4
++id
+$5
+dog:2
++score
+*2
+,4
+*2
++Final TFIDF : words TFIDF 4.00 * document score 1.00 / norm 1 / slop 1
+*1
+*2
++(Weight 1.00 * total children TFIDF 4.00)
+*1
++(TFIDF 4.00 = Weight 1.00 * TF 1 * IDF 4.00)
++extra_attributes
+%1
+$4
+name
+$7
+Pickles
++values
+*0
++total_results
+:2
++warning
+*0

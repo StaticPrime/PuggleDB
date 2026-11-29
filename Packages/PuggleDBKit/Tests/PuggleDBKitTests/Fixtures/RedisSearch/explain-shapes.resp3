@@ -1,0 +1,12 @@
+$103
+INTERSECT {
+  GEOSHAPE{2 POINT(1 1)}
+  ISMISSING{n}
+  TAG:@kind {
+    ""
+  }
+  NOT{
+    @name:""
+  }
+}
+

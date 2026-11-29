@@ -1,0 +1,36 @@
+*7
+:2
+$5
+dog:8
+*2
+$17
+2.696106608409841
+*2
++Final BM25 : words BM25 2.70 * document score 1.00
+*1
+*2
++(Weight 1.00 * children BM25 2.70)
+*1
++nap: (2.70 = Weight 1.00 * IDF 2.64 * (F 1.00 * (k1 1.2 + 1)) / (F 1.00 + k1 1.2 * (1 - b 0.75 + b 0.75 * Doc Len 11 / Average Doc Len 11.60)))
+*2
+$4
+name
+$8
+Dumpling
+$5
+dog:2
+*2
+$17
+2.433119326476004
+*2
++Final BM25 : words BM25 2.43 * document score 1.00
+*1
+*2
++(Weight 1.00 * children BM25 2.43)
+*1
+++nap: (2.43 = Weight 1.00 * IDF 2.64 * (F 1.00 * (k1 1.2 + 1)) / (F 1.00 + k1 1.2 * (1 - b 0.75 + b 0.75 * Doc Len 14 / Average Doc Len 11.60)))
+*2
+$4
+name
+$7
+Pickles

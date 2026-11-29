@@ -1,0 +1,5 @@
+$169
+VECTOR {
+  NUMERIC {1.000000 <= @age <= 5.000000}
+} => {K=3 nearest vectors to `$vec` in vector index associated with field @personality, yields distance as `distance`}
+

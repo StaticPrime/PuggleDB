@@ -1,0 +1,408 @@
+%35
++index_name
++idx:dogs
++index_options
+*0
++index_definition
+%4
++key_type
++HASH
++prefixes
+*1
++dog:
++default_score
+,1
++indexes_all
++false
++attributes
+*11
+%5
++identifier
++name
++attribute
++name
++type
++TEXT
++WEIGHT
+,1
++flags
+*1
++SORTABLE
+%5
++identifier
++breed
++attribute
++breed
++type
++TAG
++SEPARATOR
++,
++flags
+*1
++SORTABLE
+%4
++identifier
++age
++attribute
++age
++type
++NUMERIC
++flags
+*2
++SORTABLE
++UNF
+%5
++identifier
++size
++attribute
++size
++type
++TAG
++SEPARATOR
++,
++flags
+*0
+%4
++identifier
++weight
++attribute
++weight
++type
++NUMERIC
++flags
+*0
+%5
++identifier
++good_with
++attribute
++good_with
++type
++TAG
++SEPARATOR
++,
++flags
+*0
+%5
++identifier
++story
++attribute
++story
++type
++TEXT
++WEIGHT
+,1
++flags
+*0
+%5
++identifier
++shelter
++attribute
++shelter
++type
++TAG
++SEPARATOR
++,
++flags
+*0
+%4
++identifier
++location
++attribute
++location
++type
++GEO
++flags
+*0
+%4
++identifier
++arrived
++attribute
++arrived
++type
++NUMERIC
++flags
+*2
++SORTABLE
++UNF
+%8
++identifier
++personality
++attribute
++personality
++type
++VECTOR
++algorithm
++FLAT
++data_type
++FLOAT32
++dim
+:8
++distance_metric
++COSINE
++flags
+*0
++num_docs
+:20
++max_doc_id
+:20
++num_terms
+:292
++num_records
+:512
++inverted_sz_mb
+,0.03485107421875
++vector_index_sz_mb
+,0.048187255859375
++total_inverted_index_blocks
+:329
++offset_vectors_sz_mb
+,3.2138824462890625e-4
++doc_table_size_mb
+,0.009070396423339844
++sortable_values_size_mb
+,0.003360748291015625
++key_table_size_mb
+,0
++tag_overhead_sz_mb
+,0.00156402587890625
++text_overhead_sz_mb
+,0.011974334716796875
++total_index_memory_sz_mb
+,0.11131858825683594
++geoshapes_sz_mb
+,0
++records_per_doc_avg
+,25.600000381469727
++bytes_per_record_avg
+,71.375
++offsets_per_term_avg
+,0.658203125
++offset_bits_per_record_avg
+,8
++hash_indexing_failures
+:0
++total_indexing_time
+,0.718292
++indexing
+:0
++percent_indexed
+,1
++number_of_uses
+:36
++number_of_admin_ops
+:11
++cleaning
+:0
++gc_stats
+%7
++bytes_collected
+,0
++total_ms_run
+,0
++total_cycles
+,0
++average_cycle_time_ms
+,nan
++last_run_time_ms
+,0
++gc_numeric_trees_missed
+,0
++gc_blocks_denied
+,0
++cursor_stats
+%5
++global_idle
+:1
++global_total
+:1
++index_capacity
+:128
++index_total
+:1
++index_total_internal
+:0
++dialect_stats
+%4
++dialect_1
+:1
++dialect_2
+:1
++dialect_3
+:0
++dialect_4
+:0
++Index Errors
+%4
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
++background indexing status
++OK
++field statistics
+*11
+%3
++identifier
++name
++attribute
++name
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++breed
++attribute
++breed
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++age
++attribute
++age
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++size
++attribute
++size
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++weight
++attribute
++weight
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++good_with
++attribute
++good_with
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++story
++attribute
++story
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++shelter
++attribute
++shelter
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++location
++attribute
++location
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++arrived
++attribute
++arrived
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%7
++identifier
++personality
++attribute
++personality
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
++memory
+:50528
++marked_deleted
+:0
++direct_hnsw_insertions
+:0
++flat_buffer_size
+:0

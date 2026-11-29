@@ -1,0 +1,395 @@
+*70
++index_name
++idx:pups
++index_options
+*0
++index_definition
+*8
++key_type
++JSON
++prefixes
+*1
++pup:
++default_score
+$1
+1
++indexes_all
++false
++attributes
+*10
+*10
++identifier
++$.name
++attribute
++name
++type
++TEXT
++WEIGHT
+$1
+1
++SORTABLE
++UNF
+*8
++identifier
++$.breed
++attribute
++breed
++type
++TAG
++SEPARATOR
++
+*8
++identifier
++$.age
++attribute
++age
++type
++NUMERIC
++SORTABLE
++UNF
+*6
++identifier
++$.fee
++attribute
++fee
++type
++NUMERIC
+*8
++identifier
++$.vaccinated
++attribute
++vaccinated
++type
++TAG
++SEPARATOR
++
+*8
++identifier
++$.traits[*]
++attribute
++traits
++type
++TAG
++SEPARATOR
++
+*8
++identifier
++$.foster.city
++attribute
++city
++type
++TAG
++SEPARATOR
++
+*6
++identifier
++$.foster.location
++attribute
++location
++type
++GEO
+*8
++identifier
++$.bio
++attribute
++bio
++type
++TEXT
++WEIGHT
+$1
+1
+*20
++identifier
++$.personality
++attribute
++personality
++type
++VECTOR
++algorithm
++HNSW
++data_type
++FLOAT32
++dim
+:8
++distance_metric
++COSINE
++M
+:16
++ef_construction
+:200
++ef_runtime
+:10
++num_docs
+:12
++max_doc_id
+:12
++num_terms
+:129
++num_records
+:238
++inverted_sz_mb
+$19
+0.01750469207763672
++vector_index_sz_mb
+$19
+0.21111297607421875
++total_inverted_index_blocks
+:170
++offset_vectors_sz_mb
+$21
+1.3256072998046875e-4
++doc_table_size_mb
+$20
+0.008521080017089844
++sortable_values_size_mb
+$19
+9.80377197265625e-4
++key_table_size_mb
+$1
+0
++tag_overhead_sz_mb
+$19
+0.00188446044921875
++text_overhead_sz_mb
+$20
+0.005290031433105469
++total_index_memory_sz_mb
+$18
+0.2464466094970703
++geoshapes_sz_mb
+$1
+0
++records_per_doc_avg
+$17
+19.83333396911621
++bytes_per_record_avg
+$16
+77.1218490600586
++offsets_per_term_avg
+$18
+0.5840336084365845
++offset_bits_per_record_avg
+$1
+8
++hash_indexing_failures
+:0
++total_indexing_time
+$8
+0.877668
++indexing
+:0
++percent_indexed
+$1
+1
++number_of_uses
+:0
++number_of_admin_ops
+:1
++cleaning
+:0
++gc_stats
+*14
++bytes_collected
+$1
+0
++total_ms_run
+$1
+0
++total_cycles
+$1
+0
++average_cycle_time_ms
+$3
+nan
++last_run_time_ms
+$1
+0
++gc_numeric_trees_missed
+$1
+0
++gc_blocks_denied
+$1
+0
++cursor_stats
+*10
++global_idle
+:0
++global_total
+:0
++index_capacity
+:128
++index_total
+:0
++index_total_internal
+:0
++dialect_stats
+*8
++dialect_1
+:0
++dialect_2
+:0
++dialect_3
+:0
++dialect_4
+:0
++Index Errors
+*8
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
++background indexing status
++OK
++field statistics
+*10
+*6
++identifier
++$.name
++attribute
++name
++Index Errors
+*6
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+*6
++identifier
++$.breed
++attribute
++breed
++Index Errors
+*6
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+*6
++identifier
++$.age
++attribute
++age
++Index Errors
+*6
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+*6
++identifier
++$.fee
++attribute
++fee
++Index Errors
+*6
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+*6
++identifier
++$.vaccinated
++attribute
++vaccinated
++Index Errors
+*6
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+*6
++identifier
++$.traits[*]
++attribute
++traits
++Index Errors
+*6
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+*6
++identifier
++$.foster.city
++attribute
++city
++Index Errors
+*6
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+*6
++identifier
++$.foster.location
++attribute
++location
++Index Errors
+*6
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+*6
++identifier
++$.bio
++attribute
++bio
++Index Errors
+*6
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+*14
++identifier
++$.personality
++attribute
++personality
++Index Errors
+*6
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
++memory
+:221368
++marked_deleted
+:0
++direct_hnsw_insertions
+:0
++flat_buffer_size
+:0

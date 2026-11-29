@@ -1,0 +1,260 @@
+%2
++Results
+%5
++attributes
+*0
++format
++STRING
++results
+*1
+%2
++extra_attributes
+%2
+$4
+size
+$5
+small
+$1
+n
+$2
+30
++values
+*0
++total_results
+:1
++warning
+*0
++Profile
+%2
++Shards
+*3
+%11
++Shard ID
++b8846113cb21ef021072ab5727e61c3972ccf21a
++Total profile time
+,0.386458
++Parsing time
+,0.161375
++Workers queue time
+,0.051875
++Pipeline creation time
+,0.040833
++Total GIL time
+,0.050418
++Coordinator dispatch time [ms]
+,0.308418
++Warning
+*1
++None
++Internal cursor reads
+:1
++Iterators profile
+%3
++Type
++WILDCARD
++Time
+,0.000876
++Number of reading operations
+:8
++Result processors profile
+*3
+%3
++Type
++Index
++Time
+,0.004873
++Results processed
+:8
+%5
++Type
++Threadsafe-Loader
++GIL-Time
+,0.035959
++Time
+,0.070876
++Results processed
+:8
++Field loads profile
+*1
+%3
++Field
+$4
+size
++Time
+,0.032833
++Results processed
+:8
+%3
++Type
++Grouper
++Time
+,0.019710000000000005
++Results processed
+:1
+%11
++Shard ID
++44e4cb1c79d880822b25f7ef817d29d0945bbcc7
++Total profile time
+,0.383083
++Parsing time
+,0.156458
++Workers queue time
+,0.071875
++Pipeline creation time
+,0.040417
++Total GIL time
+,0.058669
++Coordinator dispatch time [ms]
+,0.308418
++Warning
+*1
++None
++Internal cursor reads
+:1
++Iterators profile
+%3
++Type
++WILDCARD
++Time
+,0.000707
++Number of reading operations
+:8
++Result processors profile
+*3
+%3
++Type
++Index
++Time
+,0.003957
++Results processed
+:8
+%5
++Type
++Threadsafe-Loader
++GIL-Time
+,0.042334
++Time
+,0.056624999999999995
++Results processed
+:8
++Field loads profile
+*1
+%3
++Field
+$4
+size
++Time
+,0.038707
++Results processed
+:8
+%3
++Type
++Grouper
++Time
+,0.018876000000000004
++Results processed
+:1
+%11
++Shard ID
++efe069dab59a0308904e93d2d742694323dcaafe
++Total profile time
+,0.368125
++Parsing time
+,0.139208
++Workers queue time
+,0.072375
++Pipeline creation time
+,0.040084
++Total GIL time
+,0.058668
++Coordinator dispatch time [ms]
+,0.308418
++Warning
+*1
++None
++Internal cursor reads
+:1
++Iterators profile
+%3
++Type
++WILDCARD
++Time
+,0.000748
++Number of reading operations
+:14
++Result processors profile
+*3
+%3
++Type
++Index
++Time
+,0.00379
++Results processed
+:14
+%5
++Type
++Threadsafe-Loader
++GIL-Time
+,0.041167
++Time
+,0.055209
++Results processed
+:14
++Field loads profile
+*1
+%3
++Field
+$4
+size
++Time
+,0.038086
++Results processed
+:14
+%3
++Type
++Grouper
++Time
+,0.017292999999999996
++Results processed
+:1
++Coordinator
+%7
++Shard ID
++b8846113cb21ef021072ab5727e61c3972ccf21a
++Total profile time
+,1.040833
++Parsing time
+,0.136
++Workers queue time
+,0
++Pipeline creation time
+,0
++Warning
+*1
++None
++Result processors profile
+*2
+%8
++Type
++Network
++Time
+,0.766083
++Results processed
+:3
++Shard-Wait-Time
+,0.73525
++Row-Convert-Time
+,0.005291
++Reply-Free-Time
+,0.002251
++Shard replies
+:3
++Fields converted
+:6
+%3
++Type
++Grouper
++Time
+,0.02270900000000009
++Results processed
+:1

@@ -1,0 +1,371 @@
+%34
++index_name
++idx:pups
++index_options
+*0
++index_definition
+%3
++key_type
++JSON
++prefixes
+*1
++pup:
++default_score
+,1
++attributes
+*10
+%5
++identifier
++$.name
++attribute
++name
++type
++TEXT
++WEIGHT
+,1
++flags
+*2
++SORTABLE
++UNF
+%5
++identifier
++$.breed
++attribute
++breed
++type
++TAG
++SEPARATOR
++
++flags
+*0
+%4
++identifier
++$.age
++attribute
++age
++type
++NUMERIC
++flags
+*2
++SORTABLE
++UNF
+%4
++identifier
++$.fee
++attribute
++fee
++type
++NUMERIC
++flags
+*0
+%5
++identifier
++$.vaccinated
++attribute
++vaccinated
++type
++TAG
++SEPARATOR
++
++flags
+*0
+%5
++identifier
++$.traits[*]
++attribute
++traits
++type
++TAG
++SEPARATOR
++
++flags
+*0
+%5
++identifier
++$.foster.city
++attribute
++city
++type
++TAG
++SEPARATOR
++
++flags
+*0
+%4
++identifier
++$.foster.location
++attribute
++location
++type
++GEO
++flags
+*0
+%5
++identifier
++$.bio
++attribute
++bio
++type
++TEXT
++WEIGHT
+,1
++flags
+*0
+%10
++identifier
++$.personality
++attribute
++personality
++type
++VECTOR
++algorithm
++HNSW
++data_type
++FLOAT32
++dim
+:8
++distance_metric
++COSINE
++M
+:16
++ef_construction
+:200
++flags
+*0
++num_docs
+:12
++max_doc_id
+:12
++num_terms
+:129
++num_records
+:233
++inverted_sz_mb
+,0.016246795654296875
++vector_index_sz_mb
+,0.25608062744140625
++total_inverted_index_blocks
+:512
++offset_vectors_sz_mb
+,1.3256072998046875e-4
++doc_table_size_mb
+,8.153915405273438e-4
++sortable_values_size_mb
+,6.14166259765625e-4
++key_table_size_mb
+,3.871917724609375e-4
++tag_overhead_sz_mb
+,0.0012998580932617188
++text_overhead_sz_mb
+,0.004305839538574219
++total_index_memory_sz_mb
+,0.024662017822265625
++geoshapes_sz_mb
+,0
++records_per_doc_avg
+,19.41666603088379
++bytes_per_record_avg
+,73.11588287353516
++offsets_per_term_avg
+,0.5965664982795715
++offset_bits_per_record_avg
+,8
++hash_indexing_failures
+:0
++total_indexing_time
+,0.6510000228881836
++indexing
+:0
++percent_indexed
+,1
++number_of_uses
+:5
++cleaning
+:0
++gc_stats
+%7
++bytes_collected
+,0
++total_ms_run
+,0
++total_cycles
+,0
++average_cycle_time_ms
+,nan
++last_run_time_ms
+,0
++gc_numeric_trees_missed
+,0
++gc_blocks_denied
+,0
++cursor_stats
+%4
++global_idle
+:1
++global_total
+:1
++index_capacity
+:128
++index_total
+:0
++dialect_stats
+%4
++dialect_1
+:1
++dialect_2
+:0
++dialect_3
+:0
++dialect_4
+:0
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
++field statistics
+*10
+%3
++identifier
++$.name
++attribute
++name
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++$.breed
++attribute
++breed
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++$.age
++attribute
++age
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++$.fee
++attribute
++fee
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++$.vaccinated
++attribute
++vaccinated
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++$.traits[*]
++attribute
++traits
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++$.foster.city
++attribute
++city
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++$.foster.location
++attribute
++location
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++$.bio
++attribute
++bio
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A
+%3
++identifier
++$.personality
++attribute
++personality
++Index Errors
+%3
++indexing failures
+:0
++last indexing error
++N/A
++last indexing error key
+$3
+N/A

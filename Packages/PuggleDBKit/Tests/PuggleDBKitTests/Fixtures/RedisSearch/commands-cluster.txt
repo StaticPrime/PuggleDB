@@ -1,0 +1,4 @@
+cluster-profile-search: FT.PROFILE idx:c SEARCH QUERY "@size:{small} @age:[5 20]" LIMIT 0 3 RETURN 1 name
+cluster-profile-aggregate: FT.PROFILE idx:c AGGREGATE QUERY * GROUPBY 1 @size REDUCE COUNT 0 AS n
+cluster-info: FT.INFO idx:c
+cluster-search: FT.SEARCH idx:c "@age:[1 4]" SORTBY age ASC RETURN 1 name

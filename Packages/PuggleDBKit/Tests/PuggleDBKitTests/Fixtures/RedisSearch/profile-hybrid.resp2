@@ -1,0 +1,362 @@
+*9
++total_results
+:12
++results
+*10
+*4
+$5
+__key
+$5
+dog:8
+$7
+__score
+$14
+0.016393442623
+*4
+$5
+__key
+$5
+dog:1
+$7
+__score
+$14
+0.016393442623
+*4
+$5
+__key
+$5
+dog:2
+$7
+__score
+$15
+0.0161290322581
+*4
+$5
+__key
+$6
+dog:13
+$7
+__score
+$15
+0.0161290322581
+*4
+$5
+__key
+$5
+dog:3
+$7
+__score
+$14
+0.015873015873
+*4
+$5
+__key
+$6
+dog:19
+$7
+__score
+$8
+0.015625
+*4
+$5
+__key
+$6
+dog:17
+$7
+__score
+$15
+0.0153846153846
+*4
+$5
+__key
+$6
+dog:11
+$7
+__score
+$15
+0.0151515151515
+*4
+$5
+__key
+$6
+dog:15
+$7
+__score
+$15
+0.0149253731343
+*4
+$5
+__key
+$6
+dog:10
+$7
+__score
+$15
+0.0147058823529
++warnings
+*0
++execution_time
+$8
+1.916708
+*4
++Shards
+*1
+*4
++SEARCH
+*16
++Total profile time
+$8
+1.878917
++Parsing time
+$8
+0.005584
++Workers queue time
+$1
+0
++Pipeline creation time
+$8
+0.003375
++Total GIL time
+$8
+0.029375
++Warning
+*1
++None
++Iterators profile
+*10
++Type
++UNION
++Query type
++UNION
++Time
+$8
+0.002375
++Number of reading operations
+:2
++Child iterators
+*2
+*10
++Type
++TEXT
++Term
+$3
+nap
++Time
+$8
+0.001125
++Number of reading operations
+:1
++Estimated number of matches
+:1
+*10
++Type
++TEXT
++Term
+$4
++nap
++Time
+$8
+0.000291
++Number of reading operations
+:1
++Estimated number of matches
+:1
++Result processors profile
+*5
+*6
++Type
++Index
++Time
+$8
+0.003667
++Results processed
+:2
+*6
++Type
++Scorer
++Time
+$20
+6.249999999999997e-4
++Results processed
+:2
+*6
++Type
++Sorter
++Time
+$20
+0.004666000000000001
++Results processed
+:2
+*10
++Type
++Threadsafe-Loader
++GIL-Time
+$8
+0.007584
++Time
+$8
+0.012167
++Results processed
+:2
++Field loads profile
+*2
+*6
++Field
+$5
+__key
++Time
+$8
+0.004501
++Results processed
+:2
+*6
++Field
+$7
+__score
++Time
+$8
+0.000667
++Results processed
+:2
+*6
++Type
++Threadsafe-Depleter
++Time
+$8
+0.003417
++Results processed
+:2
++VSIM
+*16
++Total profile time
+$8
+1.905667
++Parsing time
+$8
+0.010333
++Workers queue time
+$1
+0
++Pipeline creation time
+$8
+0.002709
++Total GIL time
+$8
+0.036667
++Warning
+*1
++None
++Iterators profile
+*8
++Type
++VECTOR
++Time
+$8
+0.014542
++Number of reading operations
+:10
++Vector search mode
++STANDARD_KNN
++Result processors profile
+*5
+*6
++Type
++Index
++Time
+$8
+0.017041
++Results processed
+:10
+*6
++Type
++Metrics Applier
++Time
+$21
+0.0013759999999999988
++Results processed
+:10
+*6
++Type
++Vector Normalizer
++Time
+$21
+0.0015410000000000007
++Results processed
+:10
+*10
++Type
++Threadsafe-Loader
++GIL-Time
+$8
+0.014876
++Time
+$19
+0.03924999999999999
++Results processed
+:10
++Field loads profile
+*2
+*6
++Field
+$5
+__key
++Time
+$8
+0.010124
++Results processed
+:10
+*6
++Field
+$7
+__score
++Time
+$8
+0.001832
++Results processed
+:10
+*6
++Type
++Threadsafe-Depleter
++Time
+$21
+0.0037920000000000037
++Results processed
+:10
++Coordinator
+*14
++Total profile time
+$8
+1.981333
++Parsing time
+$8
+0.020625
++Workers queue time
+$1
+0
++Pipeline creation time
+$8
+0.025958
++Total GIL time
+$8
+0.021791
++Warning
+*1
++None
++Result processors profile
+*2
+*6
++Type
++Hybrid Merger
++Time
+$8
+0.019705
++Results processed
+:12
+*6
++Type
++Sorter
++Time
+$8
+0.004461
++Results processed
+:10
