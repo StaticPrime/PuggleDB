@@ -76,30 +76,36 @@ struct TDSConnectionFactory: Sendable {
     /// "db.example.com:1433", for steps and errors.
     var place: String { HostAddress(host: host, port: port).displayString }
 
-    /// A signed-in connection to `database` (nil: the login’s default). Throws `DatabaseError` with a sentence.
+    /// A signed-in connection to `database` (nil: the login’s default). Throws `DatabaseError` with a sentence. The
+    /// stream has the connect timeout to open; signing in has what’s left of it.
     func open(database: String?, steps: TDSOpenSteps? = nil) async throws -> TDSClientConnection {
+        let clock = ContinuousClock()
+        let started = clock.now
+        let stream = try await openStream()
+        steps?.connected(place, stream.tlsVersion)
         let place = place
+        // The sentence names the connect timeout, though only what's left of it is waited.
         let seconds = connectTimeout?.wholeSecondsText ?? ""
-        let current = LockedValue<(any TDSByteStream)?>(nil)
-        return try await TDSDeadline.run(connectTimeout, expire: { current.value?.close() }, onTimeout: {
+        let remaining = connectTimeout.map { max($0 - started.duration(to: clock.now), .seconds(1)) }
+        return try await TDSDeadline.run(remaining, expire: { stream.close() }, onTimeout: {
             DatabaseError.connection(message: "\(place) didn’t finish signing in within \(seconds).")
         }) {
             try await withTaskCancellationHandler {
-                try await signIn(database: database, steps: steps, current: current)
+                try await signIn(on: stream, database: database, steps: steps)
             } onCancel: {
-                current.value?.close()
+                stream.close()
             }
         }
     }
 
-    private func signIn(database: String?, steps: TDSOpenSteps?, current: LockedValue<(any TDSByteStream)?>) async throws -> TDSClientConnection {
+    /// The stream, with Optional encryption’s second try when the server offers TLS for the login alone.
+    private func openStream() async throws -> any TDSByteStream {
         let strict = profile.encryption == .strict
         var encryption = TDSPrelogin.request(for: profile.encryption, knownUnforced: TDSEncryptionMemory.isUnforced(place))
-        var opened: (stream: any TDSByteStream, prelogin: TDSPrelogin.Response?)?
-        for _ in 0..<3 where opened == nil {
+        for _ in 0..<3 {
             do {
-                opened = try await streams.open(host: host, port: port, mode: strict ? .strict(plan: plan) : .prelogin(encryption: encryption, plan: plan),
-                                                timeout: connectTimeout)
+                return try await streams.open(host: host, port: port, mode: strict ? .strict(plan: plan) : .prelogin(encryption: encryption, plan: plan),
+                                              timeout: connectTimeout).stream
             } catch let reconnect as TDSReconnect {
                 if case .reconnectEncrypted = reconnect.outcome {
                     TDSEncryptionMemory.remember(unforced: place)
@@ -110,12 +116,11 @@ struct TDSConnectionFactory: Sendable {
                 }
             }
         }
-        guard let opened else {
-            throw DatabaseError.connection(message: "\(place) kept changing its answer about encryption, so PuggleDB stopped trying.")
-        }
-        let stream = opened.stream
-        current.set(stream)
-        steps?.connected(place, stream.tlsVersion)
+        throw DatabaseError.connection(message: "\(place) kept changing its answer about encryption, so PuggleDB stopped trying.")
+    }
+
+    private func signIn(on stream: any TDSByteStream, database: String?, steps: TDSOpenSteps?) async throws -> TDSClientConnection {
+        let strict = profile.encryption == .strict
         do {
             let packets = TDSDirectPackets(stream: stream)
             if strict {

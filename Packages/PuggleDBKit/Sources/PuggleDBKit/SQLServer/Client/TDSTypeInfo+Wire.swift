@@ -147,7 +147,8 @@ extension TDSWriter {
             raw(bytes)
         case .plp:
             guard let bytes else { return uint64(UInt64.max) }
-            uint64(UInt64(bytes.count))
+            // A bulk load's rows take only the unknown-length form; parameters say the length.
+            uint64(inBulkLoad ? 0xFFFF_FFFF_FFFF_FFFE : UInt64(bytes.count))
             var offset = 0
             while offset < bytes.count {
                 let chunk = min(bytes.count - offset, 0x0010_0000)

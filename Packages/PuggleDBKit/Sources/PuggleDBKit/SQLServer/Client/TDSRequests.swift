@@ -81,8 +81,8 @@ enum TDSRequests {
 
     // MARK: Bulk load
 
-    /// A bulk load’s COLMETADATA token for `columns` (their names and the types the rows are sent as).
-    static func bulkMetadata(_ columns: [(name: String, type: TDSTypeInfo, isNullable: Bool)]) -> [UInt8] {
+    /// A bulk load’s COLMETADATA token for `columns` (their names and the types the rows are sent as) of `table`.
+    static func bulkMetadata(_ columns: [(name: String, type: TDSTypeInfo, isNullable: Bool)], table: String) -> [UInt8] {
         var writer = TDSWriter(capacity: 64 * columns.count)
         writer.uint8(0x81)
         writer.uint16(UInt16(columns.count))
@@ -92,9 +92,8 @@ enum TDSRequests {
             writer.uint16((column.isNullable ? 0x0001 : 0) | 0x0008)
             writer.typeInfo(column.type, form: .metadata)
             if [.text, .nText, .image].contains(column.type.type) {
-                // The table name, as one part; servers take it and ignore it.
-                writer.uint8(1)
-                writer.usVarchar("")
+                // A bulk load names text, ntext and image columns' table in one piece, not in parts as results do.
+                writer.usVarchar(table)
             }
             writer.bVarchar(column.name)
         }

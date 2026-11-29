@@ -490,6 +490,21 @@ final class TDSClientConnection: SQLServerConnection {
         return collector.finish()
     }
 
+    /// The columns of `sql`’s first result set, as TDS describes them (types with their collations, and flags such as
+    /// identity), for the client’s own use: a bulk load learns its table’s columns this way.
+    func describe(_ sql: String) async throws -> [TDSColumn] {
+        let captured = LockedValue<[TDSColumn]?>(nil)
+        let operation = TDSRunOperation(connection: self, request: .internal(sql, reset: false), options: RelationalExecuteOptions()) { columns in
+            captured.withLock { $0 = $0 ?? columns }
+        }
+        var collector = RelationalResultCollector(clock: nil)
+        for try await event in AsyncThrowingStream(unfolding: { try await operation.next() }) {
+            collector.add(event)
+        }
+        if let error = collector.firstError { throw SQLServerError(error) }
+        return captured.value ?? []
+    }
+
     func apply(_ options: SQLServerSessionOptions) async throws {
         _ = try await runInternal(options.setStatements.joined(separator: " "))
     }

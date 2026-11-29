@@ -145,6 +145,12 @@ final class TDSNetworkStream: TDSByteStream {
             case .cancelled:
                 throw CancellationError()
             case .timedOut(let limit):
+                if let negotiation, negotiation.wasSent, negotiation.response == nil, trustFailure.message == nil {
+                    // TCP connected, but PRELOGIN went unanswered: what a server that takes only TDS 8.0 does.
+                    throw DatabaseError.connection(
+                        message: "\(place) took the connection but didn’t answer within \(limit.wholeSecondsText). It may take only strict encryption (TDS 8.0): choose Strict encryption, or check that it’s a SQL Server."
+                    )
+                }
                 throw NetworkTransport.describeOpenFailure(timeout: limit, place: place, trustFailure: trustFailure, proxy: options.proxy)
             case .network(.posix(.EADDRINUSE)) where options.localForward != nil:
                 throw LocalPortInUse()
@@ -251,6 +257,7 @@ final class TDSNegotiation: @unchecked Sendable {
         var outcome: TDSPrelogin.Outcome?
         var failure: Failure?
         var validates = true
+        var wasSent = false
     }
 
     /// The ENCRYPTION value sent, the profile’s setting, and whether it trusts any certificate.
@@ -277,6 +284,12 @@ final class TDSNegotiation: @unchecked Sendable {
     var failure: Failure? { state.withLock { $0.failure } }
     /// Whether the TLS that follows checks the certificate.
     var validates: Bool { state.withLock { $0.validates } }
+    /// PRELOGIN went out: TCP connected.
+    var wasSent: Bool { state.withLock { $0.wasSent } }
+
+    func markSent() {
+        state.withLock { $0.wasSent = true }
+    }
 
     func record(response: TDSPrelogin.Response, outcome: TDSPrelogin.Outcome) {
         state.withLock { state in
@@ -322,6 +335,7 @@ final class TDSPreloginFramer: NWProtocolFramerImplementation {
         negotiation = framer.options[Self.negotiationKey] as? TDSNegotiation
         guard let negotiation else { return .ready }
         framer.writeOutput(data: Data(negotiation.preloginPacket))
+        negotiation.markSent()
         return .willMarkReady
     }
 

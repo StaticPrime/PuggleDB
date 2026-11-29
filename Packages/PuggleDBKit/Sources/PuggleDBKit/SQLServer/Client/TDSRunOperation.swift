@@ -45,10 +45,14 @@ final class TDSRunOperation: @unchecked Sendable {
     private var outputParameters: [String: String?] = [:]
     private var returnStatus: Int32?
 
-    init(connection: TDSClientConnection, request: Request, options: RelationalExecuteOptions) {
+    /// Hears each result set’s columns as TDS describes them, for the client’s own runs.
+    private let onColumns: (@Sendable ([TDSColumn]) -> Void)?
+
+    init(connection: TDSClientConnection, request: Request, options: RelationalExecuteOptions, onColumns: (@Sendable ([TDSColumn]) -> Void)? = nil) {
         self.connection = connection
         self.request = request
         self.options = options
+        self.onColumns = onColumns
     }
 
     deinit {
@@ -89,15 +93,35 @@ final class TDSRunOperation: @unchecked Sendable {
                 started = true
                 try await start()
             }
-            while head == events.count {
+            while true {
+                if stopping() {
+                    // Asked to stop: nothing more is handed over, and the rest of the response (with the attention's
+                    // acknowledgement) is read in this same call, which then throws. An event returned now would let a
+                    // cancelled consumer's next call end the stream as if the run had finished.
+                    events.removeAll(keepingCapacity: true)
+                    head = 0
+                    rows = []
+                    truncated = []
+                    weight = 0
+                } else if head < events.count {
+                    break
+                }
                 guard try await step() else { break }
             }
         } catch {
             throw finish(throwing: error)
         }
-        if let event = take() { return event }
+        if !stopping(), let event = take() { return event }
         try finishNormally()
         return nil
+    }
+
+    /// Whether the run was asked to stop: its consumer’s task was cancelled (the attention is asked for here too, in
+    /// case the cancellation handler ran before the request went out), `cancel()` was called, or its time ran out.
+    private func stopping() -> Bool {
+        guard holdsTurn else { return false }
+        if Task.isCancelled { connection.requestAttention(operation: number, reason: .cancel) }
+        return connection.isStopping(number)
     }
 
     // MARK: Starting
@@ -174,11 +198,10 @@ final class TDSRunOperation: @unchecked Sendable {
             flushRows()
             return false
         }
-        if Task.isCancelled { connection.requestAttention(operation: number, reason: .cancel) }
-        let stopping = connection.isStopping(number)
-        let mode: TDSTokenReader.RowMode = stopping || (options.maxRows.map { rowsInResult >= $0 } ?? false) ? .skip : .keep(limits)
+        let mode: TDSTokenReader.RowMode = stopping() || (options.maxRows.map { rowsInResult >= $0 } ?? false) ? .skip : .keep(limits)
         guard let token = try await reader.nextToken(rows: mode) else { return true }
-        handle(token, stopping: stopping)
+        // Read again now: the run may have been stopped while the token was on its way.
+        handle(token, stopping: stopping())
         return true
     }
 
@@ -188,6 +211,7 @@ final class TDSRunOperation: @unchecked Sendable {
             flushRows()
             closeResultSet(count: nil, summary: "")
             columns = described
+            onColumns?(described)
             limits = described.map { limit(for: $0.type) }
             rowsInResult = 0
             warnedUnreadable = false

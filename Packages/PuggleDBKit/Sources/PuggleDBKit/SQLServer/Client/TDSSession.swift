@@ -325,12 +325,25 @@ final class TDSClientSession: SQLServerSession {
         }
     }
 
-    /// PuggleDB’s own query on a pooled connection, never refused on a read-only connection.
+    /// PuggleDB’s own query on a pooled connection, never refused on a read-only connection. A read chosen as a
+    /// deadlock’s victim (catalog views take locks that a database being created or dropped holds) is tried again.
     private func internalQuery(_ sql: String, in database: String) async throws -> RelationalResult {
-        try await withClientConnection(to: database) { connection in
-            try await connection.runInternal(sql).last(where: \.hasResultSet) ?? RelationalResult()
+        var attempt = 1
+        while true {
+            do {
+                return try await withClientConnection(to: database) { connection in
+                    try await connection.runInternal(sql).last(where: \.hasResultSet) ?? RelationalResult()
+                }
+            } catch let error as SQLServerError where error.number == Self.deadlockVictim && attempt < Self.deadlockAttempts {
+                attempt += 1
+                try await Task.sleep(for: .milliseconds(100 * attempt))
+            }
         }
     }
+
+    /// SQL Server’s error for a statement chosen as a deadlock’s victim, and how many times a read is tried.
+    static let deadlockVictim = 1205
+    static let deadlockAttempts = 4
 
     /// Every database with its owner, state, whether the login may open it, and its size where the login may see its
     /// files.
@@ -339,8 +352,10 @@ final class TDSClientSession: SQLServerSession {
                CASE WHEN d.database_id <= 4 THEN 1 ELSE 0 END AS is_system,
                CASE WHEN d.state = 0 AND HAS_DBACCESS(d.name) = 1 THEN 1 ELSE 0 END AS allows_connections,
                d.state_desc AS state,
-               (SELECT SUM(CAST(f.size AS bigint)) * 8192 FROM sys.master_files AS f WHERE f.database_id = d.database_id) AS size_bytes
+               f.pages * 8192 AS size_bytes
         FROM sys.databases AS d
+        LEFT JOIN (SELECT database_id, SUM(CAST(size AS bigint)) AS pages FROM sys.master_files GROUP BY database_id) AS f
+            ON f.database_id = d.database_id
         ORDER BY d.name
         """
 

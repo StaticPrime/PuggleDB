@@ -12,27 +12,29 @@ extension TDSClientConnection {
         let target = Self.bulkTarget(table)
         let names = columns.map { Self.quote($0.name) }.joined(separator: ", ")
         // The columns' exact types, collations included, from the table itself.
-        let described = try await runInternal("SELECT TOP (0) \(names) FROM \(target)").first(where: \.hasResultSet)?.columns ?? []
+        let described = try await describe("SELECT TOP (0) \(names) FROM \(target)")
         guard described.count == columns.count else {
             throw DatabaseError.invalidWrite(message: "\(table.displayName) didn’t describe the \(columns.count) columns to load.")
         }
-        let types = zip(described, columns).map { column, bulk in
-            TDSTypeInfo(nativeID: column.type.nativeID) ?? TDSTypeNames.typeInfo(forName: bulk.typeName, collation: collation)
-                ?? TDSTypeInfo(type: .nVarChar, length: TDSTypeInfo.maxLength, collation: collation, isPLP: true)
+        // A listed identity column keeps the values the rows hold; without keepIdentity it's left out, so the server
+        // numbers the rows itself.
+        let loaded = described.indices.filter { options.keepIdentity || !described[$0].flags.contains(.identity) }
+        guard !loaded.isEmpty else {
+            throw DatabaseError.invalidWrite(message: "Every column to load is an identity column. Keep identity values to load them.")
         }
-        let sent = types.map(Self.bulkType)
-        let declarations = zip(columns, sent).map { column, type in
-            "\(Self.quote(column.name)) \(TDSTypeNames.declaration(for: type))" + (column.collation.map { " COLLATE \($0)" } ?? "")
+        let sent = loaded.map { Self.bulkType(described[$0].type) }
+        let declarations = zip(loaded, sent).map { index, type in
+            "\(Self.quote(columns[index].name)) \(TDSTypeNames.declaration(for: type))" + (columns[index].collation.map { " COLLATE \($0)" } ?? "")
         }
         var hints: [String] = []
         if options.tableLock { hints.append("TABLOCK") }
         if options.checkConstraints { hints.append("CHECK_CONSTRAINTS") }
         if options.fireTriggers { hints.append("FIRE_TRIGGERS") }
         if options.keepNulls { hints.append("KEEP_NULLS") }
-        if options.keepIdentity { hints.append("KEEPIDENTITY") }
         let statement = "INSERT BULK \(target) (\(declarations.joined(separator: ", ")))" + (hints.isEmpty ? "" : " WITH (\(hints.joined(separator: ", ")))")
-        let metadata = TDSRequests.bulkMetadata(zip(columns, sent).map { (name: $0.name, type: $1, isNullable: $0.isNullable) })
-        let isJSON = types.map { $0.type == .json }
+        let metadata = TDSRequests.bulkMetadata(zip(loaded, sent).map { (name: columns[$0].name, type: $1, isNullable: columns[$0].isNullable) },
+                                                table: table.displayName)
+        let isJSON = loaded.map { described[$0].type.type == .json }
 
         try await turns.acquire()
         let number: Int
@@ -52,13 +54,13 @@ extension TDSClientConnection {
                     if Task.isCancelled || isStopping(number) { throw CancellationError() }
                     var values: [[UInt8]?] = []
                     values.reserveCapacity(sent.count)
-                    for (index, type) in sent.enumerated() {
+                    for (position, index) in loaded.enumerated() {
                         guard index < row.count, let text = row[index] else {
                             values.append(nil)
                             continue
                         }
                         do {
-                            values.append(isJSON[index] ? Array(text.utf8) : try TDSValues.encode(text, as: type))
+                            values.append(isJSON[position] ? Array(text.utf8) : try TDSValues.encode(text, as: sent[position]))
                         } catch let error as TDSValueError {
                             throw DatabaseError.invalidWrite(message: "Row \(rowNumber), column \(columns[index].name): \(error.message)")
                         }
