@@ -89,14 +89,14 @@ enum SQLServerBackupTaskRuns {
     /// The integrity problems DBCC CHECKDB finds in `database`, as sentences; empty when it finds none.
     static func checkIntegrity(of database: String, session: any SQLServerSession) async throws -> [String] {
         let connection = try await session.openConnection(database: AdminDataSQL.serverDatabase(session))
+        let outcome: Result<[RelationalMessage], any Error>
         do {
-            let errors = try await AdminDataRunning.run("DBCC CHECKDB (\(AdminDataSQL.literal(database))) WITH NO_INFOMSGS, ALL_ERRORMSGS;", on: connection) { _ in }
-            await connection.close()
-            return errors.map(\.message)
+            outcome = .success(try await AdminDataRunning.run("DBCC CHECKDB (\(AdminDataSQL.literal(database))) WITH NO_INFOMSGS, ALL_ERRORMSGS;", on: connection) { _ in })
         } catch {
-            await connection.close()
-            throw error
+            outcome = .failure(error)
         }
+        await connection.close()
+        return try outcome.get().map(\.message)
     }
 
     /// Drops a database a test restore made, closing its connections first.
