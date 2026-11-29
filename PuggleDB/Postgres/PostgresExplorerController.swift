@@ -435,7 +435,7 @@ final class PostgresExplorerController: NSViewController, NSOutlineViewDataSourc
         if let tables = tableCopyItem(for: item) {
             pasteboardItem = tables
         } else if case .column(_, let relation, let column, _) = item.kind {
-            pasteboardItem = PostgresColumnDrag(column: column.name, relation: relation, typeName: column.type.name).pasteboardItem()
+            pasteboardItem = PostgresColumnDrag(column: column.name, relation: relation, typeName: column.type.name).pasteboardItem(using: PostgresDialect())
         } else if text != nil {
             pasteboardItem = NSPasteboardItem()
         } else {
