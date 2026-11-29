@@ -364,6 +364,12 @@ enum SQLServerServerAdmin {
         server.engineEdition.isCloud ? server.engineEdition.displayName : SQLServerServerInfo.productName(server.majorVersion)
     }
 
+    /// “a”, “a and b”, “a, b and c” (or another conjunction: “a, b or c”).
+    static func list(_ items: [String], conjunction: String = "and") -> String {
+        guard items.count > 1, let last = items.last else { return items.first ?? "" }
+        return items.dropLast().joined(separator: ", ") + " \(conjunction) " + last
+    }
+
     /// `values` without repeats, in their first order.
     static func unique(_ values: [String]) -> [String] {
         var seen: Set<String> = []
