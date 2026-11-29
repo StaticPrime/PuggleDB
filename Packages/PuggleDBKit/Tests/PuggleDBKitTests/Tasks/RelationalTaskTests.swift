@@ -88,7 +88,8 @@ struct RelationalTaskTests {
         let runner = TaskRunner(sessions: { throw TaskRunner.MissingConnection($0) }, calendar: TaskTest.newYork, now: { TaskTest.runTime })
         for job in try Self.jobs() {
             let run = await runner.run(TaskDefinition(name: "Task", job: job), scheduled: true)
-            #expect(run.failure?.hasSuffix("isn’t built yet.") == true, "\(job)")
+            // A job that’s built fails for the missing session instead, which is a sentence too.
+            #expect(run.failure?.hasSuffix("isn’t built yet.") == true || run.failure == "Its connection was deleted.", "\(job)")
         }
     }
 }

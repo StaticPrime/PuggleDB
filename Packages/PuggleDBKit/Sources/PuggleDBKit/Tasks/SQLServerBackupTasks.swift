@@ -41,7 +41,7 @@ public struct SQLServerBackupTask: Hashable, Sendable {
     /// folder.
     public var folder: String
     /// The file’s name, with tokens replaced each run: `{database}`, `{kind}`, `{date}` (2026-11-28) and `{time}`
-    /// (03-00-00), in the server’s time.
+    /// (03-00-00), in the server’s time, and the others `SQLServerBackupFileName` lists.
     public var fileNameTemplate: String
     /// A backup outside the usual sequence, which doesn’t change what later differential or log backups are based on.
     public var copyOnly: Bool
@@ -109,16 +109,27 @@ public struct SQLServerRestoreTask: Hashable, Sendable {
     public var recovery: Recovery
     /// The undo file on the server, for `.standby`.
     public var standbyFile: String?
-    /// Where the backup’s files go on this server; empty keeps their original paths.
+    /// Where the backup’s files go on this server, by logical name. A file not listed keeps its original path, unless
+    /// `relocatesFiles`.
     public var fileMoves: [FileMove]
     /// Closes other connections to the database first (SINGLE_USER WITH ROLLBACK IMMEDIATE), and opens it to everyone
     /// again after.
     public var closesConnections: Bool
-    /// Restores to this moment of the log (STOPAT); nil restores everything.
+    /// Restores to this moment of the log, in the server’s time (STOPAT); nil restores everything.
     public var stopAt: Date?
+    /// Files `fileMoves` doesn’t list go where they must when they can’t keep their path (a Windows backup on Linux, or a
+    /// copy under a new name beside the original): to the server’s default data and log folders, renamed after the
+    /// target database.
+    public var relocatesFiles: Bool
+    /// Checks the restored database’s integrity afterwards (DBCC CHECKDB); a problem it finds fails the run.
+    public var checksIntegrity: Bool
+    /// Drops the restored database once it’s restored (and checked): a test restore that proves the backups can be
+    /// restored. Only a database restored under a name other than the backup’s own is ever dropped.
+    public var dropsAfterwards: Bool
 
     public init(connectionID: ConnectionProfile.ID, backupFiles: [String], targetDatabase: String, replaces: Bool = false, recovery: Recovery = .recovery,
-                standbyFile: String? = nil, fileMoves: [FileMove] = [], closesConnections: Bool = true, stopAt: Date? = nil) {
+                standbyFile: String? = nil, fileMoves: [FileMove] = [], closesConnections: Bool = true, stopAt: Date? = nil, relocatesFiles: Bool = true,
+                checksIntegrity: Bool = false, dropsAfterwards: Bool = false) {
         self.connectionID = connectionID
         self.backupFiles = backupFiles
         self.targetDatabase = targetDatabase
@@ -128,6 +139,9 @@ public struct SQLServerRestoreTask: Hashable, Sendable {
         self.fileMoves = fileMoves
         self.closesConnections = closesConnections
         self.stopAt = stopAt
+        self.relocatesFiles = relocatesFiles
+        self.checksIntegrity = checksIntegrity
+        self.dropsAfterwards = dropsAfterwards
     }
 }
 
@@ -189,7 +203,8 @@ extension SQLServerBackupTask: Codable {
 
 extension SQLServerRestoreTask: Codable {
     private enum CodingKeys: String, CodingKey {
-        case connectionID, backupFiles, targetDatabase, replaces, recovery, standbyFile, fileMoves, closesConnections, stopAt
+        case connectionID, backupFiles, targetDatabase, replaces, recovery, standbyFile, fileMoves, closesConnections, stopAt, relocatesFiles, checksIntegrity
+        case dropsAfterwards
     }
 
     public init(from decoder: any Decoder) throws {
@@ -202,7 +217,10 @@ extension SQLServerRestoreTask: Codable {
                   standbyFile: try container.decodeIfPresent(String.self, forKey: .standbyFile),
                   fileMoves: try container.decodeIfPresent([FileMove].self, forKey: .fileMoves) ?? [],
                   closesConnections: try container.decodeIfPresent(Bool.self, forKey: .closesConnections) ?? true,
-                  stopAt: try container.decodeIfPresent(Date.self, forKey: .stopAt))
+                  stopAt: try container.decodeIfPresent(Date.self, forKey: .stopAt),
+                  relocatesFiles: try container.decodeIfPresent(Bool.self, forKey: .relocatesFiles) ?? true,
+                  checksIntegrity: try container.decodeIfPresent(Bool.self, forKey: .checksIntegrity) ?? false,
+                  dropsAfterwards: try container.decodeIfPresent(Bool.self, forKey: .dropsAfterwards) ?? false)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -216,5 +234,8 @@ extension SQLServerRestoreTask: Codable {
         try container.encode(fileMoves, forKey: .fileMoves)
         try container.encode(closesConnections, forKey: .closesConnections)
         try container.encodeIfPresent(stopAt, forKey: .stopAt)
+        try container.encode(relocatesFiles, forKey: .relocatesFiles)
+        try container.encode(checksIntegrity, forKey: .checksIntegrity)
+        try container.encode(dropsAfterwards, forKey: .dropsAfterwards)
     }
 }
