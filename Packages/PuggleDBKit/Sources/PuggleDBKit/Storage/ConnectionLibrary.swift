@@ -31,6 +31,16 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
         self == .mongoDB || self == .postgreSQL || self == .redis
     }
 
+    /// The kind of window its connections open in: Azure SQL Database's open in SQL Server windows, and Amazon Aurora
+    /// MySQL's in MySQL windows.
+    public var windowKind: DatabaseKind {
+        switch self {
+        case .azureSQL: .sqlServer
+        case .auroraMySQL: .mySQL
+        case .mongoDB, .mySQL, .postgreSQL, .sqlite, .sqlServer, .redis: self
+        }
+    }
+
     /// Every kind in the order a new connection offers them: the ones PuggleDB supports, then the ones still to come,
     /// each in alphabetical order of their names.
     public static var offered: [DatabaseKind] {
@@ -62,6 +72,8 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case mongoDB(ConnectionProfile)
         case postgreSQL(PostgresProfile)
         case redis(RedisProfile)
+        /// A SQL Server or Azure SQL Database connection: the profile's `kind` says which.
+        case sqlServer(SQLServerProfile)
     }
 
     public var settings: Settings
@@ -84,11 +96,17 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         self.folderID = folderID
     }
 
+    public init(sqlServer: SQLServerProfile, folderID: UUID? = nil) {
+        settings = .sqlServer(sqlServer)
+        self.folderID = folderID
+    }
+
     public var kind: DatabaseKind {
         switch settings {
         case .mongoDB: .mongoDB
         case .postgreSQL: .postgreSQL
         case .redis: .redis
+        case .sqlServer(let profile): profile.kind
         }
     }
 
@@ -110,11 +128,19 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         set { if let newValue { settings = .redis(newValue) } }
     }
 
+    /// The SQL Server or Azure SQL Database settings, nil for another kind. Setting them makes this a SQL Server
+    /// connection.
+    public var sqlServer: SQLServerProfile? {
+        get { if case .sqlServer(let profile) = settings { profile } else { nil } }
+        set { if let newValue { settings = .sqlServer(newValue) } }
+    }
+
     public var id: ConnectionProfile.ID {
         switch settings {
         case .mongoDB(let profile): profile.id
         case .postgreSQL(let profile): profile.id
         case .redis(let profile): profile.id
+        case .sqlServer(let profile): profile.id
         }
     }
 
@@ -124,6 +150,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .mongoDB(let profile): profile.name
         case .postgreSQL(let profile): profile.name
         case .redis(let profile): profile.name
+        case .sqlServer(let profile): profile.name
         }
     }
 
@@ -134,6 +161,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .mongoDB(let profile): return profile.endpoint.suggestedConnectionName
         case .postgreSQL(let profile): return profile.suggestedName
         case .redis(let profile): return profile.suggestedName
+        case .sqlServer(let profile): return profile.suggestedName
         }
     }
 
@@ -143,6 +171,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .mongoDB(let profile): profile.endpoint.allHostsDescription
         case .postgreSQL(let profile): profile.serverDescription
         case .redis(let profile): profile.serverDescription
+        case .sqlServer(let profile): profile.serverDescription
         }
     }
 
@@ -152,6 +181,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .mongoDB(let profile): profile.color
             case .postgreSQL(let profile): profile.color
             case .redis(let profile): profile.color
+            case .sqlServer(let profile): profile.color
             }
         }
         set {
@@ -165,6 +195,9 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .redis(var profile):
                 profile.color = newValue
                 settings = .redis(profile)
+            case .sqlServer(var profile):
+                profile.color = newValue
+                settings = .sqlServer(profile)
             }
         }
     }
@@ -174,6 +207,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .mongoDB(let profile): profile.isReadOnly
         case .postgreSQL(let profile): profile.isReadOnly
         case .redis(let profile): profile.isReadOnly
+        case .sqlServer(let profile): profile.isReadOnly
         }
     }
 
@@ -183,6 +217,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .mongoDB(let profile): profile.lastConnectedAt
             case .postgreSQL(let profile): profile.lastConnectedAt
             case .redis(let profile): profile.lastConnectedAt
+            case .sqlServer(let profile): profile.lastConnectedAt
             }
         }
         set {
@@ -196,6 +231,9 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .redis(var profile):
                 profile.lastConnectedAt = newValue
                 settings = .redis(profile)
+            case .sqlServer(var profile):
+                profile.lastConnectedAt = newValue
+                settings = .sqlServer(profile)
             }
         }
     }
@@ -207,6 +245,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .mongoDB(let profile): copy.settings = .mongoDB(profile.duplicate(id: id))
         case .postgreSQL(let profile): copy.settings = .postgreSQL(profile.duplicate(id: id))
         case .redis(let profile): copy.settings = .redis(profile.duplicate(id: id))
+        case .sqlServer(let profile): copy.settings = .sqlServer(profile.duplicate(id: id))
         }
         return copy
     }
@@ -403,7 +442,9 @@ private struct LibraryFile: Codable {
 }
 
 /// One connection in the file: `{ "kind": "mongodb", "folder": "…", "tags": […], "mongodb": { … } }`, or the same
-/// with `"postgresql"` or `"redis"`. Entries this version can't read keep their JSON.
+/// with `"postgresql"` or `"redis"`. SQL Server and Azure SQL Database connections both keep their settings under
+/// `"sqlserver"`, with the entry's kind saying which (`"sqlserver"` or `"azuresql"`). Entries this version can't read
+/// keep their JSON.
 private struct LibraryEntry: Codable {
     var connection: SavedConnection?
     var raw: JSONValue
@@ -419,7 +460,7 @@ private struct LibraryEntry: Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, folder, tags, mongodb, postgresql, redis
+        case kind, folder, tags, mongodb, postgresql, redis, sqlserver
     }
 
     init(from decoder: any Decoder) throws {
@@ -434,6 +475,12 @@ private struct LibraryEntry: Codable {
             connection = (try? container.decode(PostgresProfile.self, forKey: .postgresql)).map { SavedConnection(postgreSQL: $0, folderID: folder) }
         case DatabaseKind.redis.rawValue?:
             connection = (try? container.decode(RedisProfile.self, forKey: .redis)).map { SavedConnection(redis: $0, folderID: folder) }
+        case DatabaseKind.sqlServer.rawValue?, DatabaseKind.azureSQL.rawValue?:
+            connection = (try? container.decode(SQLServerProfile.self, forKey: .sqlserver)).map { profile in
+                var profile = profile
+                profile.kind = kind == DatabaseKind.azureSQL.rawValue ? .azureSQL : .sqlServer
+                return SavedConnection(sqlServer: profile, folderID: folder)
+            }
         default:
             connection = nil
         }
@@ -452,6 +499,7 @@ private struct LibraryEntry: Codable {
         case .mongoDB(let profile): try container.encode(profile, forKey: .mongodb)
         case .postgreSQL(let profile): try container.encode(profile, forKey: .postgresql)
         case .redis(let profile): try container.encode(profile, forKey: .redis)
+        case .sqlServer(let profile): try container.encode(profile, forKey: .sqlserver)
         }
     }
 }

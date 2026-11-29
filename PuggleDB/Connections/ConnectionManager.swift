@@ -144,6 +144,9 @@ final class ConnectionManagerState {
             .postgresEditor(PostgresConnectionEditorState(app: app, draft: PostgresConnectionDraft(saved: saved), isNew: false))
         case .redis:
             .redisEditor(RedisConnectionEditorState(app: app, draft: RedisConnectionDraft(saved: saved), isNew: false))
+        case .sqlServer:
+            // SQL Server connections can't be edited yet.
+            .list
         }
     }
 
@@ -327,11 +330,13 @@ final class ConnectionManagerState {
 
     /// Copies the selected connections' strings (without passwords) to the clipboard.
     func copyConnectionStrings() {
-        let strings = library.connections.filter { selection.contains($0.id) }.map { connection in
+        let strings = library.connections.filter { selection.contains($0.id) }.compactMap { connection -> String? in
             switch connection.settings {
             case .mongoDB(let profile): ConnectionString.format(profile)
             case .postgreSQL(let profile): PostgresConnectionString.format(profile)
             case .redis(let profile): RedisConnectionString.format(profile)
+            // SQL Server connection strings aren't written yet.
+            case .sqlServer: nil
             }
         }
         guard !strings.isEmpty else { return }
@@ -852,6 +857,7 @@ private struct ConnectionRow: View {
         case .mongoDB(let profile): profile.endpoint.hostsDescription
         case .postgreSQL(let profile): profile.serverDescription
         case .redis(let profile): profile.serverDescription
+        case .sqlServer(let profile): profile.serverDescription
         }
     }
 
@@ -873,6 +879,10 @@ private struct ConnectionRow: View {
         case .redis(let profile):
             if profile.usesTLS { parts.append("[TLS]") }
             parts.append((profile.username.isEmpty ? "default" : profile.username) + " @ db\(profile.database)")
+        case .sqlServer(let profile):
+            if profile.encryption != .optional { parts.append("[TLS]") }
+            let user = profile.authentication.userName.flatMap { $0.isEmpty ? nil : $0 } ?? profile.authentication.displayName
+            parts.append(user + " @ " + (profile.database.isEmpty ? "default" : profile.database))
         }
         return parts.joined(separator: " ")
     }
