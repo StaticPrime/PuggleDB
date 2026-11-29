@@ -48,11 +48,11 @@ extension SQLServerDialect {
     }
 
     public func changesData(_ sql: String) -> Bool {
-        fatalError("SQLServerDialect.changesData isn't built yet")
+        SQLServerStatementSafety.check(script: sql) != nil
     }
 
     public func readOnlyRefusal(_ sql: String) -> String? {
-        fatalError("SQLServerDialect.readOnlyRefusal isn't built yet")
+        SQLServerStatementSafety.check(script: sql)?.message
     }
 
     public func format(_ sql: String) -> String {
