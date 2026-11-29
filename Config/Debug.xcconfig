@@ -8,9 +8,19 @@
 //
 // A build signed to run on this Mac only is a new app to the keychain every time it's built, so macOS asks again
 // whether it may read the passwords it saved for your connections. A team-signed build is asked once.
+//
+// Signing in to Azure SQL Database with Microsoft Entra ID in the browser or with a code needs PuggleDB's application
+// (client) ID. Put it in Config/Secrets.xcconfig, which Git ignores:
+//
+//     PUGGLEDB_ENTRA_CLIENT_ID = 00000000-0000-0000-0000-000000000000
+//
+// or set an environment variable of the same name, either in the shell that runs xcodebuild or in the scheme's
+// Run ▸ Arguments ▸ Environment Variables (PuggleDB reads it when it starts). Without it, the Entra choices say that
+// sign-in isn't set up in this copy; every other sign-in works.
 
 CODE_SIGN_STYLE = Automatic
 CODE_SIGN_IDENTITY = -
 CODE_SIGN_ENTITLEMENTS = PuggleDB/PuggleDB.entitlements
 
 #include? "Signing.xcconfig"
+#include? "Secrets.xcconfig"
