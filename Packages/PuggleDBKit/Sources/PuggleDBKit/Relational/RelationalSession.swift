@@ -44,8 +44,8 @@ public protocol RelationalConnection: AnyObject, Sendable {
     func run(_ sql: String, parameters: [RelationalParameter], options: RelationalExecuteOptions) -> AsyncThrowingStream<RelationalEvent, any Error>
 
     /// Runs SQL and gathers what it returned: a result for each result set and each count, in order. The server's first
-    /// error message is thrown, once the run has ended, as a `RelationalServerError`; messages that aren't errors go to
-    /// the message handler. A default implementation gathers `run`.
+    /// error message is thrown, once the run has ended, as a `RelationalServerError`; every message also goes to the
+    /// message handler. A default implementation gathers `run`.
     func execute(_ sql: String, parameters: [RelationalParameter], options: RelationalExecuteOptions) async throws -> [RelationalResult]
 
     /// Runs one query and hands its rows over a batch at a time (about `batchSize` rows), as they arrive, without keeping
@@ -58,8 +58,8 @@ public protocol RelationalConnection: AnyObject, Sendable {
     /// Asks the server to stop what this connection is running; the run then ends as cancelled.
     func cancel() async
 
-    /// Where messages that aren't returned as errors go as they arrive (PRINT output, information, warnings) when a
-    /// convenience gathers a run; nil drops them.
+    /// Where every message the server sends goes as it arrives (PRINT output, information, warnings and errors),
+    /// whatever is running; a run's stream has them as `.message` events too. Nil drops them.
     func setMessageHandler(_ handler: (@Sendable (RelationalMessage) -> Void)?) async
 
     /// Closes the connection; a transaction left open is rolled back by the server.
