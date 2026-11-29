@@ -203,6 +203,13 @@ enum AdminDataTest {
         Scripted.resultSet(columns, rows)
     }
 
+    /// A result set from rows written as column-to-value dictionaries (columns in name order), for results with many
+    /// columns where only some matter.
+    static func table(_ rows: [[String: String?]]) -> [RelationalEvent] {
+        let columns = Array(Set(rows.flatMap(\.keys))).sorted()
+        return Scripted.resultSet(columns, rows.map { row in columns.map { row[$0] ?? nil } })
+    }
+
     /// An info message, as SQL Server sends one.
     static func info(_ text: String, number: Int) -> RelationalEvent {
         .message(Scripted.info(text, number: number))

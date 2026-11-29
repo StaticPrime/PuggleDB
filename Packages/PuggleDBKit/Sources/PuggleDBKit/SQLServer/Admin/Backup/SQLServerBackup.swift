@@ -280,6 +280,11 @@ public enum SQLServerBackup {
     /// The BACKUP statement: `BACKUP DATABASE [shop] TO DISK = N'…' WITH …, STATS = 5;` (`BACKUP LOG` for log backups),
     /// with only the options chosen written out. Dates are written in the server’s time (`clock`).
     public static func backupSQL(_ options: SQLServerBackupOptions, server: SQLServerServerInfo? = nil, clock: SQLServerServerClock? = nil) -> String {
+        backupStatement(options, clock: clock, devices: options.destinations.map(\.sql).joined(separator: ", "))
+    }
+
+    /// The BACKUP statement with its devices written as given: `DISK = @path` in a job step that names its file when it runs.
+    static func backupStatement(_ options: SQLServerBackupOptions, clock: SQLServerServerClock?, devices: String) -> String {
         let urls = options.destinations.contains { $0.kind == .url }
         var items: [String] = []
         if options.kind == .differential { items.append("DIFFERENTIAL") }
@@ -322,7 +327,6 @@ public enum SQLServerBackup {
         if options.kind == .log, options.leavesRestoring { items.append("NORECOVERY") }
         items.append("STATS = \(max(min(options.statsPercent, 100), 1))")
         let verb = options.kind == .log ? "BACKUP LOG" : "BACKUP DATABASE"
-        let devices = options.destinations.map(\.sql).joined(separator: ", ")
         return "\(verb) \(AdminDataSQL.name(options.database)) TO \(devices)\n    WITH " + items.joined(separator: ", ") + ";"
     }
 
