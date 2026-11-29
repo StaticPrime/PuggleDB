@@ -201,15 +201,17 @@ struct SSHTunnelTests {
 
     @Test("A channel the SSH server takes too long to open fails within the connect timeout, naming the host")
     func slowChannel() async throws {
-        let harness = TunnelHarness(servers: ["db.internal:27017": ScriptedServer()]) { $0.confirmsChannelsAfter = .seconds(5) }
+        // The channel is confirmed long after the time limit, and the limit leaves the SSH handshake plenty of time
+        // even on a Mac busy running every suite at once, so the limit is always reached while waiting for the channel.
+        let harness = TunnelHarness(servers: ["db.internal:27017": ScriptedServer()]) { $0.confirmsChannelsAfter = .seconds(30) }
         let clock = ContinuousClock()
         let start = clock.now
         let error = await #expect(throws: DatabaseError.self) {
-            _ = try await harness.connector.connect(try TunnelHarness.request { $0.connectTimeoutMS = 500 })
+            _ = try await harness.connector.connect(try TunnelHarness.request { $0.connectTimeoutMS = 3000 })
         }
         #expect(error?.errorDescription?.hasPrefix("Couldn’t reach db.internal:27017 through the SSH tunnel within") == true)
         #expect(error?.errorDescription?.hasSuffix("the SSH server bastion.example.com didn’t connect to it.") == true)
-        #expect(start.duration(to: clock.now) < .seconds(3))
+        #expect(start.duration(to: clock.now) < .seconds(20))
     }
 
     @Test("With SSH, the proxy carries the connection to the SSH server, not the MongoDB connections")

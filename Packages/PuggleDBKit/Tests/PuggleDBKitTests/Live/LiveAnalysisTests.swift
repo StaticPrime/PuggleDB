@@ -4,8 +4,9 @@ import Testing
 
 /// Schema analysis, data compare and sync, and the query profiler against a real standalone (`PUGGLEDB_LIVE_URI`).
 /// Each test works in a database of its own and drops it; the profiler's server-wide `slowms` and `sampleRate` are put
-/// back as they were.
-@Suite("Live: analysis", .enabled(if: Live.plainURI != nil), .timeLimit(.minutes(3)))
+/// back as they were. The tests run one at a time, since two using the profiler at once would read each other's
+/// operations and settings.
+@Suite("Live: analysis", .enabled(if: Live.plainURI != nil), .serialized, .timeLimit(.minutes(3)))
 struct LiveAnalysisTests {
     private var uri: String { Live.plainURI ?? "" }
 

@@ -438,6 +438,31 @@ struct PGProtocolTests {
         await session.disconnect()
     }
 
+    @Test("A statement timeout whose restore the short timeout cancels is tried again, then put back before the connection's next statement: catches a console left with a statement's time limit",
+          arguments: [1, 3])
+    func statementTimeoutRestoreRetried(cancelledRestores: Int) async throws {
+        let restore = "SELECT pg_catalog.set_config('statement_timeout', '0', false)"
+        let server = try await ScriptedPostgresServer.start { settings in
+            settings.cancelledTimeoutRestores = cancelledRestores
+            settings.respond = { _, _ in .command("SELECT 1") }
+        }
+        defer { server.stop() }
+        let session = try await connect(server)
+        let connection = try await session.openConnection(to: "postgres")
+        _ = try await connection.execute("SELECT limited", parameters: [], options: PGExecuteOptions(timeout: .milliseconds(150)))
+        // Three tries at most after the statement; with every try cancelled, the next statement puts it back first.
+        #expect(server.queries.filter { $0 == restore }.count == min(cancelledRestores + 1, 3))
+        _ = try await connection.execute("SELECT next", parameters: [], options: PGExecuteOptions())
+        let queries = server.queries
+        if cancelledRestores >= 3 {
+            #expect(Array(queries.suffix(2)) == [restore, "SELECT next"])
+        } else {
+            #expect(queries.last == "SELECT next" && queries.filter { $0 == restore }.count == cancelledRestores + 1)
+        }
+        await connection.close()
+        await session.disconnect()
+    }
+
     // MARK: Notices and notifications
 
     @Test("Notices reach the handler as they come, and NOTIFYs reach a listening connection while it's idle")

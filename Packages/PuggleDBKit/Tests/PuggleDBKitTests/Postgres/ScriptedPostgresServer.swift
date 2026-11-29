@@ -42,6 +42,9 @@ final class ScriptedPostgresServer: Sendable {
         var cancelDelay = Duration.zero
         /// Fails the client's type name lookups, as a very short statement_timeout would.
         var failsTypeLookups = false
+        /// How many times in a row, on each connection, putting `statement_timeout` back is cancelled by the short
+        /// timeout still in force, as on a server too busy to run even that in time.
+        var cancelledTimeoutRestores = 0
         var version = "17.2"
         var versionNumber = "170002"
         /// Extra ParameterStatus messages (`in_hot_standby`…), and replacements for the usual ones.
@@ -277,6 +280,8 @@ final class ScriptedPGSession: @unchecked Sendable {
     private var interruption: CheckedContinuation<Void, Never>?
     private var interrupted = false
     private var statementTimeout = "0"
+    /// Restores of `statement_timeout` still to cancel (`Settings.cancelledTimeoutRestores`), counted down.
+    private lazy var restoresToCancel = server?.settings.cancelledTimeoutRestores ?? 0
     private var transaction = PGTransactionStatus.idle
     private var user = ""
     // Extended protocol
@@ -1057,6 +1062,10 @@ final class ScriptedPGSession: @unchecked Sendable {
             return .command(word)
         }
         if sql.hasPrefix("SELECT pg_catalog.set_config('statement_timeout', ") {
+            if restoresToCancel > 0 {
+                restoresToCancel -= 1
+                return .error(PGNotice(severity: "ERROR", code: "57014", message: "canceling statement due to statement timeout"))
+            }
             statementTimeout = sql.split(separator: "'").dropFirst(3).first.map(String.init) ?? "0"
             return .text(["set_config"], [[statementTimeout]])
         }

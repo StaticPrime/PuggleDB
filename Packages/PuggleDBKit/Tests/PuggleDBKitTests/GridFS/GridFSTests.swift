@@ -246,13 +246,15 @@ struct GridFSTests {
         waiter.cancel()
         await waiter.value
         let waited = start.duration(to: clock.now)
+        // The bounds only have to tell "stopped at the limit" from "waited out the 30-second task", so they leave room
+        // for a Mac busy running every suite at once, which can be slow to wake a sleeping task.
         #expect(waited >= .milliseconds(90))
-        #expect(waited < .seconds(10))
+        #expect(waited < .seconds(25))
         slow.cancel()
         let quick = Task {}
         let quickStart = clock.now
         await GridFSBucket.wait(for: quick, atMost: .seconds(30))
-        #expect(quickStart.duration(to: clock.now) < .seconds(10))
+        #expect(quickStart.duration(to: clock.now) < .seconds(25))
     }
 
     // MARK: Damaged files

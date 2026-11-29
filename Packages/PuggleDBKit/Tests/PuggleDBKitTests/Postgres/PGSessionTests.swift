@@ -280,8 +280,10 @@ struct PGSessionTests {
     func tunnelUnreachable() async throws {
         let harness = PGTunnelHarness(targets: [:])
         var profile = PostgresProfile(hosts: [PostgresHost(host: "nowhere.internal")], username: "alice", transport: .ssh,
-                                      ssh: SSHSettings(host: "bastion.example.com", username: "deploy"), connectTimeoutSeconds: 5)
+                                      ssh: SSHSettings(host: "bastion.example.com", username: "deploy"), connectTimeoutSeconds: 60)
         profile.sslMode = .disable
+        // The SSH server refuses the channel at once; the long time limit only makes sure a busy Mac's slow SSH
+        // handshake never runs out the clock first, which would fail with a different message.
         let error = await #expect(throws: DatabaseError.self) {
             _ = try await harness.connector.connect(PostgresConnectionRequest(profile: profile, secrets: ConnectionSecrets(sshPassword: SSHHarness.password)))
         }

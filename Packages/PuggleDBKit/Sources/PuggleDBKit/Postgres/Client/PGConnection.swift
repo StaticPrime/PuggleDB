@@ -46,6 +46,9 @@ final class PGClientConnection: PostgresConnection {
         var cancelling: Task<Void, Never>?
         /// A setting PuggleDB changed for one statement couldn't be put back, so the pool shouldn't lend it again.
         var needsReset = false
+        /// The `statement_timeout` to put back before the next statement, when putting it back after the statement it
+        /// was changed for failed (on a busy server the short timeout can cancel even that).
+        var pendingStatementTimeout: String?
         /// The FATAL error the server sent before ending the connection (an administrator's command, an idle timeout).
         var fatal: PGNotice?
     }
@@ -410,6 +413,7 @@ final class PGClientConnection: PostgresConnection {
         do {
             outcome = .success(try await withTaskCancellationHandler {
                 do {
+                    try await restorePendingStatementTimeout()
                     return try await body()
                 } catch {
                     throw cancelled(error)
@@ -625,10 +629,21 @@ final class PGClientConnection: PostgresConnection {
         let previous = set.last?.rows.first?.first.flatMap { $0 } ?? "0"
         func restore() async {
             guard state.withLock({ $0.transactionStatus != .failed && $0.failure == nil }) else { return }
-            do {
-                _ = try await simpleQuery("SELECT pg_catalog.set_config('statement_timeout', \(Self.literal(previous)), false)")
-            } catch {
-                state.withLock { $0.needsReset = true }
+            // The short timeout is still in force while it's put back, so on a busy server it can cancel the restore
+            // itself: that's tried again, and failing that, done before the connection's next statement.
+            for attempt in 1...3 {
+                do {
+                    _ = try await simpleQuery("SELECT pg_catalog.set_config('statement_timeout', \(Self.literal(previous)), false)")
+                    return
+                } catch let error as PGError where error.code == "57014" && attempt < 3 {
+                    continue
+                } catch {
+                    break
+                }
+            }
+            state.withLock {
+                $0.needsReset = true
+                $0.pendingStatementTimeout = previous
             }
         }
         do {
@@ -638,6 +653,17 @@ final class PGClientConnection: PostgresConnection {
         } catch {
             await restore()
             throw error
+        }
+    }
+
+    /// Puts back a `statement_timeout` that couldn't be put back after the statement it was changed for, before the
+    /// next statement runs; once it's back, the pool may lend the connection again.
+    private func restorePendingStatementTimeout() async throws {
+        guard let previous = state.withLock({ $0.transactionStatus != .failed && $0.failure == nil ? $0.pendingStatementTimeout : nil }) else { return }
+        _ = try await simpleQuery("SELECT pg_catalog.set_config('statement_timeout', \(Self.literal(previous)), false)")
+        state.withLock {
+            $0.pendingStatementTimeout = nil
+            $0.needsReset = false
         }
     }
 
