@@ -24,19 +24,19 @@ extension SQLServerDialect {
     }
 
     public func statements(in script: String) -> [SQLStatement] {
-        fatalError("SQLServerDialect.statements isn't built yet")
+        TSQLStatements.statements(in: script)
     }
 
     public func statement(at location: Int, in script: String) -> SQLStatement? {
-        fatalError("SQLServerDialect.statement isn't built yet")
+        TSQLStatements.statement(at: location, in: script)
     }
 
     public func batches(in script: String) throws -> [RelationalBatch] {
-        fatalError("SQLServerDialect.batches isn't built yet")
+        try SQLServerScript(script).batches.map(\.relational)
     }
 
     public func batch(at location: Int, in script: String) -> RelationalBatch? {
-        fatalError("SQLServerDialect.batch isn't built yet")
+        (try? SQLServerScript(script))?.batch(at: location)?.relational
     }
 
     public func parameterNames(in sql: String) -> [String] {
