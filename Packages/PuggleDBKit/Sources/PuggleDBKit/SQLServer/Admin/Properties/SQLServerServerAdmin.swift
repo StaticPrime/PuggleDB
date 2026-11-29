@@ -267,6 +267,20 @@ enum SQLServerServerAdmin {
         func date(_ column: String) -> Date? {
             SQLServerServerAdmin.date(text(column))
         }
+
+        /// The names in a `FOR JSON PATH` list of one-key objects (`[{"n":"sysadmin"},…]`), in order; empty for NULL.
+        /// Names can hold any character, so lists travel as JSON rather than joined with a separator.
+        func names(_ column: String, key: String = "n") -> [String] {
+            guard let text = text(column), let data = text.data(using: .utf8),
+                  let objects = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+            return objects.compactMap { $0[key] as? String }
+        }
+    }
+
+    /// A T-SQL subquery that lists `column` of `source` as JSON objects with the key `n`, in `orderBy` order, for
+    /// `Row.names`: `(SELECT r.name AS n FROM … ORDER BY r.name FOR JSON PATH)`.
+    static func jsonNames(_ column: String, from source: String, orderBy: String? = nil) -> String {
+        "(SELECT \(column) AS n FROM \(source) ORDER BY \(orderBy ?? column) FOR JSON PATH)"
     }
 
     // MARK: Running

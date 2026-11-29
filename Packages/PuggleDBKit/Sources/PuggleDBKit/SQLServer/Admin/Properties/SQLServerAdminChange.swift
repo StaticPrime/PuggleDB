@@ -15,25 +15,37 @@ public struct SQLServerAdminChange: Hashable, Sendable {
     public var database: String?
     /// What to know before applying it, each a sentence: “SQL Server applies this when it restarts.”
     public var notes: [String]
+    /// The literals in the batches that hold a password or a secret (`N'…'`, as written), which `redactedScript`
+    /// hides.
+    public var secrets: [String]
 
-    public init(batches: [String] = [], database: String? = nil, notes: [String] = []) {
+    public init(batches: [String] = [], database: String? = nil, notes: [String] = [], secrets: [String] = []) {
         self.batches = batches
         self.database = database
         self.notes = notes
+        self.secrets = secrets
     }
 
     /// Nothing to run: the edit changed nothing.
     public var isEmpty: Bool { batches.isEmpty }
 
-    /// The batches as one script, separated by `GO` lines, as the sheet shows it and Copy copies it.
+    /// The batches as one script, separated by `GO` lines, exactly as they run: what Copy copies.
     public var script: String {
         batches.joined(separator: "\nGO\n")
     }
 
-    /// This change followed by another’s batches and notes (repeated notes once), run in this change’s database.
+    /// `script` with each password and secret shown as `N'••••••••'`, for the sheet to show on screen.
+    public var redactedScript: String {
+        secrets.filter { !$0.isEmpty }.sorted { $0.count > $1.count }.reduce(script) { text, secret in
+            text.replacingOccurrences(of: secret, with: "N'••••••••'")
+        }
+    }
+
+    /// This change followed by another’s batches, notes and secrets (repeated notes once), run in this change’s
+    /// database.
     public func appending(_ other: SQLServerAdminChange) -> SQLServerAdminChange {
         SQLServerAdminChange(batches: batches + other.batches, database: database ?? other.database,
-                             notes: SQLServerServerAdmin.unique(notes + other.notes))
+                             notes: SQLServerServerAdmin.unique(notes + other.notes), secrets: SQLServerServerAdmin.unique(secrets + other.secrets))
     }
 }
 
