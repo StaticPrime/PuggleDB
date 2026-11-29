@@ -144,6 +144,7 @@ private struct SectionCard<Content: View>: View {
     }
 }
 
+/// Why the builder couldn’t follow the filter bar, in a warning box.
 private struct NoteView: View {
     let text: String
 
@@ -195,6 +196,7 @@ private struct RootGroupView: View {
     }
 }
 
+/// How a group’s rows combine: all, any or none of them.
 private struct MatchPicker: View {
     let group: RelationalConditionGroup
     let model: any RelationalQueryBuilderHost
@@ -402,6 +404,7 @@ private struct ColumnField: View {
     }
 }
 
+/// The operator of a condition, chosen from those that suit its column and that the kind writes.
 private struct OperatorMenu: View {
     let condition: RelationalCondition
     let type: RelationalColumnType?
@@ -735,6 +738,7 @@ extension RelationalCondition {
 
 // MARK: - Sort and columns
 
+/// The Order By section: the sort columns, each with its direction and NULLs, and a place to drop more.
 private struct SortList: View {
     let model: any RelationalQueryBuilderHost
     @State private var isTargeted = false
@@ -793,6 +797,7 @@ private struct SortList: View {
     }
 }
 
+/// The Columns section: the columns to show, and a place to drop more.
 private struct ColumnList: View {
     let model: any RelationalQueryBuilderHost
     @State private var isTargeted = false
@@ -835,6 +840,7 @@ private struct ColumnList: View {
 
 // MARK: - Dropping
 
+/// Takes what’s dropped on a place in the builder and hands it to the host.
 private struct BuilderDropDelegate: DropDelegate {
     let model: any RelationalQueryBuilderHost
     let target: RelationalBuilderDropTarget
@@ -958,6 +964,7 @@ private struct DropZone: View {
     }
 }
 
+/// The handle a row is dragged by.
 private struct DragHandle: View {
     var body: some View {
         Image(systemName: "line.3.horizontal")
@@ -973,6 +980,7 @@ private struct DragHandle: View {
     }
 }
 
+/// A small icon button on a builder row: Duplicate, Remove.
 private struct SmallButton: View {
     let symbol: String
     let help: String

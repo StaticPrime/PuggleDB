@@ -23,10 +23,12 @@ enum RelationalValueEditor {
 
     /// Shows a value over `window`. With `commit`, it can be changed (NULL, and DEFAULT when `canSetDefault`); without,
     /// it’s read-only.
-    static func show(column: RelationalGridColumn, value: String?, isDefault: Bool = false, canSetDefault: Bool = false,
+    /// `isTruncated` says the value was cut short when it was read: the sheet shows what was read, and says so.
+    static func show(column: RelationalGridColumn, value: String?, isDefault: Bool = false, canSetDefault: Bool = false, isTruncated: Bool = false,
                      values: any RelationalValueSemantics, over window: NSWindow?, commit: ((RelationalValueEdit) -> Void)?) {
         let state = RelationalValueEditorState(column: column, value: value, isDefault: isDefault, canSetDefault: canSetDefault, values: values,
                                                commit: commit)
+        state.isTruncated = isTruncated
         let host = NSHostingController(rootView: RelationalValueEditorView(state: state))
         let sheet = NSWindow(contentViewController: host)
         sheet.title = commit == nil ? "Value of \(column.name)" : "Edit \(column.name)"
@@ -68,6 +70,8 @@ final class RelationalValueEditorState {
     }
     var isNull: Bool
     var isDefault: Bool
+    /// Only the value’s start was read.
+    var isTruncated = false
     var wraps = true
     var close: () -> Void = {}
     @ObservationIgnored private let values: any RelationalValueSemantics
@@ -160,6 +164,7 @@ final class RelationalValueEditorState {
     }
 }
 
+/// The value editor’s sheet: the column, the value in a code editor, its problem, and the buttons.
 private struct RelationalValueEditorView: View {
     @Bindable var state: RelationalValueEditorState
 
@@ -199,6 +204,16 @@ private struct RelationalValueEditorView: View {
                         .foregroundStyle(Theme.textTertiary)
                         .allowsHitTesting(false)
                 }
+            }
+            if state.isTruncated {
+                Divider()
+                HStack(spacing: 8) {
+                    Image(systemName: "scissors").foregroundStyle(Theme.warning)
+                    Text("This is only the start of the value: it was cut short when it was read.").font(.db(12)).foregroundStyle(Theme.textPrimary)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
             }
             if let problem = state.problem {
                 Divider()

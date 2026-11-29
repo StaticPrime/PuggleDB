@@ -113,10 +113,14 @@ struct RelationalGridRow: Hashable {
     /// A new row’s columns left to their defaults (left out of its INSERT).
     var defaults: Set<Int> = []
     var isDeleted = false
+    /// The columns whose values were cut short when they were read (`RelationalExecuteOptions.maxValueLength`): what’s
+    /// shown is only their start, so they can’t be edited, and a drag brings their column without the value.
+    var truncated: Set<Int> = []
 
-    init(values: RelationalRow) {
+    init(values: RelationalRow, truncated: Set<Int> = []) {
         original = values
         self.values = values
+        self.truncated = truncated
     }
 
     init(newRowWith values: RelationalRow, defaults: Set<Int>) {
@@ -263,18 +267,22 @@ final class RelationalResultsGridModel {
 
     // MARK: Showing rows
 
-    /// Shows a result’s rows, each column typed as the result types it.
-    func show(_ columns: [RelationalColumn], rows: [RelationalRow], rowNumberOffset: Int = 0) {
-        show(columns: columns.map { RelationalGridColumn(column: $0) }, rows: rows, rowNumberOffset: rowNumberOffset)
+    /// Shows a result’s rows, each column typed as the result types it; `truncatedCells` (a result’s) are the values cut
+    /// short when they were read.
+    func show(_ columns: [RelationalColumn], rows: [RelationalRow], rowNumberOffset: Int = 0, truncatedCells: Set<RelationalCellIndex> = []) {
+        show(columns: columns.map { RelationalGridColumn(column: $0) }, rows: rows, rowNumberOffset: rowNumberOffset, truncatedCells: truncatedCells)
     }
 
     /// Shows rows with columns described in full (a table tab’s: keys, editing, defaults). Any changes waiting in the
     /// rows shown before are dropped; the column layout (widths, order, hidden columns) stays while the columns do.
-    func show(columns: [RelationalGridColumn], rows: [RelationalRow], rowNumberOffset: Int = 0) {
+    /// `truncatedCells` are the values cut short when they were read: they show as cut, and can’t be edited.
+    func show(columns: [RelationalGridColumn], rows: [RelationalRow], rowNumberOffset: Int = 0, truncatedCells: Set<RelationalCellIndex> = []) {
         let columnsChanged = columns != self.columns
         forgetUndo()
         self.columns = columns
-        self.rows = rows.map(RelationalGridRow.init(values:))
+        var truncated: [Int: Set<Int>] = [:]
+        for cell in truncatedCells { truncated[cell.row, default: []].insert(cell.column) }
+        self.rows = rows.enumerated().map { RelationalGridRow(values: $0.element, truncated: truncated[$0.offset] ?? []) }
         self.rowNumberOffset = rowNumberOffset
         editProblem = nil
         if columnsChanged {
@@ -296,6 +304,11 @@ final class RelationalResultsGridModel {
     /// A value, nil for NULL (and for a cell that isn’t there).
     func value(row: Int, column: Int) -> String? {
         rows.indices.contains(row) ? rows[row].value(column) : nil
+    }
+
+    /// Whether a cell’s value was cut short when it was read.
+    func isTruncated(row: Int, column: Int) -> Bool {
+        rows.indices.contains(row) && rows[row].truncated.contains(column)
     }
 
     /// The index of a column by name, the first one when names repeat.
@@ -379,8 +392,8 @@ final class RelationalResultsGridModel {
             return RelationalColumnDrag(column: gridColumn.name, table: table, typeName: gridColumn.type.name)
         }
         let gridRow = rows[row]
-        // A new row’s cell left to its default has no value to bring.
-        if gridRow.isNew, gridRow.defaults.contains(column) {
+        // A new row’s cell left to its default has no value to bring, nor has a value cut short.
+        if gridRow.isNew && gridRow.defaults.contains(column) || gridRow.truncated.contains(column) {
             return RelationalColumnDrag(column: gridColumn.name, table: table, typeName: gridColumn.type.name)
         }
         return RelationalColumnDrag(column: gridColumn.name, value: .some(gridRow.value(column)), table: table, typeName: gridColumn.type.name)
@@ -388,10 +401,11 @@ final class RelationalResultsGridModel {
 
     // MARK: Editing
 
-    /// Whether a cell can be typed into: editing is on, the row isn’t deleted, and its column takes edits in rows of
-    /// its kind.
+    /// Whether a cell can be typed into: editing is on, the row isn’t deleted, its value wasn’t cut short, and its column
+    /// takes edits in rows of its kind.
     func canEdit(row: Int, column: Int) -> Bool {
-        guard isEditable, rows.indices.contains(row), columns.indices.contains(column), !rows[row].isDeleted else { return false }
+        guard isEditable, rows.indices.contains(row), columns.indices.contains(column), !rows[row].isDeleted, !rows[row].truncated.contains(column)
+        else { return false }
         return rows[row].isNew ? columns[column].isEditableInNewRows : columns[column].isEditable
     }
 
@@ -516,7 +530,7 @@ final class RelationalResultsGridModel {
         registerUndo("Revert Changes")
         rows = rows.compactMap { row in
             guard let original = row.original else { return nil }
-            return RelationalGridRow(values: original)
+            return RelationalGridRow(values: original, truncated: row.truncated)
         }
         selectedRows = selectedRows.filteredIndexSet { $0 < rows.count }
         editProblem = nil
@@ -530,8 +544,8 @@ final class RelationalResultsGridModel {
     /// How many rows have changes waiting: edited, new or deleted.
     var changedRowCount: Int { rows.reduce(0) { $0 + ($1.hasChanges ? 1 : 0) } }
 
-    /// After a submit: each row given gets the values the server stored (nil drops it, a deleted row), and nothing
-    /// waits in any of them. `values` holds the grid’s columns, in order.
+    /// After a submit: each row given gets the values the server stored (nil drops it, a deleted row), whole, and
+    /// nothing waits in any of them. `values` holds the grid’s columns, in order.
     func applySubmitted(_ results: [Int: RelationalRow?]) {
         forgetUndo()
         var kept: [RelationalGridRow] = []
@@ -539,7 +553,7 @@ final class RelationalResultsGridModel {
             if let result = results[index] {
                 if let values = result { kept.append(RelationalGridRow(values: values)) }
             } else if let original = row.original, !row.hasChanges {
-                kept.append(RelationalGridRow(values: original))
+                kept.append(RelationalGridRow(values: original, truncated: row.truncated))
             } else {
                 kept.append(row)
             }

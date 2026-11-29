@@ -6,6 +6,7 @@ import SwiftUI
 /// A change PuggleDB is about to make to a database, whatever its kind: the statements that make it, where they run,
 /// and how. It’s shown as SQL before it runs (`RelationalChangeState`).
 nonisolated struct RelationalChange: Sendable, Equatable {
+    /// How the statements run.
     enum Mode: Sendable, Equatable {
         /// In one transaction: every statement is applied, or none is when one fails.
         case together

@@ -322,7 +322,9 @@ final class RelationalResultsGridController: NSObject, NSTableViewDataSource, NS
             cell.toolTip = gridColumn.defaultDescription.map { "Left to its default: \($0)" }
                 ?? "Left out of the INSERT: the server puts NULL here, unless it has a default"
         } else if let value = gridRow.value(column) {
-            let text = model.values.display(value, type: type, limit: 500)
+            var text = model.values.display(value, type: type, limit: 500)
+            let isCut = gridRow.truncated.contains(column)
+            if isCut, !text.hasSuffix("…") { text += "…" }
             var symbol: String?
             var symbolColor = Theme.textTertiaryNS
             if type.category == .boolean {
@@ -332,7 +334,7 @@ final class RelationalResultsGridController: NSObject, NSTableViewDataSource, NS
             }
             cell.show(text: text, color: RelationalGridStyle.color(for: type.category), font: font, alignment: alignment, symbol: symbol,
                       symbolColor: symbolColor, struck: gridRow.isDeleted)
-            cell.toolTip = help(for: value, type: type, shown: text)
+            cell.toolTip = isCut ? Self.cutHelp : help(for: value, type: type, shown: text)
         } else {
             cell.show(text: "NULL", color: Theme.nullNS, font: Theme.codeFont(11), alignment: alignment, struck: gridRow.isDeleted)
             cell.toolTip = "NULL"
@@ -340,6 +342,9 @@ final class RelationalResultsGridController: NSObject, NSTableViewDataSource, NS
         cell.tint = gridRow.edited.contains(column) && !gridRow.isNew ? RelationalGridStyle.editedCellNS : nil
         cell.isFocusedCell = model.focusedColumn == column && model.selectedRows.contains(row)
     }
+
+    /// What a value cut short when it was read says on hover.
+    static let cutHelp = "Only the start of this value was read: it was cut short to keep the rows quick to show, so it can’t be edited here."
 
     /// The whole value on hover (up to a long page of it), when the cell shows less than all of it.
     private func help(for value: String, type: RelationalColumnType, shown: String) -> String? {
@@ -573,7 +578,8 @@ final class RelationalResultsGridController: NSObject, NSTableViewDataSource, NS
         let isDefault = gridRow.isNew && gridRow.defaults.contains(column)
         let editable = model.canEdit(row: row, column: column)
         RelationalValueEditor.show(column: model.columns[column], value: isDefault ? nil : gridRow.value(column), isDefault: isDefault,
-                                   canSetDefault: model.canSetDefault(row: row, column: column), values: model.values,
+                                   canSetDefault: model.canSetDefault(row: row, column: column), isTruncated: gridRow.truncated.contains(column),
+                                   values: model.values,
                                    over: model.hostWindow ?? tableView.window,
                                    commit: editable ? { [weak self] edit in self?.apply(edit, row: row, column: column) } : nil)
     }
@@ -1066,6 +1072,7 @@ final class RelationalGridCellView: NSTableCellView {
 /// A row: tinted green when it’s new, red when it’s to be deleted, with a stripe in the same color at its start that
 /// shows through the selection.
 final class RelationalGridRowView: NSTableRowView {
+    /// What’s waiting for the row: nothing, an INSERT or a DELETE.
     enum State {
         case normal, new, deleted
     }

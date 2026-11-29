@@ -48,6 +48,7 @@ struct RelationalSQLField: NSViewRepresentable {
         }
     }
 
+    /// Colors the field as it’s typed into, and completes column names.
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: RelationalSQLField
 

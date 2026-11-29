@@ -123,7 +123,7 @@ private struct RelationalRecordField: View {
                 if isDefault {
                     Text("DEFAULT").font(.code(11.5)).foregroundStyle(Theme.textTertiary)
                 } else if let value {
-                    Text(text(value, type: gridColumn.type))
+                    Text(text(value, type: gridColumn.type) + (gridRow.truncated.contains(column) ? "…" : ""))
                         .font(.code(12))
                         .foregroundStyle(Color(nsColor: RelationalGridStyle.color(for: gridColumn.type.category)))
                         .strikethrough(gridRow.isDeleted)

@@ -56,6 +56,7 @@ enum RelationalChangesPreview {
     }
 }
 
+/// The preview’s sheet: the SQL, then Copy, Close and Submit.
 private struct RelationalChangesPreviewView: View {
     let model: any RelationalChangesSubmitting
     let sql: String

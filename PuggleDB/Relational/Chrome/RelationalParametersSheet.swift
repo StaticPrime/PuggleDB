@@ -53,6 +53,7 @@ enum RelationalParametersSheet {
 @MainActor
 @Observable
 final class RelationalParametersState {
+    /// One parameter’s row: what it’s called, and what was typed for it.
     struct Row: Identifiable {
         let key: String
         let label: String
@@ -91,6 +92,7 @@ final class RelationalParametersState {
     }
 }
 
+/// The Parameters sheet: a row for each parameter, then Cancel and the action.
 private struct RelationalParametersView: View {
     @Bindable var state: RelationalParametersState
     @FocusState private var focused: String?
