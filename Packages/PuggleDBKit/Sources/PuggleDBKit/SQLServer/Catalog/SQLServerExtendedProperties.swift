@@ -159,7 +159,9 @@ public struct SQLServerPropertyOwner: Hashable, Sendable, Codable {
         let parentType = node.values["parent_type"].flatMap(Self.objectType(code:))
         switch kind {
         case .column, .index, .trigger, .parameter, .primaryKey, .uniqueKey, .foreignKey, .checkConstraint, .defaultConstraint, .edgeConstraint:
-            guard let parent = node.object, let parentType else { return nil }
+            guard let object = node.object, let parentType else { return nil }
+            // A table type’s columns and constraints belong to the type, whose hidden table the node’s object is.
+            let parent = node.values["owner_name"].map { RelationalObjectRef(database: object.database, schema: object.schema, name: $0) } ?? object
             let levelType = switch kind {
             case .column: "COLUMN"
             case .index: "INDEX"
