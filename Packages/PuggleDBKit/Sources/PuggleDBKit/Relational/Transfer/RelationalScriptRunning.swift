@@ -28,7 +28,8 @@ struct RelationalScriptRunning {
         var reader: RelationalBatchReader
         switch script {
         case .text(let text): reader = try RelationalBatchReader(text: text, dialect: dialect)
-        case .file(let url): reader = RelationalBatchReader(source: TextChunkSource(try FileChunkSource(url: url, chunkSize: chunkSize)), dialect: dialect)
+        case .file(let url):
+            reader = RelationalBatchReader(source: TextChunkSource(try FileChunkSource(url: url, chunkSize: chunkSize)), dialect: dialect, readSize: chunkSize)
         }
         reporter.progress.expectedBytes = reader.total
         reporter.progress.expectedDocuments = reader.knownRuns
@@ -167,6 +168,8 @@ struct RelationalBatchReader {
     private var isFinished = false
     /// Bytes to read before splitting again: it doubles while a long batch hasn’t ended, so splitting stays linear.
     private var readAhead = 0
+    /// The least read before splitting.
+    private let readSize: Int
     /// How many batch runs the script holds (a `GO 5` batch counts five), when it was split all at once.
     private(set) var knownRuns: Int?
 
@@ -177,11 +180,14 @@ struct RelationalBatchReader {
         ready = try dialect.batches(in: text)
         isFinished = true
         knownRuns = ready.reduce(0) { $0 + max($1.repeatCount, 1) }
+        readSize = ChunkSize.standard
     }
 
-    init(source: any ChunkSource, dialect: any RelationalDialect) {
+    /// The batches of a file, `readSize` bytes or more at a time.
+    init(source: any ChunkSource, dialect: any RelationalDialect, readSize: Int = ChunkSize.standard) {
         self.dialect = dialect
         self.source = source
+        self.readSize = max(readSize, 1)
     }
 
     /// Bytes of a file read so far, and its size; nothing for text.
@@ -194,7 +200,7 @@ struct RelationalBatchReader {
             var bytes = carry
             carry = []
             var reachedEnd = false
-            let wanted = max(readAhead, ChunkSize.standard)
+            let wanted = max(readAhead, readSize)
             while bytes.count < wanted {
                 guard let chunk = try source.nextChunk() else {
                     reachedEnd = true
@@ -214,7 +220,7 @@ struct RelationalBatchReader {
             // A batch is whole once another starts after it; the last one waits for more text. A script that doesn’t
             // split yet (a client command cut in two) waits too.
             guard let batches = try? dialect.batches(in: pending), batches.count >= 2, let last = batches.last else {
-                readAhead = max(readAhead, ChunkSize.standard) * 2
+                readAhead = max(readAhead, readSize) * 2
                 continue
             }
             readAhead = 0
