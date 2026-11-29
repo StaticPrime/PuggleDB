@@ -26,7 +26,7 @@ protocol RelationalTransferDialect: Sendable {
     func identitySQL(for object: RelationalObjectRef) -> String?
 }
 
-/// The transfers' view of a dialect: its own `RelationalTransferDialect` answers, else the plain defaults.
+/// The transfers’ view of a dialect: its own `RelationalTransferDialect` answers, else the plain defaults.
 struct RelationalTransferKind: Sendable {
     let dialect: any RelationalDialect
 

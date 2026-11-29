@@ -29,7 +29,7 @@ struct RelationalExportPart: Sendable {
     var reading: Reading
     /// The object it reads, for a file’s name; nil for a query or rows.
     var ref: RelationalObjectRef?
-    /// A file’s name without an object: "query", or the rows' name.
+    /// A file’s name without an object: "query", or the rows’ name.
     var name: String
     /// What INSERT statements write into when the format names no table.
     var insertTable: RelationalObjectRef?

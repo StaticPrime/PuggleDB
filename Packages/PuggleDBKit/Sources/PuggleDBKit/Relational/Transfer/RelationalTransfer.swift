@@ -103,7 +103,7 @@ public struct RelationalImportJob: Sendable {
     }
 
     /// The file’s first rows and its columns, each with the type `dialect` would give it, guessed from the file’s first
-    /// `scanLimit` rows: for the import sheet. A JSON file’s columns are its objects' keys in the order first found.
+    /// `scanLimit` rows: for the import sheet. A JSON file’s columns are its objects’ keys in the order first found.
     /// Throws when the file can’t be read.
     public static func preview(of file: URL, format: RelationalImportFormat, rows: Int = 20, dialect: any RelationalDialect) throws -> RelationalImportPreview {
         try RelationalImportScan.preview(of: file, format: format, rows: rows, kind: RelationalTransferKind(dialect), chunkSize: ChunkSize.standard)
@@ -165,7 +165,7 @@ public struct RelationalTableCopy: Sendable {
     /// A target name other than the source’s, by source ("orders" pasted as "orders_copy").
     public var renames: [RelationalObjectRef: String]
     public var existing: RelationalExistingTablePolicy
-    /// Creates missing tables from the sources' definitions: columns with their types, defaults, identity, computed
+    /// Creates missing tables from the sources’ definitions: columns with their types, defaults, identity, computed
     /// expressions and collations, then (after the rows) primary keys, unique and check constraints. Constraints of a
     /// copy under another name are named for it.
     public var createsTables: Bool

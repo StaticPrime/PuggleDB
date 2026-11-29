@@ -4,7 +4,7 @@ import Foundation
 /// `SQLServerConnection.bulkLoad`, far faster than INSERTs, the same on SQL Server, Azure SQL Database and Managed
 /// Instance. Every SQL Server session has it through its dialect.
 public struct SQLServerBulkLoader: RelationalBulkLoading, Sendable {
-    /// How it loads. `keepIdentity` is decided for each load: identity columns among the columns keep the rows' values.
+    /// How it loads. `keepIdentity` is decided for each load: identity columns among the columns keep the rows’ values.
     public var options: SQLServerBulkLoadOptions
 
     /// The options the transfers use, so a bulk load does what INSERTs would: constraints checked (they stay trusted),
@@ -18,7 +18,7 @@ public struct SQLServerBulkLoader: RelationalBulkLoading, Sendable {
     }
 
     /// Loads rows (canonical text in `columns`' order) into a table on a SQL Server connection, and returns how many went
-    /// in. Identity columns among `columns` keep the rows' values (KEEPIDENTITY). Throws, before anything is sent, for a
+    /// in. Identity columns among `columns` keep the rows’ values (KEEPIDENTITY). Throws, before anything is sent, for a
     /// connection that isn’t SQL Server’s or columns it can’t load (`refusal(for:)`); then the server’s error for a row
     /// it refuses, and the load’s batch isn’t kept.
     public func load(_ rows: AsyncThrowingStream<[RelationalRow], any Error>, into table: RelationalObjectRef, columns: [RelationalColumnInfo],
@@ -74,7 +74,7 @@ extension SQLServerBulkLoader: RelationalBulkLoadChecking {
     }
 }
 
-/// Every SQL Server session bulk-loads through its dialect, with the transfers' options.
+/// Every SQL Server session bulk-loads through its dialect, with the transfers’ options.
 extension SQLServerDialect: RelationalBulkLoading, RelationalBulkLoadChecking {
     public func load(_ rows: AsyncThrowingStream<[RelationalRow], any Error>, into table: RelationalObjectRef, columns: [RelationalColumnInfo],
                      on connection: any RelationalConnection) async throws -> Int {

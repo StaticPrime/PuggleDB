@@ -27,7 +27,7 @@ struct SQLServerBulkLoaderTests {
         #expect(load.options == SQLServerBulkLoadOptions(tableLock: false, checkConstraints: true, fireTriggers: true, keepNulls: true, keepIdentity: false, batchSize: nil))
     }
 
-    @Test("An identity column among the columns keeps the rows' values: catches copied rows renumbered, breaking the foreign keys that point at them")
+    @Test("An identity column among the columns keeps the rows’ values: catches copied rows renumbered, breaking the foreign keys that point at them")
     func keepsIdentity() async throws {
         let connection = RecordingSQLServerConnection()
         let columns = [Self.column("id", "int", category: .integer, isNullable: false, identity: .always), Self.column("name", "nvarchar(40)")]
