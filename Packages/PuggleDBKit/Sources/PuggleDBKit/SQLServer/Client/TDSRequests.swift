@@ -1,14 +1,39 @@
 import Foundation
 
-/// One parameter of a procedure call, ready for the wire: its name, type, value bytes and direction.
+/// One parameter of a procedure call, ready for the wire: its name, its TYPE_INFO and value as the values layer writes
+/// them, the type as `@params` declares it, and its direction.
 struct TDSRPCParameter: Sendable {
     /// "@id", or empty for a positional one.
     var name: String
-    var type: TDSTypeInfo
-    /// The bare value bytes (`TDSValues.encode`), or nil for NULL.
-    var value: [UInt8]?
+    /// TYPE_INFO, as `TDSTypeInfo.typeInfoBytes(defaultCollation:)` writes it for the type the value is sent as.
+    var typeInfo: [UInt8]
+    /// The whole TYPE_VARBYTE (length, PLP chunks or NULL marker, then the data), as `SQLServerValueCodec.encode`
+    /// writes it.
+    var value: [UInt8]
+    /// The type as T-SQL declares it: "nvarchar(4000)", "decimal(38,2)".
+    var declaration: String
     /// An OUTPUT parameter, whose value comes back in a RETURNVALUE.
     var isOutput: Bool = false
+
+    /// A parameter of `type` (the type the value is sent as) holding `text`, in `collation` when the type has none.
+    /// Throws `SQLServerValueError` for text that isn’t a value of the type.
+    init(name: String, text: String?, type: TDSTypeInfo, collation: SQLServerCollation?, isOutput: Bool = false) throws {
+        var type = type
+        if type.type.hasCollation, type.collation == nil || type.collation?.isRaw == true { type.collation = collation }
+        if [.bigChar, .bigVarChar, .char, .varChar, .text].contains(type.type), let own = type.collation?.codePage, let database = collation?.codePage,
+           own != database {
+            // `@params` can't give a variable a collation, so it takes the database's: text in another code page would
+            // turn to “?” on its way in. It goes as Unicode instead, which the server converts to the column’s code page.
+            let length = type.type == .text || type.isMax ? nil : type.length.map { $0 <= 4_000 ? max($0, 1) : nil } ?? 4_000
+            type = .nvarchar(length, collation: collation)
+        }
+        let wire = type.sendable(for: .parameter)
+        self.name = name
+        typeInfo = [UInt8](wire.typeInfoBytes(defaultCollation: collation))
+        value = [UInt8](try SQLServerValueCodec.encode(text, as: type, for: .parameter))
+        declaration = wire.sqlTypeName
+        self.isOutput = isOutput
+    }
 }
 
 /// The requests PuggleDB sends: SQL batches and procedure calls, each starting with ALL_HEADERS.
@@ -50,8 +75,8 @@ enum TDSRequests {
         for parameter in parameters {
             writer.bVarchar(parameter.name)
             writer.uint8(parameter.isOutput ? 0x01 : 0x00)
-            writer.typeInfo(parameter.type, form: .parameter)
-            writer.value(parameter.value, as: parameter.type)
+            writer.raw(parameter.typeInfo)
+            writer.raw(parameter.value)
         }
         return writer.bytes
     }
@@ -63,26 +88,23 @@ enum TDSRequests {
     }
 
     /// sp_executesql running `sql` with `parameters`, declared in `@params` as their types.
-    static func executeSQL(_ sql: String, parameters: [TDSRPCParameter], collation: SQLServerCollation?, transaction descriptor: UInt64) -> [UInt8] {
-        let text = textParameter(sql, collation: collation)
-        let declarations = parameters.map { "\($0.name) \(TDSTypeNames.declaration(for: $0.type))\($0.isOutput ? " OUTPUT" : "")" }
-        let params = textParameter(declarations.joined(separator: ", "), collation: collation)
+    static func executeSQL(_ sql: String, parameters: [TDSRPCParameter], collation: SQLServerCollation?, transaction descriptor: UInt64) throws -> [UInt8] {
+        let declarations = parameters.map { "\($0.name) \($0.declaration)\($0.isOutput ? " OUTPUT" : "")" }
+        let text = try textParameter(sql, collation: collation)
+        let params = try textParameter(declarations.joined(separator: ", "), collation: collation)
         return rpc(procedure: .id(executeSQLProcedureID), parameters: [text, params] + parameters, transaction: descriptor)
     }
 
     /// An nvarchar parameter holding `text`: nvarchar(4000) when it fits, nvarchar(max) otherwise.
-    static func textParameter(_ text: String, name: String = "", collation: SQLServerCollation?) -> TDSRPCParameter {
-        let bytes = TDSText.utf16Bytes(text)
-        let type = bytes.count <= 8_000
-            ? TDSTypeInfo(type: .nVarChar, length: 8_000, collation: collation)
-            : TDSTypeInfo(type: .nVarChar, length: TDSTypeInfo.maxLength, collation: collation, isPLP: true)
-        return TDSRPCParameter(name: name, type: type, value: bytes)
+    static func textParameter(_ text: String, name: String = "", collation: SQLServerCollation?) throws -> TDSRPCParameter {
+        try TDSRPCParameter(name: name, text: text, type: .nvarchar(text.utf16.count <= 4_000 ? 4_000 : nil, collation: collation), collation: collation)
     }
 
     // MARK: Bulk load
 
-    /// A bulk load’s COLMETADATA token for `columns` (their names and the types the rows are sent as) of `table`.
-    static func bulkMetadata(_ columns: [(name: String, type: TDSTypeInfo, isNullable: Bool)], table: String) -> [UInt8] {
+    /// A bulk load’s COLMETADATA token for `columns` of `table`: their names, the TYPE_INFO of the types the rows are
+    /// sent as (`typeInfoBytes`), and whether they take NULL.
+    static func bulkMetadata(_ columns: [(name: String, type: TDSTypeInfo, typeInfo: [UInt8], isNullable: Bool)], table: String) -> [UInt8] {
         var writer = TDSWriter(capacity: 64 * columns.count)
         writer.uint8(0x81)
         writer.uint16(UInt16(columns.count))
@@ -90,7 +112,7 @@ enum TDSRequests {
             writer.uint32(0)
             // Updatable (read/write), and nullable as the column is.
             writer.uint16((column.isNullable ? 0x0001 : 0) | 0x0008)
-            writer.typeInfo(column.type, form: .metadata)
+            writer.raw(column.typeInfo)
             if [.text, .nText, .image].contains(column.type.type) {
                 // A bulk load names text, ntext and image columns' table in one piece, not in parts as results do.
                 writer.usVarchar(table)
@@ -98,14 +120,6 @@ enum TDSRequests {
             writer.bVarchar(column.name)
         }
         return writer.bytes
-    }
-
-    /// One bulk load ROW token: each value (bare bytes or nil for NULL) as its column’s type writes it.
-    static func bulkRow(_ values: [[UInt8]?], types: [TDSTypeInfo], into writer: inout TDSWriter) {
-        writer.uint8(0xD1)
-        for (value, type) in zip(values, types) {
-            writer.value(value, as: type, inBulkLoad: true)
-        }
     }
 
     /// The DONE that ends a bulk load’s rows.

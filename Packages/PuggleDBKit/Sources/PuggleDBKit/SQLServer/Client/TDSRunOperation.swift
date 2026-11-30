@@ -156,7 +156,7 @@ final class TDSRunOperation: @unchecked Sendable {
             if reset { status = .resetConnection }
         case .executeSQL(let sql, let parameters):
             let values = try parameters.enumerated().map { try connection.rpcParameter($1, position: $0) }
-            payload = TDSRequests.executeSQL(sql, parameters: values, collation: collation, transaction: descriptor)
+            payload = try TDSRequests.executeSQL(sql, parameters: values, collation: collation, transaction: descriptor)
             type = .rpc
         case .procedure(let name, let parameters):
             payload = TDSRequests.rpc(procedure: .name(name), parameters: try parameters.map(connection.rpcParameter), transaction: descriptor)
@@ -216,7 +216,7 @@ final class TDSRunOperation: @unchecked Sendable {
             rowsInResult = 0
             warnedUnreadable = false
             if !stopping {
-                events.append(.columns(described.map { RelationalColumn(name: $0.name, type: TDSValues.columnType(for: $0)) }))
+                events.append(.columns(described.map { RelationalColumn(name: $0.name, type: $0.type.columnType) }))
             }
         case .row(let values):
             rowsInResult += 1
@@ -247,7 +247,7 @@ final class TDSRunOperation: @unchecked Sendable {
         case .returnStatus(let status):
             returnStatus = status
         case .returnValue(let value):
-            let text = (try? TDSValues.text(of: value.value, type: value.type, limit: nil))?.text
+            let text = (try? SQLServerValueCodec.text(of: value.value, type: value.type, limit: nil))?.text
             outputParameters[value.name] = .some(text)
         case .loginAck, .featureAck, .sspi, .fedAuthInfo, .ignored:
             break
@@ -260,12 +260,12 @@ final class TDSRunOperation: @unchecked Sendable {
         if columns != nil {
             let count = done.hasCount ? Int(clamping: done.rowCount) : rowsInResult
             connection.count(done, resultRows: count)
-            closeResultSet(count: count, summary: done.hasCount ? TDSText.affected(count) : "", stopping: stopping)
+            closeResultSet(count: count, summary: done.hasCount ? TDSWireText.affected(count) : "", stopping: stopping)
         } else if done.hasCount, done.command != TDSDone.selectCommand {
             // A SELECT's count without a result set (SELECT @v = …) isn't a count of rows anyone saw.
             connection.count(done, resultRows: nil)
             let count = Int(clamping: done.rowCount)
-            if !stopping { events.append(.rowsAffected(count, summary: TDSText.affected(count))) }
+            if !stopping { events.append(.rowsAffected(count, summary: TDSWireText.affected(count))) }
         }
         if done.status.contains(.error), !errorSinceDone, !done.status.contains(.attention), !stopping {
             let message = RelationalMessage(severity: .error, message: "The server reported an error in the statement without saying what it was.")
@@ -310,9 +310,9 @@ final class TDSRunOperation: @unchecked Sendable {
             let text: String?
             let isCut: Bool
             do {
-                (text, isCut) = try TDSValues.text(of: value, type: columns[index].type, limit: options.maxValueLength)
+                (text, isCut) = try SQLServerValueCodec.text(of: value, type: columns[index].type, limit: options.maxValueLength)
             } catch {
-                text = value.bytes.map { "0x" + TDSInterimCodec.hex($0) }
+                text = value.bytes.map { TDSWireText.hex($0) }
                 isCut = false
                 if !warnedUnreadable {
                     warnedUnreadable = true

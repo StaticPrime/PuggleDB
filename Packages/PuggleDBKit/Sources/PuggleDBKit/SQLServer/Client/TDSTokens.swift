@@ -279,11 +279,11 @@ final class TDSTokenReader: @unchecked Sendable {
     }
 
     private func bVarchar() async throws -> String {
-        TDSText.utf16(try await bytes(Int(try await uint8()) * 2))
+        TDSWireText.utf16(try await bytes(Int(try await uint8()) * 2))
     }
 
     private func usVarchar() async throws -> String {
-        TDSText.utf16(try await bytes(Int(try await uint16()) * 2))
+        TDSWireText.utf16(try await bytes(Int(try await uint16()) * 2))
     }
 
     // MARK: Tokens

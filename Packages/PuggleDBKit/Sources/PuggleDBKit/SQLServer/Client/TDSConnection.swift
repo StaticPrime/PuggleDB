@@ -542,61 +542,27 @@ final class TDSClientConnection: SQLServerConnection {
 
     // MARK: Parameters
 
-    /// A statement’s parameter for sp_executesql: named as given (with "@"), or `@P1`… by position; sent as its
-    /// type’s `nativeID` says, else its type name, else its category.
+    /// A statement’s parameter for sp_executesql: named as given (with "@"), or `@P1`… by position; sent as exactly
+    /// its type when its `nativeID` or name says (an edited cell goes back as its column’s type), else by category.
     func rpcParameter(_ parameter: RelationalParameter, position: Int) throws -> TDSRPCParameter {
         let name = parameter.name.map { $0.hasPrefix("@") ? $0 : "@" + $0 } ?? "@P\(position + 1)"
-        var type: TDSTypeInfo
-        if let declared = parameter.type {
-            if let native = TDSTypeInfo(nativeID: declared.nativeID) {
-                type = native
-            } else if let named = TDSTypeNames.typeInfo(forName: declared.name, collation: collation) {
-                type = named
-            } else {
-                type = TDSValues.parameterType(for: parameter.value, category: declared.category)
-            }
-        } else {
-            type = TDSValues.parameterType(for: parameter.value, category: .text)
-        }
-        type = sendable(type, value: parameter.value)
-        return TDSRPCParameter(name: name, type: type, value: try encode(parameter.value, as: type, name: name))
+        let type = SQLServerValueCodec.parameterType(for: parameter.value, columnType: parameter.type)
+        return try rpcParameter(name: name, text: parameter.value, type: type, isOutput: false)
     }
 
     /// A procedure’s parameter, by its T-SQL type name.
     func rpcParameter(_ parameter: SQLServerParameter) throws -> TDSRPCParameter {
-        guard let declared = TDSTypeNames.typeInfo(forName: parameter.typeName, collation: collation) else {
-            throw DatabaseError.invalidWrite(message: "“\(parameter.typeName)” isn’t a type PuggleDB can send for \(parameter.name).")
-        }
         let name = parameter.name.hasPrefix("@") ? parameter.name : "@" + parameter.name
-        let type = sendable(declared, value: parameter.value)
-        return TDSRPCParameter(name: name, type: type, value: try encode(parameter.value, as: type, name: name), isOutput: parameter.isOutput)
-    }
-
-    /// The type a parameter goes as: the `…N` form, the database’s collation for text, and nvarchar for types better
-    /// sent as text (CLR types, json and vector, which the server converts from their canonical text).
-    private func sendable(_ type: TDSTypeInfo, value: String?) -> TDSTypeInfo {
-        var type = type.forSending
-        switch type.type {
-        case .udt, .json, .vector, .sqlVariant, .nText:
-            type = TDSTypeInfo(type: .nVarChar, length: TDSTypeInfo.maxLength, collation: collation, isPLP: true)
-        case .text:
-            type = TDSTypeInfo(type: .bigVarChar, length: TDSTypeInfo.maxLength, collation: type.collation ?? collation, isPLP: true)
-        case .image:
-            type = TDSTypeInfo(type: .bigVarBinary, length: TDSTypeInfo.maxLength, isPLP: true)
-        case .bigBinary where type.isRowVersion || type.userType == TDSTypeInfo.rowVersionUserType:
-            type = TDSTypeInfo(type: .bigBinary, length: 8)
-        default:
-            break
+        guard let type = TDSTypeInfo(sqlTypeName: parameter.typeName, collation: collation) else {
+            throw DatabaseError.invalidWrite(message: "“\(parameter.typeName)” isn’t a type PuggleDB can send for \(name).")
         }
-        if type.type.hasCollation, type.collation == nil || type.collation?.isRaw == true { type.collation = collation }
-        return type
+        return try rpcParameter(name: name, text: parameter.value, type: type, isOutput: parameter.isOutput)
     }
 
-    private func encode(_ value: String?, as type: TDSTypeInfo, name: String) throws -> [UInt8]? {
-        guard let value else { return nil }
+    private func rpcParameter(name: String, text: String?, type: TDSTypeInfo, isOutput: Bool) throws -> TDSRPCParameter {
         do {
-            return try TDSValues.encode(value, as: type)
-        } catch let error as TDSValueError {
+            return try TDSRPCParameter(name: name, text: text, type: type, collation: collation, isOutput: isOutput)
+        } catch let error as SQLServerValueError {
             throw DatabaseError.invalidWrite(message: "\(name): \(error.message)")
         }
     }

@@ -22,9 +22,16 @@ extension TDSClientConnection {
         guard !loaded.isEmpty else {
             throw DatabaseError.invalidWrite(message: "Every column to load is an identity column. Keep identity values to load them.")
         }
-        let sent = loaded.map { Self.bulkType(described[$0].type) }
+        // Character types without a collation of their own take the database's; each value goes as the values layer
+        // sends it to a bulk load (xml as nvarchar(max), text as varchar(max)…).
+        let types = loaded.map { index -> TDSTypeInfo in
+            var type = described[index].type
+            if type.type.hasCollation, type.collation == nil || type.collation?.isRaw == true { type.collation = collation }
+            return type
+        }
+        let sent = types.map { $0.sendable(for: .bulkLoad) }
         let declarations = zip(loaded, sent).map { index, type in
-            "\(Self.quote(columns[index].name)) \(TDSTypeNames.declaration(for: type))" + (columns[index].collation.map { " COLLATE \($0)" } ?? "")
+            "\(Self.quote(columns[index].name)) \(type.sqlTypeName)" + (columns[index].collation.map { " COLLATE \($0)" } ?? "")
         }
         var hints: [String] = []
         if options.tableLock { hints.append("TABLOCK") }
@@ -32,9 +39,10 @@ extension TDSClientConnection {
         if options.fireTriggers { hints.append("FIRE_TRIGGERS") }
         if options.keepNulls { hints.append("KEEP_NULLS") }
         let statement = "INSERT BULK \(target) (\(declarations.joined(separator: ", ")))" + (hints.isEmpty ? "" : " WITH (\(hints.joined(separator: ", ")))")
-        let metadata = TDSRequests.bulkMetadata(zip(loaded, sent).map { (name: columns[$0].name, type: $1, isNullable: columns[$0].isNullable) },
-                                                table: table.displayName)
-        let isJSON = loaded.map { described[$0].type.type == .json }
+        let collation = collation
+        let metadata = TDSRequests.bulkMetadata(zip(loaded, sent).map {
+            (name: columns[$0].name, type: $1, typeInfo: [UInt8]($1.typeInfoBytes(defaultCollation: collation)), isNullable: columns[$0].isNullable)
+        }, table: table.displayName)
 
         try await turns.acquire()
         let number: Int
@@ -52,21 +60,16 @@ extension TDSClientConnection {
                 for row in chunk {
                     rowNumber += 1
                     if Task.isCancelled || isStopping(number) { throw CancellationError() }
-                    var values: [[UInt8]?] = []
-                    values.reserveCapacity(sent.count)
+                    var writer = TDSWriter(capacity: 64)
+                    writer.uint8(0xD1)
                     for (position, index) in loaded.enumerated() {
-                        guard index < row.count, let text = row[index] else {
-                            values.append(nil)
-                            continue
-                        }
+                        let text = index < row.count ? row[index] : nil
                         do {
-                            values.append(isJSON[position] ? Array(text.utf8) : try TDSValues.encode(text, as: sent[position]))
-                        } catch let error as TDSValueError {
+                            writer.raw(Self.bulkValue(try SQLServerValueCodec.encode(text, as: types[position], for: .bulkLoad), sentAs: sent[position]))
+                        } catch let error as SQLServerValueError {
                             throw DatabaseError.invalidWrite(message: "Row \(rowNumber), column \(columns[index].name): \(error.message)")
                         }
                     }
-                    var writer = TDSWriter(capacity: 64)
-                    TDSRequests.bulkRow(values, types: sent, into: &writer)
                     try await loader.add(writer.bytes)
                     if let size = options.batchSize, size > 0, loader.rows >= size {
                         total += try await loader.commit()
@@ -95,15 +98,13 @@ extension TDSClientConnection {
         "[" + name.replacingOccurrences(of: "]", with: "]]") + "]"
     }
 
-    /// The type a bulk load sends a column’s values as: xml as nvarchar(max), CLR types as varbinary(max) and json as
-    /// UTF-8 varchar(max), as TDS requires; the rest as themselves.
-    static func bulkType(_ type: TDSTypeInfo) -> TDSTypeInfo {
-        switch type.type {
-        case .xml: TDSTypeInfo(type: .nVarChar, length: TDSTypeInfo.maxLength, collation: SQLServerCollation(bytes: [0, 0, 0, 0, 0]), isPLP: true)
-        case .udt: TDSTypeInfo(type: .bigVarBinary, length: TDSTypeInfo.maxLength, isPLP: true)
-        case .json: TDSTypeInfo(type: .bigVarChar, length: TDSTypeInfo.maxLength, collation: SQLServerCollation(bytes: [0, 0, 0, 0, 0]), isPLP: true)
-        default: type.forSending
-        }
+    /// A value as a bulk load’s row carries it: what `SQLServerValueCodec.encode` writes, except that a PLP value (a
+    /// `(max)` type’s) says its length is unknown, the only form bulk loads take.
+    static func bulkValue(_ encoded: Data, sentAs type: TDSTypeInfo) -> [UInt8] {
+        var bytes = [UInt8](encoded)
+        guard type.valueClass == .plp, bytes.count >= 8, !bytes[0..<8].allSatisfy({ $0 == 0xFF }) else { return bytes }
+        bytes.replaceSubrange(0..<8, with: [0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
+        return bytes
     }
 
     /// Reads one whole response of operation `number` (and an attention’s acknowledgement after it): its rows count and

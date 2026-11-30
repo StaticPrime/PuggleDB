@@ -3,7 +3,7 @@ import Testing
 @testable import PuggleDBKit
 
 /// Bulk loads against a real server: batches, the load’s options, refused rows, and a load stopped part way.
-@Suite("Live: SQL Server bulk load", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server client bulk load", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
 struct LiveSQLServerBulkLoadTests {
     private static let columns = [
         SQLServerBulkColumn(name: "id", typeName: "int", isNullable: false),

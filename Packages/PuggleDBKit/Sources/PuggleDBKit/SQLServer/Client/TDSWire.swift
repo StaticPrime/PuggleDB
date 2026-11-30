@@ -350,7 +350,7 @@ struct TDSByteReader: Sendable {
 
     /// `units` UTF-16 code units of text; lone surrogates become U+FFFD.
     mutating func utf16(units: Int) throws(TDSProtocolError) -> String {
-        TDSText.utf16(try bytes(units * 2))
+        TDSWireText.utf16(try bytes(units * 2))
     }
 
     mutating func bVarchar() throws(TDSProtocolError) -> String { try utf16(units: Int(try uint8())) }
@@ -358,8 +358,8 @@ struct TDSByteReader: Sendable {
     mutating func bVarbyte() throws(TDSProtocolError) -> [UInt8] { try bytes(Int(try uint8())) }
 }
 
-/// Text helpers shared by the TDS code.
-enum TDSText {
+/// Text helpers the client’s wire code shares.
+enum TDSWireText {
     /// UTF-16LE bytes as text: lone surrogates become U+FFFD instead of failing the whole value, and an odd last byte is
     /// dropped.
     static func utf16(_ bytes: some Collection<UInt8>) -> String {
@@ -383,5 +383,16 @@ enum TDSText {
     /// "(1 row affected)", "(3 rows affected)": what a statement’s count reads as.
     static func affected(_ count: Int) -> String {
         "(\(count) row\(count == 1 ? "" : "s") affected)"
+    }
+
+    /// Bytes as `0x` and upper-case hex, as SQL Server writes binary.
+    static func hex(_ bytes: some Sequence<UInt8>) -> String {
+        let digits = Array("0123456789ABCDEF".utf8)
+        var text: [UInt8] = Array("0x".utf8)
+        for byte in bytes {
+            text.append(digits[Int(byte >> 4)])
+            text.append(digits[Int(byte & 0x0F)])
+        }
+        return String(decoding: text, as: UTF8.self)
     }
 }
