@@ -1,0 +1,314 @@
+import Foundation
+
+// MARK: Logs
+
+/// Which error log: SQL Server’s own, or SQL Server Agent’s.
+public enum SQLServerLogKind: Int, Hashable, Sendable, Codable, CaseIterable {
+    case sqlServer = 1
+    case agent = 2
+
+    public var displayName: String {
+        switch self {
+        case .sqlServer: "SQL Server"
+        case .agent: "SQL Server Agent"
+        }
+    }
+}
+
+/// One of a log’s files: the current one (number 0) or an archive.
+public struct SQLServerLogArchive: Hashable, Sendable, Identifiable {
+    /// 0 for the current log, then 1, 2… from the newest archive.
+    public var number: Int
+    /// When its last entry was written; nil when the server doesn’t say.
+    public var date: Date?
+    public var sizeBytes: Int64?
+
+    public var id: Int { number }
+
+    /// “Current”, “Archive #1”.
+    public var displayName: String { number == 0 ? "Current" : "Archive #\(number)" }
+
+    public init(number: Int, date: Date? = nil, sizeBytes: Int64? = nil) {
+        self.number = number
+        self.date = date
+        self.sizeBytes = sizeBytes
+    }
+}
+
+/// One entry of an error log.
+public struct SQLServerLogEntry: Hashable, Sendable, Identifiable {
+    public var kind: SQLServerLogKind
+    public var archive: Int
+    /// Its place in what was read, newest first, from 0: entries can share a time.
+    public var position: Int
+    public var date: Date
+    /// Where it came from: “spid53”, “Logon”, “Backup”, “Server” for SQL Server; “Error”, “Warning” or “Information”
+    /// for SQL Server Agent.
+    public var source: String
+    public var message: String
+
+    public var id: String { "\(kind.rawValue)/\(archive)/\(position)" }
+
+    public init(kind: SQLServerLogKind = .sqlServer, archive: Int = 0, position: Int = 0, date: Date, source: String = "", message: String) {
+        self.kind = kind
+        self.archive = archive
+        self.position = position
+        self.date = date
+        self.source = source
+        self.message = message
+    }
+}
+
+/// What to read of an error log: which log and file, up to two texts every entry must contain, a time range, and how
+/// many entries a page holds.
+public struct SQLServerLogQuery: Hashable, Sendable {
+    public var kind: SQLServerLogKind
+    public var archive: Int
+    /// Up to two texts an entry must both contain (SQL Server searches; it has no wildcards). More are ignored.
+    public var search: [String]
+    public var from: Date?
+    public var to: Date?
+    public var pageSize: Int
+
+    public init(kind: SQLServerLogKind = .sqlServer, archive: Int = 0, search: [String] = [], from: Date? = nil, to: Date? = nil, pageSize: Int = 500) {
+        self.kind = kind
+        self.archive = archive
+        self.search = search
+        self.from = from
+        self.to = to
+        self.pageSize = pageSize
+    }
+}
+
+/// Where the next, older page starts: the time of the last entry read, and how many entries at that time were read.
+public struct SQLServerLogCursor: Hashable, Sendable {
+    public var before: Date
+    public var skip: Int
+    /// How many entries came before, for their positions.
+    public var position: Int
+
+    public init(before: Date, skip: Int, position: Int) {
+        self.before = before
+        self.skip = skip
+        self.position = position
+    }
+}
+
+/// A page of entries, newest first, and where the next one starts (nil at the start of the log).
+public struct SQLServerLogPage: Hashable, Sendable {
+    public var entries: [SQLServerLogEntry]
+    public var next: SQLServerLogCursor?
+
+    public init(entries: [SQLServerLogEntry] = [], next: SQLServerLogCursor? = nil) {
+        self.entries = entries
+        self.next = next
+    }
+}
+
+// MARK: Reading
+
+/// The error logs: `xp_readerrorlog` pages read newest first with the search and range on the server, `sp_readerrorlog`
+/// when the server refuses that form, and `xp_enumerrorlogs` for the archives.
+enum SQLServerErrorLogReading {
+    typealias Admin = SQLServerServerAdmin
+
+    /// The server’s offset from UTC (for reading the log’s times), then the entries, newest first, at or before the
+    /// cursor’s time. The range is given in the server’s own time.
+    static func pageQuery(_ query: SQLServerLogQuery, before: Date?) -> String {
+        let terms = Array(query.search.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(2))
+        let first = terms.first.map(Admin.literal) ?? "NULL"
+        let second = terms.count > 1 ? Admin.literal(terms[1]) : "NULL"
+        let end: Date? = [before, query.to].compactMap { $0 }.min()
+        func local(_ date: Date?) -> String {
+            date.map { "DATEADD(second, @offset, \(Admin.utcLiteral($0)))" } ?? "NULL"
+        }
+        return """
+            DECLARE @offset int = DATEDIFF(second, SYSUTCDATETIME(), SYSDATETIME());
+            DECLARE @start datetime = \(local(query.from)), @end datetime = \(local(end));
+            SELECT @offset AS utc_offset_seconds;
+            EXEC sys.xp_readerrorlog \(max(query.archive, 0)), \(query.kind.rawValue), \(first), \(second), @start, @end, N'desc';
+            """
+    }
+
+    /// The same without a range or order, for servers that refuse `xp_readerrorlog`’s longer form.
+    static func fallbackQuery(_ query: SQLServerLogQuery) -> String {
+        let terms = Array(query.search.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(2))
+        return """
+            SELECT DATEDIFF(second, SYSUTCDATETIME(), SYSDATETIME()) AS utc_offset_seconds;
+            EXEC sys.sp_readerrorlog \(max(query.archive, 0)), \(query.kind.rawValue), \(terms.first.map(Admin.literal) ?? "NULL"), \(terms.count > 1 ? Admin.literal(terms[1]) : "NULL");
+            """
+    }
+
+    /// The source column: ProcessInfo for SQL Server’s log, ErrorLevel (1 error, 2 warning, 3 information) for Agent’s.
+    static func source(of row: [String: String?], kind: SQLServerLogKind) -> String {
+        if kind == .agent {
+            switch (row["errorlevel"] ?? nil).flatMap({ Int($0.trimmingCharacters(in: .whitespaces)) }) {
+            case 1: return "Error"
+            case 2: return "Warning"
+            case 3: return "Information"
+            default: return (row["errorlevel"] ?? nil) ?? ""
+            }
+        }
+        return ((row["processinfo"] ?? nil) ?? "").trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Two log times are the same entry time: the log keeps them to the millisecond.
+    static func sameTime(_ first: Date, _ second: Date) -> Bool {
+        abs(first.timeIntervalSince(second)) < 0.002
+    }
+
+    /// Reads a page. The first result set is the server’s offset from UTC; then come log rows. Sorted (the long
+    /// form), rows arrive newest first at or before the cursor’s time, and reading stops once the page is full, which
+    /// stops the rest on the server; the cursor’s first entries at its time were on the last page and are skipped.
+    /// Unsorted (the fallback), the whole log arrives oldest first and is filtered, turned round and cut here.
+    static func read(_ query: SQLServerLogQuery, cursor: SQLServerLogCursor?, sql: String, sorted: Bool,
+                     session: any SQLServerSession) async throws -> SQLServerLogPage {
+        let size = max(query.pageSize, 1)
+        var offset = 0
+        var resultSets = 0
+        var columns: [String] = []
+        var collected: [(date: Date, source: String, message: String)] = []
+        var skipped = 0
+        var more = false
+        var serverError: RelationalMessage?
+        reading: for try await event in session.run(sql, parameters: [], in: session.defaultDatabase, options: RelationalExecuteOptions()) {
+            switch event {
+            case .columns(let list):
+                resultSets += 1
+                columns = list.map { $0.name.lowercased() }
+            case .rows(let batch):
+                for values in batch.rows {
+                    var row: [String: String?] = [:]
+                    for (index, name) in columns.enumerated() where index < values.count { row[name] = values[index] }
+                    if resultSets == 1 {
+                        offset = (row["utc_offset_seconds"] ?? nil).flatMap { Int($0.trimmingCharacters(in: .whitespaces)) } ?? 0
+                        continue
+                    }
+                    guard let date = Admin.date(row["logdate"] ?? nil, offsetSeconds: offset) else { continue }
+                    let entry = (date, source(of: row, kind: query.kind), (row["text"] ?? nil) ?? "")
+                    guard sorted else {
+                        collected.append(entry)
+                        continue
+                    }
+                    if let cursor, sameTime(date, cursor.before), skipped < cursor.skip {
+                        skipped += 1
+                        continue
+                    }
+                    if collected.count == size {
+                        more = true
+                        break reading
+                    }
+                    collected.append(entry)
+                }
+            case .message(let message) where message.isError:
+                serverError = message
+            default:
+                break
+            }
+        }
+        if let serverError { throw RelationalStatementError(serverError) }
+        if !sorted {
+            var newest = collected.filter { entry in
+                (query.from.map { entry.date >= $0.addingTimeInterval(-0.001) } ?? true)
+                    && (query.to.map { entry.date <= $0.addingTimeInterval(0.001) } ?? true)
+                    && (cursor.map { entry.date <= $0.before.addingTimeInterval(0.001) } ?? true)
+            }
+            newest.reverse()
+            if let cursor {
+                let repeated = newest.prefix { sameTime($0.date, cursor.before) }.count
+                newest.removeFirst(min(repeated, cursor.skip))
+            }
+            more = newest.count > size
+            collected = Array(newest.prefix(size))
+        }
+        let start = cursor?.position ?? 0
+        let entries = collected.enumerated().map { index, entry in
+            SQLServerLogEntry(kind: query.kind, archive: query.archive, position: start + index, date: entry.date, source: entry.source, message: entry.message)
+        }
+        guard more, let last = entries.last else { return SQLServerLogPage(entries: entries) }
+        let atLast = entries.reversed().prefix { sameTime($0.date, last.date) }.count
+        let carried = cursor.map { sameTime($0.before, last.date) ? $0.skip : 0 } ?? 0
+        return SQLServerLogPage(entries: entries, next: SQLServerLogCursor(before: last.date, skip: atLast + carried, position: start + entries.count))
+    }
+
+    /// Error numbers that mean the login may not read the error log: 229 (EXECUTE denied) and 15003 (a role it lacks).
+    static let refusals: Set<Int> = [229, 15003, 297, 300]
+
+    static func page(_ query: SQLServerLogQuery, after cursor: SQLServerLogCursor?, session: any SQLServerSession) async throws -> SQLServerLogPage {
+        let refusal = Admin.refusal("Reading the error log", needs: session.server.majorVersion >= 16 ? "VIEW ANY ERROR LOG (or securityadmin)" : "securityadmin")
+        do {
+            return try await read(query, cursor: cursor, sql: pageQuery(query, before: cursor?.before), sorted: true, session: session)
+        } catch let error as RelationalStatementError where refusals.contains(error.serverMessage.number ?? 0) {
+            throw DatabaseError.configuration(message: refusal)
+        } catch is RelationalStatementError {
+            do {
+                return try await read(query, cursor: cursor, sql: fallbackQuery(query), sorted: false, session: session)
+            } catch let error as RelationalStatementError where refusals.contains(error.serverMessage.number ?? 0) {
+                throw DatabaseError.configuration(message: refusal)
+            }
+        }
+    }
+
+    static func archivesQuery(kind: SQLServerLogKind) -> String {
+        """
+        SELECT DATEDIFF(second, SYSUTCDATETIME(), SYSDATETIME()) AS utc_offset_seconds;
+        EXEC sys.xp_enumerrorlogs \(kind.rawValue);
+        """
+    }
+
+    static func archives(from sets: [[Admin.Row]]) -> [SQLServerLogArchive] {
+        let offset = sets.first?.first?.int("utc_offset_seconds") ?? 0
+        return (sets.dropFirst().first ?? []).compactMap { row in
+            guard let number = row.int("Archive #") else { return nil }
+            return SQLServerLogArchive(number: number, date: Admin.date(row.text("Date"), offsetSeconds: offset), sizeBytes: row.int64("Log File Size (Byte)"))
+        }
+        .sorted { $0.number < $1.number }
+    }
+}
+
+/// The error logs: SQL Server’s and SQL Server Agent’s, read newest first a page at a time, with up to two search texts
+/// and a time range applied on the server, so a big log isn’t read whole.
+public enum SQLServerErrorLog {
+    typealias Admin = SQLServerServerAdmin
+
+    /// Why a log can’t be read here (Azure SQL Database has none; an edition without SQL Server Agent has no Agent
+    /// log), or nil.
+    public static func unavailableReason(_ kind: SQLServerLogKind = .sqlServer, server: SQLServerServerInfo) -> String? {
+        if server.isAzureSQLDatabase { return "Azure SQL Database doesn’t have an error log; its events are in Azure’s diagnostics." }
+        if kind == .agent && !server.hasAgent { return "\(server.engineEdition.displayName) doesn’t have SQL Server Agent, so there’s no Agent log." }
+        return nil
+    }
+
+    /// The log’s files, current first, with their dates and sizes. A read-only connection can’t list them (the
+    /// procedure that does isn’t one it may run), so it gets the current log alone.
+    public static func archives(of kind: SQLServerLogKind = .sqlServer, session: any SQLServerSession) async throws -> [SQLServerLogArchive] {
+        try Admin.require(unavailableReason(kind, server: session.server))
+        guard !session.isReadOnly else { return [SQLServerLogArchive(number: 0)] }
+        let sets = try await Admin.resultSets(SQLServerErrorLogReading.archivesQuery(kind: kind), in: session.defaultDatabase, session: session,
+                                              refusal: Admin.refusal("Listing the error logs", needs: "securityadmin"))
+        let archives = SQLServerErrorLogReading.archives(from: sets)
+        return archives.isEmpty ? [SQLServerLogArchive(number: 0)] : archives
+    }
+
+    /// A page of entries, newest first: the first page without a cursor, then each older page from the last page’s
+    /// `next`. Search texts and the time range are applied by SQL Server; when it refuses that form of the call,
+    /// the log is read whole and filtered here instead (without the time range on the server).
+    public static func entries(_ query: SQLServerLogQuery = SQLServerLogQuery(), after cursor: SQLServerLogCursor? = nil,
+                               session: any SQLServerSession) async throws -> SQLServerLogPage {
+        try Admin.require(unavailableReason(query.kind, server: session.server))
+        return try await SQLServerErrorLogReading.page(query, after: cursor, session: session)
+    }
+
+    /// Starts a new log file (`sp_cycle_errorlog`, or `sp_cycle_agent_errorlog` for Agent’s); the current one becomes
+    /// Archive #1, and the oldest goes once there are more than the server keeps.
+    public static func cycle(_ kind: SQLServerLogKind = .sqlServer) -> SQLServerAdminChange {
+        let statement = kind == .agent ? "EXEC msdb.dbo.sp_cycle_agent_errorlog" : "EXEC sys.sp_cycle_errorlog"
+        return SQLServerAdminChange(batches: [statement], database: "master",
+                                    notes: ["The current log becomes Archive #1, and the oldest archive is deleted when there are more than the server keeps."])
+    }
+
+    /// The error log’s lines about DBCC CHECKDB on a database, newest first: each check’s outcome and how long it took.
+    public static func integrityCheckEntries(for database: String, limit: Int = 50, session: any SQLServerSession) async throws -> [SQLServerLogEntry] {
+        try await entries(SQLServerLogQuery(search: ["DBCC CHECKDB", "(\(database))"], pageSize: limit), session: session).entries
+    }
+}
