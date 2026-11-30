@@ -121,8 +121,6 @@ struct TSQLFormatter {
                     newLine(indent)
                     inline(end..<statement.positions.upperBound, indent: indent)
                 }
-            } else if statement.tryEndPosition == nil {
-                inline((start + 2)..<statement.positions.upperBound, indent: indent)
             }
         case .conditional, .loop:
             let start = statement.positions.lowerBound

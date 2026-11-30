@@ -163,8 +163,8 @@ struct SQLServerCompletionTests {
 
     // MARK: Parameter Info
 
-    private func info(_ text: String, catalog: RelationalCompletionCatalog = catalog) -> SQLServerParameterInfo? {
-        SQLServerSignatures.parameterInfo(in: text.replacingOccurrences(of: "|", with: ""), cursor: SyntaxTesting.offset(of: "|", in: text), catalog: catalog)
+    private func info(_ text: String, catalog: RelationalCompletionCatalog = catalog) -> SQLServerSignatureHelp? {
+        SQLServerSignatures.signatureHelp(in: text.replacingOccurrences(of: "|", with: ""), cursor: SyntaxTesting.offset(of: "|", in: text), catalog: catalog)
     }
 
     @Test("Parameter Info shows the innermost call’s signature with the parameter the cursor is on: catches the outer function shown inside a nested call")

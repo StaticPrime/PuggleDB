@@ -50,7 +50,7 @@ public struct SQLServerSignature: Hashable, Sendable {
 }
 
 /// Where Parameter Info is: the call being typed, and the parameter the cursor is on.
-public struct SQLServerParameterInfo: Hashable, Sendable {
+public struct SQLServerSignatureHelp: Hashable, Sendable {
     public var signature: SQLServerSignature
     /// The parameter the cursor is on, an index into `signature.parameters` (a repeating last parameter takes every
     /// argument after it); nil when the call has more arguments than parameters.
@@ -98,8 +98,8 @@ public enum SQLServerSignatures {
     /// Parameter Info at `cursor` (UTF-16) in `text`: the innermost function call whose parentheses hold the cursor,
     /// or the procedure an EXEC (or a batch’s first statement) calls; nil anywhere else, or for a routine nothing is
     /// known about. A procedure’s argument named `@name =` makes that parameter the active one.
-    public static func parameterInfo(in text: String, cursor: Int, catalog: RelationalCompletionCatalog = RelationalCompletionCatalog()) -> SQLServerParameterInfo? {
-        TSQLParameterInfo(text: text, cursor: cursor, catalog: catalog).info()
+    public static func signatureHelp(in text: String, cursor: Int, catalog: RelationalCompletionCatalog = RelationalCompletionCatalog()) -> SQLServerSignatureHelp? {
+        TSQLSignatureHelp(text: text, cursor: cursor, catalog: catalog).info()
     }
 
     // MARK: Building
@@ -143,8 +143,8 @@ public enum SQLServerSignatures {
 
 // MARK: Finding the call
 
-/// Finds the call the cursor is in: the work behind `SQLServerSignatures.parameterInfo`.
-struct TSQLParameterInfo {
+/// Finds the call the cursor is in: the work behind `SQLServerSignatures.signatureHelp`.
+struct TSQLSignatureHelp {
     private let source: TSQLSource
     private let list: TSQLTokenList
     private let cursor: Int
@@ -157,7 +157,7 @@ struct TSQLParameterInfo {
         self.catalog = catalog
     }
 
-    func info() -> SQLServerParameterInfo? {
+    func info() -> SQLServerSignatureHelp? {
         // Nothing inside a comment or a string.
         if let token = source.tokens.first(where: { $0.range.location < cursor && (cursor < $0.end || ($0.isUnterminated && cursor == $0.end)) }),
            [.comment, .string, .nationalString].contains(token.kind) {
@@ -180,13 +180,13 @@ struct TSQLParameterInfo {
                   !signature.isProcedure else { continue }
             let commas = commaCount(from: parenthesis + 1, through: last)
             let range = NSRange(location: list.token(parenthesis)!.end, length: cursor - list.token(parenthesis)!.end)
-            return SQLServerParameterInfo(signature: signature, activeParameter: active(commas, of: signature), range: range)
+            return SQLServerSignatureHelp(signature: signature, activeParameter: active(commas, of: signature), range: range)
         }
         return procedureInfo(statement: statement, last: last, isFirstInBatch: statement.positions.lowerBound == batch.lowerBound)
     }
 
     /// EXEC procedure arguments, or a batch’s first statement calling a procedure by name.
-    private func procedureInfo(statement: TSQLStatement, last: Int, isFirstInBatch: Bool) -> SQLServerParameterInfo? {
+    private func procedureInfo(statement: TSQLStatement, last: Int, isFirstInBatch: Bool) -> SQLServerSignatureHelp? {
         var position = statement.positions.lowerBound
         if list.isWord(position, "exec") || list.isWord(position, "execute") {
             position += 1
@@ -217,10 +217,10 @@ struct TSQLParameterInfo {
         if argumentStart <= last, list.token(argumentStart)?.kind == .variable, list.isMark(argumentStart + 1, "=") || argumentStart == last {
             let named = list.text(argumentStart..<(argumentStart + 1)).lowercased()
             if let match = signature.parameters.firstIndex(where: { $0.name.lowercased() == named }) {
-                return SQLServerParameterInfo(signature: signature, activeParameter: match, range: range)
+                return SQLServerSignatureHelp(signature: signature, activeParameter: match, range: range)
             }
         }
-        return SQLServerParameterInfo(signature: signature, activeParameter: active(commaCount(from: end, through: last), of: signature), range: range)
+        return SQLServerSignatureHelp(signature: signature, activeParameter: active(commaCount(from: end, through: last), of: signature), range: range)
     }
 
     /// The dotted name of a call ending at `position` (`DATEADD`, `dbo.discount`), or nil when it isn’t a name.

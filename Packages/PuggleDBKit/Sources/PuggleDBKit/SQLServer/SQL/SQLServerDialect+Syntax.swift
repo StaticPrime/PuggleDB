@@ -127,7 +127,7 @@ extension SQLServerDialect {
     }
 
     /// Parameter Info at `cursor`: the function call or EXEC being typed, and the parameter the cursor is on.
-    public func parameterInfo(in text: String, cursor: Int, catalog: RelationalCompletionCatalog = RelationalCompletionCatalog()) -> SQLServerParameterInfo? {
-        SQLServerSignatures.parameterInfo(in: text, cursor: cursor, catalog: catalog)
+    public func signatureHelp(in text: String, cursor: Int, catalog: RelationalCompletionCatalog = RelationalCompletionCatalog()) -> SQLServerSignatureHelp? {
+        SQLServerSignatures.signatureHelp(in: text, cursor: cursor, catalog: catalog)
     }
 }
