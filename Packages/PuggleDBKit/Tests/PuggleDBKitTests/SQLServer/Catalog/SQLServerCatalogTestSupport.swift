@@ -177,3 +177,103 @@ enum CatalogRows {
         Scripted.resultSet(columnColumns, rows)
     }
 }
+
+/// The objects the live catalog suites read, made in a scratch database: every kind of table (temporal with its
+/// history, graph node and edge with an edge constraint, append-only ledger, memory-optimized, partitioned with a
+/// columnstore index), views (one schema-bound, one encrypted), a procedure with defaults, functions, types, a
+/// sequence, a synonym, an XML schema collection, a partition function and scheme, statistics, a bound default, a user,
+/// a role, a database trigger, a plan guide and a description.
+enum LiveCatalogFixture {
+    static let batches = [
+        "CREATE SCHEMA sales AUTHORIZATION dbo",
+        """
+        CREATE TYPE dbo.Phone FROM nvarchar(20) NOT NULL;
+        CREATE TYPE dbo.OrderLines AS TABLE (line int NOT NULL PRIMARY KEY, qty int NOT NULL CHECK (qty > 0), note nvarchar(50) NULL DEFAULT N'');
+        CREATE XML SCHEMA COLLECTION dbo.InvoiceSchema AS N'<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="invoice" type="xs:string"/></xs:schema>';
+        CREATE SEQUENCE dbo.seq_orders AS bigint START WITH 1 INCREMENT BY 1 CACHE 50;
+        CREATE PARTITION FUNCTION pf_years (date) AS RANGE RIGHT FOR VALUES ('2024-01-01', '2025-01-01');
+        CREATE PARTITION SCHEME ps_years AS PARTITION pf_years ALL TO ([PRIMARY]);
+        """,
+        "CREATE DEFAULT dbo.zero AS 0",
+        """
+        CREATE TABLE dbo.Customers (
+            id int IDENTITY(1,1) NOT NULL CONSTRAINT PK_Customers PRIMARY KEY,
+            name nvarchar(100) NOT NULL,
+            phone dbo.Phone NULL,
+            email nvarchar(200) MASKED WITH (FUNCTION = 'email()') NULL,
+            legacy int NULL,
+            created datetime2(3) NOT NULL CONSTRAINT DF_Customers_created DEFAULT (sysutcdatetime())
+        );
+        EXEC sp_bindefault 'dbo.zero', 'dbo.Customers.legacy';
+        CREATE TABLE dbo.Orders (
+            id int IDENTITY(1,1) NOT NULL CONSTRAINT PK_Orders PRIMARY KEY CLUSTERED,
+            customer_id int NOT NULL CONSTRAINT FK_Orders_Customers REFERENCES dbo.Customers (id) ON DELETE CASCADE,
+            code nvarchar(20) NOT NULL CONSTRAINT UQ_Orders_code UNIQUE,
+            total money NOT NULL CONSTRAINT DF_Orders_total DEFAULT (0) CONSTRAINT CK_Orders_total CHECK (total >= 0),
+            status tinyint NOT NULL DEFAULT 1,
+            qty int NOT NULL DEFAULT 1,
+            price money NOT NULL DEFAULT 0,
+            amount AS (qty * price) PERSISTED,
+            version rowversion,
+            doc xml(dbo.InvoiceSchema) NULL,
+            valid_from datetime2(7) GENERATED ALWAYS AS ROW START HIDDEN NOT NULL,
+            valid_to datetime2(7) GENERATED ALWAYS AS ROW END HIDDEN NOT NULL,
+            PERIOD FOR SYSTEM_TIME (valid_from, valid_to)
+        ) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.OrdersHistory));
+        CREATE NONCLUSTERED INDEX IX_Orders_open ON dbo.Orders (customer_id DESC) INCLUDE (total) WHERE status = 1 WITH (FILLFACTOR = 90);
+        CREATE STATISTICS st_orders_status ON dbo.Orders (status, customer_id) WHERE status = 1 WITH NORECOMPUTE;
+        """,
+        "CREATE TRIGGER dbo.tr_orders_audit ON dbo.Orders AFTER INSERT, UPDATE AS SET NOCOUNT ON;",
+        "CREATE VIEW dbo.v_orders WITH SCHEMABINDING AS SELECT o.id, o.total, o.customer_id FROM dbo.Orders AS o;",
+        "CREATE VIEW dbo.v_secret WITH ENCRYPTION AS SELECT 1 AS x;",
+        """
+        CREATE PROCEDURE dbo.usp_orders @customer int = 1, @total money OUTPUT, @lines dbo.OrderLines READONLY, @since date = NULL AS
+            SELECT @total = SUM(total) FROM dbo.Orders WHERE customer_id = @customer;
+        """,
+        "CREATE FUNCTION dbo.fn_tax (@amount money) RETURNS money AS BEGIN RETURN @amount * 0.2 END;",
+        "CREATE FUNCTION dbo.tvf_open (@customer int) RETURNS TABLE AS RETURN SELECT id, total FROM dbo.Orders WHERE customer_id = @customer AND status = 1;",
+        """
+        CREATE SYNONYM dbo.syn_orders FOR dbo.Orders;
+        CREATE TABLE dbo.Person (id int PRIMARY KEY, name nvarchar(50)) AS NODE;
+        CREATE TABLE dbo.Knows (since date, CONSTRAINT EC_Knows CONNECTION (dbo.Person TO dbo.Person)) AS EDGE;
+        CREATE TABLE dbo.Audit (id int NOT NULL, what nvarchar(100) NOT NULL) WITH (LEDGER = ON (APPEND_ONLY = ON));
+        CREATE TABLE dbo.Facts (id int NOT NULL, d date NOT NULL, v int NULL) ON ps_years (d);
+        CREATE NONCLUSTERED COLUMNSTORE INDEX CS_Facts ON dbo.Facts (v);
+        CREATE USER app_user WITHOUT LOGIN WITH DEFAULT_SCHEMA = sales;
+        CREATE ROLE readers AUTHORIZATION dbo;
+        ALTER ROLE readers ADD MEMBER app_user;
+        """,
+        "ALTER DATABASE CURRENT ADD FILEGROUP mo CONTAINS MEMORY_OPTIMIZED_DATA",
+        """
+        DECLARE @path nvarchar(400) = CAST(SERVERPROPERTY('InstanceDefaultDataPath') AS nvarchar(400)) + DB_NAME() + N'_mo';
+        EXEC (N'ALTER DATABASE CURRENT ADD FILE (NAME = N''mo'', FILENAME = N''' + @path + N''') TO FILEGROUP mo');
+        """,
+        """
+        CREATE TABLE dbo.Hot (id int NOT NULL PRIMARY KEY NONCLUSTERED HASH WITH (BUCKET_COUNT = 1024), v int NULL)
+        WITH (MEMORY_OPTIMIZED = ON, DURABILITY = SCHEMA_AND_DATA);
+        """,
+        "CREATE TRIGGER tr_ddl ON DATABASE FOR CREATE_SYNONYM AS SET NOCOUNT ON;",
+        """
+        EXEC sp_create_plan_guide @name = N'pg_objects', @stmt = N'SELECT name FROM sys.objects ORDER BY name', @type = N'SQL', @module_or_batch = NULL,
+             @params = NULL, @hints = N'OPTION (MAXDOP 1)';
+        INSERT INTO dbo.Customers (name) VALUES (N'Ann'), (N'Bo');
+        INSERT INTO dbo.Orders (customer_id, code, total, status) VALUES (1, N'A1', 10, 1), (2, N'B1', 20, 2);
+        UPDATE STATISTICS dbo.Orders st_orders_status WITH FULLSCAN;
+        EXEC sys.sp_addextendedproperty @name = N'MS_Description', @value = N'People', @level0type = N'SCHEMA', @level0name = N'dbo',
+             @level1type = N'TABLE', @level1name = N'Customers';
+        """,
+    ]
+
+    /// Makes the objects in `database`.
+    static func make(in database: String, session: any SQLServerSession) async throws {
+        for batch in batches {
+            _ = try await session.execute(batch, in: database)
+        }
+    }
+
+    /// The batches of a script that `GO` lines separate, for running a definition back.
+    static func batches(of script: String) -> [String] {
+        script.components(separatedBy: "\nGO\n").map { $0.replacingOccurrences(of: "\nGO", with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0 != "GO" }
+    }
+}
