@@ -79,7 +79,7 @@ enum SQLServerScriptCatalog {
 /// The catalog columns and views only some servers have, found by asking rather than trusting the version: a Managed
 /// Instance on an older update policy reports a new version but lacks the newest columns, and a query that names a
 /// missing column fails as a whole.
-struct SQLServerCatalogFeatures: Hashable, Sendable {
+struct SQLServerScriptFeatures: Hashable, Sendable {
     /// `sys.tables.ledger_type` and the ledger columns (SQL Server 2022, Azure).
     var ledger = false
     /// `sys.columns.vector_dimensions` (SQL Server 2025, Azure SQL Database).
@@ -109,7 +109,7 @@ struct SQLServerCatalogFeatures: Hashable, Sendable {
     var sensitivityClassifications = false
 
     /// Every feature present: what tests and the newest servers have.
-    static let all = SQLServerCatalogFeatures(ledger: true, vectorColumns: true, vectorBaseType: true, sequentialKey: true, xmlCompression: true,
+    static let all = SQLServerScriptFeatures(ledger: true, vectorColumns: true, vectorBaseType: true, sequentialKey: true, xmlCompression: true,
                                               columnstoreOrder: true, statisticsAutoDrop: true, vectorIndexes: true, jsonIndexes: true, jsonIndexPaths: true,
                                               edgeConstraints: true, fileTables: true, externalTables: true, sensitivityClassifications: true)
 
@@ -170,9 +170,9 @@ struct SQLServerCatalogFeatures: Hashable, Sendable {
     }
 
     /// Asks the server, in `database`.
-    static func probe(in database: String, session: any RelationalSession) async throws -> SQLServerCatalogFeatures {
-        guard let row = try await SQLServerScriptCatalog.rows(probeSQL, in: database, session: session).first else { return SQLServerCatalogFeatures() }
-        return SQLServerCatalogFeatures(row: row)
+    static func probe(in database: String, session: any RelationalSession) async throws -> SQLServerScriptFeatures {
+        guard let row = try await SQLServerScriptCatalog.rows(probeSQL, in: database, session: session).first else { return SQLServerScriptFeatures() }
+        return SQLServerScriptFeatures(row: row)
     }
 }
 
@@ -185,9 +185,9 @@ struct SQLServerScriptContext: Sendable {
     var source: SQLServerServerInfo?
     var target: SQLServerScriptTarget
     var options: RelationalScriptOptions
-    var features: SQLServerCatalogFeatures
+    var features: SQLServerScriptFeatures
 
-    init(source: SQLServerServerInfo?, options: RelationalScriptOptions, features: SQLServerCatalogFeatures) {
+    init(source: SQLServerServerInfo?, options: RelationalScriptOptions, features: SQLServerScriptFeatures) {
         self.source = source
         target = SQLServerScriptTarget(options: options, server: source)
         self.options = options
@@ -204,7 +204,7 @@ struct SQLServerScriptContext: Sendable {
     static func make(options: RelationalScriptOptions, server: SQLServerServerInfo?, session: any RelationalSession, database: String) async throws
         -> SQLServerScriptContext {
         let source = server ?? (session as? any SQLServerSession)?.server
-        let features = try await SQLServerCatalogFeatures.probe(in: database, session: session)
+        let features = try await SQLServerScriptFeatures.probe(in: database, session: session)
         return SQLServerScriptContext(source: source, options: options, features: features)
     }
 }

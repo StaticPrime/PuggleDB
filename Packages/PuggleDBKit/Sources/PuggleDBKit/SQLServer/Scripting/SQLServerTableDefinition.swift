@@ -387,7 +387,7 @@ extension SQLServerTableDefinition {
     }
 
     /// The batch’s SELECTs, by name, for the parts asked for and the columns the server has.
-    static func queries(_ source: Source, parts: Parts, features: SQLServerCatalogFeatures) -> [(String, String)] {
+    static func queries(_ source: Source, parts: Parts, features: SQLServerScriptFeatures) -> [(String, String)] {
         var queries: [(String, String)] = []
         if parts.contains(.header), source == .table || source == .tableOrView {
             queries.append(("header", headerSQL(features)))
@@ -667,7 +667,7 @@ extension SQLServerTableDefinition {
 // MARK: The SQL
 
 extension SQLServerTableDefinition {
-    static func headerSQL(_ features: SQLServerCatalogFeatures) -> String {
+    static func headerSQL(_ features: SQLServerScriptFeatures) -> String {
         let ledgerColumns = features.ledger
             ? "t.ledger_type, t.is_dropped_ledger_table, SCHEMA_NAME(lv.schema_id) AS ledger_view_schema, lv.name AS ledger_view_name,"
             : ""
@@ -713,7 +713,7 @@ extension SQLServerTableDefinition {
 
     static let fileTableSQL = "SELECT ft.directory_name, ft.filename_collation_name FROM sys.filetables AS ft WHERE ft.object_id = @id;"
 
-    static func columnsSQL(_ features: SQLServerCatalogFeatures) -> String {
+    static func columnsSQL(_ features: SQLServerScriptFeatures) -> String {
         var extra: [String] = []
         if features.ledger { extra.append("c.is_dropped_ledger_column") }
         if features.vectorColumns { extra.append("c.vector_dimensions") }
@@ -746,7 +746,7 @@ extension SQLServerTableDefinition {
             """
     }
 
-    static func indexesSQL(_ features: SQLServerCatalogFeatures) -> String {
+    static func indexesSQL(_ features: SQLServerScriptFeatures) -> String {
         let sequentialKey = features.sequentialKey ? ", i.optimize_for_sequential_key" : ""
         return """
             SELECT i.index_id, i.name, i.type, i.type_desc, i.is_unique, i.is_primary_key, i.is_unique_constraint, kc.is_system_named,
@@ -771,7 +771,7 @@ extension SQLServerTableDefinition {
             """
     }
 
-    static func indexColumnsSQL(_ features: SQLServerCatalogFeatures) -> String {
+    static func indexColumnsSQL(_ features: SQLServerScriptFeatures) -> String {
         let order = features.columnstoreOrder ? ", ic.column_store_order_ordinal" : ""
         return """
             SELECT ic.index_id, c.name, ic.key_ordinal, ic.is_descending_key, ic.is_included_column, ic.partition_ordinal\(order)
@@ -782,7 +782,7 @@ extension SQLServerTableDefinition {
             """
     }
 
-    static func partitionsSQL(_ features: SQLServerCatalogFeatures) -> String {
+    static func partitionsSQL(_ features: SQLServerScriptFeatures) -> String {
         let xml = features.xmlCompression ? ", p.xml_compression_desc" : ""
         return "SELECT p.index_id, p.partition_number, p.data_compression_desc\(xml) FROM sys.partitions AS p WHERE p.object_id = @id ORDER BY p.index_id, p.partition_number;"
     }
@@ -839,7 +839,7 @@ extension SQLServerTableDefinition {
         ORDER BY te.object_id, te.type;
         """
 
-    static func statisticsSQL(_ features: SQLServerCatalogFeatures) -> String {
+    static func statisticsSQL(_ features: SQLServerScriptFeatures) -> String {
         let autoDrop = features.statisticsAutoDrop ? ", s.auto_drop" : ""
         return """
             SELECT s.stats_id, s.name, s.no_recompute, s.has_filter, s.filter_definition, s.is_incremental\(autoDrop)

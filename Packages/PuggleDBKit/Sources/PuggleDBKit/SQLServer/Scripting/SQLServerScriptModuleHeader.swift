@@ -4,7 +4,7 @@ import Foundation
 /// `OR ALTER` when it has one), the object’s name and, for a trigger, what it’s on. The server keeps the text exactly as
 /// it was written, comments before `CREATE` included, and never updates it when the module or its table is renamed, so
 /// scripts rewrite these spans rather than trust them.
-struct SQLServerModuleHeader: Sendable {
+struct SQLServerScriptModuleHeader: Sendable {
     /// The span of `CREATE`, `CREATE OR ALTER` or `ALTER`.
     var verbRange: Range<String.Index>
     /// PROCEDURE (or PROC), FUNCTION, VIEW, TRIGGER, RULE or DEFAULT, in capitals.
@@ -34,7 +34,7 @@ struct SQLServerModuleHeader: Sendable {
 
     /// The header of a module’s text, or nil when the text doesn’t start (after comments) with a CREATE or ALTER of a
     /// module.
-    static func parse(_ text: String) -> SQLServerModuleHeader? {
+    static func parse(_ text: String) -> SQLServerScriptModuleHeader? {
         var reader = Reader(text: text)
         guard let first = reader.next(), case .word(let verb) = first.kind, ["CREATE", "ALTER"].contains(verb.uppercased()) else { return nil }
         var verbRange = first.range
@@ -48,7 +48,7 @@ struct SQLServerModuleHeader: Sendable {
         let keyword = keywordWord.uppercased() == "PROC" ? "PROCEDURE" : keywordWord.uppercased()
         guard ["PROCEDURE", "FUNCTION", "VIEW", "TRIGGER", "RULE", "DEFAULT"].contains(keyword) else { return nil }
         guard let (nameRange, nameParts) = reader.name() else { return nil }
-        var header = SQLServerModuleHeader(verbRange: verbRange, keyword: keyword, nameRange: nameRange, nameParts: nameParts)
+        var header = SQLServerScriptModuleHeader(verbRange: verbRange, keyword: keyword, nameRange: nameRange, nameParts: nameParts)
         if keyword == "TRIGGER", let on = reader.next(), case .word(let onWord) = on.kind, onWord.uppercased() == "ON" {
             let save = reader
             if let next = reader.next(), case .word(let word) = next.kind, ["DATABASE", "ALL"].contains(word.uppercased()) {

@@ -301,8 +301,8 @@ enum SQLServerModuleScript {
     static func batches(text: String, keyword: String, name: SQLServerQualifiedName?, target: SQLServerQualifiedName?, mode: Mode,
                         settings: SQLServerScriptSettings, existence: String, stub: String?, context: SQLServerScriptContext,
                         display: String) throws -> [SQLServerScriptBatch] {
-        func written(_ verb: SQLServerModuleHeader.Verb) throws -> String {
-            if let rewritten = SQLServerModuleHeader.rewrite(text, verb: verb, name: name, target: target) {
+        func written(_ verb: SQLServerScriptModuleHeader.Verb) throws -> String {
+            if let rewritten = SQLServerScriptModuleHeader.rewrite(text, verb: verb, name: name, target: target) {
                 return trimmed(rewritten)
             }
             guard verb == .create else {

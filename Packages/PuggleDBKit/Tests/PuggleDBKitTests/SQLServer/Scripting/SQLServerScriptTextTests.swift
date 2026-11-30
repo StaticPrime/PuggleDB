@@ -97,19 +97,19 @@ struct SQLServerScriptTextTests {
     @Test("ALTER replaces CREATE where it stands, comments before it kept: catches a header comment lost or a CREATE inside the body changed")
     func alterHeader() throws {
         let text = "-- Lists orders.\n/* v2 */\nCREATE PROCEDURE [dbo].[ListOrders] AS SELECT 'CREATE' AS x;"
-        let altered = try #require(SQLServerModuleHeader.rewrite(text, verb: .alter, name: SQLServerQualifiedName(schema: "dbo", name: "ListOrders")))
+        let altered = try #require(SQLServerScriptModuleHeader.rewrite(text, verb: .alter, name: SQLServerQualifiedName(schema: "dbo", name: "ListOrders")))
         #expect(altered == "-- Lists orders.\n/* v2 */\nALTER PROCEDURE [dbo].[ListOrders] AS SELECT 'CREATE' AS x;")
     }
 
     @Test("A name the text no longer matches is replaced by the current one, and a bare name gets its schema: catches sp_rename’s stale text scripted")
     func nameFixUp() throws {
-        let renamed = try #require(SQLServerModuleHeader.rewrite("create proc dbo.OldName\nAS RETURN 1", verb: .create,
+        let renamed = try #require(SQLServerScriptModuleHeader.rewrite("create proc dbo.OldName\nAS RETURN 1", verb: .create,
                                                                  name: SQLServerQualifiedName(schema: "dbo", name: "NewName")))
         #expect(renamed == "CREATE proc [dbo].[NewName]\nAS RETURN 1")
-        let bare = try #require(SQLServerModuleHeader.rewrite("CREATE VIEW v AS SELECT 1 AS a", verb: .createOrAlter,
+        let bare = try #require(SQLServerScriptModuleHeader.rewrite("CREATE VIEW v AS SELECT 1 AS a", verb: .createOrAlter,
                                                               name: SQLServerQualifiedName(schema: "sales", name: "v")))
         #expect(bare == "CREATE OR ALTER VIEW [sales].[v] AS SELECT 1 AS a")
-        let quoted = try #require(SQLServerModuleHeader.rewrite("CREATE FUNCTION \"dbo\".\"f\"() RETURNS int AS BEGIN RETURN 1 END", verb: .alter,
+        let quoted = try #require(SQLServerScriptModuleHeader.rewrite("CREATE FUNCTION \"dbo\".\"f\"() RETURNS int AS BEGIN RETURN 1 END", verb: .alter,
                                                                 name: SQLServerQualifiedName(schema: "dbo", name: "f")))
         #expect(quoted.hasPrefix("ALTER FUNCTION \"dbo\".\"f\"()"))
     }
@@ -117,22 +117,22 @@ struct SQLServerScriptTextTests {
     @Test("CREATE OR ALTER in the stored text becomes the verb asked for, and nested comments are skipped: catches CREATE OR ALTER OR ALTER")
     func createOrAlterHeader() throws {
         let text = "/* outer /* inner */ still */ CREATE OR ALTER VIEW [dbo].[v] AS SELECT 1 AS a"
-        #expect(SQLServerModuleHeader.rewrite(text, verb: .createOrAlter, name: SQLServerQualifiedName(schema: "dbo", name: "v"))
+        #expect(SQLServerScriptModuleHeader.rewrite(text, verb: .createOrAlter, name: SQLServerQualifiedName(schema: "dbo", name: "v"))
             == "/* outer /* inner */ still */ CREATE OR ALTER VIEW [dbo].[v] AS SELECT 1 AS a")
-        #expect(SQLServerModuleHeader.rewrite(text, verb: .create, name: SQLServerQualifiedName(schema: "dbo", name: "v"))
+        #expect(SQLServerScriptModuleHeader.rewrite(text, verb: .create, name: SQLServerQualifiedName(schema: "dbo", name: "v"))
             == "/* outer /* inner */ still */ CREATE VIEW [dbo].[v] AS SELECT 1 AS a")
-        #expect(SQLServerModuleHeader.parse("SELECT 1") == nil)
+        #expect(SQLServerScriptModuleHeader.parse("SELECT 1") == nil)
     }
 
     @Test("A trigger’s ON names its table as it is now, and ON DATABASE is left alone: catches a trigger made on a renamed table’s old name")
     func triggerTarget() throws {
         let text = "CREATE TRIGGER dbo.trg ON dbo.OldOrders AFTER INSERT AS SET NOCOUNT ON;"
-        let fixed = try #require(SQLServerModuleHeader.rewrite(text, verb: .create, name: SQLServerQualifiedName(schema: "dbo", name: "trg"),
+        let fixed = try #require(SQLServerScriptModuleHeader.rewrite(text, verb: .create, name: SQLServerQualifiedName(schema: "dbo", name: "trg"),
                                                                target: SQLServerQualifiedName(schema: "dbo", name: "Orders")))
         // The trigger’s own name is right, so it stays as written; only the stale table name is replaced.
         #expect(fixed == "CREATE TRIGGER dbo.trg ON [dbo].[Orders] AFTER INSERT AS SET NOCOUNT ON;")
         let database = "CREATE TRIGGER audit ON DATABASE FOR CREATE_TABLE AS PRINT 'x';"
-        #expect(SQLServerModuleHeader.rewrite(database, verb: .alter, name: nil) == "ALTER TRIGGER audit ON DATABASE FOR CREATE_TABLE AS PRINT 'x';")
+        #expect(SQLServerScriptModuleHeader.rewrite(database, verb: .alter, name: nil) == "ALTER TRIGGER audit ON DATABASE FOR CREATE_TABLE AS PRINT 'x';")
     }
 
     @Test("A procedure’s declared defaults are read from its header, strings and comments included: catches every parameter shown as required")

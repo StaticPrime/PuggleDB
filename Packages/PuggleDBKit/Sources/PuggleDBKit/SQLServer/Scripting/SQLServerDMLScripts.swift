@@ -208,7 +208,7 @@ enum SQLServerDMLScripts {
     /// "@since": "NULL". Strings, comments and parentheses are skipped; the parameter list ends at AS or WITH outside
     /// parentheses.
     static func declaredDefaults(_ definition: String) -> [String: String] {
-        guard let header = SQLServerModuleHeader.parse(definition) else { return [:] }
+        guard let header = SQLServerScriptModuleHeader.parse(definition) else { return [:] }
         let tokens = headerTokens(String(definition[header.nameRange.upperBound...]))
         var defaults: [String: String] = [:]
         var index = 0

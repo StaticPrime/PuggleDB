@@ -99,7 +99,7 @@ enum ScriptingTables {
     typealias Table = SQLServerTableDefinition
 
     static func context(_ server: SQLServerServerInfo? = ScriptingServers.sql2022, options: RelationalScriptOptions = RelationalScriptOptions(),
-                        features: SQLServerCatalogFeatures = .all) -> SQLServerScriptContext {
+                        features: SQLServerScriptFeatures = .all) -> SQLServerScriptContext {
         SQLServerScriptContext(source: server, options: options, features: features)
     }
 

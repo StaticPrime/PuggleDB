@@ -917,7 +917,7 @@ enum SQLServerTableChangePlanner {
         for trigger in details.triggers {
             let definition = trigger.definition.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !definition.isEmpty else { continue }
-            statements.append(SQLServerModuleHeader.rewrite(definition, verb: .create, name: SQLServerQualifiedName(schema: ref.schema, name: trigger.name),
+            statements.append(SQLServerScriptModuleHeader.rewrite(definition, verb: .create, name: SQLServerQualifiedName(schema: ref.schema, name: trigger.name),
                                                             target: name) ?? definition)
             if !trigger.isEnabled { statements.append("DISABLE TRIGGER \(Text.qualified(ref.schema, trigger.name)) ON \(Text.qualified(ref));") }
         }
