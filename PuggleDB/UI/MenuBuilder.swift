@@ -581,7 +581,7 @@ enum MenuBuilder {
             item("Check Syntax", #selector(Q.checkSyntax(_:)), "k", [.command, .option]),
             item("Specify Values…", #selector(Q.specifyTemplateValues(_:)), "m", [.command, .shift]),
             item("Insert Snippet…", #selector(Q.insertSnippet(_:))),
-            item("SQLCMD Mode", #selector(Q.toggleSQLCMDMode(_:))),
+            item("Script Commands", #selector(Q.toggleScriptCommands(_:))),
             item("Session Options…", #selector(Q.showSessionOptions(_:))),
             item("Refresh Completions", #selector(Q.refreshCompletions(_:))),
             .separator(),

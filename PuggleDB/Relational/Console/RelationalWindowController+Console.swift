@@ -20,7 +20,7 @@ extension RelationalWindowController {
             return false
         case #selector(runBatch(_:)), #selector(formatSQL(_:)), #selector(toggleComment(_:)), #selector(commitTransaction(_:)),
              #selector(rollbackTransaction(_:)), #selector(checkSyntax(_:)), #selector(specifyTemplateValues(_:)), #selector(insertSnippet(_:)),
-             #selector(toggleSQLCMDMode(_:)), #selector(showSessionOptions(_:)), #selector(refreshCompletions(_:)),
+             #selector(toggleScriptCommands(_:)), #selector(showSessionOptions(_:)), #selector(refreshCompletions(_:)),
              #selector(toggleClientStatistics(_:)), #selector(showResultsAsGrid(_:)), #selector(showResultsAsText(_:)),
              #selector(toggleResultsPane(_:)), #selector(openScriptFile(_:)), #selector(saveScriptFile(_:)), #selector(executeProcedure(_:)):
             return false
@@ -29,8 +29,8 @@ extension RelationalWindowController {
         }
     }
 
-    /// Sets a console command's item's title and checkmark just before it shows (Run Statement or Run Selection, SQLCMD
-    /// Mode's checkmark…). The title starts as the menu bar's (`MenuBuilder.followedTitle`).
+    /// Sets a console command's item's title and checkmark just before it shows (Run Statement or Run Selection, Script
+    /// Commands' checkmark…). The title starts as the menu bar's (`MenuBuilder.followedTitle`).
     func updateConsoleItem(_ menuItem: NSMenuItem) {}
 
     /// A shared command (`RelationalWindowController.sharedCommands`) for the selected console.
@@ -62,8 +62,9 @@ extension RelationalWindowController {
     /// Query ▸ Insert Snippet…: a snippet chosen from a list, put in at the cursor.
     @objc func insertSnippet(_ sender: Any?) {}
 
-    /// Query ▸ SQLCMD Mode: `:setvar`, `$(variables)`, `:r` and `:on error` in the script.
-    @objc func toggleSQLCMDMode(_ sender: Any?) {}
+    /// Query ▸ Script Commands: the script's `:setvar`, `$(variables)`, `:r` and `:on error` lines, which PuggleDB handles
+    /// before it sends the batches.
+    @objc func toggleScriptCommands(_ sender: Any?) {}
 
     /// Query ▸ Session Options…: the console's SET options, sent when they change.
     @objc func showSessionOptions(_ sender: Any?) {}

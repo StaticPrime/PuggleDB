@@ -223,10 +223,10 @@ nonisolated struct SampleSQLServerData: Sendable {
         case "serverObjects":
             return [folder("serverObjects/linkedServers", "linkedServers", "Linked Servers", "link")]
         case "management":
-            return [folder("management/xevents", "extendedEvents", "Extended Events", "waveform.path.ecg"),
+            return [folder("management/events", "extendedEvents", "Extended Events", "waveform.path.ecg"),
                     folder("management/logs", "errorLogs", "SQL Server Logs", "doc.text")]
-        case "management/xevents":
-            return [RelationalExplorerNode(id: "management/xevent:system_health", kind: "xeSession", title: "system_health", symbol: "waveform.path.ecg",
+        case "management/events":
+            return [RelationalExplorerNode(id: "management/event:system_health", kind: "xeSession", title: "system_health", symbol: "waveform.path.ecg",
                                            badges: [RelationalExplorerBadge("Running", style: .info)],
                                            target: .other(kind: "xeSession", database: nil, schema: nil, name: "system_health", parent: nil))]
         case "agent":
