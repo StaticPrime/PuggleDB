@@ -37,7 +37,20 @@
 				<string>rediss</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>SQL Server Connection String</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>sqlserver</string>
+				<string>mssql</string>
+			</array>
+		</dict>
 	</array>
+	<key>PuggleDBEntraClientID</key>
+	<string>$(PUGGLEDB_ENTRA_CLIENT_ID)</string>
 	<key>PuggleUpdateURL</key>
 	<string>https://github.com/StaticPrime/PuggleDB/releases/latest/download/update.json</string>
 	<key>UTExportedTypeDeclarations</key>

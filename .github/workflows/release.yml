@@ -14,6 +14,11 @@
 #   NOTARY_KEY_ID               that key's ID
 #   NOTARY_ISSUER_ID            the issuer ID shown above the keys in App Store Connect
 # Without them, the release is published unsigned, with a warning.
+#
+# PuggleDB's Microsoft Entra ID sign-in (Azure SQL Database in the browser or with a code) needs its application
+# (client) ID, from this secret (optional; without it the released app's Entra choices say sign-in isn't set up in
+# that copy, and every other sign-in works):
+#   PUGGLEDB_ENTRA_CLIENT_ID    the application (client) ID registered for PuggleDB in Microsoft Entra ID
 name: Release
 
 on:
@@ -117,6 +122,8 @@ jobs:
 
       - name: Build the installer
         if: ${{ !cancelled() }}
+        env:
+          PUGGLEDB_ENTRA_CLIENT_ID: ${{ secrets.PUGGLEDB_ENTRA_CLIENT_ID }}
         run: |
           set -o pipefail
           if ! Tools/make-installer.sh 2>&1 | tee "$RUNNER_TEMP/installer.log"; then

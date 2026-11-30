@@ -9,8 +9,9 @@ extension AppModel {
     /// The window in front (the key one when PuggleDB is active).
     var frontmostWindow: DatabaseWindowController? { windows.first }
 
+    /// The frontmost window that shows a kind's connections (a SQL Server window for Azure SQL Database).
     func frontmostWindow(of kind: DatabaseKind) -> DatabaseWindowController? {
-        windows.first { $0.kind == kind }
+        windows.first { $0.kind == kind.windowKind }
     }
 
     /// The MongoDB windows, the one in front first.
@@ -21,6 +22,12 @@ extension AppModel {
 
     /// The Redis windows, the one in front first.
     var redisWindows: [RedisWindowController] { windows.compactMap { $0 as? RedisWindowController } }
+
+    /// The SQL windows (SQL Server's, and the SQL databases' to come), the one in front first.
+    var relationalWindows: [RelationalWindowController] { windows.compactMap { $0 as? RelationalWindowController } }
+
+    /// The SQL Server windows (which Azure SQL Database connections open in too), the one in front first.
+    var sqlServerWindows: [SQLServerWindowController] { windows.compactMap { $0 as? SQLServerWindowController } }
 
     /// Every MongoDB connection open in a window (connecting, connected or failed), the frontmost window's first.
     var mongoConnections: [OpenConnection] { mongoWindows.flatMap(\.workspace.connections) }
@@ -38,6 +45,11 @@ extension AppModel {
     /// A Redis connection, in whichever window has it.
     func openRedisConnection(_ id: ConnectionProfile.ID) -> RedisOpenConnection? {
         redisWindows.lazy.compactMap { $0.workspace.connection(id) }.first
+    }
+
+    /// A SQL connection (SQL Server's, Azure SQL Database's…), in whichever window has it.
+    func openRelationalConnection(_ id: ConnectionProfile.ID) -> RelationalOpenConnection? {
+        relationalWindows.lazy.compactMap { $0.workspace.connection(id) }.first
     }
 
     /// The window a connection is open in (connecting, connected or failed), if any.
@@ -68,10 +80,12 @@ extension AppModel {
         DispatchQueue.main.async { withExtendedLifetime(window) {} }
     }
 
-    /// Opens a new, empty window of a kind, in front. The first window of a kind goes where that kind's window was
-    /// last (its frame autosave name); another cascades from the window it came from (`source`, else the frontmost).
+    /// Opens a new, empty window of a kind (a SQL Server one for Azure SQL Database: `DatabaseKind.windowKind`), in
+    /// front. The first window of a kind goes where that kind's window was last (its frame autosave name); another
+    /// cascades from the window it came from (`source`, else the frontmost).
     @discardableResult
-    func openWindow(_ kind: DatabaseKind, from source: NSWindow? = nil) -> DatabaseWindowController {
+    func openWindow(_ connectionKind: DatabaseKind, from source: NSWindow? = nil) -> DatabaseWindowController {
+        let kind = connectionKind.windowKind
         let isFirstOfKind = !windows.contains { $0.kind == kind }
         let controller = makeWindow(kind)
         if let window = controller.window {
@@ -101,14 +115,15 @@ extension AppModel {
         return openWindow(kind ?? settings.lastWindowKind)
     }
 
-    /// A new window for a kind of database. Only MongoDB, PostgreSQL and Redis connections can be made so far, so a
+    /// A new window for a kind of database: SQL Server and Azure SQL Database connections share SQL Server windows. A
     /// kind still to come (which `AppSettings.lastWindowKind` and the windows never ask for) gets a MongoDB window.
     private func makeWindow(_ kind: DatabaseKind) -> DatabaseWindowController {
         switch kind {
         case .mongoDB: MainWindowController(app: self)
         case .postgreSQL: PostgresWindowController(app: self)
         case .redis: RedisWindowController(app: self)
-        case .mySQL, .sqlite, .sqlServer, .azureSQL, .auroraMySQL: MainWindowController(app: self)
+        case .sqlServer, .azureSQL: SQLServerWindowController(app: self)
+        case .mySQL, .sqlite, .auroraMySQL: MainWindowController(app: self)
         }
     }
 
@@ -117,32 +132,33 @@ extension AppModel {
     /// Opens saved connections, each in the window the rules pick (see `WindowRouting`), and brings that window
     /// forward with the connection selected. `source` is the window they're connected from (the one the Connection
     /// Manager is over); `inNewWindow` is its "Open in a new window". Connections of the source's kind go first, so an
-    /// empty window takes them before it would be replaced; the others of a kind join the first one's window. The
-    /// window the last one went to ends up in front, and is returned.
+    /// empty window takes them before it would be replaced; the others of a kind of window join the first one's
+    /// window (Azure SQL Database's join SQL Server's). The window the last one went to ends up in front, and is
+    /// returned.
     @discardableResult
     func connect(_ connections: [SavedConnection], from source: NSWindow?, inNewWindow: Bool) -> DatabaseWindowController? {
         let sourceKind = windows.first { $0.window === source }?.kind
-        let ordered = connections.filter { $0.kind == sourceKind } + connections.filter { $0.kind != sourceKind }
+        let ordered = connections.filter { $0.kind.windowKind == sourceKind } + connections.filter { $0.kind.windowKind != sourceKind }
         var placed: [DatabaseKind: DatabaseWindowController] = [:]
         var last: DatabaseWindowController?
         for saved in ordered {
-            let window = if let earlier = placed[saved.kind] {
+            let window = if let earlier = placed[saved.kind.windowKind] {
                 connect(saved, from: earlier.window, inNewWindow: false)
             } else {
                 connect(saved, from: source, inNewWindow: inNewWindow)
             }
-            placed[saved.kind] = window
+            placed[saved.kind.windowKind] = window
             last = window
         }
         return last
     }
 
-    /// Opens one saved connection where the rules say, and returns its window.
+    /// Opens one saved connection where the rules say (in a window of its window kind), and returns its window.
     @discardableResult
     func connect(_ saved: SavedConnection, from source: NSWindow?, inNewWindow: Bool) -> DatabaseWindowController {
         let sourceIndex = source.flatMap { source in windows.firstIndex { $0.window === source } }
         let route = WindowRouting.route(windows: windows.map { WindowRouting.Window(kind: $0.kind, isEmpty: !$0.hasConnections) },
-                                        from: sourceIndex, kind: saved.kind, opensInNewWindow: inNewWindow,
+                                        from: sourceIndex, kind: saved.kind.windowKind, opensInNewWindow: inNewWindow,
                                         openIn: windows.firstIndex { $0.hasConnection(saved.id) })
         let target: DatabaseWindowController
         switch route {
@@ -178,6 +194,7 @@ extension AppModel {
         for window in mongoWindows where window.workspace.connection(id) != nil { window.workspace.disconnect(id) }
         for window in postgresWindows where window.workspace.connection(id) != nil { window.workspace.disconnect(id) }
         for window in redisWindows where window.workspace.connection(id) != nil { window.workspace.disconnect(id) }
+        for window in relationalWindows where window.workspace.connection(id) != nil { window.workspace.disconnect(id) }
     }
 
     // MARK: Saved queries
@@ -191,7 +208,7 @@ extension AppModel {
             guard let id = target.connectionID, let saved = library[id] else {
                 return "Its connection, “\(target.connectionName)”, isn’t in the Connection Manager any more."
             }
-            guard saved.kind == kind else {
+            guard saved.kind.windowKind == kind.windowKind else {
                 return "Its connection, “\(saved.displayName)”, is a \(saved.kind.displayName) connection: the query is for \(kind.displayName)."
             }
             return load(query, in: connect([saved], from: frontmostWindow?.window, inNewWindow: false))
@@ -200,7 +217,7 @@ extension AppModel {
             switch kind {
             case .postgreSQL: return "Connect to a PostgreSQL server first: the query has no connection of its own."
             case .redis: return "Connect to a Redis server first: the query has no connection of its own."
-            case .sqlServer, .azureSQL: return "SQL Server queries can’t be opened yet."
+            case .sqlServer, .azureSQL: return "Connect to a SQL Server first: the query has no connection of its own."
             default: return "Open a collection first: the query has no target of its own."
             }
         }
@@ -213,6 +230,7 @@ extension AppModel {
         case let window as MainWindowController: window.workspace.load(query)
         case let window as PostgresWindowController: window.workspace.load(query)
         case let window as RedisWindowController: window.workspace.load(query)
+        case let window as RelationalWindowController: window.workspace.load(query)
         default: "The query couldn’t be opened."
         }
     }

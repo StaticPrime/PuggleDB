@@ -5,7 +5,8 @@ import UniformTypeIdentifiers
 
 /// The Connection Manager: every saved connection, in folders, as a sheet on the main window. Connect, make, edit,
 /// duplicate and delete connections, arrange them in folders (drag a connection onto a folder), find them by name,
-/// server or tag, bring one in from a connection string, and import and export Redis connections.
+/// server or tag, bring one in from a connection string, and import and export Redis connections. SQL Server and Azure
+/// SQL Database connections have an editor of their own (`SQLServerConnectionEditorView`).
 @MainActor
 enum ConnectionManager {
     /// What the Connection Manager opens with.
@@ -69,6 +70,8 @@ final class ConnectionManagerState {
         case editor(ConnectionEditorState)
         case postgresEditor(PostgresConnectionEditorState)
         case redisEditor(RedisConnectionEditorState)
+        /// A SQL Server or Azure SQL Database connection's editor.
+        case sqlServerEditor(SQLServerConnectionEditorState)
     }
 
     let app: AppModel
@@ -131,6 +134,7 @@ final class ConnectionManagerState {
         case .editor(let editor): (editor.hasChanges, editor.draft.profile.name)
         case .postgresEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
         case .redisEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
+        case .sqlServerEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
         case .list, .chooseKind, .pasteOrManual: nil
         }
     }
@@ -145,15 +149,18 @@ final class ConnectionManagerState {
         case .redis:
             .redisEditor(RedisConnectionEditorState(app: app, draft: RedisConnectionDraft(saved: saved), isNew: false))
         case .sqlServer:
-            // SQL Server connections can’t be edited yet.
-            .list
+            .sqlServerEditor(SQLServerConnectionEditorState(app: app, draft: SQLServerConnectionDraft(saved: saved), isNew: false))
         }
     }
 
     /// A new connection's editor, filled in from a connection string: PostgreSQL's for a PostgreSQL string, Redis's for
-    /// a Redis one, MongoDB's otherwise. A string that can't be read leaves the editor blank.
+    /// a Redis one, SQL Server's for a SQL Server one (`sqlserver://` and `mssql://` links too), MongoDB's otherwise. A
+    /// string that can't be read leaves the editor blank. Nothing connects, and nothing is saved, until the person says.
     private func editorPage(forConnectionString text: String) -> Page {
         switch Self.kind(ofConnectionString: text) {
+        case .sqlServer?, .azureSQL?:
+            let draft = (try? SQLServerConnectionDraft(parsing: text, library: library)) ?? SQLServerConnectionDraft()
+            return .sqlServerEditor(SQLServerConnectionEditorState(app: app, draft: draft, isNew: true))
         case .postgreSQL?:
             let draft = (try? PostgresConnectionDraft(parsing: text, library: library)) ?? PostgresConnectionDraft()
             return .postgresEditor(PostgresConnectionEditorState(app: app, draft: draft, isNew: true))
@@ -345,11 +352,13 @@ final class ConnectionManagerState {
     }
 
     /// The kind of database a connection string is for, or nil when it isn't one: MongoDB's (`mongodb://`,
-    /// `mongodb+srv://`), Redis's (`redis://`, `rediss://`) or PostgreSQL's (a URI or key=value pairs). Redis's is
-    /// recognized before PostgreSQL's, whose key=value form a Redis URI with options would look like.
+    /// `mongodb+srv://`), Redis's (`redis://`, `rediss://`), SQL Server's (`Server=…;…` settings, `jdbc:sqlserver://`,
+    /// `sqlserver://`, `mssql://`) or PostgreSQL's (a URI or key=value pairs). Redis's and SQL Server's are recognized
+    /// before PostgreSQL's, whose key=value form they could look like.
     static func kind(ofConnectionString text: String) -> DatabaseKind? {
         if text.hasPrefix("mongodb://") || text.hasPrefix("mongodb+srv://") { return .mongoDB }
         if RedisConnectionString.looksLikeConnectionString(text) { return .redis }
+        if SQLServerConnectionDraft.looksLikeConnectionString(text) { return .sqlServer }
         if !text.isEmpty, PostgresConnectionString.looksLikeConnectionString(text) { return .postgreSQL }
         return nil
     }
@@ -408,6 +417,24 @@ final class ConnectionManagerState {
             } catch {
                 pasteProblem = problem(error)
             }
+        case .sqlServer, .azureSQL:
+            guard usesPastedString else {
+                page = .sqlServerEditor(SQLServerConnectionEditorState(app: app, draft: SQLServerConnectionDraft(kind: kind), isNew: true))
+                return
+            }
+            guard pastedKind == .sqlServer else {
+                pasteProblem = pastedKind.map { "That’s a \($0.displayName) connection string. To use it, go Back and choose \($0.displayName)." }
+                    ?? "That isn’t a SQL Server connection string: it has Server= or Data Source=, or starts with sqlserver://, mssql:// or jdbc:sqlserver://."
+                return
+            }
+            do {
+                var draft = try SQLServerConnectionDraft(parsing: text, library: library)
+                // The Azure SQL Database tile makes an Azure SQL Database connection, whatever the string's server.
+                if kind == .azureSQL { draft.profile.kind = .azureSQL }
+                page = .sqlServerEditor(SQLServerConnectionEditorState(app: app, draft: draft, isNew: true))
+            } catch {
+                pasteProblem = problem(error)
+            }
         case .redis:
             guard usesPastedString else {
                 page = .redisEditor(RedisConnectionEditorState(app: app, draft: RedisConnectionDraft(), isNew: true))
@@ -460,6 +487,8 @@ private struct ConnectionManagerView: View {
                 PostgresConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
             case .redisEditor(let editor):
                 RedisConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
+            case .sqlServerEditor(let editor):
+                SQLServerConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
             }
         }
     }
@@ -929,8 +958,8 @@ private struct ChooseKindPage: View {
     private func choose(_ kind: DatabaseKind) {
         guard kind.isSupported else { return }
         switch kind {
-        case .mongoDB, .postgreSQL, .redis: state.choosePasteOrManual(kind)
-        case .mySQL, .sqlite, .sqlServer, .azureSQL, .auroraMySQL: break
+        case .mongoDB, .postgreSQL, .redis, .sqlServer, .azureSQL: state.choosePasteOrManual(kind)
+        case .mySQL, .sqlite, .auroraMySQL: break
         }
     }
 }
@@ -998,7 +1027,8 @@ private struct KindTile: View {
 }
 
 /// Paste a connection string, or set the connection up by hand: for MongoDB a standard or SRV string, for PostgreSQL a
-/// URI or key=value pairs, for Redis a redis:// or rediss:// URI.
+/// URI or key=value pairs, for Redis a redis:// or rediss:// URI, for SQL Server and Azure SQL Database `Server=…`
+/// settings or a URL.
 private struct PasteOrManualPage: View {
     @Bindable var state: ConnectionManagerState
     let kind: DatabaseKind
@@ -1056,6 +1086,7 @@ private struct PasteOrManualPage: View {
         let forms = switch kind {
         case .postgreSQL: "a postgresql:// URI or key=value pairs"
         case .redis: "a redis:// or rediss:// URI"
+        case .sqlServer, .azureSQL: "Server=… settings, or a sqlserver:// or jdbc:sqlserver:// URL"
         default: "standard or SRV"
         }
         return "If you have a connection string (\(forms)), paste it here and PuggleDB fills in the connection’s settings for you."
@@ -1065,6 +1096,8 @@ private struct PasteOrManualPage: View {
         switch kind {
         case .postgreSQL: "postgresql://user@db.example.com:5432/postgres"
         case .redis: "rediss://user@cache.example.com:6379/0"
+        case .sqlServer: "Server=db.example.com,1433;Database=shop;User Id=user;Encrypt=True"
+        case .azureSQL: "Server=tcp:shop.database.windows.net,1433;Database=shop;Encrypt=True"
         default: "mongodb+srv://user@cluster0.example.net/"
         }
     }

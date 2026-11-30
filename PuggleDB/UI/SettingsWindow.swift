@@ -182,6 +182,7 @@ private struct ResultsSettings: View {
                 Text("Production Redis connections always ask, and development ones never do.")
                     .font(.db(11.5)).foregroundStyle(.secondary)
             }
+            SQLServerResultsSettings(settings: settings)
         }
         .formStyle(.grouped)
         .frame(width: 520)
@@ -226,6 +227,7 @@ private struct QuerySettings: View {
                 Text("When a command takes longer, PuggleDB stops waiting and closes the Workbench’s connection to the server, which may still finish the command.")
                     .font(.db(11.5)).foregroundStyle(.secondary)
             }
+            SQLServerQuerySettings(settings: settings)
         }
         .formStyle(.grouped)
         .frame(width: 520)

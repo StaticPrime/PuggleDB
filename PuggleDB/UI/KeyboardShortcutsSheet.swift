@@ -35,6 +35,22 @@ enum KeyboardShortcutsSheet {
             ("Add Row / Duplicate Row", "⌘D / ⇧⌘D"), ("Delete Rows", "Delete"), ("Submit Changes", "⇧⌘S"),
             ("Table View / Record View", "⌥⌘2 / ⌥⌘4"),
         ]),
+        ("SQL Server windows", [
+            ("New console on the selected database", "⌥⌘N"), ("Open a script file in a new console", "⇧⌘O"),
+            ("Open the selected table", "Return or ⌘T"), ("Show or hide the inspector", "⌃⌘I"), ("Server Status", "⌥⌘S"),
+            ("Import / Export", "⇧⌘I / ⇧⌘X"), ("Disconnect", "⌃⌥D"),
+        ]),
+        ("SQL Server consoles", [
+            ("Run the selection, or the statement at the cursor", "⌘↩"), ("Run the batch at the cursor", "⌃⌘↩"),
+            ("Run All, batch by batch", "⇧⌘↩"), ("Stop", "⌘."), ("Show Estimated Plan / Show Actual Plan", "⇧⌘E / ⌥⇧⌘E"),
+            ("Check Syntax", "⌥⌘K"), ("Specify a template’s values", "⇧⌘M"), ("Format SQL", "⌥⇧⌘F"), ("Comment or uncomment lines", "⌥⌘/"),
+            ("Commit / roll back the transaction", "⌥⌘↩ / ⌥⌘."), ("Results as a grid / as text", "⌃⌘1 / ⌃⌘2"),
+            ("Show or hide the results", "⇧⌘R"), ("Completions", "⌃Space or Esc"),
+        ]),
+        ("SQL Server tables", [
+            ("Run the query", "⌘↩, or Return in the filter bar"), ("Add Row / Duplicate Row", "⌘D / ⇧⌘D"), ("Submit Changes", "⇧⌘S"),
+            ("Table View / Record View", "⌥⌘2 / ⌥⌘4"), ("Show or hide the Visual Query Builder", "⌘B"),
+        ]),
         ("Redis windows", [
             ("Open the Browser on the selected database", "⌥⌘B"), ("New Workbench", "⌥⌘N"), ("Search Indexes", "⇧⌘F"),
             ("Open the selected database or index (in the sidebar)", "Return or double-click"), ("Show or hide the CLI", "⌥⌘L"),

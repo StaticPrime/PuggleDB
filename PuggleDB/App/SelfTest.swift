@@ -52,8 +52,8 @@ enum SelfTest {
         }
         let workspace = controller.workspace
         check("the window opens with nothing connected", workspace.connections.isEmpty && workspace.tabs.isEmpty)
-        check("the sample connections are listed", app.library.connections.count == 5 && app.library.connections.last?.kind == .redis
-              && app.library.connections.dropLast().last?.kind == .postgreSQL)
+        check("the sample connections are listed", app.library.connections.count == 6 && app.library.connections.last?.kind == .sqlServer
+              && app.library.connections.dropLast().last?.kind == .redis && app.library.connections.dropLast(2).last?.kind == .postgreSQL)
 
         // MARK: Connecting and browsing
         guard let saved = app.library.connections.first else { return }
@@ -513,8 +513,9 @@ enum SelfTest {
         // MARK: New Connection's kinds of database
         let missingLogos = DatabaseKind.allCases.filter { (NSImage(named: $0.logoName)?.size.width ?? 0) <= 0 }
         check("every kind of database has its logo", missingLogos.isEmpty, missingLogos.map(\.displayName).joined(separator: ", "))
-        check("New Connection offers MongoDB, PostgreSQL and Redis first, then the databases still to come",
-              DatabaseKind.offered.prefix(3) == [.mongoDB, .postgreSQL, .redis] && DatabaseKind.offered.dropFirst(3).allSatisfy { !$0.isSupported },
+        check("New Connection offers MongoDB first, then Azure SQL Database, Microsoft SQL Server, PostgreSQL and Redis, then the databases still to come",
+              DatabaseKind.offered.prefix(5) == [.mongoDB, .azureSQL, .sqlServer, .postgreSQL, .redis]
+                  && DatabaseKind.offered.dropFirst(5).allSatisfy { !$0.isSupported },
               DatabaseKind.offered.map(\.displayName).joined(separator: ", "))
         if let window = controller.window {
             ConnectionManager.show(app: app, over: window, startingWith: .newConnection)

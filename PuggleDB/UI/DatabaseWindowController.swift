@@ -4,7 +4,8 @@ import PuggleDBKit
 /// A window for one kind of database: its connections in the sidebar, their tabs beside it, under a unified toolbar.
 /// Each window has connections and tabs of its own; `AppModel` keeps the open ones (`AppModel.windows`) and decides
 /// which one a new connection goes to (see `WindowRouting`). MongoDB's is `MainWindowController`, PostgreSQL's
-/// `PostgresWindowController` and Redis's `RedisWindowController`.
+/// `PostgresWindowController`, Redis's `RedisWindowController`, and SQL Server's (Azure SQL Database's too)
+/// `SQLServerWindowController`, a `RelationalWindowController`.
 ///
 /// Menu commands reach the key window's controller through the responder chain: the ones every kind has (the
 /// Connection Manager, New Connection, Operations, Tasks, Saved Queries…) are here, the rest in each kind's controller,
@@ -79,13 +80,14 @@ class DatabaseWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// The name the first window of each kind keeps its frame under: "PuggleDBMainWindow" for MongoDB, as it always
-    /// was, "PuggleDBPostgresWindow" for PostgreSQL and "PuggleDBRedisWindow" for Redis. The others cascade from the
-    /// window they came from.
+    /// was, "PuggleDBPostgresWindow" for PostgreSQL, "PuggleDBRedisWindow" for Redis and "PuggleDBSQLServerWindow" for
+    /// SQL Server (and Azure SQL Database). The others cascade from the window they came from.
     static func frameAutosaveName(for kind: DatabaseKind) -> String {
         switch kind {
         case .postgreSQL: "PuggleDBPostgresWindow"
         case .redis: "PuggleDBRedisWindow"
-        case .mongoDB, .mySQL, .sqlite, .sqlServer, .azureSQL, .auroraMySQL: "PuggleDBMainWindow"
+        case .sqlServer, .azureSQL: "PuggleDBSQLServerWindow"
+        case .mongoDB, .mySQL, .sqlite, .auroraMySQL: "PuggleDBMainWindow"
         }
     }
 

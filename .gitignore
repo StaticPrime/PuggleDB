@@ -12,8 +12,9 @@ xcuserdata/
 # macOS
 .DS_Store
 
-# This Mac's signing for debug builds (see Config/Debug.xcconfig)
+# This Mac's signing for debug builds and its sign-in client ID (see Config/Debug.xcconfig)
 Config/Signing.xcconfig
+Config/Secrets.xcconfig
 
 # MongoDB's BSON corpus, downloaded by Tools/fetch-bson-corpus.sh (its license differs from the GPL)
 Packages/PuggleDBKit/Tests/PuggleDBKitTests/Fixtures/bson-corpus/
