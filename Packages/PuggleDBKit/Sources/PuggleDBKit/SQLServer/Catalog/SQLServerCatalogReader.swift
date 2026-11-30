@@ -32,6 +32,7 @@ public struct SQLServerCatalogReader: RelationalCatalogReader {
 
     // MARK: Schemas and objects
 
+    /// Every schema in name order with its owner and description; the system’s and the fixed roles’ are marked.
     public func schemas(in database: String, session: any RelationalSession) async throws -> [RelationalSchema] {
         try await session.query(SQLServerCatalogSQL.schemas, in: database).catalogRows.map { row in
             let name = try row.text("name")
@@ -49,6 +50,8 @@ public struct SQLServerCatalogReader: RelationalCatalogReader {
         return fixed.contains(name.lowercased())
     }
 
+    /// A schema’s tables (external ones too), views, synonyms and sequences in name order, with their traits, row
+    /// estimates, reserved sizes and descriptions. System schemas list the system’s views.
     public func objects(in schema: String, database: String, session: any RelationalSession) async throws -> [RelationalObject] {
         let features = await SQLServerCatalogFeatures.of(session, in: database)
         let options = SQLServerCatalogSQL.ObjectOptions(filter: "s.name = @schema", sizes: true)
@@ -58,6 +61,7 @@ public struct SQLServerCatalogReader: RelationalCatalogReader {
         }
     }
 
+    /// Every table, view, synonym and sequence in the database, the system’s included, schema by schema, without sizes.
     public func allObjects(in database: String, session: any RelationalSession) async throws -> [RelationalObject] {
         let features = await SQLServerCatalogFeatures.of(session, in: database)
         let sql = SQLServerCatalogSQL.objects(SQLServerCatalogSQL.ObjectOptions(), features: features)
@@ -111,6 +115,7 @@ public struct SQLServerCatalogReader: RelationalCatalogReader {
 
     // MARK: Columns
 
+    /// An object’s columns in order (a synonym’s are its object’s). Graph tables’ internal columns are left out.
     public func columns(of object: RelationalObjectRef, session: any RelationalSession) async throws -> [RelationalColumnInfo] {
         try await columnsWithFacts(of: object, session: session).map(\.column)
     }
@@ -129,6 +134,7 @@ public struct SQLServerCatalogReader: RelationalCatalogReader {
         return try results[1].catalogRows.map { try Self.column($0, database: object.database) }
     }
 
+    /// The columns of a schema’s tables, external tables and views, by object name.
     public func columnsByObject(in schema: String, database: String, session: any RelationalSession) async throws -> [String: [RelationalColumnInfo]] {
         let features = await SQLServerCatalogFeatures.of(session, in: database)
         let sql = SQLServerCatalogSQL.columns(filter: "o.schema_id = SCHEMA_ID(@schema) AND o.type IN ('U', 'ET', 'V')", features: features)
@@ -194,6 +200,8 @@ public struct SQLServerCatalogReader: RelationalCatalogReader {
 
     // MARK: Details
 
+    /// The object’s columns, keys and constraints with their T-SQL, indexes with the statements that make them,
+    /// triggers, the foreign keys that point at it, sizes and storage facts (`properties`), read in one batch.
     public func details(of object: RelationalObjectRef, session: any RelationalSession) async throws -> RelationalTableDetails {
         try await sqlServerDetails(of: object, session: session).details
     }
@@ -209,6 +217,7 @@ public struct SQLServerCatalogReader: RelationalCatalogReader {
 
     // MARK: Counting
 
+    /// `COUNT_BIG(*)` of the object, cancelled as a timeout after `timeout`.
     public func exactRowCount(of object: RelationalObjectRef, session: any RelationalSession, timeout: Duration) async throws -> Int64 {
         let results = try await session.execute(SQLServerCatalogSQL.exactCount(object), parameters: [], in: object.database,
                                                 options: RelationalExecuteOptions(timeout: timeout))

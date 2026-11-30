@@ -4,10 +4,12 @@ import Foundation
 /// and refresh its nodes when they differ. Counts catch drops (which don’t move any `modify_date`); the latest change
 /// catches creations, renames and changes.
 public struct SQLServerCatalogStamp: Hashable, Sendable, Codable {
+    /// The database it’s for.
     public var database: String
     /// Schema-scoped objects, and when the latest of them changed (the server’s text).
     public var objects: Int64
     public var lastModified: String?
+    /// Schemas.
     public var schemas: Int64
     /// Users and roles, and when the latest of them changed.
     public var principals: Int64
@@ -30,9 +32,11 @@ public struct SQLServerCatalogStamp: Hashable, Sendable, Codable {
 /// The server-level counterpart of `SQLServerCatalogStamp`: databases (made, dropped, or changing state or access)
 /// and logins.
 public struct SQLServerServerStamp: Hashable, Sendable, Codable {
+    /// Databases on the server.
     public var databases: Int64
     /// A checksum of every database’s name, state, user access, read-only and standby settings.
     public var databaseStates: Int64
+    /// When the newest database was made.
     public var lastCreated: String?
     /// Logins and server roles, and when the latest of them changed; nil when the server wouldn’t say.
     public var logins: Int64?

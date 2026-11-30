@@ -35,6 +35,7 @@ public struct SQLServerDependency: Hashable, Sendable {
     public var name: String
     /// What kind of object it is, in words: “Table”, “View”, “Stored procedure”; empty when unknown.
     public var objectType: String
+    /// How it depends.
     public var kind: Kind
     /// The columns the reference names, when the server knows them.
     public var columns: [String]
@@ -55,7 +56,9 @@ public struct SQLServerDependency: Hashable, Sendable {
 
 /// A dependency with the dependencies it has in turn, for the transitive tree.
 public struct SQLServerDependencyNode: Hashable, Sendable {
+    /// The dependency itself.
     public var dependency: SQLServerDependency
+    /// Its own dependencies in the same direction; empty at the tree’s depth limit and for repeats.
     public var children: [SQLServerDependencyNode]
     /// Already shown higher up the tree (a cycle, or an object reached two ways): its children aren’t repeated.
     public var isRepeated: Bool

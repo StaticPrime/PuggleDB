@@ -150,6 +150,7 @@ extension RelationalResult {
 /// A catalog problem in a sentence: an encrypted module, an object PuggleDB can’t write out, a folder the server
 /// wouldn’t list.
 public struct SQLServerCatalogError: LocalizedError, Hashable, Sendable {
+    /// The sentence.
     public var message: String
 
     public init(_ message: String) {

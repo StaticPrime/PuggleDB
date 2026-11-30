@@ -43,6 +43,7 @@ public struct SQLServerExplorerFilter: Hashable, Sendable, Codable {
 
     /// Text the names are matched against, ignoring case as the database’s collation does; empty matches every name.
     public var name: String
+    /// How `name` is compared.
     public var nameMatch: Match
     /// Only objects in this schema.
     public var schema: String?
@@ -91,10 +92,12 @@ public struct SQLServerExplorerTree: RelationalExplorerTree {
     /// How the tree is drawn; nil takes them from the session’s profile.
     public var options: SQLServerExplorerOptions?
 
+    /// The tree for a server, drawn as the session’s profile asks.
     public init(server: SQLServerServerInfo?) {
         self.server = server
     }
 
+    /// The tree for a server, drawn with `options` (nil: as the session’s profile asks).
     public init(server: SQLServerServerInfo?, options: SQLServerExplorerOptions?) {
         self.server = server
         self.options = options
@@ -110,10 +113,13 @@ public struct SQLServerExplorerTree: RelationalExplorerTree {
 
     // MARK: Reading
 
+    /// Databases and Security, and where the server has them Server Objects, Always On (dimmed until it’s enabled),
+    /// Management and SQL Server Agent (badged when its procedures are off or it isn’t running).
     public func roots(session: any RelationalSession) async throws -> [RelationalExplorerNode] {
         try await serverRoots(context(session))
     }
 
+    /// A node’s children, read in one query (or batch) on the node’s database.
     public func children(of node: RelationalExplorerNode, session: any RelationalSession) async throws -> [RelationalExplorerNode] {
         try await children(of: node, filter: nil, session: session)
     }
@@ -128,6 +134,8 @@ public struct SQLServerExplorerTree: RelationalExplorerTree {
         return try await children(of: node, kind: kind, filter: filter, context: context)
     }
 
+    /// Objects, columns, schemas, users, roles and logins whose names contain `text` (`*` and `%` stand for any run),
+    /// in every database the tree shows, with the ids the tree gives them.
     public func search(_ text: String, session: any RelationalSession, limit: Int) async throws -> [RelationalExplorerNode] {
         try await search(text, limit: limit, context: context(session))
     }

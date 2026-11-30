@@ -20,6 +20,7 @@ public struct SQLServerParameterInfo: Hashable, Sendable, Codable {
     public var typeName: String
     /// The base type, as the server sends values of it.
     public var type: RelationalColumnType
+    /// How it passes its value.
     public var direction: Direction
     /// The default as written (`NULL`, `N'%'`); nil when the parameter has none (it must be given).
     public var defaultValue: String?
@@ -52,6 +53,8 @@ public struct SQLServerParameterInfo: Hashable, Sendable, Codable {
 }
 
 extension SQLServerCatalogReader {
+    /// A schema’s procedures, functions and aggregates by name, their arguments written with defaults (read from a
+    /// T-SQL module’s text, or a CLR module’s catalog), OUTPUT and READONLY, and what each returns.
     public func routines(in schema: String, database: String, session: any RelationalSession) async throws -> [RelationalRoutine] {
         try await routinesWithParameters(filter: "s.name = @schema", parameters: [SQLServerCatalogText.name("@schema", schema)], database: database,
                                          session: session).map(\.routine)

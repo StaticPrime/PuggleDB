@@ -66,6 +66,7 @@ public struct SQLServerColumnFacts: Hashable, Sendable, Codable {
         }
     }
 
+    /// The column’s name.
     public var name: String
     /// The alias or CLR type the column was declared with, schema-qualified (“dbo.Phone”), or `sysname`; nil for a
     /// plain system type. `RelationalColumnInfo.type` holds the base type, as result sets describe the column.
@@ -130,12 +131,14 @@ public struct SQLServerColumnFacts: Hashable, Sendable, Codable {
 
 /// What SQL Server says about an index beyond `RelationalIndex`: its options, storage and kind-specific settings.
 public struct SQLServerIndexFacts: Hashable, Sendable, Codable {
+    /// The index’s name.
     public var name: String
     /// `sys.indexes.type`: 1 clustered, 2 nonclustered, 3 XML, 4 spatial, 5 clustered columnstore, 6 nonclustered
     /// columnstore, 7 hash, 8 vector, 9 JSON.
     public var type: Int
     /// The fill factor (1–100); nil for the server’s default (0).
     public var fillFactor: Int?
+    /// PAD_INDEX, IGNORE_DUP_KEY, ALLOW_ROW_LOCKS, ALLOW_PAGE_LOCKS and OPTIMIZE_FOR_SEQUENTIAL_KEY.
     public var isPadded: Bool
     public var ignoresDuplicateKeys: Bool
     public var allowsRowLocks: Bool
@@ -196,6 +199,7 @@ public struct SQLServerIndexFacts: Hashable, Sendable, Codable {
 public struct SQLServerEdgeConstraint: Hashable, Sendable, Codable {
     /// One allowed connection: edges from a node in `from` to a node in `to`.
     public struct Clause: Hashable, Sendable, Codable {
+        /// The node tables an edge may start and end at.
         public var from: RelationalObjectRef
         public var to: RelationalObjectRef
 
@@ -205,10 +209,12 @@ public struct SQLServerEdgeConstraint: Hashable, Sendable, Codable {
         }
     }
 
+    /// The constraint’s name, and the connections it allows.
     public var name: String
     public var clauses: [Clause]
     /// What happens to edges when a node they connect is deleted: NO ACTION or CASCADE.
     public var onDelete: RelationalConstraint.Action
+    /// Checked on writes, known to hold for every row, and its description.
     public var isEnabled: Bool
     public var isTrusted: Bool
     public var comment: String?
@@ -234,6 +240,7 @@ public struct SQLServerEdgeConstraint: Hashable, Sendable, Codable {
 /// SQL Server’s whole picture of a table or view: the shared details, with what SQL Server adds about its columns,
 /// indexes, storage, system versioning, ledger, graph, external data and change tracking.
 public struct SQLServerTableDetails: Hashable, Sendable {
+    /// What every kind’s details have.
     public var details: RelationalTableDetails
     /// Each column’s facts, in the order of `details.columns`.
     public var columns: [SQLServerColumnFacts]

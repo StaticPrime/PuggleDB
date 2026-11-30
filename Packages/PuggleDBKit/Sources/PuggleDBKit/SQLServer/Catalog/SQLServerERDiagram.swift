@@ -6,9 +6,12 @@ import Foundation
 public struct SQLServerERDiagram: Hashable, Sendable {
     /// A column as a diagram shows it.
     public struct Column: Hashable, Sendable, Codable, Identifiable {
+        /// The column’s name.
         public var name: String
         /// The type as it was declared (“nvarchar(40)”, “dbo.Phone”).
         public var typeName: String
+        /// It may be NULL, is part of the primary key, of a foreign key, an identity, or computed: what its row in the
+        /// drawing marks.
         public var isNullable: Bool
         public var isPrimaryKey: Bool
         public var isForeignKey: Bool
@@ -31,11 +34,13 @@ public struct SQLServerERDiagram: Hashable, Sendable {
 
     /// A table as a diagram shows it.
     public struct Table: Hashable, Sendable, Identifiable {
+        /// The table, its traits (temporal, ledger, graph, memory-optimized…) and its columns in order.
         public var ref: RelationalObjectRef
         public var traits: RelationalObjectTraits
         public var columns: [Column]
         /// The server’s row estimate; -1 when it has none.
         public var estimatedRows: Int64
+        /// Its description (MS_Description).
         public var comment: String?
         /// Brought in only because a table in the diagram’s scope has a foreign key to or from it.
         public var isNeighbor: Bool
@@ -65,6 +70,7 @@ public struct SQLServerERDiagram: Hashable, Sendable {
 
     /// A foreign key drawn as a line from the referencing table to the referenced one.
     public struct Relationship: Hashable, Sendable, Identifiable {
+        /// The foreign key’s name.
         public var name: String
         /// The referencing table and its columns.
         public var from: RelationalObjectRef
@@ -81,6 +87,7 @@ public struct SQLServerERDiagram: Hashable, Sendable {
         public var isEnforced: Bool
         /// Known to hold for every row (WITH CHECK).
         public var isTrusted: Bool
+        /// What deleting or changing a referenced row does to the referencing ones.
         public var onDelete: RelationalConstraint.Action
         public var onUpdate: RelationalConstraint.Action
 
@@ -115,6 +122,7 @@ public struct SQLServerERDiagram: Hashable, Sendable {
         case tables([RelationalObjectRef], includingNeighbors: Bool)
     }
 
+    /// The database the diagram is of.
     public var database: String
     /// In schema and name order.
     public var tables: [Table]
@@ -272,9 +280,12 @@ public struct SQLServerERDiagram: Hashable, Sendable {
 /// A diagram another tool saved in the database (`dbo.sysdiagrams`), listed by name so people know it’s there.
 /// PuggleDB doesn’t open or change these.
 public struct SQLServerSavedDiagram: Hashable, Sendable, Codable, Identifiable {
+    /// `dbo.sysdiagrams.diagram_id`.
     public var id: Int
     public var name: String
+    /// The user it belongs to.
     public var owner: String
+    /// The format version the other tool saved it in.
     public var version: Int?
 
     public init(id: Int, name: String, owner: String = "", version: Int? = nil) {

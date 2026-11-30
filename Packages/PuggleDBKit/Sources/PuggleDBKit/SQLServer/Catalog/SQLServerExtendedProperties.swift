@@ -3,6 +3,7 @@ import Foundation
 /// An extended property: a name and a value kept with a database, schema, object, column or other securable.
 /// `MS_Description` is the one PuggleDB shows as a comment.
 public struct SQLServerExtendedProperty: Hashable, Sendable, Codable, Identifiable {
+    /// The property’s name: `MS_Description`, or any other.
     public var name: String
     /// The value as text; nil for NULL.
     public var value: String?

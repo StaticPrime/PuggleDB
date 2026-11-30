@@ -12,11 +12,13 @@ public struct SQLServerStatistic: Hashable, Sendable, Codable, Identifiable {
         case user
     }
 
+    /// The statistic’s name: an index’s, `_WA_Sys_…` for the server’s own, or the user’s.
     public var name: String
     /// `sys.stats.stats_id`.
     public var statsID: Int
     /// Its columns, in order.
     public var columns: [String]
+    /// Who made it.
     public var origin: Origin
     /// A filtered statistic’s WHERE, without the word.
     public var filter: String?
@@ -105,6 +107,7 @@ public struct SQLServerDensity: Hashable, Sendable, Codable {
 
 /// A statistic with its histogram and density vector, for the inspector.
 public struct SQLServerStatisticDetails: Hashable, Sendable {
+    /// The statistic, and its histogram’s steps in order (up to 200).
     public var statistic: SQLServerStatistic
     public var histogram: [SQLServerHistogramStep]
     /// Nil when it couldn’t be read (it needs DBCC SHOW_STATISTICS, which a read-only connection doesn’t send); `note`
