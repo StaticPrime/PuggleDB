@@ -27,11 +27,11 @@ enum DebugLaunchOptions {
     /// A self-test or a snapshot: no Connection Manager at launch, no splash.
     static var isAutomated: Bool {
         defaults.bool(forKey: "DBSelfTest") || defaults.bool(forKey: "DBSelfTestPostgres") || defaults.bool(forKey: "DBSelfTestRedis")
-            || defaults.string(forKey: "DBSnapshot") != nil
+            || defaults.bool(forKey: "DBSelfTestSQLServer") || defaults.string(forKey: "DBSnapshot") != nil
     }
 
-    /// `-DBWindowKind postgresql` (or `mongodb`, or `redis`): the kind of window PuggleDB opens with, whatever was used
-    /// last.
+    /// `-DBWindowKind postgresql` (or `mongodb`, `redis` or `sqlserver`): the kind of window PuggleDB opens with,
+    /// whatever was used last.
     static var windowKind: DatabaseKind? {
         defaults.string(forKey: "DBWindowKind").flatMap { DatabaseKind(rawValue: $0.lowercased()) }
     }
@@ -68,6 +68,35 @@ enum DebugLaunchOptions {
         return defaults.bool(forKey: "DBSelfTest") || (windowKind == .redis && defaults.string(forKey: "DBConnect") != nil)
     }
 
+    /// The sample SQL Server connection's port: 51433, or `-DBSQLServerPort` for a server of one's own (the SQL Server
+    /// self-test's).
+    static var sampleSQLServerPort: Int {
+        let port = defaults.integer(forKey: "DBSQLServerPort")
+        return port > 0 ? port : 51_433
+    }
+
+    /// The made-up SQL Server (`SampleSQLServer`) in place of PuggleDB's SQL Server client: for the main self-test, and
+    /// for a SQL Server window's sample connections (`-DBWindowKind sqlserver -DBConnect …`). Other sample runs, and the
+    /// SQL Server self-test, reach the sample SQL Server connection's server on this Mac.
+    static var usesSampleSQLServer: Bool {
+        // `-DBLiveSQLServer YES` keeps PuggleDB's SQL Server client, for screenshots against a real server (the sample
+        // connection's 127.0.0.1:51433, or `-DBSQLServerPort`'s, signing in as `-DBSQLServerUser` (sa) with
+        // `-DBSQLServerPassword`).
+        if defaults.bool(forKey: "DBLiveSQLServer") { return false }
+        return defaults.bool(forKey: "DBSelfTest") || (windowKind?.windowKind == .sqlServer && defaults.string(forKey: "DBConnect") != nil)
+    }
+
+    /// The sample SQL Server connection: "Pug Shop (SQL Server)" at 127.0.0.1:`sampleSQLServerPort`, database `pugshop`,
+    /// as `-DBSQLServerUser` (sa); an Azure SQL Database one with `-DBSQLServerAzure YES`. The made-up server answers it
+    /// whatever its settings; a real one needs `-DBSQLServerPassword`.
+    static var sampleSQLServerConnection: SavedConnection {
+        let user = defaults.string(forKey: "DBSQLServerUser").flatMap { $0.isEmpty ? nil : $0 } ?? "sa"
+        return SavedConnection(sqlServer: SQLServerProfile(id: SQLServerProfile.ID(UUID()), name: "Pug Shop (SQL Server)", color: .yellow,
+                                                           kind: defaults.bool(forKey: "DBSQLServerAzure") ? .azureSQL : .sqlServer, host: "127.0.0.1",
+                                                           port: sampleSQLServerPort, database: "pugshop", authentication: .sqlLogin(user: user),
+                                                           trustServerCertificate: true))
+    }
+
     /// A fresh folder for what sample runs keep (downloaded updates), so the real ones are never touched.
     static let sampleStorage = FileManager.default.temporaryDirectory
         .appendingPathComponent("PuggleDB Sample \(UUID().uuidString)", isDirectory: true)
@@ -81,8 +110,9 @@ enum DebugLaunchOptions {
     }()
 
     /// The sample connections, all to the in-memory sample server: one as it is, one read-only (as production should
-    /// be), and one in a folder; then one to PostgreSQL on this Mac (127.0.0.1:55432: a throwaway server in Docker, say)
-    /// and one to Redis on this Mac (127.0.0.1:56379, database 0).
+    /// be), and one in a folder; then one to PostgreSQL on this Mac (127.0.0.1:55432: a throwaway server in Docker, say),
+    /// one to Redis on this Mac (127.0.0.1:56379, database 0) and one to SQL Server on this Mac (127.0.0.1:51433,
+    /// `pugshop`).
     static func makeSampleAppModel() -> AppModel {
         // `-DBLiveURI mongodb://…`: one connection to a real server instead (a throwaway one in Docker, say), with the
         // sample settings and nothing saved.
@@ -115,12 +145,19 @@ enum DebugLaunchOptions {
                                                         username: "postgres")),
             SavedConnection(redis: RedisProfile(id: RedisProfile.ID(UUID()), name: "Pug Cache (Redis)", color: .orange,
                                                 hosts: [RedisHost(host: "127.0.0.1", port: sampleRedisPort)], database: 0)),
+            sampleSQLServerConnection,
         ])
-        return AppModel(store: nil, secrets: MemorySecretStore(), connector: connector, defaults: sampleDefaults, initialLibrary: library,
+        let secrets = MemorySecretStore()
+        // A real SQL Server's password (`-DBSQLServerPassword`), kept in memory only.
+        if let password = rawArgument("DBSQLServerPassword"), let sqlServer = library.connections.last {
+            Task { try? await secrets.setSecrets(ConnectionSecrets(password: password), for: sqlServer.id) }
+        }
+        return AppModel(store: nil, secrets: secrets, connector: connector, defaults: sampleDefaults, initialLibrary: library,
                         queries: sampleQueries(connection: library.connections[0]),
                         postgresConnector: usesSamplePostgres ? SamplePostgres.connector : nil,
                         postgresCatalog: usesSamplePostgres ? SamplePostgres.catalog : .live,
-                        redisConnector: usesSampleRedis ? SampleRedis.connector : nil)
+                        redisConnector: usesSampleRedis ? SampleRedis.connector : nil,
+                        relationalConnectors: usesSampleSQLServer ? [.sqlServer: SampleSQLServer.connector] : [:])
     }
 
     /// A few saved queries and some history on the sample connection, kept in memory only.
@@ -168,7 +205,8 @@ enum DebugLaunchOptions {
     /// `-DBStepInto items` steps the table into a field; `-DBExpand YES` opens the tree's first document;
     /// `-DBSelectRow 2` selects a document; `-DBExplain YES` runs Explain; `-DBManager YES` (or `new`, `paste`,
     /// `editor`, `edit`, `mongodb-paste`; for PostgreSQL `postgres-new`, `postgres-edit` (the sample connection),
-    /// `postgres-string` and `postgres-paste`; for Redis `redis-new`, `redis-edit` and `redis-paste`) shows the
+    /// `postgres-string` and `postgres-paste`; for Redis `redis-new`, `redis-edit` and `redis-paste`; for SQL Server
+    /// `sqlserver-new`, `azure-new`, `sqlserver-edit` (the sample connection), `sqlserver-paste` and `kinds`) shows the
     /// Connection Manager on a page; `-DBEditorTab authentication|tls|ssh|proxy|advanced` picks
     /// the editor's tab (`-DBEditorFill YES` fills in sample SSH and proxy settings, with `-DBEditorKey path` and `-DBEditorPassphrase` for a key,
     /// and in PostgreSQL's editor a second server, certificates and the advanced settings too; `-DBEditorAuth` picks PostgreSQL's sign-in method:
@@ -181,6 +219,8 @@ enum DebugLaunchOptions {
     /// `-DBField path`), `compare`, `profiler` or `tasks`. With `-DBWindowKind postgresql` the window is a PostgreSQL
     /// one, empty; `-DBConnect` connects it to the made-up sample server instead (see `connectSamplePostgres`). With
     /// `-DBWindowKind redis` it's a Redis one; `-DBConnect` connects it to the sample Redis (see `connectSampleRedis`).
+    /// With `-DBWindowKind sqlserver` it's a SQL Server one; `-DBConnect` connects it to the made-up SQL Server (see
+    /// `connectSampleSQLServer`).
     static func setUp(_ delegate: AppDelegate) {
         guard let app = delegate.app, let front = app.frontmostWindow, let window = front.window else { return }
         if let width = Double(defaults.string(forKey: "DBWindowWidth") ?? ""),
@@ -223,7 +263,23 @@ enum DebugLaunchOptions {
                 if let sample = app.library.connections.first(where: { $0.kind == .redis }) {
                     ConnectionManager.show(app: app, over: window, startingWith: .edit(sample.id))
                 }
+            case "kinds":
+                ConnectionManager.show(app: app, over: window, startingWith: .newConnection)
+            case "sqlserver-paste":
+                ConnectionManager.show(app: app, over: window)
+                ConnectionManager.shownState?.choosePasteOrManual(.sqlServer)
+            case "sqlserver-new", "azure-new":
+                ConnectionManager.show(app: app, over: window)
+                ConnectionManager.shownState?.page = .sqlServerEditor(SQLServerConnectionEditorState(
+                    app: app, draft: SQLServerConnectionDraft(kind: page == "azure-new" ? .azureSQL : .sqlServer), isNew: true))
+            case "sqlserver-edit", "sqlserver":
+                if let sample = app.library.connections.first(where: { $0.kind.windowKind == .sqlServer }) {
+                    ConnectionManager.show(app: app, over: window, startingWith: .edit(sample.id))
+                }
             default: ConnectionManager.show(app: app, over: window)
+            }
+            if case .sqlServerEditor(let editor)? = ConnectionManager.shownState?.page, defaults.bool(forKey: "DBTest") {
+                editor.test()
             }
             if case .redisEditor(let editor)? = ConnectionManager.shownState?.page, defaults.bool(forKey: "DBTest") {
                 editor.test()
@@ -262,6 +318,10 @@ enum DebugLaunchOptions {
         }
         if let redis = front as? RedisWindowController {
             connectSampleRedis(connect, in: redis, app: app)
+            return
+        }
+        if let sqlServer = front as? SQLServerWindowController {
+            connectSampleSQLServer(connect, in: sqlServer, app: app)
             return
         }
         guard let controller = front as? MainWindowController else { return }

@@ -6,7 +6,7 @@ import PuggleDBKit
 /// the rules carried out with real windows, MongoDB's and PostgreSQL's (against `SamplePostgres`, which runs no SQL):
 /// replacing an empty window, bringing an open connection forward, "Open in a new window", frames, closing a window,
 /// the PostgreSQL window's tabs and explorer, saved queries and which window answers which menu command; then the Redis
-/// window's (SelfTest+RedisShell.swift).
+/// window's (SelfTest+RedisShell.swift) and the SQL Server window's (SelfTest+SQLServerShell.swift).
 extension SelfTest {
     static func checkRouting() {
         typealias Window = WindowRouting.Window
@@ -59,6 +59,16 @@ extension SelfTest {
               route([emptyRedis], from: 0, .mongoDB) == .replaceThisWindow && route([emptyPostgres, redis], from: 0, .redis) == .replaceThisWindow)
         check("routing: Redis gets a new window when none of its kind is open", route([mongo, postgres], from: 1, .redis) == .newWindow
               && route([], from: nil, .redis) == .newWindow)
+        // Four kinds: Azure SQL Database connections go where SQL Server's do (`DatabaseKind.windowKind`).
+        let sqlServer = Window(kind: .sqlServer, isEmpty: false)
+        let emptySQLServer = Window(kind: .sqlServer, isEmpty: true)
+        let azure = DatabaseKind.azureSQL.windowKind
+        check("routing: with four kinds of window, SQL Server and Azure SQL Database connections go to the frontmost SQL Server window",
+              route([mongo, sqlServer], from: 0, .sqlServer) == .otherWindow(1) && route([redis, postgres, sqlServer], from: 0, azure) == .otherWindow(2)
+                  && route([sqlServer], from: 0, azure) == .thisWindow && route([emptySQLServer], from: 0, azure) == .thisWindow)
+        check("routing: SQL Server gets a new window when none of its kind is open, and an empty one of another kind is replaced",
+              route([mongo, postgres, redis], from: 1, azure) == .newWindow && route([emptyRedis], from: 0, .sqlServer) == .replaceThisWindow
+                  && route([emptySQLServer, mongo], from: 0, .mongoDB) == .replaceThisWindow)
     }
 
     static func checkWindows(app: AppModel, launchWindow: MainWindowController) async {
@@ -270,6 +280,10 @@ extension SelfTest {
         await checkRedisModuleTypesOnSample(app: app, from: mongoWindow)
         mongoWindow.bringForward()
         await checkRedisBrowserSample(app: app, from: mongoWindow)
+
+        // MARK: SQL Server windows
+        mongoWindow.bringForward()
+        await checkSQLServerShell(app: app, from: mongoWindow)
     }
 
     /// Whether a menu item for `action` would be enabled with `window` key: something up its responder chain (or its

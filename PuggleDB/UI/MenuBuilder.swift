@@ -1,13 +1,15 @@
 import AppKit
 import PuggleDBKit
 
-/// Builds the menu bar: PuggleDB, File, Edit, View, Connection, Collection, Document, Query, Window and Help.
+/// Builds the menu bar: PuggleDB, File, Edit, View, Connection, Collection, Document, Query, Tools, Window and Help.
 /// Commands travel the responder chain: the results views answer the editing ones (Copy Value, Delete…), and the key
 /// window answers the rest, acting on the selected tab or what its sidebar has selected. A MongoDB window
-/// (`MainWindowController`), a PostgreSQL one (`PostgresWindowController`) and a Redis one (`RedisWindowController`)
-/// answer the commands they share under the same selectors (`DatabaseWindowController` has the ones every window has),
-/// so one item serves every kind; the menu bar follows the window in front (`follow`), hiding the other kinds' commands
-/// and naming the rest in its words (a Redis window's Collection and Document menus are its Key and Value menus).
+/// (`MainWindowController`), a PostgreSQL one (`PostgresWindowController`), a Redis one (`RedisWindowController`) and
+/// a SQL Server one (`SQLServerWindowController`, a `RelationalWindowController`) answer the commands they share under
+/// the same selectors (`DatabaseWindowController` has the ones every window has), so one item serves every kind; the
+/// menu bar follows the window in front (`follow`), hiding the other kinds' commands and naming the rest in its words
+/// (a Redis window's Collection and Document menus are its Key and Value menus, a SQL window's its Table and Row menus).
+/// A SQL window's areas can add items of their own at the end of a menu (`RelationalWindowController.areaMenuItems`).
 ///
 /// Every key equivalent is the menu bar's only one: a hidden item still answers its key equivalent, so two items may
 /// never share one, even when they never show together.
@@ -15,6 +17,10 @@ enum MenuBuilder {
     typealias W = MainWindowController
     typealias P = PostgresWindowController
     typealias R = RedisWindowController
+    /// The SQL windows' shared commands (every SQL kind's window answers them).
+    typealias Q = RelationalWindowController
+    /// SQL Server's own commands.
+    typealias S = SQLServerWindowController
 
     static func item(_ title: String, _ action: Selector?, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command,
                      symbol: String? = nil) -> NSMenuItem {
@@ -24,14 +30,36 @@ enum MenuBuilder {
         return item
     }
 
+    /// The menus a SQL window's area can add items to, by their titles as built (a SQL window's Collection and Document
+    /// menus are its Table and Row menus).
+    enum TopMenu {
+        case file, edit, view, connection, collection, document, query, tools
+    }
+
+    /// A menu item a SQL window's area adds at the end of one of the menus, after a separator
+    /// (`RelationalWindowController.areaMenuItems`). Its key equivalent must be the menu bar's only one, too.
+    struct Extra {
+        let menu: TopMenu
+        let item: NSMenuItem
+    }
+
+    /// The items the SQL windows' areas add to a menu, after a separator (nothing when they add none): the shared areas'
+    /// once, then each kind's own areas'.
+    private static func areaItems(_ menu: TopMenu) -> [NSMenuItem] {
+        let items = (Q.sharedAreaMenuItems + S.kindMenuItems).filter { $0.menu == menu }.map(\.item)
+        return items.isEmpty ? [] : [.separator()] + items
+    }
+
     static func makeMainMenu() -> NSMenu {
         let main = NSMenu(title: "Main")
         let appItem = NSMenuItem()
         appItem.submenu = makeAppMenu()
         main.addItem(appItem)
         let menus: [(String, [NSMenuItem])] = [
-            ("File", fileItems()), ("Edit", editItems()), ("View", viewItems()), ("Connection", connectionItems()),
-            ("Collection", collectionItems()), ("Document", documentItems()), ("Query", queryItems()), ("Tools", redisToolItems()),
+            ("File", fileItems() + areaItems(.file)), ("Edit", editItems() + areaItems(.edit)), ("View", viewItems() + areaItems(.view)),
+            ("Connection", connectionItems() + areaItems(.connection)), ("Collection", collectionItems() + areaItems(.collection)),
+            ("Document", documentItems() + areaItems(.document)), ("Query", queryItems() + areaItems(.query)),
+            ("Tools", redisToolItems() + areaItems(.tools)),
         ]
         for (title, items) in menus {
             let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
@@ -98,6 +126,11 @@ enum MenuBuilder {
             item("Open Shell", #selector(W.openShell(_:)), "l"),
             item("Open SQL", #selector(W.openSQL(_:)), "l", [.command, .shift]),
             item("New Console", #selector(P.newConsole(_:)), "n", [.command, .option]),
+            // A SQL window's scripts and plans, as files.
+            item("Open Script…", #selector(Q.openScriptFile(_:)), "o", [.command, .shift]),
+            item("Save Script As…", #selector(Q.saveScriptFile(_:))),
+            item("Open Plan File…", #selector(Q.openPlanFile(_:))),
+            item("Save Plan As…", #selector(Q.savePlanFile(_:))),
             .separator(),
             item("Save Query…", #selector(W.saveQuery(_:)), "s"),
             item("Saved Queries…", #selector(W.showSavedQueries(_:)), "o"),
@@ -106,6 +139,7 @@ enum MenuBuilder {
             item("Export…", #selector(W.exportDocuments(_:)), "x", [.command, .shift]),
             item("Dump to SQL File…", #selector(P.dumpToSQLFile(_:))),
             item("Restore from SQL File…", #selector(P.restoreSQLFile(_:))),
+            item("Generate Scripts…", #selector(Q.generateScripts(_:))),
             // Redis's (Import… and Export… are its Import Keys… and Export Keys…).
             item("Upload Commands…", #selector(R.uploadCommands(_:))),
             item("Copy Keys To…", #selector(R.copyKeysTo(_:))),
@@ -160,6 +194,12 @@ enum MenuBuilder {
             .separator(),
             item("Show Visual Query Builder", #selector(W.toggleQueryBuilder(_:)), "b"),
             sidebar,
+            item("Show Inspector", #selector(Q.toggleInspector(_:)), "i", [.command, .control], symbol: "sidebar.right"),
+            // A SQL console's results.
+            .separator(),
+            item("Show Results as Grid", #selector(Q.showResultsAsGrid(_:)), "1", [.command, .control], symbol: "tablecells"),
+            item("Show Results as Text", #selector(Q.showResultsAsText(_:)), "2", [.command, .control], symbol: "text.alignleft"),
+            item("Hide Results", #selector(Q.toggleResultsPane(_:)), "r", [.command, .shift]),
             // A Redis window's drawer and inspector.
             .separator(),
             item("Show CLI", #selector(R.toggleCLI(_:)), "l", [.command, .option], symbol: RedisDrawerModel.Panel.cli.symbol),
@@ -197,18 +237,28 @@ enum MenuBuilder {
             item("New Schema…", #selector(P.newSchema(_:))),
             item("Drop Schema…", #selector(P.dropSchema(_:))),
             item("Flush Database…", #selector(R.flushDatabase(_:))),
+            // SQL Server's databases: their tasks, backups and restores.
+            sqlServerDatabaseTasksItem(),
+            .separator(),
+            item("Back Up Database…", #selector(S.backUpDatabase(_:))),
+            item("Restore Database…", #selector(S.restoreDatabase(_:))),
+            item("Backup History", #selector(S.showBackupHistory(_:))),
             .separator(),
             item("Server Status", #selector(W.showServerStatus(_:)), "s", [.command, .option]),
             item("Current Operations", #selector(W.showCurrentOperations(_:))),
             item("Server Activity", #selector(P.showServerActivity(_:))),
             item("Locks", #selector(P.showServerLocks(_:))),
             item("Server Settings", #selector(P.showServerSettings(_:))),
+            item("Database Properties", #selector(S.showDatabaseProperties(_:))),
             .separator(),
             item("Manage Users", #selector(W.manageUsers(_:))),
             item("Manage Roles", #selector(W.manageRoles(_:))),
+            item("Security", #selector(S.showSecurity(_:))),
+            item("Users and Roles", #selector(S.showDatabaseUsers(_:))),
             item("Privileges", #selector(P.showPrivileges(_:))),
             item("Database Statistics", #selector(W.showDatabaseStatistics(_:))),
             item("Table Health", #selector(P.showTableHealth(_:))),
+            item("Query Store", #selector(S.showQueryStore(_:))),
             // Redis's tools (Query Profiler is its Profiler).
             item("Database Analysis", #selector(R.showDatabaseAnalysis(_:)), symbol: RedisTab.Category.analysis.symbol),
             item("Slow Log", #selector(R.showSlowLog(_:)), symbol: RedisTab.Category.slowLog.symbol),
@@ -217,6 +267,16 @@ enum MenuBuilder {
             item("Clients", #selector(R.showClients(_:)), symbol: RedisTab.Category.clients.symbol),
             item("Server Configuration", #selector(R.showServerConfig(_:)), symbol: RedisTab.Category.serverConfig.symbol),
             item("Query Profiler", #selector(W.showQueryProfiler(_:))),
+            // SQL Server's other tools.
+            item("SQL Server Agent", #selector(S.showAgent(_:))),
+            item("Extended Events", #selector(S.showExtendedEvents(_:))),
+            item("Error Logs", #selector(S.showErrorLogs(_:))),
+            sqlServerReportsItem(),
+            .separator(),
+            item("Resource Governor", #selector(S.showResourceGovernor(_:))),
+            item("Always On", #selector(S.showAlwaysOn(_:))),
+            item("Linked Servers", #selector(S.showLinkedServers(_:))),
+            item("Azure Settings", #selector(S.showAzureSettings(_:))),
             .separator(),
             item("Add GridFS Bucket…", #selector(W.addGridFSBucket(_:))),
             item("Open GridFS Bucket", #selector(W.openGridFSBucket(_:))),
@@ -255,7 +315,79 @@ enum MenuBuilder {
             item("Rename Table…", #selector(P.renameTable(_:))),
             item("Truncate Table…", #selector(P.truncateTable(_:))),
             item("Drop Table…", #selector(P.dropTable(_:))),
-        ] + redisKeyItems()
+        ] + relationalObjectItems() + redisKeyItems()
+    }
+
+    /// A SQL window's other commands for the explorer's selected object: new objects of other kinds, its scripts, its
+    /// diagram and dependencies, its rows in a console, and SQL Server's maintenance.
+    private static func relationalObjectItems() -> [NSMenuItem] {
+        let newObject = NSMenuItem(title: "New Object", action: nil, keyEquivalent: "")
+        let kinds = NSMenu(title: "New Object")
+        for kind in Q.newObjectKinds {
+            let kindItem = item(kind.title, #selector(Q.newObject(_:)))
+            kindItem.representedObject = kind.id
+            kinds.addItem(kindItem)
+        }
+        newObject.submenu = kinds
+        let scriptAs = NSMenuItem(title: "Script As", action: nil, keyEquivalent: "")
+        let scripts = NSMenu(title: "Script As")
+        for (index, kind) in Q.scriptKinds.enumerated() {
+            let scriptItem = item(kind.displayName, #selector(Q.scriptAs(_:)))
+            scriptItem.tag = index
+            scripts.addItem(scriptItem)
+        }
+        scriptAs.submenu = scripts
+        return [
+            newObject,
+            .separator(),
+            scriptAs,
+            item("Show Diagram", #selector(Q.showDiagram(_:)), symbol: "point.3.connected.trianglepath.dotted"),
+            item("Show Dependencies", #selector(Q.showDependencies(_:))),
+            item("Copy Qualified Name", #selector(Q.copyQualifiedName(_:))),
+            .separator(),
+            item("Select Top Rows", #selector(Q.selectTopRows(_:))),
+            item("Modify in Console", #selector(Q.modifyInConsole(_:))),
+            item("Execute Procedure…", #selector(Q.executeProcedure(_:))),
+            .separator(),
+            item("Rebuild Indexes…", #selector(S.rebuildIndexes(_:))),
+            item("Update Statistics…", #selector(S.updateStatistics(_:))),
+        ]
+    }
+
+    /// Connection ▸ Database Tasks ▸ (a SQL Server window's): the selected database taken offline or online, detached,
+    /// attached, shrunk or checked.
+    private static func sqlServerDatabaseTasksItem() -> NSMenuItem {
+        let tasks = NSMenuItem(title: "Database Tasks", action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: "Database Tasks")
+        [
+            item("Take Offline", #selector(S.takeDatabaseOffline(_:))),
+            item("Bring Online", #selector(S.bringDatabaseOnline(_:))),
+            .separator(),
+            item("Detach…", #selector(S.detachDatabase(_:))),
+            item("Attach…", #selector(S.attachDatabase(_:))),
+            .separator(),
+            item("Shrink…", #selector(S.shrinkDatabase(_:))),
+            item("Check Integrity…", #selector(S.checkDatabaseIntegrity(_:))),
+        ].forEach(menu.addItem)
+        tasks.submenu = menu
+        return tasks
+    }
+
+    /// Connection ▸ Reports ▸ (a SQL Server window's): the standard reports, the server's then the database's
+    /// (`SQLServerWindowController.reportEntries`); each item's `representedObject` is the report's ID.
+    private static func sqlServerReportsItem() -> NSMenuItem {
+        let reports = NSMenuItem(title: "Reports", action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: "Reports")
+        var previousWasDatabase: Bool?
+        for entry in S.reportEntries {
+            if let previousWasDatabase, previousWasDatabase != entry.isDatabaseReport { menu.addItem(.separator()) }
+            previousWasDatabase = entry.isDatabaseReport
+            let reportItem = item(entry.title, #selector(S.showReport(_:)))
+            reportItem.representedObject = entry.id
+            menu.addItem(reportItem)
+        }
+        reports.submenu = menu
+        return reports
     }
 
     /// A Redis window's Key menu (its Collection menu): the selected Browser's keys.
@@ -300,7 +432,15 @@ enum MenuBuilder {
             item("Add Field to Query", #selector(ResultActions.addFieldToQuery(_:))),
             item("Add Field to Projection", #selector(ResultActions.addFieldToProjection(_:))),
             item("Add Field to Sort", #selector(ResultActions.addFieldToSort(_:))),
-        ] + postgresRowItems() + redisValueItems()
+        ] + postgresRowItems() + relationalRowItems() + redisValueItems()
+    }
+
+    /// A SQL window's Rows Referencing This ▸ (its own submenu, filled as it opens).
+    private static func relationalRowItems() -> [NSMenuItem] {
+        // Its action only lets the window say whether there's anything to list.
+        let referencing = NSMenuItem(title: "Rows Referencing This", action: #selector(Q.openRowsReferencing(_:)), keyEquivalent: "")
+        referencing.submenu = RelationalReferencingRowsMenu.makeMenu()
+        return [referencing]
     }
 
     /// A Redis window's Value menu (its Document menu) beyond the items it shares with MongoDB's (Add Element… is Insert
@@ -415,11 +555,17 @@ enum MenuBuilder {
         return [
             item("Run Query", #selector(W.runQuery(_:)), "\r"),
             item("Run Entire Script", #selector(W.runScript(_:)), "\r", [.command, .shift]),
+            item("Run Batch", #selector(Q.runBatch(_:)), "\r", [.command, .control]),
             item("Refresh", #selector(W.refreshSelected(_:)), "r"),
             item("Stop", #selector(W.stopQuery(_:)), "."),
             item("Count Documents", #selector(W.countDocuments(_:))),
             item("Explain", #selector(W.explainQuery(_:)), "e", [.command, .shift]),
             item("Explain Analyze", #selector(P.explainAnalyze(_:)), "e", [.command, .option, .shift]),
+            // A SQL console's plans and statistics.
+            item("Include Actual Plan", #selector(Q.toggleActualPlan(_:))),
+            item("Include Live Query Statistics", #selector(Q.toggleLiveQueryStatistics(_:))),
+            item("Include Client Statistics", #selector(Q.toggleClientStatistics(_:))),
+            item("Compare Plans…", #selector(Q.comparePlans(_:))),
             item("Show Query Code", #selector(W.showQueryCode(_:))),
             item("Clear Query", #selector(W.clearQuery(_:))),
             // A Redis Workbench's or Search's results.
@@ -431,6 +577,13 @@ enum MenuBuilder {
             .separator(),
             item("Format SQL", #selector(P.formatSQL(_:)), "f", [.command, .option, .shift]),
             item("Comment or Uncomment Lines", #selector(P.toggleComment(_:)), "/", [.command, .option]),
+            // A SQL console's editing help.
+            item("Check Syntax", #selector(Q.checkSyntax(_:)), "k", [.command, .option]),
+            item("Specify Values…", #selector(Q.specifyTemplateValues(_:)), "m", [.command, .shift]),
+            item("Insert Snippet…", #selector(Q.insertSnippet(_:))),
+            item("Script Commands", #selector(Q.toggleScriptCommands(_:))),
+            item("Session Options…", #selector(Q.showSessionOptions(_:))),
+            item("Refresh Completions", #selector(Q.refreshCompletions(_:))),
             .separator(),
             item("Commit Transaction", #selector(P.commitTransaction(_:)), "\r", [.command, .option]),
             item("Roll Back Transaction", #selector(P.rollbackTransaction(_:)), ".", [.command, .option]),
@@ -452,8 +605,8 @@ enum MenuBuilder {
 
 extension MenuBuilder {
     /// The commands each kind's views answer (rather than its window controller), up the responder chain: MongoDB's
-    /// results views answer the editing ones, a PostgreSQL grid answers Copy Value. A Redis window's controller answers
-    /// its own.
+    /// results views answer the editing ones, a PostgreSQL or SQL grid answers Copy Value. A Redis window's controller
+    /// answers its own.
     private static let viewActions: [DatabaseKind: Set<Selector>] = [
         .mongoDB: [
             #selector(ResultActions.copyValue(_:)), #selector(ResultActions.copyField(_:)), #selector(ResultActions.copyFieldPath(_:)),
@@ -465,11 +618,13 @@ extension MenuBuilder {
         ],
         .postgreSQL: [#selector(ResultActions.copyValue(_:))],
         .redis: [],
+        .sqlServer: [#selector(ResultActions.copyValue(_:))],
     ]
 
     /// Menus and commands named for MongoDB (their titles as built), and what the other kinds' windows call them: a
     /// PostgreSQL window as its explorer does (the Table and Row menus), a Redis window in its words (the Key and Value
-    /// menus, New Workbench, Add Element…).
+    /// menus, New Workbench, Add Element…), a SQL Server window as SQL Server does (Show Estimated Plan, Server
+    /// Properties, Run SQL File…).
     private static let names: [DatabaseKind: [String: String]] = [
         .postgreSQL: [
             "Collection": "Table", "Document": "Row", "Add Database…": "New Database…", "Add View…": "New View…",
@@ -481,10 +636,21 @@ extension MenuBuilder {
             "Tree View": "Show Keys as Tree", "Table View": "Show Keys as List", "Run Query": "Run", "Run Entire Script": "Run All",
             "Explain Analyze": "Profile", "Query Profiler": "Profiler",
         ],
+        .sqlServer: [
+            "Collection": "Table", "Document": "Row", "Add Database…": "New Database…", "Add View…": "New View…",
+            "Open Collection in New Tab": "Open Table in New Tab", "Insert Document…": "Add Row", "Count Documents": "Count Rows",
+            "Clear Query": "Clear Filter", "Run Query": "Run Statement", "Run Entire Script": "Run All", "Explain": "Show Estimated Plan",
+            "Explain Analyze": "Show Actual Plan", "Restore from SQL File…": "Run SQL File…", "Server Settings": "Server Properties",
+        ],
+    ]
+
+    /// Each kind of window, and the window controller class that answers its commands.
+    private static let windowClasses: [(kind: DatabaseKind, controller: AnyClass)] = [
+        (.mongoDB, W.self), (.postgreSQL, P.self), (.redis, R.self), (.sqlServer, S.self),
     ]
 
     /// The window kinds the menu bar can follow.
-    private static let windowKinds: Set<DatabaseKind> = [.mongoDB, .postgreSQL, .redis]
+    private static let windowKinds = Set(windowClasses.map(\.kind))
 
     /// The kind of database whose window in front the menu bar follows; nil until a window comes forward.
     @MainActor private static var followedKind: DatabaseKind?
@@ -508,11 +674,7 @@ extension MenuBuilder {
     /// The kinds of database whose windows answer a command: those whose window controllers have it, or whose views
     /// answer it. Empty for the app's own commands and the text views'.
     static func owners(of action: Selector) -> Set<DatabaseKind> {
-        var owners: Set<DatabaseKind> = []
-        if W.instancesRespond(to: action) || viewActions[.mongoDB]?.contains(action) == true { owners.insert(.mongoDB) }
-        if P.instancesRespond(to: action) || viewActions[.postgreSQL]?.contains(action) == true { owners.insert(.postgreSQL) }
-        if R.instancesRespond(to: action) || viewActions[.redis]?.contains(action) == true { owners.insert(.redis) }
-        return owners
+        Set(windowClasses.filter { $0.controller.instancesRespond(to: action) || viewActions[$0.kind]?.contains(action) == true }.map(\.kind))
     }
 
     /// Whether an item shows in a kind's windows: a command only some kinds answer is hidden in the others'. An item
@@ -537,8 +699,8 @@ extension MenuBuilder {
     }
 
     /// The menu bar for the kind of database in the window in front: the other kinds' commands are hidden (and a menu
-    /// with nothing left in it), and the menus and commands are named in its words (a PostgreSQL window's Table and Row
-    /// menus, a Redis window's Key and Value menus).
+    /// with nothing left in it), and the menus and commands are named in its words (a PostgreSQL or SQL Server window's
+    /// Table and Row menus, a Redis window's Key and Value menus).
     @MainActor static func follow(_ kind: DatabaseKind) {
         guard kind != followedKind, let main = NSApp.mainMenu else { return }
         followedKind = kind
