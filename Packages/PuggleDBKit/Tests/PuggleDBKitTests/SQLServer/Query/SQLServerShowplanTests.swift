@@ -25,19 +25,20 @@ struct SQLServerShowplanTests {
         #expect(abs((root.operatorCost ?? 0) - 0.0001) < 1e-9)
         let scan = root.children[0]
         #expect(scan.operation == "Clustered Index Scan" && scan.symbol == "clusteredIndexScan" && scan.object == "dbo.Orders" && scan.index == "PK_Orders")
+        #expect(scan.properties.first == RelationalPlanProperty(name: "Alias", value: "o") && !scan.properties.contains { $0.name == "Buffers" })
         #expect(scan.estimatedRows == 12.5 && scan.estimatedRowsRead == 1000 && scan.estimatedIO == 0.0127 && scan.estimatedExecutions == 1)
         let seek = root.children[1]
         #expect(seek.operation == "Clustered Index Seek" && seek.estimatedExecutions == 12.5 && seek.executionMode == "Row" && !seek.isParallel)
         #expect(seek.actualRows == nil && plan.nodes.count == 3)
     }
 
-    @Test("Tooltips get the object, seek keys, predicate and output written out: catches a seek shown without what it seeks")
+    @Test("Under each step go its seek keys, predicate and join columns written out, not its object or output: catches a seek shown without what it seeks")
     func summaries() throws {
         let root = try #require(try plan(SQLServerShowplanFixtures.writtenJoin).root)
         let scan = Dictionary(root.children[0].summary.map { ($0.name, $0.value) }, uniquingKeysWith: { first, _ in first })
-        #expect(scan["Object"] == "[shop].[dbo].[Orders].[PK_Orders] [o]")
-        #expect(scan["Predicate"] == "[shop].[dbo].[Orders].[total] as [o].[total]>[@p]")
-        #expect(scan["Output List"] == "[o].[id], [o].[customer_id]")
+        #expect(scan == ["Predicate": "[shop].[dbo].[Orders].[total] as [o].[total]>[@p]"])
+        let output = try #require(root.children[0].properties.first { $0.name == "Output List" })
+        #expect(output.value == "[o].[id], [o].[customer_id]")
         let seek = Dictionary(root.children[1].summary.map { ($0.name, $0.value) }, uniquingKeysWith: { first, _ in first })
         #expect(seek["Seek Predicates"] == "Seek Keys[1]: Prefix: [c].[id] = [shop].[dbo].[Orders].[customer_id] as [o].[customer_id]")
         #expect(Dictionary(root.summary.map { ($0.name, $0.value) }, uniquingKeysWith: { first, _ in first })["Outer References"] == "[o].[customer_id]")
@@ -48,7 +49,7 @@ struct SQLServerShowplanTests {
         let root = try #require(try plan(SQLServerShowplanFixtures.writtenJoin).root)
         let seek = root.children[1]
         let names = seek.properties.map(\.name)
-        #expect(names.prefix(3) == ["Estimated Operator Cost", "Estimated Executions", "Estimated Rows for All Executions"])
+        #expect(names.prefix(4) == ["Alias", "Estimated Operator Cost", "Estimated Executions", "Estimated Rows for All Executions"])
         #expect(names.contains("Physical Operation") && names.contains("Estimated Rows Per Execution") && names.contains("Scan Direction"))
         #expect(names.contains("Seek Predicates") && names.contains("Object") && names.contains("Output List"))
         let object = try #require(seek.properties.first { $0.name == "Object" })
@@ -56,6 +57,11 @@ struct SQLServerShowplanTests {
         #expect(seek.properties.first { $0.name == "Ordered" }?.value == "Yes")
         let statement = try plan(SQLServerShowplanFixtures.writtenJoin).statements[0]
         #expect(statement.properties.contains { $0.name == "SET Options" && $0.children.contains { $0.name == "ARITHABORT" && $0.value == "Yes" } })
+        // The cards the plan view shows on top, beside the ones its fields give, and no notes without anything to say.
+        #expect(statement.properties.first == RelationalPlanProperty(name: "Summary", children: [
+            RelationalPlanProperty(name: "Cardinality estimator", value: "160"), RelationalPlanProperty(name: "Optimization", value: "Full"),
+        ]))
+        #expect(!statement.properties.contains { $0.name == "Notes" })
         #expect(statement.properties.contains { $0.name == "Cardinality Estimation Model Version" && $0.value == "160" })
         #expect(statement.properties.contains { $0.name == "Optimizer Hardware Properties" })
     }
@@ -84,7 +90,7 @@ struct SQLServerShowplanTests {
         #expect(statement.properties.contains { $0.name == "Parameters" && $0.children.first?.value == "100.00" })
     }
 
-    @Test("An actual plan adds its threads up: rows, CPU and reads summed, elapsed time the longest thread’s: catches a parallel scan counted once per thread")
+    @Test("An actual plan adds its threads up, rows per execution and time of each step’s own: catches a parallel scan counted once per thread, or a join’s time counted twice")
     func actualPlan() throws {
         let plan = try plan(SQLServerShowplanFixtures.writtenParallelActual)
         #expect(plan.isActual)
@@ -92,16 +98,24 @@ struct SQLServerShowplanTests {
         #expect(statement.executionTime == 25 && statement.degreeOfParallelism == 2 && statement.memoryGrantKB == 1056)
         let gather = try #require(statement.root)
         #expect(gather.operation == "Parallelism (Gather Streams)" && gather.symbol == "parallelism" && gather.isParallel)
+        // Row mode reports each operator’s inputs' time with its own: 24 ms less the hash’s 22 is the gather’s own 2.
+        #expect(gather.actualRows == 2 && gather.actualExecutions == 1 && gather.actualTimeMs == 2)
         let hash = gather.children[0]
-        #expect(hash.operation == "Hash Match (Aggregate)" && hash.actualRows == 2 && hash.actualTimeMs == 22 && hash.actualCPUms == 37)
+        #expect(hash.operation == "Hash Match (Aggregate)" && hash.actualRows == 1 && hash.actualExecutions == 2)
+        #expect(hash.actualTimeMs == 10 && hash.actualCPUms == 17)
         #expect(hash.warnings.map(\.kind) == ["SpillToTempDb", "HashSpillDetails"])
         #expect(hash.warnings[0].message == "The operator spilled to tempdb at spill level 1, on 2 threads.")
         #expect(hash.warnings[1].message == "The hash wrote 128 pages to tempdb and read 96, with 1024 KB of memory granted and 1024 KB used.")
         let scan = hash.children[0]
-        #expect(scan.operation == "Table Scan" && scan.actualRows == 100_000 && scan.actualRowsRead == 100_000 && scan.actualExecutions == 2)
+        // Two threads ran the scan once each: 50,000 rows an execution, 100,000 in all.
+        #expect(scan.operation == "Table Scan" && scan.actualRows == 50_000 && scan.actualRowsRead == 50_000 && scan.actualExecutions == 2)
         #expect(scan.actualLogicalReads == 820 && scan.actualTimeMs == 12 && scan.actualCPUms == 20 && scan.executionMode == "Row")
-        let rows = try #require(scan.properties.first { $0.name == "Actual Rows" })
+        #expect(scan.properties.first == RelationalPlanProperty(name: "Buffers", value: "820 logical, 0 physical"))
+        let rows = try #require(scan.properties.first { $0.name == "Actual Rows for All Executions" })
         #expect(rows.value == "100000" && rows.children.map(\.name) == ["Thread 2", "Thread 1", "Thread 0"])
+        let cards = Dictionary((statement.properties.first { $0.name == "Summary" }?.children ?? []).map { ($0.name, $0.value) },
+                               uniquingKeysWith: { first, _ in first })
+        #expect(cards["CPU time"] == "40 ms" && cards["Logical reads"] == "820" && cards["Memory used"] != nil)
         #expect(scan.properties.contains { $0.name == "Actual I/O" && $0.children.contains { $0.name == "Logical Reads" && $0.value == "820" } })
         // The longest waits first, as people read them.
         let waits = try #require(statement.properties.first { $0.name == "Waits" })
@@ -346,7 +360,10 @@ struct SQLServerLiveQueryStatisticsTests {
         let scan = try #require(first.progress[2])
         #expect(scan.actualRows == 50_000 && scan.elapsedMs == 45 && scan.cpuMs == 65 && scan.logicalReads == 210 && scan.state == .running)
         #expect(scan.fraction == 0.5 && first.progress[0]?.state == .notStarted && first.plan?.isActual == true && first.elapsed == .milliseconds(800))
-        #expect(first.plan?.statements[0].root?.children.first?.children.first?.actualRows == 50_000)
+        // Laid over the plan as plans read: rows per execution (each thread ran it once), and the hash’s own 5 ms of its 50.
+        let scanNode = try #require(first.plan?.statements[0].root?.children.first?.children.first)
+        #expect(scanNode.actualRows == 25_000 && scanNode.actualExecutions == 2 && scanNode.properties.first?.name == "Buffers")
+        #expect(first.plan?.statements[0].root?.children.first?.actualTimeMs == 5)
     }
 
     @Test("Readings stream until the query ends, the last with every operator finished, and readings before it starts are skipped: catches a stream that ends before the query starts")

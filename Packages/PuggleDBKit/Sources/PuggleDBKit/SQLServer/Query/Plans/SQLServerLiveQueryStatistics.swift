@@ -23,7 +23,8 @@ public struct SQLServerLiveOperatorProgress: Hashable, Sendable {
     /// Its rows as a share of the estimate: 0.5 halfway, above 1 when it returns more than expected; nil without an
     /// estimate.
     public var fraction: Double?
-    /// Milliseconds it has run (its longest thread), and its CPU time, when the server says.
+    /// Milliseconds it has run on its own (its longest thread’s, without its inputs' in row mode), and its CPU time,
+    /// when the server says.
     public var elapsedMs: Double?
     public var cpuMs: Double?
     /// Pages it has read from memory, when the server says.
@@ -237,9 +238,9 @@ public final class SQLServerLiveQueryStatistics: @unchecked Sendable {
     /// The SQL that reads the session’s operator counters, one row per operator and thread.
     var profilesSQL: String {
         """
-        SELECT p.node_id, p.thread_id, p.row_count, p.estimate_row_count, p.elapsed_time_ms, p.cpu_time_ms, p.logical_read_count, p.open_time,
-            p.first_row_time, p.close_time, CONVERT(varchar(130), p.plan_handle, 1) AS plan_handle, p.statement_start_offset,
-            p.statement_end_offset, r.total_elapsed_time
+        SELECT p.node_id, p.thread_id, p.row_count, p.estimate_row_count, p.elapsed_time_ms, p.cpu_time_ms, p.logical_read_count,
+            p.physical_read_count, p.rebind_count, p.rewind_count, p.end_of_scan_count, p.open_time, p.first_row_time, p.close_time,
+            CONVERT(varchar(130), p.plan_handle, 1) AS plan_handle, p.statement_start_offset, p.statement_end_offset, r.total_elapsed_time
         FROM sys.dm_exec_query_profiles AS p
         LEFT JOIN sys.dm_exec_requests AS r ON r.session_id = p.session_id AND r.request_id = p.request_id
         WHERE p.session_id = \(processID)
@@ -282,12 +283,18 @@ public final class SQLServerLiveQueryStatistics: @unchecked Sendable {
             counter.elapsed = max(counter.elapsed ?? 0, value("elapsed_time_ms", row) ?? 0)
             counter.cpu = (counter.cpu ?? 0) + (value("cpu_time_ms", row) ?? 0)
             counter.logicalReads = (counter.logicalReads ?? 0) + (value("logical_read_count", row) ?? 0)
+            counter.physicalReads = (counter.physicalReads ?? 0) + (value("physical_read_count", row) ?? 0)
             counter.threads += 1
-            if (value("open_time", row) ?? 0) > 0 || (value("first_row_time", row) ?? 0) > 0 { counter.opened += 1 }
-            if (value("close_time", row) ?? 0) > 0 { counter.closed += 1 }
+            let opened = (value("open_time", row) ?? 0) > 0 || (value("first_row_time", row) ?? 0) > 0
+            let closed = (value("close_time", row) ?? 0) > 0
+            if opened { counter.opened += 1 }
+            if closed { counter.closed += 1 }
+            // A thread’s executions: each one that ended, and one still going; or its rebinds and rewinds when more.
+            let ended = (value("end_of_scan_count", row) ?? 0) + (opened && !closed ? 1 : 0)
+            counter.executions += max(ended, (value("rebind_count", row) ?? 0) + (value("rewind_count", row) ?? 0), opened ? 1 : 0)
             counters[node] = counter
         }
-        let laidOver = Self.layingOver(counters, on: root)
+        let laidOver = Self.layingOver(counters, on: root).node
         plan.statements[index].root = laidOver
         plan.isActual = true
         let progress = Dictionary(plan.statements[index].nodes.map { ($0.id, Self.progress(of: $0, counters: counters[$0.id])) },
@@ -299,33 +306,60 @@ public final class SQLServerLiveQueryStatistics: @unchecked Sendable {
     /// One operator’s counters, added up over its threads.
     struct Counters: Hashable {
         var rows: Double = 0
+        var executions: Double = 0
         var elapsed: Double?
         var cpu: Double?
         var logicalReads: Double?
+        var physicalReads: Double?
         var threads = 0
         var opened = 0
         var closed = 0
     }
 
-    /// The plan with each operator’s counters as its actuals.
-    static func layingOver(_ counters: [Int: Counters], on node: RelationalPlanNode) -> RelationalPlanNode {
+    /// The plan with each operator’s counters as its actuals, read the way plans are: rows per execution, and time and
+    /// CPU of its own (in row mode the counters hold its inputs' too, which are taken off); with its inclusive time and
+    /// CPU, for its parent to take off.
+    static func layingOver(_ counters: [Int: Counters], on node: RelationalPlanNode) -> (node: RelationalPlanNode, elapsed: Double?, cpu: Double?) {
         var node = node
-        if let counter = counters[node.id] {
-            node.actualRows = counter.rows
-            node.actualTimeMs = counter.elapsed
-            node.actualCPUms = counter.cpu
-            node.actualLogicalReads = counter.logicalReads
+        var childElapsed: Double?
+        var childCPU: Double?
+        node.children = node.children.map { child in
+            let laid = layingOver(counters, on: child)
+            if let elapsed = laid.elapsed { childElapsed = (childElapsed ?? 0) + elapsed }
+            if let cpu = laid.cpu { childCPU = (childCPU ?? 0) + cpu }
+            return laid.node
         }
-        node.children = node.children.map { layingOver(counters, on: $0) }
-        return node
+        var elapsed = childElapsed
+        var cpu = childCPU
+        if let counter = counters[node.id] {
+            let executions = max(counter.executions, 1)
+            node.actualExecutions = counter.executions
+            node.actualRows = counter.rows / executions
+            node.actualLogicalReads = counter.logicalReads
+            let batch = node.executionMode == "Batch"
+            if let reported = counter.elapsed {
+                node.actualTimeMs = batch ? reported : max(0, reported - (childElapsed ?? 0))
+                elapsed = batch ? reported + (childElapsed ?? 0) : reported
+            }
+            if let reported = counter.cpu {
+                node.actualCPUms = batch ? reported : max(0, reported - (childCPU ?? 0))
+                cpu = batch ? reported + (childCPU ?? 0) : reported
+            }
+            if let logical = counter.logicalReads, logical + (counter.physicalReads ?? 0) > 0 {
+                node.properties.removeAll { $0.name == "Buffers" }
+                node.properties.insert(RelationalPlanProperty(name: "Buffers", value: "\(Int64(logical).formatted()) logical, "
+                                                              + "\(Int64(counter.physicalReads ?? 0).formatted()) physical"), at: 0)
+            }
+        }
+        return (node, elapsed, cpu)
     }
 
     // MARK: Progress
 
-    /// An operator’s progress: its rows against its estimate over all executions, and its state from its threads (or,
-    /// from the in-flight plan, from whether rows went through it).
+    /// An operator’s progress: its rows over all executions against its estimate over all executions, and its state from
+    /// its threads (or, from the in-flight plan, from whether rows went through it).
     static func progress(of node: RelationalPlanNode, counters: Counters?) -> SQLServerLiveOperatorProgress {
-        let actual = node.actualRows ?? 0
+        let actual = (node.actualRows ?? 0) * max(node.actualExecutions ?? 1, 1)
         let estimated = node.estimatedRows.map { $0 * (node.estimatedExecutions ?? 1) }
         let fraction = estimated.flatMap { $0 > 0 ? actual / $0 : nil }
         var state = SQLServerLiveOperatorProgress.State.notStarted

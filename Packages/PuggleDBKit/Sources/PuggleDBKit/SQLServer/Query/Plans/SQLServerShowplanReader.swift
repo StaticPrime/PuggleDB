@@ -9,11 +9,21 @@ import Foundation
 /// batch is its estimated cost over all of theirs (estimated even in an actual plan).
 ///
 /// **Operators.** Each RelOp becomes a node with its NodeId, its name (see `SQLServerPlanOperators`), the object and
-/// index it reads, its estimates (its own cost is its subtree’s less its children’s, never below zero; executions are
-/// rebinds and rewinds plus one), and in an actual plan what happened, added up over its threads: rows, rows read,
-/// executions, CPU time and reads are summed, while elapsed time is the longest thread’s. In row mode an operator’s
-/// time includes its children’s; in batch mode it’s its own. Parsing is lenient: unknown elements, attributes and
-/// operators are kept as properties and never fail the plan.
+/// index it reads, its estimates (`estimatedCost` is its subtree’s cost, `operatorCost` its own: the subtree’s less its
+/// children’s, never below zero; executions are rebinds and rewinds plus one), and in an actual plan what happened,
+/// added up over its threads: rows, rows read, executions, CPU time and reads are summed, while elapsed time is the
+/// longest thread’s.
+///
+/// **What the shared plan view reads.** Rows are per execution: `estimatedRows` as the plan says, and `actualRows`
+/// (and `actualRowsRead`) the threads' total over the executions, which multiply them back. `actualTimeMs` and
+/// `actualCPUms` are the operator’s own: a row-mode operator reports its children’s time with its own, so theirs is
+/// taken off (never below zero), while a batch-mode one reports its own already, as every operator does when the plan
+/// says `ExclusiveProfileTimeActive`. A node’s properties start with “Alias” (its object’s) and, in an actual plan,
+/// “Buffers” (its reads); a statement’s start with a “Summary” group (cards: the cardinality estimator, the
+/// optimization level, CPU time and reads…) and a “Notes” group (sentences: why the plan isn’t parallel, plan guides
+/// and hints, feedback). The statement’s fields hold its compile and execution time, threads, memory grant, early end
+/// to optimizing, warnings, missing indexes and cost share, which the view shows from them. Parsing is lenient: unknown
+/// elements, attributes and operators are kept as properties and never fail the plan.
 struct SQLServerShowplanReader {
     typealias Element = SQLServerPlanXML.Element
 
@@ -87,9 +97,13 @@ struct SQLServerShowplanReader {
         if let root {
             statement.root = root
         } else if let relOp = queryPlan?.child("RelOp") {
-            statement.root = node(relOp, statementCost: statementCost ?? relOp.double("EstimatedTotalSubtreeCost"))
+            let exclusive = queryPlan?.flag("ExclusiveProfileTimeActive") ?? false
+            statement.root = build(relOp, statementCost: statementCost ?? relOp.double("EstimatedTotalSubtreeCost"), exclusiveTimes: exclusive).node
         }
-        var properties = SQLServerPlanProperties.attributes(of: element, skipping: ["StatementText"])
+        var properties = [RelationalPlanProperty(name: "Summary", children: Self.summaryCards(element, queryPlan: queryPlan, root: statement.root))]
+        let notes = Self.notes(element, queryPlan: queryPlan)
+        if !notes.isEmpty { properties.append(RelationalPlanProperty(name: "Notes", children: notes)) }
+        properties += SQLServerPlanProperties.attributes(of: element, skipping: ["StatementText"])
         if let options = element.child("StatementSetOptions") { properties.append(SQLServerPlanProperties.property(options)) }
         if let queryPlan {
             statement.compileTime = queryPlan.double("CompileTime")
@@ -111,6 +125,61 @@ struct SQLServerShowplanReader {
         if let dispatcher = element.child("Dispatcher") { properties.append(SQLServerPlanProperties.property(dispatcher)) }
         statement.properties = properties
         statements.append(statement)
+    }
+
+    /// The cards on top of a statement’s plan that its fields don’t give: the cardinality estimator and how far the
+    /// optimizer went, and in an actual plan the CPU time and every operator’s reads added up.
+    private static func summaryCards(_ element: Element, queryPlan: Element?, root: RelationalPlanNode?) -> [RelationalPlanProperty] {
+        var cards: [RelationalPlanProperty] = []
+        if let model = element["CardinalityEstimationModelVersion"] { cards.append(RelationalPlanProperty(name: "Cardinality estimator", value: model)) }
+        if let level = element["StatementOptmLevel"] { cards.append(RelationalPlanProperty(name: "Optimization", value: level.capitalized)) }
+        if let cpu = queryPlan?.child("QueryTimeStats")?.double("CpuTime") {
+            cards.append(RelationalPlanProperty(name: "CPU time", value: number(cpu) + " ms"))
+        }
+        if let root {
+            var nodes: [RelationalPlanNode] = []
+            func visit(_ node: RelationalPlanNode) {
+                nodes.append(node)
+                node.children.forEach(visit)
+            }
+            visit(root)
+            let reads = nodes.compactMap(\.actualLogicalReads)
+            if !reads.isEmpty { cards.append(RelationalPlanProperty(name: "Logical reads", value: Int64(reads.reduce(0, +)).formatted())) }
+        }
+        if let used = queryPlan?.child("MemoryGrantInfo")?.double("MaxUsedMemory"), queryPlan?.double("MemoryGrant") != nil {
+            cards.append(RelationalPlanProperty(name: "Memory used", value: Int64(used * 1024).formatted(.byteCount(style: .memory))))
+        }
+        return cards
+    }
+
+    /// The sentences under a statement’s plan that its fields don’t give: why it isn’t parallel, the plan guide, hint or
+    /// forced plan it follows, its trace flags, and what memory grant and parallelism feedback did.
+    private static func notes(_ element: Element, queryPlan: Element?) -> [RelationalPlanProperty] {
+        var notes: [RelationalPlanProperty] = []
+        func add(_ name: String, _ sentence: String) { notes.append(RelationalPlanProperty(name: name, value: sentence)) }
+        if let reason = queryPlan?["NonParallelPlanReason"] {
+            add("Not Parallel", "The plan runs on one thread: " + SQLServerPlanProperties.displayName(reason).lowercased() + ".")
+        }
+        if let guide = element["PlanGuideName"] { add("Plan Guide", "The plan follows the plan guide \(guide).") }
+        if let guide = element["TemplatePlanGuideName"] { add("Template Plan Guide", "The statement was parameterized by the plan guide \(guide).") }
+        if let hint = element["QueryStoreStatementHintText"] { add("Query Store Hint", "Query Store gives the statement a hint: \(hint).") }
+        if queryPlan?.flag("UsePlan") == true { add("Forced Plan", "The plan was forced (USE PLAN, or forced by Query Store).") }
+        if element.child("Dispatcher") != nil || queryPlan?["QueryVariantID"] != nil {
+            add("Plan Variants", "The plan is one of the variants SQL Server chooses from by the parameters' values.")
+        }
+        if element.flag("SecurityPolicyApplied") == true { add("Security Policy", "A row-level security policy filters the statement’s rows.") }
+        if element.flag("BatchModeOnRowStoreUsed") == true { add("Batch Mode", "Operators run in batch mode on rowstore tables.") }
+        if let feedback = queryPlan?.child("MemoryGrantInfo")?["IsMemoryGrantFeedbackAdjusted"], feedback.hasPrefix("Yes") {
+            add("Memory Grant Feedback", "Memory grant feedback adjusted the grant (\(feedback.dropFirst(5))).")
+        }
+        if let feedback = queryPlan?["DOPFeedbackAdjusted"], feedback.hasPrefix("Yes") {
+            add("Parallelism Feedback", "Parallelism feedback adjusted the threads (\(feedback.dropFirst(5))).")
+        }
+        for flags in queryPlan?.children("TraceFlags") ?? [] where flags.flag("IsCompileTime") == true {
+            let values = flags.children("TraceFlag").compactMap { $0["Value"] }
+            if !values.isEmpty { add("Trace Flags", "Trace flags in effect when it was compiled: " + values.joined(separator: ", ") + ".") }
+        }
+        return notes
     }
 
     /// The waits of an execution, longest first (the server lists them shortest first).
@@ -165,7 +234,7 @@ struct SQLServerShowplanReader {
             case "RefreshQuery": "Refresh Query"
             default: SQLServerPlanProperties.displayName(type)
             }
-            let inner = node(relOp, statementCost: relOp.double("EstimatedTotalSubtreeCost"))
+            let inner = build(relOp, statementCost: relOp.double("EstimatedTotalSubtreeCost"), exclusiveTimes: queryPlan.flag("ExclusiveProfileTimeActive") ?? false).node
             children.append(RelationalPlanNode(id: syntheticID(), operation: label, symbol: SQLServerPlanOperators.symbolKey(label),
                                                properties: SQLServerPlanProperties.attributes(of: queryPlan), estimatedCost: inner.estimatedCost,
                                                operatorCost: 0, children: [inner]))
@@ -185,14 +254,21 @@ struct SQLServerShowplanReader {
     private static let commonChildren: Set<String> = ["OutputList", "Warnings", "MemoryFractions", "RunTimeInformation", "RunTimePartitionSummary",
                                                       "InternalInfo"]
 
-    private mutating func node(_ relOp: Element, statementCost: Double?) -> RelationalPlanNode {
+    /// An operator and its inputs, with its inclusive elapsed and CPU time (its own and its inputs'), which its parent
+    /// takes off its own in row mode.
+    private mutating func build(_ relOp: Element, statementCost: Double?, exclusiveTimes: Bool) -> (node: RelationalPlanNode, elapsed: Double?, cpu: Double?) {
         let operation = relOp.children.first { !Self.commonChildren.contains($0.name) }
         let physical = relOp["PhysicalOp"] ?? operation?.name ?? "Unknown"
         let logical = relOp["LogicalOp"]
         let description = SQLServerPlanOperators.describe(physical: physical, logical: logical, operation: operation)
         var children: [RelationalPlanNode] = []
+        var childElapsed: Double?
+        var childCPU: Double?
         for child in operation?.children("RelOp") ?? [] {
-            children.append(node(child, statementCost: statementCost))
+            let built = build(child, statementCost: statementCost, exclusiveTimes: exclusiveTimes)
+            children.append(built.node)
+            if let elapsed = built.elapsed { childElapsed = (childElapsed ?? 0) + elapsed }
+            if let cpu = built.cpu { childCPU = (childCPU ?? 0) + cpu }
         }
         let subtree = relOp.double("EstimatedTotalSubtreeCost")
         let objects = operation?.children("Object") ?? []
@@ -219,35 +295,46 @@ struct SQLServerShowplanReader {
         node.warnings = SQLServerPlanProperties.warnings(relOp.child("Warnings"))
         node.children = children
         let runTime = Self.runTime(relOp.child("RunTimeInformation"))
+        var elapsed = childElapsed
+        var cpu = childCPU
         if let runTime {
             sawRunTime = true
-            node.actualRows = runTime.rows
-            node.actualRowsRead = runTime.rowsRead
-            node.actualExecutions = runTime.executions
-            node.actualTimeMs = runTime.elapsed
-            node.actualCPUms = runTime.cpu
-            node.actualLogicalReads = runTime.logicalReads
             if let mode = runTime.mode { node.executionMode = mode }
+            // Rows per execution, which the executions multiply back.
+            let executions = max(runTime.executions, 1)
+            node.actualExecutions = runTime.executions
+            node.actualRows = runTime.rows / executions
+            node.actualRowsRead = runTime.rowsRead.map { $0 / executions }
+            node.actualLogicalReads = runTime.logicalReads
+            // Row mode reports the inputs' time with the operator’s own; batch mode (or an exclusive plan) its own alone.
+            let ownReported = exclusiveTimes || node.executionMode == "Batch"
+            if let reported = runTime.elapsed {
+                node.actualTimeMs = ownReported ? reported : max(0, reported - (childElapsed ?? 0))
+                elapsed = ownReported ? reported + (childElapsed ?? 0) : reported
+            }
+            if let reported = runTime.cpu {
+                node.actualCPUms = ownReported ? reported : max(0, reported - (childCPU ?? 0))
+                cpu = ownReported ? reported + (childCPU ?? 0) : reported
+            }
         }
         node.properties = properties(relOp, operation: operation, node: node, runTime: runTime, statementCost: statementCost)
-        node.summary = summary(relOp, operation: operation)
-        return node
+        node.summary = summary(operation)
+        return (node, elapsed, cpu)
     }
 
-    /// A few properties for a tooltip: the object, seek keys, predicate, join and sort columns, and output.
-    private func summary(_ relOp: Element, operation: Element?) -> [RelationalPlanProperty] {
+    /// What reads well under a step: its seek keys, predicate, join and sort columns (the view names its object, and the
+    /// output list is in its properties).
+    private func summary(_ operation: Element?) -> [RelationalPlanProperty] {
+        guard let operation else { return [] }
         var summary: [RelationalPlanProperty] = []
         func add(_ name: String, _ value: String?) {
             if let value, !value.isEmpty { summary.append(RelationalPlanProperty(name: name, value: value)) }
         }
-        if let operation {
-            add("Object", operation.children("Object").map(SQLServerPlanProperties.objectText).joined(separator: ", "))
-            add("Seek Predicates", operation.child("SeekPredicates").flatMap(SQLServerPlanProperties.summary))
-            for name in ["Predicate", "HashKeysBuild", "HashKeysProbe", "ProbeResidual", "OuterReferences", "OrderBy", "GroupBy", "TopExpression"] {
-                add(SQLServerPlanProperties.displayName(name), operation.child(name).flatMap(SQLServerPlanProperties.summary))
-            }
+        add("Seek Predicates", operation.child("SeekPredicates").flatMap(SQLServerPlanProperties.summary))
+        for name in ["Predicate", "HashKeysBuild", "HashKeysProbe", "ProbeResidual", "InnerSideJoinColumns", "OuterSideJoinColumns", "OuterReferences",
+                     "OrderBy", "GroupBy", "TopExpression"] {
+            add(SQLServerPlanProperties.displayName(name), operation.child(name).flatMap(SQLServerPlanProperties.summary))
         }
-        add("Output List", relOp.child("OutputList").flatMap(SQLServerPlanProperties.summary))
         return summary
     }
 
@@ -256,6 +343,12 @@ struct SQLServerShowplanReader {
     private func properties(_ relOp: Element, operation: Element?, node: RelationalPlanNode, runTime: RunTime?, statementCost: Double?)
         -> [RelationalPlanProperty] {
         var properties: [RelationalPlanProperty] = []
+        if let alias = operation?.children("Object").first?["Alias"] {
+            properties.append(RelationalPlanProperty(name: "Alias", value: Self.unbracketed(alias)))
+        }
+        if let runTime, let logical = runTime.logicalReads, logical + (runTime.physicalReads ?? 0) > 0 {
+            properties.append(RelationalPlanProperty(name: "Buffers", value: "\(Int64(logical).formatted()) logical, \(Int64(runTime.physicalReads ?? 0).formatted()) physical"))
+        }
         if let cost = node.operatorCost {
             let share = statementCost.map { $0 > 0 ? " (" + Self.percent(cost / $0) + ")" : "" } ?? ""
             properties.append(RelationalPlanProperty(name: "Estimated Operator Cost", value: Self.number(cost) + share))
@@ -291,6 +384,7 @@ struct SQLServerShowplanReader {
         var elapsed: Double?
         var cpu: Double?
         var logicalReads: Double?
+        var physicalReads: Double?
         var mode: String?
         var properties: [RelationalPlanProperty]
     }
@@ -307,16 +401,18 @@ struct SQLServerShowplanReader {
             guard let brick = counters["BrickId"] else { return "Thread " + number }
             return "Thread \(number) on Instance \(brick)"
         }
-        func perThread(_ name: String) -> RelationalPlanProperty? {
+        func perThread(_ name: String, as title: String? = nil) -> RelationalPlanProperty? {
             guard let total = sum(name) else { return nil }
             let children = threads.count > 1 ? threads.compactMap { counters in
                 counters[name].map { RelationalPlanProperty(name: thread(counters), value: $0) }
             } : []
-            return RelationalPlanProperty(name: SQLServerPlanProperties.displayName(name), value: number(total), children: children)
+            return RelationalPlanProperty(name: title ?? SQLServerPlanProperties.displayName(name), value: number(total), children: children)
         }
         let elapsed = threads.compactMap { $0.double("ActualElapsedms") }.max()
         var properties: [RelationalPlanProperty] = []
-        for name in ["ActualRows", "ActualRowsRead", "ActualExecutions", "Batches", "ActualRebinds", "ActualRewinds", "ActualEndOfScans"] {
+        if let rows = perThread("ActualRows", as: "Actual Rows for All Executions") { properties.append(rows) }
+        if let rows = perThread("ActualRowsRead", as: "Actual Rows Read for All Executions") { properties.append(rows) }
+        for name in ["ActualExecutions", "Batches", "ActualRebinds", "ActualRewinds", "ActualEndOfScans"] {
             if let property = perThread(name) { properties.append(property) }
         }
         if let mode = threads.first?["ActualExecutionMode"] {
@@ -333,16 +429,17 @@ struct SQLServerShowplanReader {
         if !time.isEmpty { properties.append(RelationalPlanProperty(name: "Actual Time", children: time)) }
         let reads = ["ActualScans", "ActualLogicalReads", "ActualPhysicalReads", "ActualReadAheads", "ActualPageServerReads", "ActualPageServerReadAheads",
                      "ActualLobLogicalReads", "ActualLobPhysicalReads", "ActualLobReadAheads", "ActualLobPageServerReads",
-                     "ActualLobPageServerReadAheads", "SegmentReads", "SegmentSkips"].compactMap(perThread)
+                     "ActualLobPageServerReadAheads", "SegmentReads", "SegmentSkips"].compactMap { perThread($0) }
         if !reads.isEmpty { properties.append(RelationalPlanProperty(name: "Actual I/O", children: reads)) }
-        let memory = ["InputMemoryGrant", "OutputMemoryGrant", "UsedMemoryGrant"].compactMap(perThread)
+        let memory = ["InputMemoryGrant", "OutputMemoryGrant", "UsedMemoryGrant"].compactMap { perThread($0) }
         if !memory.isEmpty { properties.append(RelationalPlanProperty(name: "Memory Use", children: memory)) }
         if let aggregated = perThread("ActualLocallyAggregatedRows") { properties.append(aggregated) }
         if let join = threads.compactMap({ $0["ActualJoinType"] }).first {
             properties.append(RelationalPlanProperty(name: SQLServerPlanProperties.displayName("ActualJoinType"), value: join))
         }
         return RunTime(rows: sum("ActualRows") ?? 0, rowsRead: sum("ActualRowsRead"), executions: sum("ActualExecutions") ?? 0, elapsed: elapsed,
-                       cpu: sum("ActualCPUms"), logicalReads: sum("ActualLogicalReads"), mode: threads.first?["ActualExecutionMode"], properties: properties)
+                       cpu: sum("ActualCPUms"), logicalReads: sum("ActualLogicalReads"), physicalReads: sum("ActualPhysicalReads"),
+                       mode: threads.first?["ActualExecutionMode"], properties: properties)
     }
 
     // MARK: Missing indexes
