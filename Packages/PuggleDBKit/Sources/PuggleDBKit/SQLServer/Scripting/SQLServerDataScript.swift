@@ -74,7 +74,8 @@ enum SQLServerDataScript {
         case "float", "real": return "CONVERT(nvarchar(40), \(column), 3)"
         case "char", "varchar", "text": return "CAST(\(column) AS nvarchar(max))"
         case "ntext", "xml", "json", "vector": return "CONVERT(nvarchar(max), \(column))"
-        case "date", "time", "datetime2", "datetimeoffset", "uniqueidentifier", "money", "smallmoney", "decimal", "numeric":
+        case "money", "smallmoney": return "CONVERT(nvarchar(100), \(column), 2)"
+        case "date", "time", "datetime2", "datetimeoffset", "uniqueidentifier", "decimal", "numeric":
             return "CONVERT(nvarchar(100), \(column))"
         default: return column
         }
@@ -148,7 +149,13 @@ enum SQLServerDataScript {
             })
         }
         try Task.checkCancellation()
-        if started.happened, hasIdentity { try await emit(["SET IDENTITY_INSERT \(name) OFF;"]) }
+        guard started.happened, hasIdentity else { return }
+        var after = ["SET IDENTITY_INSERT \(name) OFF;"]
+        // The copy goes on numbering where the table did, not after its largest row.
+        if let current = table.identityCurrent, SQLServerScriptLiterals.isDecimal(current) {
+            after.append("DBCC CHECKIDENT (\(SQLServerScriptText.literal(name)), RESEED, \(current)) WITH NO_INFOMSGS;")
+        }
+        try await emit(after)
     }
 
     /// The same batches, gathered.

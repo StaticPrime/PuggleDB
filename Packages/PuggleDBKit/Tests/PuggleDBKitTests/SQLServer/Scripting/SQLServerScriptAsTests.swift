@@ -40,7 +40,7 @@ struct SQLServerScriptAsTests {
     @Test("A table’s CREATE reads its catalog in its own database and starts with USE when asked: catches a script run in the wrong database")
     func tableCreate() async throws {
         let session = ScriptingResponder.session(ordersAnswers)
-        let script = try await try scripting(session).script(.create, for: .object(orders, .table), options: RelationalScriptOptions(includeUse: true), session: session)
+        let script = try await scripting(session).script(.create, for: .object(orders, .table), options: RelationalScriptOptions(includeUse: true), session: session)
         #expect(script == """
             USE [shop];
             GO
@@ -66,29 +66,29 @@ struct SQLServerScriptAsTests {
     @Test("Azure SQL Database never gets USE, even when asked: catches a script that fails on Azure’s one-database connections")
     func azureNoUse() async throws {
         let session = ScriptingResponder.session(server: ScriptingServers.azure, ordersAnswers)
-        let script = try await try scripting(session).script(.create, for: .object(orders, .table), options: RelationalScriptOptions(includeUse: true), session: session)
+        let script = try await scripting(session).script(.create, for: .object(orders, .table), options: RelationalScriptOptions(includeUse: true), session: session)
         #expect(!script.contains("USE ") && script.contains("CREATE TABLE [dbo].[Orders]"))
     }
 
     @Test("DROP and CREATE drops first, and a table that isn’t there says so in a sentence: catches a raw empty script for a dropped table")
     func tableDropAndMissing() async throws {
         let session = ScriptingResponder.session(ordersAnswers)
-        let script = try await try scripting(session).script(.dropAndCreate, for: .object(orders, .table), options: RelationalScriptOptions(), session: session)
+        let script = try await scripting(session).script(.dropAndCreate, for: .object(orders, .table), options: RelationalScriptOptions(), session: session)
         #expect(script.hasPrefix("DROP TABLE [dbo].[Orders];\nGO\n\nSET ANSI_NULLS ON;"))
         let missing = RelationalObjectRef(database: "shop", schema: "dbo", name: "Gone")
         let error = await #expect(throws: SQLServerScriptingError.self) {
-            try await try scripting(session).script(.create, for: .object(missing, .table), options: RelationalScriptOptions(), session: session)
+            try await scripting(session).script(.create, for: .object(missing, .table), options: RelationalScriptOptions(), session: session)
         }
         #expect(error?.reason == .notFound && error?.message == "The table “dbo.Gone” isn’t in the database “shop” any more. Refresh the explorer and try again.")
         await #expect(throws: SQLServerScriptingError.self) {
-            try await try scripting(session).script(.alter, for: .object(orders, .table), options: RelationalScriptOptions(), session: session)
+            try await scripting(session).script(.alter, for: .object(orders, .table), options: RelationalScriptOptions(), session: session)
         }
     }
 
     @Test("A table’s SELECT, INSERT, UPDATE and DELETE come from its columns: catches templates built without reading the table")
     func tableTemplates() async throws {
         let session = ScriptingResponder.session(ordersAnswers)
-        let insert = try await try scripting(session).script(.insert, for: .object(orders, .table), options: RelationalScriptOptions(), session: session)
+        let insert = try await scripting(session).script(.insert, for: .object(orders, .table), options: RelationalScriptOptions(), session: session)
         #expect(insert == "INSERT INTO [dbo].[Orders] (\n    [Note]\n)\nVALUES (\n    <Note, nvarchar(200),>\n);\nGO\n")
         let select = try await SQLServerScripting.selectTopSQL(orders, rows: 1000, server: ScriptingServers.sql2022, session: session)
         #expect(select == "SELECT TOP (1000) [OrderID], [Note]\nFROM [shop].[dbo].[Orders];")
@@ -111,13 +111,13 @@ struct SQLServerScriptAsTests {
     func procedure() async throws {
         let session = ScriptingResponder.session(procedureAnswers)
         let routine = RelationalDefinitionTarget.routine(RelationalRoutine(database: "shop", schema: "dbo", name: "Ship", kind: .procedure))
-        let create = try await try scripting(session).script(.create, for: routine, options: RelationalScriptOptions(includePermissions: true), session: session)
+        let create = try await scripting(session).script(.create, for: routine, options: RelationalScriptOptions(includePermissions: true), session: session)
         #expect(create == "SET ANSI_NULLS ON;\nSET QUOTED_IDENTIFIER ON;\nGO\n\nCREATE PROCEDURE dbo.Ship @id int AS SELECT @id;\nGO\n\nGRANT EXECUTE ON [dbo].[Ship] TO [app];\nGO\n")
-        let alter = try await try scripting(session).script(.alter, for: routine, options: RelationalScriptOptions(), session: session)
+        let alter = try await scripting(session).script(.alter, for: routine, options: RelationalScriptOptions(), session: session)
         #expect(alter.contains("ALTER PROCEDURE dbo.Ship @id int AS SELECT @id;") && !alter.contains("GRANT"))
-        let execute = try await try scripting(session).script(.execute, for: routine, options: RelationalScriptOptions(), session: session)
+        let execute = try await scripting(session).script(.execute, for: routine, options: RelationalScriptOptions(), session: session)
         #expect(execute.contains("DECLARE @id int;") && execute.contains("EXECUTE @RC = [dbo].[Ship]\n    @id = @id;"))
-        let drop = try await try scripting(session).script(.drop, for: routine, options: RelationalScriptOptions(checkExistence: true), session: session)
+        let drop = try await scripting(session).script(.drop, for: routine, options: RelationalScriptOptions(checkExistence: true), session: session)
         #expect(drop == "DROP PROCEDURE IF EXISTS [dbo].[Ship];\nGO\n")
         let parameters = try await SQLServerScripting.procedureParameters(of: routine, session: session)
         #expect(parameters == [SQLServerProcedureParameter(name: "@id", typeName: "int")])
@@ -136,7 +136,7 @@ struct SQLServerScriptAsTests {
                                                                                       "data_space_type": "FG"]]),
                        ScriptingAnswer(Catalog.indexColumns, scope: Catalog.scope(view), [["index_id": "1", "name": "a", "key_ordinal": "1"]])]
         let session = ScriptingResponder.session(answers)
-        let alter = try await try scripting(session).script(.alter, for: .object(RelationalObjectRef(database: "shop", schema: "dbo", name: view), .view),
+        let alter = try await scripting(session).script(.alter, for: .object(RelationalObjectRef(database: "shop", schema: "dbo", name: view), .view),
                                                                       options: RelationalScriptOptions(), session: session)
         #expect(alter.containsInOrder(["ALTER VIEW dbo.v_totals WITH SCHEMABINDING AS SELECT 1 AS a\nGO", "CREATE UNIQUE CLUSTERED INDEX [CIX_totals] ON [dbo].[v_totals] ([a]);"]))
     }
@@ -151,7 +151,7 @@ struct SQLServerScriptAsTests {
                                                                            "is_expiration_checked": "0", "sid": "0xA1B2"]]),
                        ScriptingAnswer("rm.member_principal_id = SUSER_ID", [["name": "dbcreator"]])]
         let session = ScriptingResponder.session(answers)
-        let script = try await try scripting(session).script(.create, for: SQLServerScriptTargetKind.login.target(database: nil, name: "pug"),
+        let script = try await scripting(session).script(.create, for: SQLServerScriptTargetKind.login.target(database: nil, name: "pug"),
                                                                        options: RelationalScriptOptions(), session: session)
         #expect(script.contains("-- SQL Server never shows passwords: fill in the password (Specify Values) before running this.\n"
                                 + "CREATE LOGIN [pug] WITH PASSWORD = N'<password, sysname,>', SID = 0xA1B2, DEFAULT_DATABASE = [shop], "
@@ -169,7 +169,7 @@ struct SQLServerScriptAsTests {
                                                                                                   "login_name": login]]),
                            ScriptingAnswer("rm.member_principal_id = DATABASE_PRINCIPAL_ID", [["name": "db_datareader"]])]
             let session = ScriptingResponder.session(answers)
-            return try await try scripting(session).script(.create, for: SQLServerScriptTargetKind.user.target(database: "shop", name: "ana"),
+            return try await scripting(session).script(.create, for: SQLServerScriptTargetKind.user.target(database: "shop", name: "ana"),
                                                                      options: RelationalScriptOptions(), session: session)
         }
         #expect(try await script(type: "S", authentication: "1", login: "ana_login").contains("CREATE USER [ana] FOR LOGIN [ana_login] WITH DEFAULT_SCHEMA = [sales];\nGO\n\nALTER ROLE [db_datareader] ADD MEMBER [ana];"))
@@ -213,12 +213,12 @@ struct SQLServerScriptAsTests {
     func unknownKinds() async throws {
         let session = ScriptingResponder.session([ScriptingResponder.allFeatures])
         let error = await #expect(throws: SQLServerScriptingError.self) {
-            try await try scripting(session).script(.create, for: .other(kind: "job", database: nil, schema: nil, name: "nightly", parent: nil),
+            try await scripting(session).script(.create, for: .other(kind: "job", database: nil, schema: nil, name: "nightly", parent: nil),
                                                               options: RelationalScriptOptions(), session: session)
         }
         #expect(error?.message == "PuggleDB can’t script this kind of object (“job”) yet.")
         await #expect(throws: SQLServerScriptingError.self) {
-            try await try scripting(session).script(.create, for: .other(kind: "statistics", database: "shop", schema: "dbo", name: "st", parent: nil),
+            try await scripting(session).script(.create, for: .other(kind: "statistics", database: "shop", schema: "dbo", name: "st", parent: nil),
                                                               options: RelationalScriptOptions(), session: session)
         }
     }

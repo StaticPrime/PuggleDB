@@ -441,9 +441,13 @@ enum SQLServerTableChangePlanner {
         let statisticsColumns = changes.filter { $0.altersInPlace && !onlyGrows($0) }.map(\.original.name) + droppedColumns
         if !statisticsColumns.isEmpty {
             statements.append(dropStatistics(table: ref, columns: statisticsColumns))
-            if facts?.table.statistics.contains(where: { $0.columns.contains(where: statisticsColumns.contains) }) ?? true {
-                notes.append("Statistics on the changed columns are dropped first; SQL Server makes its own again as queries need them"
-                             + (facts == nil ? ", but statistics made by hand on them aren’t made again." : "."))
+            if let facts {
+                if facts.table.statistics.contains(where: { $0.columns.contains(where: statisticsColumns.contains) }) {
+                    notes.append("Statistics made by hand on the changed columns are dropped first and made again after.")
+                }
+            } else {
+                notes.append("Statistics on the changed columns are dropped first; SQL Server makes its own again as queries need them, "
+                             + "but statistics made by hand on them aren’t made again.")
             }
         }
         // 2. Columns: computed columns that must go, dropped columns, renames, changes, new columns.
@@ -513,6 +517,17 @@ enum SQLServerTableChangePlanner {
         }
         for constraint in (recreateConstraints + newConstraints) where constraint.kind == .foreignKey {
             statements += constraintStatements(constraint, table: ref, facts: facts, renames: renameMap)
+        }
+        if let facts, !statisticsColumns.isEmpty {
+            // Statistics made by hand on the changed columns come back; those on dropped columns can’t.
+            let renamed = renamedDefinition(facts.table, renames: renameMap)
+            let gone = Set(droppedColumns.map { renameMap[$0] ?? $0 })
+            let changed = Set(statisticsColumns.map { renameMap[$0] ?? $0 })
+            var context = facts.context
+            context.options.checkExistence = false
+            for statistic in renamed.statistics where statistic.columns.contains(where: changed.contains) && !statistic.columns.contains(where: gone.contains) {
+                statements.append(SQLServerTableScript.statistic(statistic, table: renamed, context: context))
+            }
         }
         if !restoredReferences.isEmpty {
             if let facts {

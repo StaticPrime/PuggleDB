@@ -316,6 +316,8 @@ struct SQLServerTableDefinition: Sendable {
     var defaultFilegroup: String?
     var changeTracking = false
     var trackColumnsUpdated = false
+    /// The last identity value the table handed out (`IDENT_CURRENT`), when it has an identity column.
+    var identityCurrent: String?
     var isTrackedByCDC = false
     var fileTableDirectory: String?
     var fileTableCollation: String?
@@ -337,6 +339,8 @@ struct SQLServerTableDefinition: Sendable {
 
     /// A partitioned heap’s partition column (a heap has no index row to hang it on).
     var heapPartitionColumn: String?
+    /// The external table’s catalog row, read once the columns are.
+    private var externalRow: SQLServerScriptRow?
 
     var qualifiedName: SQLServerQualifiedName { SQLServerQualifiedName(schema: schema, name: name) }
 
@@ -451,19 +455,20 @@ extension SQLServerTableDefinition {
         for row in sets["ledgerView"] ?? [] {
             if let type = row.int("ledger_view_column_type") { ledgerViewColumns[type] = row.text("name") }
         }
-        if let row = sets["external"]?.first {
-            external = External(dataSource: row.text("data_source"), location: row.optional("location"), fileFormat: row.optional("file_format"),
-                                rejectType: row.optional("reject_type"), rejectValue: row.optional("reject_value"),
-                                rejectSampleValue: row.optional("reject_sample_value"), distribution: row.optional("distribution_desc"),
-                                remoteSchema: row.optional("remote_schema_name"), remoteObject: row.optional("remote_object_name"),
-                                shardingColumn: row.optional("sharding_column"))
-        }
+        externalRow = sets["external"]?.first
         if let row = sets["fileTable"]?.first {
             fileTableDirectory = row.optional("directory_name")
             fileTableCollation = row.optional("filename_collation_name")
         }
         columns = (sets["columns"] ?? []).map(Self.column)
         if objectID == 0, let id = sets["columns"]?.first?.int("object_id") { objectID = id }
+        if let row = externalRow {
+            let sharding = row.int("sharding_col_id").flatMap { id in columns.first { $0.id == id }?.name }
+            external = External(dataSource: row.text("data_source_name"), location: row.optional("location"), fileFormat: row.optional("file_format_name"),
+                                rejectType: row.optional("reject_type"), rejectValue: row.optional("reject_value"),
+                                rejectSampleValue: row.optional("reject_sample_value"), distribution: row.optional("distribution_desc"),
+                                remoteSchema: row.optional("remote_schema_name"), remoteObject: row.optional("remote_object_name"), shardingColumn: sharding)
+        }
         readIndexes(sets)
         readConstraints(sets)
         readTriggers(sets)
@@ -512,6 +517,7 @@ extension SQLServerTableDefinition {
         changeTracking = row.bool("change_tracking")
         trackColumnsUpdated = row.bool("is_track_columns_updated_on")
         isTrackedByCDC = row.bool("is_tracked_by_cdc")
+        identityCurrent = row.optional("identity_current")
     }
 
     private static func column(_ row: SQLServerScriptRow) -> Column {
@@ -675,7 +681,8 @@ extension SQLServerTableDefinition {
                 COL_NAME(t.object_id, p.start_column_id) AS period_start, COL_NAME(t.object_id, p.end_column_id) AS period_end,
                 USER_NAME(t.principal_id) AS owner, CAST(DATABASEPROPERTYEX(DB_NAME(), 'Collation') AS nvarchar(128)) AS database_collation,
                 (SELECT TOP (1) f.name FROM sys.filegroups AS f WHERE f.is_default = 1) AS default_filegroup,
-                CASE WHEN ct.object_id IS NULL THEN 0 ELSE 1 END AS change_tracking, ct.is_track_columns_updated_on
+                CASE WHEN ct.object_id IS NULL THEN 0 ELSE 1 END AS change_tracking, ct.is_track_columns_updated_on,
+                CONVERT(nvarchar(40), CONVERT(numeric(38, 0), IDENT_CURRENT(QUOTENAME(SCHEMA_NAME(t.schema_id)) + N'.' + QUOTENAME(t.name)))) AS identity_current
             FROM sys.tables AS t
             LEFT JOIN sys.indexes AS i ON i.object_id = t.object_id AND i.index_id < 2
             LEFT JOIN sys.data_spaces AS ds ON ds.data_space_id = i.data_space_id
@@ -694,10 +701,10 @@ extension SQLServerTableDefinition {
         WHERE c.object_id = (SELECT t.ledger_view_id FROM sys.tables AS t WHERE t.object_id = @id) AND c.ledger_view_column_type IS NOT NULL;
         """
 
+    /// An external table’s row, every column it has (the elastic-query ones aren’t on every server), with its data
+    /// source’s and file format’s names.
     static let externalSQL = """
-        SELECT eds.name AS data_source, et.location, eff.name AS file_format, et.reject_type, CONVERT(nvarchar(40), et.reject_value) AS reject_value,
-            CONVERT(nvarchar(40), et.reject_sample_value) AS reject_sample_value, et.distribution_desc, et.remote_schema_name, et.remote_object_name,
-            COL_NAME(et.object_id, et.sharding_col_id) AS sharding_column
+        SELECT et.*, eds.name AS data_source_name, eff.name AS file_format_name
         FROM sys.external_tables AS et
         JOIN sys.external_data_sources AS eds ON eds.data_source_id = et.data_source_id
         LEFT JOIN sys.external_file_formats AS eff ON eff.file_format_id = et.file_format_id
@@ -803,8 +810,9 @@ extension SQLServerTableDefinition {
         ORDER BY cc.name;
         """
 
+    /// Edge constraints with their clauses; `ec.*` because ON DELETE came after the first version that had them.
     static let edgeConstraintsSQL = """
-        SELECT ec.name, ec.delete_referential_action, OBJECT_SCHEMA_NAME(ecc.from_object_id) AS from_schema, OBJECT_NAME(ecc.from_object_id) AS from_table,
+        SELECT ec.*, OBJECT_SCHEMA_NAME(ecc.from_object_id) AS from_schema, OBJECT_NAME(ecc.from_object_id) AS from_table,
             OBJECT_SCHEMA_NAME(ecc.to_object_id) AS to_schema, OBJECT_NAME(ecc.to_object_id) AS to_table
         FROM sys.edge_constraints AS ec
         JOIN sys.edge_constraint_clauses AS ecc ON ecc.object_id = ec.object_id
