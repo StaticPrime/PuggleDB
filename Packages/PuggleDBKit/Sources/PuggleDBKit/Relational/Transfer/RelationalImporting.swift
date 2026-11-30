@@ -1,0 +1,633 @@
+import Foundation
+
+// MARK: Reading
+
+/// Where a row of an import’s file is, as a person would look for it.
+enum RelationalImportLocation: Hashable, Sendable {
+    /// A CSV record, counted from 1 as a spreadsheet counts rows: the header counts.
+    case row(Int)
+    /// A JSON Lines value’s first line.
+    case line(Int)
+    /// An item of a JSON array.
+    case item(Int)
+
+    var description: String {
+        switch self {
+        case .row(let number): "row " + TransferText.number(number)
+        case .line(let number): "line " + TransferText.number(number)
+        case .item(let number): "item " + TransferText.number(number)
+        }
+    }
+}
+
+/// One thing read from an import’s file.
+enum RelationalImportItem {
+    /// A row’s values by the file’s columns, nil for NULL.
+    case row([String?], location: RelationalImportLocation)
+    case failure(TransferIssue)
+}
+
+/// Reads an import’s file a row at a time: CSV records (a quoted cell is never NULL; an unquoted one is when it’s the NULL
+/// text), or JSON objects, an array’s items or one after another, by their keys. Text is UTF-8 unless a byte-order mark
+/// says UTF-16.
+struct RelationalImportReader {
+    // One of the two, mutated where it’s kept: a copy would copy its buffer.
+    private var csv: CSVRecordReader?
+    private var json: JSONValueSplitter?
+    private var nullText = ""
+    private var hasHeader = false
+    /// The file’s columns: a CSV header’s names (`column1`, `column2`… without one), a JSON file’s keys as they’re first
+    /// found.
+    private(set) var columns: [String]
+    private var columnIndex: [String: Int]
+    /// The CSV delimiter in use; empty for JSON.
+    private(set) var delimiter = ""
+    /// The last JSON object read, for typing its values and for JSON columns.
+    private(set) var lastJSON: [RelationalJSONMember] = []
+
+    /// Opens the file. `columns` are the file’s columns found by a scan; nil reads a CSV header’s, or for JSON finds them
+    /// as they come.
+    init(_ url: URL, format: RelationalImportFormat, columns: [String]?, chunkSize: Int) throws {
+        let text = TextChunkSource(try FileChunkSource(url: url, chunkSize: chunkSize))
+        switch format {
+        case .csv(let delimiter, let hasHeader, let nullText):
+            let found = delimiter.isEmpty
+                ? try CSVDelimiterDetection.detect(in: .file(url), skippedLines: 0, qualifier: "\"", chunkSize: chunkSize)
+                : delimiter
+            var reader = CSVRecordReader(text, delimiter: found, qualifier: "\"")
+            var names = columns ?? []
+            if hasHeader, let header = try reader.next(), columns == nil {
+                names = Self.columnNames(header.isBlank ? [] : header.cells)
+            }
+            csv = reader
+            self.delimiter = found
+            self.nullText = nullText
+            self.hasHeader = hasHeader
+            self.columns = names
+        case .json:
+            json = JSONValueSplitter(text)
+            self.columns = columns ?? []
+        }
+        columnIndex = Dictionary(self.columns.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// A header’s names, trimmed: an empty one is `column<n>`, and one used before gets `_2`, `_3`…
+    static func columnNames(_ header: [String]) -> [String] {
+        var used = Set<String>()
+        return header.enumerated().map { index, cell in
+            let trimmed = cell.trimmingCharacters(in: .whitespacesAndNewlines)
+            return CSVColumnNames.claim(trimmed.isEmpty ? placeholder(index) : trimmed, in: &used)
+        }
+    }
+
+    static func placeholder(_ index: Int) -> String { "column\(index + 1)" }
+
+    var consumed: Int64 { csv?.consumed ?? json?.consumed ?? 0 }
+    var total: Int64? { csv?.total ?? json?.total }
+
+    /// The next row, a failure, or nil at the end. With `growing`, a CSV file without a header gains a column for each
+    /// cell past the ones it has, and a JSON file one for each new key; otherwise those are left out.
+    mutating func next(growing: Bool = false) throws -> RelationalImportItem? {
+        if csv != nil {
+            while let record = try csv?.next() {
+                if record.isBlank { continue }
+                let location = RelationalImportLocation.row(record.row)
+                if record.hasUnclosedQuote {
+                    return .failure(TransferIssue(location: location.description, message: "A quoted cell never closes, so this row runs to the end of the file."))
+                }
+                if record.hasInvalidText {
+                    return .failure(TransferIssue(location: location.description,
+                                                  message: "This row isn’t UTF-8 text. Save the file as UTF-8 (or UTF-16 with a byte-order mark) and import it again."))
+                }
+                if hasHeader, record.cells.count > columns.count {
+                    let message = "This row has \(record.cells.count) cells, more than the \(columns.count) columns."
+                    return .failure(TransferIssue(location: location.description, message: message))
+                }
+                if growing, record.cells.count > columns.count {
+                    for index in columns.count..<record.cells.count { add(Self.placeholder(index)) }
+                }
+                var values = [String?](repeating: nil, count: columns.count)
+                for index in 0..<min(record.cells.count, columns.count) {
+                    let quoted = index < record.quoted.count && record.quoted[index]
+                    values[index] = !quoted && record.cells[index] == nullText ? nil : record.cells[index]
+                }
+                return .row(values, location: location)
+            }
+            return nil
+        }
+        guard let value = try json?.next() else { return nil }
+        let location: RelationalImportLocation = value.isArrayItem ? .item(value.number) : .line(value.line)
+        let parsed: RelationalJSONValue
+        do {
+            parsed = try RelationalJSONParser.parse(value.bytes)
+        } catch {
+            let line = value.line + error.line - 1
+            let column = error.line == 1 ? value.column + error.column - 1 : error.column
+            let message = value.isArrayItem ? "Line \(TransferText.number(line)), column \(column): \(error.message)." : "Column \(column): \(error.message)."
+            return .failure(TransferIssue(location: (value.isArrayItem ? location : .line(line)).description, message: message))
+        }
+        guard case .object(let members) = parsed else {
+            let shown = String(decoding: value.bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return .failure(TransferIssue(location: location.description, message: "Found \(TransferText.quoted(shown)) where an object should be."))
+        }
+        var values = [String?](repeating: nil, count: columns.count)
+        for member in members {
+            if columnIndex[member.key] == nil, growing {
+                add(member.key)
+                values.append(nil)
+            }
+            guard let index = columnIndex[member.key] else { continue }
+            values[index] = member.value.columnText
+        }
+        lastJSON = members
+        return .row(values, location: location)
+    }
+
+    private mutating func add(_ column: String) {
+        columnIndex[column] = columns.count
+        columns.append(column)
+    }
+}
+
+/// The start of an import’s file: its columns, its first rows, and what each column’s values were found to be.
+struct RelationalImportScan {
+    var columns: [String]
+    var rows: [RelationalRow]
+    var guessers: [RelationalTypeGuesser]
+    var delimiter: String
+
+    /// Reads up to `limit` rows, keeping the first `keeping` of them.
+    static func read(_ url: URL, format: RelationalImportFormat, limit: Int, keeping: Int, maxFractionDigits: Int, chunkSize: Int) throws -> RelationalImportScan {
+        var reader = try RelationalImportReader(url, format: format, columns: nil, chunkSize: chunkSize)
+        var rows: [RelationalRow] = []
+        var guessers: [RelationalTypeGuesser] = []
+        var read = 0
+        var isJSON = false
+        if case .json = format { isJSON = true }
+        while read < limit, let item = try reader.next(growing: true) {
+            read += 1
+            guard case .row(let values, _) = item else { continue }
+            while guessers.count < reader.columns.count { guessers.append(RelationalTypeGuesser(maxFractionDigits: maxFractionDigits)) }
+            if isJSON {
+                for member in reader.lastJSON {
+                    if let index = reader.columns.firstIndex(of: member.key) { guessers[index].add(json: member.value) }
+                }
+            } else {
+                for (index, value) in values.enumerated() {
+                    if let value { guessers[index].add(value) }
+                }
+            }
+            if rows.count < keeping { rows.append(values) }
+        }
+        while guessers.count < reader.columns.count { guessers.append(RelationalTypeGuesser(maxFractionDigits: maxFractionDigits)) }
+        let width = reader.columns.count
+        return RelationalImportScan(columns: reader.columns, rows: rows.map { $0 + [String?](repeating: nil, count: max(width - $0.count, 0)) },
+                                    guessers: guessers, delimiter: reader.delimiter)
+    }
+
+    static func preview(of url: URL, format: RelationalImportFormat, rows: Int, kind: RelationalTransferKind, chunkSize: Int) throws -> RelationalImportPreview {
+        let scan = try read(url, format: format, limit: max(rows, RelationalImportJob.scanLimit), keeping: max(rows, 0), maxFractionDigits: kind.maxFractionDigits,
+                            chunkSize: chunkSize)
+        let columns = scan.columns.indices.map { index in
+            let guess = scan.guessers[index].guess
+            return RelationalImportPreview.Column(name: scan.columns[index], guessedType: kind.typeName(for: guess), category: guess.category)
+        }
+        return RelationalImportPreview(columns: columns, rows: scan.rows, delimiter: scan.delimiter)
+    }
+}
+
+// MARK: Columns
+
+/// Which of the file’s columns go into which of the table’s, in the order the table’s columns are written.
+struct RelationalImportPlan {
+    struct Column {
+        var fileIndex: Int
+        var info: RelationalColumnInfo
+    }
+
+    var columns: [Column]
+
+    /// - Parameters:
+    ///   - table: the table’s columns, in order.
+    ///   - mapping: the job’s mapping: by position, nil to skip; empty for by name, then by position.
+    static func make(fileColumns: [String], table: [RelationalColumnInfo], mapping: [String?], target: RelationalObjectRef) throws -> RelationalImportPlan {
+        let writable = table.filter(\.acceptsTransferValues)
+        let byName = Dictionary(table.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let name = RelationalTransferNames.display(target)
+        var pairs: [(Int, RelationalColumnInfo)] = []
+        if !mapping.isEmpty {
+            for (index, columnName) in mapping.enumerated() {
+                guard let columnName else { continue }
+                guard let column = byName[columnName] else {
+                    throw TransferError("\(TransferText.quoted(columnName)) isn’t a column of \(name).")
+                }
+                guard column.acceptsTransferValues else {
+                    throw TransferError("\(TransferText.quoted(columnName)) is \(column.unwritableKind) of \(name), so it can’t be written.")
+                }
+                pairs.append((index, column))
+            }
+        } else {
+            for (index, fileColumn) in fileColumns.enumerated() {
+                if let column = writable.first(where: { $0.name == fileColumn }) {
+                    pairs.append((index, column))
+                    continue
+                }
+                let matches = writable.filter { $0.name.lowercased() == fileColumn.lowercased() }
+                if matches.count == 1 { pairs.append((index, matches[0])) }
+            }
+            if pairs.isEmpty {
+                // By position, among the columns that take values and aren’t numbered by the server.
+                let positional = writable.filter { !$0.isIdentity }
+                pairs = (0..<min(fileColumns.count, positional.count)).map { ($0, positional[$0]) }
+            }
+        }
+        var seen = Set<String>()
+        for (_, column) in pairs where !seen.insert(column.name).inserted {
+            throw TransferError("Two of the file’s columns go into \(TransferText.quoted(column.name)). Choose one of them.")
+        }
+        guard !pairs.isEmpty else {
+            throw TransferError("None of the file’s columns go into a column of \(name).")
+        }
+        return RelationalImportPlan(columns: pairs.map { Column(fileIndex: $0.0, info: $0.1) })
+    }
+
+    /// A row’s values in the plan’s order: NULL for a column the row doesn’t have. From a JSON file, a value going into a
+    /// JSON column is its JSON text (a string in its quotes).
+    func values(_ row: [String?], json: [RelationalJSONMember]?, fileColumns: [String]) -> [String?] {
+        columns.map { column in
+            guard column.fileIndex < row.count, let value = row[column.fileIndex] else { return nil }
+            guard let json, column.info.type.category == .json,
+                  let member = json.last(where: { $0.key == fileColumns[column.fileIndex] })?.value else { return value }
+            return String(decoding: RelationalJSONWriter.bytes(member, pretty: false), as: UTF8.self)
+        }
+    }
+
+    /// The columns as a result’s columns, for the dialect’s INSERT statements.
+    var resultColumns: [RelationalColumn] {
+        columns.map { RelationalColumn(name: $0.info.name, type: $0.info.type) }
+    }
+
+    var infos: [RelationalColumnInfo] { columns.map(\.info) }
+}
+
+// MARK: Running
+
+/// Runs one import.
+struct RelationalImportRunner {
+    let job: RelationalImportJob
+    let session: any RelationalSession
+    let stop: TransferStopSignal
+    let chunkSize: Int
+    var reporter: ProgressReporter
+    var report = TransferReport()
+
+    /// The most rows one INSERT statement holds (T-SQL’s table value constructors stop at 1,000).
+    static let maxRowsPerStatement = 1000
+    /// About the most bytes of values one INSERT statement holds.
+    static let maxStatementBytes = 4 << 20
+
+    private var dialect: any RelationalDialect { session.dialect }
+    private var kind: RelationalTransferKind { RelationalTransferKind(session.dialect) }
+
+    init(job: RelationalImportJob, session: any RelationalSession, stop: TransferStopSignal, progress: @escaping @Sendable (TransferProgress) -> Void,
+         chunkSize: Int) {
+        self.job = job
+        self.session = session
+        self.stop = stop
+        self.chunkSize = chunkSize
+        reporter = ProgressReporter(send: progress)
+    }
+
+    /// A row on its way in.
+    private struct PendingRow {
+        var values: [String?]
+        var location: RelationalImportLocation
+        /// Bytes of its values, for keeping statements small.
+        var size: Int
+    }
+
+    /// A new table’s column whose type the import guessed, and may widen.
+    private struct Widening {
+        var guesser: RelationalTypeGuesser
+        var typeName: String
+    }
+
+    mutating func run() async throws -> TransferReport {
+        if session.isReadOnly { throw DatabaseError.readOnly }
+        let needsSchema = dialect.capabilities.contains(.schemas)
+        guard !job.target.name.isEmpty, !job.target.database.isEmpty, !needsSchema || !job.target.schema.isEmpty else {
+            throw TransferError("Choose a table to import into.")
+        }
+        let clock = ContinuousClock()
+        let start = clock.now
+        // The file is read before anything changes, so a file that can’t be read changes nothing.
+        let scan = try RelationalImportScan.read(job.file, format: job.format, limit: RelationalImportJob.scanLimit, keeping: 0,
+                                                 maxFractionDigits: kind.maxFractionDigits, chunkSize: chunkSize)
+        var reader = try RelationalImportReader(job.file, format: job.format, columns: scan.columns, chunkSize: chunkSize)
+        var table: [RelationalColumnInfo]
+        var createColumns: [RelationalImportJob.Column] = []
+        var widenings: [String: Widening] = [:]
+        if job.createsTable {
+            (createColumns, widenings) = try newTableColumns(scan)
+            if try await tableExists() {
+                throw TransferError("\(RelationalTransferNames.display(job.target)) is already there. Import into it, or choose another name for the new table.")
+            }
+            table = createColumns.enumerated().map { index, column in
+                let category = widenings[column.name]?.guesser.guess.category ?? .other
+                return RelationalColumnInfo(name: column.name, position: index + 1, type: RelationalColumnType(name: column.type, category: category))
+            }
+        } else {
+            table = try await existingColumns()
+        }
+        var plan = try RelationalImportPlan.make(fileColumns: scan.columns, table: table, mapping: job.mapping, target: job.target)
+        reporter.progress.expectedBytes = reader.total
+        reporter.reportNow()
+
+        let transactionalDDL = dialect.capabilities.contains(.transactionalDDL)
+        var created = false
+        do {
+            try await RelationalConnections.with(session, database: job.target.database) { connection in
+                do {
+                    if transactionalDDL { _ = try await connection.execute(dialect.transactionVerbs.begin) }
+                    if job.createsTable {
+                        let drafts = createColumns.map { RelationalColumnDraft(name: $0.name, type: $0.type, isNullable: true) }
+                        try await RelationalConnections.run(dialect.createTable(job.target, columns: drafts, comment: ""), on: connection)
+                        created = true
+                        table = try await createdColumns(table, on: connection)
+                        plan = try RelationalImportPlan.make(fileColumns: scan.columns, table: table, mapping: job.mapping, target: job.target)
+                    }
+                    if job.truncatesFirst { try await empty(on: connection, inTransaction: transactionalDDL) }
+                    if !transactionalDDL { _ = try await connection.execute(dialect.transactionVerbs.begin) }
+                    try await load(&reader, plan: &plan, widenings: &widenings, fileColumns: scan.columns, on: connection)
+                    _ = try await connection.execute(dialect.transactionVerbs.commit)
+                } catch {
+                    await RelationalConnections.rollBack(connection, dialect: dialect)
+                    throw error
+                }
+            }
+        } catch {
+            if created, !transactionalDDL { await dropCreatedTable() }
+            throw error
+        }
+        report.duration = start.duration(to: clock.now)
+        reporter.progress.bytes = reader.consumed
+        reporter.reportNow()
+        return report
+    }
+
+    // MARK: The table
+
+    /// A new table’s columns: the job’s, or the file’s with their guessed types; and the ones whose type is the guess,
+    /// which may widen.
+    private func newTableColumns(_ scan: RelationalImportScan) throws -> ([RelationalImportJob.Column], [String: Widening]) {
+        let guessed = scan.columns.indices.map { RelationalImportJob.Column(name: scan.columns[$0], type: kind.typeName(for: scan.guessers[$0].guess)) }
+        let columns = job.createColumns.isEmpty ? guessed : job.createColumns
+        guard !columns.isEmpty else { throw TransferError("The file has no columns to make the new table from.") }
+        var seen = Set<String>()
+        for column in columns {
+            if column.name.trimmingCharacters(in: .whitespaces).isEmpty { throw TransferError("Each of the new table’s columns needs a name.") }
+            if column.type.trimmingCharacters(in: .whitespaces).isEmpty { throw TransferError("Choose a type for \(TransferText.quoted(column.name)).") }
+            if !seen.insert(column.name.lowercased()).inserted {
+                throw TransferError("Two of the new table’s columns are named \(TransferText.quoted(column.name)). Give one of them another name.")
+            }
+        }
+        // The job’s columns are the file’s in order when there are as many; otherwise they match by name.
+        var widenings: [String: Widening] = [:]
+        let byPosition = columns.count == scan.columns.count
+        for (index, name) in scan.columns.enumerated() {
+            let column = byPosition ? columns[index] : columns.first(where: { $0.name == name })
+            guard let column, guessed[index].type.lowercased() == column.type.lowercased() else { continue }
+            widenings[column.name] = Widening(guesser: scan.guessers[index], typeName: column.type)
+        }
+        return (columns, widenings)
+    }
+
+    private func tableExists() async throws -> Bool {
+        do {
+            return !(try await dialect.catalog.columns(of: job.target, session: session)).isEmpty
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            return false
+        }
+    }
+
+    private func existingColumns() async throws -> [RelationalColumnInfo] {
+        let missing = TransferError("\(RelationalTransferNames.display(job.target)) isn’t there. Choose a table that is, or create it from the file.")
+        let columns: [RelationalColumnInfo]
+        do {
+            columns = try await dialect.catalog.columns(of: job.target, session: session)
+        } catch let error where RelationalTransferErrors.isServerRefusal(error) {
+            throw missing
+        }
+        guard !columns.isEmpty else { throw missing }
+        return columns
+    }
+
+    /// The new table’s columns as the server describes them, read on the import’s own connection (the table isn’t
+    /// committed yet, so another connection would wait for it).
+    private func createdColumns(_ planned: [RelationalColumnInfo], on connection: any RelationalConnection) async throws -> [RelationalColumnInfo] {
+        let sql = "SELECT " + planned.map { dialect.quoteIdentifier($0.name) }.joined(separator: ", ") + " FROM " + dialect.qualifiedName(job.target) + " WHERE 1 = 0"
+        let described = try await connection.execute(sql).first(where: \.hasResultSet)?.columns ?? []
+        return planned.map { column in
+            guard let found = described.first(where: { $0.name == column.name }) else { return column }
+            var column = column
+            // The guessed category stays when the server says less.
+            column.type = RelationalColumnType(name: found.type.name.isEmpty ? column.type.name : found.type.name,
+                                               category: found.type.category == .other ? column.type.category : found.type.category,
+                                               enumLabels: found.type.enumLabels, elementName: found.type.elementName, nativeID: found.type.nativeID)
+            return column
+        }
+    }
+
+    /// Empties the table: TRUNCATE, or DELETE where a foreign key keeps TRUNCATE from it.
+    private func empty(on connection: any RelationalConnection, inTransaction: Bool) async throws {
+        do {
+            try await RelationalConnections.run(dialect.truncate([job.target], options: []), on: connection)
+        } catch let error where RelationalTransferErrors.isServerRefusal(error) {
+            if inTransaction { try await checkTransaction(on: connection, after: error) }
+            _ = try await connection.execute("DELETE FROM " + dialect.qualifiedName(job.target))
+        }
+    }
+
+    private func dropCreatedTable() async {
+        _ = try? await session.withConnection(to: job.target.database) { connection in
+            try await RelationalConnections.run(dialect.drop(.object(job.target, .table), cascade: false), on: connection)
+        }
+    }
+
+    // MARK: Rows
+
+    /// Reads the rest of the file a batch at a time, checking each value, widening guessed columns that need it, and
+    /// sends each batch the way the job says.
+    private mutating func load(_ reader: inout RelationalImportReader, plan: inout RelationalImportPlan, widenings: inout [String: Widening],
+                               fileColumns: [String], on connection: any RelationalConnection) async throws {
+        var loader: (any RelationalBulkLoading)?
+        if job.method == .bulkLoad, let found = RelationalTransferKind.bulkLoader(for: session), found.transferRefusal(for: plan.infos) == nil {
+            loader = found
+        }
+        let identity = plan.columns.contains { $0.info.isIdentity } && loader == nil
+        let identityStatements: (enable: [String], disable: [String]) = identity ? kind.identityInsertStatements(for: job.target) : ([], [])
+        try await RelationalConnections.run(identityStatements.enable, on: connection)
+        var isJSON = false
+        if case .json = job.format { isJSON = true }
+        let batchSize = max(job.batchSize, 1)
+        var finished = false
+        while !finished {
+            var batch: [PendingRow] = []
+            var changed: [Int: (old: RelationalColumnInfo, typeName: String, category: RelationalValueCategory)] = [:]
+            while batch.count < batchSize {
+                guard let item = try reader.next() else {
+                    finished = true
+                    break
+                }
+                switch item {
+                case .row(let row, let location):
+                    let values = plan.values(row, json: isJSON ? reader.lastJSON : nil, fileColumns: fileColumns)
+                    if let problem = check(values, plan: plan, widenings: &widenings, changed: &changed, json: isJSON ? reader.lastJSON : nil,
+                                           fileColumns: fileColumns) {
+                        report.failed += 1
+                        report.record(TransferIssue(location: location.description, message: problem))
+                        continue
+                    }
+                    batch.append(PendingRow(values: values, location: location, size: values.reduce(0) { $0 + ($1?.utf8.count ?? 4) }))
+                case .failure(let issue):
+                    report.failed += 1
+                    report.record(issue)
+                }
+            }
+            if !changed.isEmpty { try await widen(changed, plan: &plan, on: connection) }
+            if !batch.isEmpty {
+                if let loader {
+                    try await bulkLoad(batch[...], loader: loader, plan: plan, on: connection)
+                } else {
+                    try await insert(batch, plan: plan, on: connection)
+                }
+            }
+            try Task.checkCancellation()
+            reporter.progress.bytes = reader.consumed
+            reporter.progress.documents = report.documents + report.failed
+            reporter.report()
+            if !finished, stop.isStopped {
+                report.wasStopped = true
+                break
+            }
+        }
+        try await RelationalConnections.run(identityStatements.disable, on: connection)
+    }
+
+    /// Why a row can’t go in, checked before it’s sent: a value a column’s type can’t hold. A guessed column is widened
+    /// instead (noted in `changed`, made before the batch is sent).
+    private func check(_ values: [String?], plan: RelationalImportPlan, widenings: inout [String: Widening],
+                       changed: inout [Int: (old: RelationalColumnInfo, typeName: String, category: RelationalValueCategory)],
+                       json: [RelationalJSONMember]?, fileColumns: [String]) -> String? {
+        var problems: [String] = []
+        for (index, column) in plan.columns.enumerated() {
+            guard let value = values[index] else { continue }
+            if var widening = widenings[column.info.name] {
+                let before = widening.guesser.guess
+                if let json, let member = json.last(where: { $0.key == fileColumns[column.fileIndex] })?.value {
+                    widening.guesser.add(json: member)
+                } else {
+                    widening.guesser.add(value)
+                }
+                let after = widening.guesser.guess
+                if after != before {
+                    let name = kind.typeName(for: after)
+                    if name.lowercased() != widening.typeName.lowercased() {
+                        changed[index] = (changed[index]?.old ?? column.info, name, after.category)
+                        widening.typeName = name
+                    }
+                }
+                widenings[column.info.name] = widening
+                continue
+            }
+            if let problem = dialect.values.problem(with: value, for: column.info.type) {
+                problems.append(TransferText.quoted(column.info.name) + ": " + problem)
+            }
+        }
+        return problems.isEmpty ? nil : problems.joined(separator: " ")
+    }
+
+    /// Widens guessed columns before the rows that need it are sent.
+    private func widen(_ changed: [Int: (old: RelationalColumnInfo, typeName: String, category: RelationalValueCategory)], plan: inout RelationalImportPlan,
+                       on connection: any RelationalConnection) async throws {
+        let details = RelationalTableDetails(object: RelationalObject(ref: job.target, kind: .table), columns: plan.infos)
+        for (index, change) in changed.sorted(by: { $0.key < $1.key }) {
+            let draft = RelationalColumnDraft(name: change.old.name, type: change.typeName, isNullable: true)
+            try await RelationalConnections.run(dialect.alterColumn(change.old, to: draft, in: details), on: connection)
+            plan.columns[index].info.type = RelationalColumnType(name: change.typeName, category: change.category)
+        }
+    }
+
+    /// Sends rows as INSERT statements of many rows each. When one fails, its rows go in one at a time, so only the rows
+    /// the server refuses are left out, each an issue.
+    private mutating func insert(_ batch: [PendingRow], plan: RelationalImportPlan, on connection: any RelationalConnection) async throws {
+        let perStatement = min(max(job.batchSize, 1), Self.maxRowsPerStatement)
+        var start = 0
+        while start < batch.count {
+            var end = start
+            var bytes = 0
+            while end < batch.count, end - start < perStatement, end == start || bytes + batch[end].size <= Self.maxStatementBytes {
+                bytes += batch[end].size
+                end += 1
+            }
+            let chunk = batch[start..<end]
+            start = end
+            do {
+                try await execute(chunk.map(\.values), plan: plan, on: connection)
+                report.documents += chunk.count
+            } catch let error where RelationalTransferErrors.isServerRefusal(error) {
+                try await checkTransaction(on: connection, after: error)
+                guard chunk.count > 1 else {
+                    fail(chunk[chunk.startIndex], error)
+                    continue
+                }
+                for row in chunk {
+                    do {
+                        try await execute([row.values], plan: plan, on: connection)
+                        report.documents += 1
+                    } catch let error where RelationalTransferErrors.isServerRefusal(error) {
+                        try await checkTransaction(on: connection, after: error)
+                        fail(row, error)
+                    }
+                }
+            }
+        }
+    }
+
+    private func execute(_ rows: [RelationalRow], plan: RelationalImportPlan, on connection: any RelationalConnection) async throws {
+        let statements = dialect.insertStatements(into: job.target, columns: plan.resultColumns, rows: rows, rowsPerStatement: rows.count)
+        try await RelationalConnections.run(statements, on: connection)
+    }
+
+    /// Sends rows with the bulk loader. When a load fails, its rows are loaded again in halves, down to single rows, so
+    /// only the rows the server refuses are left out, each an issue.
+    private mutating func bulkLoad(_ rows: ArraySlice<PendingRow>, loader: any RelationalBulkLoading, plan: RelationalImportPlan,
+                                   on connection: any RelationalConnection) async throws {
+        do {
+            let stream = RelationalRowChannel.stream(of: rows.map(\.values), batchSize: rows.count)
+            let loaded = try await loader.load(stream, into: job.target, columns: plan.infos, on: connection)
+            report.documents += loaded
+        } catch let error where RelationalTransferErrors.isServerRefusal(error) {
+            try await checkTransaction(on: connection, after: error)
+            guard rows.count > 1 else {
+                if let row = rows.first { fail(row, error) }
+                return
+            }
+            let middle = rows.startIndex + rows.count / 2
+            try await bulkLoad(rows[rows.startIndex..<middle], loader: loader, plan: plan, on: connection)
+            try await bulkLoad(rows[middle..<rows.endIndex], loader: loader, plan: plan, on: connection)
+        }
+    }
+
+    private mutating func fail(_ row: PendingRow, _ error: any Error) {
+        report.failed += 1
+        report.record(TransferIssue(location: row.location.description, message: RelationalTransferErrors.message(error)))
+    }
+
+    /// Throws when the server ended the import’s transaction with a failure, as nothing can be kept then.
+    private func checkTransaction(on connection: any RelationalConnection, after error: any Error) async throws {
+        guard await connection.transactionStatus != .inTransaction else { return }
+        throw TransferError("The server ended the import’s transaction when a row failed, so nothing was imported: " + RelationalTransferErrors.message(error))
+    }
+}
