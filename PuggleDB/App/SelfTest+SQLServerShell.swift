@@ -421,11 +421,15 @@ extension SelfTest {
             ("jdbc:sqlserver://db.pugshop.example:1433;databaseName=pugshop", .sqlServer),
             ("Server=tcp:db.pugshop.example,1433;Database=pugshop;User Id=pug;Encrypt=True", .sqlServer),
             ("Data Source=db.pugshop.example\\SQLEXPRESS;Initial Catalog=pugshop;Integrated Security=SSPI", .sqlServer),
-            ("Host=db.pugshop.example;Database=pugshop;Username=pug", .postgreSQL), ("host=db.pugshop.example dbname=pugshop", .postgreSQL),
-            ("redis://cache.pugshop.example:6379/0", .redis), ("mongodb://db.pugshop.example/shop", .mongoDB),
+            ("host=db.pugshop.example dbname=pugshop", .postgreSQL), ("redis://cache.pugshop.example:6379/0", .redis),
+            ("mongodb://db.pugshop.example/shop", .mongoDB),
         ]
         let wrong = strings.filter { ConnectionManagerState.kind(ofConnectionString: $0.0) != $0.1 }.map(\.0)
-        check("sqlserver window: SQL Server's connection strings are told from the other kinds'", wrong.isEmpty, wrong.joined(separator: " | "))
+        // Settings with a Host, as another kind's clients write them, aren't SQL Server's.
+        let claimed = ["Host=db.pugshop.example;Database=pugshop;Username=pug", "Host=db.pugshop.example;Port=5432"]
+            .filter { ConnectionManagerState.kind(ofConnectionString: $0) == .sqlServer }
+        check("sqlserver window: SQL Server's connection strings are told from the other kinds'", wrong.isEmpty && claimed.isEmpty,
+              (wrong + claimed).joined(separator: " | "))
     }
 
     /// The Connection Manager's SQL Server and Azure SQL Database tiles, and the SQL Server editor's checks, saving,

@@ -45,7 +45,7 @@ final class RelationalExplorerController: NSViewController {
 }
 
 /// The explorer until the Explorer area builds it: each connection, connecting or with why it couldn't, and its
-/// databases.
+/// databases, each a row that selects it.
 private struct RelationalExplorerPlaceholder: View {
     let app: AppModel
     @Bindable var workspace: RelationalWorkspaceModel
@@ -55,34 +55,63 @@ private struct RelationalExplorerPlaceholder: View {
         if workspace.connections.isEmpty {
             SidebarEmptyView(app: app, connect: connect)
         } else {
-            List(selection: $workspace.treeSelection) {
-                ForEach(workspace.connections) { connection in
-                    Section {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(workspace.connections) { connection in
+                        row(.connection(connection.id)) {
+                            ColorDot(color: Theme.connectionColor(connection.color), size: 8)
+                            Text(connection.name).font(.db(13, .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                        }
                         switch connection.state {
                         case .connecting:
                             Label("Connecting…", systemImage: "hourglass")
+                                .font(.db(12))
                                 .foregroundStyle(Theme.textSecondary)
+                                .padding(.leading, 26)
+                                .padding(.vertical, 3)
                         case .failed(let message):
                             Label(message, systemImage: "exclamationmark.triangle")
+                                .font(.db(12))
                                 .foregroundStyle(Theme.danger)
                                 .lineLimit(3)
+                                .padding(.leading, 26)
+                                .padding(.vertical, 3)
                         case .connected:
                             ForEach(connection.databases ?? []) { database in
-                                Label(database.name, systemImage: database.isSystem ? "cylinder" : "cylinder.fill")
-                                    .tag(RelationalTreeSelection.node(connection.id, Self.node(for: database)))
+                                row(.node(connection.id, Self.node(for: database))) {
+                                    Image(systemName: database.isSystem ? "cylinder" : "cylinder.fill")
+                                        .foregroundStyle(Theme.icon)
+                                        .accessibilityHidden(true)
+                                    Text(database.name)
+                                        .font(.db(13))
+                                        .foregroundStyle(database.allowsConnections ? Theme.textPrimary : Theme.textTertiary)
+                                        .lineLimit(1)
+                                }
+                                .padding(.leading, 14)
                             }
                         }
-                    } header: {
-                        HStack(spacing: 6) {
-                            ColorDot(color: Theme.connectionColor(connection.color), size: 8)
-                            Text(connection.name)
-                        }
-                        .tag(RelationalTreeSelection.connection(connection.id))
                     }
                 }
+                .padding(8)
             }
-            .listStyle(.sidebar)
         }
+    }
+
+    /// A row that selects what it shows, highlighted while it's selected.
+    private func row(_ selection: RelationalTreeSelection, @ViewBuilder content: () -> some View) -> some View {
+        let isSelected = workspace.treeSelection == selection
+        return Button {
+            workspace.treeSelection = selection
+        } label: {
+            HStack(spacing: 6) { content() }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(RoundedRectangle(cornerRadius: 5).fill(isSelected ? Theme.selection : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     /// A database as a tree node, until the kind's tree supplies its own.

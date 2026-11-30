@@ -222,7 +222,8 @@ final class RelationalOpenConnection: Identifiable {
         }
     }
 
-    /// Forgets a node's children (and everything under it), so the explorer reads them again when it shows them.
+    /// Forgets a node's children (and those of the nodes whose IDs continue its path, "db:shop/…" under "db:shop"), so
+    /// the explorer reads them again when it shows them.
     func forgetChildren(of nodeID: String) {
         let prefix = nodeID + "/"
         for key in explorerChildren.keys where key == nodeID || key.hasPrefix(prefix) { explorerChildren[key] = nil }
