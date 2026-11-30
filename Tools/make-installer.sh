@@ -6,7 +6,7 @@
 #
 # Signing in to Azure SQL Database with Microsoft Entra ID in the browser or with a code needs PuggleDB's application
 # (client) ID. It's taken from the PUGGLEDB_ENTRA_CLIENT_ID environment variable when it's set (the release workflow
-# sets it from a repository secret), or else from Config/Secrets.xcconfig. Without it the app builds and connects with
+# sets it from a repository secret) and passed to the build as a build setting, or else from Config/Secrets.xcconfig. Without it the app builds and connects with
 # every other sign-in, and its Entra choices say sign-in isn't set up in that copy.
 #
 # By default the app is ad-hoc signed and the installer is unsigned. That's fine on the Mac that built

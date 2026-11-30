@@ -14,9 +14,9 @@
 //
 //     PUGGLEDB_ENTRA_CLIENT_ID = 00000000-0000-0000-0000-000000000000
 //
-// or set an environment variable of the same name, either in the shell that runs xcodebuild or in the scheme's
-// Run ▸ Arguments ▸ Environment Variables (PuggleDB reads it when it starts). Without it, the Entra choices say that
-// sign-in isn't set up in this copy; every other sign-in works.
+// or pass it to xcodebuild as a build setting (PUGGLEDB_ENTRA_CLIENT_ID=…), or set an environment variable of the same
+// name where PuggleDB runs, such as the scheme's Run ▸ Arguments ▸ Environment Variables (PuggleDB reads it when it
+// starts). Without it, the Entra choices say that sign-in isn't set up in this copy; every other sign-in works.
 
 CODE_SIGN_STYLE = Automatic
 CODE_SIGN_IDENTITY = -
