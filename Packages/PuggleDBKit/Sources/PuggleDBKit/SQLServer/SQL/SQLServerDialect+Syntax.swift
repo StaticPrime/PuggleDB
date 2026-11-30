@@ -64,6 +64,7 @@ extension SQLServerDialect {
     }
 
     public func completions(in text: String, cursor: Int, catalog: RelationalCompletionCatalog) -> (completions: ShellCompletions, missingColumns: [RelationalObjectRef]) {
-        fatalError("SQLServerDialect.completions isn't built yet")
+        let version = server.flatMap { $0.engineEdition.isCloud ? nil : $0.majorVersion }
+        return TSQLCompleter(script: text, cursor: cursor, catalog: catalog, majorVersion: version).completions()
     }
 }
