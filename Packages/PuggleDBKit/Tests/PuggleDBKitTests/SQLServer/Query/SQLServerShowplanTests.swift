@@ -201,6 +201,8 @@ struct SQLServerShowplanTests {
         #expect(dialect.explainScript(for: "SELECT 1", analyze: false) == ["SET SHOWPLAN_XML ON", "SELECT 1", "SET SHOWPLAN_XML OFF"])
         #expect(dialect.explainScript(for: "DELETE t", analyze: true)
             == ["BEGIN TRANSACTION", "SET STATISTICS XML ON", "DELETE t", "SET STATISTICS XML OFF", "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION"])
+        // A console that includes the actual plan in a real run turns STATISTICS XML on and off around it.
+        #expect(SQLServerShowplan.includeActualPlan.before == ["SET STATISTICS XML ON"] && SQLServerShowplan.includeActualPlan.after == ["SET STATISTICS XML OFF"])
     }
 
     @Test("Explaining runs the script in order on one connection and reads the plan, leaving the batch’s own results apart: catches the plan shown as a grid")

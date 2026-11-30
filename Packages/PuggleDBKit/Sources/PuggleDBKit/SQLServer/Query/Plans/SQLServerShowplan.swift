@@ -18,6 +18,11 @@ public enum SQLServerShowplan {
     /// What an actual plan’s view says about its run.
     public static let rolledBackNote = "The batch ran inside a transaction that was rolled back, so it changed nothing."
 
+    /// What a console runs, each a batch of its own, before and after a run that includes its actual plan (Include
+    /// Actual Plan): the batch runs for real, and its results hold a plan after each statement’s, which `documents(in:)`
+    /// finds and `plan(fromDocuments:isActual:)` reads. Unlike `explain`, nothing is rolled back.
+    public static let includeActualPlan = (before: ["SET STATISTICS XML ON"], after: ["SET STATISTICS XML OFF"])
+
     // MARK: Finding plans
 
     /// Whether text is a showplan document, so a result cell holding one can open as a plan.
