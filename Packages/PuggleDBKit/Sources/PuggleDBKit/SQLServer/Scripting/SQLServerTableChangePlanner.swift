@@ -395,6 +395,12 @@ enum SQLServerTableChangePlanner {
             notes.append("Foreign keys in other tables that point at the table’s key are dropped while it changes, and made again as they were: "
                          + restoredReferences.map { "“\($0.constraint)”" }.joined(separator: ", ") + ".")
         }
+        let retyped = Set(changes.filter(\.typeChanged).map(\.original.name))
+        for reference in restoredReferences where reference.referencedColumns.contains(where: retyped.contains) {
+            notes.append("A foreign key’s columns must have the same type as the key it points at: change "
+                         + reference.columns.map { "“\($0)”" }.joined(separator: ", ") + " in “\(reference.table.displayName)” too, "
+                         + "or making “\(reference.constraint)” again fails.")
+        }
 
         var statements: [String] = []
         // 1. What depends on the changing columns goes first.
