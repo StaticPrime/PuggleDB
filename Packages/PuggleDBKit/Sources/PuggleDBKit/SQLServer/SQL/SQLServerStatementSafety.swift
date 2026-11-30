@@ -37,12 +37,12 @@ public enum SQLServerStatementSafety {
     }
 
     /// The first statement of a batch a read-only connection refuses, with the sentence that says why; nil when every
-    /// statement only reads. `GO` and SQLCMD lines aren’t looked for: the batch is what goes to the server.
+    /// statement only reads. `GO` and script command lines aren’t looked for: the batch is what goes to the server.
     public static func check(batch sql: String) -> Refusal? {
         TSQLSafetyChecker(sql, clientCommands: false, depth: 0).check()
     }
 
-    /// The first statement of a script (with `GO` lines and SQLCMD commands) a read-only connection refuses; nil when
+    /// The first statement of a script (with `GO` lines and script commands) a read-only connection refuses; nil when
     /// every statement only reads.
     public static func check(script: String) -> Refusal? {
         TSQLSafetyChecker(script, clientCommands: true, depth: 0).check()

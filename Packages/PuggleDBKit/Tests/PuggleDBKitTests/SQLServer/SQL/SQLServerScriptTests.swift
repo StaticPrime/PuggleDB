@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import PuggleDBKit
 
-/// Scripts read into batches: `GO` lines with their exact grammar, the SQLCMD commands PuggleDB runs, and server lines
+/// Scripts read into batches: `GO` lines with their exact grammar, the script commands PuggleDB runs, and server lines
 /// mapped back to the script’s.
 @Suite("SQL Server scripts and batches", .timeLimit(.minutes(1)))
 struct SQLServerScriptTests {
@@ -87,9 +87,9 @@ struct SQLServerScriptTests {
         #expect(middle.batches.map(\.text) == ["GO\nSELECT 1"])
     }
 
-    // MARK: SQLCMD
+    // MARK: Script commands
 
-    @Test("SQLCMD variables are replaced in code, strings and GO counts, :setvar overriding the options’ and names in any case: catches $(name) sent to the server")
+    @Test("Script variables are replaced in code, strings and GO counts, :setvar overriding the options’ and names in any case: catches $(name) sent to the server")
     func variables() throws {
         let script = try SQLServerScript(":setvar Table orders\n:setvar Label \"it's \"\"big\"\"\"\nSELECT '$(label)' FROM dbo.$(TABLE)\nGO $(times)",
                                          options: SQLServerScriptOptions(variables: ["times": "2", "Table": "ignored"]))
@@ -102,13 +102,13 @@ struct SQLServerScriptTests {
         #expect(SyntaxTesting.scriptError(":setvar 1x a")?.message.contains("name") == true)
     }
 
-    @Test("An undefined variable is a mistake, except in a string of a script with no SQLCMD in it: catches a script that never meant SQLCMD refused")
+    @Test("An undefined variable is a mistake, except in a string of a script with no script command in it: catches a script that never meant to use script commands refused")
     func undefinedVariables() throws {
         #expect(try SyntaxTesting.batchTexts("SELECT '$(not a variable)', N'cost: $(price)'") == ["SELECT '$(not a variable)', N'cost: $(price)'"])
         #expect(SyntaxTesting.scriptError("SELECT * FROM $(table)")?.message.contains("table has no value") == true)
         #expect(SyntaxTesting.scriptError(":setvar a 1\nSELECT '$(price)'")?.line == 2)
         #expect(SyntaxTesting.scriptError("SELECT '$(price)'", options: SQLServerScriptOptions(variables: ["a": "1"])) != nil)
-        #expect(SyntaxTesting.scriptError("SELECT $(1x)")?.message.contains("starts a SQLCMD variable") == true)
+        #expect(SyntaxTesting.scriptError("SELECT $(1x)")?.message.contains("starts a script variable") == true)
         #expect(try SyntaxTesting.batchTexts("-- $(nothing) in a comment\nSELECT 1") == ["-- $(nothing) in a comment\nSELECT 1"])
     }
 
@@ -153,7 +153,7 @@ struct SQLServerScriptTests {
         let script = try SQLServerScript(":out results.txt\n:setvar a 1\n:listvar\nSELECT 1\nGO\n:ed\n:frobnicate")
         #expect(script.notes.count == 4 && script.notes.map(\.beforeBatch) == [0, 0, 1, 1])
         #expect(script.notes[0].message.contains(":out on line 1") && script.notes[1].message.contains("a = \"1\""))
-        #expect(script.notes[3].message.contains("isn’t a SQLCMD command"))
+        #expect(script.notes[3].message.contains("isn’t a script command"))
     }
 
     @Test(":exit(query) runs the batch with the query and stops, :quit stops without it, and :reset throws the batch away: catches text after :quit run")
@@ -245,25 +245,25 @@ struct SQLServerScriptTests {
         }
     }
 
-    @Test("A SQLCMD script read in pieces carries its variables to the next piece through the batch it starts at: catches a variable set early in a long script lost")
-    func piecesCarrySQLCMDVariables() throws {
+    @Test("A script with script commands read in pieces carries its variables to the next piece through the batch it starts at: catches a variable set early in a long script lost")
+    func piecesCarryScriptVariables() throws {
         let text = ":setvar db shop\nGO\nUSE $(db)\nGO\n:setvar n 2\nSELECT $(n), '$(db)'\nGO\nSELECT '$(n)'"
         let units = Array(text.utf16)
         let whole = try SQLServerScript(text)
-        #expect(whole.usesSQLCMD && whole.batches.map(\.text) == ["USE shop", "SELECT 2, 'shop'", "SELECT '2'"])
+        #expect(whole.usesScriptCommands && whole.batches.map(\.text) == ["USE shop", "SELECT 2, 'shop'", "SELECT '2'"])
         // The variables where the second batch’s text starts include the :setvar line just before it.
         let second = whole.batches[1]
         #expect(second.variables == ["db": "shop", "n": "2"])
         let piece = String(decoding: units[second.range.location...], as: UTF16.self)
         #expect(SyntaxTesting.scriptError(piece) != nil)
-        #expect(try SyntaxTesting.batchTexts(piece, options: SQLServerScriptOptions(variables: second.variables, isSQLCMD: whole.usesSQLCMD))
+        #expect(try SyntaxTesting.batchTexts(piece, options: SQLServerScriptOptions(variables: second.variables, usesScriptCommands: whole.usesScriptCommands))
                 == ["SELECT 2, 'shop'", "SELECT '2'"])
-        // A piece without a command reads `$(n)` in a string as text, unless it’s told the script uses SQLCMD.
+        // A piece without a command reads `$(n)` in a string as text, unless it’s told the script uses script commands.
         let third = whole.batches[2]
         let lastPiece = String(decoding: units[third.range.location...], as: UTF16.self)
         #expect(try SyntaxTesting.batchTexts(lastPiece) == ["SELECT '$(n)'"])
-        #expect(SyntaxTesting.scriptError(lastPiece, options: SQLServerScriptOptions(isSQLCMD: true)) != nil)
-        #expect(try SyntaxTesting.batchTexts(lastPiece, options: SQLServerScriptOptions(variables: third.variables, isSQLCMD: true)) == ["SELECT '2'"])
+        #expect(SyntaxTesting.scriptError(lastPiece, options: SQLServerScriptOptions(usesScriptCommands: true)) != nil)
+        #expect(try SyntaxTesting.batchTexts(lastPiece, options: SQLServerScriptOptions(variables: third.variables, usesScriptCommands: true)) == ["SELECT '2'"])
     }
 
     @Test("A script error reads as a sentence with its line, or the included file’s: catches an error without a place")
