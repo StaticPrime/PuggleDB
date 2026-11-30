@@ -251,3 +251,43 @@ enum AdminDataTest {
     static let posix = Locale(identifier: "en_US_POSIX")
     static let newYork = TimeZone(secondsFromGMT: -18_000)!
 }
+
+// MARK: Live
+
+/// What the live suites of the server tools share: names for what they make on the shared servers, and removing it.
+enum AdminDataLive {
+    /// `puggledb_t_<base>_<8 hex>`, for jobs, event sessions, databases and backup files a suite makes.
+    static func name(_ base: String) -> String {
+        "puggledb_t_" + base + "_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8).lowercased()
+    }
+
+    /// Deletes backup files the suite wrote (only `puggledb_t_…` ones, and only backup files: the server checks).
+    static func deleteBackupFiles(_ paths: [String], session: any SQLServerSession) async {
+        for path in paths where SQLServerServerPath.lastComponent(path).hasPrefix("puggledb_t_") {
+            _ = try? await session.execute("EXEC master.dbo.xp_delete_file 0, \(AdminDataSQL.literal(path));", in: "master")
+        }
+    }
+
+    /// Drops a database the suite made, and forgets its backup history.
+    static func dropDatabase(_ name: String, session: any SQLServerSession) async {
+        guard SQLServerLive.isScratchName(name) else { return }
+        _ = try? await session.execute("""
+            IF DB_ID(\(AdminDataSQL.literal(name))) IS NOT NULL
+            BEGIN
+                ALTER DATABASE \(AdminDataSQL.name(name)) SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+                DROP DATABASE \(AdminDataSQL.name(name));
+            END
+            EXEC msdb.dbo.sp_delete_database_backuphistory @database_name = \(AdminDataSQL.literal(name));
+            """, in: "master")
+    }
+
+    /// Waits until `condition` holds, checking every half second, for at most `seconds`.
+    static func eventually(within seconds: Double = 30, _ condition: () async throws -> Bool) async throws -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if try await condition() { return true }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        return try await condition()
+    }
+}

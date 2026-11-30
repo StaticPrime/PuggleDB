@@ -84,7 +84,7 @@ public enum SQLServerXESessions {
         let options = SQLServerXESessionOptions(
             maxMemoryKB: row.int("max_memory") ?? 4096,
             retention: SQLServerXESessionOptions.Retention(rawValue: row.string("event_retention_mode_desc")) ?? .singleEventLoss,
-            maxDispatchLatencySeconds: latency <= 0 || latency >= 2_147_483 ? nil : max(latency / 1000, 1), maxEventSizeKB: row.int("max_event_size") ?? 0,
+            maxDispatchLatencySeconds: latency <= 0 || latency >= 2_147_483_647 ? nil : max(latency / 1000, 1), maxEventSizeKB: row.int("max_event_size") ?? 0,
             partitioning: SQLServerXESessionOptions.Partitioning(rawValue: row.string("memory_partition_mode_desc")) ?? .none,
             tracksCausality: row.flag("track_causality"), startsWithServer: row.flag("startup_state"))
         return SQLServerXESessionDefinition(name: row.string("name"), scope: scope, events: events, targets: targets, options: options)
