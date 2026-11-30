@@ -173,10 +173,17 @@ public struct RelationalCopyTask: Hashable, Sendable {
     public var copiesIndexes: Bool
     /// Foreign keys among the copied tables, added after their rows.
     public var copiesForeignKeys: Bool
+    /// Identity columns keep the source’s values; otherwise the target numbers the rows itself.
+    public var keepsIdentity: Bool
+    /// Rows go in with the kind’s bulk load when it has one.
+    public var usesBulkLoad: Bool
+    /// Rows read and written at a time.
+    public var batchSize: Int
 
     public init(sourceConnectionID: ConnectionProfile.ID, targetConnectionID: ConnectionProfile.ID, sources: [RelationalObjectRef], targetDatabase: String,
                 targetSchema: String, renames: [RelationalObjectRef: String] = [:], existing: RelationalExistingTablePolicy = .append, createsTables: Bool = true,
-                copiesRows: Bool = true, copiesIndexes: Bool = true, copiesForeignKeys: Bool = true) {
+                copiesRows: Bool = true, copiesIndexes: Bool = true, copiesForeignKeys: Bool = true, keepsIdentity: Bool = true, usesBulkLoad: Bool = true,
+                batchSize: Int = 10_000) {
         self.sourceConnectionID = sourceConnectionID
         self.targetConnectionID = targetConnectionID
         self.sources = sources
@@ -188,6 +195,9 @@ public struct RelationalCopyTask: Hashable, Sendable {
         self.copiesRows = copiesRows
         self.copiesIndexes = copiesIndexes
         self.copiesForeignKeys = copiesForeignKeys
+        self.keepsIdentity = keepsIdentity
+        self.usesBulkLoad = usesBulkLoad
+        self.batchSize = batchSize
     }
 }
 
@@ -544,7 +554,7 @@ extension RelationalImportTask: Codable {
 extension RelationalCopyTask: Codable {
     private enum CodingKeys: String, CodingKey {
         case sourceConnectionID, targetConnectionID, sources, targetDatabase, targetSchema, renames, existing, createsTables, copiesRows, copiesIndexes
-        case copiesForeignKeys
+        case copiesForeignKeys, keepsIdentity, usesBulkLoad, batchSize
     }
 
     private struct Rename: Codable {
@@ -565,7 +575,10 @@ extension RelationalCopyTask: Codable {
                   createsTables: try container.decodeIfPresent(Bool.self, forKey: .createsTables) ?? true,
                   copiesRows: try container.decodeIfPresent(Bool.self, forKey: .copiesRows) ?? true,
                   copiesIndexes: try container.decodeIfPresent(Bool.self, forKey: .copiesIndexes) ?? true,
-                  copiesForeignKeys: try container.decodeIfPresent(Bool.self, forKey: .copiesForeignKeys) ?? true)
+                  copiesForeignKeys: try container.decodeIfPresent(Bool.self, forKey: .copiesForeignKeys) ?? true,
+                  keepsIdentity: try container.decodeIfPresent(Bool.self, forKey: .keepsIdentity) ?? true,
+                  usesBulkLoad: try container.decodeIfPresent(Bool.self, forKey: .usesBulkLoad) ?? true,
+                  batchSize: try container.decodeIfPresent(Int.self, forKey: .batchSize) ?? 10_000)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -582,6 +595,9 @@ extension RelationalCopyTask: Codable {
         try container.encode(copiesRows, forKey: .copiesRows)
         try container.encode(copiesIndexes, forKey: .copiesIndexes)
         try container.encode(copiesForeignKeys, forKey: .copiesForeignKeys)
+        try container.encode(keepsIdentity, forKey: .keepsIdentity)
+        try container.encode(usesBulkLoad, forKey: .usesBulkLoad)
+        try container.encode(batchSize, forKey: .batchSize)
     }
 }
 

@@ -65,7 +65,8 @@ final class TaskLibraryModel {
         running.insert(task.id)
         let lender = SessionLender(app: app)
         let runner = TaskRunner(sessions: { id in try await lender.session(for: id) }, postgresSessions: { id in try await lender.postgresSession(for: id) },
-                                redisSessions: { id in try await lender.redisSession(for: id) })
+                                redisSessions: { id in try await lender.redisSession(for: id) },
+                                relationalSessions: { id in try await lender.relationalSession(for: id) })
         let result = TaskRunHolder()
         let operation = app.operations.start(task.name, detail: scheduled ? "Scheduled task" : task.summary, symbol: "checklist",
                                              connections: task.connectionIDs, unit: task.job.unit) { stop, progress in
@@ -141,6 +142,7 @@ actor SessionLender {
     private var opened: [ConnectionProfile.ID: any MongoSession] = [:]
     private var openedPostgres: [ConnectionProfile.ID: any PostgresSession] = [:]
     private var openedRedis: [ConnectionProfile.ID: any RedisSession] = [:]
+    private var openedRelational: [ConnectionProfile.ID: any RelationalSession] = [:]
 
     init(app: AppModel) {
         self.app = app
@@ -196,6 +198,24 @@ actor SessionLender {
         return session
     }
 
+    /// A SQL connection's session (SQL Server's, Azure SQL Database's…): the one open in a window, else one connected
+    /// with its saved settings and the keychain's secrets through the app's connector for its kind (closed by
+    /// `closeOpened`). A connection that's gone, or of a kind without a SQL connector, is `MissingConnection`.
+    func relationalSession(for id: ConnectionProfile.ID) async throws -> any RelationalSession {
+        if let open = await MainActor.run(body: { app.openRelationalConnection(id)?.session }) { return open }
+        if let session = openedRelational[id] { return session }
+        let request = try await MainActor.run { () throws -> (SavedConnection, any RelationalConnecting, AppModel) in
+            guard let saved = app.library.connections.first(where: { $0.id == id }), let connector = app.relationalConnector(for: saved.kind) else {
+                throw TaskRunner.MissingConnection(id)
+            }
+            return (saved, connector, app)
+        }
+        let secrets = try await request.2.library.secrets(for: id)
+        let session = try await request.1.connect(request.0, secrets: secrets)
+        openedRelational[id] = session
+        return session
+    }
+
     /// Whether the lender connected a Redis connection itself (rather than lending a window's).
     func hasOpenedRedis(_ id: ConnectionProfile.ID) -> Bool { openedRedis[id] != nil }
 
@@ -203,9 +223,11 @@ actor SessionLender {
         for session in opened.values { await session.disconnect() }
         for session in openedPostgres.values { await session.disconnect() }
         for session in openedRedis.values { await session.disconnect() }
+        for session in openedRelational.values { await session.disconnect() }
         opened = [:]
         openedPostgres = [:]
         openedRedis = [:]
+        openedRelational = [:]
     }
 }
 

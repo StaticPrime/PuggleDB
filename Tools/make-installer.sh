@@ -4,6 +4,11 @@
 #
 #   Tools/make-installer.sh
 #
+# Signing in to Azure SQL Database with Microsoft Entra ID in the browser or with a code needs PuggleDB's application
+# (client) ID. It's taken from the PUGGLEDB_ENTRA_CLIENT_ID environment variable when it's set (the release workflow
+# sets it from a repository secret) and passed to the build as a build setting, or else from Config/Secrets.xcconfig. Without it the app builds and connects with
+# every other sign-in, and its Entra choices say sign-in isn't set up in that copy.
+#
 # By default the app is ad-hoc signed and the installer is unsigned. That's fine on the Mac that built
 # it, but macOS blocks a downloaded copy until the user clicks Open Anyway. To sign for distribution
 # with a Developer ID, set these first (the release workflow does this on GitHub):
@@ -35,6 +40,12 @@ if [ -n "${NOTARY_PROFILE:-}" ] || [ -n "${NOTARY_KEY_PATH:-}" ]; then
     fi
 fi
 
+# The sign-in settings that are set, as build settings for the Info.plist.
+SIGN_IN_SETTINGS=()
+if [ -n "${PUGGLEDB_ENTRA_CLIENT_ID:-}" ]; then
+    SIGN_IN_SETTINGS+=("PUGGLEDB_ENTRA_CLIENT_ID=$PUGGLEDB_ENTRA_CLIENT_ID")
+fi
+
 rm -rf "$WORK" "$OUTPUT" "$SYMBOLS"
 mkdir -p "$WORK/root" "$WORK/packages"
 
@@ -42,7 +53,7 @@ mkdir -p "$WORK/root" "$WORK/packages"
 echo "Building PuggleDB.app…"
 if ! xcodebuild -project PuggleDB.xcodeproj -scheme PuggleDB -configuration Release \
         -derivedDataPath "$WORK/DerivedData" -archivePath "$WORK/PuggleDB.xcarchive" \
-        ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO archive > "$WORK/build.log" 2>&1; then
+        ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO ${SIGN_IN_SETTINGS[@]+"${SIGN_IN_SETTINGS[@]}"} archive > "$WORK/build.log" 2>&1; then
     grep -E "error:|\*\* ARCHIVE FAILED" "$WORK/build.log" || tail -40 "$WORK/build.log"
     echo "The build failed. The full log is in $WORK/build.log" >&2
     exit 1

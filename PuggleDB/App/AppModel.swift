@@ -14,6 +14,10 @@ final class AppModel {
     let postgresCatalog: PostgresExplorerCatalog
     /// Redis servers: PuggleDB's own client.
     let redisConnector: any RedisConnector
+    /// The SQL databases after PostgreSQL, each kind's connector by its window kind (`DatabaseKind.windowKind`): SQL
+    /// Server's (which Azure SQL Database connections use too) is PuggleDB's own client. The SQL windows, tasks and
+    /// Test Connection reach every kind through it (`relationalConnector(for:)`).
+    let relationalConnectors: [DatabaseKind: any RelationalConnecting]
     let settings: AppSettings
     /// The database windows, each with its connections and tabs, the one in front first. They open, come forward and
     /// close through `AppModel+Windows`, which decides where a new connection goes.
@@ -28,12 +32,13 @@ final class AppModel {
     init(store: ConnectionLibraryStore?, secrets: any SecretStore, connector: any MongoConnector, defaults: UserDefaults,
          initialLibrary: ConnectionLibrary = ConnectionLibrary(), queries: QueryLibraryModel? = nil, tasks: TaskLibraryModel? = nil,
          postgresConnector: (any PostgresConnector)? = nil, postgresCatalog: PostgresExplorerCatalog = .live,
-         redisConnector: (any RedisConnector)? = nil) {
+         redisConnector: (any RedisConnector)? = nil, relationalConnectors: [DatabaseKind: any RelationalConnecting] = [:]) {
         library = LibraryModel(store: store, secrets: secrets, initial: initialLibrary)
         self.connector = connector
         self.postgresConnector = postgresConnector ?? AppModel.livePostgresConnector()
         self.postgresCatalog = postgresCatalog
         self.redisConnector = redisConnector ?? AppModel.liveRedisConnector()
+        self.relationalConnectors = AppModel.liveRelationalConnectors().merging(relationalConnectors) { _, given in given }
         settings = AppSettings(defaults: defaults)
         self.queries = queries ?? QueryLibraryModel(libraryStore: nil, historyStore: nil)
         self.tasks = tasks ?? TaskLibraryModel(store: nil)
@@ -68,6 +73,23 @@ final class AppModel {
     /// Redis over the network, with the app's known SSH hosts.
     static func liveRedisConnector() -> any RedisConnector {
         RedisClientConnector(appVersion: AboutView.shortVersion, sshHostKeys: KnownHosts.shared)
+    }
+
+    /// The connector for a kind of SQL database (Azure SQL Database's is SQL Server's); nil for a kind PuggleDB can't
+    /// connect to this way.
+    func relationalConnector(for kind: DatabaseKind) -> (any RelationalConnecting)? {
+        relationalConnectors[kind.windowKind]
+    }
+
+    /// The SQL databases' connectors over the network: SQL Server's, for SQL Server and Azure SQL Database.
+    static func liveRelationalConnectors() -> [DatabaseKind: any RelationalConnecting] {
+        [.sqlServer: liveSQLServerConnector()]
+    }
+
+    /// SQL Server over the network, with the app's known SSH hosts, and Microsoft Entra ID sign-in that asks before
+    /// opening the browser (`SQLServerEntraSignIn`).
+    static func liveSQLServerConnector() -> SQLServerConnector {
+        SQLServerConnector(appVersion: AboutView.shortVersion, sshHostKeys: KnownHosts.shared, signInHooks: SQLServerEntraSignIn.hooks())
     }
 
     /// The real servers: MongoDB over the network, with the system's DNS for `mongodb+srv` connections.

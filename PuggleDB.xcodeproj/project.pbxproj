@@ -40,6 +40,7 @@
 /* Begin PBXFileReference section */
 		4D0000000000000000000004 /* PuggleDB.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PuggleDB.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		4D0000000000000000000015 /* Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Debug.xcconfig; sourceTree = "<group>"; };
+		4D0000000000000000000016 /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Release.xcconfig; sourceTree = "<group>"; };
 		4D0000000000000000000018 /* UpdateInstaller.xpc */ = {isa = PBXFileReference; explicitFileType = "wrapper.xpc-service"; includeInIndex = 0; path = UpdateInstaller.xpc; sourceTree = BUILT_PRODUCTS_DIR; };
 		4D000000000000000000002A /* UpdateInstaller.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = UpdateInstaller.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -124,6 +125,7 @@
 			isa = PBXGroup;
 			children = (
 				4D0000000000000000000015 /* Debug.xcconfig */,
+				4D0000000000000000000016 /* Release.xcconfig */,
 				4D000000000000000000002A /* UpdateInstaller.xcconfig */,
 			);
 			path = Config;
@@ -343,6 +345,7 @@
 		};
 		4D0000000000000000000010 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 4D0000000000000000000016 /* Release.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;

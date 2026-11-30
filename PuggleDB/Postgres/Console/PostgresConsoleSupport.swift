@@ -106,7 +106,7 @@ final class PostgresConsoleResult: Identifiable {
 
     /// The rows selected in the grid, else every row fetched, as text.
     func text(_ format: PGRowsText.Format) -> String {
-        grid.text(rows: grid.selectedRows.isEmpty ? IndexSet(rows.indices) : grid.selectedRows, format: format)
+        grid.text(rows: grid.selectedRows.isEmpty ? IndexSet(rows.indices) : grid.selectedRows, format: RelationalCopyFormat(rawValue: format.rawValue) ?? .csv)
     }
 
     /// "47 rows", "First 50 rows" while there are more.
