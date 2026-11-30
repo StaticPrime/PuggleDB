@@ -165,6 +165,7 @@ final class TDSCodePage: Sendable {
     /// The undefined-byte marker.
     private static let replacement: UInt16 = 0xFFFD
 
+    /// The page’s tables, built from the system’s converters and SQL Server’s own mappings.
     init(number: Int) {
         self.number = number
         let encoding = CFStringConvertWindowsCodepageToEncoding(UInt32(number))

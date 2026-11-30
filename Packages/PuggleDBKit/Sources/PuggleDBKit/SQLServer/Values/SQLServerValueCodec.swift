@@ -112,12 +112,15 @@ public enum SQLServerValueCodec {
 
 /// Why a value couldn’t be read or written, as a sentence.
 public struct SQLServerValueError: LocalizedError, Hashable, Sendable {
+    /// The sentence, with advice where there is some.
     public var message: String
 
+    /// An error that says `message`.
     public init(_ message: String) {
         self.message = message
     }
 
+    /// The sentence, as errors show it.
     public var errorDescription: String? { message }
 
     /// The server sent the wrong number of bytes for a type.
@@ -130,6 +133,8 @@ public struct SQLServerValueError: LocalizedError, Hashable, Sendable {
 
 /// Wire bytes to canonical text, per type: the hot path every row’s every value takes.
 enum TDSValueDecoder {
+    /// A value’s canonical text from its bytes (nil for NULL), cut at `limit`, and whether it was cut; `cut` says the
+    /// bytes themselves end early.
     static func decode(_ bytes: UnsafeRawBufferPointer, type: TDSTypeInfo, limit: Int?, cut: Bool) throws -> (String?, Bool) {
         switch type.type {
         case .int1, .int2, .int4, .int8, .intN: return (try TDSNumbers.integerText(bytes), false)
@@ -238,6 +243,7 @@ enum TDSValueDecoder {
 
 /// Text to the wire bytes of a parameter or bulk load value, per type.
 enum TDSValueEncoder {
+    /// The TYPE_VARBYTE that sends `text` as `type.sendable(for: target)`.
     static func encode(_ text: String?, as type: TDSTypeInfo, for target: TDSEncodingTarget) throws -> Data {
         let wire = type.sendable(for: target)
         guard let text else { return Data(nullMarker(for: wire)) }

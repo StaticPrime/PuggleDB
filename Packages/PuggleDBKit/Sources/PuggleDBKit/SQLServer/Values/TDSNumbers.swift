@@ -309,6 +309,7 @@ enum TDSNumbers {
 
 /// `uniqueidentifier`: 16 bytes whose first three groups are little-endian on the wire, shown in upper case.
 enum TDSGUID {
+    /// The hex digits, upper case.
     private static let hex = Array("0123456789ABCDEF".utf8)
 
     /// The wire bytes in the order the text shows them: the first group’s four bytes reversed, then the next two
@@ -318,6 +319,7 @@ enum TDSGUID {
     /// SQL Server’s order for sorting: bytes 10–15 first, then 8–9, 6–7, 4–5 and 0–3, in wire order.
     static let sortOrder = [10, 11, 12, 13, 14, 15, 8, 9, 6, 7, 4, 5, 0, 1, 2, 3]
 
+    /// The GUID’s text from its 16 wire bytes.
     static func text(_ bytes: UnsafeRawBufferPointer) throws -> String {
         guard bytes.count == 16 else { throw SQLServerValueError.length(bytes.count, of: "a uniqueidentifier", expected: "16") }
         return TDSASCII.make(capacity: 36) { writer in
@@ -360,6 +362,7 @@ enum TDSGUID {
 
 /// Binary values as `0x` and upper-case hex digits.
 enum TDSHex {
+    /// The hex digits, upper case.
     private static let digits = Array("0123456789ABCDEF".utf8)
 
     /// `0x…` for the bytes, cut at `limit` bytes.

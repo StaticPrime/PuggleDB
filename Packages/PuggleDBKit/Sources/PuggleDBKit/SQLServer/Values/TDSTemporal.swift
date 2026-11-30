@@ -22,10 +22,12 @@ enum TDSTemporal {
     /// Powers of ten up to 10¹⁸.
     static let powersOfTen: [Int64] = (0...18).map { power in (0..<power).reduce(Int64(1)) { value, _ in value * 10 } }
 
+    /// Whether a proleptic Gregorian year has a February 29.
     static func isLeap(_ year: Int) -> Bool {
         year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
     }
 
+    /// The days in a month of a year.
     static func daysIn(month: Int, year: Int) -> Int {
         switch month {
         case 2: isLeap(year) ? 29 : 28
@@ -245,6 +247,7 @@ enum TDSTemporal {
         return .success(parts)
     }
 
+    /// The months’ names, for sentences.
     static let monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 
     // MARK: Text to wire values
@@ -397,6 +400,7 @@ struct TDSScanner {
     let bytes: [UInt8]
     var index = 0
 
+    /// A cursor at the start of the text.
     init(_ text: some StringProtocol) {
         bytes = Array(text.utf8)
     }
@@ -404,12 +408,14 @@ struct TDSScanner {
     var atEnd: Bool { index >= bytes.count }
     var peek: UInt8? { index < bytes.count ? bytes[index] : nil }
 
+    /// Takes `byte` when it comes next.
     mutating func take(_ byte: UInt8) -> Bool {
         guard peek == byte else { return false }
         index += 1
         return true
     }
 
+    /// Skips spaces, tabs and line breaks.
     mutating func skipSpaces() {
         while let byte = peek, byte == 0x20 || (0x09...0x0D).contains(byte) { index += 1 }
     }
@@ -503,11 +509,13 @@ struct TDSASCII {
         }
     }
 
+    /// Writes one byte.
     mutating func byte(_ value: UInt8) {
         buffer[count] = value
         count += 1
     }
 
+    /// Writes a fixed text’s bytes.
     mutating func bytes(_ text: StaticString) {
         text.withUTF8Buffer { for value in $0 { byte(value) } }
     }

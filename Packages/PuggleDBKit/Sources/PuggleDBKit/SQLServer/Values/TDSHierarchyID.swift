@@ -24,6 +24,7 @@ enum TDSHierarchyID {
         var valueBits: Int { pattern.filter { $0 == UInt8(ascii: ".") }.count }
     }
 
+    /// The ranges, from the most negative numbers to the most positive.
     private static let ranges: [Range] = [
         Range("000100", "..............0.....................0......0...0.1...", -281_479_271_682_120, -4_294_971_465),
         Range("000101", "...................0......0...0.1...", -4_294_971_464, -4_169),

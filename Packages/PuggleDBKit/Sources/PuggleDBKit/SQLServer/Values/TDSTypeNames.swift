@@ -12,29 +12,51 @@ public enum TDSEncodingTarget: Hashable, Sendable {
 // MARK: Common types
 
 extension TDSTypeInfo {
+    /// bit, as a nullable column sends it (BITN of 1).
     public static let bit = TDSTypeInfo(type: .bitN, length: 1)
+    /// tinyint (INTN of 1), unsigned.
     public static let tinyint = TDSTypeInfo(type: .intN, length: 1)
+    /// smallint (INTN of 2).
     public static let smallint = TDSTypeInfo(type: .intN, length: 2)
+    /// int (INTN of 4).
     public static let int = TDSTypeInfo(type: .intN, length: 4)
+    /// bigint (INTN of 8).
     public static let bigint = TDSTypeInfo(type: .intN, length: 8)
+    /// real, a 4-byte float (FLTN of 4).
     public static let real = TDSTypeInfo(type: .floatN, length: 4)
+    /// float, an 8-byte float (FLTN of 8).
     public static let float = TDSTypeInfo(type: .floatN, length: 8)
+    /// smallmoney (MONEYN of 4).
     public static let smallmoney = TDSTypeInfo(type: .moneyN, length: 4)
+    /// money (MONEYN of 8).
     public static let money = TDSTypeInfo(type: .moneyN, length: 8)
+    /// date: days from 0001-01-01.
     public static let date = TDSTypeInfo(type: .dateN, length: 3)
+    /// smalldatetime (DATETIMN of 4), to the minute.
     public static let smalldatetime = TDSTypeInfo(type: .datetimeN, length: 4)
+    /// datetime (DATETIMN of 8), to 1/300 of a second.
     public static let datetime = TDSTypeInfo(type: .datetimeN, length: 8)
+    /// uniqueidentifier.
     public static let uniqueidentifier = TDSTypeInfo(type: .guid, length: 16)
     /// timestamp/rowversion, read-only eight bytes.
     public static let rowversion = TDSTypeInfo(type: .bigBinary, length: 8, userType: TDSTypeInfo.rowVersionUserType)
+    /// xml without a schema collection.
     public static let xml = TDSTypeInfo(type: .xml, isPLP: true)
+    /// json (SQL Server 2025 and Azure SQL Database).
     public static let json = TDSTypeInfo(type: .json, isPLP: true)
+    /// sql_variant.
     public static let sqlVariant = TDSTypeInfo(type: .sqlVariant, length: 8_009)
+    /// text (deprecated), in its collation’s code page.
     public static let text = TDSTypeInfo(type: .text, length: 2_147_483_647)
+    /// ntext (deprecated).
     public static let ntext = TDSTypeInfo(type: .nText, length: 2_147_483_646)
+    /// image (deprecated).
     public static let image = TDSTypeInfo(type: .image, length: 2_147_483_647)
+    /// geometry, SQL Server’s planar spatial type.
     public static let geometry = TDSTypeInfo.systemUDT("geometry")
+    /// geography, SQL Server’s round-earth spatial type.
     public static let geography = TDSTypeInfo.systemUDT("geography")
+    /// hierarchyid, a position in a tree.
     public static let hierarchyid = TDSTypeInfo.systemUDT("hierarchyid")
 
     /// `decimal(precision, scale)`.
@@ -406,11 +428,13 @@ extension TDSTypeInfo {
         }
     }
 
+    /// Bytes as upper-case hex.
     private static func hex(_ bytes: [UInt8]) -> String {
         let digits = Array("0123456789ABCDEF".utf8)
         return String(decoding: bytes.flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 0x0F)]] }, as: UTF8.self)
     }
 
+    /// The bytes of hex text; nil for anything else.
     private static func unhex(_ text: String) -> [UInt8]? {
         let digits = Array(text.utf8)
         guard digits.count % 2 == 0 else { return nil }
@@ -430,6 +454,7 @@ extension TDSTypeInfo {
             .replacingOccurrences(of: ".", with: "%2E")
     }
 
+    /// A name with its escapes undone.
     private static func unescape(_ text: String) -> String {
         text.replacingOccurrences(of: "%2E", with: ".").replacingOccurrences(of: "%3D", with: "=").replacingOccurrences(of: "%3B", with: ";")
             .replacingOccurrences(of: "%25", with: "%")

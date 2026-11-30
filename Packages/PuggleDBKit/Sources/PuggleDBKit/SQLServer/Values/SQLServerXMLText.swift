@@ -5,6 +5,7 @@ import Foundation
 /// between elements does, which SQL Server drops when it stores `xml` anyway. Text that doesn’t read as XML, or asks
 /// for its white space to be kept (`xml:space`), comes back as it was.
 enum SQLServerXMLText {
+    /// The XML laid out, or the text as it was.
     static func laidOut(_ text: String) -> String {
         guard !text.contains("xml:space") else { return text }
         let bytes = Array(text.utf8)
@@ -18,7 +19,9 @@ enum SQLServerXMLText {
 
     // MARK: Nodes
 
+    /// An element, text, CDATA section, or comment, processing instruction or declaration, by where it is in the bytes.
     private struct Node {
+        /// What a node is.
         enum Kind {
             case element(children: [Node], startTagEnd: Int, endTagStart: Int?)
             case text
@@ -27,6 +30,7 @@ enum SQLServerXMLText {
             case other
         }
 
+        /// What the node is.
         var kind: Kind
         /// Where the node starts and ends in the text’s bytes.
         var range: Range<Int>
@@ -38,6 +42,7 @@ enum SQLServerXMLText {
         }
     }
 
+    /// Appends a node’s lines, indented for its depth.
     private static func render(_ node: Node, depth: Int, bytes: [UInt8], into lines: inout [String]) {
         let indent = String(repeating: "  ", count: depth)
         guard case .element(let children, let startTagEnd, let endTagStart) = node.kind, let endTagStart else {
@@ -61,6 +66,7 @@ enum SQLServerXMLText {
         lines.append(indent + string(bytes[endTagStart..<node.range.upperBound]))
     }
 
+    /// UTF-8 bytes as text.
     private static func string(_ bytes: ArraySlice<UInt8>) -> String {
         String(decoding: bytes, as: UTF8.self)
     }

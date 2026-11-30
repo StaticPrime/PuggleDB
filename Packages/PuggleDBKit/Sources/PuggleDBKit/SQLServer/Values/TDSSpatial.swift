@@ -79,6 +79,7 @@ enum TDSSpatial {
 
     // MARK: The parts of a value
 
+    /// A value’s points, figures, shapes and segments, as the binary form holds them.
     private struct Value {
         let isGeography: Bool
         let version: UInt8
@@ -117,6 +118,7 @@ enum TDSSpatial {
 
     // MARK: Writing WKT
 
+    /// Writes a value’s shapes as WKT.
     private struct Writer {
         let data: Value
         /// The next segment of a compound curve; figures are visited in order, so their segments come in order.
@@ -228,6 +230,7 @@ enum TDSSpatial {
 
     // MARK: Reading the binary form
 
+    /// Reads the binary form’s little-endian fields in order.
     private struct Reader {
         let bytes: UnsafeRawBufferPointer
         var offset = 0
@@ -276,6 +279,7 @@ enum TDSSpatial {
         }
     }
 
+    /// Reads WKT shape by shape to say what’s wrong with it.
     private struct Checker {
         struct Problem: Error {
             let reason: String

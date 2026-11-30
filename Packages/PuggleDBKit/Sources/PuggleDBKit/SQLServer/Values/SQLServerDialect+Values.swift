@@ -11,6 +11,7 @@ public struct SQLServerValueSemantics: RelationalValueSemantics {
     /// What the server said about itself; nil before connecting.
     public var server: SQLServerServerInfo?
 
+    /// The semantics for a server, or for none before connecting.
     public init(server: SQLServerServerInfo?) {
         self.server = server
     }
@@ -84,6 +85,7 @@ enum SQLServerValueText {
 
 /// Puts values of one type in SQL Server’s order, from their text.
 enum SQLServerValueOrder {
+    /// Two values or NULLs in order, NULLs last.
     static func compare(_ lhs: String?, _ rhs: String?, type: RelationalColumnType) -> ComparisonResult {
         switch (lhs, rhs) {
         case (nil, nil): return .orderedSame
@@ -93,6 +95,7 @@ enum SQLServerValueOrder {
         }
     }
 
+    /// Two values in order by their type’s category.
     static func compare(_ lhs: String, _ rhs: String, type: RelationalColumnType) -> ComparisonResult {
         switch type.category {
         case .integer, .decimal, .money:
@@ -133,8 +136,7 @@ enum SQLServerValueOrder {
     /// Text in the column’s collation as far as its flags tell: binary collations by UTF-16 unit, case-sensitive ones
     /// by character, the rest ignoring case (ties broken by character, so the order is total).
     private static func compareText(_ lhs: String, _ rhs: String, type: RelationalColumnType) -> ComparisonResult {
-        let collation = TDSTypeInfo(nativeID: type.nativeID)?.collation
-        let flags = collation?.flags ?? 0x01
+        let flags = collationFlags(in: type.nativeID) ?? 0x01
         if flags & 0x30 != 0 { return utf16Units(lhs, rhs) }
         let ignoresCase = flags & 0x01 != 0
         let ignoresAccents = flags & 0x02 != 0
@@ -148,6 +150,19 @@ enum SQLServerValueOrder {
         return lhs.compare(rhs)
     }
 
+    /// A native ID’s collation flags, read straight from its `c=` field (sorting compares many times).
+    private static func collationFlags(in nativeID: String) -> UInt8? {
+        guard nativeID.hasPrefix("tds:"), let field = nativeID.range(of: ";c=") else { return nil }
+        let digits = Array(nativeID.utf8[field.upperBound...].prefix(8))
+        guard digits.count == 8 else { return nil }
+        var info: UInt32 = 0
+        for index in 0..<4 {
+            guard let high = RelationalDecimalText.hexValue(digits[index * 2]), let low = RelationalDecimalText.hexValue(digits[index * 2 + 1]) else { return nil }
+            info |= UInt32(high << 4 | low) << (8 * UInt32(index))
+        }
+        return UInt8((info >> 20) & 0xFF)
+    }
+
     /// Orders by the parsed values; text that doesn’t parse goes after the values that do, in code point order.
     private static func parsed<Value>(_ lhs: String, _ rhs: String, _ parse: (String) -> Value?, by compare: (Value, Value) -> ComparisonResult) -> ComparisonResult {
         switch (parse(lhs), parse(rhs)) {
@@ -158,6 +173,7 @@ enum SQLServerValueOrder {
         }
     }
 
+    /// Two comparable values in order.
     private static func ordered<Value: Comparable>(_ lhs: Value, _ rhs: Value) -> ComparisonResult {
         lhs < rhs ? .orderedAscending : lhs == rhs ? .orderedSame : .orderedDescending
     }
@@ -180,6 +196,7 @@ enum SQLServerValueOrder {
 /// Checks a value typed into a cell before it’s sent: the same rules `SQLServerValueCodec.encode` applies, plus the
 /// column’s length and code page when its type tells them.
 enum SQLServerValueCheck {
+    /// Why `text` can’t be a value of the column type, or nil.
     static func problem(with text: String, for columnType: RelationalColumnType) -> String? {
         let info = TDSTypeInfo(columnType: columnType)
         switch columnType.category {
@@ -253,6 +270,7 @@ enum SQLServerValueCheck {
         }
     }
 
+    /// Why a value `count` units long doesn’t fit the type’s length; nil when it does or there’s no length.
     private static func lengthProblem(_ count: Int, info: TDSTypeInfo?, unit: String) -> String? {
         guard let info, let length = info.length, length != TDSTypeInfo.maxLength, [.bigChar, .bigVarChar, .nChar, .nVarChar, .bigBinary, .bigVarBinary,
                                                                                 .char, .varChar, .binary, .varBinary].contains(info.type) else { return nil }
@@ -261,6 +279,7 @@ enum SQLServerValueCheck {
         return "That’s \(count) \(unit)\(count == 1 ? "" : "s"), but \(info.sqlTypeName) holds \(capacity)."
     }
 
+    /// Why text can’t be a value of a date or time type (by the type when known, else by the category).
     private static func temporalProblem(_ text: String, info: TDSTypeInfo?, category: RelationalValueCategory) -> String? {
         let type = info ?? {
             switch category {
