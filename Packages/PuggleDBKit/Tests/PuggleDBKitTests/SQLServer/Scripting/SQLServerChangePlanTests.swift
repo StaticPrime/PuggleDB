@@ -108,6 +108,9 @@ struct SQLServerChangePlanTests {
         #expect(dialect.drop(.other(kind: "login", database: nil, schema: nil, name: "pug", parent: nil), cascade: false) == ["DROP LOGIN [pug];"])
         #expect(dialect.drop(.other(kind: "statistics", database: "shop", schema: nil, name: "st", parent: orders), cascade: false) == ["DROP STATISTICS [dbo].[Orders].[st];"])
         #expect(dialect.drop(.trigger(orders, "trg"), cascade: false) == ["DROP TRIGGER [dbo].[trg];"])
+        #expect(dialect.drop(.other(kind: "index", database: "shop", schema: "dbo", name: "IX", parent: orders), cascade: false)
+            == dialect.drop(.index(orders, "IX"), cascade: false))
+        #expect(dialect.drop(.other(kind: "schema", database: "shop", schema: nil, name: "sales", parent: nil), cascade: false) == ["DROP SCHEMA [sales];"])
     }
 
     @Test("Renames, truncates, schemas and databases write what SQL Server takes: catches sp_rename given a bracketed new name")
@@ -136,6 +139,8 @@ struct SQLServerChangePlanTests {
         let column = dialect.setComment("Hi", on: .other(kind: "column", database: "shop", schema: "dbo", name: "Note", parent: orders))[0]
         #expect(column.hasPrefix("DECLARE @parent varchar(10)") && column.contains("fn_listextendedproperty(N'MS_Description', N'SCHEMA', N'dbo', @parent, N'Orders', N'COLUMN', N'Note')"))
         #expect(dialect.setComment("x", on: .routine(RelationalRoutine(database: "shop", schema: "dbo", name: "f", kind: .tableFunction)))[0].contains("N'FUNCTION'"))
+        #expect(dialect.setComment("x", on: .other(kind: "index", database: "shop", schema: "dbo", name: "IX", parent: orders))
+            == dialect.setComment("x", on: .index(orders, "IX")))
         #expect(dialect.setComment("x", on: .other(kind: "database", database: "shop", schema: nil, name: "shop", parent: nil))[0]
             .contains("fn_listextendedproperty(N'MS_Description', NULL, NULL, NULL, NULL, NULL, NULL)"))
     }

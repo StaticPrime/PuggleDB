@@ -165,6 +165,10 @@ public enum SQLServerScriptTargetKind: String, Hashable, Sendable, CaseIterable 
     case constraint
     /// A table’s column (`parent`).
     case column
+    /// An index of a table or view (`parent`), of any kind.
+    case index
+    /// A schema, by its name.
+    case schema
     /// A table, view, procedure, function, sequence or synonym, by name: which one is read from the catalog.
     case object
 
@@ -193,6 +197,8 @@ public enum SQLServerScriptTargetKind: String, Hashable, Sendable, CaseIterable 
         case "constraint", "key", "primarykey", "uniquekey", "uniqueconstraint", "foreignkey", "check", "checkconstraint", "defaultconstraint":
             self = .constraint
         case "column": self = .column
+        case "index", "xmlindex", "spatialindex", "columnstoreindex", "vectorindex", "jsonindex", "fulltextindex": self = .index
+        case "schema": self = .schema
         case "object", "table", "view", "procedure", "storedprocedure", "function", "scalarfunction", "tablefunction", "tablevaluedfunction",
              "aggregate", "sequence", "synonym", "externaltable":
             self = .object

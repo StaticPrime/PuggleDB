@@ -203,7 +203,8 @@ struct SQLServerScriptTextTests {
     @Test("Target kinds read the many names an explorer may use, a default by whether it has a table: catches a login or table type that can’t be scripted",
           arguments: [("login", false, SQLServerScriptTargetKind.login), ("Database Role", false, .role), ("UDDT", false, .type), ("table_type", false, .type),
                       ("foreignKey", true, .constraint), ("default", true, .constraint), ("default", false, .default), ("DDL Trigger", false, .databaseTrigger),
-                      ("trigger", true, .object), ("statistic", true, .statistics), ("xml-schema-collection", false, .xmlSchemaCollection)])
+                      ("trigger", true, .object), ("statistic", true, .statistics), ("xml-schema-collection", false, .xmlSchemaCollection),
+                      ("Spatial Index", true, .index), ("schema", false, .schema)])
     func targetKinds(_ word: String, _ hasParent: Bool, _ expected: SQLServerScriptTargetKind) {
         #expect(SQLServerScriptTargetKind(word: word, hasParent: hasParent) == expected)
     }

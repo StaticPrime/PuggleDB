@@ -265,6 +265,11 @@ enum SQLServerDDLStatements {
             case .column:
                 guard let parent else { return [refusal("A column needs its table.")] }
                 return dropColumn(name, from: parent, cascade: cascade)
+            case .index:
+                guard let parent else { return [refusal("An index needs its table.")] }
+                return drop(.index(parent, name), cascade: cascade, server: server)
+            case .schema:
+                return drop(.schema(database: "", name: name), cascade: cascade, server: server)
             case .object:
                 return [refusal("Say what kind of object “\(name)” is to drop it.")]
             }
@@ -346,6 +351,10 @@ enum SQLServerDDLStatements {
             case .partitionScheme: return set(.init([("PARTITION SCHEME", name)]))
             case .assembly: return set(.init([("ASSEMBLY", name)]))
             case .object: return set(.object(schema: schemaName, type: "TABLE", name: name))
+            case .index:
+                guard let parent else { return [] }
+                return set(.object(schema: parent.schema, type: parentType, name: parent.name, part: ("INDEX", name)), parent: parent)
+            case .schema: return set(.init([("SCHEMA", name)]))
             case .login, .serverRole, .serverTrigger, .statistics: return []
             }
         }

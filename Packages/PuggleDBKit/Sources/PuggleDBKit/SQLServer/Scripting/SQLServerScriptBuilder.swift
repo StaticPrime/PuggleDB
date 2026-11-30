@@ -128,13 +128,15 @@ enum SQLServerScriptBuilder {
             case .assembly: return .assembly(name)
             case .rule, .default: return .module(qualified)
             case .databaseTrigger: return .databaseTrigger(name)
-            case .statistics, .constraint, .column:
+            case .schema: return .schema(name)
+            case .statistics, .constraint, .column, .index:
                 guard let parentName else {
                     throw SQLServerScriptingError(.notScriptable, "“\(name)” needs the table it belongs to, so it can’t be scripted alone.")
                 }
                 switch kind {
                 case .statistics: return .statistics(parentName, name)
                 case .constraint: return .constraint(parentName, name)
+                case .index: return .index(parentName, name)
                 default: return .column(parentName, name)
                 }
             case .object:

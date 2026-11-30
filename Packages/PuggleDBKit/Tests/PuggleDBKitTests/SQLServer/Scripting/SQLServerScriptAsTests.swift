@@ -31,6 +31,7 @@ struct SQLServerScriptAsTests {
         #expect(dialect.scriptKinds(for: .other(kind: "login", database: nil, schema: nil, name: "pug", parent: nil)) == [.create, .drop, .dropAndCreate])
         #expect(dialect.scriptKinds(for: .other(kind: "column", database: "shop", schema: "dbo", name: "Note", parent: orders)) == [.create, .drop])
         #expect(dialect.scriptKinds(for: .other(kind: "job", database: nil, schema: nil, name: "nightly", parent: nil)).isEmpty)
+        #expect(dialect.scriptKinds(for: .other(kind: "index", database: "shop", schema: "dbo", name: "IX", parent: orders)) == [.create, .drop, .dropAndCreate])
         #expect(SQLServerDialect(server: ScriptingServers.sql2016).scriptKinds(for: .trigger(orders, "trg")).contains(.createOrAlter))
         #expect(!SQLServerDialect(server: ScriptingServers.sql2016RTM).scriptKinds(for: .trigger(orders, "trg")).contains(.createOrAlter))
     }
