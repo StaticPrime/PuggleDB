@@ -6,8 +6,11 @@ import Foundation
 public struct SQLServerServerFolders: Hashable, Sendable {
     /// How the server writes paths.
     public var style: SQLServerPathStyle
+    /// The default folder for data files.
     public var data: String
+    /// The default folder for log files.
     public var log: String
+    /// The default folder for backups.
     public var backup: String
     /// The backup folder isn’t the server’s own setting but the usual default (before SQL Server 2019, when the server
     /// couldn’t say).
@@ -37,17 +40,22 @@ public struct SQLServerServerFolders: Hashable, Sendable {
 
 /// A file or folder on the server.
 public struct SQLServerServerFileEntry: Hashable, Sendable, Identifiable {
+    /// The file’s or folder’s name.
     public var name: String
     /// Its full path on the server.
     public var path: String
+    /// A folder.
     public var isDirectory: Bool
     /// Bytes; nil for a folder, or when the server didn’t say.
     public var size: Int64?
     /// When it was last written, in the server’s time; nil when the server didn’t say.
     public var modified: Date?
+    /// Read-only.
     public var isReadOnly: Bool
+    /// Hidden.
     public var isHidden: Bool
 
+    /// Its path.
     public var id: String { path }
 
     public init(name: String, path: String, isDirectory: Bool, size: Int64? = nil, modified: Date? = nil, isReadOnly: Bool = false, isHidden: Bool = false) {
@@ -84,8 +92,10 @@ public struct SQLServerPathCheck: Hashable, Sendable {
 public struct SQLServerServerDrive: Hashable, Sendable, Identifiable {
     /// "C:\" or "/".
     public var path: String
+    /// Free space in bytes, when the server says.
     public var freeBytes: Int64?
 
+    /// Its path.
     public var id: String { path }
 
     public init(path: String, freeBytes: Int64? = nil) {
@@ -96,6 +106,7 @@ public struct SQLServerServerDrive: Hashable, Sendable, Identifiable {
 
 /// A folder listing, with whether its details (sizes and dates) could be read.
 public struct SQLServerServerFolderListing: Hashable, Sendable {
+    /// The folder listed.
     public var folder: String
     /// Folders first, then files, each in name order.
     public var entries: [SQLServerServerFileEntry]

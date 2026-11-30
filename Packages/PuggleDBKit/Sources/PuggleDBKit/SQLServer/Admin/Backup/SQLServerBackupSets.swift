@@ -24,6 +24,7 @@ public struct SQLServerLSN: Hashable, Sendable, Comparable, Codable, CustomStrin
         lhs.digits.count != rhs.digits.count ? lhs.digits.count < rhs.digits.count : lhs.digits < rhs.digits
     }
 
+    /// The digits.
     public var description: String { digits }
 
     public init(from decoder: any Decoder) throws {
@@ -120,6 +121,7 @@ public struct SQLServerBackupDevice: Hashable, Sendable, Codable {
         }
     }
 
+    /// The kind of device.
     public var kind: Kind
     /// The file’s path on the server, or the URL.
     public var path: String
@@ -154,12 +156,19 @@ public struct SQLServerBackupSet: Hashable, Sendable, Identifiable {
     public var id: String
     /// msdb’s backup_set_id; nil for a set read from files.
     public var historyID: Int?
+    /// The database backed up.
     public var database: String
+    /// The server that took it.
     public var serverName: String
+    /// The machine the server ran on.
     public var machineName: String
+    /// What it holds.
     public var type: SQLServerBackupSetType
+    /// A copy-only backup, outside the usual sequence.
     public var isCopyOnly: Bool
+    /// The backup set’s name.
     public var name: String?
+    /// The backup set’s description.
     public var description: String?
     /// Its place in its files (FILE = n), from 1.
     public var position: Int
@@ -167,9 +176,11 @@ public struct SQLServerBackupSet: Hashable, Sendable, Identifiable {
     public var devices: [SQLServerBackupDevice]
     /// How many files its media set has: more than one is a striped backup.
     public var familyCount: Int
+    /// The LSN of its first log record.
     public var firstLSN: SQLServerLSN?
     /// The LSN after the set’s last log record.
     public var lastLSN: SQLServerLSN?
+    /// The LSN of the checkpoint it started from.
     public var checkpointLSN: SQLServerLSN?
     /// The LSN of the full backup the database had when this one was taken.
     public var databaseBackupLSN: SQLServerLSN?
@@ -177,27 +188,36 @@ public struct SQLServerBackupSet: Hashable, Sendable, Identifiable {
     public var differentialBaseLSN: SQLServerLSN?
     /// A differential backup’s base: the full backup’s `backupSetGUID`.
     public var differentialBaseGUID: UUID?
+    /// Its own GUID, which differential backups name as their base.
     public var backupSetGUID: UUID?
     /// The database’s family: the same for every backup of one database, different for a database of the same name
     /// that was made anew.
     public var familyGUID: UUID?
-    /// The recovery forks at the set’s start and end: a restore that recovered to an earlier point starts a new fork.
+    /// The recovery fork at the set’s start: a restore that recovered to an earlier point starts a new fork.
     public var firstRecoveryForkGUID: UUID?
+    /// The recovery fork at the set’s end.
     public var lastRecoveryForkGUID: UUID?
+    /// Where its recovery fork began.
     public var forkPointLSN: SQLServerLSN?
     /// A log backup with bulk-logged changes, which can only be restored whole (no STOPAT inside it).
     public var hasBulkLoggedData: Bool
     /// The backup is marked damaged (it was taken with CONTINUE_AFTER_ERROR over errors).
     public var isDamaged: Bool
+    /// Its pages were checksummed as they were written.
     public var hasChecksums: Bool
+    /// A storage snapshot backup.
     public var isSnapshot: Bool
     /// "FULL", "BULK-LOGGED" or "SIMPLE": the database’s recovery model when it was backed up.
     public var recoveryModel: String?
+    /// When it started, in the server’s time.
     public var started: Date?
+    /// When it finished, in the server’s time.
     public var finished: Date?
+    /// When it may be overwritten, in the server’s time; nil for any time.
     public var expires: Date?
     /// Bytes backed up, and bytes written when compressed.
     public var size: Int64?
+    /// Bytes written, after compression.
     public var compressedSize: Int64?
     /// The login that took it.
     public var userName: String?
@@ -206,6 +226,7 @@ public struct SQLServerBackupSet: Hashable, Sendable, Identifiable {
     /// Azure SQL Database’s automatic backups: whether the backup is still kept for point-in-time restore. Nil in msdb’s
     /// history and in files.
     public var isInRetention: Bool?
+    /// The database’s compatibility level when it was backed up.
     public var compatibilityLevel: Int?
     /// The SQL Server version that wrote it: "16.0.4325".
     public var softwareVersion: String?
@@ -288,15 +309,20 @@ public struct SQLServerBackupFile: Hashable, Sendable, Identifiable {
     public var logicalName: String
     /// Where it was on the server that backed it up.
     public var physicalName: String
+    /// What the file holds.
     public var kind: Kind
+    /// Its filegroup; nil for the log.
     public var fileGroup: String?
     /// Bytes.
     public var size: Int64?
+    /// Its file ID.
     public var fileID: Int?
+    /// A read-only filegroup’s file.
     public var isReadOnly: Bool
     /// False for a file the backup doesn’t hold (a partial backup’s read-only filegroups).
     public var isPresent: Bool
 
+    /// Its logical name.
     public var id: String { logicalName }
 
     public init(logicalName: String, physicalName: String, kind: Kind = .data, fileGroup: String? = nil, size: Int64? = nil, fileID: Int? = nil,
@@ -338,19 +364,31 @@ public struct SQLServerRestoreHistoryEntry: Hashable, Sendable, Identifiable {
         case verifyOnly = "V"
     }
 
+    /// msdb’s ID for the restore.
     public var id: Int
+    /// When the restore ran, in the server’s time.
     public var date: Date?
+    /// The database restored into.
     public var database: String
+    /// The login that restored it.
     public var userName: String?
+    /// What was restored.
     public var kind: Kind?
+    /// It overwrote the database (WITH REPLACE).
     public var replaced: Bool
+    /// It recovered the database (WITH RECOVERY).
     public var recovered: Bool
     /// The point it stopped at (STOPAT), when it did.
     public var stopAt: Date?
+    /// The database the backup came from.
     public var sourceDatabase: String?
+    /// The server the backup came from.
     public var sourceServer: String?
+    /// What the backup held.
     public var backupType: SQLServerBackupSetType?
+    /// When the backup finished, in the server’s time.
     public var backupFinished: Date?
+    /// The files it read.
     public var devices: [String]
 
     public init(id: Int, date: Date? = nil, database: String, userName: String? = nil, kind: Kind? = nil, replaced: Bool = false, recovered: Bool = true,
@@ -374,13 +412,18 @@ public struct SQLServerRestoreHistoryEntry: Hashable, Sendable, Identifiable {
 
 /// When each database was last backed up, for the database list’s badges.
 public struct SQLServerLastBackups: Hashable, Sendable, Identifiable {
+    /// The database.
     public var database: String
+    /// When it was last backed up in full, in the server’s time.
     public var lastFull: Date?
+    /// When it was last backed up differentially.
     public var lastDifferential: Date?
+    /// When its log was last backed up.
     public var lastLog: Date?
     /// "FULL", "BULK_LOGGED" or "SIMPLE".
     public var recoveryModel: String?
 
+    /// The database’s name.
     public var id: String { database }
 
     public init(database: String, lastFull: Date? = nil, lastDifferential: Date? = nil, lastLog: Date? = nil, recoveryModel: String? = nil) {

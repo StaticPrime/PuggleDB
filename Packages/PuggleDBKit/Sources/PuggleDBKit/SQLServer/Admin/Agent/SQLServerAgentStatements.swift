@@ -177,8 +177,11 @@ public enum SQLServerAgentStatements {
         public let rawValue: Int
         public init(rawValue: Int) { self.rawValue = rawValue }
 
+        /// By e-mail.
         public static let email = NotificationMethods(rawValue: 1)
+        /// By pager.
         public static let pager = NotificationMethods(rawValue: 2)
+        /// By net send.
         public static let netSend = NotificationMethods(rawValue: 4)
     }
 

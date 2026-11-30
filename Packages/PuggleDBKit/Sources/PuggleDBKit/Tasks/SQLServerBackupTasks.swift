@@ -34,8 +34,11 @@ public struct SQLServerBackupTask: Hashable, Sendable {
         case uncompressed
     }
 
+    /// The connection whose server takes the backup.
     public var connectionID: ConnectionProfile.ID
+    /// The database backed up.
     public var database: String
+    /// What the backup holds.
     public var kind: Kind
     /// The folder on the server the file goes in ("/var/opt/mssql/backup"); empty means the server’s default backup
     /// folder.
@@ -45,6 +48,7 @@ public struct SQLServerBackupTask: Hashable, Sendable {
     public var fileNameTemplate: String
     /// A backup outside the usual sequence, which doesn’t change what later differential or log backups are based on.
     public var copyOnly: Bool
+    /// Whether the backup is compressed.
     public var compression: Compression
     /// Checksums the pages as they’re written (CHECKSUM).
     public var checksum: Bool
@@ -99,6 +103,7 @@ public struct SQLServerRestoreTask: Hashable, Sendable {
         }
     }
 
+    /// The connection whose server restores.
     public var connectionID: ConnectionProfile.ID
     /// The backup files on the server, in the order they’re restored: a full backup, then a differential, then logs.
     public var backupFiles: [String]
@@ -106,6 +111,7 @@ public struct SQLServerRestoreTask: Hashable, Sendable {
     public var targetDatabase: String
     /// Overwrites an existing database (WITH REPLACE).
     public var replaces: Bool
+    /// The state the restore leaves the database in.
     public var recovery: Recovery
     /// The undo file on the server, for `.standby`.
     public var standbyFile: String?

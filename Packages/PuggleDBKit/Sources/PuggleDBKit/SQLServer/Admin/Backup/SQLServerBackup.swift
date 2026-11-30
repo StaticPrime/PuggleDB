@@ -42,6 +42,7 @@ public struct SQLServerBackupOptions: Hashable, Sendable {
 
     /// How a backup is encrypted, with a certificate or asymmetric key in master.
     public struct Encryption: Hashable, Sendable {
+        /// The algorithm a backup is encrypted with.
         public enum Algorithm: String, Hashable, Sendable, Codable, CaseIterable {
             case aes128 = "AES_128"
             case aes192 = "AES_192"
@@ -49,9 +50,11 @@ public struct SQLServerBackupOptions: Hashable, Sendable {
             case tripleDES = "TRIPLE_DES_3KEY"
         }
 
+        /// The algorithm.
         public var algorithm: Algorithm
         /// A server certificate’s name; or, when `usesAsymmetricKey`, an asymmetric key’s.
         public var encryptor: String
+        /// `encryptor` names an asymmetric key rather than a certificate.
         public var usesAsymmetricKey: Bool
 
         public init(algorithm: Algorithm = .aes256, encryptor: String, usesAsymmetricKey: Bool = false) {
@@ -61,16 +64,20 @@ public struct SQLServerBackupOptions: Hashable, Sendable {
         }
     }
 
+    /// The database backed up.
     public var database: String
+    /// What the backup holds.
     public var kind: SQLServerBackupTask.Kind
     /// Where it goes: one file or URL, or several, which stripe the backup across them (every one is then needed to
     /// restore it).
     public var destinations: [SQLServerBackupDevice]
     /// A backup outside the usual sequence, which doesn’t change what later differential or log backups are based on.
     public var copyOnly: Bool
+    /// Whether the backup is compressed.
     public var compression: SQLServerBackupTask.Compression
     /// The algorithm when compressed; nil for the server’s default.
     public var compressionAlgorithm: CompressionAlgorithm?
+    /// How hard compression works; nil for the server’s default.
     public var compressionLevel: CompressionLevel?
     /// Checksums the pages as they’re written (CHECKSUM).
     public var checksum: Bool
@@ -78,11 +85,15 @@ public struct SQLServerBackupOptions: Hashable, Sendable {
     public var continuesAfterError: Bool
     /// Checks the backup can be restored once it’s written (RESTORE VERIFYONLY).
     public var verify: Bool
+    /// What happens to the backups the files already hold.
     public var media: Media
     /// The backup set’s name (128 characters at most) and description (255); nil for none.
     public var name: String?
+    /// The backup set’s description, 255 characters at most.
     public var description: String?
+    /// When the backup may be overwritten.
     public var expiration: Expiration
+    /// How the backup is encrypted; nil for not at all.
     public var encryption: Encryption?
     /// A credential for a URL that needs one (an Azure page blob with a storage key); nil for SAS credentials, which
     /// SQL Server finds by the container’s URL.
@@ -123,11 +134,13 @@ public struct SQLServerBackupOptions: Hashable, Sendable {
 
 /// What a backup needs to know about its database to say what’s possible.
 public struct SQLServerDatabaseBackupFacts: Hashable, Sendable {
+    /// The database.
     public var database: String
     /// "FULL", "BULK_LOGGED" or "SIMPLE".
     public var recoveryModel: String
     /// "ONLINE", "RESTORING", "OFFLINE"…
     public var state: String
+    /// The database is read-only.
     public var isReadOnly: Bool
     /// The log chain has started: a full backup was taken since the database went to the full or bulk-logged recovery
     /// model, so log and differential backups are possible.
@@ -148,11 +161,13 @@ public struct SQLServerDatabaseBackupFacts: Hashable, Sendable {
 
 /// How far a backup has got.
 public struct SQLServerBackupProgress: Hashable, Sendable {
+    /// What the backup is doing.
     public enum Phase: String, Hashable, Sendable {
         case backingUp
         case verifying
     }
 
+    /// Backing up, or verifying what was backed up.
     public var phase: Phase
     /// Percent of the phase done, as the server reports it.
     public var percent: Int
@@ -165,12 +180,15 @@ public struct SQLServerBackupProgress: Hashable, Sendable {
 
 /// What a backup did.
 public struct SQLServerBackupResult: Hashable, Sendable {
+    /// The database backed up.
     public var database: String
     /// The files or URLs it was written to.
     public var destinations: [String]
     /// Pages backed up, seconds taken and speed, as the server reported them.
     public var pages: Int?
+    /// Seconds it took, as the server reported.
     public var seconds: Double?
+    /// Its speed in MB/s, as the server reported.
     public var megabytesPerSecond: Double?
     /// Whether RESTORE VERIFYONLY found it valid; nil when it wasn’t asked for.
     public var isVerified: Bool?

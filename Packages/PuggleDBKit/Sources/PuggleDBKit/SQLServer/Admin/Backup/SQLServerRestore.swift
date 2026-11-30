@@ -51,6 +51,7 @@ public struct SQLServerRestoreOptions: Hashable, Sendable {
 public struct SQLServerRestoreScript: Hashable, Sendable {
     /// One batch: a tail-log backup or a restore step.
     public struct Batch: Hashable, Sendable {
+        /// The batch’s T-SQL.
         public var sql: String
         /// What it does, for progress and for a failure’s sentence: "Restore the full backup of Nov 29, 2026 at 2:00 AM".
         public var description: String
@@ -66,6 +67,7 @@ public struct SQLServerRestoreScript: Hashable, Sendable {
 
     /// The database restored into.
     public var database: String
+    /// The batches, in order.
     public var batches: [Batch]
     /// Opens the database to everyone again (MULTI_USER) if it was left in single-user mode; run after the batches
     /// even when one fails. Nil when connections aren’t closed.
@@ -89,9 +91,11 @@ public struct SQLServerRestoreScript: Hashable, Sendable {
 public struct SQLServerRestoreProgress: Hashable, Sendable {
     /// The batch running, from 0.
     public var batch: Int
+    /// How many batches the restore runs.
     public var batchCount: Int
     /// How much of that batch is done, as the server reports it.
     public var percent: Int
+    /// What the batch running does.
     public var description: String
 
     public init(batch: Int, batchCount: Int, percent: Int, description: String) {
@@ -110,6 +114,7 @@ public struct SQLServerRestoreProgress: Hashable, Sendable {
 
 /// What a restore did.
 public struct SQLServerRestoreResult: Hashable, Sendable {
+    /// The database restored into.
     public var database: String
     /// Every message the server sent, in order.
     public var messages: [RelationalMessage]

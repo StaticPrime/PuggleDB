@@ -7,14 +7,17 @@ public enum SQLServerDatabaseTasks {
 
     /// What the tasks need to know about a database.
     public struct Status: Hashable, Sendable, Identifiable {
+        /// The database’s name.
         public var name: String
         /// "ONLINE", "OFFLINE", "RESTORING", "RECOVERING", "RECOVERY_PENDING", "SUSPECT", "EMERGENCY".
         public var state: String
         /// "MULTI_USER", "SINGLE_USER" or "RESTRICTED_USER".
         public var userAccess: String
+        /// The database is read-only.
         public var isReadOnly: Bool
         /// "FULL", "BULK_LOGGED" or "SIMPLE".
         public var recoveryModel: String
+        /// The database is in standby between restores.
         public var isInStandby: Bool
         /// One of master, model, msdb and tempdb.
         public var isSystem: Bool
@@ -24,11 +27,14 @@ public enum SQLServerDatabaseTasks {
         public var isSnapshot: Bool
         /// Database snapshots made of it.
         public var snapshotCount: Int
+        /// The database is mirrored.
         public var isMirrored: Bool
+        /// The database is in an availability group.
         public var isInAvailabilityGroup: Bool
         /// Other connections to it now (all of them with VIEW SERVER STATE, else only this login’s).
         public var connections: Int
 
+        /// The database’s name.
         public var id: String { name }
 
         public init(name: String, state: String = "ONLINE", userAccess: String = "MULTI_USER", isReadOnly: Bool = false, recoveryModel: String = "FULL",
@@ -64,6 +70,7 @@ public enum SQLServerDatabaseTasks {
     public struct DetachCheck: Hashable, Sendable {
         /// Nothing stands in the way (open connections are closed when the detach drops them).
         public var isReady: Bool
+        /// Other connections to the database now.
         public var connections: Int
         /// Sentences, one for each thing that stands in the way.
         public var problems: [String]
@@ -77,12 +84,16 @@ public enum SQLServerDatabaseTasks {
 
     /// A file a detached database had, as its primary data file lists it.
     public struct AttachFile: Hashable, Sendable, Identifiable {
+        /// The file’s ID.
         public var fileID: Int
+        /// The file’s logical name.
         public var logicalName: String
         /// Where the primary file says it was; the person may point it elsewhere.
         public var path: String
+        /// The transaction log.
         public var isLog: Bool
 
+        /// The file’s ID.
         public var id: Int { fileID }
 
         public init(fileID: Int, logicalName: String, path: String, isLog: Bool) {
@@ -110,14 +121,20 @@ public enum SQLServerDatabaseTasks {
     public struct FileSpace: Hashable, Sendable, Identifiable {
         /// "ROWS", "LOG", "FILESTREAM" or "FULLTEXT".
         public var kind: String
+        /// The file’s ID.
         public var fileID: Int
+        /// The file’s logical name.
         public var name: String
+        /// Its filegroup; nil for the log.
         public var fileGroup: String?
+        /// Its path on the server.
         public var path: String
+        /// Its size in bytes.
         public var sizeBytes: Int64
         /// Bytes in use; nil when the server can’t say (FILESTREAM containers).
         public var usedBytes: Int64?
 
+        /// The file’s ID.
         public var id: Int { fileID }
 
         public init(kind: String, fileID: Int, name: String, fileGroup: String? = nil, path: String, sizeBytes: Int64, usedBytes: Int64? = nil) {
@@ -132,6 +149,7 @@ public enum SQLServerDatabaseTasks {
 
         /// Bytes free in the file; nil when the use isn’t known.
         public var freeBytes: Int64? { usedBytes.map { max(sizeBytes - $0, 0) } }
+        /// The transaction log.
         public var isLog: Bool { kind == "LOG" }
     }
 
@@ -162,6 +180,7 @@ public enum SQLServerDatabaseTasks {
         public var percent: Double
         /// What the server estimates is left, in seconds; nil when it doesn’t.
         public var remainingSeconds: Double?
+        /// Seconds since the statement started.
         public var elapsedSeconds: Int
 
         public init(command: String, percent: Double, remainingSeconds: Double? = nil, elapsedSeconds: Int = 0) {

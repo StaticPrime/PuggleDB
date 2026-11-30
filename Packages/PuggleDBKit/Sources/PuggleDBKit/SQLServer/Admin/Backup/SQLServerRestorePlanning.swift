@@ -35,6 +35,7 @@ public struct SQLServerRestoreStep: Hashable, Sendable, Identifiable {
     /// Why the backup is in the plan, as a sentence.
     public var reason: String
 
+    /// The backup’s identity.
     public var id: String { backup.id }
 
     public init(backup: SQLServerBackupSet, isTailLog: Bool = false, stopAt: Date? = nil, reason: String) {
@@ -51,6 +52,7 @@ public struct SQLServerRestoreStep: Hashable, Sendable, Identifiable {
 public struct SQLServerRestorePlan: Hashable, Sendable {
     /// The database the backups are of.
     public var sourceDatabase: String
+    /// The point it restores to.
     public var point: SQLServerRestorePoint
     /// The steps, in the order they’re restored. Empty when there’s a `problem`.
     public var steps: [SQLServerRestoreStep]

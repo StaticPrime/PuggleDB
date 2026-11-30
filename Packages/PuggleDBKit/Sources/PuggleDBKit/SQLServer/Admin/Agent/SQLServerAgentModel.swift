@@ -8,6 +8,7 @@ public struct SQLServerAgentStatus: Hashable, Sendable {
     public var isRunning: Bool?
     /// The `Agent XPs` option, which Agent turns on when it starts (off when it never has, as on Linux by default).
     public var agentXPsEnabled: Bool
+    /// The login is a sysadmin.
     public var isSysadmin: Bool
     /// The login’s msdb roles for Agent: SQLAgentUserRole, SQLAgentReaderRole, SQLAgentOperatorRole.
     public var roles: [String]
@@ -94,13 +95,21 @@ public enum SQLServerAgentRunOutcome: String, Hashable, Sendable, CaseIterable {
 /// A job as the job activity list shows it: what it is, whether it runs now, how it last ended and when it runs next.
 /// Times are the server’s local times (see `SQLServerServerClock`).
 public struct SQLServerAgentJob: Hashable, Sendable, Identifiable {
+    /// msdb’s ID for the job.
     public var id: UUID
+    /// The job’s name.
     public var name: String
+    /// What the job is for.
     public var description: String
+    /// Whether the job may run.
     public var isEnabled: Bool
+    /// The job’s category.
     public var category: String
+    /// The login that owns the job.
     public var owner: String
+    /// When the job was made, in the server’s time.
     public var created: Date?
+    /// When the job was last changed, in the server’s time.
     public var modified: Date?
     /// Running now, in Agent’s current session.
     public var isRunning: Bool
@@ -108,12 +117,17 @@ public struct SQLServerAgentJob: Hashable, Sendable, Identifiable {
     public var runStarted: Date?
     /// The step the running job finished last; nil before its first step finishes.
     public var lastExecutedStep: Int?
+    /// How the job last ended; nil before its first run.
     public var lastRunOutcome: SQLServerAgentRunOutcome?
+    /// When the job last ran, in the server’s time.
     public var lastRun: Date?
     /// Seconds.
     public var lastRunDuration: Int?
+    /// What the job’s last run reported.
     public var lastRunMessage: String?
+    /// When the job runs next, in the server’s time; nil when it isn’t scheduled.
     public var nextRun: Date?
+    /// How many steps the job has.
     public var stepCount: Int
     /// Enabled schedules.
     public var scheduleCount: Int
@@ -286,25 +300,35 @@ public struct SQLServerAgentStepFlags: OptionSet, Hashable, Sendable {
 public struct SQLServerAgentStep: Hashable, Sendable, Identifiable {
     /// The step’s number in the job, from 1.
     public var id: Int
+    /// The step’s name.
     public var name: String
+    /// What the step runs in.
     public var subsystem: SQLServerAgentSubsystem
+    /// What the step runs: its T-SQL, or another subsystem’s command.
     public var command: String
     /// The database a T-SQL step runs in.
     public var database: String?
     /// The user a T-SQL step runs as (sysadmin only); nil for the job owner’s context.
     public var databaseUser: String?
+    /// What happens after the step succeeds.
     public var onSuccess: SQLServerAgentStepAction
+    /// What happens after the step fails (and its retries).
     public var onFailure: SQLServerAgentStepAction
+    /// How many times a failed step is tried again.
     public var retryAttempts: Int
+    /// Minutes between tries.
     public var retryIntervalMinutes: Int
     /// A file on the server the output goes to (sysadmin only).
     public var outputFile: String?
+    /// Where the step’s output goes.
     public var flags: SQLServerAgentStepFlags
     /// The proxy a step of another subsystem runs as.
     public var proxy: String?
     /// msdb’s ID for the step, for its log.
     public var uid: UUID?
+    /// How the step last ended; nil before it first ran.
     public var lastRunOutcome: SQLServerAgentRunOutcome?
+    /// When the step last ran, in the server’s time.
     public var lastRun: Date?
     /// Seconds.
     public var lastRunDuration: Int?
@@ -347,8 +371,11 @@ public struct SQLServerAgentStep: Hashable, Sendable, Identifiable {
 
 /// A time of day, as SQL Server Agent keeps it (HHmmss).
 public struct SQLServerAgentTime: Hashable, Sendable, Comparable {
+    /// The hour, 0 to 23.
     public var hour: Int
+    /// The minute, 0 to 59.
     public var minute: Int
+    /// The second, 0 to 59.
     public var second: Int
 
     public init(hour: Int, minute: Int = 0, second: Int = 0) {
@@ -365,7 +392,9 @@ public struct SQLServerAgentTime: Hashable, Sendable, Comparable {
     /// Agent’s HHmmss number.
     public var encoded: Int { hour * 10_000 + minute * 100 + second }
 
+    /// 12:00:00 AM, a day’s start.
     public static let midnight = SQLServerAgentTime(hour: 0)
+    /// 11:59:59 PM, the end of a daily window.
     public static let endOfDay = SQLServerAgentTime(hour: 23, minute: 59, second: 59)
 
     public static func < (lhs: SQLServerAgentTime, rhs: SQLServerAgentTime) -> Bool { lhs.encoded < rhs.encoded }
@@ -373,8 +402,11 @@ public struct SQLServerAgentTime: Hashable, Sendable, Comparable {
 
 /// A date, as SQL Server Agent keeps it (yyyyMMdd).
 public struct SQLServerAgentDay: Hashable, Sendable, Comparable {
+    /// The year.
     public var year: Int
+    /// The month, 1 to 12.
     public var month: Int
+    /// The day of the month, 1 to 31.
     public var day: Int
 
     public init(year: Int, month: Int, day: Int) {
@@ -411,6 +443,7 @@ public enum SQLServerAgentWeekday: Int, Hashable, Sendable, CaseIterable, Compar
     /// Its bit in a weekly schedule’s `freq_interval` (1 Sunday … 64 Saturday).
     public var bit: Int { 1 << (rawValue - 1) }
 
+    /// “Sunday” … “Saturday”.
     public var name: String {
         ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][rawValue - 1]
     }
@@ -442,6 +475,7 @@ public struct SQLServerAgentSchedule: Hashable, Sendable, Identifiable {
     public enum RelativeWeek: Int, Hashable, Sendable, CaseIterable {
         case first = 1, second = 2, third = 4, fourth = 8, last = 16
 
+        /// “first” … “last”, as a schedule’s summary writes it.
         public var name: String {
             switch self {
             case .first: "first"
@@ -457,6 +491,7 @@ public struct SQLServerAgentSchedule: Hashable, Sendable, Identifiable {
     public enum RelativeDay: Int, Hashable, Sendable, CaseIterable {
         case sunday = 1, monday, tuesday, wednesday, thursday, friday, saturday, day, weekday, weekendDay
 
+        /// “Sunday” … “Saturday”, “day”, “weekday” or “weekend day”, as a schedule’s summary writes it.
         public var name: String {
             switch self {
             case .day: "day"
@@ -474,9 +509,11 @@ public struct SQLServerAgentSchedule: Hashable, Sendable, Identifiable {
         /// Every so many hours, minutes or seconds between two times.
         case every(Int, Unit, from: SQLServerAgentTime, to: SQLServerAgentTime)
 
+        /// What a repeat within a day counts in, with SQL Server Agent’s numbers.
         public enum Unit: Int, Hashable, Sendable, CaseIterable {
             case seconds = 2, minutes = 4, hours = 8
 
+            /// “second”, “minute” or “hour”.
             public var name: String {
                 switch self {
                 case .seconds: "second"
@@ -489,12 +526,17 @@ public struct SQLServerAgentSchedule: Hashable, Sendable, Identifiable {
 
     /// msdb’s ID for it; 0 for a schedule not saved yet.
     public var id: Int
+    /// msdb’s unique ID for the schedule.
     public var uid: UUID?
+    /// The schedule’s name.
     public var name: String
+    /// Whether the schedule runs its jobs.
     public var isEnabled: Bool
+    /// How often it runs, in days, weeks or months.
     public var frequency: Frequency
     /// Ignored for `.once`, `.whenAgentStarts` and `.whenIdle`.
     public var dailyFrequency: DailyFrequency
+    /// The first day it runs.
     public var startDate: SQLServerAgentDay
     /// Nil for no end.
     public var endDate: SQLServerAgentDay?
@@ -650,11 +692,17 @@ public enum SQLServerAgentNotifyLevel: Int, Hashable, Sendable, CaseIterable {
 
 /// Who a job tells when it ends, and whether it deletes itself.
 public struct SQLServerAgentNotifications: Hashable, Sendable {
+    /// The operator e-mailed.
     public var emailOperator: String?
+    /// When the operator is e-mailed.
     public var emailLevel: SQLServerAgentNotifyLevel
+    /// The operator paged.
     public var pageOperator: String?
+    /// When the operator is paged.
     public var pageLevel: SQLServerAgentNotifyLevel
+    /// The operator sent a net send message.
     public var netSendOperator: String?
+    /// When the net send message is sent.
     public var netSendLevel: SQLServerAgentNotifyLevel
     /// Writes to the Windows application event log.
     public var eventLogLevel: SQLServerAgentNotifyLevel
@@ -677,10 +725,15 @@ public struct SQLServerAgentNotifications: Hashable, Sendable {
 
 /// A job with everything about it: its steps, schedules and notifications.
 public struct SQLServerAgentJobDetails: Hashable, Sendable {
+    /// The job as the activity list shows it.
     public var job: SQLServerAgentJob
+    /// The step the job starts at.
     public var startStepID: Int
+    /// Its steps, in order.
     public var steps: [SQLServerAgentStep]
+    /// Its schedules.
     public var schedules: [SQLServerAgentSchedule]
+    /// Who it tells when it ends.
     public var notifications: SQLServerAgentNotifications
     /// The alerts that run the job.
     public var alerts: [String]
@@ -698,17 +751,23 @@ public struct SQLServerAgentJobDetails: Hashable, Sendable {
 
 /// A job as the job sheet edits it, new or changed.
 public struct SQLServerAgentJobDraft: Hashable, Sendable {
+    /// The job’s name.
     public var name: String
+    /// What the job is for.
     public var description: String
+    /// Whether the job may run.
     public var isEnabled: Bool
     /// "[Uncategorized (Local)]" unless chosen.
     public var category: String
     /// The owner’s login; nil for the login making it.
     public var owner: String?
+    /// The step the job starts at.
     public var startStepID: Int
     /// Its steps, numbered from 1 in order. Steps of other subsystems are kept as they are.
     public var steps: [SQLServerAgentStep]
+    /// Its schedules: new ones (ID 0) are made, others are picked.
     public var schedules: [SQLServerAgentSchedule]
+    /// Who it tells when it ends.
     public var notifications: SQLServerAgentNotifications
 
     public init(name: String, description: String = "", isEnabled: Bool = true, category: String = "[Uncategorized (Local)]", owner: String? = nil,
@@ -761,12 +820,17 @@ public struct SQLServerAgentJobDraft: Hashable, Sendable {
 public struct SQLServerAgentJobRun: Hashable, Sendable, Identifiable {
     /// The run’s outcome row’s instance_id (the newest step’s for a run going on).
     public var id: Int
+    /// The job that ran.
     public var jobID: UUID
+    /// The job’s name.
     public var jobName: String
+    /// How the run ended.
     public var outcome: SQLServerAgentRunOutcome
+    /// When the run started, in the server’s time.
     public var started: Date?
     /// Seconds.
     public var duration: Int
+    /// What the run reported.
     public var message: String
     /// The steps that ran, in order.
     public var steps: [SQLServerAgentStepRun]
@@ -786,17 +850,25 @@ public struct SQLServerAgentJobRun: Hashable, Sendable, Identifiable {
 
 /// One step’s run within a job run.
 public struct SQLServerAgentStepRun: Hashable, Sendable, Identifiable {
+    /// The step row’s instance_id in sysjobhistory.
     public var id: Int
+    /// The step’s number.
     public var stepID: Int
+    /// The step’s name.
     public var stepName: String
+    /// How the step ended.
     public var outcome: SQLServerAgentRunOutcome
+    /// When the step started, in the server’s time.
     public var started: Date?
     /// Seconds.
     public var duration: Int
     /// What the step reported: its output when it’s kept in history, or its error.
     public var message: String
+    /// The number of the error the step raised, when it raised one.
     public var sqlMessageID: Int?
+    /// That error’s severity.
     public var sqlSeverity: Int?
+    /// How many times the step was tried again.
     public var retriesAttempted: Int
 
     public init(id: Int, stepID: Int, stepName: String, outcome: SQLServerAgentRunOutcome, started: Date? = nil, duration: Int = 0, message: String = "",
@@ -828,23 +900,33 @@ public struct SQLServerAgentAlert: Hashable, Sendable, Identifiable {
         case wmi(namespace: String, query: String)
     }
 
+    /// msdb’s ID for the alert.
     public var id: Int
+    /// The alert’s name.
     public var name: String
+    /// Whether the alert fires.
     public var isEnabled: Bool
+    /// What the alert watches for.
     public var condition: Condition
     /// Seconds between two responses.
     public var delayBetweenResponses: Int
     /// Includes the error’s text in e-mail (1), pager (2) and net send (4) notifications, added up.
     public var includeEventDescription: Int
+    /// Text added to the alert’s notifications.
     public var notificationMessage: String?
+    /// How many times the alert has fired.
     public var occurrenceCount: Int
+    /// When the alert last fired, in the server’s time.
     public var lastOccurrence: Date?
+    /// When the alert last responded, in the server’s time.
     public var lastResponse: Date?
     /// Operators it notifies.
     public var notificationCount: Int
     /// The job it runs.
     public var jobID: UUID?
+    /// The name of the job it runs.
     public var jobName: String?
+    /// The alert’s category.
     public var category: String?
 
     public init(id: Int, name: String, isEnabled: Bool = true, condition: Condition, delayBetweenResponses: Int = 0, includeEventDescription: Int = 0,
@@ -869,22 +951,37 @@ public struct SQLServerAgentAlert: Hashable, Sendable, Identifiable {
 
 /// Someone SQL Server Agent notifies, by e-mail, pager or net send.
 public struct SQLServerAgentOperator: Hashable, Sendable, Identifiable {
+    /// msdb’s ID for the operator; 0 for one not saved yet.
     public var id: Int
+    /// The operator’s name.
     public var name: String
+    /// Whether the operator is notified.
     public var isEnabled: Bool
+    /// The operator’s e-mail address.
     public var emailAddress: String?
+    /// The address the operator’s pager is e-mailed at.
     public var pagerAddress: String?
+    /// The address net send messages go to.
     public var netSendAddress: String?
     /// Days the pager is on duty.
     public var pagerDays: Set<SQLServerAgentWeekday>
+    /// When the pager’s duty starts on weekdays.
     public var weekdayPagerStart: SQLServerAgentTime
+    /// When it ends on weekdays.
     public var weekdayPagerEnd: SQLServerAgentTime
+    /// When the pager’s duty starts on Saturdays.
     public var saturdayPagerStart: SQLServerAgentTime
+    /// When it ends on Saturdays.
     public var saturdayPagerEnd: SQLServerAgentTime
+    /// When the pager’s duty starts on Sundays.
     public var sundayPagerStart: SQLServerAgentTime
+    /// When it ends on Sundays.
     public var sundayPagerEnd: SQLServerAgentTime
+    /// When the operator was last e-mailed, in the server’s time.
     public var lastEmail: Date?
+    /// When the operator was last paged.
     public var lastPage: Date?
+    /// When the operator was last sent a net send message.
     public var lastNetSend: Date?
 
     public init(id: Int = 0, name: String, isEnabled: Bool = true, emailAddress: String? = nil, pagerAddress: String? = nil, netSendAddress: String? = nil,
@@ -913,10 +1010,15 @@ public struct SQLServerAgentOperator: Hashable, Sendable, Identifiable {
 
 /// A proxy: a credential steps of other subsystems run as.
 public struct SQLServerAgentProxy: Hashable, Sendable, Identifiable {
+    /// msdb’s ID for the proxy.
     public var id: Int
+    /// The proxy’s name.
     public var name: String
+    /// Whether steps may run as the proxy.
     public var isEnabled: Bool
+    /// What the proxy is for.
     public var description: String?
+    /// The credential it runs as.
     public var credential: String?
     /// The account the credential signs in as.
     public var credentialIdentity: String?
@@ -949,7 +1051,9 @@ public struct SQLServerAgentLogEntry: Hashable, Sendable, Identifiable {
 
     /// Its place in the log, from 0 for the newest.
     public var id: Int
+    /// When it was written, in the server’s time.
     public var date: Date?
+    /// How serious it is.
     public var level: Level
     /// Agent’s message number, from the “[508]” its text starts with.
     public var code: Int?
@@ -967,9 +1071,11 @@ public struct SQLServerAgentLogEntry: Hashable, Sendable, Identifiable {
 
 /// One of SQL Server Agent’s error log files: 0 is the current one, higher numbers are older.
 public struct SQLServerAgentLogArchive: Hashable, Sendable, Identifiable {
+    /// The file’s number: 0 is the current one.
     public var id: Int
     /// When it was last written to.
     public var date: Date?
+    /// The file’s size in bytes.
     public var sizeBytes: Int64?
 
     public init(id: Int, date: Date? = nil, sizeBytes: Int64? = nil) {

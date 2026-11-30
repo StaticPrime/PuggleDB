@@ -2,6 +2,7 @@ import Foundation
 
 /// A row of the Query Profiler: one event, with the columns a trace shows.
 public struct SQLServerProfilerEvent: Hashable, Sendable, Identifiable {
+    /// The event’s identity within the profiler.
     public var id: String
     /// What happened, in words: "Batch completed", "RPC starting", "Login".
     public var eventClass: String
@@ -9,17 +10,27 @@ public struct SQLServerProfilerEvent: Hashable, Sendable, Identifiable {
     public var eventName: String
     /// The batch’s text, the procedure call, or a login’s options.
     public var text: String?
+    /// The client application.
     public var application: String?
+    /// The login that sent it.
     public var login: String?
+    /// The client’s host name.
     public var host: String?
+    /// The client’s process ID.
     public var clientProcessID: Int?
+    /// The server session it came from.
     public var sessionID: Int?
+    /// The database it ran in.
     public var database: String?
     /// Milliseconds, for events that finish something.
     public var durationMS: Double?
+    /// Milliseconds of CPU it used.
     public var cpuMS: Double?
+    /// Pages it read from memory.
     public var logicalReads: Int64?
+    /// Pages it wrote.
     public var writes: Int64?
+    /// Rows it returned or changed.
     public var rowCount: Int64?
     /// "OK", "Error" or "Abort", for events that finish something.
     public var result: String?
@@ -116,6 +127,7 @@ public final class SQLServerQueryProfiler: Sendable {
         /// Logins, logouts and existing connections, and procedure calls and batches as they start: what clients send.
         case tsql
 
+        /// “Standard” or “T-SQL”.
         public var title: String {
             switch self {
             case .standard: "Standard"
@@ -126,8 +138,11 @@ public final class SQLServerQueryProfiler: Sendable {
 
     /// What the profiler keeps; every condition given must hold.
     public struct Filter: Hashable, Sendable {
+        /// Only what runs in this database.
         public var database: String?
+        /// Only what this application sends.
         public var application: String?
+        /// Only what this login sends.
         public var login: String?
         /// Events that finish something, only when they took at least this long; others are kept.
         public var minimumDurationMS: Int?
@@ -146,8 +161,11 @@ public final class SQLServerQueryProfiler: Sendable {
     /// What its sessions’ names start with.
     public static let namePrefix = "puggledb_profiler_"
 
+    /// Its event session’s name: `puggledb_profiler_<session ID>_<login time>`.
     public let sessionName: String
+    /// Where its session lives.
     public let scope: SQLServerXEScope
+    /// Which events it collects.
     public let kind: Kind
     private let connection: any SQLServerConnection
     private let reader: SQLServerXELiveReader

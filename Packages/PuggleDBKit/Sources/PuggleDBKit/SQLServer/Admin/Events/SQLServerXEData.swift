@@ -33,8 +33,11 @@ public final class SQLServerXELiveReader: Sendable {
         case eventFile(pattern: String)
     }
 
+    /// The session watched.
     public let sessionName: String
+    /// Where the session lives.
     public let scope: SQLServerXEScope
+    /// Where its events are read from.
     public let source: Source
     /// The first reading of event files keeps at most this many of the newest events.
     public let initialLimit: Int

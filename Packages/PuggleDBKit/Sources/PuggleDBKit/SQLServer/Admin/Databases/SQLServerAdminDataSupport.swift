@@ -19,7 +19,9 @@ public struct SQLServerToolsError: Error, Hashable, Sendable, LocalizedError {
         case failed
     }
 
+    /// What kind of problem it is.
     public var kind: Kind
+    /// The sentence the app shows.
     public var message: String
     /// What the server said, when the server refused it.
     public var serverMessage: RelationalMessage?
@@ -30,6 +32,7 @@ public struct SQLServerToolsError: Error, Hashable, Sendable, LocalizedError {
         self.serverMessage = serverMessage
     }
 
+    /// The sentence the app shows.
     public var errorDescription: String? { message }
 }
 

@@ -19,11 +19,15 @@ public enum SQLServerXEScope: String, Hashable, Sendable, Codable, CaseIterable 
 
 /// An event session as the sessions list shows it.
 public struct SQLServerXESession: Hashable, Sendable, Identifiable {
+    /// The session’s name.
     public var name: String
+    /// Where it lives.
     public var scope: SQLServerXEScope
+    /// It runs now.
     public var isRunning: Bool
     /// Starts with the server (STARTUP_STATE = ON).
     public var startsWithServer: Bool
+    /// How many events it collects.
     public var eventCount: Int
     /// Its targets’ names: "event_file", "ring_buffer"…
     public var targets: [String]
@@ -31,8 +35,10 @@ public struct SQLServerXESession: Hashable, Sendable, Identifiable {
     public var started: Date?
     /// Events and buffers it dropped since it started, while it runs.
     public var droppedEvents: Int?
+    /// Buffers it dropped since it started, while it runs.
     public var droppedBuffers: Int?
 
+    /// Its identity: its scope and name.
     public var id: String { scope.rawValue + ":" + name }
 
     public init(name: String, scope: SQLServerXEScope = .server, isRunning: Bool = false, startsWithServer: Bool = false, eventCount: Int = 0, targets: [String] = [],
@@ -127,14 +133,18 @@ public indirect enum SQLServerXEPredicate: Hashable, Sendable {
 
 /// An event an event session collects, with the global fields (actions) it adds, its filter and the fields it sets.
 public struct SQLServerXEEventSpec: Hashable, Sendable, Identifiable {
+    /// The event’s package: “sqlserver”, “sqlos”.
     public var package: String
+    /// The event’s name.
     public var name: String
     /// Global fields added to each event: "sqlserver.client_app_name", "package0.event_sequence".
     public var actions: [String]
+    /// Its filter (WHERE); nil keeps every event.
     public var predicate: SQLServerXEPredicate?
     /// Customizable fields set for the event: `collect_batch_text = 1`.
     public var fields: [String: String]
 
+    /// “package.name”.
     public var id: String { package + "." + name }
 
     public init(package: String = "sqlserver", name: String, actions: [String] = [], predicate: SQLServerXEPredicate? = nil, fields: [String: String] = [:]) {
@@ -179,6 +189,7 @@ public enum SQLServerXETarget: Hashable, Sendable {
         }
     }
 
+    /// The target’s package: “package0” for the built-in ones.
     public var package: String {
         if case .other(let package, _, _) = self { return package }
         return "package0"
@@ -259,11 +270,13 @@ public struct SQLServerXESessionOptions: Hashable, Sendable {
 
     /// Memory for the session’s buffers, in kilobytes (4 MB by default).
     public var maxMemoryKB: Int
+    /// What the session may lose under load.
     public var retention: Retention
     /// Seconds before buffered events reach the targets; nil to wait until the buffers fill (INFINITE).
     public var maxDispatchLatencySeconds: Int?
     /// The largest event, in kilobytes; 0 lets the server decide.
     public var maxEventSizeKB: Int
+    /// How its buffers are split.
     public var partitioning: Partitioning
     /// Relates events to each other (TRACK_CAUSALITY).
     public var tracksCausality: Bool
@@ -306,10 +319,15 @@ public struct SQLServerXESessionOptions: Hashable, Sendable {
 /// An event session as it’s defined: what the session editor edits, and what it writes as CREATE or ALTER EVENT
 /// SESSION.
 public struct SQLServerXESessionDefinition: Hashable, Sendable {
+    /// The session’s name.
     public var name: String
+    /// Where it lives.
     public var scope: SQLServerXEScope
+    /// The events it collects.
     public var events: [SQLServerXEEventSpec]
+    /// Where it keeps them.
     public var targets: [SQLServerXETarget]
+    /// Its options.
     public var options: SQLServerXESessionOptions
 
     public init(name: String, scope: SQLServerXEScope = .server, events: [SQLServerXEEventSpec] = [], targets: [SQLServerXETarget] = [],
@@ -353,14 +371,18 @@ public struct SQLServerXESessionDefinition: Hashable, Sendable {
 
 /// An event in the library, with its category and channel.
 public struct SQLServerXEEventInfo: Hashable, Sendable, Identifiable {
+    /// The event’s package.
     public var package: String
+    /// The event’s name.
     public var name: String
+    /// What it is, as the server describes it.
     public var description: String
     /// Its category ("execution", "errors"…), from its keyword.
     public var category: String?
     /// "Admin", "Operational", "Analytic" or "Debug".
     public var channel: String?
 
+    /// “package.name”.
     public var id: String { package + "." + name }
 
     public init(package: String, name: String, description: String = "", category: String? = nil, channel: String? = nil) {
@@ -374,10 +396,14 @@ public struct SQLServerXEEventInfo: Hashable, Sendable, Identifiable {
 
 /// An action (global field), target, comparator or predicate source in the library.
 public struct SQLServerXEObject: Hashable, Sendable, Identifiable {
+    /// Its package.
     public var package: String
+    /// Its name.
     public var name: String
+    /// What it is, as the server describes it.
     public var description: String
 
+    /// “package.name”.
     public var id: String { package + "." + name }
 
     public init(package: String, name: String, description: String = "") {
@@ -397,15 +423,20 @@ public struct SQLServerXEColumn: Hashable, Sendable, Identifiable {
         case customizable
     }
 
+    /// The field’s name.
     public var name: String
     /// "uint64", "unicode_string"…
     public var type: String
+    /// What the column is.
     public var kind: Kind
+    /// Its default, when it has one.
     public var defaultValue: String?
+    /// What it is, as the server describes it.
     public var description: String
     /// A target parameter the session must set (event_file’s filename).
     public var isMandatory: Bool
 
+    /// The field’s name.
     public var id: String { name }
 
     public init(name: String, type: String, kind: Kind, defaultValue: String? = nil, description: String = "", isMandatory: Bool = false) {
@@ -420,11 +451,16 @@ public struct SQLServerXEColumn: Hashable, Sendable, Identifiable {
 
 /// A target in the library with its parameters.
 public struct SQLServerXETargetInfo: Hashable, Sendable, Identifiable {
+    /// The target’s package.
     public var package: String
+    /// The target’s name.
     public var name: String
+    /// What it is, as the server describes it.
     public var description: String
+    /// Its parameters, as a session sets them.
     public var parameters: [SQLServerXEColumn]
 
+    /// “package.name”.
     public var id: String { package + "." + name }
 
     public init(package: String, name: String, description: String = "", parameters: [SQLServerXEColumn] = []) {
@@ -437,8 +473,11 @@ public struct SQLServerXETargetInfo: Hashable, Sendable, Identifiable {
 
 /// What the server offers to build event sessions from.
 public struct SQLServerXELibrary: Hashable, Sendable {
+    /// Every event the server offers.
     public var events: [SQLServerXEEventInfo]
+    /// Global fields an event can add.
     public var actions: [SQLServerXEObject]
+    /// Targets, with their parameters.
     public var targets: [SQLServerXETargetInfo]
     /// Functions that compare a field with a value in a predicate: `like_i_sql_unicode_string`, `greater_than_uint64`.
     public var comparators: [SQLServerXEObject]
@@ -460,9 +499,11 @@ public struct SQLServerXELibrary: Hashable, Sendable {
 /// A value an event carried: a data field or a global field (action), with a map’s text when the value is a number that
 /// names something (a wait type, a result).
 public struct SQLServerXEValue: Hashable, Sendable {
+    /// The field’s name.
     public var name: String
     /// The package of a global field ("sqlserver"); nil for a data field.
     public var package: String?
+    /// Its value as the server wrote it.
     public var value: String
     /// A mapped value’s name: "OK" for result 0.
     public var text: String?
@@ -482,11 +523,15 @@ public struct SQLServerXEValue: Hashable, Sendable {
 public struct SQLServerXEEvent: Hashable, Sendable, Identifiable {
     /// Its identity within a reading: the session’s sequence number when it has one, else where it was read.
     public var id: String
+    /// The event’s name.
     public var name: String
+    /// The event’s package.
     public var package: String
     /// When it happened (the server records UTC).
     public var timestamp: Date?
+    /// Its data fields.
     public var fields: [SQLServerXEValue]
+    /// Its global fields.
     public var actions: [SQLServerXEValue]
 
     public init(id: String, name: String, package: String, timestamp: Date?, fields: [SQLServerXEValue] = [], actions: [SQLServerXEValue] = []) {
@@ -511,7 +556,9 @@ public struct SQLServerXEEvent: Hashable, Sendable, Identifiable {
 
 /// A histogram target’s bucket.
 public struct SQLServerXEHistogramSlot: Hashable, Sendable {
+    /// The value counted.
     public var value: String
+    /// How many times it was seen.
     public var count: Int64
 
     public init(value: String, count: Int64) {
@@ -522,8 +569,11 @@ public struct SQLServerXEHistogramSlot: Hashable, Sendable {
 
 /// An event counter target’s count for one event.
 public struct SQLServerXEEventCount: Hashable, Sendable {
+    /// The event’s package.
     public var package: String
+    /// The event’s name.
     public var event: String
+    /// How many times it fired.
     public var count: Int64
 
     public init(package: String, event: String, count: Int64) {

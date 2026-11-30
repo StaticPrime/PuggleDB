@@ -24,10 +24,13 @@ public struct SQLServerQueryStoreSettings: Hashable, Sendable {
 
     /// When a custom capture mode captures a query.
     public struct CapturePolicy: Hashable, Sendable {
+        /// Executions after which a query is captured.
         public var executionCount: Int
         /// Hours a query is watched for before it’s captured or forgotten: 1 to 168 (seven days).
         public var staleThresholdHours: Int
+        /// Compile CPU milliseconds after which a query is captured.
         public var totalCompileCPUms: Int
+        /// Execution CPU milliseconds after which a query is captured.
         public var totalExecutionCPUms: Int
 
         public init(executionCount: Int = 30, staleThresholdHours: Int = 24, totalCompileCPUms: Int = 1000, totalExecutionCPUms: Int = 100) {
@@ -41,12 +44,17 @@ public struct SQLServerQueryStoreSettings: Hashable, Sendable {
     /// The minutes a statistics interval may last: 1, 5, 10, 15, 30, 60 or 1440.
     public static let intervalLengths = [1, 5, 10, 15, 30, 60, 1440]
 
+    /// Whether it collects, keeps what it has, or is off.
     public var mode: Mode
     /// How often what’s in memory is written to disk.
     public var flushIntervalMinutes: Int
+    /// Minutes each statistics interval covers.
     public var intervalLengthMinutes: Int
+    /// The most space it may use, in megabytes.
     public var maxSizeMB: Int
+    /// The most plans kept for one query.
     public var maxPlansPerQuery: Int
+    /// Which queries it captures.
     public var captureMode: CaptureMode
     /// Cleans up the oldest data as it nears its maximum size (SIZE_BASED_CLEANUP_MODE = AUTO).
     public var cleansUpBySize: Bool
@@ -54,6 +62,7 @@ public struct SQLServerQueryStoreSettings: Hashable, Sendable {
     public var staleQueryThresholdDays: Int
     /// Collects wait statistics per query.
     public var capturesWaitStatistics: Bool
+    /// When a custom capture mode captures a query.
     public var capturePolicy: CapturePolicy?
 
     public init(mode: Mode = .readWrite, flushIntervalMinutes: Int = 15, intervalLengthMinutes: Int = 60, maxSizeMB: Int = 1000, maxPlansPerQuery: Int = 200,
@@ -74,11 +83,13 @@ public struct SQLServerQueryStoreSettings: Hashable, Sendable {
 
 /// Query Store’s state in a database: its settings, the state it’s really in, and why it went read-only when it did.
 public struct SQLServerQueryStoreStatus: Hashable, Sendable {
+    /// Its settings.
     public var settings: SQLServerQueryStoreSettings
     /// The mode it’s really in; "ERROR" when it failed.
     public var actualState: String
     /// The server’s `readonly_reason` bits.
     public var readOnlyReason: Int
+    /// The space it uses now, in megabytes.
     public var currentSizeMB: Int
     /// The server’s own words on its state, when it adds any.
     public var additionalInfo: String?
@@ -198,6 +209,7 @@ public enum SQLServerQueryStoreStatistic: String, Hashable, Sendable, CaseIterab
     case maximum
     case standardDeviation
 
+    /// “Total”, “Avg”, “Min”, “Max” or “Std Dev”.
     public var title: String {
         switch self {
         case .total: "Total"
@@ -233,22 +245,32 @@ public enum SQLServerQueryStoreTimeRange: Hashable, Sendable {
 
 /// A query’s numbers for one metric over a time range: the top resource consuming and high variation reports’ rows.
 public struct SQLServerQueryStoreQueryStats: Hashable, Sendable, Identifiable {
+    /// Query Store’s ID for the query.
     public var queryID: Int64
     /// The procedure, function or trigger it’s in ("dbo.usp_orders"); nil for a query sent on its own.
     public var objectName: String?
+    /// The query’s text.
     public var text: String
+    /// How many times it ran in the range.
     public var executions: Double
+    /// How many plans it had in the range.
     public var planCount: Int
     /// The statistic the report is ordered by, in the metric’s unit.
     public var value: Double
+    /// The metric’s total, in its unit.
     public var total: Double
+    /// Its average per execution.
     public var average: Double
+    /// Its smallest value.
     public var minimum: Double
+    /// Its largest value.
     public var maximum: Double
+    /// Its pooled standard deviation.
     public var standardDeviation: Double
     /// When it last ran, by the end of its last statistics interval.
     public var lastRun: Date?
 
+    /// The query’s ID.
     public var id: Int64 { queryID }
 
     public init(queryID: Int64, objectName: String? = nil, text: String, executions: Double = 0, planCount: Int = 1, value: Double = 0, total: Double = 0,
@@ -270,19 +292,27 @@ public struct SQLServerQueryStoreQueryStats: Hashable, Sendable, Identifiable {
 
 /// A query that got worse: its numbers recently against its history.
 public struct SQLServerQueryStoreRegression: Hashable, Sendable, Identifiable {
+    /// Query Store’s ID for the query.
     public var queryID: Int64
+    /// The procedure, function or trigger it’s in; nil for a query sent on its own.
     public var objectName: String?
+    /// The query’s text.
     public var text: String
     /// The statistic recently and over the history, in the metric’s unit.
     public var recentValue: Double
+    /// The statistic over the history range, in the metric’s unit.
     public var historyValue: Double
     /// What the regression cost in the recent range: (recent average − history average) × recent executions, in the
     /// metric’s unit; for minimum, maximum and standard deviation, the difference alone.
     public var regression: Double
+    /// Executions in the recent range.
     public var recentExecutions: Double
+    /// Executions in the history range.
     public var historyExecutions: Double
+    /// Plans Query Store keeps for the query.
     public var planCount: Int
 
+    /// The query’s ID.
     public var id: Int64 { queryID }
 
     public init(queryID: Int64, objectName: String? = nil, text: String, recentValue: Double, historyValue: Double, regression: Double, recentExecutions: Double,
@@ -301,12 +331,16 @@ public struct SQLServerQueryStoreRegression: Hashable, Sendable, Identifiable {
 
 /// The database’s totals in one span of time: the overall resource consumption report’s bars.
 public struct SQLServerQueryStoreInterval: Hashable, Sendable, Identifiable {
+    /// When the span starts.
     public var start: Date
+    /// When it ends.
     public var end: Date
+    /// Executions in it.
     public var executions: Double
     /// Totals by metric, in each metric’s unit: duration, CPU time, CLR time, reads, writes and rows.
     public var totals: [SQLServerQueryStoreMetric: Double]
 
+    /// When the span starts.
     public var id: Date { start }
 
     public init(start: Date, end: Date, executions: Double = 0, totals: [SQLServerQueryStoreMetric: Double] = [:]) {
@@ -319,18 +353,26 @@ public struct SQLServerQueryStoreInterval: Hashable, Sendable, Identifiable {
 
 /// A plan Query Store keeps for a query.
 public struct SQLServerQueryStorePlan: Hashable, Sendable, Identifiable {
+    /// Query Store’s ID for the plan.
     public var planID: Int64
+    /// The query it’s a plan of.
     public var queryID: Int64
+    /// The plan is forced.
     public var isForced: Bool
     /// "MANUAL", or "AUTO" when automatic tuning forced it; nil when it isn’t forced.
     public var forcingType: String?
+    /// How many times forcing it failed.
     public var forceFailureCount: Int
     /// Why forcing it last failed: "NO_PLAN", "TIME_OUT"…
     public var lastForceFailureReason: String?
+    /// A parallel plan.
     public var isParallel: Bool
+    /// The compatibility level it was compiled under.
     public var compatibilityLevel: Int?
+    /// When it last ran.
     public var lastRun: Date?
 
+    /// The plan’s ID.
     public var id: Int64 { planID }
 
     public init(planID: Int64, queryID: Int64, isForced: Bool = false, forcingType: String? = nil, forceFailureCount: Int = 0, lastForceFailureReason: String? = nil,
@@ -349,10 +391,14 @@ public struct SQLServerQueryStorePlan: Hashable, Sendable, Identifiable {
 
 /// A forced plan with its query: the queries with forced plans report’s rows.
 public struct SQLServerQueryStoreForcedPlan: Hashable, Sendable, Identifiable {
+    /// The plan.
     public var plan: SQLServerQueryStorePlan
+    /// Its query’s text.
     public var text: String
+    /// The procedure, function or trigger its query is in; nil for a query sent on its own.
     public var objectName: String?
 
+    /// The plan’s ID.
     public var id: Int64 { plan.planID }
 
     public init(plan: SQLServerQueryStorePlan, text: String, objectName: String? = nil) {
@@ -364,19 +410,28 @@ public struct SQLServerQueryStoreForcedPlan: Hashable, Sendable, Identifiable {
 
 /// One plan’s numbers in one statistics interval: a point of a query’s plan summary chart.
 public struct SQLServerQueryStorePlanPoint: Hashable, Sendable, Identifiable {
+    /// The plan.
     public var planID: Int64
+    /// The plan is forced.
     public var isForced: Bool
+    /// When the interval starts.
     public var start: Date
+    /// When it ends.
     public var end: Date
     /// "Regular", "Aborted" or "Exception".
     public var executionType: String
+    /// Executions in the interval.
     public var executions: Double
     /// The metric’s average, minimum, maximum and standard deviation in the interval, in its unit.
     public var average: Double
+    /// The metric’s smallest value in the interval.
     public var minimum: Double
+    /// Its largest value.
     public var maximum: Double
+    /// Its standard deviation.
     public var standardDeviation: Double
 
+    /// The plan, interval and kind of execution.
     public var id: String { "\(planID)@\(start.timeIntervalSince1970)/\(executionType)" }
 
     public init(planID: Int64, isForced: Bool = false, start: Date, end: Date, executionType: String = "Regular", executions: Double = 0, average: Double = 0,
@@ -396,14 +451,18 @@ public struct SQLServerQueryStorePlanPoint: Hashable, Sendable, Identifiable {
 
 /// Time spent waiting in one category over a time range: the query wait statistics report’s rows.
 public struct SQLServerQueryStoreWaitCategory: Hashable, Sendable, Identifiable {
+    /// Query Store’s number for the category.
     public var category: Int
     /// "CPU", "Lock", "Buffer IO"…
     public var name: String
+    /// Milliseconds waited in all.
     public var totalMS: Double
     /// Milliseconds per execution of the queries that waited.
     public var averageMS: Double
+    /// The longest wait, in milliseconds.
     public var maximumMS: Double
 
+    /// The category’s number.
     public var id: Int { category }
 
     public init(category: Int, name: String, totalMS: Double, averageMS: Double = 0, maximumMS: Double = 0) {
@@ -417,11 +476,15 @@ public struct SQLServerQueryStoreWaitCategory: Hashable, Sendable, Identifiable 
 
 /// A Query Store hint set on a query (SQL Server 2022 and later, Azure).
 public struct SQLServerQueryStoreHint: Hashable, Sendable, Identifiable {
+    /// Query Store’s ID for the hint.
     public var id: Int64
+    /// The query the hints are set on.
     public var queryID: Int64
     /// "OPTION(RECOMPILE, MAXDOP 1)".
     public var hints: String
+    /// How many times applying them failed.
     public var failureCount: Int
+    /// Why applying them last failed.
     public var lastFailureReason: String?
     /// "User" or "Automatic tuning"…
     public var source: String?
