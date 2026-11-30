@@ -84,8 +84,17 @@ struct RelationalScriptPreset: Identifiable, Hashable {
     /// Where the person's presets are kept: their options by name, as JSON.
     static let defaultsKey = "PuggleDBScriptPresets"
 
+    /// The defaults they're kept in: the app's, or in a sample or automated run the sample's, so those never change the
+    /// person's.
+    static var defaults: UserDefaults {
+        #if DEBUG
+        if DebugLaunchOptions.usesSampleData { return DebugLaunchOptions.sampleDefaults }
+        #endif
+        return .standard
+    }
+
     /// The person's presets, by name.
-    static func saved(in defaults: UserDefaults = .standard) -> [RelationalScriptPreset] {
+    static func saved(in defaults: UserDefaults = RelationalScriptPreset.defaults) -> [RelationalScriptPreset] {
         guard let data = defaults.data(forKey: defaultsKey),
               let stored = try? JSONDecoder().decode([String: RelationalScriptOptions].self, from: data) else { return [] }
         return stored.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.compactMap { name in
@@ -94,7 +103,7 @@ struct RelationalScriptPreset: Identifiable, Hashable {
     }
 
     /// Keeps (or with nil options, forgets) one of the person's presets.
-    static func save(_ name: String, options: RelationalScriptOptions?, in defaults: UserDefaults = .standard) {
+    static func save(_ name: String, options: RelationalScriptOptions?, in defaults: UserDefaults = RelationalScriptPreset.defaults) {
         var stored = defaults.data(forKey: defaultsKey).flatMap { try? JSONDecoder().decode([String: RelationalScriptOptions].self, from: $0) } ?? [:]
         stored[name] = options
         if let data = try? JSONEncoder().encode(stored) { defaults.set(data, forKey: defaultsKey) }
