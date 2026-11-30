@@ -174,6 +174,98 @@ struct SQLServerScriptTests {
         #expect(script.batches.first?.text == "SELECT * FROM shop.dbo.t" && script.batches.first?.stopsOnError == true)
     }
 
+    // MARK: Pieces
+
+    /// A long script with everything that makes splitting hard: GO lines with counts and comments, GO inside strings and
+    /// comments, blank lines, line endings of both kinds, and characters outside the Basic Multilingual Plane.
+    static let longScript: String = {
+        var parts: [String] = []
+        for index in 0..<40 {
+            parts.append("-- batch \(index) 🐶\nSELECT \(index) AS n, N'GO\nnot a separator' AS s\n/* GO\nGO 3 */\nPRINT 'é'")
+            parts.append(index % 3 == 0 ? "GO \(index % 5 + 1) -- repeat" : "go")
+            if index % 4 == 0 { parts.append("") }
+        }
+        return parts.joined(separator: "\n")
+    }()
+
+    /// Splits a script the way the transfer layer’s script runner reads a file: a piece at a time, keeping every batch but
+    /// the last, then splitting again from the last one’s start and adding the lines before it.
+    static func piecewise(_ text: String, chunk: Int) throws -> [RelationalBatch] {
+        let dialect = SyntaxTesting.dialect
+        var result: [RelationalBatch] = []
+        var pending = ""
+        var linesBefore = 0
+        var remaining = Substring(text)
+        var readAhead = 0
+        func shifted(_ batch: RelationalBatch) -> RelationalBatch {
+            var batch = batch
+            batch.startLine += linesBefore
+            return batch
+        }
+        while true {
+            let piece = remaining.prefix(max(readAhead, chunk))
+            remaining = remaining.dropFirst(piece.count)
+            pending += piece
+            if remaining.isEmpty {
+                return result + (try dialect.batches(in: pending)).map(shifted)
+            }
+            guard let batches = try? dialect.batches(in: pending), batches.count >= 2, let last = batches.last else {
+                readAhead = max(readAhead, chunk) * 2
+                continue
+            }
+            readAhead = 0
+            result += batches.dropLast().map(shifted)
+            pending = String(pending[String.Index(utf16Offset: last.range.location, in: pending)...])
+            linesBefore += last.startLine - 1
+        }
+    }
+
+    @Test("A script read in pieces that start where batches start splits exactly as when read whole, lines counted from each piece: catches errors placed lines off in a long script file", arguments: [7, 31, 64, 200, 1_000])
+    func piecesSplitLikeTheWhole(_ chunk: Int) throws {
+        for script in [Self.longScript, Self.longScript.replacingOccurrences(of: "\n", with: "\r\n")] {
+            let whole = try SyntaxTesting.dialect.batches(in: script)
+            let pieces = try Self.piecewise(script, chunk: chunk)
+            #expect(pieces.map(\.text) == whole.map(\.text))
+            #expect(pieces.map(\.startLine) == whole.map(\.startLine))
+            #expect(pieces.map(\.repeatCount) == whole.map(\.repeatCount))
+        }
+    }
+
+    @Test("Text that starts at any batch’s start splits into the batches after it, with lines and ranges counted from that start: catches a piece’s first line taken for the script’s")
+    func splittingFromEveryBatch() throws {
+        let script = Self.longScript
+        let whole = try SyntaxTesting.dialect.batches(in: script)
+        let units = Array(script.utf16)
+        for (index, batch) in whole.enumerated() where index % 5 == 0 {
+            let piece = String(decoding: units[batch.range.location...], as: UTF16.self)
+            let rest = try SyntaxTesting.dialect.batches(in: piece)
+            #expect(rest.map(\.text) == whole[index...].map(\.text))
+            #expect(rest.map { $0.startLine + batch.startLine - 1 } == whole[index...].map(\.startLine))
+            #expect(rest.map { $0.range.location + batch.range.location } == whole[index...].map(\.range.location))
+        }
+    }
+
+    @Test("A SQLCMD script read in pieces carries its variables to the next piece through the batch it starts at: catches a variable set early in a long script lost")
+    func piecesCarrySQLCMDVariables() throws {
+        let text = ":setvar db shop\nGO\nUSE $(db)\nGO\n:setvar n 2\nSELECT $(n), '$(db)'\nGO\nSELECT '$(n)'"
+        let units = Array(text.utf16)
+        let whole = try SQLServerScript(text)
+        #expect(whole.usesSQLCMD && whole.batches.map(\.text) == ["USE shop", "SELECT 2, 'shop'", "SELECT '2'"])
+        // The variables where the second batch’s text starts include the :setvar line just before it.
+        let second = whole.batches[1]
+        #expect(second.variables == ["db": "shop", "n": "2"])
+        let piece = String(decoding: units[second.range.location...], as: UTF16.self)
+        #expect(SyntaxTesting.scriptError(piece) != nil)
+        #expect(try SyntaxTesting.batchTexts(piece, options: SQLServerScriptOptions(variables: second.variables, isSQLCMD: whole.usesSQLCMD))
+                == ["SELECT 2, 'shop'", "SELECT '2'"])
+        // A piece without a command reads `$(n)` in a string as text, unless it’s told the script uses SQLCMD.
+        let third = whole.batches[2]
+        let lastPiece = String(decoding: units[third.range.location...], as: UTF16.self)
+        #expect(try SyntaxTesting.batchTexts(lastPiece) == ["SELECT '$(n)'"])
+        #expect(SyntaxTesting.scriptError(lastPiece, options: SQLServerScriptOptions(isSQLCMD: true)) != nil)
+        #expect(try SyntaxTesting.batchTexts(lastPiece, options: SQLServerScriptOptions(variables: third.variables, isSQLCMD: true)) == ["SELECT '2'"])
+    }
+
     @Test("A script error reads as a sentence with its line, or the included file’s: catches an error without a place")
     func errorDescriptions() {
         #expect(SQLServerScriptError(message: "Oops.", range: NSRange(location: 0, length: 1), line: 3).errorDescription == "Line 3: Oops.")

@@ -36,6 +36,9 @@ public struct SQLServerScript: Hashable, Sendable {
     public var notes: [SQLServerScriptNote]
     /// The SQLCMD variables when the script ends: the options’ and those `:setvar` set, by name.
     public var variables: [String: String]
+    /// The script uses SQLCMD (a command, or variables it was given): a `$(name)` without a value is a mistake even in a
+    /// string. Pass it on in the options when reading the rest of a script in pieces.
+    public var usesSQLCMD: Bool
 
     /// Reads `script`, or only the part of it in `range` (a selection, or the statement ⌘↩ runs): ranges and lines
     /// stay the script’s, and the `:setvar` and `:on error` lines before `range` count, so a selection can use variables
@@ -47,10 +50,11 @@ public struct SQLServerScript: Hashable, Sendable {
     }
 
     /// Makes a script from what was read.
-    init(batches: [SQLServerBatch], notes: [SQLServerScriptNote], variables: [String: String]) {
+    init(batches: [SQLServerBatch], notes: [SQLServerScriptNote], variables: [String: String], usesSQLCMD: Bool) {
         self.batches = batches
         self.notes = notes
         self.variables = variables
+        self.usesSQLCMD = usesSQLCMD
     }
 
     /// The batch whose part of the script holds `location` (from the line after the `GO` before it through its own `GO`
@@ -64,14 +68,18 @@ public struct SQLServerScript: Hashable, Sendable {
 public struct SQLServerScriptOptions: Sendable {
     /// SQLCMD variables the script starts with, by name (a variables inspector’s); `:setvar` overrides them.
     public var variables: [String: String]
+    /// Read the script as SQLCMD even when it holds no command: a `$(name)` without a value is a mistake even in a
+    /// string. For the rest of a script read in pieces, after a piece that used SQLCMD (`usesSQLCMD`).
+    public var isSQLCMD: Bool
     /// Reads a file `:r` names, as written (variables already replaced), and returns its text; nil when files can’t be
     /// included here, which makes `:r` a mistake. The app resolves the path (next to the script, with access the person
     /// granted) and throws a sentence when it can’t read it.
     public var readFile: (@Sendable (String) throws -> String)?
 
     /// Options with these variables and file reader.
-    public init(variables: [String: String] = [:], readFile: (@Sendable (String) throws -> String)? = nil) {
+    public init(variables: [String: String] = [:], isSQLCMD: Bool = false, readFile: (@Sendable (String) throws -> String)? = nil) {
         self.variables = variables
+        self.isSQLCMD = isSQLCMD
         self.readFile = readFile
     }
 }
@@ -95,10 +103,13 @@ public struct SQLServerBatch: Hashable, Sendable {
     /// Where each line of `text` comes from, as the server counts lines (a new line after each line feed), from its
     /// first.
     public var lines: [SQLServerLineOrigin]
+    /// The SQLCMD variables where its text starts in the script. To read a long script in pieces, start the piece that
+    /// begins at this batch’s `range` with them (and with `isSQLCMD` when the script used SQLCMD).
+    public var variables: [String: String]
 
     /// Makes a batch.
     public init(text: String, range: NSRange, region: NSRange, startLine: Int, repeatCount: Int = 1, stopsOnError: Bool = false,
-                lines: [SQLServerLineOrigin]) {
+                lines: [SQLServerLineOrigin], variables: [String: String] = [:]) {
         self.text = text
         self.range = range
         self.region = region
@@ -106,6 +117,7 @@ public struct SQLServerBatch: Hashable, Sendable {
         self.repeatCount = repeatCount
         self.stopsOnError = stopsOnError
         self.lines = lines
+        self.variables = variables
     }
 
     /// Where a line the server names comes from (its `line`, counting from 1 in the batch); nil for a line the batch
@@ -262,6 +274,8 @@ struct TSQLScriptReader {
         var lastScriptEnd: Int?
         /// Where its part of the script starts.
         var regionStart: Int
+        /// The variables when its first character was added.
+        var variables: [String: String]?
 
         init(regionStart: Int) {
             self.regionStart = regionStart
@@ -295,7 +309,7 @@ struct TSQLScriptReader {
         let range = range ?? NSRange(location: 0, length: script.count)
         let lower = min(max(range.location, 0), script.count)
         let upper = min(max(NSMaxRange(range), lower), script.count)
-        isStrict = !options.variables.isEmpty
+        isStrict = !options.variables.isEmpty || options.isSQLCMD
         // The commands before a selection count: its variables, and whether failures stop the script.
         if lower > 0 { try applySettings(before: lower) }
         let lineStart = scriptLines.lineStart(of: lower)
@@ -316,9 +330,14 @@ struct TSQLScriptReader {
         pending = Pending(regionStart: lower)
         try read(source, tokens: tokens, from: lower, to: upper)
         if !stopped { finish(repeatCount: 1, regionEnd: upper) }
+        return SQLServerScript(batches: batches, notes: notes, variables: namedVariables, usesSQLCMD: isStrict)
+    }
+
+    /// The variables by the names they were last written with.
+    private var namedVariables: [String: String] {
         var named: [String: String] = [:]
         for entry in variables.values { named[entry.name] = entry.value }
-        return SQLServerScript(batches: batches, notes: notes, variables: named)
+        return named
     }
 
     private static func isCommand(_ directive: TSQLToken.Directive) -> Bool {
@@ -706,7 +725,10 @@ struct TSQLScriptReader {
     /// Notes that the pending batch holds something at `offset` of `source`, for its range in the script.
     private mutating func noteScript(_ source: Source, _ offset: Int) {
         let range = source.includedAt?.range ?? NSRange(location: offset, length: 1)
-        if pending.firstScript == nil { pending.firstScript = range.location }
+        if pending.firstScript == nil {
+            pending.firstScript = range.location
+            pending.variables = namedVariables
+        }
         pending.lastScriptEnd = max(pending.lastScriptEnd ?? 0, NSMaxRange(range))
     }
 
@@ -732,7 +754,8 @@ struct TSQLScriptReader {
         let startLine = lines.first?.scriptLine ?? scriptLines.line(of: start)
         batches.append(SQLServerBatch(text: String(decoding: units, as: UTF16.self), range: NSRange(location: start, length: max(0, end - start)),
                                       region: NSRange(location: pending.regionStart, length: max(0, regionEnd - pending.regionStart)),
-                                      startLine: startLine, repeatCount: repeatCount, stopsOnError: stopsOnError, lines: lines))
+                                      startLine: startLine, repeatCount: repeatCount, stopsOnError: stopsOnError, lines: lines,
+                                      variables: pending.variables ?? namedVariables))
     }
 
     /// Notes where the script stops, and that the batch so far isn’t run.
