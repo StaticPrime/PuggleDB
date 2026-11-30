@@ -296,6 +296,12 @@ struct SQLServerValueCodecTests {
         #expect(try V.text("FFFE" + V.hex(TDSText.utf16Bytes("<a/>")), .xml) == "<a/>")
         #expect(try V.text(V.hex(Array("{\"a\":[1,2.50]}".utf8)), .json) == "{\"a\":[1,2.50]}")
         #expect(try V.wire("<a/>", .xml) == "0800000000000000" + "08000000" + V.hex(TDSText.utf16Bytes("<a/>")) + "00000000")
+        let declared = try SQLServerValueCodec.encode("<?xml version=\"1.0\" encoding=\"utf-8\"?><a/>", as: .xml, for: .bulkLoad)
+        #expect(V.data(of: declared, as: .xml, for: .bulkLoad) == TDSText.utf16Bytes("<?xml version=\"1.0\" encoding=\"UTF-16\"?><a/>"))
+        #expect(TDSValueEncoder.utf16Declared(" <?xml version='1.0' encoding = 'ISO-8859-1' ?><a/>") == " <?xml version='1.0' encoding = 'UTF-16' ?><a/>")
+        #expect(TDSValueEncoder.utf16Declared("<?xml version=\"1.0\"?><a/>") == "<?xml version=\"1.0\"?><a/>")
+        #expect(TDSValueEncoder.utf16Declared("<a encoding=\"x\"/>") == "<a encoding=\"x\"/>")
+        #expect(TDSTypeInfo.xml.sendable(for: .parameter) == .nvarchar(nil) && TDSTypeInfo.xml.sendable(for: .bulkLoad) == .nvarchar(nil))
     }
 
     // MARK: Vectors and sql_variant

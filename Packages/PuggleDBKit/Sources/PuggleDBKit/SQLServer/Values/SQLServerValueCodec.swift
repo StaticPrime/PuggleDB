@@ -357,12 +357,28 @@ enum TDSValueEncoder {
             _ = try TDSHierarchyID.bytes(text).get()
             return text.trimmingCharacters(in: .whitespaces)
         default:
+            if original.type == .xml { return utf16Declared(text) }
             if original.type == .vector {
                 let dimensions = TDSVector.dimensions(length: original.length ?? 8, elementType: original.scale ?? 0)
                 _ = try TDSVector.bytes(text, dimensions: original.length == nil ? nil : dimensions, elementType: original.scale ?? 0)
             }
             return text
         }
+    }
+
+    /// XML whose declaration names another encoding (`encoding="utf-8"`) declares UTF-16 instead, since that’s how
+    /// the text travels; SQL Server refuses to read it otherwise (“unable to switch the encoding”).
+    static func utf16Declared(_ text: String) -> String {
+        let start = text.firstIndex { !$0.isWhitespace && $0 != "\u{FEFF}" } ?? text.startIndex
+        guard text[start...].hasPrefix("<?xml"), let end = text.range(of: "?>", range: start..<text.endIndex),
+              let name = text.range(of: "encoding", range: start..<end.lowerBound) else { return text }
+        var index = name.upperBound
+        while index < end.lowerBound, text[index] == " " || text[index] == "=" || text[index] == "\t" { index = text.index(after: index) }
+        guard index < end.lowerBound, text[index] == "\"" || text[index] == "'" else { return text }
+        let quote = text[index]
+        let valueStart = text.index(after: index)
+        guard let valueEnd = text[valueStart..<end.lowerBound].firstIndex(of: quote) else { return text }
+        return String(text[..<valueStart]) + "UTF-16" + String(text[valueEnd...])
     }
 
     /// Throws when a value is longer than its type holds.
