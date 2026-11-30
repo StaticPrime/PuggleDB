@@ -206,6 +206,33 @@ struct SQLServerExplorerTreeTests {
         #expect(kinds(history) == ["columns", "constraints", "indexes", "statistics"])
     }
 
+    @Test("The Tables folder’s counts are summed over each table’s flags worked out first, since the server won’t aggregate a subquery: catches a Tables folder that fails on every server")
+    func tableCounts() async throws {
+        let session = Self.tablesSession()
+        _ = try await tree().children(of: SQLServerExplorerNodes.folder(.tables, under: databaseNode()), session: session)
+        let sql = try #require(session.calls.last?.sql)
+        #expect(sql.contains("SELECT SUM(x.system_count) AS system_count, SUM(x.filetable_count) AS filetable_count"))
+        #expect(sql.contains("FROM (SELECT CASE WHEN (o.is_ms_shipped = 1 OR CAST(CASE WHEN EXISTS"))
+        #expect(!sql.contains("SUM(CASE WHEN"))
+    }
+
+    @Test("Folders for what a server doesn’t have list nothing rather than ask: catches SQL Server 2022 asked for external models or a database’s own event sessions")
+    func missingFeatures() async throws {
+        let session = CatalogFake.session(rules: [])
+        let resources = SQLServerExplorerNodes.folder(.externalResources, under: databaseNode())
+        for kind in [SQLServerExplorerKind.externalModels, .externalLanguages] {
+            let old = CatalogFake.session(features: .sql2017, rules: [])
+            #expect(try await tree().children(of: SQLServerExplorerNodes.folder(kind, under: resources), session: old).isEmpty)
+            #expect(old.calls.allSatisfy { $0.sql == SQLServerCatalogFeatures.probeSQL })
+        }
+        #expect(try await tree().children(of: SQLServerExplorerNodes.folder(.externalModels, under: resources), session: session).isEmpty)
+        let sessions = SQLServerExplorerNodes.folder(.eventSessions, under: SQLServerExplorerNodes.folder(.extendedEvents, under: databaseNode()))
+        #expect(try await tree().children(of: sessions, session: session).isEmpty)
+        #expect(session.calls.allSatisfy { $0.sql == SQLServerCatalogFeatures.probeSQL })
+        let resourcesOnOld = try await tree(.sql2017Windows).children(of: resources, session: CatalogFake.session(features: .sql2017, rules: []))
+        #expect(kinds(resourcesOnOld) == ["externalDataSources", "externalFileFormats", "externalLibraries"])
+    }
+
     @Test("Columns read like “PK, int, not null” with key symbols, computed and alias types said, and hidden ones badged: catches an alias column shown as its base type alone")
     func columns() async throws {
         let session = Self.tablesSession()
