@@ -172,3 +172,52 @@ enum ServerAdminTest {
         SQLServerServerAdmin.date(text)!
     }
 }
+
+/// What the server administration’s live suites share. They work in scratch databases (`SQLServerLive`), name every
+/// server-level object they make `puggledb_t_<area>_<8 hex>`, remove it before they end (even after a failure), and put
+/// back any server setting they change.
+enum ServerAdminLive {
+    /// `puggledb_t_<area>_<8 hex>`: a name no one else uses, which the shared servers’ rules allow.
+    static func name(_ area: String) -> String {
+        SQLServerLive.scratchName(area)
+    }
+
+    /// Runs SQL in a database and throws its first error, as a test expects it to work.
+    @discardableResult
+    static func run(_ sql: String, in database: String, session: any SQLServerSession) async throws -> [RelationalResult] {
+        try await session.execute(sql, parameters: [], in: database, options: RelationalExecuteOptions(timeout: .seconds(120)))
+    }
+
+    /// Runs clean-up statements one by one in a database, whatever each does: what a test made goes even when the test
+    /// failed half-way.
+    static func cleanUp(_ statements: [String], in database: String, session: any SQLServerSession) async {
+        for statement in statements {
+            _ = try? await session.execute(statement, parameters: [], in: database, options: RelationalExecuteOptions(timeout: .seconds(120)))
+        }
+    }
+
+    /// Runs `body` with a live session to a scratch database, and always runs `cleanUp` (in `master`) afterwards.
+    static func withScratch(_ suite: String, on server: SQLServerLive.Server = .sql2022, cleanUp: [String] = [],
+                            _ body: (any SQLServerSession, String) async throws -> Void) async throws {
+        try await SQLServerLive.withScratchDatabase(suite, on: server) { session, database in
+            do {
+                try await body(session, database)
+            } catch {
+                await ServerAdminLive.cleanUp(cleanUp, in: "master", session: session)
+                throw error
+            }
+            await ServerAdminLive.cleanUp(cleanUp, in: "master", session: session)
+        }
+    }
+
+    /// A table of `rows` rows with a clustered key and a nonclustered index, for health and maintenance suites.
+    static func makeOrders(rows: Int, in database: String, session: any SQLServerSession) async throws {
+        try await run("""
+            CREATE TABLE dbo.orders (id int NOT NULL CONSTRAINT PK_orders PRIMARY KEY CLUSTERED, customer_id int NOT NULL, total decimal(10, 2) NOT NULL,
+                                     note char(400) NOT NULL DEFAULT 'x');
+            CREATE NONCLUSTERED INDEX IX_orders_customer ON dbo.orders (customer_id);
+            WITH n AS (SELECT TOP (\(rows)) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS i FROM sys.all_columns AS a CROSS JOIN sys.all_columns AS b)
+            INSERT dbo.orders (id, customer_id, total) SELECT i, i % 97, i * 1.5 FROM n;
+            """, in: database, session: session)
+    }
+}
