@@ -342,7 +342,7 @@ extension SQLServerExplorerTree {
     // MARK: Stamps
 
     /// One database’s stamp query; `prefix` as in `searchSQL`.
-    static func stampSQL(database: String, prefix: String) -> String {
+    static func stampQuery(database: String, prefix: String) -> String {
         """
         SELECT \(SQLServerCatalogText.literal(database)) AS database_name, (SELECT COUNT_BIG(*) FROM \(prefix)sys.objects) AS objects,
                (SELECT MAX(o.modify_date) FROM \(prefix)sys.objects AS o) AS last_modified, (SELECT COUNT_BIG(*) FROM \(prefix)sys.schemas) AS schemas,
@@ -360,10 +360,10 @@ extension SQLServerExplorerTree {
         var sets: [[SQLServerCatalogRow]] = []
         if context.isAzureSQLDatabase {
             for name in databases {
-                if let rows = try? await session.query(Self.stampSQL(database: name, prefix: ""), in: name).catalogRows { sets.append(rows) }
+                if let rows = try? await session.query(Self.stampQuery(database: name, prefix: ""), in: name).catalogRows { sets.append(rows) }
             }
         } else {
-            let sql = databases.map { Self.stampSQL(database: $0, prefix: SQLServerCatalogText.quote($0) + ".") }.joined(separator: ";\n") + ";"
+            let sql = databases.map { Self.stampQuery(database: $0, prefix: SQLServerCatalogText.quote($0) + ".") }.joined(separator: ";\n") + ";"
             sets = try await tolerantResults(sql, parameters: [], in: context.master, context)
         }
         var stamps: [String: SQLServerCatalogStamp] = [:]

@@ -160,7 +160,7 @@ extension SQLServerCatalogReader {
             lines.append("PERIOD FOR SYSTEM_TIME (\(SQLServerCatalogText.quote(start)), \(SQLServerCatalogText.quote(end)))")
         }
         for constraint in details.constraints where constraint.kind != .default {
-            lines.append("CONSTRAINT \(SQLServerCatalogText.quote(constraint.name)) " + constraint.definition)
+            lines.append("CONSTRAINT \(SQLServerCatalogText.quote(constraint.name)) " + (constraint.kind == .check ? "CHECK " : "") + constraint.definition)
         }
         for edge in facts.edgeConstraints {
             lines.append("CONSTRAINT \(SQLServerCatalogText.quote(edge.name)) " + edge.definition + (edge.onDelete == .cascade ? " ON DELETE CASCADE" : ""))
@@ -273,7 +273,8 @@ extension SQLServerCatalogReader {
                 + SQLServerCatalogText.quote(constraint.columns.first ?? "") + ";"
         }
         let check = constraint.kind == .check || constraint.kind == .foreignKey ? (constraint.isTrusted ? " WITH CHECK" : " WITH NOCHECK") : ""
-        var sql = "ALTER TABLE \(quotedTable)\(check) ADD CONSTRAINT \(SQLServerCatalogText.quote(name)) " + constraint.definition + ";"
+        var sql = "ALTER TABLE \(quotedTable)\(check) ADD CONSTRAINT \(SQLServerCatalogText.quote(name)) " + (constraint.kind == .check ? "CHECK " : "")
+            + constraint.definition + ";"
         if !constraint.isEnabled, constraint.kind == .check || constraint.kind == .foreignKey {
             sql += "\nALTER TABLE \(quotedTable) NOCHECK CONSTRAINT \(SQLServerCatalogText.quote(name));"
         }
