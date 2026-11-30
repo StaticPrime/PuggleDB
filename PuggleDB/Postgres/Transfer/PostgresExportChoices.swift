@@ -19,7 +19,7 @@ extension PostgresConsoleModel {
         grid.relation = relation(of: result)
         let name = grid.relation?.name ?? "query"
         let fetched = grid.shownValues(rows: IndexSet(grid.rows.indices))
-        let fetchedSource = PGExportSource.rows(columns: fetched.columns, rows: fetched.rows, name: name)
+        let fetchedSource = PGExportSource.rows(columns: fetched.columns.map(PGColumn.init(relational:)), rows: fetched.rows, name: name)
         let count = fetched.rows.count
         var choices: [PostgresExportSheet.Choice] = []
         if result.hasMore, let source = result.source, source.parameters.isEmpty, transactionStatus == .idle {
@@ -31,7 +31,7 @@ extension PostgresConsoleModel {
         let selected = grid.selectedRows.filteredIndexSet { grid.rows.indices.contains($0) }
         if !selected.isEmpty, selected.count < count {
             let rows = grid.shownValues(rows: selected)
-            let source = PGExportSource.rows(columns: rows.columns, rows: rows.rows, name: name)
+            let source = PGExportSource.rows(columns: rows.columns.map(PGColumn.init(relational:)), rows: rows.rows, name: name)
             choices.insert(.init(PostgresExportSheet.title(for: source), source), at: 1)
         }
         return choices
@@ -57,7 +57,7 @@ extension PostgresTableModel {
         let selected = grid.selectedRows.filteredIndexSet { grid.rows.indices.contains($0) }
         if !selected.isEmpty {
             let rows = grid.shownValues(rows: selected)
-            let source = PGExportSource.rows(columns: rows.columns, rows: rows.rows, name: relation.name)
+            let source = PGExportSource.rows(columns: rows.columns.map(PGColumn.init(relational:)), rows: rows.rows, name: relation.name)
             choices.append(.init(PostgresExportSheet.title(for: source), source))
         }
         if filtered {

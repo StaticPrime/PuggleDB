@@ -82,6 +82,7 @@ final class PostgresTableModel {
         whereText = whereClause
         checkFilter()
         if !whereClause.isEmpty { builder = builder.postgresReading(whereClause: whereClause, orderBy: "") }
+        grid.usePostgreSQL()
         grid.relation = relation
         grid.hostWindow = workspace?.hostWindow
         grid.onSort = { [weak self] request in self?.sort(request) }
@@ -321,7 +322,7 @@ final class PostgresTableModel {
             resultColumn.typeName = info.type.name
             var gridColumn = PostgresGridColumn(column: resultColumn, type: info.type)
             gridColumn.isPrimaryKey = info.isPrimaryKey || identity.contains(info.name)
-            gridColumn.foreignKey = info.references ?? foreignKeys.first { $0.columns.contains(info.name) }?.foreignKey
+            gridColumn.foreignKey = (info.references ?? foreignKeys.first { $0.columns.contains(info.name) }?.foreignKey)?.relational
             gridColumn.isNullable = info.isNullable
             gridColumn.comment = info.comment
             if let generated = info.generatedExpression {
@@ -799,7 +800,7 @@ final class PostgresTableModel {
                     counts.deleted += 1
                 case .update, .insert:
                     let current = grid.rows[statement.row].values
-                    let stored = result.rows.first.map { grid.values(from: result, row: $0, current: current) } ?? current
+                    let stored = result.rows.first.map { grid.values(fromColumnsNamed: result.columns.map(\.name), row: $0, current: current) } ?? current
                     applied[statement.row] = .some(stored)
                     if statement.kind == .update { counts.updated += 1 } else { counts.added += 1 }
                 }
@@ -1024,7 +1025,7 @@ final class PostgresTableModel {
             let value = grid.value(row: row, column: column)
             let isDefault = grid.rows[row].isNew && grid.rows[row].defaults.contains(column)
             if !isDefault {
-                let shown = value.map { PGValues.display($0, type: grid.columns[column].type, limit: 24) } ?? "NULL"
+                let shown = value.map { grid.values.display($0, type: grid.columns[column].type, limit: 24) } ?? "NULL"
                 items.append(PostgresMenuAction.item(value == nil ? "Filter: \(name) IS NULL" : "Filter: \(name) = \(shown)") { [weak self] in
                     self?.filterBySelection()
                 })
@@ -1167,31 +1168,8 @@ nonisolated struct PostgresSubmitFailure: Error {
     }
 }
 
-/// Something that goes onto the builder.
-enum PostgresBuilderPart {
-    /// A column from a header, a cell (with its value) or the explorer.
-    case column(PostgresColumnDrag)
-    /// A condition or group already in the builder.
-    case item(UUID)
-    /// A sort column already in the builder.
-    case sort(UUID)
-    /// A shown column already in the builder.
-    case selectColumn(UUID)
-}
-
-/// Where something is dropped in the builder.
-enum PostgresBuilderDropTarget: Equatable {
-    /// Before the item at `index` in a group.
-    case before(group: UUID, index: Int)
-    /// Onto a condition: a column takes it over (a cell's value too, when it has none); a moved item goes before it.
-    case onto(condition: UUID, group: UUID, index: Int)
-    /// At the end of a group.
-    case end(group: UUID)
-    /// In the ORDER BY, before the sort at an index (nil: at the end).
-    case sort(Int?)
-    /// In the columns shown, before the one at an index (nil: at the end).
-    case columns(Int?)
-}
+// What goes onto the builder and where it’s dropped are the shared `RelationalBuilderPart` and
+// `RelationalBuilderDropTarget` (`PostgresBuilderPart` and `PostgresBuilderDropTarget` here).
 
 /// A menu item that runs a closure: for the context menus the table tab adds to the grid's.
 @MainActor

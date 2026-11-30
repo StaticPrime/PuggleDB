@@ -2,17 +2,42 @@ import AppKit
 import PuggleDBKit
 import SwiftUI
 
-/// The console's editor: PostgreSQL colored as it's typed (`PostgresSQL.tokens`), line numbers, brackets and quotes
-/// closed, completions (⌃Space or Esc, or after a dot), the statement Run would run tinted, and where the last
-/// statement went wrong underlined in red.
-struct PostgresSQLEditor: NSViewRepresentable {
-    let model: PostgresConsoleModel
+/// What the shared SQL editor works on: a console’s script, the caret, where the last run went wrong, completions and
+/// the kind’s syntax. Every SQL kind’s console model conforms.
+@MainActor
+protocol RelationalEditorModel: AnyObject {
+    /// The script as typed. The editor writes every change here, and takes a script put here (from the history, a
+    /// saved query) with the caret at its start.
+    var script: String { get set }
+    /// Where the caret or the selection is.
+    var editorSelection: NSRange { get set }
+    /// Where the last statement went wrong, underlined; the editor moves it as the text before it changes and drops it
+    /// when it’s edited.
+    var editorProblemRange: NSRange? { get set }
+    /// The editor’s text view while it’s on screen: Format and Comment go through it, so Undo takes them back.
+    var editor: RelationalSQLTextView? { get set }
+    /// The editor’s own Undo and Redo, apart from the window’s and the tab’s. The editor is made again each time its
+    /// tab is shown, so its actions are cleared when it goes.
+    var editorUndoManager: UndoManager { get }
+    /// Called with the cursor once the columns completions asked for have loaded, to ask again.
+    var onCompletionsReady: ((Int) -> Void)? { get set }
+    /// Completions at a cursor (UTF-16 offset), from the catalog as far as it’s loaded.
+    func completions(cursor: Int) -> ShellCompletions
+    /// The kind’s SQL: coloring, statements and Format.
+    var editorSyntax: any RelationalSyntax { get }
+}
+
+/// The console’s editor: SQL colored as it’s typed (the kind’s tokens), line numbers, brackets and quotes closed,
+/// completions (⌃Space or Esc, or after a dot), the statement Run would run tinted, and where the last statement went
+/// wrong underlined in red.
+struct RelationalSQLEditor: NSViewRepresentable {
+    let model: any RelationalEditorModel
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
-        let textView = PostgresSQLTextView()
+        let textView = RelationalSQLTextView()
         textView.coordinator = context.coordinator
         textView.font = Theme.codeFont(12.5)
         textView.isRichText = false
@@ -66,7 +91,7 @@ struct PostgresSQLEditor: NSViewRepresentable {
             textView.setSelectedRange(NSRange(location: 0, length: 0))
             scroll.verticalRulerView?.needsDisplay = true
             coordinator.highlight()
-        } else if model.problem != coordinator.shownProblem {
+        } else if model.editorProblemRange != coordinator.shownProblem {
             coordinator.highlight()
         }
     }
@@ -78,22 +103,22 @@ struct PostgresSQLEditor: NSViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
-        let model: PostgresConsoleModel
+        let model: any RelationalEditorModel
 
-        /// The editor keeps its own Undo, apart from the tab's and the window's.
+        /// The editor keeps its own Undo, apart from the tab’s and the window’s.
         func undoManager(for view: NSTextView) -> UndoManager? { model.editorUndoManager }
-        weak var textView: PostgresSQLTextView?
-        /// The problem the underline shows, to know when it changed.
-        private(set) var shownProblem: PostgresConsoleModel.Problem?
-        /// The statement tinted as Run's.
+        weak var textView: RelationalSQLTextView?
+        /// The problem’s place the underline shows, to know when it changed.
+        private(set) var shownProblem: NSRange?
+        /// The statement tinted as Run’s.
         private var tintedRange: NSRange?
-        /// Coloring or the tint waiting for typing to pause, in a long script, and whether it's coloring.
+        /// Coloring or the tint waiting for typing to pause, in a long script, and whether it’s coloring.
         private var pending: DispatchWorkItem?
         private var needsColoring = false
         /// Longer scripts are colored once typing pauses rather than at each key.
         private static let longScript = 60_000
 
-        init(model: PostgresConsoleModel) {
+        init(model: any RelationalEditorModel) {
             self.model = model
         }
 
@@ -108,7 +133,7 @@ struct PostgresSQLEditor: NSViewRepresentable {
             textView.enclosingScrollView?.verticalRulerView?.needsDisplay = true
         }
 
-        /// Colors the script (or only tints Run's statement) once typing or moving the caret has paused for a moment.
+        /// Colors the script (or only tints Run’s statement) once typing or moving the caret has paused for a moment.
         private func later(coloring: Bool) {
             needsColoring = needsColoring || coloring
             pending?.cancel()
@@ -122,16 +147,16 @@ struct PostgresSQLEditor: NSViewRepresentable {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: item)
         }
 
-        /// Keeps the underline on what it marks as the text around it changes, and drops it when that's edited.
+        /// Keeps the underline on what it marks as the text around it changes, and drops it when that’s edited.
         func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString text: String?) -> Bool {
-            guard let problem = model.problem, let marked = problem.range else { return true }
+            guard let marked = model.editorProblemRange else { return true }
             let delta = ((text ?? "") as NSString).length - range.length
             if NSMaxRange(range) <= marked.location {
-                model.problem?.range = NSRange(location: marked.location + delta, length: marked.length)
+                model.editorProblemRange = NSRange(location: marked.location + delta, length: marked.length)
             } else if range.location < NSMaxRange(marked) {
-                model.problem?.range = nil
+                model.editorProblemRange = nil
             }
-            shownProblem = model.problem
+            shownProblem = model.editorProblemRange
             return true
         }
 
@@ -149,23 +174,15 @@ struct PostgresSQLEditor: NSViewRepresentable {
         func highlight() {
             guard let textView, let storage = textView.textStorage else { return }
             let font = textView.font ?? Theme.codeFont(12.5)
-            let bold = Theme.codeFont(12.5, .semibold)
             let all = NSRange(location: 0, length: storage.length)
-            storage.beginEditing()
-            storage.setAttributes([.font: font, .foregroundColor: Theme.textPrimaryNS], range: all)
-            for token in PostgresSQL.tokens(in: storage.string) where NSMaxRange(token.range) <= storage.length {
-                guard let color = Self.color(token.kind) else { continue }
-                storage.addAttribute(.foregroundColor, value: color, range: token.range)
-                if token.kind == .keyword { storage.addAttribute(.font, value: bold, range: token.range) }
-            }
-            if let range = model.problem?.range, NSMaxRange(range) <= storage.length, range.length > 0 {
+            RelationalSQLColoring.apply(to: storage, syntax: model.editorSyntax, style: .editor, font: font)
+            if let range = model.editorProblemRange, NSMaxRange(range) <= storage.length, range.length > 0 {
                 storage.addAttributes([.underlineStyle: NSUnderlineStyle.thick.rawValue | NSUnderlineStyle.patternDot.rawValue,
                                        .underlineColor: Theme.dangerNS], range: range)
             }
-            storage.endEditing()
-            shownProblem = model.problem
+            shownProblem = model.editorProblemRange
             needsColoring = false
-            // The text changed under the tint: it's put back where Run's statement is now.
+            // The text changed under the tint: it’s put back where Run’s statement is now.
             textView.layoutManager?.removeTemporaryAttribute(.backgroundColor, forCharacterRange: all)
             tintedRange = nil
             tintStatement()
@@ -177,14 +194,8 @@ struct PostgresSQLEditor: NSViewRepresentable {
             let length = (textView.string as NSString).length
             var range: NSRange?
             let selection = textView.selectedRange()
-            if selection.length == 0 {
-                let statements = PostgresSQL.statements(in: textView.string)
-                if statements.count > 1 {
-                    // As `PostgresSQL.statement(at:in:)` picks it.
-                    let caret = selection.location
-                    range = (statements.first { NSLocationInRange(caret, $0.range) || NSMaxRange($0.range) == caret }
-                        ?? statements.last { $0.range.location <= caret } ?? statements.first)?.range
-                }
+            if selection.length == 0, model.editorSyntax.statements(in: textView.string).count > 1 {
+                range = model.editorSyntax.statement(at: selection.location, in: textView.string)?.range
             }
             guard range != tintedRange else { return }
             if let old = tintedRange, NSMaxRange(old) <= length {
@@ -198,21 +209,6 @@ struct PostgresSQLEditor: NSViewRepresentable {
 
         private static let statementTint = Theme.dynamicNS(light: 0x0A8AC9, dark: 0x3DC3F2, lightAlpha: 0.07, darkAlpha: 0.10)
 
-        static func color(_ kind: PostgresSQL.TokenKind) -> NSColor? {
-            switch kind {
-            case .keyword: Theme.keyNS
-            case .string: Theme.stringNS
-            case .number: Theme.numberNS
-            case .comment: Theme.nullNS
-            case .function: Theme.accentNS
-            case .type: Theme.objectIdNS
-            case .parameter: Theme.boolNS
-            case .quotedIdentifier: Theme.textPrimaryNS
-            case .operator, .punctuation: Theme.punctuationNS
-            case .identifier: nil
-            }
-        }
-
         // MARK: Completions
 
         func textView(_ textView: NSTextView, completions words: [String], forPartialWordRange charRange: NSRange,
@@ -225,10 +221,10 @@ struct PostgresSQLEditor: NSViewRepresentable {
     }
 }
 
-/// The console editor's text view: closes brackets and quotes, offers completions after a dot or on ⌃Space, keeps a
-/// new line's indentation, and makes Format and Comment changes that Undo takes back.
-final class PostgresSQLTextView: NSTextView {
-    weak var coordinator: PostgresSQLEditor.Coordinator?
+/// The console editor’s text view: closes brackets and quotes, offers completions after a dot or on ⌃Space, keeps a
+/// new line’s indentation, and makes Format and Comment changes that Undo takes back.
+final class RelationalSQLTextView: NSTextView {
+    weak var coordinator: RelationalSQLEditor.Coordinator?
 
     override var rangeForUserCompletion: NSRange {
         coordinator?.model.completions(cursor: selectedRange().location).range ?? super.rangeForUserCompletion
@@ -256,7 +252,7 @@ final class PostgresSQLTextView: NSTextView {
             return
         }
         if let closer = pairs[character], selectedRange().length == 0, next.isWhitespace || ")];,".contains(next) || caret >= text.length {
-            // A quote right after a letter is an apostrophe or a name's end, not a string's start.
+            // A quote right after a letter is an apostrophe or a name’s end, not a string’s start.
             let previous = caret > 0 ? Character(UnicodeScalar(text.character(at: caret - 1)) ?? " ") : " "
             if character == "(" || !(previous.isLetter || previous.isNumber) {
                 super.insertText(String(character) + String(closer), replacementRange: replacementRange)
@@ -287,23 +283,24 @@ final class PostgresSQLTextView: NSTextView {
 
     // MARK: Format and Comment
 
-    /// The selection formatted, or the whole script when nothing is selected.
+    /// The selection formatted, or the whole script when nothing is selected, as the kind lays SQL out.
     func formatSQL() {
+        guard let syntax = coordinator?.model.editorSyntax else { return }
         let text = string as NSString
         let selection = selectedRange()
         let range = selection.length > 0 ? selection : NSRange(location: 0, length: text.length)
         let original = text.substring(with: range)
         let trailing = original.hasSuffix("\n") ? "\n" : ""
-        let formatted = PostgresSQL.format(original)
+        let formatted = syntax.format(original)
         guard formatted != original, formatted + trailing != original else { return }
         replace(range, with: formatted + trailing, actionName: "Format", selecting: selection.length > 0)
     }
 
-    /// `-- ` before the lines the selection touches (the caret's line), or taken off when every line has one.
+    /// `-- ` before the lines the selection touches (the caret’s line), or taken off when every line has one.
     func toggleComment() {
         let text = string as NSString
         var selection = selectedRange()
-        // A selection that ends at a line's start doesn't take that line in.
+        // A selection that ends at a line’s start doesn’t take that line in.
         if selection.length > 0, NSMaxRange(selection) > 0, text.character(at: NSMaxRange(selection) - 1) == 0x0A {
             selection.length -= 1
         }
