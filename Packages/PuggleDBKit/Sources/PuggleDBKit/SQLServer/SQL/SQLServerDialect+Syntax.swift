@@ -4,23 +4,23 @@ import Foundation
 /// read-only checks, formatting and completions.
 extension SQLServerDialect {
     public func quoteIdentifier(_ name: String) -> String {
-        fatalError("SQLServerDialect.quoteIdentifier isn't built yet")
+        TSQLText.quoteIdentifier(name)
     }
 
     public func qualifiedName(_ object: RelationalObjectRef) -> String {
-        fatalError("SQLServerDialect.qualifiedName isn't built yet")
+        TSQLText.qualifiedName(object)
     }
 
     public func stringLiteral(_ text: String) -> String {
-        fatalError("SQLServerDialect.stringLiteral isn't built yet")
+        TSQLText.stringLiteral(text)
     }
 
     public func typedLiteral(_ text: String?, type: RelationalColumnType) -> String {
-        fatalError("SQLServerDialect.typedLiteral isn't built yet")
+        TSQLText.typedLiteral(text, type: type)
     }
 
     public func tokens(in text: String) -> [RelationalToken] {
-        fatalError("SQLServerDialect.tokens isn't built yet")
+        TSQLTokenClassifier.tokens(in: text)
     }
 
     public func statements(in script: String) -> [SQLStatement] {
@@ -40,11 +40,11 @@ extension SQLServerDialect {
     }
 
     public func parameterNames(in sql: String) -> [String] {
-        fatalError("SQLServerDialect.parameterNames isn't built yet")
+        TSQLText.parameterNames(in: sql)
     }
 
     public func prepare(_ sql: String, values: [String: String?]) -> (sql: String, parameters: [RelationalParameter]) {
-        fatalError("SQLServerDialect.prepare isn't built yet")
+        TSQLText.prepare(sql, values: values)
     }
 
     public func changesData(_ sql: String) -> Bool {
@@ -60,7 +60,7 @@ extension SQLServerDialect {
     }
 
     public func clauseProblem(in text: String) -> (message: String, range: NSRange)? {
-        fatalError("SQLServerDialect.clauseProblem isn't built yet")
+        TSQLText.clauseProblem(in: text)
     }
 
     public func completions(in text: String, cursor: Int, catalog: RelationalCompletionCatalog) -> (completions: ShellCompletions, missingColumns: [RelationalObjectRef]) {
