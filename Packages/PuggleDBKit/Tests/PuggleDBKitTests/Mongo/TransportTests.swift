@@ -44,7 +44,9 @@ struct NetworkTransportTests {
         let start = clock.now
         task.cancel()
         await #expect(throws: CancellationError.self) { _ = try await task.value }
-        #expect(start.duration(to: clock.now) < .seconds(1))
+        // With no connect timeout, a connect that ignored the cancel would wait about 75 seconds for the network to
+        // give up; 5 seconds leaves room for a Mac busy running every suite at once.
+        #expect(start.duration(to: clock.now) < .seconds(5))
     }
 
     @Test("Test Connection reports a refused connection on the connecting step, after skipping the tunnel and the lookup")
