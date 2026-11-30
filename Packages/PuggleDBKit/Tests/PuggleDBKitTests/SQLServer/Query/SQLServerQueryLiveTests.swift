@@ -236,6 +236,24 @@ struct SQLServerQueryLiveTests {
         }
     }
 
+    @Test("XML pasted with an encoding declaration saves as SQL Server keeps it: catches an edit refused as unable to switch the encoding")
+    func xmlWithDeclaration() async throws {
+        try await SQLServerLive.withScratchDatabase("query_xml") { session, database in
+            _ = try await session.execute("CREATE TABLE dbo.Docs (id int PRIMARY KEY, spec xml NULL)", in: database)
+            _ = try await session.execute("INSERT INTO dbo.Docs (id) VALUES (1)", in: database)
+            let columns = [RelationalColumnInfo(name: "id", position: 1, type: SQLServerQueryTypes.int, isNullable: false, isPrimaryKey: true),
+                           RelationalColumnInfo(name: "spec", position: 2, type: SQLServerQueryTypes.xml)]
+            let details = RelationalTableDetails(object: RelationalObject(ref: Self.object(database, "Docs"), kind: .table), columns: columns,
+                                                 constraints: [RelationalConstraint(name: "PK_Docs", kind: .primaryKey, columns: ["id"])])
+            let changes = RelationalRowChanges(updates: [RelationalRowChanges.RowKey(values: ["id": "1"]):
+                                                            ["spec": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<a>é</a>"]])
+            let dialect = SQLServerDialect(server: session.server)
+            _ = try await Self.save(try dialect.rowChangeStatements(changes, table: details, literals: false), session: session, database: database)
+            let stored = try await session.query("SELECT CONVERT(nvarchar(max), spec) FROM dbo.Docs", in: database)
+            #expect(stored.rows.first?.first == "<a>é</a>")
+        }
+    }
+
     @Test("A table with an enabled trigger saves without OUTPUT and reads the row back by its key or new identity: catches SQL Server refusing the save")
     func triggers() async throws {
         try await SQLServerLive.withScratchDatabase("query_triggers") { session, database in

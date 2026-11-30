@@ -14,7 +14,8 @@ import Foundation
 /// wrong: binary values are read from their `0x…` text (`CONVERT(varbinary(max), @p1, 1)`), and `datetime` and
 /// `smalldatetime` values pass through `datetime2`, whose reading of `YYYY-MM-DD` doesn’t depend on SET DATEFORMAT and
 /// whose result is then compared as the column’s own type. An ASCII value compared with a `char` or `varchar` key is
-/// converted to `varchar` so the key’s index stays usable.
+/// converted to `varchar` so the key’s index stays usable. An XML value loses its declaration (`<?xml … ?>`), which
+/// SQL Server doesn’t keep and whose encoding Unicode text would contradict.
 ///
 /// **What’s written.** UPDATE sets the edited columns in the table’s order, leaving out the ones the server writes
 /// (computed, row version, GENERATED ALWAYS and identity columns). INSERT leaves out those too, the columns left to
@@ -256,8 +257,9 @@ struct SQLServerRowChangeStatements {
         /// The SQL that stands for `value` as a value of `column`: NULL, a parameter or a literal, converted where it must
         /// be. `comparing` is for a WHERE, where an ASCII value is converted to a `char` or `varchar` key’s own kind.
         mutating func add(_ value: String?, column: RelationalColumnInfo?, comparing: Bool) -> String {
-            guard let value else { return "NULL" }
+            guard var value else { return "NULL" }
             let type = column?.type
+            if type?.category == .xml { value = Self.withoutXMLDeclaration(value) }
             if literals { return Self.literal(value, type: type, comparing: comparing) }
             if let type, type.category == .spatial, let (srid, text) = Self.spatialText(value) {
                 return Self.spatialKind(type) + "::STGeomFromText(" + parameter(text) + ", \(srid))"
@@ -294,6 +296,7 @@ struct SQLServerRowChangeStatements {
         /// with a `char` or `varchar` key).
         static func literal(_ value: String, type: RelationalColumnType?, comparing: Bool) -> String {
             guard let type else { return SQLServerQueryText.unicodeLiteral(value) }
+            if type.category == .xml { return SQLServerQueryText.unicodeLiteral(withoutXMLDeclaration(value)) }
             switch type.category {
             case .integer, .decimal, .floatingPoint, .money:
                 if SQLServerQueryText.isNumber(value) { return value }
@@ -335,6 +338,16 @@ struct SQLServerRowChangeStatements {
             }
             guard rest.isEmpty else { return nil }
             return String(text.prefix(10)) + "T" + String(text.dropFirst(11))
+        }
+
+        /// XML without its declaration (`<?xml version="1.0" encoding="UTF-8"?>`) and the white space after it, as SQL
+        /// Server stores it: sent as Unicode text, a declared encoding other than UTF-16 would fail the conversion.
+        static func withoutXMLDeclaration(_ text: String) -> String {
+            var rest = Substring(text)
+            if rest.hasPrefix("\u{FEFF}") { rest = rest.dropFirst() }
+            let start = rest.drop { $0.isWhitespace }
+            guard start.hasPrefix("<?xml"), let end = start.range(of: "?>") else { return text }
+            return String(start[end.upperBound...].drop { $0.isWhitespace })
         }
 
         /// The SRID and the WKT of spatial text written `SRID=4326;POINT (…)`; nil for plain WKT, which SQL Server

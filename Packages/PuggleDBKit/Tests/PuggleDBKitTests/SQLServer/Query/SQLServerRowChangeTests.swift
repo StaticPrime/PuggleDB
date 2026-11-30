@@ -131,6 +131,14 @@ struct SQLServerRowChangeTests {
         #expect(sql.hasPrefix("UPDATE [dbo].[Orders] SET [name] = N'it''s', [total] = 1.50 OUTPUT inserted.* WHERE [code] = 'A''B' AND [flag] = 1;\n"))
     }
 
+    @Test("XML loses its declaration, whose encoding the Unicode text would contradict: catches an edit refused as unable to switch the encoding")
+    func xmlDeclaration() throws {
+        let changes = RelationalRowChanges(updates: [Self.key(["id": "1"]): ["spec": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<a>é</a>"]])
+        #expect(try statements(changes)[0].parameters.first?.value == "<a>é</a>")
+        #expect(try statements(changes, literals: true)[0].sql.contains("[spec] = N'<a>é</a>'"))
+        #expect(SQLServerRowChangeStatements.Values.withoutXMLDeclaration("<a/>") == "<a/>")
+    }
+
     @Test("Spatial text with an SRID is read with STGeomFromText: catches a geography stored with the wrong SRID")
     func spatial() throws {
         var details = SQLServerQueryTables.ordersDetails()
