@@ -7,6 +7,9 @@ import Foundation
 enum ScriptingServers {
     static let sql2016 = SQLServerServerInfo(productVersion: "13.0.6300.2", majorVersion: 13, productLevel: "SP3", edition: "Developer Edition (64-bit)",
                                              engineEdition: .enterprise)
+    /// SQL Server 2016 before SP1, which has no CREATE OR ALTER.
+    static let sql2016RTM = SQLServerServerInfo(productVersion: "13.0.1601.5", majorVersion: 13, productLevel: "RTM", edition: "Developer Edition (64-bit)",
+                                                engineEdition: .enterprise)
     static let sql2017 = SQLServerServerInfo(productVersion: "14.0.3465.1", majorVersion: 14, productLevel: "RTM", edition: "Developer Edition (64-bit)",
                                              engineEdition: .enterprise)
     static let sql2022 = SQLServerServerInfo(productVersion: "16.0.4325.4", majorVersion: 16, productLevel: "RTM", edition: "Developer Edition (64-bit)",
@@ -21,14 +24,17 @@ enum ScriptingServers {
                                                      engineEdition: .managedInstance)
 }
 
-/// One SELECT’s answer: the rows for the SELECT whose text contains `marker`.
+/// One SELECT’s answer: the rows for the SELECT whose text contains `marker`, in a batch that contains `scope` (the
+/// object’s name in the batch’s first statement, say), or in any batch when it’s nil.
 struct ScriptingAnswer: Sendable {
     var marker: String
+    var scope: String?
     var columns: [String]
     var rows: [RelationalRow]
 
-    init(_ marker: String, _ rows: [[String: String?]]) {
+    init(_ marker: String, scope: String? = nil, _ rows: [[String: String?]]) {
         self.marker = marker
+        self.scope = scope
         var names: [String] = []
         for row in rows {
             for key in row.keys.sorted() where !names.contains(key) { names.append(key) }
@@ -44,6 +50,7 @@ struct ScriptingAnswer: Sendable {
 enum ScriptingResponder {
     static func events(for sql: String, answers: [ScriptingAnswer]) -> [RelationalEvent] {
         var events: [RelationalEvent] = []
+        let answers = answers.filter { $0.scope.map { sql.contains($0) } ?? true }
         for statement in statements(sql) {
             let trimmed = statement.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.uppercased().hasPrefix("SELECT") || trimmed.uppercased().hasPrefix("WITH") else { continue }
@@ -213,5 +220,66 @@ extension String {
             rest = rest[range.upperBound...]
         }
         return true
+    }
+}
+
+/// Catalog answers for the end-to-end suites, by what the scripting batches ask.
+enum ScriptingCatalog {
+    static let header = "OBJECTPROPERTY(t.object_id, N'IsQuotedIdentOn')"
+    static let columns = "LEFT JOIN sys.identity_columns AS ic"
+    static let indexes = "LEFT JOIN sys.key_constraints AS kc ON kc.parent_object_id = i.object_id"
+    static let indexColumns = "ic.is_included_column, ic.partition_ordinal"
+    static let foreignKeys = "WHERE fk.parent_object_id = @id"
+    static let foreignKeyColumns = "WHERE fkc.parent_object_id = @id"
+    static let checks = "FROM sys.check_constraints AS cc"
+    static let triggers = "tr.is_instead_of_trigger, m.definition"
+    static let properties = "OR (ep.class = 7 AND ep.major_id = @id)"
+    static let permissions = "WHERE perm.class = 1 AND perm.major_id = @id AND perm.state"
+    static let module = "LEFT JOIN sys.assembly_modules AS am ON am.object_id = o.object_id"
+    static let parameters = "FROM sys.parameters AS p\nJOIN sys.types AS tp"
+    static let dependencyObjects = "NULLIF(o.parent_object_id, 0) AS parent_id"
+    static let dependencyReferences = "ro.type NOT IN ('TR', 'TA')"
+    static let dependencyHistory = "WHERE t.history_table_id IS NOT NULL"
+    static let dependencyForeignKeys = "SELECT DISTINCT fk.parent_object_id, fk.referenced_object_id"
+
+    /// The batch scope for an object: its name as the batch’s first statement writes it.
+    static func scope(_ name: String) -> String { "o.name = N'\(name)'" }
+
+    /// A column row for the columns query.
+    static func column(_ id: Int, _ name: String, _ type: String, length: Int = 4, precision: Int = 0, scale: Int = 0, nullable: Bool = true,
+                       identity: Bool = false, extra: [String: String?] = [:]) -> [String: String?] {
+        var row: [String: String?] = ["object_id": "100", "column_id": String(id), "name": name, "type_name": type, "type_schema": "sys", "system_type_name": type,
+                                      "is_user_defined": "0", "is_assembly_type": "0", "max_length": String(length), "precision": String(precision),
+                                      "scale": String(scale), "is_nullable": nullable ? "1" : "0", "is_identity": identity ? "1" : "0",
+                                      "identity_seed": identity ? "1" : nil, "identity_increment": identity ? "1" : nil,
+                                      "collation_name": ["nvarchar", "varchar", "nchar", "char"].contains(type) ? "SQL_Latin1_General_CP1_CI_AS" : nil,
+                                      "generated_always_type": "0", "graph_type": nil]
+        row.merge(extra) { _, new in new }
+        return row
+    }
+
+    /// The answers a table’s read gets: its header, columns, a clustered primary key on its first column, and what’s given.
+    static func table(_ name: String, id: Int = 100, columns: [[String: String?]], primaryKey: String? = nil, header: [String: String?] = [:],
+                      extra: [ScriptingAnswer] = []) -> [ScriptingAnswer] {
+        var headerRow: [String: String?] = ["object_id": String(id), "uses_ansi_nulls": "1", "quoted_identifier": "1", "lock_escalation_desc": "TABLE",
+                                            "is_memory_optimized": "0", "durability_desc": "SCHEMA_AND_DATA", "temporal_type": "0", "data_space": "PRIMARY",
+                                            "data_space_type": "FG", "database_collation": "SQL_Latin1_General_CP1_CI_AS", "default_filegroup": "PRIMARY"]
+        headerRow.merge(header) { _, new in new }
+        var answers = extra.map { answer -> ScriptingAnswer in
+            var scoped = answer
+            scoped.scope = scoped.scope ?? scope(name)
+            return scoped
+        }
+        answers.append(ScriptingAnswer(Self.header, scope: scope(name), [headerRow]))
+        answers.append(ScriptingAnswer(Self.columns, scope: scope(name), columns))
+        if let primaryKey, let first = columns.first?["name"] ?? nil {
+            answers.append(ScriptingAnswer(indexes, scope: scope(name), [["index_id": "1", "name": primaryKey, "type": "1", "type_desc": "CLUSTERED", "is_unique": "1",
+                                                                           "is_primary_key": "1", "is_unique_constraint": "0", "is_system_named": "0",
+                                                                           "data_space": "PRIMARY", "data_space_type": "FG", "allow_row_locks": "1",
+                                                                           "allow_page_locks": "1"]]))
+            answers.append(ScriptingAnswer(indexColumns, scope: scope(name), [["index_id": "1", "name": first, "key_ordinal": "1", "is_descending_key": "0",
+                                                                                "is_included_column": "0", "partition_ordinal": "0"]]))
+        }
+        return answers
     }
 }
