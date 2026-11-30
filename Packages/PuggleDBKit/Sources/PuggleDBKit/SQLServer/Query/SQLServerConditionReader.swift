@@ -11,10 +11,12 @@ import Foundation
 /// N'%')` and its halves. A value is a literal (a string, with or without `N`, a number, or a binary `0x…`) or else an
 /// expression, kept as written. Anything else is a custom row holding its SQL as written.
 struct SQLServerConditionReader {
+    /// The clause’s tokens.
     let list: SQLServerBuilderTokens.List
 
     // MARK: Conditions
 
+    /// The builder rows a WHERE clause reads as (its WHERE taken off when it was typed), in a root group.
     static func root(from whereClause: String) -> RelationalConditionGroup {
         let reader = SQLServerConditionReader(list: SQLServerBuilderTokens.List(SQLServerTableQuerySQL.clauseText(whereClause, dropping: ["where"])))
         guard reader.list.count > 0 else { return RelationalConditionGroup() }
@@ -419,6 +421,7 @@ struct SQLServerConditionReader {
 
     // MARK: Sorting
 
+    /// The sort columns an ORDER BY list reads as (its ORDER BY taken off when it was typed).
     static func sort(from orderBy: String) -> [RelationalSortColumn] {
         let list = SQLServerBuilderTokens.List(SQLServerTableQuerySQL.clauseText(orderBy, dropping: ["order", "by"]))
         let reader = SQLServerConditionReader(list: list)

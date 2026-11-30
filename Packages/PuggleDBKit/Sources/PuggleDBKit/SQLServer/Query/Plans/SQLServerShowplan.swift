@@ -81,6 +81,7 @@ public enum SQLServerShowplan {
 
     /// What explaining a batch returned: its plan, and for an actual plan the batch’s own results and messages.
     public struct Explanation: Hashable, Sendable {
+        /// The plan, with every statement of the batch.
         public var plan: RelationalPlan
         /// The batch’s result sets and counts, without the plans (an actual plan’s batch runs).
         public var results: [RelationalResult]
@@ -89,6 +90,7 @@ public enum SQLServerShowplan {
         /// The batch ran inside a transaction that was rolled back (every actual plan).
         public var wasRolledBack: Bool
 
+        /// What explaining a batch returned.
         public init(plan: RelationalPlan, results: [RelationalResult] = [], messages: [RelationalMessage] = [], wasRolledBack: Bool = false) {
             self.plan = plan
             self.results = results

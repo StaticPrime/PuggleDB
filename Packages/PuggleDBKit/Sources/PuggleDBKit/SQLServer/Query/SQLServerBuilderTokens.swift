@@ -38,6 +38,7 @@ struct SQLServerBuilderTokens {
     /// Every token in order, comments included.
     let tokens: [Token]
 
+    /// The tokens of `source`.
     init(_ source: String) {
         let text = source as NSString
         self.text = text
@@ -233,17 +234,21 @@ extension SQLServerBuilderTokens {
         let source: SQLServerBuilderTokens
         let tokens: [Token]
 
+        /// The tokens of `source` without its comments.
         init(_ source: SQLServerBuilderTokens) {
             self.source = source
             tokens = source.tokens.filter { $0.kind != .comment }
         }
 
+        /// The tokens of `text` without its comments.
         init(_ text: String) {
             self.init(SQLServerBuilderTokens(text))
         }
 
+        /// How many tokens there are.
         var count: Int { tokens.count }
 
+        /// The token at `position`; nil past either end.
         func token(_ position: Int) -> Token? {
             tokens.indices.contains(position) ? tokens[position] : nil
         }
@@ -254,6 +259,7 @@ extension SQLServerBuilderTokens {
             return source.text(of: token).lowercased()
         }
 
+        /// Whether the token at `position` is this bare word, in any case (`word` in lower case).
         func isWord(_ position: Int, _ word: String) -> Bool {
             self.word(position) == word
         }

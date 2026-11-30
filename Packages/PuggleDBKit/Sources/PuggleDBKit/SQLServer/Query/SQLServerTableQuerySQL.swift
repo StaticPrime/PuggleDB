@@ -8,6 +8,7 @@ import Foundation
 /// can’t swallow what follows. Objects are named with their schema and no database: the SQL runs in the object’s
 /// database.
 enum SQLServerTableQuerySQL {
+    /// One page’s SELECT, ordered so pages don’t overlap.
     static func page(_ query: RelationalTableQuery, offset: Int, limit: Int, identity: [String]) -> String {
         var sql = "SELECT " + selectList(query, identity: identity) + " FROM " + SQLServerQueryText.qualified(query.object)
         var endsInComment = false
@@ -21,6 +22,7 @@ enum SQLServerTableQuerySQL {
         return sql
     }
 
+    /// The SELECT that counts the query’s rows.
     static func count(_ query: RelationalTableQuery) -> String {
         var sql = "SELECT COUNT_BIG(*) AS [count] FROM " + SQLServerQueryText.qualified(query.object)
         let condition = clauseText(query.whereClause, dropping: ["where"])
@@ -31,6 +33,7 @@ enum SQLServerTableQuerySQL {
         return sql
     }
 
+    /// The whole SELECT, with the filter bar’s WHERE and ORDER BY and no paging.
     static func select(_ query: RelationalTableQuery) -> String {
         var sql = "SELECT " + selectList(query, identity: []) + " FROM " + SQLServerQueryText.qualified(query.object)
         var endsInComment = false

@@ -98,7 +98,7 @@ extension SQLServerDialect {
     }
 
     /// INSERTs of at most `rowsPerStatement` rows each (at most 1,000, the most a VALUES list takes), with literals of
-    /// the columns' types; row version columns are left out.
+    /// the columns’ types; row version columns are left out.
     public func insertStatements(into table: RelationalObjectRef, columns: [RelationalColumn], rows: [RelationalRow], rowsPerStatement: Int) -> [String] {
         SQLServerInsertStatements.statements(into: table, columns: columns, rows: rows, rowsPerStatement: rowsPerStatement)
     }

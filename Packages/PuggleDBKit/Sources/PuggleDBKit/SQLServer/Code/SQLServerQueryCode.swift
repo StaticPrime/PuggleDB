@@ -9,8 +9,10 @@ public enum SQLServerQueryCode {
     public enum Language: String, Hashable, Sendable, CaseIterable, Identifiable {
         case python, javascript, java, csharp, go, ruby, php, rust
 
+        /// The language itself, so the languages fill a picker.
         public var id: Self { self }
 
+        /// The language’s name as menus show it: "JavaScript (Node.js)".
         public var displayName: String {
             switch self {
             case .python: "Python"
@@ -73,14 +75,17 @@ public enum SQLServerQueryCode {
 
 /// What every program states: the batch, its parameters, and where and how it connects.
 struct SQLServerQueryCodeInput {
+    /// The batch, without the white space around it.
     var sql: String
     /// The parameters the batch uses, in order of first use, named with their `@`.
     var parameters: [(name: String, value: String?)]
+    /// Where the server is: the profile’s host, port (nil without one) and named instance.
     var host: String
     var port: Int?
     var instance: String?
     /// Empty for the login’s default database.
     var database: String
+    /// How it signs in and encrypts, and the profile’s other settings a program carries.
     var authentication: SQLServerAuthentication
     var encryption: SQLServerEncryption
     var trustServerCertificate: Bool
@@ -89,6 +94,7 @@ struct SQLServerQueryCodeInput {
     var multiSubnetFailover: Bool
     var isAzureSQLDatabase: Bool
 
+    /// The input for a batch and its parameters on a profile, in `database` (the profile’s when empty).
     init(sql: String, parameters: [RelationalParameter], profile: SQLServerProfile, database: String) {
         self.sql = sql.trimmingCharacters(in: .whitespacesAndNewlines)
         self.parameters = SQLServerQueryCodeSQL.used(self.sql, given: parameters)
@@ -119,7 +125,7 @@ struct SQLServerQueryCodeInput {
         return address
     }
 
-    /// The parameters' names, with their `@`.
+    /// The parameters’ names, with their `@`.
     var parameterNames: [String] { parameters.map(\.name) }
 
     /// A parameter’s value by name.

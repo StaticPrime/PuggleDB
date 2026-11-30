@@ -10,6 +10,7 @@ struct SQLServerPlanXML {
         var attributes: [String: String]
         var children: [Element]
 
+        /// An element with its attributes and children.
         init(name: String, attributes: [String: String] = [:], children: [Element] = []) {
             self.name = name
             self.attributes = attributes
@@ -89,11 +90,13 @@ struct SQLServerPlanXML {
         var stack: [Element] = []
         var root: Element?
 
+        /// Starts an element.
         func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?,
                     attributes attributeDict: [String: String] = [:]) {
             stack.append(Element(name: elementName, attributes: attributeDict))
         }
 
+        /// Ends the current element, adding it to its parent (or making it the root).
         func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
             guard let element = stack.popLast() else { return }
             if stack.isEmpty {
@@ -107,11 +110,14 @@ struct SQLServerPlanXML {
 
 /// A plan PuggleDB couldn’t read, in a sentence.
 public struct SQLServerPlanError: LocalizedError, Hashable, Sendable {
+    /// The sentence that says what’s wrong.
     public var message: String
 
+    /// An error that says `message`.
     public init(_ message: String) {
         self.message = message
     }
 
+    /// The sentence, as errors show it.
     public var errorDescription: String? { message }
 }

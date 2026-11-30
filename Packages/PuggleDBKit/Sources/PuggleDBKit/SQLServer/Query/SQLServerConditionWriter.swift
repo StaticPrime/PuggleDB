@@ -14,22 +14,25 @@ import Foundation
 /// its own). T-SQL has no NULLS FIRST or LAST, so a sort that wants NULLs where SQL Server doesn’t put them sorts by
 /// `CASE WHEN … IS NULL THEN … END` first.
 struct SQLServerConditionWriter {
-    /// The columns' types, by name; a column without one is written without casts, its values as string literals.
+    /// The columns’ types, by name; a column without one is written without casts, its values as string literals.
     var types: [String: RelationalColumnType]
     /// For comparing rows rather than sending them: no types, a literal written as an expression written as the literal,
     /// and a custom row written as what its SQL reads back as, so two rows that say the same thing write the same text.
     var isCanonical = false
 
+    /// The writer that compares rows.
     static let canonical = SQLServerConditionWriter(types: [:], isCanonical: true)
 
     // MARK: Clauses
 
+    /// The WHERE condition the root group’s enabled, complete rows make, without the word; "" for none.
     func whereClause(_ root: RelationalConditionGroup) -> String {
         let parts = root.items.compactMap(write)
         guard !parts.isEmpty else { return "" }
         return join(parts, match: root.match, items: [])
     }
 
+    /// The ORDER BY list the sort columns make, each once, without the words; "" for none.
     func orderBy(_ sort: [RelationalSortColumn]) -> String {
         var seen: Set<String> = []
         return sort.compactMap { item -> String? in
@@ -81,7 +84,7 @@ struct SQLServerConditionWriter {
         }
     }
 
-    /// Items' SQL joined as their group’s match joins them. NOT’s parentheses hold a lone AND group without its own.
+    /// Items’ SQL joined as their group’s match joins them. NOT’s parentheses hold a lone AND group without its own.
     private func join(_ parts: [String], match: RelationalConditionGroup.Match, items: [RelationalConditionItem]) -> String {
         switch match {
         case .all: return parts.joined(separator: " AND ")

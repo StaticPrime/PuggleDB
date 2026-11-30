@@ -98,7 +98,7 @@ struct SQLServerShowplanTests {
         #expect(statement.executionTime == 25 && statement.degreeOfParallelism == 2 && statement.memoryGrantKB == 1056)
         let gather = try #require(statement.root)
         #expect(gather.operation == "Parallelism (Gather Streams)" && gather.symbol == "parallelism" && gather.isParallel)
-        // Row mode reports each operator’s inputs' time with its own: 24 ms less the hash’s 22 is the gather’s own 2.
+        // Row mode reports each operator’s inputs’ time with its own: 24 ms less the hash’s 22 is the gather’s own 2.
         #expect(gather.actualRows == 2 && gather.actualExecutions == 1 && gather.actualTimeMs == 2)
         let hash = gather.children[0]
         #expect(hash.operation == "Hash Match (Aggregate)" && hash.actualRows == 1 && hash.actualExecutions == 2)

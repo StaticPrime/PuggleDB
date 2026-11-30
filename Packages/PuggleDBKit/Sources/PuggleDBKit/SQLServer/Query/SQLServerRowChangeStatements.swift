@@ -24,7 +24,9 @@ import Foundation
 /// without INTO on a table with enabled triggers, so there the row is read back with a SELECT by its key or its new
 /// identity value instead, when there’s one to find it by.
 struct SQLServerRowChangeStatements {
+    /// What to save.
     let changes: RelationalRowChanges
+    /// The table the changes are to, as the catalog describes it.
     let table: RelationalTableDetails
     /// Literals in place of parameters, for reading.
     let literals: Bool
@@ -41,6 +43,8 @@ struct SQLServerRowChangeStatements {
     /// Whether SQL Server refuses OUTPUT without INTO: the table has an enabled trigger.
     private var hasTriggers: Bool { table.triggers.contains(where: \.isEnabled) }
 
+    /// The statements, in order, each with its parameters; throws a sentence when a changed row can’t be found by
+    /// anything.
     func statements() throws -> [(sql: String, parameters: [RelationalParameter])] {
         let identity = table.rowIdentity
         let finder = try Finder(identity: identity, columns: columns, table: table, changes: changes)
@@ -180,6 +184,7 @@ struct SQLServerRowChangeStatements {
         let columns: [String: RelationalColumnInfo]
         let table: RelationalTableDetails
 
+        /// A finder for the changes, which throws when a table without a key has a changed row it can’t compare.
         init(identity: [String], columns: [String: RelationalColumnInfo], table: RelationalTableDetails, changes: RelationalRowChanges) throws {
             self.identity = identity
             self.columns = columns

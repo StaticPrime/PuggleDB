@@ -6,6 +6,7 @@ import Foundation
 /// incomplete, empty groups) stay where they were among their neighbors. A section that’s switched off isn’t in the text,
 /// so it stays as it is.
 enum SQLServerBuilderReading {
+    /// The builder for the filter bar’s WHERE and ORDER BY text, keeping `builder`’s rows where they still say the same.
     static func reading(_ builder: RelationalQueryBuilder, whereClause: String, orderBy: String) -> RelationalQueryBuilder {
         var read = builder
         if builder.isWhereEnabled {

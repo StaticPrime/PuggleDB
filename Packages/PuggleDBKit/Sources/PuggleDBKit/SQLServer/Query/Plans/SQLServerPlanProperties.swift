@@ -3,6 +3,7 @@ import Foundation
 /// Showplan XML as properties to show: every attribute and element, named in words, with the parts people read most
 /// written out as text: column references, predicates, seek keys, sort and group columns, defined values and objects.
 enum SQLServerPlanProperties {
+    /// An element of a showplan document.
     typealias Element = SQLServerPlanXML.Element
 
     // MARK: Elements

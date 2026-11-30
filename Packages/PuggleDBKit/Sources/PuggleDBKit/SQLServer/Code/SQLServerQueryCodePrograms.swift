@@ -5,8 +5,10 @@ import Foundation
 /// prints every result set’s rows, or what the batch changed. Where a library can’t sign in the connection’s way, a
 /// comment at the top says so and what the program does instead.
 enum SQLServerQueryCodePrograms {
+    /// What a program states.
     typealias Input = SQLServerQueryCodeInput
 
+    /// The program in `language`, with its notes in a comment at the top.
     static func program(_ input: Input, language: SQLServerQueryCode.Language) -> String {
         var notes = QueryCodeNotes()
         if SQLServerQueryCodeSQL.hasBatchSeparators(input.sql) {
@@ -51,6 +53,7 @@ enum SQLServerQueryCodePrograms {
 
     // MARK: Python
 
+    /// A pyodbc program, through the ODBC Driver 18 for SQL Server.
     static func python(_ input: Input, notes: inout QueryCodeNotes) -> [String] {
         let (sql, order) = SQLServerQueryCodeSQL.rewritten(input.sql, parameters: input.parameterNames) { _ in "?" }
         var settings: [(String, String)] = [("Server", PythonQueryCode.string(input.serverText))]
@@ -149,6 +152,7 @@ enum SQLServerQueryCodePrograms {
 
     // MARK: JavaScript
 
+    /// A Node.js program with the mssql package, over tedious.
     static func javascript(_ input: Input, notes: inout QueryCodeNotes) -> [String] {
         var config: [String] = ["  server: " + JavaScriptQueryCode.string(input.host) + ","]
         if let port = input.port { config.append("  port: \(port),") }
@@ -253,6 +257,7 @@ enum SQLServerQueryCodePrograms {
 
     // MARK: Java
 
+    /// A JDBC program for the Microsoft JDBC Driver for SQL Server.
     static func java(_ input: Input, notes: inout QueryCodeNotes) -> [String] {
         let (sql, order) = SQLServerQueryCodeSQL.rewritten(input.sql, parameters: input.parameterNames) { _ in "?" }
         var url = "jdbc:sqlserver://" + input.host
@@ -375,6 +380,7 @@ enum SQLServerQueryCodePrograms {
 
     // MARK: C#
 
+    /// A C# program (top-level statements) with Microsoft.Data.SqlClient.
     static func csharp(_ input: Input, notes: inout QueryCodeNotes) -> [String] {
         var builder = ["    DataSource = " + CSharpQueryCode.string(input.serverText) + ","]
         if !input.database.isEmpty { builder.append("    InitialCatalog = " + CSharpQueryCode.string(input.database) + ",") }
@@ -459,6 +465,7 @@ enum SQLServerQueryCodePrograms {
 
     // MARK: Go
 
+    /// A Go program with go-mssqldb through database/sql.
     static func go(_ input: Input, notes: inout QueryCodeNotes) -> [String] {
         var authentication = input.authentication
         if case .kerberos = authentication {
@@ -586,6 +593,7 @@ enum SQLServerQueryCodePrograms {
 
     // MARK: Ruby
 
+    /// A Ruby program with TinyTDS.
     static func ruby(_ input: Input, notes: inout QueryCodeNotes) -> [String] {
         var authentication = input.authentication
         switch authentication {
@@ -657,6 +665,7 @@ enum SQLServerQueryCodePrograms {
 
     // MARK: PHP
 
+    /// A PHP program with PDO and the sqlsrv driver.
     static func php(_ input: Input, notes: inout QueryCodeNotes) -> [String] {
         let (sql, order) = SQLServerQueryCodeSQL.rewritten(input.sql, parameters: input.parameterNames) { _ in "?" }
         var authentication = input.authentication
@@ -730,6 +739,7 @@ enum SQLServerQueryCodePrograms {
 
     // MARK: Rust
 
+    /// A Rust program with Tiberius on tokio.
     static func rust(_ input: Input, notes: inout QueryCodeNotes) -> [String] {
         // Tiberius numbers its parameters @P1, @P2…; a NULL is written in their place, as there’s no value to bind.
         var numbers: [String: Int] = [:]

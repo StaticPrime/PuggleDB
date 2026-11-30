@@ -19,6 +19,7 @@ public struct SQLServerPlanComparison: Hashable, Sendable {
         public var left: [Int]
         public var right: [Int]
 
+        /// A match of these operators, drawn in the group’s color.
         public init(group: Int, left: [Int], right: [Int]) {
             self.group = group
             self.left = left
@@ -29,6 +30,7 @@ public struct SQLServerPlanComparison: Hashable, Sendable {
     /// The matches, in the order they were found.
     public var matches: [Match]
 
+    /// A comparison that found these matches.
     public init(matches: [Match] = []) {
         self.matches = matches
     }
@@ -115,6 +117,7 @@ public struct SQLServerPlanComparison: Hashable, Sendable {
             children = top.children.map(Skeleton.init)
         }
 
+        /// Whether an operator doesn’t shape the plan: it only passes rows along, or has no logical operation.
         static func isLookedThrough(_ node: RelationalPlanNode) -> Bool {
             guard let logical = node.logicalOperation, !logical.isEmpty else { return true }
             return lookedThrough.contains(logical) || lookedThrough.contains(node.physicalOperation ?? node.operation)

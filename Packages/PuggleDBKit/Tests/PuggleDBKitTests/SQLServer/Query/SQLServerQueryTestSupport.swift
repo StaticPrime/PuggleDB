@@ -3,7 +3,7 @@ import Foundation
 
 // Shared by the SQL Server query suites (writing, plans, live statistics); add to it rather than writing another.
 
-/// Column types as SQL Server’s catalog names them, for the query writers' tests.
+/// Column types as SQL Server’s catalog names them, for the query writers’ tests.
 enum SQLServerQueryTypes {
     static let int = RelationalColumnType(name: "int", category: .integer)
     static let bigint = RelationalColumnType(name: "bigint", category: .integer)

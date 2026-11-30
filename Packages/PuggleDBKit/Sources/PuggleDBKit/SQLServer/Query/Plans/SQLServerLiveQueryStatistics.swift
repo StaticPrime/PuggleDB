@@ -23,14 +23,16 @@ public struct SQLServerLiveOperatorProgress: Hashable, Sendable {
     /// Its rows as a share of the estimate: 0.5 halfway, above 1 when it returns more than expected; nil without an
     /// estimate.
     public var fraction: Double?
-    /// Milliseconds it has run on its own (its longest thread’s, without its inputs' in row mode), and its CPU time,
+    /// Milliseconds it has run on its own (its longest thread’s, without its inputs’ in row mode), and its CPU time,
     /// when the server says.
     public var elapsedMs: Double?
     public var cpuMs: Double?
     /// Pages it has read from memory, when the server says.
     public var logicalReads: Double?
+    /// Where it stands.
     public var state: State
 
+    /// An operator’s progress as one reading found it.
     public init(nodeID: Int, actualRows: Double, estimatedRows: Double? = nil, fraction: Double? = nil, elapsedMs: Double? = nil, cpuMs: Double? = nil,
                 logicalReads: Double? = nil, state: State) {
         self.nodeID = nodeID
@@ -56,20 +58,23 @@ public struct SQLServerLivePlanSnapshot: Hashable, Sendable {
         case finished
     }
 
+    /// Where the query stands.
     public var state: State
-    /// The running batch’s plan, its operators' actuals being their counters so far; nil before there is one.
+    /// The running batch’s plan, its operators’ actuals being their counters so far; nil before there is one.
     public var plan: RelationalPlan?
     /// The statement of `plan` that’s running.
     public var statementIndex: Int?
     /// Each operator of the running statement, by its ID.
     public var progress: [Int: SQLServerLiveOperatorProgress]
-    /// How far the statement has got, from 0 to 1: its operators' progress weighted by their estimated costs. An
+    /// How far the statement has got, from 0 to 1: its operators’ progress weighted by their estimated costs. An
     /// estimate, never above 1; nil without a plan.
     public var overallProgress: Double?
     /// How long the request has run, when the server says.
     public var elapsed: Duration?
+    /// Where the counters came from.
     public var source: SQLServerLiveQueryStatistics.Source
 
+    /// A reading as it was taken.
     public init(state: State, plan: RelationalPlan? = nil, statementIndex: Int? = nil, progress: [Int: SQLServerLiveOperatorProgress] = [:],
                 overallProgress: Double? = nil, elapsed: Duration? = nil, source: SQLServerLiveQueryStatistics.Source) {
         self.state = state
@@ -104,11 +109,13 @@ public final class SQLServerLiveQueryStatistics: @unchecked Sendable {
         case queryProfiles
     }
 
+    /// The session the polling runs on, on its pooled connections.
     public let session: any RelationalSession
     /// The database the polling runs in: the query’s own on Azure SQL Database, where the views see one database.
     public let database: String
     /// The running query’s session ID (`SQLServerConnection.processID`).
     public let processID: Int
+    /// Where the counters come from.
     public let source: Source
     private let lock = NSLock()
     private var plans: [String: RelationalPlan] = [:]
@@ -317,7 +324,7 @@ public final class SQLServerLiveQueryStatistics: @unchecked Sendable {
     }
 
     /// The plan with each operator’s counters as its actuals, read the way plans are: rows per execution, and time and
-    /// CPU of its own (in row mode the counters hold its inputs' too, which are taken off); with its inclusive time and
+    /// CPU of its own (in row mode the counters hold its inputs’ too, which are taken off); with its inclusive time and
     /// CPU, for its parent to take off.
     static func layingOver(_ counters: [Int: Counters], on node: RelationalPlanNode) -> (node: RelationalPlanNode, elapsed: Double?, cpu: Double?) {
         var node = node
@@ -376,7 +383,7 @@ public final class SQLServerLiveQueryStatistics: @unchecked Sendable {
                                              cpuMs: node.actualCPUms, logicalReads: node.actualLogicalReads, state: state)
     }
 
-    /// The statement’s operators' progress (a finished one counts whole, the rest by their rows against the estimate,
+    /// The statement’s operators’ progress (a finished one counts whole, the rest by their rows against the estimate,
     /// at most whole), weighted by their estimated costs; nil when no operator has a cost.
     static func overallProgress(_ statement: RelationalPlanStatement, _ progress: [Int: SQLServerLiveOperatorProgress]) -> Double? {
         var total = 0.0

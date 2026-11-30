@@ -23,7 +23,7 @@ enum SQLServerQueryCodeSQL {
         return used
     }
 
-    /// The SQL with each use of a parameter (by name, any case) replaced by `marker(name)`, and the parameters' names in
+    /// The SQL with each use of a parameter (by name, any case) replaced by `marker(name)`, and the parameters’ names in
     /// the order the markers take them: a parameter used twice is in it twice.
     static func rewritten(_ sql: String, parameters: [String], marker: (String) -> String) -> (sql: String, order: [String]) {
         let names = Dictionary(parameters.map { ($0.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })

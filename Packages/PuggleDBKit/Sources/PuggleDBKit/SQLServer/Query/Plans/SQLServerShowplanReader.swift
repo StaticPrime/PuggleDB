@@ -15,7 +15,7 @@ import Foundation
 /// longest thread’s.
 ///
 /// **What the shared plan view reads.** Rows are per execution: `estimatedRows` as the plan says, and `actualRows`
-/// (and `actualRowsRead`) the threads' total over the executions, which multiply them back. `actualTimeMs` and
+/// (and `actualRowsRead`) the threads’ total over the executions, which multiply them back. `actualTimeMs` and
 /// `actualCPUms` are the operator’s own: a row-mode operator reports its children’s time with its own, so theirs is
 /// taken off (never below zero), while a batch-mode one reports its own already, as every operator does when the plan
 /// says `ExclusiveProfileTimeActive`. A node’s properties start with “Alias” (its object’s) and, in an actual plan,
@@ -25,6 +25,7 @@ import Foundation
 /// to optimizing, warnings, missing indexes and cost share, which the view shows from them. Parsing is lenient: unknown
 /// elements, attributes and operators are kept as properties and never fail the plan.
 struct SQLServerShowplanReader {
+    /// An element of a showplan document.
     typealias Element = SQLServerPlanXML.Element
 
     private var statements: [RelationalPlanStatement] = []
@@ -165,7 +166,7 @@ struct SQLServerShowplanReader {
         if let hint = element["QueryStoreStatementHintText"] { add("Query Store Hint", "Query Store gives the statement a hint: \(hint).") }
         if queryPlan?.flag("UsePlan") == true { add("Forced Plan", "The plan was forced (USE PLAN, or forced by Query Store).") }
         if element.child("Dispatcher") != nil || queryPlan?["QueryVariantID"] != nil {
-            add("Plan Variants", "The plan is one of the variants SQL Server chooses from by the parameters' values.")
+            add("Plan Variants", "The plan is one of the variants SQL Server chooses from by the parameters’ values.")
         }
         if element.flag("SecurityPolicyApplied") == true { add("Security Policy", "A row-level security policy filters the statement’s rows.") }
         if element.flag("BatchModeOnRowStoreUsed") == true { add("Batch Mode", "Operators run in batch mode on rowstore tables.") }
@@ -254,7 +255,7 @@ struct SQLServerShowplanReader {
     private static let commonChildren: Set<String> = ["OutputList", "Warnings", "MemoryFractions", "RunTimeInformation", "RunTimePartitionSummary",
                                                       "InternalInfo"]
 
-    /// An operator and its inputs, with its inclusive elapsed and CPU time (its own and its inputs'), which its parent
+    /// An operator and its inputs, with its inclusive elapsed and CPU time (its own and its inputs’), which its parent
     /// takes off its own in row mode.
     private mutating func build(_ relOp: Element, statementCost: Double?, exclusiveTimes: Bool) -> (node: RelationalPlanNode, elapsed: Double?, cpu: Double?) {
         let operation = relOp.children.first { !Self.commonChildren.contains($0.name) }
@@ -306,7 +307,7 @@ struct SQLServerShowplanReader {
             node.actualRows = runTime.rows / executions
             node.actualRowsRead = runTime.rowsRead.map { $0 / executions }
             node.actualLogicalReads = runTime.logicalReads
-            // Row mode reports the inputs' time with the operator’s own; batch mode (or an exclusive plan) its own alone.
+            // Row mode reports the inputs’ time with the operator’s own; batch mode (or an exclusive plan) its own alone.
             let ownReported = exclusiveTimes || node.executionMode == "Batch"
             if let reported = runTime.elapsed {
                 node.actualTimeMs = ownReported ? reported : max(0, reported - (childElapsed ?? 0))

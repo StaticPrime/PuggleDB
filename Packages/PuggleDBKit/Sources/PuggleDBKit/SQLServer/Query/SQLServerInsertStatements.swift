@@ -1,13 +1,14 @@
 import Foundation
 
 /// Rows written as T-SQL INSERTs, for copying and exports: one statement per group of rows, with a multi-row VALUES of at
-/// most 1,000 rows (the most a VALUES list takes). Values are literals of their columns' types: numbers, `bit` and
+/// most 1,000 rows (the most a VALUES list takes). Values are literals of their columns’ types: numbers, `bit` and
 /// binary values bare, `datetime` in its `YYYY-MM-DDThh:mm:ss` form, everything else `N'…'`. Row version columns are
 /// left out, since the server writes them.
 enum SQLServerInsertStatements {
     /// The most rows one VALUES list takes.
     static let maximumRows = 1000
 
+    /// The INSERTs for `rows`, at most `rowsPerStatement` (and 1,000) to a statement.
     static func statements(into table: RelationalObjectRef, columns: [RelationalColumn], rows: [RelationalRow], rowsPerStatement: Int) -> [String] {
         guard !rows.isEmpty else { return [] }
         let name = SQLServerQueryText.qualified(table)
