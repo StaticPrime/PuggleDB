@@ -241,8 +241,10 @@ extension TaskDefinition.Job {
         case .redisExport, .redisCopy: .keys
         case .redisImport(let task): task.format == .commands ? .commands : .keys
         case .redisUpload: .commands
-        case .relationalScript, .sqlServerBackup, .sqlServerRestore, .sqlServerMaintenance: .statements
-        case .relationalExport, .relationalImport, .relationalCopy, .relationalDump: .rows
+        case .relationalScript: .batches
+        case .sqlServerBackup, .sqlServerRestore, .sqlServerMaintenance: .statements
+        case .relationalExport, .relationalImport, .relationalCopy: .rows
+        case .relationalDump: .objects
         case .export, .importData, .copy, .restore, .script, .compare: .documents
         }
     }
