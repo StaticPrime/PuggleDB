@@ -194,7 +194,9 @@ final class TDSCodePage: Sendable {
                 singles[byte] = 0
                 continue
             }
-            if let units = Self.decode([UInt8(byte)], encoding: encoding), units.count == 1, units[0] != Self.replacement {
+            if let unit = Self.singleByteOverrides[number]?[UInt8(byte)] {
+                singles[byte] = unit
+            } else if let units = Self.decode([UInt8(byte)], encoding: encoding), units.count == 1, units[0] != Self.replacement {
                 singles[byte] = units[0]
             } else if !doubleByte, byte <= 0x9F {
                 // The C1 bytes a page leaves out read as the C1 controls, as SQL Server reads cp1252’s.
@@ -211,9 +213,11 @@ final class TDSCodePage: Sendable {
             pairs = [UInt16](repeating: 0, count: 128 * 256)
             for lead in 0x81...0xFE where leads[lead] {
                 for trail in 0x40...0xFE where trails[trail] {
-                    guard let units = Self.decode([UInt8(lead), UInt8(trail)], encoding: encoding), !units.isEmpty,
-                          !units.contains(Self.replacement) else { continue }
+                    guard let decoded = Self.decode([UInt8(lead), UInt8(trail)], encoding: encoding), !decoded.isEmpty,
+                          !decoded.contains(Self.replacement) else { continue }
                     let index = (lead - 0x80) * 256 + trail
+                    // The system adds private-use hints (U+F860–U+F87F) to a few characters; SQL Server doesn’t.
+                    let units = decoded.count > 1 ? decoded.filter { !(0xF860...0xF87F).contains($0) } : decoded
                     if units.count == 1, units[0] != 0xFFFF {
                         pairs[index] = units[0]
                     } else {
@@ -222,11 +226,24 @@ final class TDSCodePage: Sendable {
                     }
                 }
             }
-            // The first pair for a character wins, as the system’s own encoder prefers the standard rows.
-            for lead in (0x81...0xFE).reversed() where leads[lead] {
-                for trail in (0x40...0xFE).reversed() where trails[trail] {
-                    let unit = pairs[(lead - 0x80) * 256 + trail]
-                    if unit != 0, unit != 0xFFFF { encodings[UInt32(unit)] = UInt16(lead << 8 | trail) }
+            for (lead, first, last, start) in Self.pairOverrides[number] ?? [] {
+                var unit = start
+                for trail in first...last where trails[trail] {
+                    let index = (lead - 0x80) * 256 + trail
+                    pairs[index] = unit
+                    extras[UInt16(lead << 8 | trail)] = nil
+                    if start != 0 { unit += 1 }
+                }
+            }
+            // The first pair for a character wins, but SQL Server never writes cp932’s NEC-selected IBM rows (0xED, 0xEE)
+            // when the character is elsewhere too, so those rows go first and are overwritten.
+            let avoided: Set<Int> = number == 932 ? [0xED, 0xEE] : []
+            for preferred in [false, true] {
+                for lead in (0x81...0xFE).reversed() where leads[lead] && avoided.contains(lead) != preferred {
+                    for trail in (0x40...0xFE).reversed() where trails[trail] {
+                        let unit = pairs[(lead - 0x80) * 256 + trail]
+                        if unit != 0, unit != 0xFFFF { encodings[UInt32(unit)] = UInt16(lead << 8 | trail) }
+                    }
                 }
             }
         }
@@ -237,6 +254,51 @@ final class TDSCodePage: Sendable {
         self.extras = extras
         self.encodings = encodings
     }
+
+    /// Single bytes SQL Server reads differently from the system’s converters (its tables are Windows’ own, with a
+    /// private-use character for each byte a page leaves out), read from SQL Server 2022 byte by byte.
+    private static let singleByteOverrides: [Int: [UInt8: UInt16]] = [
+        874: [0xDB: 0xF8C1, 0xDC: 0xF8C2, 0xDD: 0xF8C3, 0xDE: 0xF8C4, 0xFC: 0xF8C5, 0xFD: 0xF8C6, 0xFE: 0xF8C7, 0xFF: 0xF8C8],
+        932: [0x80: 0x0080, 0xA0: 0xF8F0, 0xFD: 0xF8F1, 0xFE: 0xF8F2, 0xFF: 0xF8F3],
+        936: [0x80: 0x20AC, 0xFF: 0xF8F5],
+        949: [0x80: 0x0080, 0xFF: 0xF8F7],
+        950: [0x80: 0x0080, 0xFF: 0xF8F8],
+        1253: [0xAA: 0xF8F9, 0xD2: 0xF8FA, 0xFF: 0xF8FB],
+        1255: [0xCA: 0x05BA, 0xD9: 0xF88D, 0xDA: 0xF88E, 0xDB: 0xF88F, 0xDC: 0xF890, 0xDD: 0xF891, 0xDE: 0xF892, 0xDF: 0xF893, 0xFB: 0xF894,
+               0xFC: 0xF895, 0xFF: 0xF896],
+        1256: [0x8A: 0x0679, 0x8F: 0x0688, 0x98: 0x06A9, 0x9A: 0x0691, 0x9F: 0x06BA, 0xAA: 0x06BE, 0xC0: 0x06C1, 0xFF: 0x06D2],
+        1257: [0xA1: 0xF8FC, 0xA5: 0xF8FD],
+    ]
+
+    /// Runs of two-byte characters SQL Server reads differently from the system’s converters, read from SQL Server 2022
+    /// pair by pair: (lead byte, first trail, last trail, first character), the characters counting up over the page’s
+    /// trail bytes from the first; a first character of 0 means the pairs aren’t defined. They’re the user-defined
+    /// areas, which Windows maps to private-use characters, a few characters Windows maps its own way, and cp932 rows
+    /// only the system’s converter fills.
+    private static let pairOverrides: [Int: [(Int, Int, Int, UInt16)]] = [
+        932: [(0x85, 0x40, 0x53, 0), (0x85, 0x5E, 0x71, 0), (0x85, 0x7C, 0x85, 0), (0x85, 0x92, 0x9A, 0), (0x85, 0x9F, 0xAA, 0), (0x85, 0xB3, 0xBE, 0),
+              (0x85, 0xDB, 0xF4, 0), (0x86, 0x40, 0x44, 0), (0x86, 0x46, 0x4A, 0), (0x86, 0x4C, 0x5C, 0), (0x86, 0x9B, 0x9D, 0), (0x86, 0x9F, 0xA6, 0),
+              (0x86, 0xB3, 0xB5, 0), (0x86, 0xC7, 0xCD, 0), (0x86, 0xCF, 0xD2, 0), (0x87, 0x9E, 0xB5, 0), (0x87, 0xBD, 0xC1, 0), (0x87, 0xE5, 0xE8, 0),
+              (0x87, 0xFA, 0xFA, 0), (0x88, 0x40, 0x42, 0), (0x88, 0x54, 0x55, 0), (0x88, 0x68, 0x68, 0), (0x88, 0x6A, 0x6D, 0), (0xEB, 0x51, 0x51, 0),
+              (0xEB, 0x5C, 0x5C, 0), (0xEB, 0x64, 0x64, 0), (0xEB, 0x69, 0x6C, 0), (0xEB, 0x6F, 0x7A, 0)],
+        936: [(0xA1, 0x40, 0xA0, 0xE4C6), (0xA2, 0x40, 0xA0, 0xE526), (0xA2, 0xE3, 0xE3, 0xE76C), (0xA3, 0x40, 0x9F, 0xE586), (0xA4, 0x40, 0xA0, 0xE5E6),
+              (0xA5, 0x40, 0xA0, 0xE646), (0xA6, 0x40, 0xA0, 0xE6A6), (0xA7, 0x40, 0xA0, 0xE706), (0xA8, 0xBC, 0xBC, 0xE7C7), (0xA8, 0xBF, 0xBF, 0xE7C8),
+              (0xAA, 0xA1, 0xFE, 0xE000), (0xAB, 0xA1, 0xFE, 0xE05E), (0xAC, 0xA1, 0xFE, 0xE0BC), (0xAD, 0xA1, 0xFE, 0xE11A), (0xAE, 0xA1, 0xFE, 0xE178),
+              (0xAF, 0xA1, 0xFE, 0xE1D6), (0xF8, 0xA1, 0xFE, 0xE234), (0xF9, 0xA1, 0xFE, 0xE292), (0xFA, 0xA1, 0xFE, 0xE2F0), (0xFB, 0xA1, 0xFE, 0xE34E),
+              (0xFC, 0xA1, 0xFE, 0xE3AC), (0xFD, 0xA1, 0xFE, 0xE40A), (0xFE, 0x50, 0xA0, 0xE815), (0xFE, 0xA1, 0xFE, 0xE468)],
+        949: [(0xA2, 0xE6, 0xE6, 0x20AC), (0xA2, 0xE7, 0xE7, 0x00AE), (0xFE, 0xA1, 0xFE, 0xE05E)],
+        950: [(0x81, 0x40, 0xFE, 0xEEB8), (0x82, 0x40, 0xFE, 0xEF55), (0x83, 0x40, 0xFE, 0xEFF2), (0x84, 0x40, 0xFE, 0xF08F), (0x85, 0x40, 0xFE, 0xF12C),
+              (0x86, 0x40, 0xFE, 0xF1C9), (0x87, 0x40, 0xFE, 0xF266), (0x88, 0x40, 0xFE, 0xF303), (0x89, 0x40, 0xFE, 0xF3A0), (0x8A, 0x40, 0xFE, 0xF43D),
+              (0x8B, 0x40, 0xFE, 0xF4DA), (0x8C, 0x40, 0xFE, 0xF577), (0x8D, 0x40, 0xFE, 0xF614), (0x8E, 0x40, 0xFE, 0xE311), (0x8F, 0x40, 0xFE, 0xE3AE),
+              (0x90, 0x40, 0xFE, 0xE44B), (0x91, 0x40, 0xFE, 0xE4E8), (0x92, 0x40, 0xFE, 0xE585), (0x93, 0x40, 0xFE, 0xE622), (0x94, 0x40, 0xFE, 0xE6BF),
+              (0x95, 0x40, 0xFE, 0xE75C), (0x96, 0x40, 0xFE, 0xE7F9), (0x97, 0x40, 0xFE, 0xE896), (0x98, 0x40, 0xFE, 0xE933), (0x99, 0x40, 0xFE, 0xE9D0),
+              (0x9A, 0x40, 0xFE, 0xEA6D), (0x9B, 0x40, 0xFE, 0xEB0A), (0x9C, 0x40, 0xFE, 0xEBA7), (0x9D, 0x40, 0xFE, 0xEC44), (0x9E, 0x40, 0xFE, 0xECE1),
+              (0x9F, 0x40, 0xFE, 0xED7E), (0xA0, 0x40, 0xFE, 0xEE1B), (0xA1, 0xF3, 0xF3, 0x2299), (0xA2, 0xCC, 0xCC, 0x5341), (0xA2, 0xCE, 0xCE, 0x5345),
+              (0xA3, 0xE1, 0xE1, 0x20AC), (0xC6, 0xA1, 0xFE, 0xF6B1), (0xC7, 0x40, 0xFE, 0xF70F), (0xC8, 0x40, 0xFE, 0xF7AC), (0xF9, 0xE9, 0xE9, 0x255E),
+              (0xF9, 0xEA, 0xEA, 0x256A), (0xF9, 0xEB, 0xEB, 0x2561), (0xF9, 0xF9, 0xF9, 0x2550), (0xF9, 0xFA, 0xFB, 0x256D), (0xF9, 0xFC, 0xFC, 0x2570),
+              (0xF9, 0xFD, 0xFD, 0x256F), (0xFA, 0x40, 0xFE, 0xE000), (0xFB, 0x40, 0xFE, 0xE09D), (0xFC, 0x40, 0xFE, 0xE13A), (0xFD, 0x40, 0xFE, 0xE1D7),
+              (0xFE, 0x40, 0xFE, 0xE274)],
+    ]
 
     /// The UTF-16 units the system’s converter makes of `bytes`, or nil when it refuses them.
     private static func decode(_ bytes: [UInt8], encoding: CFStringEncoding) -> [UInt16]? {
@@ -293,22 +355,46 @@ final class TDSCodePage: Sendable {
 
     // MARK: Encoding
 
-    /// The page’s bytes for `text`. A character the page lacks is written decomposed when every part of it is there;
-    /// otherwise this throws a sentence naming it.
+    /// The page’s bytes for `text`. A character the page lacks is written composed or decomposed, as far as the page has
+    /// the parts (Vietnamese `ế` in 1258 is `ê` and a combining acute); otherwise this throws a sentence naming it.
     func encode(_ text: String) throws -> [UInt8] {
         var output: [UInt8] = []
         output.reserveCapacity(text.utf8.count)
         for character in text {
             var bytes: [UInt8] = []
-            let text = String(character)
-            if append(character.unicodeScalars, to: &bytes) || append(text.precomposedStringWithCanonicalMapping.unicodeScalars, to: &bytes)
-                || append(text.decomposedStringWithCanonicalMapping.unicodeScalars, to: &bytes) {
+            if append(character.unicodeScalars, to: &bytes) || append(String(character).precomposedStringWithCanonicalMapping.unicodeScalars, to: &bytes)
+                || append(composedAsFarAsThePageGoes(character), to: &bytes) {
                 output += bytes
             } else {
                 throw SQLServerValueError("“\(character)” can’t be written in code page \(number), the column’s collation; use nvarchar, or a collation that has it.")
             }
         }
         return output
+    }
+
+    /// A character decomposed, then its marks composed back into its base letter while the page has the result: the
+    /// base the page holds and the marks it holds as combining characters.
+    private func composedAsFarAsThePageGoes(_ character: Character) -> [Unicode.Scalar] {
+        let scalars = Array(String(character).decomposedStringWithCanonicalMapping.unicodeScalars)
+        guard var base = scalars.first else { return [] }
+        var marks = Array(scalars.dropFirst())
+        var composedOne = true
+        while composedOne {
+            composedOne = false
+            for (index, mark) in marks.enumerated() {
+                var pair = String.UnicodeScalarView()
+                pair.append(base)
+                pair.append(mark)
+                let composed = String(pair).precomposedStringWithCanonicalMapping.unicodeScalars
+                if composed.count == 1, let scalar = composed.first, encodings[scalar.value] != nil {
+                    base = scalar
+                    marks.remove(at: index)
+                    composedOne = true
+                    break
+                }
+            }
+        }
+        return [base] + marks
     }
 
     /// Appends the bytes for `scalars`, or returns false when one of them isn’t in the page.
