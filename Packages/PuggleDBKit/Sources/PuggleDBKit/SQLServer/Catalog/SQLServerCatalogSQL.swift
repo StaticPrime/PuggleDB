@@ -434,37 +434,36 @@ enum SQLServerCatalogSQL {
     // MARK: Definitions
 
     /// A module’s text (`@name` names it), with what else writes it out: whether it’s encrypted, and a CLR module’s
-    /// assembly, class and method.
-    static let module = """
-        SELECT o.object_id, RTRIM(o.type) AS type, s.name AS schema_name, o.name, m.definition,
-               CAST(CASE WHEN m.object_id IS NOT NULL AND m.definition IS NULL THEN 1 ELSE 0 END AS bit) AS is_encrypted,
-               a.name AS assembly_name, am.assembly_class, am.assembly_method, OBJECT_SCHEMA_NAME(o.parent_object_id) AS parent_schema,
-               OBJECT_NAME(o.parent_object_id) AS parent_name
-        FROM sys.all_objects AS o
-        JOIN sys.schemas AS s ON s.schema_id = o.schema_id
-        LEFT JOIN sys.all_sql_modules AS m ON m.object_id = o.object_id
-        LEFT JOIN sys.assembly_modules AS am ON am.object_id = o.object_id
-        LEFT JOIN sys.assemblies AS a ON a.assembly_id = am.assembly_id
-        WHERE o.object_id = OBJECT_ID(@name)
-        """
+    /// assembly, class and method (Azure SQL Database runs no CLR, so it isn’t asked).
+    static func module(isAzureSQLDatabase: Bool) -> String {
+        let clr = isAzureSQLDatabase
+            ? ("CAST(NULL AS sysname) AS assembly_name, CAST(NULL AS nvarchar(4000)) AS assembly_class, CAST(NULL AS nvarchar(4000)) AS assembly_method", "")
+            : ("a.name AS assembly_name, am.assembly_class, am.assembly_method",
+               "\nLEFT JOIN sys.assembly_modules AS am ON am.object_id = o.object_id\nLEFT JOIN sys.assemblies AS a ON a.assembly_id = am.assembly_id")
+        return """
+            SELECT o.object_id, RTRIM(o.type) AS type, s.name AS schema_name, o.name, m.definition,
+                   CAST(CASE WHEN m.object_id IS NOT NULL AND m.definition IS NULL THEN 1 ELSE 0 END AS bit) AS is_encrypted,
+                   \(clr.0), OBJECT_SCHEMA_NAME(o.parent_object_id) AS parent_schema, OBJECT_NAME(o.parent_object_id) AS parent_name
+            FROM sys.all_objects AS o
+            JOIN sys.schemas AS s ON s.schema_id = o.schema_id
+            LEFT JOIN sys.all_sql_modules AS m ON m.object_id = o.object_id\(clr.1)
+            WHERE o.object_id = OBJECT_ID(@name)
+            """
+    }
 
     /// A trigger on a table or view, by its name and its table’s (`@name` names the table, `@trigger` the trigger).
     static let tableTrigger = """
         SELECT tr.object_id, RTRIM(tr.type) AS type, m.definition,
-               CAST(CASE WHEN m.object_id IS NOT NULL AND m.definition IS NULL THEN 1 ELSE 0 END AS bit) AS is_encrypted,
-               a.name AS assembly_name, am.assembly_class, am.assembly_method
+               CAST(CASE WHEN m.object_id IS NOT NULL AND m.definition IS NULL THEN 1 ELSE 0 END AS bit) AS is_encrypted
         FROM sys.triggers AS tr
         LEFT JOIN sys.sql_modules AS m ON m.object_id = tr.object_id
-        LEFT JOIN sys.assembly_modules AS am ON am.object_id = tr.object_id
-        LEFT JOIN sys.assemblies AS a ON a.assembly_id = am.assembly_id
         WHERE tr.parent_class = 1 AND tr.parent_id = OBJECT_ID(@name) AND tr.name = @trigger
         """
 
     /// A database DDL trigger (`@trigger`).
     static let databaseTrigger = """
         SELECT tr.object_id, RTRIM(tr.type) AS type, m.definition,
-               CAST(CASE WHEN m.object_id IS NOT NULL AND m.definition IS NULL THEN 1 ELSE 0 END AS bit) AS is_encrypted,
-               CAST(NULL AS sysname) AS assembly_name, CAST(NULL AS nvarchar(4000)) AS assembly_class, CAST(NULL AS nvarchar(4000)) AS assembly_method
+               CAST(CASE WHEN m.object_id IS NOT NULL AND m.definition IS NULL THEN 1 ELSE 0 END AS bit) AS is_encrypted
         FROM sys.triggers AS tr
         LEFT JOIN sys.sql_modules AS m ON m.object_id = tr.object_id
         WHERE tr.parent_class = 0 AND tr.name = @trigger
@@ -473,8 +472,7 @@ enum SQLServerCatalogSQL {
     /// A server trigger (`@trigger`), read in master.
     static let serverTrigger = """
         SELECT tr.object_id, RTRIM(tr.type) AS type, m.definition,
-               CAST(CASE WHEN m.object_id IS NOT NULL AND m.definition IS NULL THEN 1 ELSE 0 END AS bit) AS is_encrypted,
-               CAST(NULL AS sysname) AS assembly_name, CAST(NULL AS nvarchar(4000)) AS assembly_class, CAST(NULL AS nvarchar(4000)) AS assembly_method
+               CAST(CASE WHEN m.object_id IS NOT NULL AND m.definition IS NULL THEN 1 ELSE 0 END AS bit) AS is_encrypted
         FROM sys.server_triggers AS tr
         LEFT JOIN sys.server_sql_modules AS m ON m.object_id = tr.object_id
         WHERE tr.name = @trigger

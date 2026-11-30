@@ -273,6 +273,17 @@ struct SQLServerCatalogReaderTests {
         #expect(SQLServerCatalogSQL.columns(filter: "1 = 1", features: .sql2025).contains("c.vector_dimensions"))
     }
 
+    @Test("Azure SQL Database is never asked for what it doesn’t have: the distribution database flag, CLR modules or server state: catches every definition failing there")
+    func azureQueries() async {
+        #expect(!SQLServerCatalogSQL.module(isAzureSQLDatabase: true).contains("sys.assembly_modules"))
+        #expect(SQLServerCatalogSQL.module(isAzureSQLDatabase: false).contains("sys.assembly_modules"))
+        let azure = await SQLServerExplorerTree(server: .azure).context(CatalogFake.session(features: .azure, rules: []))
+        #expect(!SQLServerExplorerTree.databasesSQL(azure, conditions: []).contains("is_distributor"))
+        #expect(!SQLServerExplorerTree.databasesSQL(azure, conditions: []).contains("HAS_DBACCESS"))
+        let local = await SQLServerExplorerTree(server: .sql2022).context(CatalogFake.session(rules: []))
+        #expect(SQLServerExplorerTree.databasesSQL(local, conditions: []).contains("d.is_distributor = 1"))
+    }
+
     @Test("Features are probed once per session and read back as the server said, and a probe the server refuses gives the baseline instead of failing: catches a probe on every expansion")
     func featureProbe() async throws {
         let session = CatalogFake.session(features: .sql2025, rules: [])

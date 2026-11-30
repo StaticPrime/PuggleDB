@@ -82,7 +82,9 @@ extension SQLServerCatalogReader {
     /// A view’s, procedure’s, function’s, rule’s or default’s text, with its current name when it was renamed; a CLR
     /// module’s CREATE … EXTERNAL NAME statement.
     func moduleDefinition(_ ref: RelationalObjectRef, session: any RelationalSession) async throws -> String {
-        guard let row = try await session.query(SQLServerCatalogSQL.module, parameters: [SQLServerCatalogText.objectName(ref)], in: ref.database)
+        let features = await SQLServerCatalogFeatures.of(session, in: ref.database)
+        let sql = SQLServerCatalogSQL.module(isAzureSQLDatabase: isAzureSQLDatabase(features, session: session))
+        guard let row = try await session.query(sql, parameters: [SQLServerCatalogText.objectName(ref)], in: ref.database)
             .catalogRows.first else { throw SQLServerCatalogErrors.missing("“\(ref.displayName)”") }
         if row.bool("is_encrypted") { throw Self.encrypted(ref.displayName) }
         if let text = row.optional("definition") { return SQLServerModuleHeader.definition(text, renamedTo: ref) }

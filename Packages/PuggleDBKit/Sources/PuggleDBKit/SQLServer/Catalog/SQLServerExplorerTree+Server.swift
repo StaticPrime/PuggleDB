@@ -102,7 +102,7 @@ extension SQLServerExplorerTree {
             SELECT d.database_id, d.name, d.state, d.state_desc, d.user_access, d.user_access_desc, d.is_read_only, d.is_in_standby, d.collation_name,
                    d.compatibility_level, d.recovery_model_desc, d.create_date, SUSER_SNAME(d.owner_sid) AS owner, d.source_database_id, \(ledger),
                    \(access) AS has_access,
-                   CAST(CASE WHEN d.name IN (N'master', N'model', N'msdb', N'tempdb') OR d.is_distributor = 1 THEN 1 ELSE 0 END AS bit) AS is_system
+                   CAST(CASE WHEN d.name IN (N'master', N'model', N'msdb', N'tempdb')\(context.isAzureSQLDatabase ? "" : " OR d.is_distributor = 1") THEN 1 ELSE 0 END AS bit) AS is_system
             FROM sys.databases AS d\(conditions.isEmpty ? "" : " WHERE " + conditions.joined(separator: " AND "))
             ORDER BY d.name;
             \(replicas)
