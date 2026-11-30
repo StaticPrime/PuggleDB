@@ -429,7 +429,7 @@ public enum SQLServerSecurity {
         case .url(let path, _):
             pattern = path
         case .applicationLog, .securityLog:
-            throw DatabaseError.configuration(message: "\(audit.name) writes to a Windows event log, which T-SQL can’t read; open it in Event Viewer on the server.")
+            throw DatabaseError.configuration(message: "\(audit.name) writes to a Windows event log, which T-SQL can’t read; read it on the server itself.")
         case .externalMonitor:
             throw DatabaseError.configuration(message: "\(audit.name) writes to Azure Monitor, which T-SQL can’t read.")
         }
