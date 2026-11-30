@@ -215,17 +215,19 @@ extension TDSTypeInfo {
     /// as in a declaration (`varchar` is `varchar(1)`, `decimal` is `decimal(18,0)`, `time` is `time(7)`). Nil for a
     /// name that isn’t one of SQL Server’s types (a user’s type or alias) or has arguments out of range.
     public init?(sqlTypeName name: String, collation: SQLServerCollation? = nil) {
-        var text = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !text.isEmpty else { return nil }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var text = trimmed
+        // The arguments keep their case: an XML schema collection’s name is in them.
         var arguments: [String] = []
-        if let open = text.firstIndex(of: "(") {
-            guard text.hasSuffix(")") else { return nil }
-            arguments = text[text.index(after: open)..<text.index(before: text.endIndex)].split(separator: ",").map {
+        if let open = trimmed.firstIndex(of: "(") {
+            guard trimmed.hasSuffix(")") else { return nil }
+            arguments = trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)].split(separator: ",").map {
                 $0.trimmingCharacters(in: .whitespaces)
             }
-            text = String(text[..<open]).trimmingCharacters(in: .whitespaces)
+            text = String(trimmed[..<open]).trimmingCharacters(in: .whitespaces)
         }
-        text = text.replacingOccurrences(of: "[", with: "").replacingOccurrences(of: "]", with: "")
+        text = text.lowercased().replacingOccurrences(of: "[", with: "").replacingOccurrences(of: "]", with: "")
         if text.hasPrefix("sys.") { text.removeFirst(4) }
         text = text.split(separator: " ").joined(separator: " ")
         let synonyms = [
@@ -242,7 +244,7 @@ extension TDSTypeInfo {
         }
         func length(maximum: Int) -> Int?? {
             guard let first = arguments.first else { return .some(1) }
-            if first == "max" { return .some(nil) }
+            if first.lowercased() == "max" { return .some(nil) }
             guard let number = Int(first), (1...maximum).contains(number) else { return nil }
             return .some(number)
         }
@@ -301,7 +303,7 @@ extension TDSTypeInfo {
         case "xml":
             var info = TDSTypeInfo.xml
             if let collection = arguments.first?.split(separator: " ").last {
-                let parts = collection.split(separator: ".").map(String.init)
+                let parts = collection.replacingOccurrences(of: "[", with: "").replacingOccurrences(of: "]", with: "").split(separator: ".").map(String.init)
                 info.xmlSchema = XMLSchema(database: "", owningSchema: parts.count > 1 ? parts[parts.count - 2] : "", collection: parts.last ?? "")
             }
             self = info
@@ -309,8 +311,9 @@ extension TDSTypeInfo {
         case "json": self = .json
         case "vector":
             guard let first = arguments.first, let dimensions = Int(first) else { return nil }
-            let float16 = arguments.count > 1 && arguments[1] == "float16"
-            guard arguments.count == 1 || ["float16", "float32"].contains(arguments[1]), (1...(float16 ? 3_996 : 1_998)).contains(dimensions) else { return nil }
+            let elementType = arguments.count > 1 ? arguments[1].lowercased() : "float32"
+            let float16 = elementType == "float16"
+            guard ["float16", "float32"].contains(elementType), (1...(float16 ? 3_996 : 1_998)).contains(dimensions) else { return nil }
             self = .vector(dimensions, float16: float16)
         case "geometry": self = .geometry
         case "geography": self = .geography

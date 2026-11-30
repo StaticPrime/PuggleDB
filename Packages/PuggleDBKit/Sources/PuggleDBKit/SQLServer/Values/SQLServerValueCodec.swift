@@ -48,11 +48,9 @@ public enum SQLServerValueCodec {
         switch category {
         case .boolean: return .bit
         case .integer:
-            if let text, case .failure = TDSNumbers.integer(text, size: 8) {
-                return RelationalDecimalText(text).map { decimalType(for: $0) } ?? .bigint
-            }
+            if let text, case .failure = TDSNumbers.integer(text, size: 8), RelationalDecimalText(text) != nil { return decimalType(for: text) }
             return .bigint
-        case .decimal: return text.flatMap { RelationalDecimalText($0) }.map { decimalType(for: $0) } ?? .decimal(38, 0)
+        case .decimal: return text.map(decimalType(for:)) ?? .decimal(38, 0)
         case .floatingPoint: return .float
         case .money: return .money
         case .uuid: return .uniqueidentifier
@@ -68,10 +66,18 @@ public enum SQLServerValueCodec {
         }
     }
 
-    /// `decimal(38, s)` with the scale a number needs (at most 38).
-    private static func decimalType(for number: RelationalDecimalText) -> TDSTypeInfo {
-        let scale = Swift.min(Swift.max(number.digits.count - number.exponent, 0), 38)
-        return .decimal(38, scale)
+    /// `decimal(38, s)` with the scale the text is written with (`1.250` has 3), as far as 38 digits allow.
+    private static func decimalType(for text: String) -> TDSTypeInfo {
+        guard let number = RelationalDecimalText(text), number.kind == .finite else { return .decimal(38, 0) }
+        var mantissa = Substring(text.trimmingCharacters(in: .whitespaces))
+        var exponent = 0
+        if let marker = mantissa.firstIndex(where: { $0 == "e" || $0 == "E" }) {
+            exponent = Int(mantissa[mantissa.index(after: marker)...]) ?? 0
+            mantissa = mantissa[..<marker]
+        }
+        let written = mantissa.firstIndex(of: ".").map { mantissa.distance(from: $0, to: mantissa.endIndex) - 1 } ?? 0
+        let room = Swift.max(38 - number.integerDigitCount, 0)
+        return .decimal(38, Swift.min(Swift.max(written - exponent, 0), room))
     }
 
     /// The type to send a value as when its column’s type may be known: exactly that type when it is (from its

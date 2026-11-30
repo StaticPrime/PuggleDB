@@ -35,7 +35,11 @@ struct SQLServerValueCodecTests {
     @Test("bit reads as 1 or 0, and text writes as SQL Server reads it: true, false or any whole number: catches 'yes' accepted as a bit")
     func bits() throws {
         #expect(try V.text("01", .bit) == "1" && V.text("00", .bit) == "0" && V.text("01", TDSTypeInfo(type: .bit)) == "1")
-        #expect(try V.wire("true", .bit) == "0101" && V.wire("FALSE", .bit) == "0100" && V.wire(" 2 ", .bit) == "0101" && V.wire("-1", .bit) == "0101")
+        for (text, byte) in [("true", "01"), ("True", "01"), ("TRUE", "01"), ("false", "00"), ("False", "00"), ("FALSE", "00"), ("1", "01"), ("0", "00")] {
+            #expect(try V.wire(text, .bit) == "01" + byte, "\(text)")
+            #expect(try V.wire(text, .bit, for: .bulkLoad) == "01" + byte, "\(text)")
+        }
+        #expect(try V.wire(" 2 ", .bit) == "0101" && V.wire("-1", .bit) == "0101")
         #expect(throws: SQLServerValueError.self) { try V.wire("yes", .bit) }
         #expect(throws: SQLServerValueError.self) { try V.wire("1.5", .bit) }
     }
@@ -174,7 +178,9 @@ struct SQLServerValueCodecTests {
         #expect(try V.roundTrip("2024-05-08T12:35:29.12345678", .datetime2(7)) == "2024-05-08 12:35:29.1234568")
         #expect(try V.roundTrip("2024-05-08", .datetime2(2)) == "2024-05-08 00:00:00.00")
         #expect(try V.roundTrip("2024-05-08 23:59:59.9995", .datetime2(3)) == "2024-05-09 00:00:00.000")
-        #expect(throws: SQLServerValueError.self) { try V.wire("9999-12-31 23:59:59.99999999", .datetime2(7)) }
+        #expect(try V.roundTrip("9999-12-31 23:59:59.99999999", .datetime2(7)) == "9999-12-31 23:59:59.9999999")
+        #expect(try V.roundTrip("2024-05-08 12:00:00.99999996", .datetime2(7)) == "2024-05-08 12:00:00.9999999")
+        #expect(throws: SQLServerValueError.self) { try V.wire("9999-12-31 23:59:59.9995", .datetime2(3)) }
         #expect(throws: SQLServerValueError.self) { try V.wire("2024-02-30", .datetime2(7)) }
     }
 
@@ -246,7 +252,8 @@ struct SQLServerValueCodecTests {
                 #expect(error.localizedDescription == message)
             }
         }
-        #expect(throws: SQLServerValueError.self) { try V.wire("23:59:59.99999999", .time(7)) }
+        #expect(try V.roundTrip("23:59:59.99999999", .time(7)) == "23:59:59.9999999")
+        #expect(throws: SQLServerValueError.self) { try V.wire("23:59:59.9995", .time(3)) }
         #expect(throws: SQLServerValueError.self) { try V.wire("12:00", .date) }
     }
 

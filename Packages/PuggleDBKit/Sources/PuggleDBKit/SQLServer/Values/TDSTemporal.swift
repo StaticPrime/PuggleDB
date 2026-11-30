@@ -249,12 +249,15 @@ enum TDSTemporal {
 
     // MARK: Text to wire values
 
-    /// The units of 10^-scale seconds for a time of day, rounded half up; 86,400 × 10^scale when it rounds up to the
-    /// next midnight.
+    /// The units of 10^-scale seconds for a time of day, rounded as SQL Server reads text: the fraction first to seven
+    /// digits, half up but never past .9999999 (`23:59:59.99999999` stays in its day), then to the scale, half up with
+    /// the carry; 86,400 × 10^scale when that rounds up to the next midnight.
     static func units(of parts: Parts, scale: Int) -> Int64 {
-        let divisor = powersOfTen[9 - scale]
-        var fraction = Int64(parts.nanoseconds) / divisor
-        if Int64(parts.nanoseconds) % divisor * 2 >= divisor { fraction += 1 }
+        var sevenDigits = Int64(parts.nanoseconds) / 100
+        if Int64(parts.nanoseconds) % 100 >= 50 { sevenDigits = Swift.min(sevenDigits + 1, 9_999_999) }
+        let divisor = powersOfTen[7 - scale]
+        var fraction = sevenDigits / divisor
+        if sevenDigits % divisor * 2 >= divisor { fraction += 1 }
         return Int64(parts.hour * 3_600 + parts.minute * 60 + parts.second) * powersOfTen[scale] + fraction
     }
 

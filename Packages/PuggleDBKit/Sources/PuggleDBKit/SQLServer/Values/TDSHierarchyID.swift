@@ -99,7 +99,7 @@ enum TDSHierarchyID {
             let numbers = label.split(separator: ".", omittingEmptySubsequences: false)
             guard !label.isEmpty else { return .failure(problem) }
             for (index, numberText) in numbers.enumerated() {
-                guard let number = Int64(numberText) else { return .failure(problem) }
+                guard !numberText.hasPrefix("+"), let number = Int64(numberText) else { return .failure(problem) }
                 let isLast = index == numbers.count - 1
                 let (stored, overflow) = number.addingReportingOverflow(isLast ? 0 : 1)
                 guard !overflow, let range = ranges.first(where: { $0.low <= stored && stored <= $0.high }) else {
