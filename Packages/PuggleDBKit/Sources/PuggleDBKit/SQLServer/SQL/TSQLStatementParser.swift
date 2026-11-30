@@ -68,7 +68,7 @@ struct TSQLTokenList: Sendable {
         guard let token = token(position) else { return false }
         switch token.kind {
         case .word: return !TSQLVocabulary.reservedKeywords.contains(word(position) ?? "")
-        case .bracketed, .quoted, .sqlcmdVariable: return true
+        case .bracketed, .quoted, .scriptVariable: return true
         default: return false
         }
     }

@@ -30,7 +30,7 @@ public struct SQLServerSnippet: Hashable, Sendable, Identifiable {
         self.body = body
     }
 
-    /// Whether it surrounds the selection (Surround With).
+    /// Whether it wraps the selection rather than going in at the cursor.
     public var surroundsSelection: Bool { body.contains("${SELECTED}") }
 
     /// The text to insert, with its replacement points. Lines after the first get `indentation` (the indentation of the

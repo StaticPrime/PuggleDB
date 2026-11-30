@@ -392,7 +392,7 @@ struct TSQLScriptReader {
                 }
                 // Skip the line break that ends the directive’s line: it was accounted for.
                 cursor = skipLineBreak(in: source, at: cursor)
-            case .sqlcmdVariable:
+            case .scriptVariable:
                 append(source, from: cursor, to: token.range.location)
                 let name = String(decoding: source.units[(token.range.location + 2)..<(token.end - 1)], as: UTF16.self)
                 guard let value = variables[name.lowercased()]?.value else {

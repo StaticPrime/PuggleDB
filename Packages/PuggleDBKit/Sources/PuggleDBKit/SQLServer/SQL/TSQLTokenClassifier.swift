@@ -98,7 +98,7 @@ struct TSQLTokenClassifier {
         case .operator: return .operator
         case .punctuation, .unknown: return .punctuation
         case .comment: return .comment
-        case .sqlcmdVariable, .directive: return .directive
+        case .scriptVariable, .directive: return .directive
         }
     }
 
@@ -171,7 +171,7 @@ struct TSQLTokenClassifier {
         var before = open - 1
         if list.isWord(before, "table") { return true }
         // Back over a dotted name.
-        while before >= 0, list.isName(before) || list.token(before)?.kind == .bracketed || list.token(before)?.kind == .sqlcmdVariable {
+        while before >= 0, list.isName(before) || list.token(before)?.kind == .bracketed || list.token(before)?.kind == .scriptVariable {
             before -= 1
             guard list.isMark(before, ".") else { break }
             before -= 1

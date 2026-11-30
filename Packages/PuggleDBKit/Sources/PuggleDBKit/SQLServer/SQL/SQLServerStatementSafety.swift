@@ -518,7 +518,7 @@ struct TSQLSafetyChecker {
         var parts: [String] = []
         var current = position
         while current < end, let token = list.token(current) {
-            let isPart = token.kind == .bracketed || token.kind == .quoted || token.kind == .sqlcmdVariable
+            let isPart = token.kind == .bracketed || token.kind == .quoted || token.kind == .scriptVariable
                 || (token.kind == .word && !TSQLVocabulary.reservedKeywords.contains(list.word(current) ?? ""))
             guard isPart else { break }
             parts.append(list.source.name(token) ?? list.source.text(of: token))

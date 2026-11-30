@@ -545,7 +545,7 @@ struct TSQLFormatter {
                 // Reserved keywords take a space before `(`: IN (…), VALUES (…), OVER (…); others keep the script’s.
                 if kinds[index] == .keyword, TSQLVocabulary.reservedKeywords.contains(word) { return true }
                 return sourceHasSpace(first, second)
-            case .bracketed, .quoted, .variable, .sqlcmdVariable:
+            case .bracketed, .quoted, .variable, .scriptVariable:
                 return sourceHasSpace(first, second)
             default:
                 return true

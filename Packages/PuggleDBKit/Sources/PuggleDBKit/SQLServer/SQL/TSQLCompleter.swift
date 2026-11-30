@@ -698,7 +698,7 @@ struct TSQLCompleter {
     private func isNamePart(_ position: Int) -> Bool {
         guard let token = list.token(position) else { return false }
         if token.kind == .word { return !TSQLVocabulary.reservedKeywords.contains(list.word(position) ?? "") }
-        return [.bracketed, .quoted, .sqlcmdVariable].contains(token.kind)
+        return [.bracketed, .quoted, .scriptVariable].contains(token.kind)
     }
 
     /// The catalog’s object a dotted name refers to: by schema and name, the default schemas searched for a bare name.

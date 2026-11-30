@@ -40,7 +40,7 @@ struct SQLServerTokenTests {
         let tokens = SyntaxTesting.tokens("SELECT 1\n  GO 2 -- c\n:setvar x \"a -- b\" -- note\n!! ls\nSELECT $(x)")
         #expect(tokens.filter { $0.0 == .directive }.map(\.1) == ["GO 2", ":setvar x \"a -- b\"", "!! ls"])
         #expect(tokens.filter { $0.0 == .comment }.map(\.1) == ["-- c", "-- note"])
-        #expect(tokens.contains { $0.0 == .sqlcmdVariable && $0.1 == "$(x)" })
+        #expect(tokens.contains { $0.0 == .scriptVariable && $0.1 == "$(x)" })
         #expect(!SyntaxTesting.tokens("SELECT 1\nGO", clientCommands: false).contains { $0.0 == .directive })
         let source = TSQLSource(":on error exit")
         #expect(source.tokens.first?.directive == .command(name: "on", arguments: NSRange(location: 4, length: 10)))

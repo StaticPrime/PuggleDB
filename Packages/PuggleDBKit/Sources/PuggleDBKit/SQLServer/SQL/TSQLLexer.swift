@@ -32,7 +32,7 @@ struct TSQLToken: Hashable, Sendable {
         /// `--` to the end of the line, and `/* … */`, which nests.
         case comment
         /// A SQLCMD variable: `$(name)`.
-        case sqlcmdVariable
+        case scriptVariable
         /// A line for PuggleDB rather than the server: `GO [count]`, a SQLCMD command (`:setvar …`, `:r …`), `!! …`.
         case directive
         /// A character T-SQL has no use for here: a lone `$` or `@`, a backslash.
@@ -230,7 +230,7 @@ struct TSQLLexer {
                 count = NSRange(location: position, length: end - position)
                 index = end
             } else if position + 1 < units.count, units[position] == ascii("$"), units[position + 1] == ascii("("),
-                      let close = sqlcmdVariableEnd(at: position) {
+                      let close = scriptVariableEnd(at: position) {
                 count = NSRange(location: position, length: close - position)
                 index = close
             }
@@ -430,9 +430,9 @@ struct TSQLLexer {
     /// `$(name)`, money (`$12.50`), a pseudo-column (`$action`, `$identity`, `$node_id`), or a lone `$`.
     private mutating func dollar() {
         let start = index
-        if peek(1) == ascii("("), let end = sqlcmdVariableEnd(at: index) {
+        if peek(1) == ascii("("), let end = scriptVariableEnd(at: index) {
             index = end
-            emit(.sqlcmdVariable, from: start)
+            emit(.scriptVariable, from: start)
         } else if let next = peek(1), Self.isDigit(next) || (next == ascii(".") && peek(2).map(Self.isDigit) == true) {
             index += 1
             number(from: start)
@@ -447,7 +447,7 @@ struct TSQLLexer {
     }
 
     /// Where a well-formed `$(name)` starting at `position` ends (one past its `)`), or nil when it isn’t one.
-    private func sqlcmdVariableEnd(at position: Int) -> Int? {
+    private func scriptVariableEnd(at position: Int) -> Int? {
         var end = position + 2
         guard end < units.count, Self.isSQLCMDNameStart(units[end]) else { return nil }
         end += 1
