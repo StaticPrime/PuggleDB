@@ -348,6 +348,8 @@ extension SQLServerExplorerTree {
     /// Extended Events sessions: the server’s, or on Azure SQL Database the database’s, badged Running or Stopped.
     func eventSessions(under node: RelationalExplorerNode, _ context: SQLServerExplorerContext) async throws -> [RelationalExplorerNode] {
         let isDatabase = node.database != nil
+        // Only Azure SQL Database has sessions of a database’s own.
+        guard !isDatabase || context.features.databaseEventSessions else { return [] }
         let sql = isDatabase
             ? """
               SELECT s.event_session_id AS id, s.name FROM sys.database_event_sessions AS s ORDER BY s.name;

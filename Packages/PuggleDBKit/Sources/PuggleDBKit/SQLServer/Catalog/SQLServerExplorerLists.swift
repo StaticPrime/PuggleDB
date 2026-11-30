@@ -242,15 +242,15 @@ extension SQLServerExplorerTree {
             return SQLServerExplorerList(item: .externalFileFormat, what: "the external file formats",
                                          select: "SELECT ff.file_format_id AS id, ff.name, ff.format_type AS detail FROM sys.external_file_formats AS ff",
                                          order: "ff.name", nameColumn: "ff.name", scriptable: true)
-        case .externalLanguages:
+        case .externalLanguages where context.features.externalLanguages:
             return SQLServerExplorerList(item: .externalLanguage, what: "the external languages",
                                          select: "SELECT el.external_language_id AS id, el.language AS name FROM sys.external_languages AS el",
                                          order: "el.language", nameColumn: "el.language", scriptable: true)
-        case .externalLibraries:
+        case .externalLibraries where context.features.externalLibraries:
             return SQLServerExplorerList(item: .externalLibrary, what: "the external libraries",
                                          select: "SELECT el.external_library_id AS id, el.name, el.language AS detail FROM sys.external_libraries AS el",
                                          order: "el.name", nameColumn: "el.name", scriptable: true)
-        case .externalModels:
+        case .externalModels where context.features.externalModels:
             return SQLServerExplorerList(item: .externalModel, what: "the external models", select: "SELECT em.name FROM sys.external_models AS em",
                                          order: "em.name", nameColumn: "em.name", scriptable: true)
         case .databaseTriggers:

@@ -195,13 +195,16 @@ extension SQLServerExplorerTree {
         if counting {
             let subfolders: [(String, TableBucket)] = [("system_count", .system), ("filetable_count", .fileTable), ("external_count", .external),
                                                        ("graph_count", .graph), ("dropped_count", .dropped)]
-            let counts = subfolders.map { "SUM(CASE WHEN \(Self.condition($0.1, features: features)) THEN 1 ELSE 0 END) AS \($0.0)" }.joined(separator: ", ")
+            // The conditions hold subqueries, which an aggregate can’t take: each table’s flags are worked out first.
+            let flags = subfolders.map { "CASE WHEN \(Self.condition($0.1, features: features)) THEN 1 ELSE 0 END AS \($0.0)" }.joined(separator: ",\n       ")
+            let sums = subfolders.map { "SUM(x.\($0.0)) AS \($0.0)" }.joined(separator: ", ")
             sql = """
-                SELECT \(counts)
-                FROM sys.objects AS o
-                JOIN sys.schemas AS s ON s.schema_id = o.schema_id
-                LEFT JOIN sys.tables AS t ON t.object_id = o.object_id
-                WHERE o.type IN ('U', 'ET')\(groupConditions.isEmpty ? "" : " AND " + groupConditions.joined(separator: " AND "));
+                SELECT \(sums)
+                FROM (SELECT \(flags)
+                      FROM sys.objects AS o
+                      JOIN sys.schemas AS s ON s.schema_id = o.schema_id
+                      LEFT JOIN sys.tables AS t ON t.object_id = o.object_id
+                      WHERE o.type IN ('U', 'ET')\(groupConditions.isEmpty ? "" : " AND " + groupConditions.joined(separator: " AND "))) AS x;
                 \(sql);
                 """
         }
