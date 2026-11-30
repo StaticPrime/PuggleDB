@@ -11,6 +11,7 @@ public struct SQLServerScriptOrder: Hashable, Sendable {
     /// “archive.dbo.sales” in another database.").
     public var notes: [String]
 
+    /// An order of targets, and notes about them.
     public init(targets: [RelationalDefinitionTarget] = [], notes: [String] = []) {
         self.targets = targets
         self.notes = notes

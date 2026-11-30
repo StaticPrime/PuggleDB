@@ -36,13 +36,17 @@ public struct SQLServerScriptableObject: Hashable, Sendable, Identifiable {
         }
     }
 
+    /// What a script takes for it.
     public var target: RelationalDefinitionTarget
+    /// The group it’s listed under.
     public var group: Group
     /// "dbo.Orders", or a name alone for objects outside schemas.
     public var displayName: String
 
+    /// Its group and name, unique in a database.
     public var id: String { group.rawValue + "\u{0}" + displayName }
 
+    /// An object for the chooser.
     public init(target: RelationalDefinitionTarget, group: Group, displayName: String) {
         self.target = target
         self.group = group

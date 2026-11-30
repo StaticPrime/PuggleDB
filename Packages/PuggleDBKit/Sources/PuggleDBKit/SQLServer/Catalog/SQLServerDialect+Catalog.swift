@@ -66,6 +66,7 @@ extension SQLServerDialect {
         SQLServerDDLStatements.setComment(text, on: target)
     }
 
+    /// CREATE SCHEMA, AUTHORIZATION the owner when one is named.
     public func createSchema(_ name: String, owner: String) -> [String] {
         SQLServerDDLStatements.createSchema(name, owner: owner)
     }
@@ -84,15 +85,18 @@ extension SQLServerDialect {
 
     // MARK: Scripting
 
+    /// The kinds of script a target offers, CREATE OR ALTER where the server has it.
     public func scriptKinds(for target: RelationalDefinitionTarget) -> [RelationalScriptKind] {
         SQLServerScripting.scriptKinds(for: target, server: server)
     }
 
+    /// Script As: one kind of script for one target, read from the server as it is now.
     public func script(_ kind: RelationalScriptKind, for target: RelationalDefinitionTarget, options: RelationalScriptOptions,
                        session: any RelationalSession) async throws -> String {
         try await SQLServerScripting.script(kind, for: target, options: options, server: server, session: session)
     }
 
+    /// Generate Scripts: the targets in dependency order, with their rows when the options say so.
     public func scriptObjects(_ targets: [RelationalDefinitionTarget], options: RelationalScriptOptions, session: any RelationalSession,
                               progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> String {
         try await SQLServerScripting.generateScript(targets, options: options, server: server, session: session, progress: progress)
@@ -104,6 +108,7 @@ extension SQLServerDialect {
         try await SQLServerScripting.generateScript(targets, options: options, server: server, session: session, progress: progress, write: write)
     }
 
+    /// What a target uses and what uses it, with a note on what can’t be found.
     public func dependencies(of target: RelationalDefinitionTarget, session: any RelationalSession) async throws -> RelationalDependencies {
         try await SQLServerScripting.dependencies(of: target, session: session)
     }

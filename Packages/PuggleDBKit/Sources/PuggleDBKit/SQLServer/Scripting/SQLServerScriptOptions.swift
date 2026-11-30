@@ -12,6 +12,7 @@ public struct SQLServerScriptTarget: Hashable, Sendable, Codable {
     /// The major version: 13 (SQL Server 2016) to 17 (SQL Server 2025), or 12 for Azure SQL Database.
     public var majorVersion: Int
 
+    /// The target of a major version (12 for Azure SQL Database).
     public init(majorVersion: Int) {
         self.majorVersion = majorVersion
     }
@@ -41,7 +42,9 @@ public struct SQLServerScriptTarget: Hashable, Sendable, Codable {
         }
     }
 
+    /// Azure SQL Database, which reports version 12.
     public static let azureSQLDatabase = SQLServerScriptTarget(majorVersion: 12)
+    /// SQL Server 2016 to 2025, by their major versions.
     public static let sqlServer2016 = SQLServerScriptTarget(majorVersion: 13)
     public static let sqlServer2017 = SQLServerScriptTarget(majorVersion: 14)
     public static let sqlServer2019 = SQLServerScriptTarget(majorVersion: 15)
@@ -219,14 +222,18 @@ public struct SQLServerScriptingError: LocalizedError, Hashable, Sendable {
         case unavailable
     }
 
+    /// What went wrong.
     public var reason: Reason
+    /// The sentence the app shows.
     public var message: String
 
+    /// An error with its reason and sentence.
     public init(_ reason: Reason, _ message: String) {
         self.reason = reason
         self.message = message
     }
 
+    /// The sentence.
     public var errorDescription: String? { message }
 
     /// “The table “dbo.Orders” isn’t in the database “shop”.”

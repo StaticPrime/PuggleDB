@@ -12,6 +12,7 @@ public struct SQLServerDropOptions: Hashable, Sendable, Codable {
     /// Each DROP runs only when the object is still there.
     public var checkExistence: Bool
 
+    /// The choices; by default nothing beyond what was chosen is dropped.
     public init(dropsReferencingForeignKeys: Bool = false, closesConnections: Bool = false, checkExistence: Bool = false) {
         self.dropsReferencingForeignKeys = dropsReferencingForeignKeys
         self.closesConnections = closesConnections
@@ -33,6 +34,7 @@ public struct SQLServerDropPlan: Hashable, Sendable {
     /// The batches run in one transaction (not when a database is deleted: SQL Server doesn’t allow it).
     public var runsInTransaction: Bool
 
+    /// A plan of drops.
     public init(statements: [String] = [], notes: [String] = [], dependents: [RelationalDefinitionTarget] = [],
                 referencingForeignKeys: [RelationalConstraintReference] = [], runsInTransaction: Bool = true) {
         self.statements = statements

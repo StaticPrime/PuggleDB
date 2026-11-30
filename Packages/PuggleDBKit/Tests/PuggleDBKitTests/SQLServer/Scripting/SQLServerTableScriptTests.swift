@@ -19,7 +19,7 @@ struct SQLServerTableScriptTests {
 
     // MARK: Columns and keys
 
-    @Test("A table scripts as clean CREATE TABLE: identity, defaults (system names left out), computed, inline key, no dates or noise: catches SMO-style banners or doubled spaces")
+    @Test("A table scripts as clean CREATE TABLE: identity, defaults (system names left out), computed, inline key, no dates or noise: catches banners, dates or doubled spaces in a script")
     func plainTable() throws {
         let text = try script(Tables.orders)
         #expect(text == """

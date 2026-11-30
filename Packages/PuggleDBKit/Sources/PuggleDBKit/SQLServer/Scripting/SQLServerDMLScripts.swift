@@ -8,6 +8,7 @@ public struct SQLServerProcedureParameter: Hashable, Sendable, Identifiable {
     public var name: String
     /// The type as T-SQL writes it: "int", "nvarchar(50)", "[dbo].[OrderLines]".
     public var typeName: String
+    /// An OUTPUT parameter, whose value comes back after the call.
     public var isOutput: Bool
     /// A table-valued parameter (READONLY): it takes rows, declared as a table variable.
     public var isReadOnly: Bool
@@ -16,8 +17,10 @@ public struct SQLServerProcedureParameter: Hashable, Sendable, Identifiable {
     /// The default as the procedure writes it ("NULL", "N'all'"), when it has one.
     public var defaultValue: String?
 
+    /// The parameter’s name, which is unique in its procedure.
     public var id: String { name }
 
+    /// A parameter as the sheet lists it.
     public init(name: String, typeName: String, isOutput: Bool = false, isReadOnly: Bool = false, hasDefault: Bool = false, defaultValue: String? = nil) {
         self.name = name
         self.typeName = typeName
