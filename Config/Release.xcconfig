@@ -1,0 +1,8 @@
+// Settings for release builds (Tools/make-installer.sh, and the Release workflow on GitHub).
+//
+// PuggleDB's Microsoft Entra ID application (client) ID is the PUGGLEDB_ENTRA_CLIENT_ID build setting: make-installer.sh
+// passes the environment variable of that name (the Release workflow sets it from a repository secret), and on this
+// Mac Config/Secrets.xcconfig can set it. Without it the app still builds and connects with every other sign-in; its
+// Entra choices say that sign-in isn't set up in that copy.
+
+#include? "Secrets.xcconfig"

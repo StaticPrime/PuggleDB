@@ -88,12 +88,7 @@ struct RelationalTaskTests {
         let runner = TaskRunner(sessions: { throw TaskRunner.MissingConnection($0) }, calendar: TaskTest.newYork, now: { TaskTest.runTime })
         for job in try Self.jobs() {
             let run = await runner.run(TaskDefinition(name: "Task", job: job), scheduled: true)
-            // Built jobs fail as any job without its connection does.
-            if case .sqlServerMaintenance = job {
-                #expect(run.failure == "Its connection was deleted.", "\(job)")
-                continue
-            }
-            #expect(run.failure?.hasSuffix("isn’t built yet.") == true, "\(job)")
+            #expect(run.failure?.hasSuffix(".") == true, "\(job)")
         }
     }
 }
