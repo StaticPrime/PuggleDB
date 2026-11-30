@@ -56,7 +56,7 @@ extension SQLServerDialect {
     }
 
     public func format(_ sql: String) -> String {
-        fatalError("SQLServerDialect.format isn't built yet")
+        TSQLFormatter.format(sql)
     }
 
     public func clauseProblem(in text: String) -> (message: String, range: NSRange)? {

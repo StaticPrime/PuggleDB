@@ -199,6 +199,12 @@ struct TSQLTokenClassifier {
     /// Whether a keyword that isn’t reserved is used as a name at `position`.
     private func isName(at position: Int) -> Bool {
         let previous = list.word(position - 1)
+        let word = list.word(position) ?? ""
+        // A column’s name before its type in a table’s definition.
+        if let next = list.word(position + 1), TSQLVocabulary.typeNames.contains(next), isTypePosition(position + 1) { return true }
+        // MERGE’s WHEN [NOT] MATCHED [BY TARGET | SOURCE].
+        if word == "matched", previous == "when" || previous == "not" { return false }
+        if word == "target" || word == "source", previous == "by", list.isWord(position - 2, "matched") { return false }
         // Options: WITH (NOLOCK), OPTION (RECOMPILE), SET NOCOUNT ON.
         if let open = enclosingParenthesis(of: position), ["with", "option"].contains(list.word(open - 1) ?? "") { return false }
         if previous == "set", !list.isMark(position + 1, "=") { return false }
