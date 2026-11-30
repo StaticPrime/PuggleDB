@@ -103,14 +103,16 @@ extension SelfTest {
         if let pugshopNode { workspace.treeSelection = .node(open.id, pugshopNode) }
         check("sqlserver window: the window's subtitle follows the explorer's selection", await waitFor { nsWindow.subtitle == "pugshop" }, nsWindow.subtitle)
         check("sqlserver window: commands act on the explorer's selection", window.selectedConnection === open && window.selectedDatabase == "pugshop")
-        check("sqlserver window: the inspector has the areas' panes, the explorer's Details first",
-              workspace.inspector.panes.first?.id == "explorer.details" && !workspace.inspector.isShown)
+        // The inspector opens as it was last (the split view remembers it), so these go from however it opened.
+        check("sqlserver window: the inspector has the areas' panes, the explorer's Details first, and opens as it was last",
+              workspace.inspector.panes.first?.id == "explorer.details" && workspace.inspector.isShown == !window.inspectorItem.isCollapsed)
+        let wasShown = workspace.inspector.isShown
         window.toggleInspector(nil)
-        let inspectorShown = await waitFor { !window.inspectorItem.isCollapsed }
-        check("sqlserver window: View ▸ Show Inspector shows it", workspace.inspector.isShown && inspectorShown)
+        let toggled = await waitFor { window.inspectorItem.isCollapsed == wasShown }
+        check("sqlserver window: View ▸ Show Inspector (or Hide Inspector) shows or hides it", workspace.inspector.isShown != wasShown && toggled)
         window.toggleInspector(nil)
-        let inspectorHidden = await waitFor { window.inspectorItem.isCollapsed }
-        check("sqlserver window: …and Hide Inspector hides it", !workspace.inspector.isShown && inspectorHidden)
+        let back = await waitFor { window.inspectorItem.isCollapsed != wasShown }
+        check("sqlserver window: …and back again", workspace.inspector.isShown == wasShown && back)
 
         // MARK: Tabs
         let orders = RelationalObjectRef(database: "pugshop", schema: "dbo", name: "Orders")
