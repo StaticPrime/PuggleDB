@@ -214,8 +214,8 @@ extension SQLServerCatalogReader {
         return lower.hasSuffix("(max)") || ["text", "ntext", "image", "xml", "json"].contains(lower) || lower.hasPrefix("vector")
     }
 
-    /// A column as CREATE TABLE writes it.
-    static func columnLine(_ column: RelationalColumnInfo, facts: SQLServerColumnFacts, in table: SQLServerTableDetails) -> String {
+    /// A column as CREATE TABLE writes it; `namesDefault` writes its default’s constraint name (table types can’t).
+    static func columnLine(_ column: RelationalColumnInfo, facts: SQLServerColumnFacts, in table: SQLServerTableDetails, namesDefault: Bool = true) -> String {
         let name = SQLServerCatalogText.quote(column.name)
         if facts.isColumnSet { return name + " xml COLUMN_SET FOR ALL_SPARSE_COLUMNS" }
         if let computed = column.computedExpression {
@@ -244,7 +244,7 @@ extension SQLServerCatalogReader {
         }
         line += column.isNullable ? " NULL" : " NOT NULL"
         if let expression = column.defaultExpression, facts.boundDefault == nil {
-            if let constraint = column.defaultConstraintName { line += " CONSTRAINT " + SQLServerCatalogText.quote(constraint) }
+            if namesDefault, let constraint = column.defaultConstraintName { line += " CONSTRAINT " + SQLServerCatalogText.quote(constraint) }
             line += " DEFAULT " + expression
         }
         return line
@@ -331,7 +331,8 @@ extension SQLServerCatalogReader {
         }
         if row.bool("is_table_type"), let tableSchema = row.optional("table_schema"), let tableName = row.optional("table_name") {
             let facts = try await sqlServerDetails(of: RelationalObjectRef(database: ref.database, schema: tableSchema, name: tableName), session: session)
-            var lines = zip(facts.details.columns, facts.columns).map { Self.columnLine($0, facts: $1, in: facts) }
+            // A table type’s constraints can’t be named, so its defaults are written without their names.
+            var lines = zip(facts.details.columns, facts.columns).map { Self.columnLine($0, facts: $1, in: facts, namesDefault: false) }
             for constraint in facts.details.constraints where constraint.kind != .default {
                 lines.append(constraint.kind == .check ? "CHECK " + constraint.definition : constraint.definition)
             }
