@@ -166,9 +166,10 @@ public struct SQLServerCollation: Hashable, Sendable, Codable {
     /// All five bytes are zero: the "raw" collation, which says nothing.
     public var isRaw: Bool { lcid == 0 && flags == 0 && version == 0 && sortID == 0 }
 
-    /// The Windows code page `varchar` values use (1252, 932, 65001 for UTF-8…); nil when it can’t be told.
+    /// The Windows code page `varchar` values use (1252, 932, 65001 for UTF-8…); 0 for a collation only `nchar` and
+    /// `nvarchar` can use, as SQL Server reports it; nil when it can’t be told (the raw collation, an unknown sort ID).
     public var codePage: Int? {
-        fatalError("SQLServerCollation.codePage isn't built yet")
+        TDSCodePages.codePage(of: self)
     }
 }
 
