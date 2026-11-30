@@ -167,6 +167,11 @@ struct SQLServerStatementTests {
         #expect(SyntaxTesting.statementTexts("IF UPDATE(price) OR UPDATE(qty) INSERT INTO log VALUES (1)") == ["IF UPDATE(price) OR UPDATE(qty) INSERT INTO log VALUES (1)"])
     }
 
+    @Test("The live suite’s batch splits into its 23 statements here too: catches the live check running fewer, bigger pieces than it means to")
+    func liveCorpus() {
+        #expect(SyntaxTesting.dialect.statements(in: LiveSQLServerSyntaxTests.splitScripts[0]).count == 23)
+    }
+
     // MARK: The cursor
 
     @Test("The cursor picks the statement it’s in, the one just before it on its line, or nothing between statements: catches ⌘↩ running the wrong statement")

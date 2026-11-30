@@ -47,6 +47,15 @@ enum SyntaxTesting {
         }
     }
 
+    /// Runs a batch on a connection and returns the errors the server sent, leaving out the error numbers given.
+    static func errors(running sql: String, on connection: any RelationalConnection, ignoring numbers: Set<Int> = []) async throws -> [RelationalMessage] {
+        var errors: [RelationalMessage] = []
+        for try await event in connection.run(sql) {
+            if case .message(let message) = event, message.isError, !numbers.contains(message.number ?? -1) { errors.append(message) }
+        }
+        return errors
+    }
+
     /// The UTF-16 offset of the first `marker` in `text`.
     static func offset(of marker: String, in text: String) -> Int {
         guard let range = text.range(of: marker) else { return -1 }
