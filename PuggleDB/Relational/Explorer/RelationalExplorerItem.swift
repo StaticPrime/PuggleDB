@@ -275,11 +275,22 @@ final class RelationalExplorerCellView: NSTableCellView {
     /// Whether the connection's funnel (a filter is on) shows.
     var showsFilterFunnel: Bool { !funnel.isHidden }
 
-    /// Leaves the detail out when it wouldn't fit whole beside the name and badges in a cell `width` wide.
+    /// Keeps the whole name in a cell `width` wide: the badges and the detail show when they fit beside it, the badges
+    /// first (they say what state something is in); what doesn't fit is left out (the tooltip, the inspector and
+    /// VoiceOver still say it).
     func fitDetail(within width: CGFloat) {
-        guard !detail.stringValue.isEmpty, !detail.isHidden else { return }
-        let needed = 25 + line.fittingSize.width + 6 + detail.intrinsicContentSize.width + 4
-        if needed > width { detail.isHidden = true }
+        for view in badgeViews { view.isHidden = false }
+        let available = width - 25 - 4
+        let name = label.intrinsicContentSize.width + (lock.isHidden ? 0 : 14) + (funnel.isHidden ? 0 : 14)
+        let badges = badgeViews.reduce(0) { $0 + $1.fittingSize.width + line.spacing }
+        let detailWidth = detail.stringValue.isEmpty || detail.isHidden ? 0 : detail.intrinsicContentSize.width + 6
+        if name + badges + detailWidth <= available { return }
+        if name + badges <= available {
+            detail.isHidden = true
+            return
+        }
+        for view in badgeViews { view.isHidden = true }
+        if name + detailWidth > available { detail.isHidden = true }
     }
 
     private func setBadges(_ badges: [RelationalExplorerBadge]) {

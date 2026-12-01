@@ -395,6 +395,7 @@ private struct SQLServerStatisticSection: View {
                 }
             }
             .chartForegroundStyleScale(["At the bound": Theme.accent, "Between bounds": Theme.accent.opacity(0.4)])
+            .chartXScale(domain: 0.5...(Double(steps.count) + 0.5))
             .chartLegend(position: .bottom, alignment: .leading)
             .chartXAxisLabel("Step", alignment: .trailing)
             .frame(height: 150)

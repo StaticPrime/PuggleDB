@@ -7,8 +7,9 @@ import PuggleDBKit
 /// the connection's own):
 /// - `-DBSQLServerExplorerReveal schema.name`: that object revealed in the tree (its database's folders opened) and
 ///   selected;
+/// - `-DBSQLServerExplorerOpen YES`: the revealed object opened, with its folders (columns, keys, indexes);
 /// - `-DBSQLServerExplorerExpand YES`: the selected database's Tables, Views and Programmability folders opened;
-/// - `-DBSQLServerExplorerSelect title`: the row with that title (as far as the tree has been read) selected;
+/// - `-DBSQLServerExplorerSelect title` (or `kind:title`): the row with that title (as far as the tree has been read) selected;
 /// - `-DBSQLServerExplorerMulti YES`: dbo.Customers and dbo.Orders selected together;
 /// - `-DBSQLServerExplorerFilter text`: the connection's filter;
 /// - `-DBSQLServerExplorerSearch text`: the search across databases;
@@ -23,11 +24,6 @@ extension DebugLaunchOptions {
         for _ in 0..<100 where connection.explorerChildren["databases"] == nil && connection.explorerRoots?.isEmpty != false {
             try? await Task.sleep(for: .milliseconds(30))
         }
-        if let reveal = defaults.string(forKey: "DBSQLServerExplorerReveal") {
-            let parts = reveal.split(separator: ".", maxSplits: 1).map(String.init)
-            let object = RelationalObjectRef(database: database, schema: parts.count > 1 ? parts[0] : "dbo", name: parts.last ?? reveal)
-            await controller.revealObject(object, in: connection)
-        }
         if defaults.bool(forKey: "DBSQLServerExplorerExpand"),
            let node = explorer.loadedNodes(in: connection).first(where: { $0.kind == RelationalExplorerKinds.database && $0.database == database }) {
             await explorer.reveal(node, in: connection)
@@ -39,8 +35,25 @@ extension DebugLaunchOptions {
                 if let item = explorer.item(for: folder.id, in: connection.id) { explorer.expand(item) }
             }
         }
-        if let title = defaults.string(forKey: "DBSQLServerExplorerSelect"),
-           let node = explorer.loadedNodes(in: connection).first(where: { $0.title == title }) {
+        if let reveal = defaults.string(forKey: "DBSQLServerExplorerReveal") {
+            let parts = reveal.split(separator: ".", maxSplits: 1).map(String.init)
+            let object = RelationalObjectRef(database: database, schema: parts.count > 1 ? parts[0] : "dbo", name: parts.last ?? reveal)
+            await controller.revealObject(object, in: connection)
+            if defaults.bool(forKey: "DBSQLServerExplorerOpen"), let node = workspace.treeSelection?.node {
+                await explorer.loadAndWait(node, in: connection)
+                if let item = explorer.item(for: node.id, in: connection.id) { explorer.expand(item) }
+                for folder in connection.explorerChildren[node.id] ?? [] where folder.isExpandable {
+                    await explorer.loadAndWait(folder, in: connection)
+                    explorer.reload()
+                    if let item = explorer.item(for: folder.id, in: connection.id) { explorer.expand(item) }
+                }
+            }
+        }
+        if let wanted = defaults.string(forKey: "DBSQLServerExplorerSelect"),
+           let node = explorer.loadedNodes(in: connection).first(where: { node in
+               let parts = wanted.split(separator: ":", maxSplits: 1).map(String.init)
+               return parts.count == 2 ? node.kind == parts[0] && node.title == parts[1] : node.title == wanted
+           }) {
             await explorer.reveal(node, in: connection)
         }
         if defaults.bool(forKey: "DBSQLServerExplorerMulti") {
