@@ -343,6 +343,12 @@ extension SelfTest {
         ordersGrid.select(rows: [0], column: customerID)
         check("sqlserver table: a foreign key's cell knows the row it points at", orders.referencedRow()?.whereClause == "CustomerID = 1",
               orders.referencedRow()?.whereClause ?? "none")
+        let cellMenu = (ordersGrid.cellMenuItems?() ?? []).filter { !$0.isSeparatorItem }.map(\.title)
+        check("sqlserver table: a cell's context menu has the row, filter and foreign key commands",
+              cellMenu == ["Add Row", "Duplicate Row", "Delete Row", "Filter: CustomerID = 1", "Add to the Query Builder", "Go to Referenced Row in Customers",
+                           "Rows Referencing This", "Show Record", "Refresh"], cellMenu.joined(separator: ", "))
+        check("sqlserver table: a header's context menu adds its column to the builder",
+              ordersGrid.headerMenuItems?(customerID).map(\.title) == ["Add “CustomerID” to the Query", "Add “CustomerID” to the Columns Shown"])
         orders.goToReferencedRow()
         let referenced = workspace.selectedTab?.table
         if let referenced { referenced.startIfNeeded() }
@@ -571,6 +577,241 @@ extension SelfTest {
 
     // MARK: On a real server
 
-    static func checkSQLServerTable(app: AppModel, controller: SQLServerWindowController, connection: RelationalOpenConnection) async {}
+    /// The table checks against a real server, in a scratch database (`puggledb_t_table`) made for them and dropped after:
+    /// the catalog's details, OFFSET/FETCH pages and counts, filters, sorts and the builder run by the server, edits
+    /// stored and read back (with OUTPUT, and through a trigger), a failed submit rolled back whole, a table without a
+    /// key changed by its values, foreign keys, and a view's rows read-only.
+    static func checkSQLServerTable(app: AppModel, controller: SQLServerWindowController, connection: RelationalOpenConnection) async {
+        guard let session = connection.session else { return }
+        let database = "puggledb_t_table"
+        func dropDatabase() async {
+            _ = try? await session.execute("""
+                IF DB_ID(N'\(database)') IS NOT NULL
+                BEGIN
+                    ALTER DATABASE [\(database)] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+                    DROP DATABASE [\(database)];
+                END
+                """, in: "master")
+        }
+        await dropDatabase()
+        do {
+            _ = try await session.execute("CREATE DATABASE [\(database)]", in: "master")
+            _ = try await session.execute("""
+                CREATE TABLE dbo.puggledb_t_owners (
+                    OwnerID int IDENTITY(1,1) CONSTRAINT PK_puggledb_t_owners PRIMARY KEY,
+                    Name nvarchar(100) NOT NULL,
+                    Email nvarchar(254) NULL,
+                    Joined datetime2(3) NOT NULL CONSTRAINT DF_puggledb_t_owners_Joined DEFAULT (SYSUTCDATETIME()),
+                    Version rowversion NOT NULL);
+                CREATE TABLE dbo.puggledb_t_pets (
+                    PetID int IDENTITY(1,1) CONSTRAINT PK_puggledb_t_pets PRIMARY KEY,
+                    OwnerID int NOT NULL CONSTRAINT FK_puggledb_t_pets_owners REFERENCES dbo.puggledb_t_owners (OwnerID),
+                    Name nvarchar(60) NOT NULL,
+                    Weight decimal(5,2) NULL,
+                    Seen datetime NULL,
+                    Label AS (Name + N' #' + CONVERT(nvarchar(10), PetID)));
+                CREATE TABLE dbo.puggledb_t_touches (PetID int NOT NULL, TouchedAt datetime2 NOT NULL CONSTRAINT DF_puggledb_t_touches DEFAULT (SYSUTCDATETIME()));
+                CREATE TABLE dbo.puggledb_t_visits (VisitedOn date NOT NULL, Visitor nvarchar(60) NOT NULL, Notes nvarchar(max) NULL);
+                INSERT INTO dbo.puggledb_t_owners (Name, Email) VALUES (N'Ann', N'ann@example.com'), (N'Sam', NULL), (N'Mei', N'mei@example.com');
+                INSERT INTO dbo.puggledb_t_pets (OwnerID, Name, Weight, Seen) VALUES
+                    (1, N'Biscuit', 8.20, '2026-03-01T10:00:00'), (1, N'Noodle', 7.50, NULL), (2, N'Waffle', 9.10, NULL), (3, N'Bao', 6.80, NULL);
+                INSERT INTO dbo.puggledb_t_visits (VisitedOn, Visitor, Notes) VALUES
+                    ('2026-03-02', N'Ann', NULL), ('2026-03-02', N'Sam', NULL), ('2026-03-02', N'Sam', NULL), ('2026-03-05', N'Mei', N'Asked about beds.');
+                """, in: database)
+            _ = try await session.execute("""
+                CREATE TRIGGER dbo.puggledb_t_pets_touch ON dbo.puggledb_t_pets AFTER UPDATE AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    INSERT INTO dbo.puggledb_t_touches (PetID) SELECT PetID FROM inserted;
+                END
+                """, in: database)
+            _ = try await session.execute("CREATE VIEW dbo.puggledb_t_heavy_pets AS SELECT PetID, Name, Weight FROM dbo.puggledb_t_pets WHERE Weight > 8",
+                                          in: database)
+        } catch {
+            check("sqlserver table: a scratch database is made for the table checks", false, OpenConnection.message(error))
+            await dropDatabase()
+            return
+        }
+        await checkSQLServerTableLive(controller: controller, connection: connection, session: session, database: database)
+        let workspace = controller.workspace
+        for tab in workspace.tabs where tab.database == database {
+            tab.table?.revert()
+            workspace.closeTab(tab.id)
+        }
+        workspace.treeSelection = .connection(connection.id)
+        await dropDatabase()
+        let dropped = try? await session.query("SELECT COUNT(*) FROM sys.databases WHERE name = N'\(database)'", in: "master")
+        check("sqlserver table: the scratch database is gone afterwards", dropped?.rows.first?.first == "0")
+    }
+
+    /// The live checks themselves, on the scratch database’s tables.
+    private static func checkSQLServerTableLive(controller: SQLServerWindowController, connection: RelationalOpenConnection, session: any RelationalSession,
+                                                database: String) async {
+        let workspace = controller.workspace
+        func ref(_ name: String) -> RelationalObjectRef { RelationalObjectRef(database: database, schema: "dbo", name: name) }
+        func value(_ sql: String) async -> String? { (try? await session.query(sql, in: database))?.rows.first?.first ?? nil }
+
+        // MARK: The catalog and pages
+        let pets = workspace.openTable(ref("puggledb_t_pets"), in: connection)
+        pets.setPageSize(50)
+        pets.startIfNeeded()
+        let opened = await tableLoaded(pets, seconds: 30)
+        check("sqlserver table: a real table's structure comes from the catalog, and its rows from an OFFSET/FETCH page",
+              opened && pets.grid.rows.count == 4 && pets.readout == "1–4 of 4", pets.runError ?? pets.readout)
+        guard opened else { return }
+        let grid = pets.grid
+        let id = grid.columnIndex(named: "PetID") ?? 0
+        let owner = grid.columnIndex(named: "OwnerID") ?? 0
+        let name = grid.columnIndex(named: "Name") ?? 0
+        let weight = grid.columnIndex(named: "Weight") ?? 0
+        let seen = grid.columnIndex(named: "Seen") ?? 0
+        let label = grid.columnIndex(named: "Label") ?? 0
+        check("sqlserver table: identity and computed columns are read-only, and the foreign key is known",
+              grid.columns[id].isPrimaryKey && !grid.columns[id].isEditable && !grid.columns[label].isEditable && grid.columns[weight].isEditable
+                  && grid.columns[owner].foreignKey?.table.name == "puggledb_t_owners" && pets.editing == .full, "\(pets.editing)")
+        pets.setPageSize(2)
+        _ = await waitFor(10) { !pets.isRunning && pets.pagination.pageSize == 2 }
+        pets.refresh()
+        _ = await waitFor(10) { !pets.isRunning && pets.exactTotal == nil }
+        pets.nextPage()
+        _ = await waitFor(10) { !pets.isRunning && pets.pagination.pageIndex == 1 }
+        check("sqlserver table: the next page shows the rows after it, in key order", grid.value(row: 0, column: id) == "3" && grid.rows.count == 2,
+              pets.runError ?? pets.readout)
+        pets.lastPage()
+        _ = await waitFor(15) { !pets.isRunning && !pets.isCounting && pets.exactTotal != nil }
+        check("sqlserver table: Last Page counts the rows on the server", pets.exactTotal == 4 && pets.readout == "3–4 of 4" && !pets.canGoToNext,
+              pets.notice?.text ?? pets.readout)
+        pets.setPageSize(50)
+        _ = await waitFor(10) { !pets.isRunning && pets.grid.rows.count == 4 }
+
+        // MARK: Filters, sorts and the builder, run by the server
+        await runTable(pets, where: "Name LIKE N'B%'")
+        check("sqlserver table: the server filters by the filter bar's WHERE", grid.rows.compactMap { $0.value(name) }.sorted() == ["Bao", "Biscuit"]
+              && pets.readout == "1–2 of 2", pets.runError ?? pets.readout)
+        await runTable(pets)
+        grid.controller.sort(RelationalGridSortRequest(column: name, ascending: false, adding: false))
+        _ = await waitFor(10) { !pets.isRunning && pets.ranQuery?.orderBy == "Name DESC" }
+        check("sqlserver table: the server sorts by a header's column", grid.rows.compactMap { $0.value(name) } == ["Waffle", "Noodle", "Biscuit", "Bao"],
+              pets.runError ?? pets.orderBy)
+        pets.clearFilter()
+        pets.editBuilder { builder in
+            builder.add(RelationalCondition(column: "Weight", op: .between, values: ["7", "9"]))
+            builder.add(RelationalCondition(column: "Name", op: .contains, values: ["o"]))
+        }
+        pets.run()
+        _ = await waitFor(10) { !pets.isRunning }
+        check("sqlserver table: the builder's conditions run on the server", grid.rows.compactMap { $0.value(name) } == ["Noodle"],
+              pets.runError ?? pets.whereClause)
+        let querySQL = pets.querySQL.map { String($0.dropLast()) } ?? ""
+        let queried = try? await session.query(querySQL, in: database)
+        check("sqlserver table: the query as SQL to run elsewhere runs as it is", queried?.rows.count == 1, querySQL)
+        pets.clearFilter()
+        await runTable(pets)
+
+        // MARK: Edits stored and read back
+        let owners = workspace.openTable(ref("puggledb_t_owners"), in: connection)
+        owners.startIfNeeded()
+        if await tableLoaded(owners, seconds: 30) {
+            let ownerGrid = owners.grid
+            let email = ownerGrid.columnIndex(named: "Email") ?? 0
+            let version = ownerGrid.columnIndex(named: "Version") ?? 0
+            let sam = ownerGrid.rows.firstIndex { $0.value(ownerGrid.columnIndex(named: "Name") ?? 0) == "Sam" } ?? 1
+            let versionBefore = ownerGrid.value(row: sam, column: version)
+            ownerGrid.setValue("sam@example.com", row: sam, column: email)
+            let saved = await owners.submit()
+            let stored = await value("SELECT Email FROM dbo.puggledb_t_owners WHERE Name = N'Sam'")
+            check("sqlserver table: an edit is stored, and comes back with the new row version (OUTPUT inserted.*)",
+                  saved && ownerGrid.value(row: sam, column: email) == "sam@example.com" && ownerGrid.value(row: sam, column: version) != versionBefore
+                      && stored == "sam@example.com", owners.notice?.text ?? "")
+        }
+        let biscuit = grid.rows.firstIndex { $0.value(id) == "1" } ?? 0
+        grid.setValue("8.40", row: biscuit, column: weight)
+        grid.setValue("2026-04-01 09:30:00.000", row: biscuit, column: seen)
+        let triggered = await pets.submit()
+        let storedPet = await value("SELECT CONVERT(nvarchar(30), Seen, 121) + N' ' + CONVERT(nvarchar(10), Weight) FROM dbo.puggledb_t_pets WHERE PetID = 1")
+        let touches = await value("SELECT COUNT(*) FROM dbo.puggledb_t_touches")
+        check("sqlserver table: on a table with a trigger, the edit is stored and read back, datetime and decimal exactly",
+              triggered && storedPet == "2026-04-01 09:30:00.000 8.40" && grid.value(row: biscuit, column: weight) == "8.40" && touches == "1",
+              pets.notice?.text ?? "\(storedPet ?? "nil")")
+        let added = grid.addRow()
+        grid.setValue("2", row: added, column: owner)
+        grid.setValue("Mochi", row: added, column: name)
+        let inserted = await pets.submit()
+        let newID = grid.value(row: added, column: id) ?? ""
+        let petsAfterInsert = await value("SELECT COUNT(*) FROM dbo.puggledb_t_pets")
+        check("sqlserver table: a new row is inserted, and comes back with its identity and computed values",
+              inserted && !newID.isEmpty && grid.value(row: added, column: label) == "Mochi #\(newID)" && petsAfterInsert == "5", pets.notice?.text ?? "")
+        grid.select(rows: [added])
+        pets.deleteSelectedRows()
+        let deleted = await pets.submit()
+        let petsAfterDelete = await value("SELECT COUNT(*) FROM dbo.puggledb_t_pets")
+        check("sqlserver table: a row is deleted by its key", deleted && petsAfterDelete == "4", pets.notice?.text ?? "")
+
+        // MARK: A failed submit rolls back whole
+        await runTable(pets)
+        _ = try? await session.execute("DELETE FROM dbo.puggledb_t_pets WHERE PetID = 4", in: database)
+        let first = grid.rows.firstIndex { $0.value(id) == "1" } ?? 0
+        let gone = grid.rows.firstIndex { $0.value(id) == "4" } ?? 3
+        grid.setValue("Biscuit II", row: first, column: name)
+        grid.setValue("Bao II", row: gone, column: name)
+        let failed = await pets.submit()
+        let keptName = await value("SELECT Name FROM dbo.puggledb_t_pets WHERE PetID = 1")
+        let keptTouches = await value("SELECT COUNT(*) FROM dbo.puggledb_t_touches")
+        check("sqlserver table: a row deleted since it was read fails the submit, and nothing is saved, the trigger's work included",
+              !failed && pets.hasChanges && pets.notice?.text.contains("wasn’t found by its key") == true && keptName == "Biscuit" && keptTouches == "1",
+              pets.notice?.text ?? "")
+        pets.revert()
+        await runTable(pets)
+
+        // MARK: A table without a key
+        let visits = workspace.openTable(ref("puggledb_t_visits"), in: connection)
+        visits.startIfNeeded()
+        if await tableLoaded(visits, seconds: 30) {
+            let visitGrid = visits.grid
+            let notes = visitGrid.columnIndex(named: "Notes") ?? 0
+            let visitor = visitGrid.columnIndex(named: "Visitor") ?? 0
+            let optimistic = if case .optimistic = visits.editing { true } else { false }
+            check("sqlserver table: a table without a key is changed by finding rows by their values", optimistic && visitGrid.isEditable, "\(visits.editing)")
+            if let ann = visitGrid.rows.firstIndex(where: { $0.value(visitor) == "Ann" }) {
+                visitGrid.setValue("Liked the raincoats.", row: ann, column: notes)
+                let saved = await visits.submit()
+                let storedNotes = await value("SELECT Notes FROM dbo.puggledb_t_visits WHERE Visitor = N'Ann'")
+                check("sqlserver table: …a row found by all its values is changed", saved && storedNotes == "Liked the raincoats.", visits.notice?.text ?? "")
+            }
+            if let sam = visitGrid.rows.firstIndex(where: { $0.value(visitor) == "Sam" }) {
+                visitGrid.setValue("Only one of two", row: sam, column: notes)
+                let saved = await visits.submit()
+                let untouched = await value("SELECT COUNT(*) FROM dbo.puggledb_t_visits WHERE Visitor = N'Sam' AND Notes IS NULL")
+                check("sqlserver table: …and two rows alike aren't changed, nothing is saved",
+                      !saved && visits.notice?.text.contains("more than one row matched") == true && untouched == "2", visits.notice?.text ?? "")
+                visits.revert()
+            }
+        }
+
+        // MARK: Foreign keys, and a view
+        if let row = grid.rows.firstIndex(where: { $0.value(id) == "1" }) {
+            grid.select(rows: [row], column: owner)
+            pets.goToReferencedRow()
+            let referenced = workspace.selectedTab?.table
+            referenced?.startIfNeeded()
+            _ = await waitFor(15) { referenced.map { $0.ranQuery != nil && !$0.isRunning } ?? false }
+            check("sqlserver table: Go to Referenced Row opens the owner's row", referenced?.object.name == "puggledb_t_owners" && referenced?.grid.rows.count == 1,
+                  referenced?.runError ?? referenced?.whereClause ?? "no tab")
+            referenced?.grid.select(rows: [0])
+            if let referenced, let reference = referenced.referencingRows().first {
+                referenced.openReferencingRows(reference.reference)
+                let referencing = workspace.selectedTab?.table
+                referencing?.startIfNeeded()
+                _ = await waitFor(15) { referencing.map { $0.ranQuery != nil && !$0.isRunning } ?? false }
+                check("sqlserver table: Rows Referencing This opens the owner's pets", referencing?.object.name == "puggledb_t_pets"
+                      && referencing?.exactTotal == 2, referencing?.runError ?? "\(referencing?.exactTotal ?? -1)")
+            }
+        }
+        let view = workspace.openTable(ref("puggledb_t_heavy_pets"), in: connection)
+        view.startIfNeeded()
+        let viewOpened = await tableLoaded(view, seconds: 30)
+        check("sqlserver table: a view's rows are read, and can't be changed", viewOpened && view.grid.rows.count == 2 && !view.editing.allowsChanges,
+              view.runError ?? "\(view.editing)")
+    }
 }
 #endif
