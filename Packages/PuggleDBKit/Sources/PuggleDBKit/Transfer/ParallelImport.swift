@@ -242,9 +242,19 @@ private struct ParallelImportRunner {
         case notRun(String)
     }
 
-    /// The progress of every item, added up and sent at most every `ProgressReporter.interval`.
+    /// The progress of every item, added up and sent at most every `ProgressReporter.interval` (and at once when an
+    /// item starts or ends), with each item's own as a part.
     private struct Progress: Sendable {
+        /// A finished item's numbers.
+        struct Final: Sendable {
+            var documents: Int
+            var skipped: Int
+            var failed: Int
+        }
+
         var items: [TransferProgress]
+        var states: [TransferProgress.Part.State]
+        var finals: [Int: Final] = [:]
         var done = 0
         var lastSent: ContinuousClock.Instant?
     }
@@ -274,45 +284,69 @@ private struct ParallelImportRunner {
         let start = clock.now
         // Stopped by the person (through `stop`) or by the first failure.
         let signal = TransferStopSignal(following: stop)
-        let tracker = LockedValue(Progress(items: Array(repeating: TransferProgress(), count: items.count)))
-        let total = items.reduce(Int64(0)) { $0 + $1.bytes }
-        let count = items.count
+        var schedule = ImportSchedule(items: items, concurrency: concurrency)
+        // An item that waits for the first of its target says so until that one has finished.
+        let waits: [TransferProgress.Part.State] = items.indices.map { .waiting(after: schedule.awaited(by: $0).map { items[$0].name }) }
+        let tracker = LockedValue(Progress(items: Array(repeating: TransferProgress(), count: items.count), states: waits))
+        let names = items.map(\.name)
+        let sizes = items.map(\.bytes)
+        let total = sizes.reduce(0, +)
         let noun = noun
         let deliver = progress
+        // Sent while the progress is locked, so reports leave in the order they were made and a file never looks as if it
+        // went back.
         let send = { @Sendable (force: Bool) in
-            let snapshot = tracker.withLock { state -> TransferProgress? in
+            tracker.withLock { state in
                 let now = ContinuousClock.now
-                if !force, let last = state.lastSent, last.duration(to: now) < ProgressReporter.interval { return nil }
+                if !force, let last = state.lastSent, last.duration(to: now) < ProgressReporter.interval { return }
                 state.lastSent = now
                 var sum = TransferProgress(expectedBytes: total > 0 ? total : nil)
                 for item in state.items {
                     sum.documents += item.documents
                     sum.bytes += item.bytes
                 }
-                sum.item = "\(TransferText.number(state.done)) of \(TransferText.number(count)) \(noun.plural)"
-                return sum
+                sum.item = "\(TransferText.number(state.done)) of \(TransferText.number(names.count)) \(noun.plural)"
+                sum.parts = names.indices.map { index in
+                    let item = state.items[index]
+                    var part = TransferProgress.Part(id: index, name: names[index], state: state.states[index], documents: item.documents,
+                                                     bytes: item.bytes, expectedBytes: item.expectedBytes ?? (sizes[index] > 0 ? sizes[index] : nil))
+                    if let final = state.finals[index] {
+                        part.documents = final.documents
+                        part.skipped = final.skipped
+                        part.failed = final.failed
+                    }
+                    return part
+                }
+                deliver(sum)
             }
-            if let snapshot { deliver(snapshot) }
         }
         send(true)
 
-        var schedule = ImportSchedule(items: items, concurrency: concurrency)
         var stoppedBy: Int?
         try await withThrowingTaskGroup(of: (Int, Result<TransferReport, any Error>).self) { group in
             while !schedule.isDone {
+                var changed = false
                 for (index, first) in schedule.blocked() {
-                    outcomes[index] = .notRun("It wasn’t imported, as \(items[first].name), which \(Self.prepares(items[first].target)), couldn’t be.")
+                    let reason = "It wasn’t imported, as \(items[first].name), which \(Self.prepares(items[first].target)), couldn’t be."
+                    outcomes[index] = .notRun(reason)
+                    tracker.withLock { $0.states[index] = .notRun(reason) }
+                    changed = true
                 }
                 if signal.isStopped {
                     for index in schedule.takePending() {
-                        outcomes[index] = .notRun(stoppedBy.map { "It wasn’t imported: the import stopped at the first failure, in \(items[$0].name)." }
-                                                  ?? "It wasn’t imported: the import was stopped first.")
+                        let reason = stoppedBy.map { "It wasn’t imported: the import stopped at the first failure, in \(items[$0].name)." }
+                            ?? "It wasn’t imported: the import was stopped first."
+                        outcomes[index] = .notRun(reason)
+                        tracker.withLock { $0.states[index] = .notRun(reason) }
+                        changed = true
                     }
                 } else {
                     while let index = schedule.nextToStart() {
                         let isFirst = schedule.isFirstOfTarget(index)
                         let work = work
                         let itemSignal = TransferStopSignal(following: signal)
+                        tracker.withLock { $0.states[index] = .running }
+                        changed = true
                         group.addTask {
                             let report = await Result(catching: {
                                 try await work(index, isFirst, itemSignal) { itemProgress in
@@ -324,26 +358,40 @@ private struct ParallelImportRunner {
                         }
                     }
                 }
+                if changed { send(true) }
                 guard let (index, result) = try await group.next() else { break }
                 let readied: Bool
+                let ended: TransferProgress.Part.State
+                var final: Progress.Final?
                 switch result {
                 case .success(let report):
                     outcomes[index] = .finished(report)
                     readied = !report.wasStopped && !(report.documents == 0 && report.failed > 0)
                     if stopsAtFirstError, report.failed > 0, stoppedBy == nil { stoppedBy = index }
+                    ended = .finished(wasStopped: report.wasStopped)
+                    final = Progress.Final(documents: report.documents, skipped: report.skipped, failed: report.failed)
                 case .failure(let error):
                     if error is CancellationError || Task.isCancelled { throw CancellationError() }
                     outcomes[index] = .failed(error)
                     readied = false
                     if stopsAtFirstError, stoppedBy == nil { stoppedBy = index }
+                    ended = .failed(Self.message(error))
                 }
                 if stoppedBy != nil { signal.stop() }
                 schedule.finished(index, readied: readied)
                 // A finished item counts all of its file, whatever it last reported.
                 let fileBytes: Int64 = if case .success = result { items[index].bytes } else { 0 }
+                // Items that waited for this one now only wait for a free slot.
+                let freed = readied ? items.indices.filter { schedule.awaited(by: $0) == index } : []
+                let finalNumbers = final
                 tracker.withLock { state in
                     state.done += 1
                     state.items[index].bytes = max(state.items[index].bytes, fileBytes)
+                    state.states[index] = ended
+                    if let finalNumbers { state.finals[index] = finalNumbers }
+                    for waiting in freed where state.states[waiting] == .waiting(after: names[index]) {
+                        state.states[waiting] = .waiting(after: nil)
+                    }
                 }
                 send(true)
             }

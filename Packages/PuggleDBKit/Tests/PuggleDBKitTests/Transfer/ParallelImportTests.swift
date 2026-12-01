@@ -187,9 +187,36 @@ struct ParallelImportTests {
     @Test("When the first file of a target couldn't be imported, the others of that target aren't, and say why")
     func othersOfAFailedTarget() async throws {
         let items = [Self.item("a-1", 1, target: "shop.a", prepares: true), Self.item("a-2", 1, target: "shop.a", prepares: true), Self.item("b", 1)]
-        let report = try await ParallelImport.run(items, concurrency: ImportConcurrency(maxRunning: 8, byteBudget: 1 << 40), work: Gauge().work(failing: [0]))
-        #expect(report.parts[1].problem == "It wasn’t imported, as a-1, which empties or makes shop.a first, couldn’t be.")
+        let log = ProgressLog()
+        let report = try await ParallelImport.run(items, concurrency: ImportConcurrency(maxRunning: 8, byteBudget: 1 << 40), progress: log.callback,
+                                                  work: Gauge().work(failing: [0]))
+        let reason = "It wasn’t imported, as a-1, which empties or makes shop.a first, couldn’t be."
+        #expect(report.parts[1].problem == reason)
         #expect(report.parts[2].problem == nil)
+        #expect(log.last?.parts.map(\.state) == [.failed("File 0 can’t be read."), .notRun(reason), .finished(wasStopped: false)])
+    }
+
+    @Test("Each file's progress is a part of the job's: one waiting for the first of its target says which, then each runs and finishes with its own numbers: catches a file's details stuck or lost")
+    func partsProgress() async throws {
+        let items = [Self.item("a-1", 1, target: "a", prepares: true), Self.item("a-2", 9, target: "a", prepares: true), Self.item("b", 5)]
+        let log = ProgressLog()
+        _ = try await ParallelImport.run(items, concurrency: ImportConcurrency(maxRunning: 8, byteBudget: 1 << 40), progress: log.callback, work: Gauge().work())
+        let first = try #require(log.all.first)
+        #expect(first.parts.map(\.name) == ["a-1", "a-2", "b"])
+        #expect(first.parts.map(\.state) == [.waiting(after: nil), .waiting(after: "a-1"), .waiting(after: nil)])
+        #expect(log.all.contains { $0.parts[0].state == .running && $0.parts[1].state == .waiting(after: "a-1") && $0.parts[2].state == .running })
+        // Once a-1 is done, a-2 waits for nothing but a slot, and here starts at once.
+        #expect(log.all.contains { $0.parts[0].state == .finished(wasStopped: false) && $0.parts[1].state == .running })
+        let last = try #require(log.last)
+        #expect(last.parts.map(\.state) == Array(repeating: .finished(wasStopped: false), count: 3))
+        #expect(last.parts.map(\.documents) == [50, 50, 50] && last.parts.allSatisfy { $0.skipped == 1 && $0.failed == 0 })
+        #expect(last.parts.map(\.expectedBytes) == [Self.mb, 9 * Self.mb, 5 * Self.mb] && last.parts.map(\.fraction) == [1, 1, 1])
+        // The reports leave in the order they were made: no file goes from finished back to running.
+        for (index, part) in items.indices.map({ ($0, items[$0]) }) {
+            let states = log.all.map { $0.parts[index].state }
+            let finished = try #require(states.firstIndex(of: .finished(wasStopped: false)), "\(part.name)")
+            #expect(states[finished...].allSatisfy { $0 == .finished(wasStopped: false) }, "\(part.name)")
+        }
     }
 
     @Test("One file runs as it would alone: its own report and progress")

@@ -35,16 +35,24 @@ final class OperationsModel {
         operations.insert(operation, at: 0)
         revealRequest &+= 1
         let signal = operation.stopSignal
+        let mailbox = ProgressMailbox()
         operation.task = Task {
             do {
                 let report = try await work(signal) { progress in
-                    Task { @MainActor in operation.update(progress) }
+                    // Reports made faster than the main actor takes them replace each other.
+                    if mailbox.put(progress) {
+                        Task { @MainActor in if let latest = mailbox.take() { operation.update(latest) } }
+                    }
                 }
+                // The last report is shown before the end is, so the parts of a job of several all show how they ended.
+                if let latest = mailbox.take() { operation.update(latest) }
                 operation.finish(report)
                 finished?(report)
             } catch is CancellationError {
+                if let latest = mailbox.take() { operation.update(latest) }
                 operation.fail("The operation was cancelled.")
             } catch {
+                if let latest = mailbox.take() { operation.update(latest) }
                 operation.fail(OpenConnection.message(error))
             }
         }
@@ -97,6 +105,8 @@ final class OperationsModel {
         private(set) var ended: Date?
         /// Stop was asked for; the job ends after its batch.
         private(set) var isStopping = false
+        /// Show Details is open: each file of an import of several, with its own progress.
+        var showsDetails = false
         @ObservationIgnored let stopSignal = TransferStopSignal()
         @ObservationIgnored fileprivate var task: Task<Void, Never>?
 
@@ -117,6 +127,9 @@ final class OperationsModel {
         var report: TransferReport? {
             if case .finished(let report) = state { report } else { nil }
         }
+
+        /// A job of several files (or a dump's collections) run side by side: Show Details lists each one's progress.
+        var hasDetails: Bool { progress.parts.count > 1 }
 
         func stop() {
             guard isRunning else { return }
@@ -193,6 +206,29 @@ final class OperationsModel {
             if seconds < 1 { return String(format: "%.0f ms", seconds * 1000) }
             if seconds < 60 { return String(format: "%.1f s", seconds) }
             return Duration.seconds(seconds.rounded()).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
+        }
+    }
+}
+
+/// The latest progress a job reported, kept until the main actor takes it.
+nonisolated final class ProgressMailbox: @unchecked Sendable {
+    // Unchecked: `latest` is only touched under `lock`.
+    private let lock = NSLock()
+    private var latest: TransferProgress?
+
+    /// Keeps `progress` in place of any not taken yet. True when none was waiting, so the caller has the main actor
+    /// take it.
+    func put(_ progress: TransferProgress) -> Bool {
+        lock.withLock {
+            defer { latest = progress }
+            return latest == nil
+        }
+    }
+
+    func take() -> TransferProgress? {
+        lock.withLock {
+            defer { latest = nil }
+            return latest
         }
     }
 }

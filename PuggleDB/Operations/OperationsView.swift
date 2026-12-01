@@ -187,13 +187,25 @@ private struct OperationRow: View {
                     .foregroundStyle(statusColor)
                     .lineLimit(3)
                     .textSelection(.enabled)
-                if let report = operation.report, !report.issues.isEmpty || TransferReportSheet.listsParts(report, unit: operation.unit) {
-                    Button(report.issues.isEmpty ? "Show Details…" : "Show \(report.failed + report.skipped > 0 ? "Issues" : "Details")…") {
-                        close()
-                        TransferReportSheet.show(report, title: operation.title, unit: operation.unit, partsTitle: operation.partsTitle)
+                HStack(spacing: 12) {
+                    if operation.hasDetails {
+                        Button(operation.showsDetails ? "Hide Details" : "Show Details") {
+                            withAnimation(.easeOut(duration: 0.15)) { operation.showsDetails.toggle() }
+                        }
+                        .help("Each file’s own progress")
                     }
-                    .buttonStyle(.link)
-                    .font(.db(11))
+                    if let report = operation.report, !report.issues.isEmpty || TransferReportSheet.listsParts(report, unit: operation.unit) {
+                        Button(reportLinkTitle(report)) {
+                            close()
+                            TransferReportSheet.show(report, title: operation.title, unit: operation.unit, partsTitle: operation.partsTitle)
+                        }
+                    }
+                }
+                .buttonStyle(.link)
+                .font(.db(11))
+                if operation.hasDetails, operation.showsDetails {
+                    OperationPartsList(parts: operation.progress.parts, unit: operation.unit)
+                        .padding(.top, 2)
                 }
             }
             Spacer(minLength: 4)
@@ -222,6 +234,12 @@ private struct OperationRow: View {
         .accessibilityElement(children: .contain)
     }
 
+    /// The report sheet's link: "Show Report…" beside Show Details, which already shows each file.
+    private func reportLinkTitle(_ report: TransferReport) -> String {
+        if report.failed + report.skipped > 0, !report.issues.isEmpty { return "Show Issues…" }
+        return operation.hasDetails ? "Show Report…" : "Show Details…"
+    }
+
     private var iconColor: Color {
         switch operation.state {
         case .running: Theme.accent
@@ -235,6 +253,118 @@ private struct OperationRow: View {
         case .running: Theme.textSecondary
         case .finished(let report): report.failed > 0 ? Theme.warning : Theme.textSecondary
         case .failed: Theme.danger
+        }
+    }
+}
+
+/// Show Details for a job of several files: each file with how far it has got, in the job's order.
+private struct OperationPartsList: View {
+    let parts: [TransferProgress.Part]
+    let unit: OperationUnit
+
+    /// Rows shown before the list scrolls.
+    private static let visibleRows = 6
+
+    var body: some View {
+        if parts.count > Self.visibleRows {
+            ScrollView { rows }.frame(height: CGFloat(Self.visibleRows) * 40)
+        } else {
+            rows
+        }
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(parts) { part in OperationPartRow(part: part, unit: unit) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct OperationPartRow: View {
+    let part: TransferProgress.Part
+    let unit: OperationUnit
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: OperationPartText.symbol(part))
+                .font(.system(size: 11))
+                .foregroundStyle(tint)
+                .frame(width: 14)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Text(part.name).font(.db(11.5)).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    if let size = part.expectedBytes { Text(size.fileSize).font(.db(10.5)).foregroundStyle(Theme.textTertiary) }
+                }
+                if part.state == .running {
+                    if let fraction = part.fraction {
+                        ProgressView(value: fraction).controlSize(.mini)
+                    } else {
+                        ProgressView().progressViewStyle(.linear).controlSize(.mini)
+                    }
+                }
+                Text(OperationPartText.status(part, unit: unit))
+                    .font(.db(10.5))
+                    .foregroundStyle(statusTint)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var tint: Color {
+        switch part.state {
+        case .waiting, .notRun, .finished(wasStopped: true): Theme.textTertiary
+        case .running: Theme.accent
+        case .finished: part.failed > 0 ? Theme.warning : Theme.success
+        case .failed: Theme.danger
+        }
+    }
+
+    private var statusTint: Color {
+        switch part.state {
+        case .failed: Theme.danger
+        case .finished(wasStopped: false) where part.failed > 0: Theme.warning
+        default: Theme.textSecondary
+        }
+    }
+}
+
+/// What Show Details says about one file of a job of several.
+enum OperationPartText {
+    /// "Waiting for orders-1.csv to go first", "12 MB of 40 MB · 3,200 documents", "Done: 4,000 documents, 2 skipped".
+    static func status(_ part: TransferProgress.Part, unit: OperationUnit) -> String {
+        switch part.state {
+        case .waiting(let after?): return "Waiting for \(after) to go first"
+        case .waiting: return "Waiting to start"
+        case .running:
+            var parts: [String] = []
+            if let expected = part.expectedBytes, expected > 0, part.bytes > 0 {
+                parts.append("\(part.bytes.fileSize) of \(expected.fileSize)")
+            }
+            if part.documents > 0 { parts.append(unit.count(part.documents)) }
+            return parts.isEmpty ? "Starting…" : parts.joined(separator: " · ")
+        case .finished(let wasStopped):
+            var text = (wasStopped ? "Stopped after " : "Done: ") + unit.count(part.documents)
+            if part.skipped > 0 { text += ", \(part.skipped.formatted()) skipped" }
+            if part.failed > 0 { text += ", \(part.failed.formatted()) failed" }
+            return text
+        case .failed(let message), .notRun(let message):
+            return message
+        }
+    }
+
+    static func symbol(_ part: TransferProgress.Part) -> String {
+        switch part.state {
+        case .waiting: "clock"
+        case .running: "arrow.down.circle"
+        case .finished(wasStopped: true): "stop.circle"
+        case .finished: part.failed > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+        case .failed: "xmark.octagon.fill"
+        case .notRun: "minus.circle"
         }
     }
 }

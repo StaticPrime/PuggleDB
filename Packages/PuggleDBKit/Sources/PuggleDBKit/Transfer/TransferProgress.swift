@@ -35,13 +35,18 @@ public struct TransferProgress: Hashable, Sendable {
     public var expectedBytes: Int64?
     /// What's being worked on, in a job of several parts: "shop.orders".
     public var item: String?
+    /// In a job of several files (or a dump's collections) run side by side (`ParallelImport`): each one's own
+    /// progress, in the job's order. Empty for a job of one.
+    public var parts: [Part]
 
-    public init(documents: Int = 0, expectedDocuments: Int? = nil, bytes: Int64 = 0, expectedBytes: Int64? = nil, item: String? = nil) {
+    public init(documents: Int = 0, expectedDocuments: Int? = nil, bytes: Int64 = 0, expectedBytes: Int64? = nil, item: String? = nil,
+                parts: [Part] = []) {
         self.documents = documents
         self.expectedDocuments = expectedDocuments
         self.bytes = bytes
         self.expectedBytes = expectedBytes
         self.item = item
+        self.parts = parts
     }
 
     /// How much is done, from 0 to 1, when the job knows how much there is (bytes first, then documents). Nil when it
@@ -50,6 +55,52 @@ public struct TransferProgress: Hashable, Sendable {
         if let expectedBytes, expectedBytes > 0 { return min(Double(bytes) / Double(expectedBytes), 1) }
         if let expectedDocuments, expectedDocuments > 0 { return min(Double(documents) / Double(expectedDocuments), 1) }
         return nil
+    }
+
+    /// One file of a job of several, as far as it has got.
+    public struct Part: Hashable, Sendable, Identifiable {
+        public enum State: Hashable, Sendable {
+            /// Not started: waiting for a free slot, or (`after`) for the file that empties or makes its target first.
+            case waiting(after: String?)
+            case running
+            /// Done; or stopped part-way, when it was asked to stop.
+            case finished(wasStopped: Bool)
+            /// It couldn't be imported, and why.
+            case failed(String)
+            /// It wasn't started, and why: the file before it into its target couldn't be imported, or the job stopped.
+            case notRun(String)
+        }
+
+        /// Its place in the job.
+        public var id: Int
+        /// "orders.csv", "shop.orders".
+        public var name: String
+        public var state: State
+        /// Documents (rows, keys) done so far: written, skipped or failed. Once it's finished, written.
+        public var documents: Int
+        public var skipped: Int
+        public var failed: Int
+        /// Bytes of its file read, and the file's size.
+        public var bytes: Int64
+        public var expectedBytes: Int64?
+
+        public init(id: Int, name: String, state: State, documents: Int = 0, skipped: Int = 0, failed: Int = 0, bytes: Int64 = 0,
+                    expectedBytes: Int64? = nil) {
+            self.id = id
+            self.name = name
+            self.state = state
+            self.documents = documents
+            self.skipped = skipped
+            self.failed = failed
+            self.bytes = bytes
+            self.expectedBytes = expectedBytes
+        }
+
+        /// How much of its file is read, from 0 to 1, when its size is known.
+        public var fraction: Double? {
+            guard let expectedBytes, expectedBytes > 0 else { return nil }
+            return min(Double(bytes) / Double(expectedBytes), 1)
+        }
     }
 }
 

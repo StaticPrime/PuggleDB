@@ -275,6 +275,10 @@ extension SelfTest {
               operation.report?.documents == 7 && stored == 5 && peopleCount == 2, "\(operation.status); parts \(stored), people \(peopleCount)")
         check("…and its report lists the files", operation.partsTitle == "Files"
               && operation.report?.parts.map(\.name) == ["parts.json", "more parts.json", "people.csv"])
+        let shown = operation.progress.parts.map { OperationPartText.status($0, unit: operation.unit) }
+        check("…and Show Details lists each file with how it ended", operation.hasDetails
+              && operation.progress.parts.map(\.name) == ["parts.json", "more parts.json", "people.csv"]
+              && shown == ["Done: 3 documents", "Done: 2 documents", "Done: 2 documents"], shown.joined(separator: " | "))
     }
 
     /// Runs a job through Operations, as the app's sheets do, and waits for it to end.
