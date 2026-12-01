@@ -213,6 +213,7 @@ private struct SQLServerTransferSampleChecks {
         check("…or with a filter, the rows it gives first, then every row", controller.tabExportChoices?.choices.count == 2
               && filtered == .object(customers, RelationalTableQuery(object: customers, whereClause: "City = N'Austin'")))
         check("Import into a table tab in front goes into its table", controller.importPlace?.table == "Customers")
+        check("…and with nothing selected in the explorer, Dump writes the tab's database", controller.dumpPlace?.items == .database("pugshop"))
         workspace.closeTabs { _ in true }
         workspace.treeSelection = .connection(connection.id)
     }

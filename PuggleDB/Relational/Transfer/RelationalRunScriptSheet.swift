@@ -323,7 +323,7 @@ private struct RelationalRunScriptView: View {
                     if state.createsDatabase {
                         FieldRow("Named", width: 60) {
                             TextField("restored", text: $state.newDatabase).textFieldStyle(.roundedBorder).frame(width: 220)
-                                .accessibilityLabel("The new database's name")
+                                .accessibilityLabel("The new database’s name")
                         }
                     } else {
                         FieldRow("Database", width: 60) {

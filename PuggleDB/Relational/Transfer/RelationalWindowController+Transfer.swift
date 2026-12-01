@@ -149,11 +149,16 @@ extension RelationalWindowController {
     // MARK: Dump and scripts
 
     /// What Dump to SQL File… writes for the selection, on its connection: a table or tables, a folder's tables, a
-    /// schema, a database, or the connection's own database. Nil when the kind can't script.
+    /// schema, a database, or the connection's own database; with nothing selected, the focused tab's database. Nil
+    /// when the kind can't script.
     var dumpPlace: (connection: RelationalOpenConnection, items: RelationalTransferItems, node: RelationalExplorerNode?)? {
         if let selected = selectedTransferItems {
             guard selected.connection.dialect is any RelationalScripting else { return nil }
             return selected
+        }
+        if workspace.treeSelection == nil, let tab = focusedTransferTab, tab.connection.dialect is any RelationalScripting {
+            let database = tab.database ?? tab.connection.initialDatabase
+            return database.isEmpty ? nil : (tab.connection, .database(database), nil)
         }
         guard let selection = workspace.treeSelection, selection.node == nil, let connection = transferConnection(for: selection),
               connection.dialect is any RelationalScripting, !connection.initialDatabase.isEmpty else { return nil }
