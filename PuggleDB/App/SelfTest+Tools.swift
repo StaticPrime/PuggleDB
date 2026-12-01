@@ -69,6 +69,7 @@ extension SelfTest {
               restoredOrders == ordersCount && restoredIndexes.contains("orderNumber_1"), "\(restored.status); \(restoredIndexes)")
         check("Operations lists every job, newest first", app.operations.operations.first?.title == "Restore" && app.operations.operations.count >= 7)
         await checkImportingSeveral(app: app, open: open, session: session, window: window, folder: folder)
+        await checkCancellingOperations(app: app)
         PasteCollectionsSheet.show(CollectionClipboard(connection: open, namespaces: [customers]), into: open, database: "shop", app: app, over: window)
         check("Paste Collections asks where the copies go", await waitFor { window.attachedSheet != nil })
         if let sheet = window.attachedSheet { window.endSheet(sheet) }
@@ -279,6 +280,45 @@ extension SelfTest {
         check("…and Show Details lists each file with how it ended", operation.hasDetails
               && operation.progress.parts.map(\.name) == ["parts.json", "more parts.json", "people.csv"]
               && shown == ["Done: 3 documents", "Done: 2 documents", "Done: 2 documents"], shown.joined(separator: " | "))
+    }
+
+    /// Cancel in Operations: beside one file of several (one waiting never starts, one running ends there and the
+    /// others go on), then the whole job.
+    private static func checkCancellingOperations(app: AppModel) async {
+        let items = (1...3).map { ParallelImport.Item(name: "file \($0).csv", bytes: 1_000, target: "selftest_t\($0)") }
+        let operation = app.operations.start("Import 3 files", symbol: "square.and.arrow.down", partsTitle: "Files") { stop, progress in
+            try await ParallelImport.run(items, concurrency: ImportConcurrency(maxRunning: 2, byteBudget: 1 << 30), stop: stop, progress: progress) {
+                _, _, stop, progress in
+                // A file that goes on until it's cancelled.
+                var written = 0
+                while !stop.isStopped {
+                    try await Task.sleep(for: .milliseconds(20))
+                    written += 1
+                    progress(TransferProgress(documents: written, bytes: 10, expectedBytes: 1_000))
+                }
+                return TransferReport(documents: written, wasStopped: true)
+            }
+        }
+        let started = await waitFor(10) { operation.progress.parts.count == 3 && operation.progress.parts[0].state == .running }
+        check("an import of several in Operations shows its files, two running and one waiting",
+              started && operation.progress.parts.map(\.state) == [.running, .running, .waiting(after: nil)],
+              "\(operation.progress.parts.map(\.state))")
+        operation.cancel(part: 2)
+        operation.cancel(part: 0)
+        check("…Cancel beside a running file says it's cancelling until it ends",
+              OperationPartText.status(operation.progress.parts[0], unit: operation.unit, isCancelling: operation.cancelledParts.contains(0)) == "Cancelling…")
+        let ended = await waitFor(10) { operation.progress.parts[0].state == .cancelled(started: true) }
+        check("…and it ends there, while the other file goes on and the one cancelled before it started never does",
+              ended && operation.isRunning && operation.progress.parts[1].state == .running
+                  && operation.progress.parts[2].state == .cancelled(started: false), "\(operation.progress.parts.map(\.state))")
+        operation.stop()
+        _ = await waitFor(10) { !operation.isRunning }
+        let shown = operation.progress.parts.map { OperationPartText.status($0, unit: operation.unit) }
+        check("Cancel on the whole job ends the rest, keeping what was written, and every file says how it ended",
+              operation.report?.wasStopped == true && operation.status.hasPrefix("Cancelled after ") && operation.status.hasSuffix("(3 of 3 cancelled)")
+                  && shown.count == 3 && shown[0].hasPrefix("Cancelled after ") && shown[1].hasPrefix("Cancelled after ")
+                  && shown[2] == "Cancelled before it started", "\(operation.status) | \(shown.joined(separator: " | "))")
+        app.operations.remove(operation)
     }
 
     /// Runs a job through Operations, as the app's sheets do, and waits for it to end.

@@ -204,15 +204,17 @@ private struct OperationRow: View {
                 .buttonStyle(.link)
                 .font(.db(11))
                 if operation.hasDetails, operation.showsDetails {
-                    OperationPartsList(parts: operation.progress.parts, unit: operation.unit)
+                    OperationPartsList(operation: operation)
                         .padding(.top, 2)
                 }
             }
             Spacer(minLength: 4)
             HStack(spacing: 2) {
                 if operation.isRunning {
-                    IconButton(symbol: "xmark.circle.fill", help: "Stop", size: 22, iconSize: 14, tint: Theme.textTertiary,
-                               isDisabled: operation.isStopping) { operation.stop() }
+                    Button("Cancel") { operation.stop() }
+                        .controlSize(.small)
+                        .disabled(operation.isStopping)
+                        .help("Cancel: it ends after the batch it’s writing, and what it has written stays")
                 } else {
                     if let output = operation.report?.output {
                         IconButton(symbol: "magnifyingglass.circle.fill", help: "Show in Finder", size: 22, iconSize: 14, tint: Theme.accent) {
@@ -257,16 +259,16 @@ private struct OperationRow: View {
     }
 }
 
-/// Show Details for a job of several files: each file with how far it has got, in the job's order.
+/// Show Details for a job of several files: each file with how far it has got, in the job's order, and Cancel beside
+/// those waiting or running.
 private struct OperationPartsList: View {
-    let parts: [TransferProgress.Part]
-    let unit: OperationUnit
+    let operation: OperationsModel.Operation
 
     /// Rows shown before the list scrolls.
     private static let visibleRows = 6
 
     var body: some View {
-        if parts.count > Self.visibleRows {
+        if operation.progress.parts.count > Self.visibleRows {
             ScrollView { rows }.frame(height: CGFloat(Self.visibleRows) * 40)
         } else {
             rows
@@ -275,7 +277,7 @@ private struct OperationPartsList: View {
 
     private var rows: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(parts) { part in OperationPartRow(part: part, unit: unit) }
+            ForEach(operation.progress.parts) { part in OperationPartRow(part: part, operation: operation) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -283,11 +285,17 @@ private struct OperationPartsList: View {
 
 private struct OperationPartRow: View {
     let part: TransferProgress.Part
-    let unit: OperationUnit
+    let operation: OperationsModel.Operation
+
+    /// Cancel was asked for this file, or the whole job, and it hasn't ended yet.
+    private var isCancelling: Bool {
+        guard OperationPartText.isUnderway(part) else { return false }
+        return operation.cancelledParts.contains(part.id) || operation.isStopping
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
-            Image(systemName: OperationPartText.symbol(part))
+            Image(systemName: OperationPartText.symbol(part, isCancelling: isCancelling))
                 .font(.system(size: 11))
                 .foregroundStyle(tint)
                 .frame(width: 14)
@@ -297,37 +305,45 @@ private struct OperationPartRow: View {
                     Text(part.name).font(.db(11.5)).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 4)
                     if let size = part.expectedBytes { Text(size.fileSize).font(.db(10.5)).foregroundStyle(Theme.textTertiary) }
+                    if operation.isRunning, OperationPartText.isUnderway(part), !isCancelling {
+                        Button("Cancel") { operation.cancel(part: part.id) }
+                            .buttonStyle(.link)
+                            .font(.db(10.5))
+                            .help(part.state == .running ? "Cancel this file: it ends after the batch it’s writing, and what it has written stays"
+                                  : "Cancel this file before it starts")
+                    }
                 }
-                if part.state == .running {
+                if part.state == .running, !isCancelling {
                     if let fraction = part.fraction {
                         ProgressView(value: fraction).controlSize(.mini)
                     } else {
                         ProgressView().progressViewStyle(.linear).controlSize(.mini)
                     }
                 }
-                Text(OperationPartText.status(part, unit: unit))
+                Text(OperationPartText.status(part, unit: operation.unit, isCancelling: isCancelling))
                     .font(.db(10.5))
                     .foregroundStyle(statusTint)
                     .lineLimit(2)
                     .textSelection(.enabled)
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 
     private var tint: Color {
+        if isCancelling { return Theme.textTertiary }
         switch part.state {
-        case .waiting, .notRun, .finished(wasStopped: true): Theme.textTertiary
-        case .running: Theme.accent
-        case .finished: part.failed > 0 ? Theme.warning : Theme.success
-        case .failed: Theme.danger
+        case .waiting, .notRun, .cancelled, .stopped: return Theme.textTertiary
+        case .running: return Theme.accent
+        case .finished: return part.failed > 0 ? Theme.warning : Theme.success
+        case .failed: return Theme.danger
         }
     }
 
     private var statusTint: Color {
         switch part.state {
         case .failed: Theme.danger
-        case .finished(wasStopped: false) where part.failed > 0: Theme.warning
+        case .finished where part.failed > 0: Theme.warning
         default: Theme.textSecondary
         }
     }
@@ -335,8 +351,21 @@ private struct OperationPartRow: View {
 
 /// What Show Details says about one file of a job of several.
 enum OperationPartText {
-    /// "Waiting for orders-1.csv to go first", "12 MB of 40 MB · 3,200 documents", "Done: 4,000 documents, 2 skipped".
-    static func status(_ part: TransferProgress.Part, unit: OperationUnit) -> String {
+    /// Waiting or running: Cancel can still reach it.
+    static func isUnderway(_ part: TransferProgress.Part) -> Bool {
+        switch part.state {
+        case .waiting, .running: true
+        default: false
+        }
+    }
+
+    /// "Waiting for orders-1.csv to go first", "12 MB of 40 MB · 3,200 documents", "Done: 4,000 documents, 2 skipped",
+    /// "Cancelled after 1,200 documents". `isCancelling`: Cancel was asked for it and it hasn't ended yet.
+    static func status(_ part: TransferProgress.Part, unit: OperationUnit, isCancelling: Bool = false) -> String {
+        if isCancelling, isUnderway(part) {
+            // A file not started never will be; one running ends after its batch.
+            return part.state == .running ? "Cancelling…" : "Cancelled before it started"
+        }
         switch part.state {
         case .waiting(let after?): return "Waiting for \(after) to go first"
         case .waiting: return "Waiting to start"
@@ -347,24 +376,37 @@ enum OperationPartText {
             }
             if part.documents > 0 { parts.append(unit.count(part.documents)) }
             return parts.isEmpty ? "Starting…" : parts.joined(separator: " · ")
-        case .finished(let wasStopped):
-            var text = (wasStopped ? "Stopped after " : "Done: ") + unit.count(part.documents)
-            if part.skipped > 0 { text += ", \(part.skipped.formatted()) skipped" }
-            if part.failed > 0 { text += ", \(part.failed.formatted()) failed" }
-            return text
+        case .finished:
+            return "Done: " + counts(part, unit: unit)
+        case .cancelled(started: false):
+            return "Cancelled before it started"
+        case .cancelled:
+            return "Cancelled after " + counts(part, unit: unit)
+        case .stopped(let failing):
+            return "Stopped after \(counts(part, unit: unit)), at the first failure, in \(failing)"
         case .failed(let message), .notRun(let message):
             return message
         }
     }
 
-    static func symbol(_ part: TransferProgress.Part) -> String {
+    /// "4,000 documents, 2 skipped, 1 failed".
+    private static func counts(_ part: TransferProgress.Part, unit: OperationUnit) -> String {
+        var text = unit.count(part.documents)
+        if part.skipped > 0 { text += ", \(part.skipped.formatted()) skipped" }
+        if part.failed > 0 { text += ", \(part.failed.formatted()) failed" }
+        return text
+    }
+
+    static func symbol(_ part: TransferProgress.Part, isCancelling: Bool = false) -> String {
+        if isCancelling, isUnderway(part) { return part.state == .running ? "arrow.down.circle" : "xmark.circle" }
         switch part.state {
-        case .waiting: "clock"
-        case .running: "arrow.down.circle"
-        case .finished(wasStopped: true): "stop.circle"
-        case .finished: part.failed > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
-        case .failed: "xmark.octagon.fill"
-        case .notRun: "minus.circle"
+        case .waiting: return "clock"
+        case .running: return "arrow.down.circle"
+        case .finished: return part.failed > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+        case .cancelled: return "xmark.circle"
+        case .stopped: return "stop.circle"
+        case .failed: return "xmark.octagon.fill"
+        case .notRun: return "minus.circle"
         }
     }
 }

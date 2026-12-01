@@ -5,23 +5,46 @@ import Foundation
 /// interrupts it at once, as quitting the app does.
 public final class TransferStopSignal: Sendable {
     private let stopped = LockedValue(false)
+    private let stoppedParts = LockedValue<Set<Int>>([])
     private let parent: TransferStopSignal?
+    /// The part of `parent`'s job this signal is for, when it's one of several: stopping that part stops it.
+    private let part: Int?
 
     public init() {
         parent = nil
+        part = nil
     }
 
     /// A signal that's stopped when it's stopped itself or when `parent` is: one job of several that run together can
-    /// be stopped alone, and stopping them all stops it too.
-    public init(following parent: TransferStopSignal) {
+    /// be stopped alone, and stopping them all stops it too. With `part`, it's also stopped when `parent` stops that
+    /// part (`stop(part:)`).
+    public init(following parent: TransferStopSignal, part: Int? = nil) {
         self.parent = parent
+        self.part = part
     }
 
     public func stop() {
         stopped.withLock { $0 = true }
     }
 
-    public var isStopped: Bool { stopped.value || parent?.isStopped == true }
+    /// Stops one part of a job of several (`ParallelImport`), as Cancel beside a file does: a file not started yet never
+    /// is, and one running ends after its batch, keeping what it wrote. The others go on.
+    public func stop(part: Int) {
+        stoppedParts.withLock { _ = $0.insert(part) }
+    }
+
+    /// Whether `part` was stopped on its own, by this signal or one it follows.
+    public func isStopped(part: Int) -> Bool {
+        stoppedParts.value.contains(part) || parent?.isStopped(part: part) == true
+    }
+
+    public var isStopped: Bool {
+        if stopped.value { return true }
+        guard let parent else { return false }
+        if parent.isStopped { return true }
+        if let part { return parent.isStopped(part: part) }
+        return false
+    }
 }
 
 /// How far a job has got, as it reports it along the way (at most a few times a second).
@@ -63,11 +86,15 @@ public struct TransferProgress: Hashable, Sendable {
             /// Not started: waiting for a free slot, or (`after`) for the file that empties or makes its target first.
             case waiting(after: String?)
             case running
-            /// Done; or stopped part-way, when it was asked to stop.
-            case finished(wasStopped: Bool)
+            case finished
+            /// Cancelled, on its own or with the whole job: before it started, or part-way (what it wrote stays).
+            case cancelled(started: Bool)
+            /// Stopped part-way because another file (`atFailureIn`) failed, with Stop at the First Error.
+            case stopped(atFailureIn: String)
             /// It couldn't be imported, and why.
             case failed(String)
-            /// It wasn't started, and why: the file before it into its target couldn't be imported, or the job stopped.
+            /// It wasn't started, and why: the file before it into its target wasn't imported, or the job stopped at
+            /// another file's failure.
             case notRun(String)
         }
 
@@ -126,15 +153,18 @@ public struct TransferReport: Hashable, Sendable {
         public var skipped: Int
         public var failed: Int
         /// Why this part wasn't done, or not to the end: in an import of several files, a file that couldn't be read,
-        /// or one left alone because the import stopped. Nil for a part that was done.
+        /// one left alone because the import stopped, or one cancelled. Nil for a part that was done.
         public var problem: String?
+        /// It was cancelled, on its own or with the whole job: before it started, or part-way (what it wrote stays).
+        public var wasCancelled: Bool
 
-        public init(name: String, documents: Int = 0, skipped: Int = 0, failed: Int = 0, problem: String? = nil) {
+        public init(name: String, documents: Int = 0, skipped: Int = 0, failed: Int = 0, problem: String? = nil, wasCancelled: Bool = false) {
             self.name = name
             self.documents = documents
             self.skipped = skipped
             self.failed = failed
             self.problem = problem
+            self.wasCancelled = wasCancelled
         }
     }
 

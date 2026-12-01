@@ -103,8 +103,10 @@ final class OperationsModel {
         private(set) var progress = TransferProgress()
         private(set) var state: State = .running
         private(set) var ended: Date?
-        /// Stop was asked for; the job ends after its batch.
+        /// Cancel was asked for: the job ends after its batch, keeping what it wrote.
         private(set) var isStopping = false
+        /// Files of a job of several cancelled on their own, with Cancel beside them in Show Details.
+        private(set) var cancelledParts: Set<Int> = []
         /// Show Details is open: each file of an import of several, with its own progress.
         var showsDetails = false
         @ObservationIgnored let stopSignal = TransferStopSignal()
@@ -131,10 +133,19 @@ final class OperationsModel {
         /// A job of several files (or a dump's collections) run side by side: Show Details lists each one's progress.
         var hasDetails: Bool { progress.parts.count > 1 }
 
+        /// Cancels the job (the Operations list's Cancel): it ends after the batch it's writing, keeping what it wrote.
         func stop() {
             guard isRunning else { return }
             isStopping = true
             stopSignal.stop()
+        }
+
+        /// Cancels one file of a job of several: one not started never is, and one running ends after its batch,
+        /// keeping what it wrote. The others go on.
+        func cancel(part: Int) {
+            guard isRunning, !isStopping, progress.parts.contains(where: { $0.id == part }) else { return }
+            cancelledParts.insert(part)
+            stopSignal.stop(part: part)
         }
 
         fileprivate func update(_ progress: TransferProgress) {
@@ -157,7 +168,7 @@ final class OperationsModel {
         var status: String {
             switch state {
             case .running:
-                if isStopping { return "Stopping…" }
+                if isStopping { return "Cancelling…" }
                 return Self.progressText(progress, unit: unit)
             case .finished(let report):
                 return Self.reportText(report, unit: unit)
@@ -184,15 +195,18 @@ final class OperationsModel {
         }
 
         static func reportText(_ report: TransferReport, unit: OperationUnit = .documents) -> String {
-            var text = report.wasStopped ? "Stopped after \(report.documents.formatted())" : "Done: \(report.documents.formatted())"
+            var text = report.wasStopped ? "Cancelled after \(report.documents.formatted())" : "Done: \(report.documents.formatted())"
             text += " " + (report.documents == 1 ? unit.singular : unit.plural)
             if !report.wasStopped { text += " in \(duration(report.duration))" }
             var extras: [String] = []
             if report.skipped > 0 { extras.append("\(report.skipped.formatted()) skipped") }
             if report.failed > 0 { extras.append("\(report.failed.formatted()) failed") }
-            // Parts with a problem: files of an import of several that couldn't be imported.
-            let undone = report.parts.filter { $0.problem != nil }.count
-            if undone > 0 { extras.append("\(undone.formatted()) of \(report.parts.count.formatted()) not imported") }
+            // Files of an import of several that were cancelled, and those that ended for another reason (couldn't be
+            // read, left out, stopped at another's failure).
+            let cancelled = report.parts.filter(\.wasCancelled).count
+            if cancelled > 0 { extras.append("\(cancelled.formatted()) of \(report.parts.count.formatted()) cancelled") }
+            let undone = report.parts.filter { $0.problem != nil && !$0.wasCancelled }.count
+            if undone > 0 { extras.append("\(undone.formatted()) of \(report.parts.count.formatted()) didn’t finish") }
             if !extras.isEmpty { text += " (" + extras.joined(separator: ", ") + ")" }
             return text
         }

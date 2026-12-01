@@ -230,6 +230,14 @@ struct ImportSchedule {
         defer { pending = [] }
         return pending
     }
+
+    /// Takes out the items not started that `isTaken` picks (those cancelled on their own), in the order they'd have
+    /// started.
+    mutating func takePending(where isTaken: (Int) -> Bool) -> [Int] {
+        let taken = pending.filter(isTaken)
+        pending.removeAll(where: isTaken)
+        return taken
+    }
 }
 
 // MARK: The runner
@@ -240,6 +248,8 @@ private struct ParallelImportRunner {
         case failed(any Error)
         /// Not started, and why.
         case notRun(String)
+        /// Cancelled before it started, on its own or with the whole job.
+        case cancelledFirst
     }
 
     /// The progress of every item, added up and sent at most every `ProgressReporter.interval` (and at once when an
@@ -267,6 +277,10 @@ private struct ParallelImportRunner {
     let progress: @Sendable (TransferProgress) -> Void
     let work: ParallelImport.Work
     private var outcomes: [Int: Outcome] = [:]
+    /// Items that ended part-way because they were cancelled (on their own, or with the whole job).
+    private var cancelled = Set<Int>()
+    /// The item whose failure stopped the others, with Stop at the First Error.
+    private var stoppedBy: Int?
 
     init(items: [ParallelImport.Item], concurrency: ImportConcurrency, noun: ParallelImport.Noun, stopsAtFirstError: Bool, stop: TransferStopSignal,
          progress: @escaping @Sendable (TransferProgress) -> Void, work: @escaping ParallelImport.Work) {
@@ -278,6 +292,9 @@ private struct ParallelImportRunner {
         self.progress = progress
         self.work = work
     }
+
+    /// Whether the person cancelled `index`: the whole job, or that item on its own.
+    private func isCancelled(_ index: Int) -> Bool { stop.isStopped || stop.isStopped(part: index) }
 
     mutating func run() async throws -> TransferReport {
         let clock = ContinuousClock()
@@ -322,29 +339,47 @@ private struct ParallelImportRunner {
         }
         send(true)
 
-        var stoppedBy: Int?
         try await withThrowingTaskGroup(of: (Int, Result<TransferReport, any Error>).self) { group in
             while !schedule.isDone {
                 var changed = false
+                // Items cancelled on their own before they started never do; one that would have emptied or made its
+                // target leaves the others of that target out too.
+                let stop = stop
+                for index in schedule.takePending(where: { stop.isStopped(part: $0) }) {
+                    markCancelledFirst(index, in: &schedule, tracker: tracker)
+                    changed = true
+                }
                 for (index, first) in schedule.blocked() {
-                    let reason = "It wasn’t imported, as \(items[first].name), which \(Self.prepares(items[first].target)), couldn’t be."
+                    let why = cancelled.contains(first) || { if case .cancelledFirst? = outcomes[first] { true } else { false } }()
+                        ? "was cancelled" : "couldn’t be"
+                    let reason = "It wasn’t imported, as \(items[first].name), which \(Self.prepares(items[first].target)), \(why)."
                     outcomes[index] = .notRun(reason)
                     tracker.withLock { $0.states[index] = .notRun(reason) }
                     changed = true
                 }
                 if signal.isStopped {
                     for index in schedule.takePending() {
-                        let reason = stoppedBy.map { "It wasn’t imported: the import stopped at the first failure, in \(items[$0].name)." }
-                            ?? "It wasn’t imported: the import was stopped first."
-                        outcomes[index] = .notRun(reason)
-                        tracker.withLock { $0.states[index] = .notRun(reason) }
+                        if let stoppedBy, !stop.isStopped {
+                            let reason = "It wasn’t imported: the import stopped at the first failure, in \(items[stoppedBy].name)."
+                            outcomes[index] = .notRun(reason)
+                            tracker.withLock { $0.states[index] = .notRun(reason) }
+                        } else {
+                            outcomes[index] = .cancelledFirst
+                            tracker.withLock { $0.states[index] = .cancelled(started: false) }
+                        }
                         changed = true
                     }
                 } else {
                     while let index = schedule.nextToStart() {
+                        // Cancelled just now, between the sweep above and here.
+                        if stop.isStopped(part: index) {
+                            markCancelledFirst(index, in: &schedule, tracker: tracker)
+                            changed = true
+                            continue
+                        }
                         let isFirst = schedule.isFirstOfTarget(index)
                         let work = work
-                        let itemSignal = TransferStopSignal(following: signal)
+                        let itemSignal = TransferStopSignal(following: signal, part: index)
                         tracker.withLock { $0.states[index] = .running }
                         changed = true
                         group.addTask {
@@ -367,8 +402,15 @@ private struct ParallelImportRunner {
                 case .success(let report):
                     outcomes[index] = .finished(report)
                     readied = !report.wasStopped && !(report.documents == 0 && report.failed > 0)
+                    if report.wasStopped, isCancelled(index) {
+                        cancelled.insert(index)
+                        ended = .cancelled(started: true)
+                    } else if report.wasStopped, let stoppedBy {
+                        ended = .stopped(atFailureIn: items[stoppedBy].name)
+                    } else {
+                        ended = .finished
+                    }
                     if stopsAtFirstError, report.failed > 0, stoppedBy == nil { stoppedBy = index }
-                    ended = .finished(wasStopped: report.wasStopped)
                     final = Progress.Final(documents: report.documents, skipped: report.skipped, failed: report.failed)
                 case .failure(let error):
                     if error is CancellationError || Task.isCancelled { throw CancellationError() }
@@ -399,7 +441,16 @@ private struct ParallelImportRunner {
         return try report(duration: start.duration(to: clock.now))
     }
 
-    /// The items' reports put together, in the list's order.
+    /// An item cancelled on its own before it started: it ends there, and the others of its target, if it was to empty
+    /// or make it first, are left out (`ImportSchedule.blocked()`).
+    private mutating func markCancelledFirst(_ index: Int, in schedule: inout ImportSchedule, tracker: LockedValue<Progress>) {
+        outcomes[index] = .cancelledFirst
+        schedule.finished(index, readied: false)
+        tracker.withLock { $0.states[index] = .cancelled(started: false) }
+    }
+
+    /// The items' reports put together, in the list's order. It was stopped only when the whole job was cancelled: an
+    /// item cancelled on its own, or stopped at another's failure, says so in its part.
     private func report(duration: Duration) throws -> TransferReport {
         var report = TransferReport(wasStopped: stop.isStopped, duration: duration)
         var finishedAny = false
@@ -411,9 +462,15 @@ private struct ParallelImportRunner {
                 report.documents += part.documents
                 report.skipped += part.skipped
                 report.failed += part.failed
-                if part.wasStopped { report.wasStopped = true }
                 for issue in part.issues { report.record(Self.issue(issue, in: item.name)) }
-                report.parts.append(TransferReport.Part(name: item.name, documents: part.documents, skipped: part.skipped, failed: part.failed))
+                var problem: String?
+                if cancelled.contains(index) {
+                    problem = "It was cancelled part-way."
+                } else if part.wasStopped {
+                    problem = stoppedBy.map { "It was stopped at the first failure, in \(items[$0].name)." } ?? "It was stopped part-way."
+                }
+                report.parts.append(TransferReport.Part(name: item.name, documents: part.documents, skipped: part.skipped, failed: part.failed,
+                                                        problem: problem, wasCancelled: cancelled.contains(index)))
             case .failed(let error):
                 if firstError == nil { firstError = error }
                 let message = Self.message(error)
@@ -421,6 +478,8 @@ private struct ParallelImportRunner {
                 report.parts.append(TransferReport.Part(name: item.name, problem: message))
             case .notRun(let reason):
                 report.parts.append(TransferReport.Part(name: item.name, problem: reason))
+            case .cancelledFirst:
+                report.parts.append(TransferReport.Part(name: item.name, problem: "It was cancelled before it started.", wasCancelled: true))
             case nil:
                 report.parts.append(TransferReport.Part(name: item.name, problem: "It wasn’t imported."))
             }
