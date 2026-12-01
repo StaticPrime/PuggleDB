@@ -8,18 +8,11 @@ import SwiftUI
 /// Qualified Name. Those PostgreSQL's windows have too share their selectors. The explorer's inspector pane ("Details":
 /// the selected node's properties) is the area's too. Until the Explorer area builds them, the commands are disabled.
 extension RelationalWindowController {
-    /// The kinds of object New Object ▸ makes, in its order: each item's `representedObject` is the kind's ID, which
-    /// `newObject` reads.
-    static let newObjectKinds: [(id: String, title: String)] = [
-        ("procedure", "Stored Procedure…"), ("function", "Function…"), ("trigger", "Trigger…"), ("sequence", "Sequence…"),
-        ("synonym", "Synonym…"), ("type", "Type…"),
-    ]
-
     /// Whether an explorer command can run now; nil for a command that isn't the area's.
     func canPerformExplorerCommand(_ action: Selector) -> Bool? {
         switch action {
         case #selector(openSelectedCollection(_:)), #selector(addDatabase(_:)), #selector(dropDatabase(_:)), #selector(newSchema(_:)),
-             #selector(dropSchema(_:)), #selector(newTable(_:)), #selector(addView(_:)), #selector(newObject(_:)), #selector(renameTable(_:)),
+             #selector(dropSchema(_:)), #selector(renameTable(_:)),
              #selector(dropTable(_:)), #selector(truncateTable(_:)), #selector(duplicateTable(_:)), #selector(selectTopRows(_:)),
              #selector(modifyInConsole(_:)), #selector(showDependencies(_:)), #selector(copyQualifiedName(_:)):
             return false
@@ -43,15 +36,6 @@ extension RelationalWindowController {
     @objc func newSchema(_ sender: Any?) {}
 
     @objc func dropSchema(_ sender: Any?) {}
-
-    @objc func newTable(_ sender: Any?) {}
-
-    /// Table ▸ New View….
-    @objc func addView(_ sender: Any?) {}
-
-    /// Table ▸ New Object ▸ Stored Procedure…, Function…: a new object of the kind in the item's `representedObject`
-    /// (see `newObjectKinds`), in the selected schema.
-    @objc func newObject(_ sender: Any?) {}
 
     @objc func renameTable(_ sender: Any?) {}
 
