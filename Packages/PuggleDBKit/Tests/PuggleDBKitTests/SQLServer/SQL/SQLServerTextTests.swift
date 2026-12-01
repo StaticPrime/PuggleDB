@@ -27,6 +27,13 @@ struct SQLServerTextTests {
         #expect(dialect.stringLiteral("tab\there\nline") == "N'tab\there\nline'")
     }
 
+    @Test("Characters beyond the Basic Multilingual Plane stay whole in a literal, quotes still doubled: catches an emoji written as two replacement characters")
+    func emojiLiterals() {
+        #expect(dialect.stringLiteral("😀 é") == "N'😀 é'")
+        #expect(dialect.stringLiteral("𝄞's\\\n") == "N'𝄞''s\\' + NCHAR(10)")
+        #expect(!dialect.stringLiteral("👩‍💻").contains("\u{FFFD}"))
+    }
+
     @Test("Typed literals keep numbers bare, cast the rest, and write datetime so no date format misreads it: catches 2024-03-01 read as January 3")
     func typedLiterals() {
         func type(_ name: String, _ category: RelationalValueCategory) -> RelationalColumnType { RelationalColumnType(name: name, category: category) }
