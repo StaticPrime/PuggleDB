@@ -60,7 +60,8 @@ struct SQLServerPlanLiveTests {
                 #expect(delete.nodes.allSatisfy { ($0.actualTimeMs ?? 0) >= 0 })
                 let shares = explanation.plan.statements.compactMap(\.costShare).reduce(0, +)
                 #expect(abs(shares - 1) < 0.000_1)
-                #expect(try await connection.query("SELECT @@TRANCOUNT AS open").rows.first?.first == "0")
+                // OPEN is a reserved word, so the column has another name.
+                #expect(try await connection.query("SELECT @@TRANCOUNT AS open_transactions").rows.first?.first == "0")
                 await connection.close()
                 #expect(try await session.query("SELECT COUNT(*) FROM dbo.Orders", in: database).rows.first?.first == "50000")
             }
