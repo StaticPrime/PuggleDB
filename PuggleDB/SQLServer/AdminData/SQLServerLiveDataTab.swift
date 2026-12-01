@@ -120,9 +120,9 @@ final class SQLServerLiveDataTabModel: RelationalTabModel {
 
     var selected: SQLServerXEEvent? { events.first { $0.id == selectedEventID } }
 
-    /// What an event says in a line: its statement, batch or text, else its fields.
+    /// What an event says in a line: its statement or batch, an error’s message, the SQL text it carries, else its fields.
     static func summary(_ event: SQLServerXEEvent) -> String {
-        for name in ["statement", "batch_text", "sql_text", "options_text", "message", "wait_type"] {
+        for name in ["statement", "batch_text", "message", "sql_text", "options_text", "wait_type"] {
             if let value = event.value(name), !value.isEmpty { return SQLServerDataText.oneLine(value) }
         }
         return event.fields.prefix(4).map { "\($0.name)=\($0.display)" }.joined(separator: "  ")
