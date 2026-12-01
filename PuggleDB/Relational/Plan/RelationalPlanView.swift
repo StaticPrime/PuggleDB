@@ -109,27 +109,30 @@ private struct RelationalPlanTree<Header: View>: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 header()
-                HStack(spacing: 10) {
-                    if analyzed {
-                        summary("Execution", statement.executionTime.map(RelationalPlanText.milliseconds))
-                        if let compile = statement.compileTime {
-                            summary("Compile", RelationalPlanText.milliseconds(compile))
+                // The cards scroll sideways in a narrow tab rather than widening the whole plan past it.
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        if analyzed {
+                            summary("Execution", statement.executionTime.map(RelationalPlanText.milliseconds))
+                            if let compile = statement.compileTime {
+                                summary("Compile", RelationalPlanText.milliseconds(compile))
+                            } else {
+                                summary("Planning", statement.planningTime.map(RelationalPlanText.milliseconds))
+                            }
+                            summary("Rows", root.actualRows.map { RelationalPlanText.rows($0 * max(root.actualExecutions ?? 1, 1)) })
                         } else {
-                            summary("Planning", statement.planningTime.map(RelationalPlanText.milliseconds))
+                            summary("Total cost", (statement.estimatedCost ?? root.estimatedCost).map(RelationalPlanText.cost))
+                            summary("Rows (estimated)", root.estimatedRows.map(RelationalPlanText.rows))
                         }
-                        summary("Rows", root.actualRows.map { RelationalPlanText.rows($0 * max(root.actualExecutions ?? 1, 1)) })
-                    } else {
-                        summary("Total cost", (statement.estimatedCost ?? root.estimatedCost).map(RelationalPlanText.cost))
-                        summary("Rows (estimated)", root.estimatedRows.map(RelationalPlanText.rows))
-                    }
-                    if let threads = statement.degreeOfParallelism, threads > 1 {
-                        summary("Threads", threads.formatted())
-                    }
-                    if let grant = statement.memoryGrantKB {
-                        summary("Memory grant", Int64(grant * 1024).formatted(.byteCount(style: .memory)))
-                    }
-                    ForEach(Array(RelationalPlanText.group("Summary", in: statement.properties).enumerated()), id: \.offset) { _, card in
-                        summary(card.name, card.value)
+                        if let threads = statement.degreeOfParallelism, threads > 1 {
+                            summary("Threads", threads.formatted())
+                        }
+                        if let grant = statement.memoryGrantKB {
+                            summary("Memory grant", Int64(grant * 1024).formatted(.byteCount(style: .memory)))
+                        }
+                        ForEach(Array(RelationalPlanText.group("Summary", in: statement.properties).enumerated()), id: \.offset) { _, card in
+                            summary(card.name, card.value)
+                        }
                     }
                 }
                 notes
