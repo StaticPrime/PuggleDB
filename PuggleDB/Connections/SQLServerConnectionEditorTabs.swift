@@ -27,7 +27,7 @@ struct SQLServerServerTab: View {
             FormRow(label: "Connect to:") {
                 Picker("Connect to", selection: kind) {
                     ForEach([DatabaseKind.sqlServer, .azureSQL], id: \.self) { kind in
-                        HStack(spacing: 10) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Text(kind.displayName).frame(width: 150, alignment: .leading)
                             Text(Self.explanation(kind)).font(.db(11.5)).foregroundStyle(Theme.textSecondary)
                         }
@@ -331,7 +331,7 @@ struct SQLServerEncryptionTab: View {
             FormRow(label: "Encryption:") {
                 Picker("Encryption", selection: $editor.draft.profile.encryption) {
                     ForEach([SQLServerEncryption.optional, .mandatory, .strict], id: \.self) { encryption in
-                        HStack(spacing: 10) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Text(Self.title(encryption)).frame(width: 76, alignment: .leading)
                             Text(Self.explanation(encryption)).font(.db(11.5)).foregroundStyle(Theme.textSecondary)
                         }
@@ -424,7 +424,7 @@ struct SQLServerEncryptionTab: View {
         switch encryption {
         case .optional: "Encrypts when the server can, else connects without encryption."
         case .mandatory: "Always encrypts. Every SQL Server and Azure SQL Database can."
-        case .strict: "Encrypts from the first byte (TDS 8.0), always checking the certificate."
+        case .strict: "Encrypts from the first byte (TDS 8.0), checking the certificate."
         }
     }
 }
@@ -523,7 +523,7 @@ struct SQLServerAdvancedTab: View {
             FormRow(label: "Environment:") {
                 Picker("Environment", selection: $editor.draft.profile.environment) {
                     ForEach(SQLServerEnvironment.allCases, id: \.self) { environment in
-                        HStack(spacing: 10) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Text(environment.displayName).frame(width: 82, alignment: .leading)
                             Text(Self.explanation(environment)).font(.db(11.5)).foregroundStyle(Theme.textSecondary)
                         }
@@ -600,7 +600,7 @@ struct SQLServerAdvancedTab: View {
         switch environment {
         case .unspecified: "Asks before changes, as PuggleDB’s settings say."
         case .development: "Asks less: only bulk changes need a confirmation."
-        case .production: "Asks before every change; bulk or destructive ones are typed to confirm."
+        case .production: "Confirms every change; bulk or destructive ones by typing."
         }
     }
 }

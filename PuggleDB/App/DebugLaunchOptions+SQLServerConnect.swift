@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import PuggleDBKit
+import SwiftUI
 
 /// The Connect area's launch options, for screenshots of the SQL Server connection editor and of Microsoft Entra ID's
 /// sign-in screens. They run after `-DBConnect` has connected the window's first sample connection
@@ -14,8 +15,10 @@ import PuggleDBKit
 /// - `-DBSQLServerEditorFill YES`: a pinned certificate, SSH, a proxy, the advanced settings and other keywords;
 /// - `-DBSQLServerEditorProblem YES` saves, to show the first problem; `-DBSQLServerEditorTest YES` runs Test
 ///   Connection; `-DBSQLServerEditorString YES` opens the connection string sheet;
+/// - `-DBSQLServerEditorDatabase <name>`: the new connection's database (empty for none), else pugshop;
 /// - `-DBSQLServerSignIn browser|device`: a Microsoft Entra ID sign-in's question before the browser opens, or its
-///   device code sheet, with sample values. The browser never opens.
+///   device code sheet, with sample values. The browser never opens;
+/// - `-DBSQLServerSessionOptionsSheet YES`: the default session options sheet, over the window.
 ///
 /// Settings' SQL Server sections show with `-DBSettings results` or `queries` (`-DBSQLServerSessionOptions YES` opens the
 /// session options sheet there).
@@ -23,6 +26,19 @@ extension DebugLaunchOptions {
     static func applySQLServerConnectOptions(in controller: SQLServerWindowController, connection: RelationalOpenConnection, database: String) async {
         if let screen = defaults.string(forKey: "DBSQLServerSignIn") { showSQLServerSignInScreen(screen, over: controller) }
         if let which = defaults.string(forKey: "DBSQLServerEditor") { await showSQLServerEditor(which, over: controller, connection: connection) }
+        if defaults.bool(forKey: "DBSQLServerSessionOptionsSheet") { showSQLServerSessionOptions(over: controller) }
+    }
+
+    /// `-DBSQLServerSessionOptionsSheet`: Settings' session options sheet, over the window (a sheet over the Settings
+    /// window isn't in its snapshot).
+    private static func showSQLServerSessionOptions(over controller: SQLServerWindowController) {
+        let settings = controller.app.settings.sqlServer
+        var close: () -> Void = {}
+        let sheet = SQLServerSessionOptionsSheet(title: "Default Session Options",
+                                                 options: Binding(get: { settings.sessionOptions }, set: { settings.sessionOptions = $0 })) { close() }
+        let panel = NSWindow(contentViewController: NSHostingController(rootView: sheet))
+        close = { [weak panel] in if let panel { panel.sheetParent?.endSheet(panel) } }
+        controller.presentingWindow?.beginSheet(panel)
     }
 
     /// `-DBSQLServerEditor`: the SQL Server editor in the Connection Manager, set up by the other editor options.
@@ -40,7 +56,7 @@ extension DebugLaunchOptions {
             var draft = SQLServerConnectionDraft(kind: kind)
             draft.profile.name = kind == .azureSQL ? "Pug Shop (Azure)" : "Pug Shop Reports"
             draft.profile.host = kind == .azureSQL ? "pugshop.database.windows.net" : "sql01.pugshop.example"
-            draft.profile.database = "pugshop"
+            draft.profile.database = rawArgument("DBSQLServerEditorDatabase") ?? "pugshop"
             draft.user = "pug"
             draft.password = "pug-pass"
             ConnectionManager.shownState?.page = .sqlServerEditor(SQLServerConnectionEditorState(app: app, draft: draft, isNew: true))

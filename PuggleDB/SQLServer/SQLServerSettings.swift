@@ -200,9 +200,9 @@ struct SQLServerResultsSettings: View {
             Picker("Lay out text’s columns", selection: $sqlServer.textLayout) {
                 ForEach(SQLServerTextLayout.allCases) { layout in Text(layout.title).tag(layout) }
             }
-            Picker("Keep of a long value", selection: $sqlServer.valueLimit) {
+            Picker("Long values in results", selection: $sqlServer.valueLimit) {
                 ForEach(SQLServerSettings.valueLimits, id: \.self) { limit in
-                    Text(limit == 0 ? "All of it" : "The first \(limit.formatted()) characters").tag(limit)
+                    Text(limit == 0 ? "Kept whole" : "Cut at \(limit.formatted()) characters").tag(limit)
                 }
             }
             Text("A value cut short is marked in the results, and opening it loads it whole. Text results also cut values at their column’s width, up to 8,192 characters.")

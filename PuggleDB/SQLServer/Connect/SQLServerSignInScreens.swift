@@ -227,7 +227,7 @@ struct SQLServerBrowserQuestionView: View {
             }
         }
         .padding(20)
-        .frame(width: 480)
+        .frame(width: 600)
     }
 }
 
@@ -236,16 +236,16 @@ private struct SQLServerSignInFacts: View {
     let rows: [(String, String)]
 
     var body: some View {
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                GridRow {
-                    Text(row.0).font(.db(11.5)).foregroundStyle(Theme.textSecondary).gridColumnAlignment(.trailing)
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(row.0).font(.db(11.5)).foregroundStyle(Theme.textSecondary).frame(width: 150, alignment: .trailing)
                     Text(row.1).font(.code(11.5)).foregroundStyle(Theme.textPrimary).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).fill(Theme.surface))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.divider))
@@ -345,6 +345,6 @@ struct SQLServerDeviceCodeView: View {
             }
         }
         .padding(20)
-        .frame(width: 480)
+        .frame(width: 600)
     }
 }
