@@ -42,36 +42,18 @@ enum SQLServerEntraSignIn {
                              entraClientID: clientID())
     }
 
-    /// Asks before opening Microsoft Entra ID's sign-in page in the browser, then opens it; false when it's declined
-    /// (the sign-in then ends without connecting).
+    /// Asks before opening Microsoft Entra ID's sign-in page in the browser, showing the directory (tenant) and the
+    /// application (client) the sign-in is for (`SQLServerSignInScreens`), then opens it; false when it's declined (the
+    /// sign-in then ends without connecting).
     static func askToOpen(_ url: URL) async -> Bool {
-        let window = DatabaseWindowController.frontmost?.presentingWindow
-        let site = url.host ?? url.absoluteString
-        guard await ask("Sign in with Microsoft Entra ID?",
-                        "PuggleDB opens \(site) in your browser, where you sign in. The connection goes on once you have.",
-                        action: "Open Browser", over: window) else { return false }
-        return NSWorkspace.shared.open(url)
+        guard await SQLServerSignInScreens.askToOpen(url) else { return false }
+        return SQLServerSignInScreens.openURL(url)
     }
 
-    /// Shows a device code sign-in's instructions while the sign-in waits: Microsoft Entra ID's message, with a button
-    /// that copies the code and opens the page. It doesn't wait for the alert to be closed.
+    /// Shows a device code sign-in's code while the sign-in waits, with Copy Code and Open Page and Microsoft Entra ID's
+    /// instructions (`SQLServerSignInScreens`). It doesn't wait for the sheet to be closed: the sheet closes itself once
+    /// the sign-in is over.
     static func showDeviceCode(message: String, url: URL, code: String) async {
-        let alert = NSAlert()
-        alert.messageText = "Sign in with the code \(code)"
-        alert.informativeText = message
-        alert.addButton(withTitle: "Copy Code and Open Page")
-        alert.addButton(withTitle: "Close")
-        let finish: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .alertFirstButtonReturn else { return }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(code, forType: .string)
-            NSWorkspace.shared.open(url)
-        }
-        if let window = DatabaseWindowController.frontmost?.presentingWindow {
-            alert.beginSheetModal(for: window, completionHandler: finish)
-        } else {
-            // Without a window, the alert shows on its own once this returns; the sign-in goes on behind it.
-            DispatchQueue.main.async { finish(alert.runModal()) }
-        }
+        SQLServerSignInScreens.showDeviceCode(message: message, url: url, code: code)
     }
 }

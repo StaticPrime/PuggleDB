@@ -42,6 +42,8 @@ final class TasksWindowState {
     var editingRedis: RedisTaskEditorState?
     /// The SQL task being edited (a SQL window's script, export, import, copy or dump).
     var editingRelational: RelationalTaskEditorState?
+    /// The SQL Server maintenance task being edited (see SQLServerMaintenanceTaskEditor.swift).
+    var editingSQLServerMaintenance: SQLServerMaintenanceTaskEditorState?
     @ObservationIgnored weak var window: NSWindow?
 
     init(model: TaskLibraryModel) {
@@ -203,6 +205,9 @@ private struct TasksView: View {
                 if state.selectedIsRelational {
                     BarButton(symbol: "slider.horizontal.3", help: "Edit the task’s connections, tables, file and options") { state.editRelationalTask() }
                 }
+                if state.selectedIsSQLServerMaintenance {
+                    BarButton(symbol: "slider.horizontal.3", help: "Edit the task’s databases, steps and thresholds") { state.editSQLServerMaintenanceTask() }
+                }
                 if let allows = state.selectedScriptAllowsChanges {
                     BarButton(symbol: "curlybraces", help: "Edit the script") { state.editScript() }
                     Toggle("Allow changes without asking", isOn: Binding(get: { allows }, set: { _ in state.toggleAllowsChanges() }))
@@ -238,6 +243,7 @@ private struct TasksView: View {
         .sheet(item: $state.editingSchedule) { editor in ScheduleEditor(state: editor) { state.editingSchedule = nil } }
         .sheet(item: $state.editingRedis) { editor in RedisTaskEditor(state: editor) { state.editingRedis = nil } }
         .sheet(item: $state.editingRelational) { editor in RelationalTaskEditor(state: editor) { state.editingRelational = nil } }
+        .sheet(item: $state.editingSQLServerMaintenance) { editor in SQLServerMaintenanceTaskEditor(state: editor) { state.editingSQLServerMaintenance = nil } }
     }
 
     /// A date in a table: without its year when it's this year's ("Nov 28, 3:00 AM").
@@ -291,6 +297,9 @@ private struct TasksView: View {
                 }
                 if let id = ids.first, let task = state.model.library[id], RelationalTaskEditorState.isRelational(task.job) {
                     Button("Edit…") { state.selection = ids; state.editRelationalTask() }
+                }
+                if let id = ids.first, let task = state.model.library[id], SQLServerMaintenanceTaskEditorState.isMaintenance(task.job) {
+                    Button("Edit…") { state.selection = ids; state.editSQLServerMaintenanceTask() }
                 }
                 Button("Rename…") { state.selection = ids; state.rename() }
                 Button("Duplicate") { state.selection = ids; state.duplicate() }
