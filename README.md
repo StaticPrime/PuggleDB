@@ -765,11 +765,11 @@ For updates: `-UpdateDemo splash|downloading|waiting|installing|restarting|banne
 ```
 PuggleDB/                   macOS app target (files are picked up automatically by Xcode)
   App/                      Entry point, app delegate, the app's model and settings, the windows and which one a
-                            connection opens in, debug-only sample setup (a made-up PostgreSQL server and the sample
-                            Redis too) and self-tests
+                            connection opens in, debug-only sample setup (a made-up PostgreSQL server, the sample Redis
+                            and a made-up SQL Server too) and self-tests
   Connections/              Saved connections, the Connection Manager (its tags, search and tag filter) and New
-                            Connection's databases, the MongoDB, PostgreSQL and Redis connection editors, Test Connection,
-                            and importing and exporting Redis connections
+                            Connection's databases, the MongoDB, PostgreSQL, Redis and SQL Server connection editors, Test
+                            Connection, and importing and exporting Redis connections
   Workspace/                A MongoDB window's connection tree (sidebar), open connections and the welcome screen
   Collection/               A collection tab: the query bar, the Tree, Table and JSON views, the document editors, the
                             field dialogs, Explain and Query Code
@@ -784,13 +784,12 @@ PuggleDB/                   macOS app target (files are picked up automatically 
   Admin/                    MongoDB's Index Manager, Validation Rules, Manage Users and Roles, Server Status, statistics
   GridFS/                   A GridFS bucket's tab
   QueryBuilder/             MongoDB's visual query builder panel and what's dragged into it
-  Postgres/                 A PostgreSQL window: the explorer, the window's connections and its tabs
+  Postgres/                 A PostgreSQL window: the explorer, the window's connections and its tabs (its grid, value
+                            editor, SQL editor, visual query builder and plan view are Relational/'s)
     Explorer/               The explorer's menus and commands, Generate SQL, and the sheets that make, change and drop
                             objects, each showing its SQL first
     Console/                A SQL console: the editor, running and parameters, results, Output, the plan and Query Code
-    Table/                  A table tab: the filter bar, paging, changes and Preview SQL, the record view
-    Grid/                   The results grid, the value editor, and columns dragged out of the grid
-    QueryBuilder/           The visual query builder for SQL
+    Table/                  A table tab: the filter bar, paging, changes and Preview SQL
     Structure/              A table's Structure tab, and the changes made from it
     DDL/                    The DDL tab
     Admin/                  Roles, privileges, Server Status (charts, activity, locks, settings), Table Health and the
@@ -813,6 +812,30 @@ PuggleDB/                   macOS app target (files are picked up automatically 
                             and the Tools menu's commands
     Transfer/               Export Keys, Import Keys, Copy Keys To and Upload Commands
     Connect/                The window's commands for importing and exporting Redis connections
+  Relational/               What every SQL window shares (SQL Server's, and PostgreSQL's leaf views):
+    Shell/                  The window, its connections, tabs, panels and toolbar
+    Explorer/               The explorer: the tree, search and filter, menus, drags, the Details pane, and the sheets
+                            that make, rename, truncate, duplicate and drop objects
+    Console/                A SQL console: running scripts, messages and results, transactions, session options,
+                            templates, snippets, Execute Procedure, Query Code and script files
+    Editor/                 The SQL editor and its colors
+    Table/                  A table tab: the filter bar, paging, changes and Preview SQL
+    Grid/                   The results grid, the value editor, the record view and the changes preview
+    Builder/                The visual query builder for SQL
+    Structure/              Structure, DDL and Script As tabs, the changes made from them, New Object, and ER diagrams
+    Plan/, Plans/           Plans: the tree view, the diagram, the plan pane and inspector, comparing, and plan files
+    Sheets/                 The sheets that show a change's SQL before it runs, and run it
+    Chrome/                 Tool headers, filter and status bars, and the parameters sheet
+    Transfer/               Export, Import, Paste Tables, Dump, Run SQL File, Generate Scripts, the SQL task editor,
+                            and what's dropped on the explorer
+  SQLServer/                A SQL Server window: its connections, its settings and Microsoft Entra ID sign-in, and SQL
+                            Server's parts of the shared areas (explorer, console, table, structure, plans, transfers)
+    AdminServer/            Server Status, security, users and roles, privileges, properties, Table Health, error logs,
+                            reports, Resource Governor, Always On, linked servers and Azure Settings
+    AdminData/              Backups and restores, backup history, database tasks, the server's folders, SQL Server
+                            Agent, Extended Events, the Query Profiler, Query Store, and the backup and restore tasks
+    Connect/                Microsoft Entra ID's sign-in screens, access tokens and errors, and changing an expired
+                            password
   UI/                       The windows (what every kind shares, and MongoDB's own) and toolbar, the tab strip, menus,
                             Settings, keyboard shortcuts, About, the theme
   Updates/                  The splash screen, the update check, download and installation, and the banner
@@ -842,7 +865,8 @@ Packages/PuggleDBKit/       Everything PuggleDB knows about databases (no UI)
     SQL/                    SQL on MongoDB: reading statements and translating them into finds and pipelines, its colors
                             and completions
     Analysis/               Schema analysis, comparing and syncing collections, and the query profiler's records
-    Tasks/                  Saved tasks, MongoDB's, PostgreSQL's and Redis's, their schedules and runs, and running them
+    Tasks/                  Saved tasks, MongoDB's, PostgreSQL's, Redis's and SQL Server's, their schedules and runs, and
+                            running them
     SSH/                    SSH: the protocol and its cryptography, keys and key files, host keys, and tunnels for the clients
     GridFS/                 GridFS buckets: listing, uploading, downloading and changing files
     Postgres/               PostgreSQL:
@@ -855,6 +879,7 @@ Packages/PuggleDBKit/       Everything PuggleDB knows about databases (no UI)
       Code/                 Query Code: a statement as a program in each language
       Admin/                Roles, privileges, server activity and statistics, maintenance, the profiler's statements
       Transfer/             Export, import, copying tables, dumps and running scripts
+      Relational/           PostgreSQL as the shared SQL layer sees it: its dialect, types and plans
     Redis/                  Redis (the session, commands and replies at its top):
       Client/               The client: RESP2 and RESP3, TLS, sign-in, connection pools, routing in a cluster, following
                             sentinels, and what a read-only connection refuses
@@ -874,18 +899,41 @@ Packages/PuggleDBKit/       Everything PuggleDB knows about databases (no UI)
       Analysis/             Database Analysis, its reports, and tips
       Transfer/             Exporting, importing and copying keys, uploading commands, and connection files
       Sample/               The in-memory sample Redis server and its data
+    Relational/             What every SQL kind shares: values and results, sessions, the catalog and explorer tree,
+                            plans, dialects, the query builder's model and row changes
+      Transfer/             Exports, imports (one file or several), copying tables, dumps and running scripts
+    SQLServer/              SQL Server and Azure SQL Database (the dialect at its top):
+      Client/               The client: TDS 7.4 and 8.0, TLS, sign-in (SQL Server logins, NTLM, Kerberos, Microsoft Entra
+                            ID), named instances, routing and failover, connection pools, sessions and the bulk load
+      Connections/          Saved SQL Server settings, and connection strings
+      Values/               Values: TDS's types, code pages, numbers, dates and times, spatial types, hierarchyid and
+                            vectors
+      SQL/                  T-SQL: tokens and colors, statements, GO batches and script commands, completions, formatting,
+                            signatures, templates, snippets, and what a read-only connection refuses
+      Catalog/              What the explorer and structure tabs list, dependencies, extended properties, statistics and
+                            ER diagrams
+      Scripting/            Script As, Generate Scripts and dumps, and the plans that change, rename and drop objects
+      Query/                A table tab's query, the query builder's T-SQL, row changes, showplans, comparing plans and
+                            live query statistics
+      Code/                 Query Code: a batch as a program in each language
+      Transfer/             The bulk load, and the T-SQL the shared transfers need
+      Admin/                Server status, security, properties, health, error logs, reports, topology and Azure; backups
+                            and restores, database tasks and the server's files; SQL Server Agent, Extended Events, the
+                            Query Profiler and Query Store
     Sample/                 The in-memory sample server and its sample data
     Storage/                Saved connections of every kind (with their tags) on disk, and secrets in the keychain
     Values/                 How values show, field paths, new ObjectIds
   Sources/PuggleUpdate/     Updates: versions, update.json, the App Store's answer, the command that installs updates
   Tests/                    The package's tests, live suites included
-Config/                     Build settings: signing, entitlements, the update installer's
+Config/                     Build settings: signing, entitlements, the update installer's, and the Microsoft Entra ID
+                            client ID (in Secrets.xcconfig, which Git ignores)
 .github/workflows/          The Release workflow, and the Contributor License Agreement check
 Tools/make-icons.swift      Regenerates the app icon PNGs
 Tools/make-installer.sh     Builds the PuggleDB.pkg installer
 Tools/release.sh            Releases the next version (see Releasing a new version)
 Tools/fetch-bson-corpus.sh  Downloads MongoDB's BSON corpus for the corpus tests
 Tools/postgres-sample.sql   The pug shop, a sample PostgreSQL database for the self-test, screenshots and the tests
+Tools/sqlserver-sample.sql  The pug shop's SQL Server databases, for the SQL Server self-test and screenshots
 ```
 
 ## How it works
@@ -898,10 +946,15 @@ Tools/postgres-sample.sql   The pug shop, a sample PostgreSQL database for the s
 - **Clusters and sentinels.** A cluster's slot map comes from `CLUSTER SHARDS` (Redis 7 and later) or `CLUSTER SLOTS`. A command goes to the primary that serves its keys' slot, found from the server's own key specs, and one without keys to the first primary, never to a replica unless one is asked for; `DEL`, `UNLINK`, `EXISTS`, `TOUCH` and `MGET` with keys in several slots are split by slot and their replies put back together, a pipeline is split by node with each node's share sent at once, and anything else across slots is refused before it's sent. `MOVED` updates the map at once and reads it again in the background, `ASK` sends the command there once after `ASKING`, and `TRYAGAIN` tries again in a moment. Nodes are reached at the address they announce or, when that doesn't answer (a container's own address, a private one behind an SSH server), at the first host's address with the announced port. Behind sentinels, the first sentinel that answers names the group's primary, which must say it's the primary (`ROLE`); a watcher subscribed to `+switch-master` hears of a failover within about a second, and a `READONLY` reply or a lost connection asks the sentinels again.
 - **Read-only, before anything is sent.** On a read-only Redis connection every command is judged before it's sent: by PuggleDB's own rules for the commands that always change something (scripts that may write, `FLUSHDB`, `CONFIG SET`, ACL changes…), by the server's own flags for the rest (`COMMAND INFO`, asked once for each command), and by PuggleDB's own list when the server won't say. A pipeline or a `MULTI` block that holds a write is refused whole, and the app turns off what such a connection can't do.
 - **Commands from the server.** The Workbench's colors, completions and argument hints, the CLI's and the Command Helper's all come from the server's own `COMMAND` and `COMMAND DOCS` (Redis 7 and later, module commands included on Redis 8), read once a session, with PuggleDB's own grammar of the common commands for older servers. Nothing is bundled from elsewhere or downloaded, and commands the server doesn't have never appear. Production's confirmations use the server's `ACL CAT dangerous` (PuggleDB's own list before Redis 6).
+- **Its own SQL Server client.** PuggleDB speaks TDS, SQL Server's protocol, itself, over Network.framework connections: TDS 7.4, with TLS carried inside its first messages, or TDS 8.0 for Strict encryption, with TLS from the first byte and the server's name sent and checked, through an SSH tunnel or a proxy too. It signs in with SQL Server logins (changing an expired password as it signs in), NTLMv2 (with PuggleDB's own MD4, and the service it's for named in the sign-in), Kerberos through macOS's GSS framework, or Microsoft Entra ID's access tokens: an authorization code with PKCE, the browser coming back to a listener on this Mac only, a device code, a service principal's client credentials, or a pasted token, all kept in memory, renewed as they expire, and sent only to Microsoft's sign-in hosts. A named instance's port comes from the SQL Server Browser over UDP, MultiSubnetFailover opens each of a host's addresses at once, a server's routing is followed up to ten times, and Azure's transient errors are tried again after 5, 10, 20 and 40 seconds. Parameters go through `sp_executesql`, and a response's tokens are read only as they're used, so a slow reader of a large result makes the server wait instead of filling memory, and a value of up to 2 GB is read however its pieces arrive.
+- **SQL Server's connections.** Each database gets a pool of up to four connections, each signing in to its own database (never `USE`, so Azure SQL Database works too) and closed after two idle minutes; one that a run moved to another database is reset before it's lent again. Consoles, imports, scripts and the Query Profiler get connections of their own. Stop sends an attention and reads on to the server's acknowledgement, so the connection stays usable; one whose server doesn't answer within 15 seconds is closed. On a read-only connection every batch is judged before it's sent: what only reads goes, `EXEC` only of SQL Server's own procedures that read, SQL put together from variables never, and any statement PuggleDB doesn't recognize is refused.
+- **T-SQL as SQL Server reads it.** PuggleDB's own T-SQL tokenizer (strings, quoted names, comments, `GO` lines and script commands understood) splits scripts into batches, finds the statement at the cursor, gives the completions, Parameter Info and Format SQL, and maps each error the server reports back to the script's own line, through included files too.
+- **SQL Server's values exactly.** Values arrive in TDS's binary forms and are shown as canonical text, without Foundation's formatters: decimal and money with every digit, dates and times to their last digit, `datetimeoffset` with its offset; `varchar` text is read and written through PuggleDB's own coders for each code page SQL Server's collations use (437, 850, 874, 932, 936, 949, 950 and 1250 to 1258), a byte that doesn't read showing as U+FFFD; and spatial values are read into WKT. A spatial value typed in goes back as WKT for the server to make (`STGeomFromText`), so PuggleDB never writes SQL Server's spatial format itself.
 - **BSON exactly.** Documents are ordered lists of fields, never dictionaries, so sort specifications, index keys and commands keep their order, and duplicate names survive. Values compare exactly (Int32 1 isn't Int64 1; `2.0` and `2.00` stay different Decimal128s). Shell syntax is how values are shown and typed, and it always reads back as the same value; canonical Extended JSON is how they're stored. Documents whose text wouldn't read back exactly (a field shaped like `{ $oid: … }`, a repeated name) are never written back from text.
 - **PostgreSQL's values as the server writes them.** Rows keep each value as the server's text, NULL apart from an empty string, and never pass through binary floating point: a numeric keeps every digit, and json keeps its keys' order and duplicates. Values sort in the server's order for their type, a value typed into a cell is checked against its column's type before it's sent (for what every server since PostgreSQL 12 refuses; the server checks the rest), and generated INSERTs write each value as a literal of its type, so it reads back the same anywhere.
 - **Redis's bytes, exactly.** Key names and values are bytes, never assumed to be text: a name that isn't UTF-8 shows with `\xHH` (or in hex) and is sent back exactly as it came, and a sorted set's scores keep the text the server wrote. The value formats are read in Swift (MessagePack, Pickle, Protobuf, PHP's and Java's serializations, float vectors, timestamps) into trees whose numbers keep their exact text and whose objects keep their order and duplicate names; GZIP, zlib and Brotli decompress through macOS's Compression framework, and Zstandard, LZ4 and Snappy with PuggleDB's own decoders, each stopping at 512 MB so a small value can't expand without end.
 - **The catalog and DDL.** The explorer, structure tabs and tools read PostgreSQL's catalog with queries for PostgreSQL 12 and later, names always sent as parameters, never written into the SQL. DDL is written in a read-only transaction with an empty search path, so every name in it is schema-qualified.
+- **SQL Server's catalog and scripts.** SQL Server's explorer, structure tabs and tools read its `sys` catalog views with queries for SQL Server 2017 to 2025 and Azure SQL Database, finding out once a session which catalog columns the server has rather than trusting its version, names always sent as parameters. When the window comes forward, each database's catalog stamps are compared with the ones read before (at most every 20 seconds), so what changed elsewhere is read again. Scripts are written from the catalog in the order objects need one another, for the server version chosen; a table's edits become a plan that ALTERs where SQL Server can and makes the table again only where it must, run a batch at a time on a connection of its own, in one transaction with `SET XACT_ABORT ON` where it can be.
 - **Table edits.** Each change in a table tab becomes one statement, its row found by the key it was read with (selected with the page even when the columns shown leave it out): deletes, updates, then inserts, in one transaction on one connection, with `RETURNING *` bringing back what the server stored. An UPDATE or DELETE that doesn't touch exactly one row rolls the whole submit back.
 - **One query, two editors.** The visual query builder is a tree of groups and conditions (each with an ID, for dragging) that writes the query bar's documents, or a PostgreSQL table tab's WHERE and ORDER BY; reading the bar back keeps the rows that didn't change, so the two can follow each other live. Anything the builder has no condition for is kept as a custom row, as written.
 - **Drag and drop.** Values dragged from the results carry their field's path and the value as Extended JSON, so its type survives the trip into the builder; conditions and fields dragged within the builder carry their IDs. A PostgreSQL column dragged from a header, a cell or the explorer carries its table and type, and a cell's value exactly as the server sent it; an editor gets the column's name, or a cell's condition (`status = 'shipped'`).
@@ -911,13 +964,15 @@ Tools/postgres-sample.sql   The pug shop, a sample PostgreSQL database for the s
 - **Moving PostgreSQL data.** Exports stream their rows a batch at a time (CSV of a table or view straight from `COPY … TO STDOUT`), imports send `COPY … FROM STDIN` or INSERTs as they read the file, and table copies stream one connection's `COPY … TO STDOUT` into another's `COPY … FROM STDIN`, whole rows only, so a stop leaves no half row behind. A dump reads the objects it writes first, then writes them in an order their dependencies allow, every table's rows read in the same transaction so they agree. Restore reads a script a statement at a time as it arrives (strings, quoted names, dollar quotes, `BEGIN ATOMIC` bodies and COPY data all understood), so a script of any size is never held at once; in one transaction that goes on after a failure, each statement runs behind a savepoint, so a failure takes back only that statement.
 - **Redis keys at any size.** The key list scans a page at a time on every primary, keeps each key once and reads what it shows about a key only for the rows on screen; the tree is built off the main thread from the keys found so far, so even a hundred thousand keys in one folder never hold up the window. Values are read a page at a time (`HSCAN`, `SSCAN` and `ZSCAN` with a pattern, `LRANGE` and `XRANGE` by index and ID, a big JSON document a level at a time), a string shows its first 5,000 bytes and saves to a file a megabyte at a time, and a collection of 50,000 elements or more isn't measured with `MEMORY USAGE`, which would read every element.
 - **Moving Redis data.** Exports scan a batch at a time and read a large value a part at a time, writing a key over several lines when it has more than 1,000 elements or is a string over 1 MB; imports read the file as they go and send each key's commands in pipelines. Copies go with `COPY` within a connection, with `DUMP` and `RESTORE` between servers (`ABSTTL`, so a copy expires when its key does), and by type, with each type's commands, for what the target refuses or what's too big to hold at once (more than 100,000 elements, or a string over 64 MB); a key copied by type that fails part-way is taken out again. Uploads read their file as they run and send pipelines of up to 10,000 commands. A job checks between batches whether it's been asked to stop, so its report is exact.
+- **Moving SQL Server data.** Imports and table copies stream their rows with SQL Server's bulk load (`INSERT BULK`), a packet at a time, checking constraints and firing triggers as INSERTs would (`geometry`, `geography`, `hierarchyid` and `sql_variant` columns go by INSERTs); an import's load the server refuses is tried again in halves, down to single rows, so only the rows it refuses are left out, and each table copied goes in a transaction of its own, its keys and indexes made after its rows. Run SQL File reads its script a piece at a time as it runs. Generate Scripts writes each piece as it's made into a scratch file beside the one it's for, put in place only when the script is whole, so a stopped run leaves nothing behind.
+- **Plans from the server's own XML.** An estimated plan comes from `SET SHOWPLAN_XML` around the batch, an actual one from `SET STATISTICS XML`, in a transaction that's rolled back for Show Actual Plan, and live statistics from `sys.dm_exec_query_statistics_xml` (SQL Server 2019 and later, and Azure) or `sys.dm_exec_query_profiles` (2017), read on a second connection. The showplan XML is read into the plan the views share, and two plans are compared by matching their shapes.
 - **GridFS.** Uploads write a file's chunks in batches and its `.files` document last, so a file appears only once it's whole; a stopped or failed upload deletes the chunks it wrote. Downloads check each chunk's number and size as they go.
-- **Server status.** The charts sample `serverStatus` and draw the change in its counters per second between samples (a restart is noticed and skipped); Current Operations uses `$currentOp`. PostgreSQL's charts sample the server's statistics the same way, as rates between samples, with a gap where its statistics were reset. Redis's overview reads `INFO` from the server (from every node of a cluster at once), and works out commands per second, network traffic and CPU use between readings; a metric a node didn't report is left out rather than shown short.
+- **Server status.** The charts sample `serverStatus` and draw the change in its counters per second between samples (a restart is noticed and skipped); Current Operations uses `$currentOp`. PostgreSQL's charts sample the server's statistics the same way, as rates between samples, with a gap where its statistics were reset. Redis's overview reads `INFO` from the server (from every node of a cluster at once), and works out commands per second, network traffic and CPU use between readings; a metric a node didn't report is left out rather than shown short. SQL Server's charts read its performance counters and waits as rates between readings, with a gap where SQL Server restarted or a counter went back, and Azure SQL Database's read its resource statistics.
 - **SQL.** A statement is tokenized, parsed into a syntax tree and translated: conditions become query documents (or `$expr` where they compare fields or compute), joins become `$lookup` stages, groups `$group`, and the whole is a find when one will do. Mistakes are reported with their line and column, and the editor underlines them.
-- **SSH tunnels.** PuggleDB has its own SSH client: curve25519 or ECDH key exchange with strict key exchange, AES-GCM, ChaCha20-Poly1305 or AES-CTR with HMAC-SHA-2, and Ed25519, ECDSA or RSA (SHA-2) host keys. Each database connection, MongoDB's, PostgreSQL's or Redis's, opens a channel through the SSH server and reaches it through a listener on this Mac that accepts only the connection it expects. Keepalives notice a server that stopped answering, and keys are renewed as SSH asks.
+- **SSH tunnels.** PuggleDB has its own SSH client: curve25519 or ECDH key exchange with strict key exchange, AES-GCM, ChaCha20-Poly1305 or AES-CTR with HMAC-SHA-2, and Ed25519, ECDSA or RSA (SHA-2) host keys. Each database connection, MongoDB's, PostgreSQL's, Redis's or SQL Server's, opens a channel through the SSH server and reaches it through a listener on this Mac that accepts only the connection it expects. Keepalives notice a server that stopped answering, and keys are renewed as SSH asks.
 - **Windows.** Each window is its kind's controller, with connections and tabs of its own. The menu bar is shared: each command goes to the key window, which answers the commands its kind has, and as a window comes in front the menu bar hides the commands only the other kinds' windows answer and names its menus in that kind's words. Every key equivalent belongs to one item only, since a hidden item still answers its keys. Which window a connection opens in is decided apart from the windows, so every rule is checked on its own.
-- **The sample servers.** Debug builds' sample connections talk to a MongoDB server written in Swift that lives in the app's own process (queries, projections, updates, a useful part of the aggregation pipeline including `$out`, `$merge` and `$currentOp`, cursors, indexes and their use, explain, validation rules with `$jsonSchema`, users and roles that really sign in, `collMod`), reached through the same client and wire protocol as a real server. A PostgreSQL window's sample connections, for the self-test and screenshots, use a made-up server that lists databases and what's in them from memory and runs no SQL; the PostgreSQL self-test uses a real one. A Redis window's sample connections talk to a Redis written in Swift that also lives in the app's process, reached through a session of its own rather than the network: 16 logical databases of strings, hashes with expiring fields, lists, sets, sorted sets, streams with consumer groups and JSON documents, transactions, Pub/Sub between its own clients, `MONITOR`, a slow log and `INFO`'s counters, answered with Redis 8.2's replies and errors in RESP2 or RESP3, and holding the pet shop's cache. A live suite checks that it answers as a real Redis does.
-- **Secrets.** Saved connections of every kind, with their tags, are a JSON file in the app's container (an unreadable one is kept aside rather than overwritten); passwords, keys and client certificates are keychain items, one per connection and kind.
+- **The sample servers.** Debug builds' sample connections talk to a MongoDB server written in Swift that lives in the app's own process (queries, projections, updates, a useful part of the aggregation pipeline including `$out`, `$merge` and `$currentOp`, cursors, indexes and their use, explain, validation rules with `$jsonSchema`, users and roles that really sign in, `collMod`), reached through the same client and wire protocol as a real server. A PostgreSQL window's sample connections, for the self-test and screenshots, use a made-up server that lists databases and what's in them from memory and runs no SQL; the PostgreSQL self-test uses a real one. A Redis window's sample connections talk to a Redis written in Swift that also lives in the app's process, reached through a session of its own rather than the network: 16 logical databases of strings, hashes with expiring fields, lists, sets, sorted sets, streams with consumer groups and JSON documents, transactions, Pub/Sub between its own clients, `MONITOR`, a slow log and `INFO`'s counters, answered with Redis 8.2's replies and errors in RESP2 or RESP3, and holding the pet shop's cache. A live suite checks that it answers as a real Redis does. A SQL Server window's sample connections use a made-up SQL Server 2022 (or Azure SQL Database) that answers from memory, each batch by its exact text, with the pug shop's databases, and records what it's sent, so checks can see the T-SQL a sheet ran; the SQL Server self-test uses a real one.
+- **Secrets.** Saved connections of every kind, with their tags, are a JSON file in the app's container (an unreadable one is kept aside rather than overwritten); passwords, keys, client certificates and client secrets are keychain items, one per connection and kind. Microsoft Entra ID's tokens, and access tokens pasted for SQL Server connections, are kept in memory only.
 - **Updates.** The splash screen holds back opening until the update check is done. The check reads the newest release's `update.json`, with a 5-second limit. A newer version's installer is downloaded into the app's own container and checked against the size and SHA-256 in `update.json`, then handed to the update installer, an XPC service inside the app that runs outside the sandbox. It checks that the package is signed by the same team as itself and accepted by Gatekeeper, and has macOS's installer put it in place after asking for an administrator's password; the app then opens the new version.
 
 ## Contributing
