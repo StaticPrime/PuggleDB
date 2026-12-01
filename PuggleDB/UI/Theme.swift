@@ -8,17 +8,19 @@ import SwiftUI
 /// blue, the panels the results and the query builder sit on, and a color for each kind of value.
 enum Theme {
     /// A color that follows the window's appearance.
-    static func dynamic(light: UInt32, dark: UInt32, lightAlpha: CGFloat = 1, darkAlpha: CGFloat = 1) -> Color {
+    nonisolated static func dynamic(light: UInt32, dark: UInt32, lightAlpha: CGFloat = 1, darkAlpha: CGFloat = 1) -> Color {
         Color(nsColor: dynamicNS(light: light, dark: dark, lightAlpha: lightAlpha, darkAlpha: darkAlpha))
     }
 
-    static func dynamicNS(light: UInt32, dark: UInt32, lightAlpha: CGFloat = 1, darkAlpha: CGFloat = 1) -> NSColor {
+    /// Nonisolated, like the colors it makes: SwiftUI resolves colors on its own threads too (its animation thread, as a
+    /// view animates in), so the provider must not be tied to the main actor, whose check would stop the app there.
+    nonisolated static func dynamicNS(light: UInt32, dark: UInt32, lightAlpha: CGFloat = 1, darkAlpha: CGFloat = 1) -> NSColor {
         NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? hexNS(dark, darkAlpha) : hexNS(light, lightAlpha)
         }
     }
 
-    static func hexNS(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
+    nonisolated static func hexNS(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
         NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
                 blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
     }

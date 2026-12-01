@@ -61,6 +61,10 @@ enum SelfTest {
         }
         let workspace = controller.workspace
         check("the window opens with nothing connected", workspace.connections.isEmpty && workspace.tabs.isEmpty)
+        // SwiftUI resolves colors on its own threads too (its animation thread, as a view animates in): a theme color
+        // tied to the main actor stops the app there.
+        let resolvedOffMain = await Task.detached { Theme.dynamicNS(light: 0x188038, dark: 0x81C995).usingColorSpace(.sRGB) != nil }.value
+        check("the theme's colors resolve off the main thread, as SwiftUI's animation thread resolves them", resolvedOffMain)
         check("the sample connections are listed", app.library.connections.count == 6 && app.library.connections.last?.kind == .sqlServer
               && app.library.connections.dropLast().last?.kind == .redis && app.library.connections.dropLast(2).last?.kind == .postgreSQL)
         if !checks(.mongoDB) {
