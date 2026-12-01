@@ -242,12 +242,13 @@ public final class SQLServerLiveQueryStatistics: @unchecked Sendable {
 
     // MARK: Profiles
 
-    /// The SQL that reads the session’s operator counters, one row per operator and thread.
+    /// The SQL that reads the session’s operator counters, one row per operator and thread. The running statement’s
+    /// place in its batch comes from the request, since the profiles don’t say.
     var profilesSQL: String {
         """
         SELECT p.node_id, p.thread_id, p.row_count, p.estimate_row_count, p.elapsed_time_ms, p.cpu_time_ms, p.logical_read_count,
             p.physical_read_count, p.rebind_count, p.rewind_count, p.end_of_scan_count, p.open_time, p.first_row_time, p.close_time,
-            CONVERT(varchar(130), p.plan_handle, 1) AS plan_handle, p.statement_start_offset, p.statement_end_offset, r.total_elapsed_time
+            CONVERT(varchar(130), p.plan_handle, 1) AS plan_handle, r.statement_start_offset, r.statement_end_offset, r.total_elapsed_time
         FROM sys.dm_exec_query_profiles AS p
         LEFT JOIN sys.dm_exec_requests AS r ON r.session_id = p.session_id AND r.request_id = p.request_id
         WHERE p.session_id = \(processID)
