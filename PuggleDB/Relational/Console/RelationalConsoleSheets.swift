@@ -297,8 +297,10 @@ private struct RelationalPickerView: View {
                         Text(chosen.summary).font(.db(12)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
                         if let detail = chosen.detail { Text(detail).font(.db(11.5)).foregroundStyle(Theme.textTertiary) }
                         if !chosen.preview.isEmpty, let syntax {
-                            RelationalSQLText(text: chosen.preview, syntax: syntax, showsLineNumbers: false, fontSize: 11.5, accessibilityLabel: "Preview")
+                            // Wrapped, so a template's long lines read whole in the narrow preview.
+                            RelationalSQLPreview(text: chosen.preview, syntax: syntax, fontSize: 11.5)
                                 .background(RoundedRectangle(cornerRadius: 6).fill(Theme.canvas))
+                                .accessibilityLabel("Preview")
                         }
                     } else {
                         Text("Choose one to see what it does.").font(.db(12)).foregroundStyle(Theme.textTertiary)
