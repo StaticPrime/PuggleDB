@@ -363,6 +363,8 @@ struct SQLServerSecurityTests {
         ])
         #expect(permissions[1].state == .grantWithGrantOption && permissions[1].column == "total" && permissions[2].state == .deny)
         #expect(session.sentSQL[0].contains("p.grantee_principal_id = DATABASE_PRINCIPAL_ID(N'amy')"))
+        // Service Broker’s names are binary-collated, so the name is put in one collation before ORDER BY sorts it.
+        #expect(session.sentSQL[0].contains("END) COLLATE DATABASE_DEFAULT AS securable_name"))
 
         let orders = SQLServerSecurable.object(RelationalObjectRef(database: "shop", schema: "dbo", name: "orders"))
         _ = try await SQLServerSecurity.permissions(on: orders, session: session)

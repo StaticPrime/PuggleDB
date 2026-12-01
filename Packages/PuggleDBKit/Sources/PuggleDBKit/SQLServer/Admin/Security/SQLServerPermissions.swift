@@ -250,7 +250,8 @@ enum SQLServerPermissionStatements {
     }
 
     /// Database permissions, each with its securable’s class, schema, name and (for a principal) type, and its
-    /// column.
+    /// column. The names come from catalog views with different collations (Service Broker’s are binary), so the
+    /// name is put in the database’s collation before it’s sorted.
     static func databasePermissionsQuery(_ filter: Filter) -> String {
         let condition: String
         switch filter {
@@ -264,7 +265,7 @@ enum SQLServerPermissionStatements {
             SELECT p.class, p.major_id, p.minor_id, p.permission_name, p.state, USER_NAME(p.grantee_principal_id) AS grantee, gp.type_desc AS grantee_type,
                    USER_NAME(p.grantor_principal_id) AS grantor, DB_NAME() AS database_name,
                    CASE p.class WHEN 1 THEN OBJECT_SCHEMA_NAME(p.major_id) WHEN 6 THEN SCHEMA_NAME(t.schema_id) WHEN 10 THEN SCHEMA_NAME(x.schema_id) END AS securable_schema,
-                   CASE p.class
+                   (CASE p.class
                         WHEN 0 THEN DB_NAME()
                         WHEN 1 THEN OBJECT_NAME(p.major_id)
                         WHEN 3 THEN SCHEMA_NAME(p.major_id)
@@ -284,7 +285,7 @@ enum SQLServerPermissionStatements {
                         WHEN 29 THEN (SELECT name FROM sys.fulltext_stoplists WHERE stoplist_id = p.major_id)
                         WHEN 31 THEN (SELECT name FROM sys.registered_search_property_lists WHERE property_list_id = p.major_id)
                         WHEN 32 THEN (SELECT name FROM sys.database_scoped_credentials WHERE credential_id = p.major_id)
-                   END AS securable_name,
+                   END) COLLATE DATABASE_DEFAULT AS securable_name,
                    CASE WHEN p.class = 4 THEN (SELECT dp.type FROM sys.database_principals AS dp WHERE dp.principal_id = p.major_id) END AS principal_type,
                    CASE WHEN p.class = 1 AND p.minor_id > 0 THEN COL_NAME(p.major_id, p.minor_id) END AS column_name
             FROM sys.database_permissions AS p
@@ -333,7 +334,7 @@ enum SQLServerPermissionStatements {
     // MARK: Server permissions
 
     /// Server permissions: class 100 the server, 101 a login or server role, 105 an endpoint, 108 an availability
-    /// group.
+    /// group. The name is put in one collation before it’s sorted, as the views it comes from may differ.
     static func serverPermissionsQuery(_ filter: Filter) -> String {
         let condition: String
         switch filter {
@@ -355,12 +356,12 @@ enum SQLServerPermissionStatements {
         return """
             SELECT p.class, p.major_id, p.permission_name, p.state, SUSER_NAME(p.grantee_principal_id) AS grantee, gp.type_desc AS grantee_type,
                    SUSER_NAME(p.grantor_principal_id) AS grantor,
-                   CASE p.class
+                   (CASE p.class
                         WHEN 101 THEN SUSER_NAME(p.major_id)
                         WHEN 105 THEN (SELECT name FROM sys.endpoints WHERE endpoint_id = p.major_id)
                         WHEN 108 THEN (SELECT TOP (1) ag.name FROM sys.availability_replicas AS ar
                                        JOIN sys.availability_groups AS ag ON ag.group_id = ar.group_id WHERE ar.replica_metadata_id = p.major_id)
-                   END AS securable_name,
+                   END) COLLATE DATABASE_DEFAULT AS securable_name,
                    CASE WHEN p.class = 101 THEN (SELECT sp.type FROM sys.server_principals AS sp WHERE sp.principal_id = p.major_id) END AS principal_type
             FROM sys.server_permissions AS p
             LEFT JOIN sys.server_principals AS gp ON gp.principal_id = p.grantee_principal_id
