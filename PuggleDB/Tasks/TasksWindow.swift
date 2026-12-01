@@ -5,7 +5,7 @@ import SwiftUI
 /// The Tasks window (Window ▸ Tasks, ⌥⌘T): every saved task with what it does, when it runs by itself and how its
 /// last run went, and each task's recent runs. Tasks are saved from the Export, Import, Paste Collections, shell and
 /// Compare screens, and from a Redis window's Export Keys…, Import Keys…, Copy Keys To… and Upload Commands… (Save as
-/// Task…); a Redis task can be edited here (Edit…).
+/// Task…); a Redis task, and a SQL window's script, export, import, copy or dump, can be edited here (Edit…).
 @MainActor
 final class TasksWindowController: NSWindowController {
     private static var shared: TasksWindowController?
@@ -40,6 +40,8 @@ final class TasksWindowState {
     var editingSchedule: ScheduleEditorState?
     /// The Redis task being edited.
     var editingRedis: RedisTaskEditorState?
+    /// The SQL task being edited (a SQL window's script, export, import, copy or dump).
+    var editingRelational: RelationalTaskEditorState?
     @ObservationIgnored weak var window: NSWindow?
 
     init(model: TaskLibraryModel) {
@@ -98,6 +100,18 @@ final class TasksWindowState {
     func editRedisTask() {
         guard let task = selected else { return }
         editingRedis = RedisTaskEditorState(task: task, model: model)
+    }
+
+    /// Whether the selected task is a SQL window's, which Edit… changes.
+    var selectedIsRelational: Bool {
+        guard let task = selected else { return false }
+        return RelationalTaskEditorState.isRelational(task.job)
+    }
+
+    /// Edit…: the selected SQL task's settings.
+    func editRelationalTask() {
+        guard let task = selected else { return }
+        editingRelational = RelationalTaskEditorState(task: task, model: model)
     }
 
     /// Lets a script task change data without asking (a task can't ask), or not.
@@ -161,7 +175,7 @@ final class TasksWindowState {
     /// What a task does, in a line; a Redis task names its connections and databases (“Export keys matching user:* from
     /// Pug Cache db0 as JSON Lines to keys.jsonl”).
     func summary(_ task: TaskDefinition) -> String {
-        guard RedisTaskEditorState.isRedis(task.job) else { return task.summary }
+        guard RedisTaskEditorState.isRedis(task.job) || RelationalTaskEditorState.isRelational(task.job) else { return task.summary }
         return task.summary { id in model.app?.library.connections.first { $0.id == id }?.displayName }
     }
 }
@@ -185,6 +199,9 @@ private struct TasksView: View {
                 }
                 if state.selectedIsRedis {
                     BarButton(symbol: "slider.horizontal.3", help: "Edit the task’s keys, connections, file and options") { state.editRedisTask() }
+                }
+                if state.selectedIsRelational {
+                    BarButton(symbol: "slider.horizontal.3", help: "Edit the task’s connections, tables, file and options") { state.editRelationalTask() }
                 }
                 if let allows = state.selectedScriptAllowsChanges {
                     BarButton(symbol: "curlybraces", help: "Edit the script") { state.editScript() }
@@ -220,6 +237,7 @@ private struct TasksView: View {
         .frame(minWidth: 760, minHeight: 420)
         .sheet(item: $state.editingSchedule) { editor in ScheduleEditor(state: editor) { state.editingSchedule = nil } }
         .sheet(item: $state.editingRedis) { editor in RedisTaskEditor(state: editor) { state.editingRedis = nil } }
+        .sheet(item: $state.editingRelational) { editor in RelationalTaskEditor(state: editor) { state.editingRelational = nil } }
     }
 
     /// A date in a table: without its year when it's this year's ("Nov 28, 3:00 AM").
@@ -270,6 +288,9 @@ private struct TasksView: View {
                 Button("Schedule…") { state.selection = ids; state.editSchedule() }
                 if let id = ids.first, let task = state.model.library[id], RedisTaskEditorState.isRedis(task.job) {
                     Button("Edit…") { state.selection = ids; state.editRedisTask() }
+                }
+                if let id = ids.first, let task = state.model.library[id], RelationalTaskEditorState.isRelational(task.job) {
+                    Button("Edit…") { state.selection = ids; state.editRelationalTask() }
                 }
                 Button("Rename…") { state.selection = ids; state.rename() }
                 Button("Duplicate") { state.selection = ids; state.duplicate() }

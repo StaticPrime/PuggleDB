@@ -31,9 +31,9 @@ struct TSQLToken: Hashable, Sendable {
         case punctuation
         /// `--` to the end of the line, and `/* … */`, which nests.
         case comment
-        /// A SQLCMD variable: `$(name)`.
+        /// A script variable: `$(name)`.
         case scriptVariable
-        /// A line for PuggleDB rather than the server: `GO [count]`, a SQLCMD command (`:setvar …`, `:r …`), `!! …`.
+        /// A line for PuggleDB rather than the server: `GO [count]`, a script command (`:setvar …`, `:r …`), `!! …`.
         case directive
         /// A character T-SQL has no use for here: a lone `$` or `@`, a backslash.
         case unknown
@@ -43,7 +43,7 @@ struct TSQLToken: Hashable, Sendable {
     enum Directive: Hashable, Sendable {
         /// `GO`, with the range of its count (digits, or a `$(name)` that stands for them) when it has one.
         case go(count: NSRange?)
-        /// A SQLCMD command: its name in lower case (`setvar`, `r`, `on`, `connect`…) and the range of what follows it on
+        /// A script command: its name in lower case (`setvar`, `r`, `on`, `connect`…) and the range of what follows it on
         /// the line, without a comment at its end.
         case command(name: String, arguments: NSRange)
         /// `!! …`, a shell command.
@@ -77,7 +77,7 @@ struct TSQLSource: Sendable {
     /// Every token, comments and directives included; white space isn’t one.
     let tokens: [TSQLToken]
 
-    /// Lexes `text`. With `clientCommands`, `GO` lines and SQLCMD command lines are directives (a script); without, they’re
+    /// Lexes `text`. With `clientCommands`, `GO` lines and script command lines are directives (a script); without, they’re
     /// T-SQL like everything else (a batch on its way to the server). `startsAtLineStart` says whether the text’s first
     /// character starts a line, which matters for a selection taken from the middle of one.
     init(_ text: String, clientCommands: Bool = true, startsAtLineStart: Bool = true) {
@@ -171,8 +171,8 @@ struct TSQLSource: Sendable {
 /// may start with `#` (temporary tables) and hold `@ # $ _`.
 ///
 /// In a script it also reads the lines meant for PuggleDB, which must start their line (after spaces and tabs only, never
-/// after a comment): `GO` and its count, SQLCMD commands (`:setvar`, `:r`, `:on error`…) and `!!` shell commands; and
-/// `$(name)` SQLCMD variables anywhere.
+/// after a comment): `GO` and its count, script commands (`:setvar`, `:r`, `:on error`…) and `!!` shell commands; and
+/// `$(name)` script variables anywhere.
 struct TSQLLexer {
     private let units: [UInt16]
     private let clientCommands: Bool
@@ -214,7 +214,7 @@ struct TSQLLexer {
 
     // MARK: Lines for PuggleDB
 
-    /// A `GO` line, a SQLCMD command or a `!!` line at `index`, the first thing on its line; false (nothing read) when
+    /// A `GO` line, a script command or a `!!` line at `index`, the first thing on its line; false (nothing read) when
     /// it’s none of them.
     private mutating func lexClientLine() -> Bool {
         let start = index
@@ -449,9 +449,9 @@ struct TSQLLexer {
     /// Where a well-formed `$(name)` starting at `position` ends (one past its `)`), or nil when it isn’t one.
     private func scriptVariableEnd(at position: Int) -> Int? {
         var end = position + 2
-        guard end < units.count, Self.isSQLCMDNameStart(units[end]) else { return nil }
+        guard end < units.count, Self.isScriptVariableNameStart(units[end]) else { return nil }
         end += 1
-        while end < units.count, Self.isSQLCMDNameCharacter(units[end]) { end += 1 }
+        while end < units.count, Self.isScriptVariableNameCharacter(units[end]) { end += 1 }
         guard end < units.count, units[end] == ascii(")") else { return nil }
         return end + 1
     }
@@ -516,14 +516,14 @@ struct TSQLLexer {
         isIdentifierStart(unit) || isDigit(unit) || unit == 0x40 || unit == 0x23 || unit == 0x24 || (unit >= 0x80 && isCurrencySymbol(unit))
     }
 
-    /// What a SQLCMD variable’s name may start with: a letter or `_`.
-    static func isSQLCMDNameStart(_ unit: UInt16) -> Bool {
+    /// What a script variable’s name may start with: a letter or `_`.
+    static func isScriptVariableNameStart(_ unit: UInt16) -> Bool {
         isASCIILetter(unit) || unit == 0x5F || (unit >= 0x80 && !isSpace(unit))
     }
 
-    /// What a SQLCMD variable’s name may go on with: those, digits and `-`.
-    static func isSQLCMDNameCharacter(_ unit: UInt16) -> Bool {
-        isSQLCMDNameStart(unit) || isDigit(unit) || unit == 0x2D
+    /// What a script variable’s name may go on with: those, digits and `-`.
+    static func isScriptVariableNameCharacter(_ unit: UInt16) -> Bool {
+        isScriptVariableNameStart(unit) || isDigit(unit) || unit == 0x2D
     }
 
     /// The currency symbols money may start with, besides `$`: ¢ £ ¤ ¥ and the currency block (€, ₹…).

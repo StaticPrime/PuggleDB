@@ -88,7 +88,7 @@ struct SQLServerTokenTests {
         #expect(SyntaxTesting.color(of: "@other", in: sql) == .parameter)
     }
 
-    @Test("Comments, strings, directives and SQLCMD variables keep their colors, and every token is colored once, in order: catches a gap or an overlap in the colors")
+    @Test("Comments, strings, directives and script variables keep their colors, and every token is colored once, in order: catches a gap or an overlap in the colors")
     func everyToken() {
         let sql = "-- head\nSELECT N'x', $(col) /* c */ FROM t\nGO\n:setvar a 1\nSELECT 1"
         let tokens = SyntaxTesting.dialect.tokens(in: sql)

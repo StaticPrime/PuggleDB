@@ -53,7 +53,7 @@ struct SQLServerFormatterTests {
         #expect(format("-- leading\nselect 1 -- trailing\n\n/* block */\nselect 2") == "-- leading\nSELECT 1 -- trailing\n\n/* block */\nSELECT 2")
     }
 
-    @Test("GO lines and SQLCMD commands keep lines of their own, blank lines between statements are kept, and a final line break too: catches a GO joined to a statement")
+    @Test("GO lines and script commands keep lines of their own, blank lines between statements are kept, and a final line break too: catches a GO joined to a statement")
     func scriptLines() {
         #expect(format("select 1\ngo 3\n\nselect 2\n") == "SELECT 1\nGO 3\n\nSELECT 2\n")
         #expect(format(":setvar x 1\nselect $(x)\ngo") == ":setvar x 1\nSELECT $(x)\nGO")

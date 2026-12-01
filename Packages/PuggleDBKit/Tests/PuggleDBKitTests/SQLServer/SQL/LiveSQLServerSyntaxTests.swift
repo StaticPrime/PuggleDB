@@ -9,7 +9,7 @@ import Testing
 struct LiveSQLServerSyntaxTests {
     // MARK: Lines and batches
 
-    @Test("A server’s error line maps back to the script’s, through GO, SQLCMD lines and included files: catches errors placed lines off")
+    @Test("A server’s error line maps back to the script’s, through GO, script command lines and included files: catches errors placed lines off")
     func errorLines() async throws {
         try await SQLServerLive.withScratchDatabase("syntax_lines") { session, database in
             let connection = try await session.openConnection(to: database)
