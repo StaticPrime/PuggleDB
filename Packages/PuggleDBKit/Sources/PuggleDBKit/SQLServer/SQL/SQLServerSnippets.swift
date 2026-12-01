@@ -217,7 +217,8 @@ public enum SQLServerSnippets {
                 IF NOT EXISTS (SELECT 1 FROM inserted)
                     RETURN;
 
-                PRINT CONCAT(N'Rows changed: ', (SELECT COUNT(*) FROM inserted));${0}
+                DECLARE @rows int = (SELECT COUNT(*) FROM inserted);
+                PRINT CONCAT(N'Rows changed: ', @rows);${0}
             END;
             """),
         SQLServerSnippet(id: "try-catch", title: "TRY … CATCH", folder: "Control of Flow", shortcut: "trycatch",
