@@ -137,13 +137,26 @@ struct TDSWireTests {
         func error(_ number: Int, state: Int = 1) -> TDSServerMessage {
             TDSServerMessage(isError: true, number: number, state: state, level: 14, text: "Login failed.", server: "", procedure: "", line: 1)
         }
-        let wrong = TDSLoginErrors.describe([error(18456)], user: "sa", database: "", place: "db:1433").errorDescription ?? ""
+        func describe(_ errors: [TDSServerMessage], database: String = "", method: TDSSignInMethod = .sqlLogin(user: "sa", password: ""),
+                      unboundTLS: Bool = false) -> DatabaseError? {
+            TDSLoginErrors.describe(errors, method: method, database: database, place: "db:1433", unboundTLS: unboundTLS) as? DatabaseError
+        }
+        let wrong = describe([error(18456)])?.errorDescription ?? ""
         #expect(wrong.contains("refused to sign in sa") && wrong.contains("user name or password is wrong"))
-        let database = TDSLoginErrors.describe([error(4060), error(18456)], user: "sa", database: "shop", place: "db:1433").errorDescription ?? ""
+        let database = describe([error(4060), error(18456)], database: "shop")?.errorDescription ?? ""
         #expect(database.contains("can’t open “shop”"))
-        let stated = TDSLoginErrors.describe([error(18456, state: 8)], user: "sa", database: "", place: "db:1433").errorDescription ?? ""
+        let stated = describe([error(18456, state: 8)])?.errorDescription ?? ""
         #expect(stated.hasSuffix("The password is wrong."))
-        #expect(TDSLoginErrors.describe([error(40613)], user: "sa", database: "", place: "x").isConnectionFailure)
+        #expect(describe([error(40613)])?.isConnectionFailure == true)
+        let windows = NTLM.Credentials(user: "alice", domain: "PUGS", password: "")
+        let unbound = describe([error(18456)], method: .ntlm(windows), unboundTLS: true)?.errorDescription ?? ""
+        #expect(unbound.contains("refused the Windows sign-in for PUGS\\alice") && unbound.contains("Extended Protection is set to Required"))
+        #expect(describe([error(18456)], method: .ntlm(windows))?.errorDescription?.contains("Extended Protection") == false)
+        #expect(describe([error(18456, state: 104)], method: .kerberos(principal: nil))?.errorDescription?.hasSuffix("Microsoft Entra ID’s token wasn’t accepted.") == true)
+        let expired = TDSLoginErrors.describe([error(18487)], method: .sqlLogin(user: "sa", password: ""), database: "", place: "db:1433", unboundTLS: false)
+        #expect(expired as? SQLServerPasswordChangeRequired == SQLServerPasswordChangeRequired(user: "sa", server: "db:1433", hasExpired: true))
+        #expect(describe([error(18487)], method: .ntlm(windows))?.errorDescription?.contains("has expired or must be changed") == true)
+        #expect(describe([error(18471)])?.errorDescription?.contains("isn’t allowed to change its own password") == true)
     }
 
     // MARK: Requests

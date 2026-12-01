@@ -24,11 +24,15 @@ struct TDSStreamOptions: Sendable {
     var proxy: ProxyOptions?
     /// Set for connections through an SSH tunnel.
     var localForward: LocalForward?
+    /// The address to connect to instead of the host (one of its addresses, with MultiSubnetFailover); TLS still
+    /// checks the host’s name.
+    var address: String?
 
     enum Mode: Sendable {
         /// TDS 7.x: PRELOGIN first, in a framer below everything, which adds TLS above itself when the server agrees and
-        /// carries the handshake in PRELOGIN packets.
-        case prelogin(encryption: TDSPrelogin.Encryption, plan: TDSTLSPlan)
+        /// carries the handshake in PRELOGIN packets. `instance`, when it isn’t empty, asks the server to confirm it’s
+        /// that named instance.
+        case prelogin(encryption: TDSPrelogin.Encryption, plan: TDSTLSPlan, instance: String)
         /// TDS 8.0: TLS from the first byte, with ALPN `tds/8.0`; PRELOGIN follows inside it.
         case strict(plan: TDSTLSPlan)
     }
@@ -98,9 +102,10 @@ final class TDSNetworkStream: TDSByteStream {
             isStrict = true
             let tls = plan.options(host: host, strict: true, queue: queue, trustFailure: trustFailure, validates: { true })
             parameters = NWParameters(tls: tls, tcp: tcp)
-        case .prelogin(let encryption, let plan):
+        case .prelogin(let encryption, let plan, let instance):
             parameters = NWParameters(tls: nil, tcp: tcp)
-            let state = TDSNegotiation(sent: encryption, setting: plan.encryption, trustsCertificate: plan.trustsServerCertificate, place: place)
+            let state = TDSNegotiation(sent: encryption, setting: plan.encryption, trustsCertificate: plan.trustsServerCertificate, place: place,
+                                       instance: instance)
             state.tlsOptions = plan.options(host: host, strict: false, queue: queue, trustFailure: trustFailure, validates: { [weak state] in
                 state?.validates ?? true
             })
@@ -116,7 +121,7 @@ final class TDSNetworkStream: TDSByteStream {
             connection = NWConnection(host: .ipv4(.loopback), port: listenerPort, using: parameters)
         } else {
             options.proxy?.apply(to: parameters)
-            connection = NWConnection(host: NWEndpoint.Host(host), port: endpointPort, using: parameters)
+            connection = NWConnection(host: NWEndpoint.Host(options.address ?? host), port: endpointPort, using: parameters)
         }
         do {
             try await NetworkTransport.start(connection, queue: queue, timeout: options.connectTimeout)
@@ -271,12 +276,12 @@ final class TDSNegotiation: @unchecked Sendable {
     var tlsOptions = NWProtocolTLS.Options()
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    init(sent: TDSPrelogin.Encryption, setting: SQLServerEncryption, trustsCertificate: Bool, place: String) {
+    init(sent: TDSPrelogin.Encryption, setting: SQLServerEncryption, trustsCertificate: Bool, place: String, instance: String = "") {
         self.sent = sent
         self.setting = setting
         self.trustsCertificate = trustsCertificate
         self.place = place
-        preloginPacket = TDSPackets.split(TDSPrelogin.request(encryption: sent), type: .prelogin, size: TDSPackets.initialSize)[0]
+        preloginPacket = TDSPackets.split(TDSPrelogin.request(encryption: sent, instance: instance), type: .prelogin, size: TDSPackets.initialSize)[0]
     }
 
     var response: TDSPrelogin.Response? { state.withLock { $0.response } }
@@ -558,10 +563,13 @@ struct TDSStreamOpener: Sendable {
     var proxy: ProxyOptions?
     var tunnel: SSHTunnel?
 
-    /// A stream to `host` and `port`, with the server’s PRELOGIN answer when the framer read it.
-    func open(host: String, port: Int, mode: TDSStreamOptions.Mode, timeout: Duration?) async throws -> (stream: any TDSByteStream, prelogin: TDSPrelogin.Response?) {
+    /// A stream to `host` and `port` (at `address`, one of the host’s, when given), with the server’s PRELOGIN answer
+    /// when the framer read it.
+    func open(host: String, address: String? = nil, port: Int, mode: TDSStreamOptions.Mode,
+              timeout: Duration?) async throws -> (stream: any TDSByteStream, prelogin: TDSPrelogin.Response?) {
         guard let tunnel else {
-            let stream = try await TDSNetworkStream.open(host: host, port: port, options: TDSStreamOptions(connectTimeout: timeout, mode: mode, proxy: proxy))
+            let options = TDSStreamOptions(connectTimeout: timeout, mode: mode, proxy: proxy, address: address)
+            let stream = try await TDSNetworkStream.open(host: host, port: port, options: options)
             return (stream, stream.prelogin)
         }
         let address = HostAddress(host: host, port: port)
