@@ -526,8 +526,7 @@ final class ScriptedTDSSession: @unchecked Sendable {
             return refuse(failure.number, failure.message)
         }
         if login.integratedSecurity {
-            if let account = settings.windowsAccount, login.sspi.starts(with: NTLM.signature) {
-                _ = account
+            if settings.windowsAccount != nil, login.sspi.starts(with: NTLM.signature) {
                 let challenge = TDSNTLMTests.challenge(flags: 0xE289_8215, timestamp: NTLM.fileTime(Date()))
                 lock.withLock { pending = .ntlm(login: login, negotiate: login.sspi, challenge: challenge) }
                 return send(sspiToken(challenge))
