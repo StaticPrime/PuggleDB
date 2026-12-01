@@ -64,17 +64,31 @@ struct RelationalPlanPane: View {
             }
             switch document.mode {
             case .diagram:
-                RelationalPlanStatementHeader(document: document)
-                Divider()
-                RelationalPlanDiagramView(document: document) {
-                    document.connection?.workspace?.inspector.show(RelationalPlansArea.propertiesPaneID)
+                if document.plan?.statements.isEmpty ?? true {
+                    EmptyStateView(symbol: "point.3.connected.trianglepath.dotted", title: "No Statements",
+                                   message: "The plan has no statements in it: the server planned nothing for the batch.")
+                } else {
+                    RelationalPlanStatementHeader(document: document)
+                    Divider()
+                    if document.statement?.root == nil {
+                        EmptyStateView(symbol: "point.3.connected.trianglepath.dotted", title: "No Plan for This Statement",
+                                       message: "This statement has no plan of its own: it sets something or declares a variable, which the server does without one."
+                                           + ((document.plan?.statements.count ?? 0) > 1 ? " Choose another of the batch’s statements." : ""))
+                    } else {
+                        RelationalPlanDiagramView(document: document) {
+                            document.connection?.workspace?.inspector.show(RelationalPlansArea.propertiesPaneID)
+                        }
+                    }
                 }
             case .tree:
                 if let plan = document.plan {
                     RelationalPlanView(plan: plan, analyzed: document.isActual, rolledBack: document.rolledBack, words: document.words)
                 }
             case .source:
-                if let text = document.readableSource {
+                if document.plan?.source.isEmpty ?? true {
+                    EmptyStateView(symbol: "doc.plaintext", title: "No \(document.support?.planSourceName ?? "Text")",
+                                   message: "This plan wasn’t read from the server’s text, so there’s none to show.")
+                } else if let text = document.readableSource {
                     CodeEditor(text: .constant(text), isEditable: false, wraps: false, highlights: false)
                 } else {
                     VStack(spacing: 10) {
@@ -109,6 +123,7 @@ struct RelationalPlanBar: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
+            .disabled(document.plan == nil)
             .help("Show the plan as a diagram, as a tree with cost bars, or as the server sent it")
             if let plan = document.plan, plan.statements.count > 1, document.mode == .diagram {
                 Picker("Statement", selection: Binding(get: { document.statementIndex }, set: { document.choose(statement: $0) })) {
@@ -141,7 +156,7 @@ struct RelationalPlanBar: View {
             IconButton(symbol: "rectangle.split.2x1", help: "Compare Plans…", size: 24, iconSize: 12, isDisabled: document.plan == nil) {
                 controller?.comparePlans(startingWith: document)
             }
-            IconButton(symbol: "square.and.arrow.down", help: "Save Plan As…", size: 24, iconSize: 12, isDisabled: document.fileData == nil) {
+            IconButton(symbol: "square.and.arrow.down", help: "Save Plan As…", size: 24, iconSize: 12, isDisabled: !document.canSave) {
                 controller?.savePlan(document)
             }
         }

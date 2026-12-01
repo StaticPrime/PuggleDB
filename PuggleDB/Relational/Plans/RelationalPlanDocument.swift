@@ -54,7 +54,9 @@ final class RelationalPlanDocument {
     static let statementNodeID = RelationalPlanLayout.statementNodeID
 
     private(set) var phase: Phase = .empty
-    private(set) var plan: RelationalPlan?
+    private(set) var plan: RelationalPlan? {
+        didSet { reindex() }
+    }
     /// What the plan is called: a tab's title, a compared side's name.
     var title: String
     /// The plan's batch ran inside a transaction that was rolled back.
@@ -65,7 +67,9 @@ final class RelationalPlanDocument {
     var database: String?
     var mode: Mode = .diagram
     /// The statement shown (its index in the plan).
-    private(set) var statementIndex = 0
+    private(set) var statementIndex = 0 {
+        didSet { reindex() }
+    }
     /// The operator chosen in the diagram (`statementNodeID` for the statement's own node); nil for none, when the
     /// inspector shows the statement.
     var selectedNodeID: Int?
@@ -92,6 +96,8 @@ final class RelationalPlanDocument {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var liveTask: Task<Void, Never>?
     @ObservationIgnored private var sourceTask: Task<Void, Never>?
+    /// The shown statement's operators by ID, kept as the plan or the statement changes.
+    @ObservationIgnored private var nodeIndex: [Int: RelationalPlanNode] = [:]
 
     init(title: String, plan: RelationalPlan? = nil, rolledBack: Bool = false, support: (any RelationalPlanSupport)?,
          connection: RelationalOpenConnection?, database: String? = nil) {
@@ -116,7 +122,18 @@ final class RelationalPlanDocument {
     /// The operator chosen, unless it's the statement.
     var selectedNode: RelationalPlanNode? {
         guard let id = selectedNodeID, id != Self.statementNodeID else { return nil }
-        return statement?.nodes.first { $0.id == id }
+        return node(id)
+    }
+
+    /// An operator of the shown statement, by its ID.
+    func node(_ id: Int) -> RelationalPlanNode? {
+        _ = plan
+        _ = statementIndex
+        return nodeIndex[id]
+    }
+
+    private func reindex() {
+        nodeIndex = Dictionary((statement?.nodes ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// The words the tree view uses, with the kind's note about a rolled-back run.
@@ -135,6 +152,7 @@ final class RelationalPlanDocument {
 
     /// Shows a plan that's made, on the first statement that has one, with nothing chosen.
     func show(_ plan: RelationalPlan, rolledBack: Bool = false) {
+        live = nil
         self.plan = plan
         self.rolledBack = rolledBack
         statementIndex = plan.statements.firstIndex { $0.root != nil } ?? 0
@@ -158,6 +176,7 @@ final class RelationalPlanDocument {
             return
         }
         stopWatching()
+        live = nil
         self.batch = batch
         madeOn = connection
         if analyze, await connection.transactionStatus != .idle {
@@ -317,6 +336,12 @@ final class RelationalPlanDocument {
     }
 
     // MARK: Files
+
+    /// Whether the plan can be saved as a file: it has the server's text, and its kind has files.
+    var canSave: Bool {
+        guard let plan else { return false }
+        return support != nil && !plan.source.isEmpty
+    }
 
     /// The plan as a file of the kind's own; nil without a plan.
     var fileData: Data? {

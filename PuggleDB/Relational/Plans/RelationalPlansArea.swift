@@ -132,6 +132,27 @@ final class RelationalPlansArea: RelationalAreaState {
         return document
     }
 
+    /// ⇧⌘E and ⌥⇧⌘E in one call: makes the plan of one batch on the console's own connection (as `explain` does) and
+    /// shows it in the console's plan tab, opened the first time and brought forward after, which says what's happening
+    /// while the plan is made. Returns the tab.
+    @discardableResult
+    func showPlan(of batch: String, analyze: Bool, for console: RelationalConsoleModel, on connection: any RelationalConnection) async
+        -> RelationalPlanTabModel? {
+        guard let workspace else { return nil }
+        let document = document(for: console, title: analyze ? "Actual Plan" : "Estimated Plan")
+        let identity = tabID(of: console).map { "plan:console:" + $0.uuidString }
+        let tab: RelationalPlanTabModel
+        if let identity, let existing = workspace.existingTab(identity, in: console.connection)?.model as? RelationalPlanTabModel,
+           existing.document === document {
+            tab = existing
+        } else {
+            tab = RelationalPlanTabModel(connection: console.connection, document: document, identity: identity)
+            workspace.add(tab)
+        }
+        await document.make(batch, analyze: analyze, on: connection)
+        return tab
+    }
+
     /// What the console runs before and after a run, each a batch of its own on its own connection: SET STATISTICS XML
     /// ON and OFF on SQL Server when the run includes its actual plan (or, on SQL Server 2017, when it's watched live).
     func batchesAroundRun(for console: RelationalConsoleModel) -> (before: [String], after: [String]) {

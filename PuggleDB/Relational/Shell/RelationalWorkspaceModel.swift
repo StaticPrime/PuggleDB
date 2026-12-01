@@ -158,10 +158,13 @@ final class RelationalWorkspaceModel {
         return model
     }
 
-    /// Opens a plan in a tab of its own (one opened from a file, or a comparison), always a new one.
+    /// Opens a plan in a tab of its own, always a new one (Plans area). `rolledBack` says an actual plan's batch ran in a
+    /// transaction that was rolled back (the Kit's `Explanation.wasRolledBack`); with the `batch` and `database` it was
+    /// made from, the tab can make it again (Show Estimated Plan, Show Actual Plan, Refresh).
     @discardableResult
-    func openPlan(_ plan: RelationalPlan, title: String, in connection: RelationalOpenConnection) -> RelationalPlanTabModel {
-        let model = RelationalPlanTabModel(connection: connection, plan: plan, title: title)
+    func openPlan(_ plan: RelationalPlan, title: String, in connection: RelationalOpenConnection, rolledBack: Bool = false, batch: String? = nil,
+                  database: String? = nil) -> RelationalPlanTabModel {
+        let model = RelationalPlanTabModel(connection: connection, plan: plan, title: title, rolledBack: rolledBack, batch: batch, database: database)
         add(model)
         return model
     }

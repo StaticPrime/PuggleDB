@@ -180,8 +180,12 @@ extension SelfTest {
             _ = try await session.execute("SELECT COUNT(*) FROM dbo.puggledb_t_kept WHERE grp = 1", in: storeDatabase)
             _ = try await session.execute("EXEC sys.sp_query_store_flush_db;", in: storeDatabase)
             let queries = try await support.storedQueries(matching: "puggledb_t_kept", in: storeDatabase, session: session)
-            let kept = try await queries.first.map { try await support.storedPlans(of: $0.id, in: storeDatabase, session: session) } ?? []
-            let plan = try await kept.first.map { try await support.storedPlan($0.id, in: storeDatabase, session: session) }
+            var kept: [RelationalStoredPlan] = []
+            var plan: RelationalPlan?
+            for query in queries where kept.isEmpty {
+                kept = try await support.storedPlans(of: query.id, in: storeDatabase, session: session)
+            }
+            if let first = kept.first { plan = try await support.storedPlan(first.id, in: storeDatabase, session: session) }
             check("sqlserver plans: Query Store's queries, their plans and a plan's showplan are read", !queries.isEmpty && !kept.isEmpty && plan?.root != nil,
                   "\(queries.count) queries, \(kept.count) plans")
         } catch {
@@ -325,6 +329,25 @@ extension SelfTest {
         controller.toggleLiveQueryStatistics(nil)
         check("sqlserver plans: …and turns off again", !plans.includesLiveStatistics(console))
 
+        // MARK: The console's ways in
+        if let joinActual {
+            let opened = workspace.openPlan(joinActual, title: "Actual Plan", in: connection, rolledBack: true, batch: SampleSQLServerPlans.joinSQL,
+                                            database: "pugshop")
+            check("sqlserver plans: openPlan opens a plan a console made in a tab of its own, rolled back, which can make it again",
+                  workspace.selectedTab?.model === opened && opened.tabTitle == "Actual Plan" && opened.plan.isActual && opened.document.rolledBack
+                      && opened.document.phase == .made && opened.document.canMakeAgain && opened.document.database == "pugshop")
+        }
+        let bare = workspace.openPlan(RelationalPlan(statements: [RelationalPlanStatement(id: 1, text: "SET NOCOUNT ON", kind: "SET")]), title: "Bare Plan",
+                                      in: connection)
+        check("sqlserver plans: …a plan without operators or the server's text opens too, and can't be saved or made again",
+              bare.document.phase == .made && bare.document.statement?.root == nil && bare.document.fileData == nil && !bare.document.canMakeAgain)
+        if let consoleTab = workspace.tab(of: console) { workspace.selectedTabID = consoleTab.id }
+        let shown = await plans.showPlan(of: SampleSQLServerPlans.joinSQL, analyze: false, for: console, on: own)
+        let shownAgain = await plans.showPlan(of: SampleSQLServerPlans.joinSQL, analyze: true, for: console, on: own)
+        check("sqlserver plans: a console can show its plan in one tab of its own, made again there the next time",
+              shown != nil && shown === shownAgain && shownAgain?.document === plans.plan(for: console) && shownAgain?.document.isActual == true
+                  && shownAgain?.document.live == nil && workspace.selectedTab?.model === shownAgain)
+
         // MARK: Plan tabs, the inspector and the menus
         let fresh = await plans.explain(SampleSQLServerPlans.joinSQL, analyze: false, for: console, on: own)
         guard let tab = controller.openInNewTab(fresh) else {
@@ -391,6 +414,9 @@ extension SelfTest {
         await checkPlanComparison(controller: controller, connection: connection, support: support, session: session)
         let cached = try? await SQLServerPlanSources.cachedPlan(handle: SampleSQLServerPlans.cachedPlanHandle, in: "pugshop", session: session)
         check("sqlserver plans: a cached plan is read by its plan handle", cached?.root?.operation == "Sort")
+        controller.openCachedPlan(handle: SampleSQLServerPlans.cachedPlanHandle, database: "pugshop", in: connection)
+        check("sqlserver plans: …and opens in a tab of its own",
+              await waitFor(5) { (workspace.selectedTab?.model as? RelationalPlanTabModel)?.title == "Cached Plan" })
         controller.openPlan(text: SampleSQLServerPlans.seekPlan, title: "Pasted Plan", in: connection, database: "pugshop")
         check("sqlserver plans: a showplan from a result's cell opens in a tab of its own",
               await waitFor(5) { (workspace.selectedTab?.model as? RelationalPlanTabModel)?.title == "Pasted Plan" })

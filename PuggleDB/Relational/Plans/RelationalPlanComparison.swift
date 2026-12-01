@@ -92,7 +92,7 @@ final class RelationalPlanComparisonModel {
         let document = focusedDocument
         let other = self.document(focused == .left ? .right : .left)
         guard let support = left.support ?? right.support, let node = document.selectedNode, let id = match(of: node.id, on: focused),
-              let theirs = other.statement?.nodes.first(where: { $0.id == id }) else { return [] }
+              let theirs = other.node(id) else { return [] }
         return focused == .left ? support.differences(between: node, and: theirs) : support.differences(between: theirs, and: node)
     }
 
@@ -100,7 +100,7 @@ final class RelationalPlanComparisonModel {
     var matchedNode: RelationalPlanNode? {
         let other = document(focused == .left ? .right : .left)
         guard let node = focusedDocument.selectedNode, let id = match(of: node.id, on: focused) else { return nil }
-        return other.statement?.nodes.first { $0.id == id }
+        return other.node(id)
     }
 
     /// Changes the side to show first and second.
@@ -205,13 +205,12 @@ struct RelationalPlanComparisonView: View {
                     .controlSize(.small)
                     .help("Count tables of the same name in different databases as the same, as when a test copy is compared with the real one")
                 Picker("Layout", selection: $comparison.isSideBySide) {
-                    Image(systemName: "rectangle.split.1x2").help("One above the other").tag(false)
-                    Image(systemName: "rectangle.split.2x1").help("Side by side").tag(true)
+                    Label("One Above the Other", systemImage: "rectangle.split.1x2").labelStyle(.iconOnly).help("One above the other").tag(false)
+                    Label("Side by Side", systemImage: "rectangle.split.2x1").labelStyle(.iconOnly).help("Side by side").tag(true)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
-                .accessibilityLabel("Layout")
             }
             .padding(.horizontal, 12)
             .frame(height: 36)

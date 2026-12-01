@@ -30,7 +30,7 @@ extension RelationalWindowController {
         case #selector(openPlanFile(_:)):
             return planConnection != nil
         case #selector(savePlanFile(_:)):
-            return workspace.plans.frontDocument?.fileData != nil
+            return workspace.plans.frontDocument?.canSave ?? false
         case #selector(openPlanInNewTab(_:)):
             return workspace.selectedTab?.area == .console && workspace.plans.frontDocument?.plan != nil
         case #selector(showPlanDiagram(_:)), #selector(showPlanTree(_:)), #selector(showPlanSource(_:)):
@@ -208,7 +208,7 @@ extension RelationalWindowController {
 
     /// Asks where to save a plan, then saves it there.
     func savePlan(_ document: RelationalPlanDocument) {
-        guard let support = document.support, document.fileData != nil else { return }
+        guard let support = document.support, document.canSave else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = Self.planFileTypes(support).prefix(1).map { $0 }
         panel.nameFieldStringValue = Self.fileName(for: document)
@@ -336,21 +336,33 @@ extension RelationalWindowController {
 /// A plan in a tab of its own (Plans area): one opened from a file, a console's, one the server kept, or a session's
 /// running query watched live. The window opens it (`RelationalWorkspaceModel.openPlan`, or `add` with a document);
 /// a comparison has a tab of its own (`RelationalPlanComparisonTabModel`).
+///
+/// A console opening its plan here passes what the Kit's explanation says: `rolledBack` for an actual plan made in a
+/// transaction that was rolled back (every ⌥⇧⌘E plan), and the `batch` and `database` it was made from, so Show
+/// Estimated Plan, Show Actual Plan and Refresh make it again in the tab.
 @Observable
 final class RelationalPlanTabModel: RelationalTabModel {
     let connection: RelationalOpenConnection
     @ObservationIgnored weak var hostWindow: NSWindow?
     /// What the tab shows.
     let document: RelationalPlanDocument
+    /// What the tab shows, when it's one tab per something (a console's plan tab), so opening it again brings it
+    /// forward; a file's tab is known by its file.
+    let identity: String?
 
-    init(connection: RelationalOpenConnection, plan: RelationalPlan, title: String) {
+    init(connection: RelationalOpenConnection, plan: RelationalPlan, title: String, rolledBack: Bool = false, batch: String? = nil,
+         database: String? = nil, identity: String? = nil) {
         self.connection = connection
-        document = RelationalPlanDocument(title: title, plan: plan, support: connection.planSupport, connection: connection)
+        self.identity = identity
+        document = RelationalPlanDocument(title: title, plan: plan, rolledBack: rolledBack, support: connection.planSupport, connection: connection,
+                                          database: database)
+        document.remember(batch: batch)
     }
 
-    init(connection: RelationalOpenConnection, document: RelationalPlanDocument) {
+    init(connection: RelationalOpenConnection, document: RelationalPlanDocument, identity: String? = nil) {
         self.connection = connection
         self.document = document
+        self.identity = identity
     }
 
     /// The plan shown (an empty one while a live plan waits for its first reading).
@@ -365,8 +377,8 @@ final class RelationalPlanTabModel: RelationalTabModel {
 
     var tabSymbol: String { document.live != nil ? "waveform.path.ecg" : "point.3.connected.trianglepath.dotted" }
 
-    /// A file's plan opens once.
-    var tabIdentity: String? { document.fileURL.map(Self.fileIdentity) }
+    /// A file's plan opens once, and so does a console's plan tab.
+    var tabIdentity: String? { identity ?? document.fileURL.map(Self.fileIdentity) }
 
     /// The identity of a plan file's tab.
     static func fileIdentity(_ url: URL) -> String { "plan:file:" + url.standardizedFileURL.path }
