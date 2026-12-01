@@ -194,6 +194,10 @@ struct SQLServerAgentTests {
         #expect(session.sentSQL[0] == "EXEC sys.sp_readerrorlog @p1 = 0, @p2 = 2, @p3 = N'Alert';" && session.calls[0].database == "master")
         let archives = try await SQLServerAgent.logArchives(clock: AdminDataTest.newYorkClock, session: session)
         #expect(archives.map(\.id) == [0, 2] && archives[1].date == AdminDataTest.local("2026-11-29T20:02:00") && archives[1].sizeBytes == 6912)
+        // A list without the current log, as Linux servers can send, still starts with it.
+        let older = AdminDataTest.session([("sp_enumerrorlogs", AdminDataTest.rows(["Archive #", "Date", "Log File Size (Byte)"], [["1", "11/28/2026  08:00", "512"]]))])
+        let listed = try await SQLServerAgent.logArchives(clock: AdminDataTest.newYorkClock, session: older)
+        #expect(listed.map(\.id) == [0, 1] && listed[0].date == nil && listed[1].date == AdminDataTest.local("2026-11-28T08:00:00"))
     }
 
     // MARK: Changes

@@ -233,18 +233,20 @@ public enum SQLServerAgent {
 
     // MARK: The log
 
-    /// Agent’s error log files, the current one (0) first.
+    /// Agent’s error log files, the current one (0) first; it’s listed even when the server’s list leaves it out, as it
+    /// can on Linux, since Agent always writes one.
     public static func logArchives(clock: SQLServerServerClock? = nil, session: any SQLServerSession) async throws -> [SQLServerAgentLogArchive] {
         try requireAgent(session)
         let clock = try await SQLServerBackupHistory.clockOrRead(clock, session: session)
         let result = try await AdminDataFailure.explaining("list SQL Server Agent’s error logs", permission: "a sysadmin or a member of securityadmin") {
             try await session.query("EXEC sys.sp_enumerrorlogs 2;", in: "master")
         }
-        return AdminDataRows(result).all.compactMap { row in
+        let listed = AdminDataRows(result).all.compactMap { row -> SQLServerAgentLogArchive? in
             guard let number = row.int("Archive #") else { return nil }
             return SQLServerAgentLogArchive(id: number, date: row.text("Date").flatMap { archiveDate($0, clock: clock) }, sizeBytes: row.int64("Log File Size (Byte)"))
         }
-        .sorted { $0.id < $1.id }
+        let current = listed.contains { $0.id == 0 } ? [] : [SQLServerAgentLogArchive(id: 0, date: nil, sizeBytes: nil)]
+        return (current + listed).sorted { $0.id < $1.id }
     }
 
     /// One of Agent’s error log files (0 is the current one), newest line first, only lines holding `search` when it’s
@@ -470,13 +472,9 @@ public enum SQLServerAgent {
         return runs.sorted { $0.id > $1.id }
     }
 
-    /// sp_enumerrorlogs’ date, "11/29/2026  20:02", in the server’s time (it has no seconds).
+    /// sp_enumerrorlogs’ date, "11/29/2026  20:02" (or ISO 8601 text), in the server’s time.
     static func archiveDate(_ text: String, clock: SQLServerServerClock) -> Date? {
-        let parts = text.split(whereSeparator: { $0 == " " || $0 == "/" || $0 == ":" }).compactMap { Int($0) }
-        guard parts.count >= 5 else { return nil }
-        let iso = AdminDataTime.padded(parts[2], 4) + "-" + AdminDataTime.padded(parts[0], 2) + "-" + AdminDataTime.padded(parts[1], 2) + "T"
-            + AdminDataTime.padded(parts[3], 2) + ":" + AdminDataTime.padded(parts[4], 2) + ":00"
-        return clock.date(fromServerTime: iso)
+        SQLServerErrorLogReading.logFileDate(text, offsetSeconds: clock.utcOffsetSeconds)
     }
 
     /// The GUID msdb writes for “no job”.
