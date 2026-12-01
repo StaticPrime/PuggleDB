@@ -34,12 +34,15 @@ enum SQLServerScriptLiterals {
         return SQLServerScriptText.literal(text)
     }
 
-    /// A `sql_variant` value: its literal by its base type, cast to that type (with its size) so the variant keeps it.
+    /// A `sql_variant` value: its literal by its base type, cast to that type (with its size) so the variant keeps it,
+    /// then to `sql_variant`. A multi-row VALUES list gives each column one type, the highest of its rows’ as UNION ALL
+    /// does, so without the second cast a decimal in one row would turn another row’s text into a number.
     static func variant(_ text: String?, baseType: String?, precision: Int?, scale: Int?, maxLength: Int?) -> String {
-        guard let text, let baseType = baseType?.lowercased(), !baseType.isEmpty else { return value(text, baseType: "nvarchar") }
+        guard let text else { return "NULL" }
+        guard let baseType = baseType?.lowercased(), !baseType.isEmpty else { return "CAST(\(value(text, baseType: "nvarchar")) AS sql_variant)" }
         let literal = value(text, baseType: baseType)
         let type = SQLServerScriptText.systemTypeName(baseType, maxLength: maxLength ?? 0, precision: precision ?? 0, scale: scale ?? 0)
-        return "CAST(\(literal) AS \(type))"
+        return "CAST(CAST(\(literal) AS \(type)) AS sql_variant)"
     }
 
     /// A default value a CLR parameter declares (`sys.parameters.default_value`): bare for numbers, NULL, else a string.

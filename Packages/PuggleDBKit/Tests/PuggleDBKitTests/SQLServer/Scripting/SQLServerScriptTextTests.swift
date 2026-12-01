@@ -77,11 +77,12 @@ struct SQLServerScriptTextTests {
         #expect(SQLServerScriptLiterals.value(text, baseType: type) == expected)
     }
 
-    @Test("NULL stays NULL, and a sql_variant keeps its base type and size: catches a variant reloaded as nvarchar")
+    @Test("NULL stays NULL, and a sql_variant keeps its base type and size, cast to sql_variant so rows of other types can share its VALUES list: catches a variant reloaded as nvarchar, or text converted to a neighbor’s decimal")
     func variants() {
         #expect(SQLServerScriptLiterals.value(nil, baseType: "int") == "NULL")
-        #expect(SQLServerScriptLiterals.variant("12.5", baseType: "decimal", precision: 9, scale: 2, maxLength: 5) == "CAST(12.5 AS decimal(9, 2))")
-        #expect(SQLServerScriptLiterals.variant("abc", baseType: "varchar", precision: 0, scale: 0, maxLength: 10) == "CAST(N'abc' AS varchar(10))")
+        #expect(SQLServerScriptLiterals.variant("12.5", baseType: "decimal", precision: 9, scale: 2, maxLength: 5) == "CAST(CAST(12.5 AS decimal(9, 2)) AS sql_variant)")
+        #expect(SQLServerScriptLiterals.variant("abc", baseType: "varchar", precision: 0, scale: 0, maxLength: 10) == "CAST(CAST(N'abc' AS varchar(10)) AS sql_variant)")
+        #expect(SQLServerScriptLiterals.variant("abc", baseType: nil, precision: nil, scale: nil, maxLength: nil) == "CAST(N'abc' AS sql_variant)")
         #expect(SQLServerScriptLiterals.variant(nil, baseType: "int", precision: 10, scale: 0, maxLength: 4) == "NULL")
     }
 
