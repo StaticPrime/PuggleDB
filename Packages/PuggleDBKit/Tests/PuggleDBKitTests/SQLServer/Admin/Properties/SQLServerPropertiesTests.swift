@@ -45,6 +45,16 @@ struct SQLServerPropertiesTests {
         await #expect(throws: DatabaseError.self) { try await SQLServerServerProperties.configurationOptions(session: azure) }
     }
 
+    @Test("Minimum server memory configured at 0 runs at 16, as SQL Server always reports it, and isn’t badged as waiting for RECONFIGURE; a real change still is: catches a badge that never goes away")
+    func minimumMemory() {
+        let floor = SQLServerConfigurationOption(configurationID: 1543, name: "min server memory (MB)", value: 0, valueInUse: 16)
+        #expect(floor.isApplied && !floor.needsReconfigure && !floor.needsRestart)
+        let raised = SQLServerConfigurationOption(configurationID: 1543, name: "min server memory (MB)", value: 1_024, valueInUse: 16)
+        #expect(!raised.isApplied && raised.needsReconfigure)
+        let other = SQLServerConfigurationOption(configurationID: 1544, name: "max server memory (MB)", value: 0, valueInUse: 16)
+        #expect(other.needsReconfigure)
+    }
+
     @Test("Changing an advanced setting turns “show advanced options” on around it and back off, and names what waits for a restart: catches sp_configure refusing an advanced option")
     func configuring() {
         let options = [

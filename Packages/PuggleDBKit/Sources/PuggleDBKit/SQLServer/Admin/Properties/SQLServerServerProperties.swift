@@ -120,9 +120,16 @@ public struct SQLServerConfigurationOption: Hashable, Sendable, Identifiable {
     public var id: Int { configurationID }
 
     /// Configured differently from what runs, and only a restart applies it: a “restart needed” badge.
-    public var needsRestart: Bool { value != valueInUse && !isDynamic }
+    public var needsRestart: Bool { !isApplied && !isDynamic }
     /// Configured differently from what runs, and RECONFIGURE (which a change from PuggleDB always runs) applies it.
-    public var needsReconfigure: Bool { value != valueInUse && isDynamic }
+    public var needsReconfigure: Bool { !isApplied && isDynamic }
+
+    /// What runs is what’s configured, as SQL Server reports them. `min server memory (MB)` set below 16 runs at 16,
+    /// the least SQL Server takes, so 0 configured and 16 in use isn’t a change waiting.
+    public var isApplied: Bool {
+        if value == valueInUse { return true }
+        return name.lowercased() == "min server memory (mb)" && value < 16 && valueInUse == 16
+    }
     /// Set to SQL Server’s default (true when the default isn’t known).
     public var isDefault: Bool { defaultValue.map { $0 == value } ?? true }
 
