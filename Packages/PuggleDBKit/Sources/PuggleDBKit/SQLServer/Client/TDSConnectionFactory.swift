@@ -208,6 +208,8 @@ struct TDSConnectionFactory: Sendable {
             guard fresh != port else { throw error }
             usedPort = fresh
             opened = try await openStream(target, port: fresh, deadline: deadline, steps: steps)
+        } catch let error as DatabaseError where target.routedFrom != nil {
+            throw routedFailure(error, target: target)
         }
         let stream = opened.stream
         let place = HostAddress(host: target.host, port: usedPort).displayString
@@ -225,6 +227,17 @@ struct TDSConnectionFactory: Sendable {
                 stream.close()
             }
         }
+    }
+
+    /// A routed address that can’t be reached, said with what routing needs: Azure’s redirect needs outbound ports 11000
+    /// to 11999, and read-only routing needs the secondary replica reachable.
+    private func routedFailure(_ error: DatabaseError, target: TDSTarget) -> DatabaseError {
+        guard case .connection(let message) = error, let from = target.routedFrom else { return error }
+        let reason = message.hasSuffix(".") ? message : message + "."
+        if retriesTransientErrors {
+            return .connection(message: "\(from) sent the connection on to \(target), which PuggleDB couldn’t reach: \(reason) Azure’s redirect needs outbound TCP ports 11000 to 11999: allow them, or ask an administrator to set the server’s connection policy to Proxy.")
+        }
+        return .connection(message: "\(from) sent the connection on to \(target) (read-only routing), which PuggleDB couldn’t reach: \(reason)")
     }
 
     /// The port to connect to, and whether it was remembered from an earlier Browser answer: the target’s, else the SQL
@@ -370,7 +383,7 @@ struct TDSConnectionFactory: Sendable {
                 }
             }
             guard let ack = response.loginAck else {
-                throw await refusal(response.errors, target: target, place: place, database: database, stream: stream, entraToken: entraToken)
+                throw refusal(response.errors, target: target, place: place, database: database, stream: stream, entraToken: entraToken)
             }
             if let routing = response.routing {
                 stream.close()
@@ -458,9 +471,9 @@ struct TDSConnectionFactory: Sendable {
 
     /// The refusal for a login response without LOGINACK: the sentence, and whether it’s worth another try.
     private func refusal(_ errors: [TDSServerMessage], target: TDSTarget, place: String, database: String?, stream: any TDSByteStream,
-                         entraToken: String?) async -> TDSSignInRefusal {
+                         entraToken: String?) -> TDSSignInRefusal {
         if case .entra(let entra) = method, let entraToken, errors.contains(where: { $0.number == 18456 }) {
-            await entra.refused(entraToken)
+            entra.refused(entraToken)
         }
         let unbound = stream.tlsVersion != nil && TDSNTLMContext.channelBinding(for: stream, strict: isStrict) == nil
         let error = TDSLoginErrors.describe(errors, method: method, database: database ?? "", place: place, unboundTLS: unbound)

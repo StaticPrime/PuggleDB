@@ -40,6 +40,26 @@ struct SQLServerTopologyScriptedTests {
         #expect(gateway.logins.count == 3 && node.logins.count == 3)
     }
 
+    @Test("A routed address that can’t be reached says where the connection was sent, and on Azure which ports its redirect needs: catches a bare network error after Azure’s gateway answered")
+    func unreachableRoute() async throws {
+        let closed = try await ScriptedTDSServer.start()
+        let closedPort = closed.port
+        closed.stop()
+        let gateway = try await ScriptedTDSServer.start { $0.routing = ("127.0.0.1", Int(closedPort)) }
+        defer { gateway.stop() }
+        let connector = SQLServerConnector.scriptedSignIn()
+        for kind in [DatabaseKind.azureSQL, .sqlServer] {
+            do {
+                _ = try await connector.connect(gateway.profile { $0.kind = kind }, secrets: gateway.secrets)
+                Issue.record("An unreachable route connected.")
+            } catch let error as DatabaseError {
+                let text = error.errorDescription ?? ""
+                #expect(text.contains("127.0.0.1:\(gateway.port) sent the connection on to 127.0.0.1:\(closedPort)") && text.contains("which PuggleDB couldn’t reach"))
+                #expect(text.contains("ports 11000 to 11999") == (kind == .azureSQL))
+            }
+        }
+    }
+
     @Test("Routing that never ends stops after ten hops with a sentence: catches a connection that loops forever")
     func routingLoop() async throws {
         let loop = try await ScriptedTDSServer.start { $0.routesToItself = true }

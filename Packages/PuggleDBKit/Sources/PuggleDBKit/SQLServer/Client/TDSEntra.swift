@@ -204,7 +204,7 @@ struct TDSEntraSignIn: Sendable {
     }
 
     /// Tells the run’s cache a token was refused, so the next sign-in gets a new one.
-    func refused(_ token: String) async {
+    func refused(_ token: String) {
         guard flow != .accessToken else { return }
         cache.invalidate(token)
     }
