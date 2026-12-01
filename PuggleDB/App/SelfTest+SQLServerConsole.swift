@@ -549,6 +549,14 @@ extension SelfTest {
         check("sqlserver console: …with its parameters and their defaults",
               parameters.map(\.name) == ["@CustomerID", "@ProductID", "@Quantity"] && parameters.last?.hasDefault == true,
               parameters.map(\.name).joined(separator: ", "))
+        let sheet = RelationalExecuteProcedureState(routine: routine, parameters: parameters, support: support)
+        let waiting = sheet.waitingFor
+        sheet.rows[0].text = "1"
+        sheet.rows[1].isNull = true
+        check("sqlserver console: Execute Procedure waits for a value or NULL where an empty one isn’t a number, but not where the default applies",
+              waiting == ["@CustomerID", "@ProductID"] && sheet.waitingFor.isEmpty && sheet.script.contains("@CustomerID = 1")
+                  && sheet.script.contains("@ProductID = NULL") && !sheet.script.contains("@Quantity"),
+              "\(waiting) → \(sheet.waitingFor); \(sheet.script)")
         let console = RelationalConsoleModel.runProcedure(routine, parameters: parameters, arguments: ["@CustomerID": .value("1"), "@ProductID": .value("2")],
                                                           connection: connection, workspace: workspace)
         let ran = await waitFor(10) { console?.lastRun != nil }

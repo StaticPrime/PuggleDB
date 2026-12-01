@@ -153,7 +153,8 @@ nonisolated extension SampleSQLServerDialect: RelationalConsoleSupport {
             let declaration = pieces[0].split(separator: " ", maxSplits: 1).map(String.init)
             let type = declaration.count > 1 ? declaration[1].replacingOccurrences(of: " OUTPUT", with: "") : "sql_variant"
             return RelationalProcedureParameter(name: declaration[0], typeName: type, isOutput: text.uppercased().contains(" OUTPUT"),
-                                                hasDefault: pieces.count > 1, defaultValue: pieces.count > 1 ? pieces[1] : nil)
+                                                hasDefault: pieces.count > 1, defaultValue: pieces.count > 1 ? pieces[1] : nil,
+                                                acceptsEmptyValue: SQLServerConsoleScripts.acceptsEmptyValue(type))
         }
     }
 

@@ -173,7 +173,8 @@ nonisolated extension SQLServerDialect: RelationalConsoleSupport {
     func procedureParameters(of routine: RelationalRoutine, session: any RelationalSession) async throws -> [RelationalProcedureParameter] {
         try await SQLServerScripting.procedureParameters(of: .routine(routine), session: session).map {
             RelationalProcedureParameter(name: $0.name, typeName: $0.typeName, isOutput: $0.isOutput, isReadOnly: $0.isReadOnly,
-                                         hasDefault: $0.hasDefault, defaultValue: $0.defaultValue)
+                                         hasDefault: $0.hasDefault, defaultValue: $0.defaultValue,
+                                         acceptsEmptyValue: SQLServerConsoleScripts.acceptsEmptyValue($0.typeName))
         }
     }
 
@@ -315,6 +316,22 @@ nonisolated enum SQLServerConsoleScripts {
     }
 
     // MARK: Execute Procedure
+
+    /// Types whose empty value isn't one: SQL Server would turn N'' into 0 or 1900-01-01, or refuse it.
+    private static let typesNeedingValues: Set<String> = [
+        "bigint", "int", "smallint", "tinyint", "bit", "decimal", "numeric", "money", "smallmoney", "float", "real",
+        "date", "datetime", "datetime2", "datetimeoffset", "smalldatetime", "time", "uniqueidentifier",
+        "binary", "varbinary", "image", "rowversion", "timestamp", "hierarchyid", "geometry", "geography", "json", "vector",
+    ]
+
+    /// Whether an empty value is a value of the type: true for text, and for types PuggleDB doesn't know (alias types).
+    static func acceptsEmptyValue(_ typeName: String) -> Bool {
+        var base = typeName.lowercased()
+        if let open = base.firstIndex(of: "(") { base = String(base[..<open]) }
+        base = base.replacingOccurrences(of: "[", with: "").replacingOccurrences(of: "]", with: "").trimmingCharacters(in: .whitespaces)
+        if base.hasPrefix("sys.") { base.removeFirst(4) }
+        return !typesNeedingValues.contains(base)
+    }
 
     static func executeScript(for routine: RelationalRoutine, parameters: [RelationalProcedureParameter], arguments: [String: RelationalProcedureArgument]) -> String {
         let kitParameters = parameters.map {

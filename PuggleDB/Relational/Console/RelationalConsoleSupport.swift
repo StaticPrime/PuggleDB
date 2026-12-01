@@ -379,6 +379,9 @@ nonisolated struct RelationalProcedureParameter: Hashable, Sendable, Identifiabl
     var hasDefault = false
     /// The default as the procedure writes it.
     var defaultValue: String?
+    /// An empty value is a value of its type (an empty string); for a number or a date it isn't, so the sheet waits for
+    /// a value or NULL.
+    var acceptsEmptyValue = true
 
     var id: String { name }
 }

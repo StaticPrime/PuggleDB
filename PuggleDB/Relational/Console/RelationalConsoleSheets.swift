@@ -463,6 +463,11 @@ final class RelationalExecuteProcedureState {
             if usesDefault { return .default }
             return isNull ? .null : .value(text)
         }
+
+        /// Its field is empty, and an empty value isn't one of its type (the server would make 0 of it, or refuse it).
+        var needsValue: Bool {
+            !usesDefault && !isNull && !parameter.isOutput && !parameter.isReadOnly && !parameter.acceptsEmptyValue && text.isEmpty
+        }
     }
 
     let routine: RelationalRoutine
@@ -476,6 +481,18 @@ final class RelationalExecuteProcedureState {
     }
 
     var arguments: [String: RelationalProcedureArgument] { Dictionary(uniqueKeysWithValues: rows.map { ($0.parameter.name, $0.argument) }) }
+
+    /// The parameters Run waits for: empty, and an empty value isn't one of their types.
+    var waitingFor: [String] { rows.filter(\.needsValue).map(\.parameter.name) }
+
+    /// Why Run waits, or nil when it doesn't.
+    var waitingNote: String? {
+        let names = waitingFor
+        guard !names.isEmpty else { return nil }
+        let list = ListFormatter.localizedString(byJoining: names)
+        return names.count == 1 ? "\(list) needs a value or NULL: an empty one isn’t a value of its type."
+            : "\(list) need values or NULL: empty ones aren’t values of their types."
+    }
 
     /// The batch Run runs.
     var script: String { support.executeScript(for: routine, parameters: rows.map(\.parameter), arguments: arguments) }
@@ -529,6 +546,12 @@ private struct RelationalExecuteProcedureView: View {
                 }
                 .frame(maxHeight: 240)
             }
+            if let note = state.waitingNote {
+                Label(note, systemImage: "exclamationmark.circle")
+                    .font(.db(11.5))
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text("The batch it runs").font(.db(11.5, .semibold)).foregroundStyle(Theme.textSecondary)
             RelationalSQLPreview(text: state.script, syntax: (state.support as? any RelationalSyntax) ?? RelationalConsolePlainSyntax.shared, fontSize: 11.5)
                 .frame(minHeight: 120)
@@ -541,7 +564,9 @@ private struct RelationalExecuteProcedureView: View {
                 }
                 Spacer()
                 Button("Cancel") { finish(nil) }.keyboardShortcut(.cancelAction)
-                Button("Run") { finish(state.arguments) }.keyboardShortcut(.defaultAction)
+                Button("Run") { finish(state.arguments) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!state.waitingFor.isEmpty)
             }
         }
         .padding(20)
