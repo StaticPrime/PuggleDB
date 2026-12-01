@@ -297,7 +297,7 @@ struct SQLServerServerPropertiesView: View {
                     }
                     .width(min: 50, ideal: 80)
                     TableColumn("Range") { option in
-                        Text("\(option.minimum) to \(option.maximum)").font(.code(11)).foregroundStyle(Theme.textTertiary).lineLimit(1)
+                        Text(verbatim: "\(option.minimum) to \(option.maximum)").font(.code(11)).foregroundStyle(Theme.textTertiary).lineLimit(1)
                     }
                     .width(min: 70, ideal: 130)
                     TableColumn("What It Does") { option in

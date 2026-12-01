@@ -450,7 +450,8 @@ struct SQLServerTableHealthView: View {
             Divider()
             RelationalStatusBar {
                 if model.loading.contains(.fragmentation) { ProgressView().controlSize(.small) }
-                Text(SQLServerAdminText.plural(model.fragmentation.filter { $0.recommendation != .none }.count, "index", "indexes") + " need work, of "
+                let needing = model.fragmentation.filter { $0.recommendation != .none }.count
+                Text(SQLServerAdminText.plural(needing, "index", "indexes") + (needing == 1 ? " needs" : " need") + " work, of "
                      + model.fragmentation.count.formatted())
                 Spacer()
                 Text("Fragmentation alone is a rough guide: a rebuild’s gain often comes from its fresh statistics.").foregroundStyle(Theme.textTertiary)

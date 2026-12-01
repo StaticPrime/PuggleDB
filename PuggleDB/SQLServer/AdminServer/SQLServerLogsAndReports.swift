@@ -351,7 +351,18 @@ struct SQLServerReportView: View {
                                     .foregroundStyle(by: .value("Series", points[index].series))
                             }
                             .chartLegend(Set(points.map(\.series)).count > 1 ? .visible : .hidden)
-                            .frame(height: min(CGFloat(Set(points.map(\.label)).count) * 24 + 40, 320))
+                            .chartYAxis {
+                                AxisMarks(position: .leading) { _ in
+                                    AxisValueLabel(horizontalSpacing: 8).font(.db(11))
+                                }
+                            }
+                            .chartXAxis {
+                                AxisMarks { value in
+                                    AxisGridLine()
+                                    AxisValueLabel { if let number = value.as(Double.self) { Text(SQLServerAdminText.number(number)) } }
+                                }
+                            }
+                            .frame(height: min(CGFloat(Set(points.map(\.label)).count) * 26 + 40, 340))
                         case .pie:
                             Chart(points.indices, id: \.self) { index in
                                 SectorMark(angle: .value("Value", points[index].value), innerRadius: .ratio(0.55), angularInset: 1)

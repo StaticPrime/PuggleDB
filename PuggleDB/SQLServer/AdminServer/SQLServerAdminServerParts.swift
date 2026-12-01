@@ -626,6 +626,8 @@ struct SQLServerChartCard: View {
                 .chartLegend(Set(points.map(\.series)).count > 1 ? .visible : .hidden)
                 .chartLegend(position: .bottom, alignment: .leading)
                 .chartYScale(domain: 0...yTop)
+                // Room at the end, so the latest time's label isn't cut off.
+                .chartXScale(range: .plotDimension(startPadding: 2, endPadding: 26))
                 .chartYAxis {
                     AxisMarks(position: .leading) { value in
                         AxisGridLine()
