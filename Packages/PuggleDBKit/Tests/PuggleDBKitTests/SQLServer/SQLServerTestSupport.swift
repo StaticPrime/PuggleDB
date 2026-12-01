@@ -4,8 +4,8 @@ import Foundation
 // Shared by the SQL Server suites; add to it rather than writing another.
 
 /// Live tests against real SQL Servers, gated by environment variables (each suite:
-/// `.enabled(if: SQLServerLive.isAvailable)`). Live runs go through the scratchpad’s `wt7/live-run.sh`, one run at a time,
-/// which starts the servers a run names and exports:
+/// `.enabled(if: SQLServerLive.isAvailable)`). They need these variables, naming servers the tests can reach, and the
+/// `sa` login’s password (the README describes setting the servers up in Docker); a suite whose server isn’t named skips:
 ///
 /// - `PUGGLEDB_LIVE_SQLSERVER`: `host:port` of SQL Server 2022, encrypted with its own self-signed certificate;
 /// - `PUGGLEDB_LIVE_SQLSERVER_2025`: `host:port` of SQL Server 2025, likewise;
