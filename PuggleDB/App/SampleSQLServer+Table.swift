@@ -168,7 +168,7 @@ nonisolated enum SampleSQLServerTable {
         if verb.hasPrefix("INSERT") {
             var row = RelationalRow(repeating: nil, count: columns.count)
             var given: Set<Int> = []
-            if let list = groups(#"^\s*\(([^)]*)\)"#, in: rest), let valueList = groups(#"VALUES\s*\((.*)\);"#, in: rest) {
+            if let list = groups(#"^\s*\(([^)]*)\)"#, in: rest), let valueList = groups(#"VALUES\s*\((.*?)\);"#, in: rest) {
                 for (name, written) in zip(split(list[0], by: ",").map(unquoted), split(valueList[0], by: ",")) {
                     guard let index = columns.firstIndex(where: { $0.name == name }) else { continue }
                     row[index] = value(written, parameters: values)

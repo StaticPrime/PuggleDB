@@ -1056,10 +1056,11 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
         }
     }
 
-    /// The count of a statement that returned one count and no rows: what an UPDATE or DELETE without OUTPUT or
-    /// RETURNING says it touched. Nil otherwise (rows returned, several counts, or none counted).
+    /// The count of a statement that answered with one result: the rows an UPDATE or DELETE says it touched, or the
+    /// rows it returned (OUTPUT, RETURNING). Nil otherwise (several results, as a read-back SELECT or a trigger’s own
+    /// counts give, or none counted).
     nonisolated private static func soleCount(_ results: [RelationalResult]) -> Int? {
-        guard results.count == 1, let only = results.first, !only.hasResultSet else { return nil }
+        guard results.count == 1, let only = results.first else { return nil }
         return only.rowsAffected
     }
 

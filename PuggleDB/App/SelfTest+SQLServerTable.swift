@@ -199,6 +199,12 @@ extension SelfTest {
         check("sqlserver table: rows copy as CSV, and as INSERTs into their table without the row version",
               csv.hasPrefix("CustomerID,Name,Email,City,CreatedAt,RowVersion") && inserts.components(separatedBy: "INSERT INTO [dbo].[Customers] (").count == 3
                   && !inserts.contains("[RowVersion]"), String(inserts.prefix(120)))
+        grid.select(rows: [0], column: city)
+        grid.focus()
+        _ = await waitFor(2) { window.firstResponder === grid.controller.tableView }
+        check("sqlserver table: Edit ▸ Copy Value (⌥⌘C) copies from the grid in front",
+              window.firstResponder === grid.controller.tableView && isEnabled(#selector(ResultActions.copyValue(_:)), in: window))
+        grid.select(rows: [])
 
         // MARK: An edit submitted, and one that fails
         grid.setValue("sam.ortiz@pugshop.example", row: 1, column: email)
