@@ -680,6 +680,101 @@ public struct SQLServerAgentSchedule: Hashable, Sendable, Identifiable {
     }
 }
 
+// MARK: Next runs
+
+extension SQLServerAgentSchedule {
+    /// The first time after `date` the schedule runs its jobs, worked out as SQL Server Agent does in the server’s
+    /// local time (`offsetSeconds` east of UTC): weeks counted from the start date’s week (from Sunday), months from
+    /// its month, and a month without the day a monthly schedule names skipped. Nil when the schedule is disabled, has
+    /// ended, runs when Agent starts or the CPUs are idle, or doesn’t run in the next ten years. Agent writes its own
+    /// next run some moments after a schedule is saved; this fills the gap.
+    public func nextRun(after date: Date, offsetSeconds: Int) -> Date? {
+        guard isEnabled else { return nil }
+        let local = Int(date.timeIntervalSince1970.rounded(.down)) + offsetSeconds
+        let today = Self.floorDivide(local, 86_400)
+        let now = local - today * 86_400
+        let start = AdminDataTime.daysFromCivil(startDate.year, startDate.month, startDate.day)
+        let end = endDate.map { AdminDataTime.daysFromCivil($0.year, $0.month, $0.day) } ?? Int.max
+        func moment(_ day: Int, _ second: Int) -> Date { Date(timeIntervalSince1970: Double(day * 86_400 + second - offsetSeconds)) }
+        let times: [Int]
+        switch (frequency, dailyFrequency) {
+        case (.whenAgentStarts, _), (.whenIdle, _):
+            return nil
+        case (.once(let at), _):
+            let second = Self.seconds(at)
+            return start > today || (start == today && second > now) ? moment(start, second) : nil
+        case (_, .once(let at)):
+            times = [Self.seconds(at)]
+        case (_, .every(let count, let unit, let from, let to)):
+            let step = max(count, 1) * (unit == .hours ? 3600 : unit == .minutes ? 60 : 1)
+            times = Array(stride(from: Self.seconds(from), through: Self.seconds(to), by: step))
+        }
+        var day = max(today, start)
+        let last = min(end, today + 3_660)
+        while day <= last {
+            if runs(on: day, start: start), let second = times.first(where: { day > today || $0 > now }) { return moment(day, second) }
+            day += 1
+        }
+        return nil
+    }
+
+    /// Whether the schedule runs on a day (counted from 1970-01-01), its start day being `start`.
+    private func runs(on day: Int, start: Int) -> Bool {
+        switch frequency {
+        case .daily(let every):
+            return (day - start) % max(every, 1) == 0
+        case .weekly(let every, let days):
+            guard let weekday = SQLServerAgentWeekday(rawValue: Self.weekday(day)), days.contains(weekday) else { return false }
+            let weeks = (day - (Self.weekday(day) - 1) - (start - (Self.weekday(start) - 1))) / 7
+            return weeks % max(every, 1) == 0
+        case .monthly(let every, let monthDay):
+            let date = AdminDataTime.civil(fromDays: day)
+            return date.day == monthDay && Self.months(from: start, to: day) % max(every, 1) == 0
+        case .monthlyRelative(let every, let week, let relativeDay):
+            guard Self.months(from: start, to: day) % max(every, 1) == 0 else { return false }
+            let date = AdminDataTime.civil(fromDays: day)
+            let first = AdminDataTime.daysFromCivil(date.year, date.month, 1)
+            let next = date.month == 12 ? AdminDataTime.daysFromCivil(date.year + 1, 1, 1) : AdminDataTime.daysFromCivil(date.year, date.month + 1, 1)
+            let matching = (first..<next).filter { candidate in
+                let weekday = Self.weekday(candidate)
+                switch relativeDay {
+                case .day: return true
+                case .weekday: return (2...6).contains(weekday)
+                case .weekendDay: return weekday == 1 || weekday == 7
+                default: return weekday == relativeDay.rawValue
+                }
+            }
+            let index: Int? = switch week {
+            case .first: 0
+            case .second: 1
+            case .third: 2
+            case .fourth: 3
+            case .last: matching.count - 1
+            }
+            return index.map { $0 >= 0 && $0 < matching.count && matching[$0] == day } ?? false
+        case .once, .whenAgentStarts, .whenIdle:
+            return false
+        }
+    }
+
+    /// Seconds from midnight.
+    private static func seconds(_ time: SQLServerAgentTime) -> Int { time.hour * 3600 + time.minute * 60 + time.second }
+
+    /// Agent’s weekday number of a day counted from 1970-01-01 (a Thursday): 1 Sunday … 7 Saturday.
+    private static func weekday(_ day: Int) -> Int { ((day + 4) % 7 + 7) % 7 + 1 }
+
+    /// Whole months from one day’s month to another’s.
+    private static func months(from start: Int, to day: Int) -> Int {
+        let a = AdminDataTime.civil(fromDays: start)
+        let b = AdminDataTime.civil(fromDays: day)
+        return (b.year - a.year) * 12 + b.month - a.month
+    }
+
+    private static func floorDivide(_ value: Int, _ divisor: Int) -> Int {
+        value >= 0 ? value / divisor : -((-value + divisor - 1) / divisor)
+    }
+}
+
 // MARK: Notifications
 
 /// When a job notifies someone, with msdb’s numbers.
