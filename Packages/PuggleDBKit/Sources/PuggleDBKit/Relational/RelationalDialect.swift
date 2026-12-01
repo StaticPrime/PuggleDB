@@ -649,6 +649,23 @@ public struct RelationalCapabilities: OptionSet, Hashable, Sendable {
     /// Database).
     public static let switchesDatabases = RelationalCapabilities(rawValue: 1 << 23)
     public static let synonyms = RelationalCapabilities(rawValue: 1 << 24)
+    /// Columns number new rows themselves with a flag on the column (MySQL’s AUTO_INCREMENT), rather than an identity’s
+    /// seed and increment.
+    public static let autoIncrementColumns = RelationalCapabilities(rawValue: 1 << 25)
+    /// Columns can be left out of `SELECT *` (MySQL’s INVISIBLE).
+    public static let invisibleColumns = RelationalCapabilities(rawValue: 1 << 26)
+    /// Indexes can be on expressions, not only columns.
+    public static let functionalIndexes = RelationalCapabilities(rawValue: 1 << 27)
+    /// The index form can make full-text indexes (MySQL’s FULLTEXT).
+    public static let fullTextIndexes = RelationalCapabilities(rawValue: 1 << 28)
+    /// The index form can make spatial indexes (MySQL’s SPATIAL).
+    public static let spatialIndexes = RelationalCapabilities(rawValue: 1 << 29)
+    /// Scheduled events (MySQL’s event scheduler), shown as `.other(kind: "event", …)` targets.
+    public static let events = RelationalCapabilities(rawValue: 1 << 30)
+    /// Integer and decimal types can be UNSIGNED.
+    public static let unsignedIntegers = RelationalCapabilities(rawValue: 1 << 31)
+    /// Columns can hold one label (ENUM) or several (SET) from a list written in the column’s type.
+    public static let enumTypes = RelationalCapabilities(rawValue: 1 << 32)
 }
 
 /// Everything shared code needs to know about a kind’s SQL and server, built from the server’s facts once connected.

@@ -79,4 +79,6 @@ public enum SecretKind: String, Hashable, Sendable, Codable, CaseIterable {
     case sentinelPassword
     /// A Microsoft Entra ID service principal’s client secret.
     case clientSecret
+    /// An AWS secret access key, for an Amazon Aurora MySQL connection’s AWS settings.
+    case awsSecretAccessKey
 }

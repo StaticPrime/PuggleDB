@@ -50,10 +50,13 @@ public struct ConnectionSecrets: Hashable, Sendable, CustomStringConvertible, Cu
     public var sentinelPassword: String?
     /// A Microsoft Entra ID service principal’s client secret, for SQL Server and Azure SQL Database.
     public var clientSecret: String?
+    /// An AWS secret access key, for an Amazon Aurora MySQL connection’s AWS settings (with `awsSessionToken` for
+    /// temporary keys). MongoDB and PostgreSQL keep theirs as `password`.
+    public var awsSecretAccessKey: String?
 
     public init(password: String? = nil, clientCertificate: Data? = nil, clientCertificatePassword: String? = nil, sshPassword: String? = nil,
                 sshPrivateKey: Data? = nil, sshPrivateKeyPassphrase: String? = nil, proxyPassword: String? = nil, awsSessionToken: String? = nil,
-                sentinelPassword: String? = nil, clientSecret: String? = nil) {
+                sentinelPassword: String? = nil, clientSecret: String? = nil, awsSecretAccessKey: String? = nil) {
         self.password = password
         self.clientCertificate = clientCertificate
         self.clientCertificatePassword = clientCertificatePassword
@@ -64,6 +67,7 @@ public struct ConnectionSecrets: Hashable, Sendable, CustomStringConvertible, Cu
         self.awsSessionToken = awsSessionToken
         self.sentinelPassword = sentinelPassword
         self.clientSecret = clientSecret
+        self.awsSecretAccessKey = awsSecretAccessKey
     }
 
     public var description: String {
@@ -73,7 +77,7 @@ public struct ConnectionSecrets: Hashable, Sendable, CustomStringConvertible, Cu
             + "clientCertificatePassword: \(shown(clientCertificatePassword)), sshPassword: \(shown(sshPassword)), "
             + "sshPrivateKey: \(shown(sshPrivateKey)), sshPrivateKeyPassphrase: \(shown(sshPrivateKeyPassphrase)), "
             + "proxyPassword: \(shown(proxyPassword)), awsSessionToken: \(shown(awsSessionToken)), sentinelPassword: \(shown(sentinelPassword)), "
-            + "clientSecret: \(shown(clientSecret)))"
+            + "clientSecret: \(shown(clientSecret)), awsSecretAccessKey: \(shown(awsSecretAccessKey)))"
     }
 
     public var debugDescription: String { description }

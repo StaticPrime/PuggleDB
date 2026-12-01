@@ -87,6 +87,15 @@ public enum ConnectionStringError: Error, Hashable, Sendable, LocalizedError {
     case invalidSQLServerValue(keyword: String, value: String, expected: String)
     /// A setting PuggleDB can’t use on a Mac (named pipes, LocalDB, attaching a file), with why.
     case unsupportedSQLServerSetting(keyword: String, reason: String)
+    // MySQL connection strings
+    /// Nothing was entered where a MySQL connection string was expected.
+    case emptyMySQL
+    /// Not a `mysql://` URI or `key=value` settings with MySQL’s keywords.
+    case notMySQL
+    /// A setting with a value it doesn’t take: the setting, the value (never a secret’s), and what it takes.
+    case invalidMySQLValue(key: String, value: String, expected: String)
+    /// A setting PuggleDB can’t use (a Unix socket, a named pipe, a file on the Mac), with why.
+    case unsupportedMySQLSetting(key: String, reason: String)
 
     public var errorDescription: String? {
         switch self {
@@ -165,6 +174,12 @@ public enum ConnectionStringError: Error, Hashable, Sendable, LocalizedError {
         case .unterminatedSQLServerQuote(let keyword): "The value of \(keyword) opens a quote that never closes."
         case let .invalidSQLServerValue(keyword, value, expected): "“\(value)” isn’t a value \(keyword) takes. Use \(expected)."
         case let .unsupportedSQLServerSetting(keyword, reason): "\(keyword) isn’t supported: \(reason)"
+        case .emptyMySQL:
+            "Enter a connection string that starts with mysql://, like mysql://admin@db.example.com:3306/shop, or settings like Server=db.example.com;Database=shop."
+        case .notMySQL:
+            "A MySQL connection string starts with mysql://, like mysql://admin@db.example.com:3306/shop, or lists settings like Server=db.example.com;Database=shop."
+        case let .invalidMySQLValue(key, value, expected): "“\(value)” isn’t a value \(key) takes. Use \(expected)."
+        case let .unsupportedMySQLSetting(key, reason): "\(key) isn’t supported: \(reason)"
         }
     }
 

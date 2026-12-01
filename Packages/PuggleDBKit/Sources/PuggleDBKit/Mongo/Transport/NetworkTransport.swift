@@ -421,6 +421,9 @@ final class TrustFailure: Sendable {
         case redis
         /// SQL Server’s settings, where the host name in the certificate is the name checked when it’s set.
         case sqlServer
+        /// MySQL’s TLS modes, where Verify CA leaves out the host name check, and Aurora’s endpoints are the names its
+        /// certificates carry.
+        case mySQL
     }
 
     static func message(for error: CFError?, host: String, hasCustomCA: Bool, wording: Wording = .mongoDB) -> String {
@@ -436,6 +439,8 @@ final class TrustFailure: Sendable {
                 return "The server’s certificate isn’t valid for \(host). Connect with a host name the certificate lists, set the TLS server name (SNI) to one it lists, or allow invalid host names in the TLS settings."
             case .sqlServer:
                 return "The server’s certificate isn’t valid for \(host). Connect with a host name the certificate lists, or set the host name in the certificate to one it lists in the connection’s settings."
+            case .mySQL:
+                return "The server’s certificate isn’t valid for \(host). Connect with a host name the certificate lists (for Aurora, one of the cluster’s endpoints, not an IP address or a name of your own), or use the TLS mode Verify CA, which doesn’t check the name."
             }
         case errSecCertificateExpired:
             return "The server’s certificate isn’t trusted: it has expired."
