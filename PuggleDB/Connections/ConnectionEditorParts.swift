@@ -754,6 +754,8 @@ struct ConnectionTestSheet: View {
     let done: () -> Void
     /// What the editor adds under the steps (a Redis test that found a sentinel offers to switch to Sentinel).
     var accessory: AnyView?
+    /// A kind's own name for a step, where the shared one doesn't fit it; nil keeps the shared name (`title(_:)`).
+    var stepTitle: ((ConnectionTestStep.Kind) -> String?)?
     @State private var showsDetails = true
 
     var body: some View {
@@ -779,7 +781,7 @@ struct ConnectionTestSheet: View {
                     ForEach(steps) { step in
                         HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(Self.title(step.kind)).font(.db(12.5))
+                                Text(stepTitle?(step.kind) ?? Self.title(step.kind)).font(.db(12.5))
                                 if !step.detail.isEmpty {
                                     Text(step.detail).font(.db(11)).foregroundStyle(Theme.textSecondary).textSelection(.enabled)
                                 }

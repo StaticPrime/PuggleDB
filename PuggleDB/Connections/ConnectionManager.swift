@@ -159,8 +159,15 @@ final class ConnectionManagerState {
     private func editorPage(forConnectionString text: String) -> Page {
         switch Self.kind(ofConnectionString: text) {
         case .sqlServer?, .azureSQL?:
-            let draft = (try? SQLServerConnectionDraft(parsing: text, library: library)) ?? SQLServerConnectionDraft()
-            return .sqlServerEditor(SQLServerConnectionEditorState(app: app, draft: draft, isNew: true))
+            do {
+                let draft = try SQLServerConnectionDraft(parsing: text, library: library)
+                return .sqlServerEditor(SQLServerConnectionEditorState(app: app, draft: draft, isNew: true))
+            } catch {
+                // The editor opens blank, saying why the string couldn't be read.
+                let editor = SQLServerConnectionEditorState(app: app, draft: SQLServerConnectionDraft(), isNew: true)
+                editor.problem = "That connection string couldn’t be read. " + OpenConnection.message(error)
+                return .sqlServerEditor(editor)
+            }
         case .postgreSQL?:
             let draft = (try? PostgresConnectionDraft(parsing: text, library: library)) ?? PostgresConnectionDraft()
             return .postgresEditor(PostgresConnectionEditorState(app: app, draft: draft, isNew: true))
@@ -342,8 +349,7 @@ final class ConnectionManagerState {
             case .mongoDB(let profile): ConnectionString.format(profile)
             case .postgreSQL(let profile): PostgresConnectionString.format(profile)
             case .redis(let profile): RedisConnectionString.format(profile)
-            // SQL Server connection strings aren’t written yet.
-            case .sqlServer: nil
+            case .sqlServer(let profile): SQLServerConnectionString.format(profile)
             }
         }
         guard !strings.isEmpty else { return }

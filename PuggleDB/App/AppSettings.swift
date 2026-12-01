@@ -100,9 +100,12 @@ nonisolated private final class RedisTimestampFormatters: @unchecked Sendable {
 @Observable
 final class AppSettings {
     private let defaults: UserDefaults
+    /// SQL Server's own settings (results, session options, Run All…), kept in the same defaults.
+    let sqlServer: SQLServerSettings
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
+        sqlServer = SQLServerSettings(defaults: defaults)
         defaults.register(defaults: [
             Key.showsConnectionManagerAtLaunch: true,
             Key.defaultResultView: ResultView.tree.rawValue,

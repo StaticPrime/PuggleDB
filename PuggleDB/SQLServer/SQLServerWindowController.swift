@@ -5,8 +5,8 @@ import PuggleDBKit
 /// window (`RelationalWindowController`) with SQL Server's own areas added, each in an extension of its own:
 /// `+AdminServer` (Server Status, security, properties, health, logs, reports, Resource Governor, Always On, linked
 /// servers, Azure) and `+AdminData` (backups and restores, database tasks, SQL Server Agent, Extended Events, the Query
-/// Profiler, Query Store). Their commands, inspector panes, drawer panels, toolbar buttons and menu items join the
-/// shared areas' through the overrides here.
+/// Profiler, Query Store) and `+Connect` (signing out of Microsoft Entra ID). Their commands, inspector panes, drawer
+/// panels, toolbar buttons and menu items join the shared areas' through the overrides here.
 final class SQLServerWindowController: RelationalWindowController {
     init(app: AppModel) {
         super.init(app: app, kind: .sqlServer, name: "SQLServer")
@@ -23,11 +23,12 @@ final class SQLServerWindowController: RelationalWindowController {
     }
 
     override class var kindMenuItems: [MenuBuilder.Extra] {
-        adminServerMenuItems + adminDataMenuItems
+        adminServerMenuItems + adminDataMenuItems + connectMenuItems
     }
 
     override func canPerformAreaCommand(_ action: Selector) -> Bool? {
-        canPerformAdminServerCommand(action) ?? canPerformAdminDataCommand(action) ?? super.canPerformAreaCommand(action)
+        canPerformAdminServerCommand(action) ?? canPerformAdminDataCommand(action) ?? canPerformConnectCommand(action)
+            ?? super.canPerformAreaCommand(action)
     }
 
     override func updateAreaItems(_ menuItem: NSMenuItem) {

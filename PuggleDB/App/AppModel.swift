@@ -81,9 +81,10 @@ final class AppModel {
         relationalConnectors[kind.windowKind]
     }
 
-    /// The SQL databases' connectors over the network: SQL Server's, for SQL Server and Azure SQL Database.
+    /// The SQL databases' connectors over the network: SQL Server's, for SQL Server and Azure SQL Database, which asks a
+    /// window's connection for a new password when the login's has expired (`SQLServerPasswordChangingConnector`).
     static func liveRelationalConnectors() -> [DatabaseKind: any RelationalConnecting] {
-        [.sqlServer: liveSQLServerConnector()]
+        [.sqlServer: SQLServerPasswordChangingConnector(base: liveSQLServerConnector())]
     }
 
     /// SQL Server over the network, with the app's known SSH hosts, and Microsoft Entra ID sign-in that asks before
