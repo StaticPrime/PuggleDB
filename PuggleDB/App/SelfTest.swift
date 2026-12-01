@@ -23,6 +23,15 @@ enum SelfTest {
         }
     }
 
+    /// The kinds of database `-DBSelfTestOnly` names (a comma-separated list such as "sqlserver" or
+    /// "postgresql,sqlserver"), or nil to check every kind. The checks every kind shares always run.
+    static let onlyKinds: Set<DatabaseKind>? = UserDefaults.standard.string(forKey: "DBSelfTestOnly").map { list in
+        Set(list.split(separator: ",").compactMap { DatabaseKind(rawValue: $0.trimmingCharacters(in: .whitespaces).lowercased())?.windowKind })
+    }
+
+    /// Whether this run checks `kind`’s windows: always, unless `-DBSelfTestOnly` leaves that kind out.
+    static func checks(_ kind: DatabaseKind) -> Bool { onlyKinds?.contains(kind.windowKind) ?? true }
+
     static func check(_ name: String, _ condition: Bool, _ detail: @autoclosure () -> String = "") {
         if condition {
             passed += 1
@@ -54,6 +63,13 @@ enum SelfTest {
         check("the window opens with nothing connected", workspace.connections.isEmpty && workspace.tabs.isEmpty)
         check("the sample connections are listed", app.library.connections.count == 6 && app.library.connections.last?.kind == .sqlServer
               && app.library.connections.dropLast().last?.kind == .redis && app.library.connections.dropLast(2).last?.kind == .postgreSQL)
+        if !checks(.mongoDB) {
+            // Only the kinds `-DBSelfTestOnly` names: the shared window rules, then those kinds’ windows.
+            print("SELFTEST ONLY \((onlyKinds ?? []).map(\.rawValue).sorted().joined(separator: ","))")
+            checkRouting()
+            await checkWindows(app: app, launchWindow: controller)
+            return
+        }
 
         // MARK: Connecting and browsing
         guard let saved = app.library.connections.first else { return }

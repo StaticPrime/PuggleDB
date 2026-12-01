@@ -4,7 +4,8 @@ import SwiftUI
 
 /// The SQL window's commands for objects' structure and definitions (Structure area): Structure and Show DDL (shared
 /// with PostgreSQL's windows), Script As ▸ (a script of the selected object, `scriptAs` with the kind as the item's
-/// tag, see `scriptKinds`), Show Diagram, New Table…, New View… and New Object ▸ (`newObjectKinds`), the structure tab's
+/// tag, see `scriptKinds`), Show Diagram, New Table…, New View… and New Object ▸ (declared beside the explorer's commands,
+/// `RelationalWindowController+NewObject.swift`, with `newObjectKinds`), the structure tab's
 /// Review Structure Changes…, Discard Structure Changes and Rebuild Table…, Properties… for an index or statistics,
 /// and the diagram's zoom, Arrange Diagram Again and Copy Diagram as Image.
 ///
@@ -18,13 +19,6 @@ extension RelationalWindowController {
 
     /// The kinds of script Script As ▸ offers, in its order; each item's tag is its index here.
     static let scriptKinds = RelationalScriptKind.allCases
-
-    /// The kinds of object New Object ▸ makes, in its order: each item's `representedObject` is the kind's ID, which
-    /// `newObject` reads. (Tables and views have New Table… and New View… of their own.)
-    static let newObjectKinds: [(id: String, title: String)] = [
-        ("index", "Index…"), ("statistics", "Statistics…"), ("sequence", "Sequence…"), ("synonym", "Synonym…"), ("schema", "Schema…"), ("type", "Type…"),
-        ("procedure", "Stored Procedure…"), ("function", "Function…"), ("trigger", "Trigger…"),
-    ]
 
     /// The menu item being checked, while `validateMenuItem` asks about it: Script As ▸ and New Object ▸ items are
     /// enabled by their own kind, which only the item knows.
@@ -279,21 +273,21 @@ extension RelationalWindowController {
 
     // MARK: New objects
 
-    /// Table ▸ New Table…: a new table in the selected database and schema.
-    @objc func newTable(_ sender: Any?) {
+    /// New Table… (`newTable`): a new table in the selected database and schema.
+    func structureNewTable(_ sender: Any?) {
         guard let connection = structureConnection, let database = selectedDatabase else { return }
         RelationalNewObjects.newTable(in: database, schema: structureSchema, on: connection, over: presentingWindow)
     }
 
-    /// Table ▸ New View…: a new view in the selected database and schema.
-    @objc func addView(_ sender: Any?) {
+    /// New View… (`addView`): a new view in the selected database and schema.
+    func structureNewView(_ sender: Any?) {
         guard let connection = structureConnection, let database = selectedDatabase else { return }
         RelationalNewObjects.newView(in: database, schema: structureSchema, on: connection, over: presentingWindow)
     }
 
-    /// Table ▸ New Object ▸ Index…, Sequence…, Stored Procedure…: a new object of the kind in the item's
-    /// `representedObject` (see `newObjectKinds`), in the selected database and schema, or on the selected table.
-    @objc func newObject(_ sender: Any?) {
+    /// New Object ▸ a kind (`newObject`): a new object of the kind in the item's `representedObject` (see
+    /// `newObjectKinds`), in the selected database and schema, or on the selected table.
+    func structureNewObject(_ sender: Any?) {
         guard let kind = (sender as? NSMenuItem)?.representedObject as? String, let connection = structureConnection,
               let database = selectedDatabase else { return }
         if kind == "schema" {

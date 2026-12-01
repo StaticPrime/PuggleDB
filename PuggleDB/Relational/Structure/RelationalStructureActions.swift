@@ -201,38 +201,22 @@ extension RelationalStructureModel {
 
 // MARK: The explorer
 
-/// Has the explorer read again what the structure area changed or made: a table’s own folders (its columns, keys,
-/// indexes…), or the folders that list a database’s objects.
+/// Has the explorer read again what the structure area changed or made (`RelationalExplorerController.noteCatalogChange`):
+/// the open parts of the object’s database.
 @MainActor
 enum RelationalStructureRefresh {
-    /// The folders kinds list a database’s objects in.
-    static let objectFolders: Set<String> = [
-        "tables", "views", "synonyms", "sequences", "types", "userDefinedDataTypes", "userDefinedTableTypes", "storedProcedures", "procedures",
-        "functions", "scalarValuedFunctions", "tableValuedFunctions", "programmability", "schemas", "schema", "databaseTriggers",
-    ]
-
-    /// Forgets the children of an object’s own nodes (its columns, keys, indexes, triggers, statistics…), so the
-    /// explorer reads them again as it shows them.
+    /// An object’s structure changed: its database’s open folders are read again.
     static func objectChanged(_ object: RelationalObjectRef, on connection: RelationalOpenConnection) {
-        let known = (connection.explorerRoots ?? []) + connection.explorerChildren.values.flatMap { $0 }
-        let own = known.filter { node in
-            guard let ref = node.object else { return false }
-            return ref.database.caseInsensitiveCompare(object.database) == .orderedSame && ref.schema.caseInsensitiveCompare(object.schema) == .orderedSame
-                && ref.name.caseInsensitiveCompare(object.name) == .orderedSame
-        }
-        for id in Set(own.map(\.id)) where connection.explorerChildren[id] != nil {
-            connection.forgetChildren(of: id)
-        }
+        objectsChanged(in: object.database, on: connection)
     }
 
-    /// Forgets the children of the nodes that list a database’s objects, so a new object shows.
+    /// Objects were made in (or dropped from) a database: its open folders are read again.
     static func objectsChanged(in database: String, on connection: RelationalOpenConnection) {
-        let known = (connection.explorerRoots ?? []) + connection.explorerChildren.values.flatMap { $0 }
-        let listing = known.filter { node in
-            objectFolders.contains(node.kind) && node.database?.caseInsensitiveCompare(database) == .orderedSame
-        }
-        for id in Set(listing.map(\.id)) where connection.explorerChildren[id] != nil {
-            connection.forgetChildren(of: id)
-        }
+        explorer(of: connection)?.noteCatalogChange(on: connection, database: database)
+    }
+
+    /// The explorer of the window a connection is in.
+    static func explorer(of connection: RelationalOpenConnection) -> RelationalExplorerController? {
+        (connection.workspace?.hostWindow?.windowController as? RelationalWindowController)?.explorer
     }
 }
