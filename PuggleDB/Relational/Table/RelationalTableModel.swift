@@ -30,6 +30,8 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
     private(set) var detailsError: String?
     /// Whether the dialect can find a changed row of a table without a key by every value it had (SQL Server can).
     private(set) var findsRowsByValue = false
+    /// What the kind’s catalog says limits changing the rows, beyond the details (`RelationalTableDetailsReading`).
+    private(set) var editingFacts = RelationalTableEditingFacts()
 
     // MARK: The filter bar
 
@@ -170,9 +172,15 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
         let catalog = dialect.catalog
         detailsTask = Task { [weak self] in
             do {
-                let details = try await catalog.details(of: object, session: session)
+                let read = if let rich = catalog as? any RelationalTableDetailsReading {
+                    try await rich.editingDetails(of: object, session: session)
+                } else {
+                    (details: try await catalog.details(of: object, session: session), facts: RelationalTableEditingFacts())
+                }
+                let details = read.details
                 guard let self, !Task.isCancelled else { return }
                 self.details = details
+                editingFacts = read.facts
                 detailsError = nil
                 findsRowsByValue = Self.findsRowsByValue(in: details, using: dialect)
                 isRunning = false
@@ -229,6 +237,7 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
         if details.object.traits.contains(.historyTable) {
             return .none("“\(name)” is a temporal table’s history: the server writes its rows, so they can’t be changed.")
         }
+        if let reason = editingFacts.insertOnlyReason { return .insertOnly(reason) }
         guard details.rowIdentity.isEmpty else { return .full }
         guard findsRowsByValue else {
             return .insertOnly("“\(name)” has no primary key, or unique key of columns that can’t be NULL, to find its rows by, so rows can be added to it here "
@@ -399,10 +408,12 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
             gridColumn.isPrimaryKey = info.isPrimaryKey || identity.contains(info.name)
             gridColumn.foreignKey = info.references ?? foreignKeys.first { $0.columns.contains(info.name) }?.foreignKey
             gridColumn.isNullable = info.isNullable
-            gridColumn.comment = info.comment
+            let readOnly = editingFacts.readOnlyColumns[info.name]
+            gridColumn.comment = [info.comment, readOnly].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n").nilIfEmpty
             gridColumn.defaultDescription = Self.defaultDescription(of: info)
-            gridColumn.isEditable = editing.changesExistingRows && info.isWritable
-            gridColumn.isEditableInNewRows = editing.allowsChanges && info.isWritable
+            let writable = info.isWritable && readOnly == nil
+            gridColumn.isEditable = editing.changesExistingRows && writable
+            gridColumn.isEditableInNewRows = editing.allowsChanges && writable
             return gridColumn
         }
     }
@@ -1207,9 +1218,14 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
         NSPasteboard.general.setString(sql, forType: .string)
     }
 
-    /// What Export… exports from the tab (the Transfer area’s sheet): every row the filter gives, in its order and with
-    /// its columns.
-    var exportSource: RelationalExportSource { .object(object, ranQuery ?? currentQuery) }
+    /// What Export… exports from the tab first: every row the filter gives, in its order and with its columns (the last
+    /// query run, else the filter bar’s); the table itself when the query has no WHERE, ORDER BY or columns of its own.
+    var exportSource: RelationalExportSource {
+        let query = ranQuery ?? currentQuery
+        let isPlain = query.whereClause.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && query.orderBy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && query.columns.isEmpty
+        return .object(object, isPlain ? nil : query)
+    }
 
     /// The selected rows as they’re shown (edits included), for Export…; nil without a selection.
     var exportSelection: RelationalExportSource? {
@@ -1219,16 +1235,14 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
         return .rows(columns: rows.columns, rows: rows.rows, name: object.name)
     }
 
-    /// The window’s controller, for the commands other areas answer.
-    private var windowController: RelationalWindowController? { hostWindow?.windowController as? RelationalWindowController }
+    /// Whether Export Rows… can run: the connection is connected.
+    var canExport: Bool { connection.session != nil }
 
-    /// Whether Export Rows… can run: the window’s Export… can, with this tab in front.
-    var canExport: Bool { windowController?.canPerform(#selector(RelationalWindowController.exportDocuments(_:))) ?? false }
-
-    /// Export Rows…: the window’s Export… (the Transfer area’s), which exports what the tab in front shows.
-    func export() {
-        guard canExport else { return }
-        windowController?.exportDocuments(nil)
+    /// Export Rows…: the Transfer area’s Export sheet, with what the tab offers (`exportChoices`).
+    @discardableResult
+    func export() -> RelationalExportState? {
+        guard canExport else { return nil }
+        return RelationalExportSheet.show(exportChoices(), name: exportName, connection: connection, over: hostWindow)
     }
 
     /// Open Structure: the table’s structure tab.
@@ -1376,6 +1390,27 @@ extension RelationalTableModel: RelationalQueryBuilderHost, RelationalRecordHost
     var changesSyntax: any RelationalSyntax { dialect ?? RelationalTablePlainSQL() }
 }
 
+extension RelationalTableModel: RelationalExportOffering {
+    /// What Export… (⇧⌘X, or the tab’s Export Rows…) offers for the tab: the rows its filter gives (every page, in its
+    /// order and with its columns), the rows selected, and with a filter, every row of the table.
+    func exportChoices() -> [RelationalExportChoice] {
+        let query = ranQuery ?? currentQuery
+        let filtered = !query.whereClause.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let total = exactTotal.map { " (\($0.formatted()))" } ?? ""
+        var choices = [RelationalExportChoice(filtered ? "The rows the filter gives\(total)" : "Every row of \(object.name)\(total)", exportSource)]
+        if let selection = exportSelection {
+            choices.append(RelationalExportChoice(RelationalExportSheet.title(for: selection), selection))
+        }
+        if filtered {
+            choices.append(RelationalExportChoice("Every row of \(object.name)", .object(object, nil)))
+        }
+        return choices
+    }
+
+    /// The file’s name: the table’s.
+    var exportName: String { object.name }
+}
+
 /// SQL that writes nothing, for a table tab whose connection never connected (its dialect is unknown): the builder and
 /// the preview then show nothing rather than another kind’s SQL.
 nonisolated private struct RelationalTablePlainSQL: RelationalSyntax, RelationalQueryWriting {
@@ -1411,4 +1446,10 @@ nonisolated private struct RelationalTablePlainSQL: RelationalSyntax, Relational
         -> [(sql: String, parameters: [RelationalParameter])] { [] }
     func insertStatements(into table: RelationalObjectRef, columns: [RelationalColumn], rows: [RelationalRow], rowsPerStatement: Int) -> [String] { [] }
     var transactionVerbs: (begin: String, commit: String, rollback: String) { ("BEGIN", "COMMIT", "ROLLBACK") }
+}
+
+
+private extension String {
+    /// The text, or nil when it’s empty.
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

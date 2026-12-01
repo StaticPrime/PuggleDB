@@ -36,6 +36,23 @@ enum RelationalTableEditing: Equatable {
     }
 }
 
+/// What a kind knows about changing a table’s rows beyond its shared details: that rows can only be added, and the
+/// columns PuggleDB can’t write.
+nonisolated struct RelationalTableEditingFacts: Hashable, Sendable {
+    /// Why rows can only be added (SQL Server’s append-only ledger tables); nil when they can be changed.
+    var insertOnlyReason: String?
+    /// The columns PuggleDB can’t write, each with why (SQL Server’s Always Encrypted columns).
+    var readOnlyColumns: [String: String] = [:]
+}
+
+/// A catalog that reads a table’s details together with what its kind knows about changing its rows, in one go
+/// (SQL Server’s does). Table tabs use it when their catalog has it, and the shared `details(of:session:)` otherwise.
+nonisolated protocol RelationalTableDetailsReading {
+    /// The table’s details, and what limits changing its rows.
+    func editingDetails(of object: RelationalObjectRef, session: any RelationalSession) async throws
+        -> (details: RelationalTableDetails, facts: RelationalTableEditingFacts)
+}
+
 /// How a table tab shows its rows.
 enum RelationalTableViewMode: Hashable {
     /// A grid, a row a line.

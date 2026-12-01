@@ -124,13 +124,21 @@ extension SelfTest {
                   && recorder.sentSQL.contains("SELECT * FROM [dbo].[Customers] WHERE City = N'Portland' ORDER BY [CustomerID] OFFSET 0 ROWS FETCH NEXT 50 ROWS ONLY"),
               customers.readout)
         grid.select(rows: [0])
-        let filteredExport: Bool = if case .object(let object, let query?) = customers.exportSource {
+        let exportChoices = customers.exportChoices()
+        let filteredExport: Bool = if case .object(let object, let query?)? = exportChoices.first?.source {
             object.name == "Customers" && query.whereClause == "City = N'Portland'"
         } else { false }
-        let selectedExport: Bool = if case .rows(let columns, let rows, "Customers")? = customers.exportSelection {
+        let selectedExport: Bool = if exportChoices.count == 3, case .rows(let columns, let rows, "Customers") = exportChoices[1].source {
             rows.count == 1 && columns.count == grid.columns.count
         } else { false }
-        check("sqlserver table: Export… gets the rows the filter gives, and the rows selected", filteredExport && selectedExport)
+        check("sqlserver table: Export… offers the rows the filter gives, the selected rows and every row of the table",
+              exportChoices.map(\.title) == ["The rows the filter gives (1)", "The selected row", "Every row of Customers"] && filteredExport && selectedExport
+                  && customers.exportName == "Customers", "\(exportChoices.map(\.title))")
+        let exportSheet = customers.export()
+        let exportShown = await waitFor(3) { window.attachedSheet != nil }
+        check("sqlserver table: Export Rows… opens the Export sheet on the tab's rows", exportSheet != nil && exportShown)
+        if let sheet = window.attachedSheet { window.endSheet(sheet) }
+        _ = await waitFor(3) { window.attachedSheet == nil }
         grid.select(rows: [])
         let ran = customers.ranQuery
         customers.whereClause = "City = N'Portland"
