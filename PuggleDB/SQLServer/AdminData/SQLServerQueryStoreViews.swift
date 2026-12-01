@@ -164,7 +164,7 @@ private struct SQLServerQueryStoreReportList: View {
 
     private func queryTable(_ rows: [SQLServerQueryStoreQueryStats], metric: SQLServerQueryStoreMetric? = nil) -> some View {
         Table(rows, selection: $model.selectedQueryID) {
-            TableColumn("Query") { row in Text("\(row.queryID)").monospacedDigit() }
+            TableColumn("Query") { row in Text(String(row.queryID)).monospacedDigit() }
                 .width(min: 40, ideal: 60)
             TableColumn("Text") { row in
                 Text((row.objectName.map { "[\($0)] " } ?? "") + SQLServerDataText.oneLine(row.text)).font(.code(11)).lineLimit(1).help(row.text)
@@ -203,7 +203,7 @@ private struct SQLServerQueryStoreReportList: View {
 
     private var regressionTable: some View {
         Table(model.regressions, selection: $model.selectedQueryID) {
-            TableColumn("Query") { row in Text("\(row.queryID)").monospacedDigit() }.width(min: 40, ideal: 60)
+            TableColumn("Query") { row in Text(String(row.queryID)).monospacedDigit() }.width(min: 40, ideal: 60)
             TableColumn("Text") { row in
                 Text((row.objectName.map { "[\($0)] " } ?? "") + SQLServerDataText.oneLine(row.text)).font(.code(11)).lineLimit(1).help(row.text)
             }
@@ -230,8 +230,8 @@ private struct SQLServerQueryStoreReportList: View {
     private var forcedTable: some View {
         Table(model.forcedPlans, selection: Binding(get: { model.selectedQueryID.flatMap { id in model.forcedPlans.first { $0.plan.queryID == id }?.id } },
                                                     set: { id in model.selectedQueryID = model.forcedPlans.first { $0.id == id }?.plan.queryID })) {
-            TableColumn("Query") { row in Text("\(row.plan.queryID)").monospacedDigit() }.width(min: 40, ideal: 60)
-            TableColumn("Plan") { row in Text("\(row.plan.planID)").monospacedDigit() }.width(min: 40, ideal: 60)
+            TableColumn("Query") { row in Text(String(row.plan.queryID)).monospacedDigit() }.width(min: 40, ideal: 60)
+            TableColumn("Plan") { row in Text(String(row.plan.planID)).monospacedDigit() }.width(min: 40, ideal: 60)
             TableColumn("Text") { row in Text(SQLServerDataText.oneLine(row.text)).font(.code(11)).lineLimit(1).help(row.text) }.width(min: 160, ideal: 320)
             TableColumn("Forced By") { row in Text(row.plan.forcingType == "AUTO" ? "Automatic tuning" : "Someone").foregroundStyle(Theme.textSecondary) }
                 .width(min: 80, ideal: 110)
@@ -322,7 +322,7 @@ private struct SQLServerQueryStorePlansPane: View {
                     Table(model.plans, selection: $model.selectedPlanID) {
                         TableColumn("Plan") { plan in
                             HStack(spacing: 4) {
-                                Text("\(plan.planID)").monospacedDigit()
+                                Text(String(plan.planID)).monospacedDigit()
                                 if plan.isForced { RelationalBadge(text: "Forced", color: Theme.accent, symbol: "pin.fill") }
                                 if plan.forceFailureCount > 0 { RelationalBadge(text: "Failed", color: Theme.danger) }
                             }

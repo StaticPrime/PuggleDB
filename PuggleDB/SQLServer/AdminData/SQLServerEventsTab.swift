@@ -296,7 +296,7 @@ struct SQLServerEventsView: View {
             TableColumn("Targets") { session in Text(session.targets.joined(separator: ", ")).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 100, ideal: 180)
             TableColumn("Started") { session in
-                Text(session.started.map { SQLServerDataTime.short($0, in: model.clock?.timeZone ?? .current) } ?? "").foregroundStyle(Theme.textSecondary)
+                Text(session.started.map { SQLServerDataTime.short($0) } ?? "").foregroundStyle(Theme.textSecondary)
             }
             .width(min: 80, ideal: 120)
             TableColumn("At Startup") { session in Text(session.startsWithServer ? "Yes" : "").foregroundStyle(Theme.textSecondary) }

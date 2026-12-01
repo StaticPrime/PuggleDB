@@ -526,6 +526,19 @@ struct SQLServerAgentView: View {
                         .help("Make a job that runs one of PuggleDB’s backup or maintenance tasks on the server")
                     }
                     BarDivider()
+                    Menu {
+                        Picker("Read the Jobs Again", selection: $model.refreshInterval) {
+                            ForEach(SQLServerDataRefresh.allCases) { interval in Text(interval.title).tag(interval) }
+                        }
+                        .pickerStyle(.inline)
+                    } label: {
+                        Image(systemName: model.refreshInterval == .off ? "timer" : "timer.circle.fill")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help(model.refreshInterval == .off ? "Read the jobs again every few seconds" : "Reading the jobs again \(model.refreshInterval.title.lowercased())")
+                    .accessibilityLabel("Read the jobs again automatically")
                 }
                 BarButton(symbol: "arrow.clockwise", help: "Read again") { model.loadPage() }
             }
@@ -548,11 +561,6 @@ struct SQLServerAgentView: View {
                 Spacer()
                 switch model.page {
                 case .jobs:
-                    Picker("Refresh", selection: $model.refreshInterval) {
-                        ForEach(SQLServerDataRefresh.allCases) { interval in Text(interval.title).tag(interval) }
-                    }
-                    .fixedSize()
-                    .help("How often the jobs are read again")
                     RelationalSearchField(text: $model.jobSearch, placeholder: "Search jobs")
                 case .history:
                     Picker("Job", selection: $model.historyJobID) {

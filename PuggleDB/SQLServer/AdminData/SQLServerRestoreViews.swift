@@ -65,7 +65,7 @@ struct SQLServerRestoreSheet: View {
             }
             .padding(14)
         }
-        .frame(minWidth: 860, idealWidth: 900, minHeight: 760, idealHeight: 800)
+        .frame(minWidth: 860, idealWidth: 900, minHeight: 620, idealHeight: 720)
     }
 }
 
