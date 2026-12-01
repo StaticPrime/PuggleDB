@@ -37,7 +37,8 @@ nonisolated enum SampleSQLServerAdminData {
         if key.contains("from msdb.dbo.backupset as bs join msdb.dbo.backupmediaset as bms") { return history(key) }
         if key.contains("from msdb.dbo.restorehistory as rh") { return restores(key) }
         if key.contains("max(case when bs.type = 'd' then bs.backup_finish_date end)") { return lastBackups() }
-        if key.contains("from sys.dm_database_backups") { return azureBackups() }
+        if key.hasPrefix("select backup_file_id, logical_database_name, backup_type,") { return azureBackups() }
+        if key.hasPrefix("select db_name() as name,") && key.hasSuffix("from sys.dm_database_backups") { return azureLastBackups(request.database) }
         if key.hasPrefix("restore labelonly from ") { return label(key) }
         if key.hasPrefix("restore headeronly from ") { return header(key) }
         if key.hasPrefix("restore filelistonly from ") { return fileList(key) }
@@ -51,7 +52,7 @@ nonisolated enum SampleSQLServerAdminData {
         if key.hasPrefix("exec msdb.dbo.sp_delete_backuphistory") || key.hasPrefix("exec msdb.dbo.sp_delete_database_backuphistory") { return [] }
         // Database tasks.
         if key.contains("as in_availability_group") { return databaseStatus(key) }
-        if key.contains("from sys.database_files as f left join sys.filegroups as fg") { return fileSpace(request.database) }
+        if key.contains("as used_bytes from sys.database_files as f left join sys.filegroups as fg") { return fileSpace(request.database) }
         if key.contains("from sys.dm_exec_requests as r where r.session_id =") {
             return table(["command", "percent_complete", "estimated_completion_time", "elapsed_seconds"], [])
         }
@@ -101,8 +102,8 @@ nonisolated enum SampleSQLServerAdminData {
         }
         if key.hasPrefix("create event session [") || key.hasPrefix("alter event session [") || key.hasPrefix("drop event session [") { return [] }
         // Query Store.
-        if key.contains("from sys.database_query_store_options") { return SampleQueryStore.status() }
-        if key.hasPrefix("with recent as (") { return SampleQueryStore.regressions() }
+        if key.contains("actual_state_additional_info from sys.database_query_store_options") { return SampleQueryStore.status() }
+        if key.contains("from recent join history on history.query_id = recent.query_id") { return SampleQueryStore.regressions() }
         if key.contains("group by q.query_id, q.object_id, qt.query_sql_text") { return SampleQueryStore.topQueries(waits: key.contains("total_wait")) }
         if key.contains("group by rsi.runtime_stats_interval_id, rsi.start_time, rsi.end_time") { return SampleQueryStore.intervals() }
         if key.contains("where p.is_forced_plan = 1") { return SampleQueryStore.forcedPlans() }
@@ -294,14 +295,24 @@ nonisolated enum SampleSQLServerAdminData {
         ])
     }
 
-    static func azureBackups() -> [RelationalEvent] {
-        let columns = ["backup_file_id", "logical_database_name", "backup_type", "in_retention", "backup_start_date", "backup_finish_date"]
-        var rows: [[String?]] = []
-        for day in 0..<7 {
+    /// Azure SQL Database's automatic backups of the last week, newest first: differentials and log backups, and a full
+    /// one six days ago.
+    static var azureSets: [(id: String, type: String, start: Date, end: Date)] {
+        (0..<7).map { day in
             let end = now.addingTimeInterval(-Double(day) * 86_400 - 1800)
-            rows.append(["F\(day)", "pugshop", day == 6 ? "D" : (day % 2 == 0 ? "I" : "L"), "1", stamp(end.addingTimeInterval(-300)), stamp(end)])
+            return ("F\(day)", day == 6 ? "D" : (day % 2 == 0 ? "I" : "L"), end.addingTimeInterval(-300), end)
         }
-        return table(columns, rows)
+    }
+
+    static func azureBackups() -> [RelationalEvent] {
+        table(["backup_file_id", "logical_database_name", "backup_type", "in_retention", "backup_start_date", "backup_finish_date"],
+              azureSets.map { [$0.id, "pugshop", $0.type, "1", stamp($0.start), stamp($0.end)] })
+    }
+
+    /// When an Azure SQL Database was last backed up, from its automatic backups.
+    static func azureLastBackups(_ database: String) -> [RelationalEvent] {
+        func last(_ type: String) -> String? { azureSets.first { $0.type == type }.map { stamp($0.end) } }
+        return table(["name", "recovery_model", "last_full", "last_diff", "last_log"], [[database, "FULL", last("D"), last("I"), last("L")]])
     }
 
     /// The backup set a file holds, by its path.
