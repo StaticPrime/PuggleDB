@@ -3,13 +3,13 @@ import AppKit
 import PuggleDBKit
 
 /// The SQL Server self-test: the SQL Server window's areas, checked against a real server with PuggleDB's SQL Server
-/// client (the main self-test uses the made-up `SampleSQLServer` instead). It connects to the sample library's "Pug Shop
-/// (SQL Server)" connection at 127.0.0.1:`-DBSQLServerPort` (51433 unless given), as `-DBSQLServerUser` (sa) with
-/// `-DBSQLServerPassword`, trusting the server's own certificate; run it only through the live queue, which starts the
-/// server and passes its port and password:
+/// client (the main self-test uses the made-up `SampleSQLServer` instead). It needs a SQL Server of its own, reachable at
+/// 127.0.0.1:`-DBSQLServerPort` (51433 unless given) with SQL Server Agent running; the password of its `sa` login (or of
+/// `-DBSQLServerUser`'s) in `-DBSQLServerPassword`; and the pug shop, `Tools/sqlserver-sample.sql`, loaded into it (its
+/// `pugshop` and `analytics` databases). It connects with the sample library's "Pug Shop (SQL Server)" connection,
+/// trusting the server's own certificate. The README shows how to run such a server in Docker:
 ///
-///     live-run.sh mssql2022 -- PuggleDB -DBSelfTestSQLServer YES -DBSQLServerPort 14322 \
-///         -DBSQLServerPassword "$PUGGLEDB_LIVE_SQLSERVER_PASSWORD" -ApplePersistenceIgnoreState YES
+///     PuggleDB -DBSelfTestSQLServer YES -DBSQLServerPassword '…' -ApplePersistenceIgnoreState YES
 ///
 /// Checks make only objects named `puggledb_t_…` (in databases of that name, or in `tempdb`), and remove them. It prints
 /// `SELFTEST PASS/FAIL` lines and `SELFTEST DONE`, like the main self-test. Each area's checks are in a file of their own

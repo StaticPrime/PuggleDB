@@ -37,12 +37,14 @@ final class SQLServerWindowController: RelationalWindowController {
         updateAdminDataItem(menuItem)
     }
 
-    /// A running Extended Events session or Query Profiler is asked about before the window closes.
+    /// A running Query Profiler is asked about before the window closes, since closing drops its event session.
+    /// Extended Events sessions live on the server and keep running, so they aren't.
     override func toolsAllowClose(_ sender: NSWindow) -> Bool {
         adminDataAllowsClose(sender)
     }
 
-    /// A running Extended Events session or Query Profiler on the connection is asked about before it disconnects.
+    /// A Query Profiler running on the connection is asked about before it disconnects; Extended Events sessions keep
+    /// running on the server.
     override func toolsAllowDisconnecting(_ connection: RelationalOpenConnection, then disconnect: @escaping () -> Void) {
         adminDataAllowsDisconnecting(connection, then: disconnect)
     }

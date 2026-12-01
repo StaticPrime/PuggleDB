@@ -9,7 +9,9 @@ import SwiftUI
 /// Review Structure Changes…, Discard Structure Changes and Rebuild Table…, Properties… for an index or statistics,
 /// and the diagram's zoom, Arrange Diagram Again and Copy Diagram as Image.
 ///
-/// Commands act on the explorer's selection when it names an object, else on the selected tab's object.
+/// Commands act on the explorer's selection when it names an object, else on the selected tab's object. Structure tabs
+/// with changes not applied ask before the window closes, their connection disconnects or PuggleDB quits, as they do
+/// before the tab closes.
 extension RelationalWindowController {
     /// The selected tab's structure, if it's one.
     var selectedStructure: RelationalStructureModel? { workspace.selectedTab?.structure }
@@ -313,6 +315,41 @@ extension RelationalWindowController {
                                        over: presentingWindow)
     }
 
+    // MARK: Closing and quitting
+
+    /// Before the window closes: structure tabs with changes that haven't been applied ask whether to forget them. False
+    /// when it asked (it closes the window itself once answered, so the window's other questions come after).
+    func structuresAllowClose(_ sender: NSWindow) -> Bool {
+        let edited = workspace.tabs.compactMap(\.structure).filter { !$0.edits.isEmpty }
+        guard !edited.isEmpty else { return true }
+        askToDiscardStructureChanges(edited, when: "Close the window", over: sender) { sender.performClose(nil) }
+        return false
+    }
+
+    /// Before a connection disconnects: its structure tabs' changes that haven't been applied are confirmed, then
+    /// `disconnect` goes ahead.
+    func confirmDiscardingStructureChanges(of id: ConnectionProfile.ID, then disconnect: @escaping () -> Void) {
+        let edited = workspace.tabs.filter { $0.connection.id == id }.compactMap(\.structure).filter { !$0.edits.isEmpty }
+        guard !edited.isEmpty, let window else { return disconnect() }
+        askToDiscardStructureChanges(edited, when: "Disconnect", over: window, then: disconnect)
+    }
+
+    /// Asks whether to forget the changes waiting in some structure tabs before `action`; `proceed` runs once they're
+    /// forgotten.
+    private func askToDiscardStructureChanges(_ edited: [RelationalStructureModel], when action: String, over window: NSWindow,
+                                              then proceed: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = RelationalStructureModel.discardQuestion(edited, before: action)
+        alert.informativeText = "The changes haven’t been applied to the server. They’re forgotten when the tabs close."
+        alert.addButton(withTitle: "Discard Changes").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else { return }
+            for structure in edited { structure.discardEdits() }
+            proceed()
+        }
+    }
+
     // MARK: What the area adds to the window
 
     /// The inspector panes and drawer panels the structure area offers.
@@ -339,4 +376,33 @@ extension RelationalWindowController {
 
     /// Toolbar buttons the structure area adds.
     var structureToolbarButtons: [RelationalToolbarButton] { [] }
+}
+
+extension RelationalStructureModel {
+    /// The question before `action` forgets the changes waiting in some structure tabs: “Close the window without
+    /// applying the structure changes to Orders?”
+    static func discardQuestion(_ edited: [RelationalStructureModel], before action: String) -> String {
+        edited.count == 1 ? "\(action) without applying the structure changes to \(edited[0].object.name)?"
+            : "\(action) without applying the structure changes to \(edited.count) tables?"
+    }
+
+    /// What PuggleDB asks before it quits with structure changes that haven't been applied in a SQL window; nil when
+    /// there are none.
+    static func quittingQuestion(_ app: AppModel) -> (title: String, message: String)? {
+        let edited = app.relationalWindows.flatMap { $0.workspace.tabs.compactMap(\.structure) }.filter { !$0.edits.isEmpty }
+        guard !edited.isEmpty else { return nil }
+        return (discardQuestion(edited, before: "Quit"),
+                "The changes haven’t been applied to the server. They’re forgotten when PuggleDB quits. To keep them, cancel and apply them first.")
+    }
+
+    /// Asks before PuggleDB quits with structure changes that haven't been applied. Nil when there are none.
+    static func confirmQuitting(_ app: AppModel) -> NSApplication.TerminateReply? {
+        guard let question = quittingQuestion(app) else { return nil }
+        let alert = NSAlert()
+        alert.messageText = question.title
+        alert.informativeText = question.message
+        alert.addButton(withTitle: "Quit").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+    }
 }
