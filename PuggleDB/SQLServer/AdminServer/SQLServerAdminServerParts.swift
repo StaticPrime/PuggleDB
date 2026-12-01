@@ -191,9 +191,10 @@ enum SQLServerAdminScript {
     }
 }
 
-/// Runs changes on a connection, as every sheet and tab of the area does: asks first on a production connection (and
-/// has bulk ones typed to confirm), then applies them in order, each on a connection to its own database, stopping at
-/// the first refused step with a sentence saying how many were applied before it.
+/// Runs changes on a connection, as every sheet and tab of the area does, once they've been reviewed: asks again on a
+/// production connection (and has bulk changes typed to confirm), and about a bulk change on any connection; then applies
+/// them in order, each on a connection to its own database, stopping at the first refused step with a sentence saying
+/// how many were applied before it.
 @MainActor
 @Observable
 final class SQLServerChangeRunner {
@@ -217,7 +218,10 @@ final class SQLServerChangeRunner {
             problem = "The connection is read-only: PuggleDB changes nothing on it."
             return false
         }
-        if let controller = window?.windowController as? RelationalWindowController ?? connection.workspace?.hostWindow?.windowController as? RelationalWindowController {
+        // The review is the confirmation; a production connection asks again about every change (typing to confirm bulk
+        // ones), and any connection asks about a bulk one.
+        if connection.isProduction || risk == .bulk,
+           let controller = window?.windowController as? RelationalWindowController ?? connection.workspace?.hostWindow?.windowController as? RelationalWindowController {
             let message = connection.isProduction ? "“\(connection.name)” is a production connection: the change runs there as soon as you go ahead."
                 : "The change runs on “\(connection.name)”."
             guard await controller.confirm(risk, on: connection, title: title, message: message, action: action) else { return false }
