@@ -38,8 +38,10 @@ nonisolated struct SampleSQLServerCanned: Sendable {
 
 /// The sample SQL Server's data: the base (here) and every area's, merged once (`merged`).
 nonisolated struct SampleSQLServerData: Sendable {
-    /// Every area's canned data, the base first.
-    static var areas: [SampleSQLServerCanned] { [base, console, table, explorer, structure, transfer, plans, adminServer, adminData] }
+    /// Every area's canned data, the base first. Responders are asked in this order, so an area whose responder answers
+    /// whole families of statements (the server tools' ALTER DATABASE, DBCC, GRANT and KILL) comes after the areas
+    /// that answer particular ones of those.
+    static var areas: [SampleSQLServerCanned] { [base, console, table, explorer, structure, transfer, plans, adminData, adminServer] }
 
     /// The data every sample session answers from.
     static let merged = SampleSQLServerData(areas)
