@@ -38,7 +38,8 @@ enum KeyboardShortcutsSheet {
         ("SQL Server windows", [
             ("New console on the selected database", "⌥⌘N"), ("Open a script file in a new console", "⇧⌘O"),
             ("Open the selected table", "Return or ⌘T"), ("Show or hide the inspector", "⌃⌘I"), ("Server Status", "⌥⌘S"),
-            ("Import / Export", "⇧⌘I / ⇧⌘X"), ("Disconnect", "⌃⌥D"),
+            ("Import / Export", "⇧⌘I / ⇧⌘X"), ("Disconnect", "⌃⌥D"), ("Find in every database (the explorer’s search)", "⌥⌘F"),
+            ("Reveal the tab’s table, or a search result, in the sidebar", "⇧⌘J"), ("Copy the selected tables, or other objects’ names / paste tables (in the sidebar)", "⌘C / ⌘V"),
         ]),
         ("SQL Server consoles", [
             ("Run the selection, or the statement at the cursor", "⌘↩"), ("Run the batch at the cursor", "⌃⌘↩"),
