@@ -141,7 +141,10 @@ final class RelationalExplorerController: NSViewController, NSOutlineViewDataSou
         guard keyObserver == nil, let window = view.window else { return }
         // The window coming forward is when the tree is checked for changes made elsewhere.
         keyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.checkForChanges() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                Task { await self.checkForChanges() }
+            }
         }
     }
 
@@ -772,24 +775,22 @@ final class RelationalExplorerController: NSViewController, NSOutlineViewDataSou
     }
 
     /// Checks each connection's open databases for changes made elsewhere, when the kind's dialect can tell
-    /// (`RelationalExplorerPlanning.explorerStamps`), at most every 20 seconds; a database that changed reads its open
-    /// parts again.
-    func checkForChanges() {
+    /// (`RelationalExplorerPlanning.explorerStamps`), at most every 20 seconds (`force` checks now); a database that
+    /// changed since the last check reads its open parts again.
+    func checkForChanges(force: Bool = false) async {
         let now = ContinuousClock.now
         for connection in workspace.connections {
             guard let session = connection.session, let planner = session.dialect as? any RelationalExplorerPlanning else { continue }
-            if let last = lastStampCheck[connection.id], last.duration(to: now) < .seconds(20) { continue }
-            let databases = loadedNodes(in: connection).filter { $0.kind == RelationalExplorerKinds.database && connection.explorerChildren[$0.id] != nil }
-                .compactMap(\.database)
+            if !force, let last = lastStampCheck[connection.id], last.duration(to: now) < .seconds(20) { continue }
+            let databases = Set(loadedNodes(in: connection).filter { $0.kind == RelationalExplorerKinds.database && connection.explorerChildren[$0.id] != nil }
+                .compactMap(\.database))
             guard !databases.isEmpty else { continue }
             lastStampCheck[connection.id] = now
-            Task { [weak self, weak connection] in
-                guard let found = try? await planner.explorerStamps(of: Array(Set(databases)), session: session), let self, let connection else { return }
-                let before = stamps[connection.id] ?? [:]
-                stamps[connection.id, default: [:]].merge(found) { _, new in new }
-                for (database, stamp) in found where before[database] != nil && before[database] != stamp {
-                    noteCatalogChange(on: connection, database: database)
-                }
+            guard let found = try? await planner.explorerStamps(of: databases.sorted(), session: session) else { continue }
+            let before = stamps[connection.id] ?? [:]
+            stamps[connection.id, default: [:]].merge(found) { _, new in new }
+            for (database, stamp) in found where before[database] != nil && before[database] != stamp {
+                noteCatalogChange(on: connection, database: database)
             }
         }
     }

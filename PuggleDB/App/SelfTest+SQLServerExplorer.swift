@@ -478,19 +478,37 @@ extension SelfTest {
     // MARK: On a real server
 
     static func checkSQLServerExplorer(app: AppModel, controller: SQLServerWindowController, connection: RelationalOpenConnection) async {
+        guard let session = connection.session else { return }
+        _ = controller.explorer.view
+        let database = "puggledb_t_explorer"
+        let drop = "IF DB_ID(N'\(database)') IS NOT NULL BEGIN ALTER DATABASE [\(database)] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [\(database)]; END"
+        _ = try? await session.execute(drop, in: "master")
+        await checkLiveExplorer(controller: controller, connection: connection, session: session, database: database)
+        // Nothing left but what was there.
+        controller.workspace.closeTabs { _ in true }
+        controller.explorer.clearSearch()
+        controller.explorer.select([.connection(connection.id)])
+        _ = try? await session.execute(drop, in: "master")
+        controller.explorer.noteDatabasesChanged(on: connection)
+    }
+
+    /// Whether an object is in a database (`OBJECT_ID` isn't NULL).
+    private static func exists(_ object: String, in database: String, session: any RelationalSession) async -> Bool {
+        guard let result = try? await session.query("SELECT OBJECT_ID(N'\(object)') AS id", in: database), let row = result.rows.first,
+              let value = row.first else { return false }
+        return value != nil
+    }
+
+    /// The live checks, in a scratch database of their own made with the New Database sheet (which the caller drops).
+    private static func checkLiveExplorer(controller: SQLServerWindowController, connection: RelationalOpenConnection, session: any RelationalSession,
+                                          database: String) async {
         let explorer = controller.explorer
         let workspace = controller.workspace
         let id = connection.id
-        guard let session = connection.session else { return }
-        _ = explorer.view
-        let database = "puggledb_t_explorer"
-        // A scratch database of the check's own, made with the New Database sheet.
-        _ = try? await session.execute("IF DB_ID(N'\(database)') IS NOT NULL BEGIN ALTER DATABASE [\(database)] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [\(database)]; END",
-                                       in: "master")
         explorer.select([.connection(id)])
         controller.addDatabase(nil)
         guard let flow = RelationalFormFlow.shown, let form = flow.form as? RelationalExplorerNameForm else {
-            check("sqlserver explorer: New Database… makes a database on the server", false)
+            check("sqlserver explorer: New Database… makes a database on the server, and the explorer lists it", false)
             return
         }
         form.name = database
@@ -499,9 +517,6 @@ extension SelfTest {
         let listed = await waitFor(20) { connection.database(database) != nil }
         check("sqlserver explorer: New Database… makes a database on the server, and the explorer lists it", made && listed, flow.running?.problem ?? "")
         guard listed else { return }
-        defer {
-            Task { _ = try? await session.execute("ALTER DATABASE [\(database)] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [\(database)];", in: "master") }
-        }
         let setup = """
             CREATE TABLE dbo.puggledb_t_owners (OwnerID int IDENTITY(1,1) NOT NULL CONSTRAINT PK_puggledb_t_owners PRIMARY KEY, Name nvarchar(60) NOT NULL);
             CREATE TABLE dbo.puggledb_t_pets (PetID int IDENTITY(1,1) NOT NULL CONSTRAINT PK_puggledb_t_pets PRIMARY KEY, OwnerID int NOT NULL
@@ -512,8 +527,10 @@ extension SelfTest {
             """
         do {
             _ = try await session.execute(setup, in: database)
-            _ = try await session.execute("CREATE VIEW dbo.puggledb_t_pet_owners AS SELECT p.Name AS Pet, o.Name AS Owner FROM dbo.puggledb_t_pets AS p JOIN dbo.puggledb_t_owners AS o ON o.OwnerID = p.OwnerID",
-                                          in: database)
+            _ = try await session.execute("""
+                CREATE VIEW dbo.puggledb_t_pet_owners AS
+                SELECT p.Name AS Pet, o.Name AS Owner FROM dbo.puggledb_t_pets AS p JOIN dbo.puggledb_t_owners AS o ON o.OwnerID = p.OwnerID
+                """, in: database)
         } catch {
             check("sqlserver explorer: the scratch database gets its tables", false, OpenConnection.message(error))
             return
@@ -525,26 +542,34 @@ extension SelfTest {
         let result = explorer.childItems(of: nil).first { $0.connectionID == id }.map(explorer.childItems)?
             .first { $0.node?.kind == "table" && $0.node?.title == "dbo.puggledb_t_pets" }
         check("sqlserver explorer: the search finds a table in any database", result != nil)
-        guard let pets = result?.node else { return }
+        guard let pets = result?.node, let petsRef = pets.object else { return }
         let revealed = await explorer.reveal(pets, in: connection)
-        check("sqlserver explorer: a search result is revealed in the tree, its ancestors opened", revealed && workspace.treeSelection?.node?.id == pets.id
-              && explorer.item(for: pets.id, in: id) != nil)
-        // The Details pane, extended properties and a statistic's histogram.
+        check("sqlserver explorer: a search result is revealed in the tree, its ancestors opened",
+              revealed && workspace.treeSelection?.node?.id == pets.id && explorer.item(for: pets.id, in: id) != nil)
+        // The Details pane: extended properties, a statistic's histogram, what uses the table.
         let properties = SQLServerPropertiesModel(node: pets, connection: connection)
         await properties.load()
         if let review = properties.review(SQLServerExtendedProperties.descriptionName, to: "Pets and who they belong to", title: "Save") {
             let saved = await review.run()
             await properties.load()
-            check("sqlserver explorer: a table's description is saved as MS_Description and read back", saved && properties.savedDescription == "Pets and who they belong to",
-                  review.problem ?? properties.problem ?? "")
+            check("sqlserver explorer: a table's description is saved as MS_Description and read back",
+                  saved && properties.savedDescription == "Pets and who they belong to", review.problem ?? properties.problem ?? "")
         }
-        let statistic = SQLServerStatisticModel(name: "puggledb_t_pet_names", object: pets.object!, connection: connection)
+        let statistic = SQLServerStatisticModel(name: "puggledb_t_pet_names", object: petsRef, connection: connection)
         await statistic.load()
         check("sqlserver explorer: a statistic's histogram is read", statistic.details?.histogram.isEmpty == false, statistic.problem ?? "")
         let model = workspace.areaState("explorer.details") { RelationalDetailsModel() }
         await model.load(.node(id, pets), connection: connection, force: true)
         let usedBy = model.dependencies?.usedBy.map(\.name) ?? []
-        check("sqlserver explorer: the Details pane lists what uses the table", usedBy.contains("puggledb_t_pet_owners"), usedBy.joined(separator: ", "))
+        check("sqlserver explorer: the Details pane lists what uses the table", usedBy.contains("puggledb_t_pet_owners"),
+              model.dependenciesError ?? usedBy.joined(separator: ", "))
+        // Select Top Rows, through the scripting layer's SELECT.
+        controller.selectTopRows(nil)
+        let opened = await waitFor(10) { workspace.selectedTab?.console != nil }
+        check("sqlserver explorer: Select Top Rows opens the table's SELECT TOP (1000) with its columns named",
+              opened && workspace.selectedTab?.console?.script.contains("TOP (1000)") == true && workspace.selectedTab?.console?.script.contains("[Name]") == true,
+              workspace.selectedTab?.console?.script ?? "")
+        workspace.closeTabs { _ in true }
         // Rename, through the scripting layer's plan.
         explorer.select([.node(id, pets)])
         controller.renameTable(nil)
@@ -553,43 +578,34 @@ extension SelfTest {
             flow.showReview()
             _ = await waitFor(20) { flow.review?.change.statements.isEmpty == false || flow.review?.warning?.hasPrefix("The rename") == true }
             let ran = await flow.review?.run() ?? false
-            let renamed = (try? await session.query("SELECT OBJECT_ID(N'dbo.puggledb_t_animals') AS id", in: database))?.rows.first?.first ?? nil
-            check("sqlserver explorer: Rename runs the scripting layer's plan, and the table has its new name", ran && renamed != nil,
+            let renamed = await exists("dbo.puggledb_t_animals", in: database, session: session)
+            check("sqlserver explorer: Rename runs the scripting layer's plan, and the table has its new name", ran && renamed,
                   flow.review?.problem ?? flow.review?.warning ?? "")
             if RelationalFormFlow.shown === flow { flow.close() }
         }
-        // A change made elsewhere is found when the window comes forward.
-        let animals = RelationalObjectRef(database: database, schema: "dbo", name: "puggledb_t_animals")
-        _ = await controller.revealObject(animals, in: connection)
-        let tablesFolder = explorer.path(to: workspace.treeSelection?.node ?? pets, in: connection)?.dropLast().last
+        // A table made elsewhere shows once the window checks for changes.
+        await explorer.checkForChanges(force: true)
         _ = try? await session.execute("CREATE TABLE dbo.puggledb_t_late (ID int NOT NULL)", in: database)
-        explorer.checkForChanges()
-        try? await Task.sleep(for: .seconds(1))
-        _ = try? await session.execute("CREATE TABLE dbo.puggledb_t_later (ID int NOT NULL)", in: database)
-        // The stamps were read once; the next check (past its 20 seconds) sees the change. Read again now instead.
-        if let tablesFolder { explorer.forgetSubtree(of: tablesFolder.id, in: connection) }
-        let late = await waitFor(20) { explorer.loadedNodes(in: connection).contains { $0.title == "dbo.puggledb_t_later" } }
-        check("sqlserver explorer: tables made elsewhere show once the folder is read again", late)
-        // Drop, with what depends on it, through the scripting layer's plan.
-        if let node = explorer.loadedNodes(in: connection).first(where: { $0.title == "dbo.puggledb_t_owners" }) {
-            explorer.select([.node(id, node)])
-            controller.dropTable(nil)
-            if let state = RelationalChangeState.shown {
-                _ = await waitFor(20) { state.warning?.hasPrefix("Reading") == false }
-                let offersKeys = state.options.contains { $0.id == "fks" }
-                check("sqlserver explorer: Drop Table… lists the foreign keys that point at the table, and offers to drop them",
-                      offersKeys && state.warning?.contains("puggledb_t_animals") == true, state.warning ?? "")
-                if let index = state.options.firstIndex(where: { $0.id == "fks" }) { state.options[index].isOn = true }
-                state.typedName = "puggledb_t_owners"
-                let ran = await state.run()
-                let gone = (try? await session.query("SELECT OBJECT_ID(N'dbo.puggledb_t_owners') AS id", in: database))?.rows.first?.first ?? nil
-                check("sqlserver explorer: …and drops it with them", ran && gone == nil, state.problem ?? "")
-                if RelationalChangeState.shown === state { state.close() }
-            }
+        await explorer.checkForChanges(force: true)
+        let late = await waitFor(20) { explorer.loadedNodes(in: connection).contains { $0.title == "dbo.puggledb_t_late" } }
+        check("sqlserver explorer: a table made elsewhere shows once the window comes forward and finds the change", late)
+        // Drop, with what points at it, through the scripting layer's plan.
+        guard let owners = explorer.loadedNodes(in: connection).first(where: { $0.title == "dbo.puggledb_t_owners" && $0.kind == "table" }) else {
+            check("sqlserver explorer: Drop Table… lists the foreign keys that point at the table, and offers to drop them", false)
+            return
         }
-        workspace.closeTabs { _ in true }
-        explorer.clearSearch()
-        explorer.select([.connection(id)])
+        explorer.select([.node(id, owners)])
+        controller.dropTable(nil)
+        guard let state = RelationalChangeState.shown else { return }
+        _ = await waitFor(20) { state.warning?.hasPrefix("Reading") == false }
+        check("sqlserver explorer: Drop Table… lists the foreign keys that point at the table, and offers to drop them",
+              state.options.contains { $0.id == "fks" } && state.warning?.contains("puggledb_t_animals") == true, state.warning ?? "")
+        if let index = state.options.firstIndex(where: { $0.id == "fks" }) { state.options[index].isOn = true }
+        state.typedName = "puggledb_t_owners"
+        let ran = await state.run()
+        let gone = await !exists("dbo.puggledb_t_owners", in: database, session: session)
+        check("sqlserver explorer: …and drops it with them, in one transaction", ran && gone, state.problem ?? state.change.script)
+        if RelationalChangeState.shown === state { state.close() }
     }
 }
 #endif

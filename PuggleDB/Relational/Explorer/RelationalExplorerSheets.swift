@@ -425,7 +425,8 @@ final class RelationalExplorerDropBox {
         if isDatabase, let closing = plans[RelationalExplorerDropOptions(closesConnections: true)],
            closing.statements != plans[RelationalExplorerDropOptions()]?.statements {
             offered.append(RelationalChangeOption(id: "close", title: "Close everyone’s connections to it first",
-                                                  help: "A database in use can’t be dropped. Their open transactions are rolled back.", isOn: false))
+                                                  help: "A database in use can’t be dropped, and PuggleDB’s own connections to it count too. "
+                                                      + "Open transactions on them are rolled back.", isOn: true))
         }
         if plans[RelationalExplorerDropOptions(cascade: true)] != nil {
             offered.append(RelationalChangeOption(id: "cascade", title: "Drop what depends on it too (CASCADE)",
