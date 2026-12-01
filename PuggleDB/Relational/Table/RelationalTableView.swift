@@ -34,6 +34,27 @@ private struct RelationalTableHeader: View {
     let model: RelationalTableModel
 
     var body: some View {
+        // The commands keep their words only while the whole place fits beside them; otherwise they're icons, and the
+        // connection's and database's names are cut short as needed.
+        ViewThatFits(in: .horizontal) {
+            row(labels: true)
+            row(labels: false)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+        .background(Theme.bar)
+    }
+
+    private func row(labels: Bool) -> some View {
+        HStack(spacing: 6) {
+            place
+            Spacer(minLength: 8)
+            commands(labels: labels)
+        }
+    }
+
+    /// Connection › database › schema.table, with the lock of a tab that can't change anything and a production badge.
+    private var place: some View {
         HStack(spacing: 6) {
             ColorDot(color: Theme.connectionColor(model.connection.color), size: 8)
             Text(model.connection.name)
@@ -68,15 +89,7 @@ private struct RelationalTableHeader: View {
                 RelationalBadge(text: "Production", color: Theme.danger, symbol: "exclamationmark.shield.fill")
                     .help("A production server: changes are confirmed before they’re sent")
             }
-            Spacer(minLength: 8)
-            ViewThatFits(in: .horizontal) {
-                commands(labels: true)
-                commands(labels: false)
-            }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 36)
-        .background(Theme.bar)
     }
 
     private var chevron: some View {
