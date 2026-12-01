@@ -30,6 +30,9 @@ final class SQLServerErrorLogModel: SQLServerAdminTool {
     var selectedEntry: String?
     /// The query the entries shown came from, for Load Older.
     @ObservationIgnored private var query = SQLServerLogQuery()
+    /// Counts searches, so a read that finishes after a newer search began is dropped.
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var hasStarted = false
 
     init(connection: RelationalOpenConnection) {
         self.connection = connection
@@ -48,8 +51,10 @@ final class SQLServerErrorLogModel: SQLServerAdminTool {
     /// Whether SQL Server Agent's log can be read here.
     var hasAgentLog: Bool { server.map { SQLServerErrorLog.unavailableReason(.agent, server: $0) == nil } ?? false }
 
+    /// Reads the archives and the first page, once.
     func start() {
-        guard !hasLoaded else { return }
+        guard !hasStarted else { return }
+        hasStarted = true
         loadArchives()
     }
 
@@ -72,6 +77,7 @@ final class SQLServerErrorLogModel: SQLServerAdminTool {
                                   pageSize: 500)
         entries = []
         next = nil
+        generation += 1
         read(after: nil)
     }
 
@@ -85,10 +91,12 @@ final class SQLServerErrorLogModel: SQLServerAdminTool {
         guard let session else { return }
         isLoading = true
         let query = query
+        let generation = generation
         Task {
             defer { isLoading = false }
             do {
                 let page = try await SQLServerErrorLog.entries(query, after: cursor, session: session)
+                guard generation == self.generation else { return }
                 entries += page.entries
                 next = page.next
                 hasLoaded = true

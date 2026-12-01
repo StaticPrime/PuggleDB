@@ -244,7 +244,8 @@ extension SelfTest {
             check("sqlserver admin server: an existing login's Securables page shows its server permissions and what it has in effect, and a ticked box grants",
                   loaded && existing.serverPermissions.contains { $0.permission == "CONNECT SQL" && $0.state == .grant }
                       && existing.effective?.contains("CONNECT SQL") == true && script == "GRANT VIEW SERVER STATE TO [shop_app]",
-                  script)
+                  "\(loaded) \(existing.permissionRows.count) rows, \(existing.serverPermissions.map { "\($0.grantee) \($0.permission)" }), "
+                      + "effective \(existing.effective.map { $0.sorted().joined(separator: ",") } ?? "nil"), \(existing.securablesNote ?? ""): \(script)")
             existing.draft.isEnabled = false
             check("sqlserver admin server: …and its Status page disables it", existing.changes.first?.script.contains("DISABLE") == true,
                   existing.changes.first?.script ?? "")

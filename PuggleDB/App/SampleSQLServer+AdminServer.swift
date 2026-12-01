@@ -276,11 +276,11 @@ nonisolated enum SampleSQLServerAdmin {
         },
         Rule(fragments: ["from sys.schemas as s", "object_count"]) { _ in
             table(["schema_id", "name", "owner_name", "object_count"], [
-                ["1", "dbo", "dbo", "9"], ["2", "guest", "guest", "0"], ["3", "INFORMATION_SCHEMA", "INFORMATION_SCHEMA", "0"], ["4", "sys", "sys", "0"],
-                ["5", "sales", "dbo", "2"], ["6", "audit", "audit_reader", "1"], ["16384", "db_owner", "db_owner", "0"],
+                ["6", "audit", "audit_reader", "1"], ["16384", "db_owner", "db_owner", "0"], ["1", "dbo", "dbo", "9"], ["2", "guest", "guest", "0"],
+                ["3", "INFORMATION_SCHEMA", "INFORMATION_SCHEMA", "0"], ["5", "sales", "dbo", "2"], ["4", "sys", "sys", "0"],
             ])
         },
-        Rule(fragments: ["user_name(p.grantee_principal_id) as grantee"]) { request in
+        Rule(fragments: [", user_name(p.grantee_principal_id) as grantee"]) { request in
             let columns = ["class", "major_id", "minor_id", "permission_name", "state", "grantee", "grantee_type", "grantor", "database_name", "securable_schema",
                            "securable_name", "column_name"]
             var rows: [[String?]] = [
@@ -292,7 +292,9 @@ nonisolated enum SampleSQLServerAdmin {
                 ["1", "901578250", "0", "DELETE", "D", "old_etl", "SQL_USER", "dbo", request.database, "dbo", "Orders", nil],
                 ["1", "901578250", "2", "SELECT", "G", "audit_reader", "SQL_USER", "dbo", request.database, "dbo", "Orders", "total"],
             ]
-            if let grantee = argument(of: "database_principal_id", in: request.key) { rows = rows.filter { $0[5]?.lowercased() == grantee } }
+            if request.key.contains("p.grantee_principal_id = database_principal_id("), let grantee = argument(of: "database_principal_id", in: request.key) {
+                rows = rows.filter { $0[5]?.lowercased() == grantee }
+            }
             return table(columns, rows)
         },
         Rule(fragments: ["sys.server_permissions as p"]) { request in
@@ -303,7 +305,9 @@ nonisolated enum SampleSQLServerAdmin {
                 ["100", "0", "0", "VIEW SERVER STATE", "G", "reporting", "SQL_LOGIN", "sa", nil, nil],
                 ["100", "0", "0", "VIEW ANY DEFINITION", "W", "monitoring", "SERVER_ROLE", "sa", nil, nil],
             ]
-            if let grantee = argument(of: "suser_id", in: request.key), !request.key.contains("p.class = 101") { rows = rows.filter { $0[5]?.lowercased() == grantee } }
+            if request.key.contains("p.grantee_principal_id = suser_id("), let grantee = argument(of: "suser_id", in: request.key) {
+                rows = rows.filter { $0[5]?.lowercased() == grantee }
+            }
             return table(columns, rows)
         },
         Rule(fragments: ["from sys.fn_builtin_permissions("]) { request in
@@ -345,7 +349,7 @@ nonisolated enum SampleSQLServerAdmin {
         ("fill factor (%)", 90, 0, 0, 100, false, true, "Default fill factor percentage"),
         ("max degree of parallelism", 4, 0, 0, 32_767, true, true, "maximum degree of parallelism"),
         ("max server memory (MB)", 6_144, 6_144, 128, 2_147_483_647, true, true, "Maximum size of server memory (MB)"),
-        ("min server memory (MB)", 0, 16, 0, 2_147_483_647, true, true, "Minimum size of server memory (MB)"),
+        ("min server memory (MB)", 0, 0, 0, 2_147_483_647, true, true, "Minimum size of server memory (MB)"),
         ("nested triggers", 1, 1, 0, 1, true, false, "Allow triggers to be invoked within triggers"),
         ("network packet size (B)", 4_096, 4_096, 512, 32_767, true, true, "Network packet size"),
         ("optimize for ad hoc workloads", 1, 1, 0, 1, true, true, "When this option is set, plan cache size is further reduced for single-use adhoc OLTP workload."),
@@ -474,7 +478,7 @@ nonisolated enum SampleSQLServerAdmin {
             table(["name", "last_good"], [["analytics", "1900-01-01T00:00:00.000"], ["master", before(6 * 86_400)], ["msdb", before(6 * 86_400)],
                                           ["pugshop", before(2 * 86_400)]])
         },
-        Rule(fragments: ["dbcc checkdb"]) { request in
+        Rule(fragments: ["dbcc checkdb"], excluded: ["xp_readerrorlog"]) { request in
             let name = request.key.components(separatedBy: "(n'").dropFirst().first?.prefix { $0 != "'" } ?? "pugshop"
             return info("CHECKDB found 0 allocation errors and 0 consistency errors in database '\(name)'.", request)
         },
@@ -505,9 +509,13 @@ nonisolated enum SampleSQLServerAdmin {
                 ])
         },
         Rule(fragments: ["exec sys.xp_readerrorlog"]) { request in
-            let term = request.key.components(separatedBy: "exec sys.xp_readerrorlog").last?.components(separatedBy: "n'").dropFirst().first?
-                .prefix { $0 != "'" }.lowercased()
-            let lines = logLines.filter { line in term.map { line.text.lowercased().contains($0) } ?? true }
+            // The arguments: archive, log, then the two search texts (N'…' or NULL), the range and the order.
+            let arguments = (request.key.components(separatedBy: "exec sys.xp_readerrorlog").last ?? "").split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            let terms = arguments.dropFirst(2).prefix(2).compactMap { argument -> String? in
+                argument.hasPrefix("n'") ? String(argument.dropFirst(2).dropLast()) : nil
+            }
+            let lines = logLines.filter { line in terms.allSatisfy { line.text.lowercased().contains($0) } }
             return table(["utc_offset_seconds"], [["0"]])
                 + table(["LogDate", "ProcessInfo", "Text"], lines.map { [before($0.seconds).replacingOccurrences(of: "T", with: " "), $0.source, $0.text] })
         },

@@ -183,13 +183,14 @@ final class SQLServerServerStatusModel: SQLServerAdminTool {
         Task { await tick() }
     }
 
-    /// One refresh: the charts, then what the pane in front shows.
+    /// One refresh: the charts, then what the pane in front shows. A refresh asked for while one is going waits for it,
+    /// then reads again, so what it reads is the pane's as it is now.
     func tick() async {
         guard let session else {
             chartProblem = sqlServerNotConnected
             return
         }
-        guard !isRefreshing else { return }
+        while isRefreshing { try? await Task.sleep(for: .milliseconds(20)) }
         isRefreshing = true
         defer {
             isRefreshing = false
