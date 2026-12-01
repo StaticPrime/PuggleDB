@@ -142,6 +142,7 @@ public enum SQLServerShowplan {
             throw SQLServerPlanError(analyze ? "The batch made no plan: none of its statements has one." : "The server sent no plan for the batch.")
         }
         let plan = try plan(fromDocuments: documents, isActual: analyze)
+        if !analyze, let problem = unplannedTemporaryTable(in: plan, sql: sql) { throw SQLServerPlanError(problem) }
         return Explanation(plan: plan, results: results.filter { !isShowplanResult($0) }, messages: messages, wasRolledBack: analyze)
     }
 
@@ -152,22 +153,65 @@ public enum SQLServerShowplan {
         switch message.number {
         case 208:
             guard let name = quoted(in: message.message), name.hasPrefix("#") else { return nil }
-            // The batch makes it: CREATE TABLE #name, or SELECT … INTO #name.
-            let list = SQLServerBuilderTokens.List(sql)
-            let makes = (0..<list.count).contains { position in
-                guard let token = list.token(position), token.kind == .word,
-                      list.source.text(of: token).caseInsensitiveCompare(name) == .orderedSame else { return false }
-                return list.isWord(position - 1, "into") || (list.isWord(position - 1, "table") && list.isWord(position - 2, "create"))
-            }
-            guard makes else { return nil }
-            return "An estimated plan doesn’t run the batch, so \(name), which the batch makes itself, doesn’t exist yet. Show the actual plan "
-                + "instead: it runs the batch inside a transaction that’s rolled back."
+            guard temporaryTables(in: sql).contains(where: { $0.makes && $0.name.caseInsensitiveCompare(name) == .orderedSame }) else { return nil }
+            return temporaryTableSentence(name)
         case 262:
             let database = quoted(in: message.message).map { " in “\($0)”" } ?? ""
             return "Plans need the SHOWPLAN permission\(database). Ask the database’s owner to grant it."
         default:
             return nil
         }
+    }
+
+    /// Why an estimated plan of a batch that makes its own temporary table can’t show the statements that use it.
+    static func temporaryTableSentence(_ name: String) -> String {
+        "An estimated plan doesn’t run the batch, so \(name), which the batch makes itself, doesn’t exist yet. Show the actual plan "
+            + "instead: it runs the batch inside a transaction that’s rolled back."
+    }
+
+    /// The statements that read or change data.
+    private static let dataStatements: Set<String> = ["select", "insert", "update", "delete", "merge", "with"]
+
+    /// The sentence for an estimated plan that couldn’t plan a statement using a temporary table the batch makes itself:
+    /// the server, which doesn’t run the CREATE, sends that statement without operators or leaves it out (where older
+    /// servers refuse the batch with error 208). Nil when every such statement has its plan.
+    static func unplannedTemporaryTable(in plan: RelationalPlan, sql: String) -> String? {
+        let made = temporaryTables(in: sql).filter(\.makes)
+        guard !made.isEmpty else { return nil }
+        func uses(_ text: String, _ name: String) -> Bool {
+            let found = temporaryTables(in: text).filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            return found.contains { !$0.makes } && !found.contains { $0.makes }
+        }
+        let statements = TSQLStatements.statements(in: sql).map(\.text)
+        for name in Set(made.map { $0.name.lowercased() }).sorted() {
+            // The batch’s statements that read or change the table, and the plan’s.
+            let written = statements.filter { statement in
+                guard let first = SQLServerBuilderTokens.List(statement).word(0), dataStatements.contains(first) else { return false }
+                return uses(statement, name)
+            }
+            guard !written.isEmpty else { continue }
+            let planned = plan.statements.filter { dataStatements.contains($0.kind.lowercased()) && uses($0.text, name) }
+            if planned.count < written.count || planned.contains(where: { $0.root == nil }) {
+                return temporaryTableSentence(made.first { $0.name.lowercased() == name }?.name ?? name)
+            }
+        }
+        return nil
+    }
+
+    /// The temporary tables a text names (`#parts`, `##shared`), in order, each with whether that place makes it:
+    /// CREATE TABLE #name, or SELECT … INTO #name (not INSERT INTO or MERGE INTO, which use it).
+    static func temporaryTables(in text: String) -> [(name: String, makes: Bool)] {
+        let list = SQLServerBuilderTokens.List(text)
+        var found: [(name: String, makes: Bool)] = []
+        for position in 0..<list.count {
+            guard let token = list.token(position), token.kind == .word else { continue }
+            let name = list.source.text(of: token)
+            guard name.hasPrefix("#") else { continue }
+            let created = list.isWord(position - 1, "table") && list.isWord(position - 2, "create")
+            let selectedInto = list.isWord(position - 1, "into") && !list.isWord(position - 2, "insert") && !list.isWord(position - 2, "merge")
+            found.append((name, created || selectedInto))
+        }
+        return found
     }
 
     /// The first text between single quotes in a message.

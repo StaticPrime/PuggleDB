@@ -238,6 +238,42 @@ struct SQLServerShowplanTests {
         #expect(SQLServerShowplan.problem(with: permission, sql: "SELECT 1") == "Plans need the SHOWPLAN permission in “shop”. Ask the database’s owner to grant it.")
         #expect(SQLServerShowplan.problem(with: Scripted.error("Invalid object name '#t'.", number: 208), sql: "SELECT * FROM #t") == nil)
     }
+
+    /// A showplan document with one statement per (text, type), none with operators: what a server sends for statements
+    /// it can’t plan.
+    static func planWithoutOperators(_ statements: [(String, String)]) -> String {
+        let items = statements.enumerated().map { index, statement in
+            "<StmtSimple StatementCompId=\"\(index + 1)\" StatementId=\"\(index + 1)\" StatementText=\"\(statement.0)\" StatementType=\"\(statement.1)\" />"
+        }
+        return """
+            <ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.564" Build="16.0.1000.6">
+            <BatchSequence><Batch><Statements>\(items.joined())</Statements></Batch></BatchSequence></ShowPlanXML>
+            """
+    }
+
+    @Test("An estimated plan whose statements on the batch’s own temp table come back without operators, or not at all, says why and suggests the actual plan: catches an empty plan shown as if it were the batch’s")
+    func temporaryTablesWithoutPlans() async throws {
+        let sql = "CREATE TABLE #parts (id int);\nINSERT INTO #parts VALUES (1);\nSELECT * FROM #parts;"
+        for statements in [[("CREATE TABLE #parts (id int)", "CREATE TABLE"), ("INSERT INTO #parts VALUES (1)", "INSERT"), ("SELECT * FROM #parts", "SELECT")],
+                           [("CREATE TABLE #parts (id int)", "CREATE TABLE")]] {
+            let document = Self.planWithoutOperators(statements)
+            let connection = ScriptedRelationalConnection(database: "shop") { text, _, _ in
+                guard text == sql else { return [] }
+                return Scripted.resultSet([SQLServerShowplan.resultColumnName], [[document]])
+            }
+            do {
+                _ = try await SQLServerShowplan.explain(sql, analyze: false, on: connection)
+                Issue.record("The estimated plan should have failed.")
+            } catch let error as SQLServerPlanError {
+                #expect(error.message == SQLServerShowplan.temporaryTableSentence("#parts"))
+            }
+        }
+        // A temp table made and dropped, or one only selected into, needs no plan of its own.
+        let made = try SQLServerShowplan.plan(fromXML: Self.planWithoutOperators([("SELECT 1 AS a INTO #t", "SELECT"), ("DROP TABLE #t", "DROP TABLE")]))
+        #expect(SQLServerShowplan.unplannedTemporaryTable(in: made, sql: "SELECT 1 AS a INTO #t;\nDROP TABLE #t;") == nil)
+        #expect(SQLServerShowplan.temporaryTables(in: "INSERT INTO #a SELECT * INTO #b FROM #c; MERGE INTO #d USING #e ON 1 = 1 WHEN MATCHED THEN DELETE;").map(\.makes)
+                == [false, true, false, false, false])
+    }
 }
 
 /// Plans of two runs compared by their shape.
@@ -359,6 +395,8 @@ struct SQLServerLiveQueryStatisticsTests {
         let first = try await live.snapshot()
         _ = try await live.snapshot()
         #expect(log.entries.filter { $0.contains("dm_exec_text_query_plan") }.count == 1)
+        // The statement’s offsets are the request’s: the profiles view has none.
+        #expect(live.profilesSQL.contains("r.statement_start_offset, r.statement_end_offset") && !live.profilesSQL.contains("p.statement_"))
         let scan = try #require(first.progress[2])
         #expect(scan.actualRows == 50_000 && scan.elapsedMs == 45 && scan.cpuMs == 65 && scan.logicalReads == 210 && scan.state == .running)
         #expect(scan.fraction == 0.5 && first.progress[0]?.state == .notStarted && first.plan?.isActual == true && first.elapsed == .milliseconds(800))
