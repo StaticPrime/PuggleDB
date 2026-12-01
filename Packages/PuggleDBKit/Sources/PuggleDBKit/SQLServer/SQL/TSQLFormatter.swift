@@ -11,7 +11,7 @@ import Foundation
 /// - Subqueries indented inside their parentheses, and a table’s columns one to a line.
 /// - Blocks, TRY … CATCH, IF … ELSE and WHILE indented; a procedure’s, function’s, trigger’s or view’s AS on a line of
 ///   its own before its body.
-/// - `GO` lines and SQLCMD commands kept as they are, on lines of their own.
+/// - `GO` lines and script commands kept as they are, on lines of their own.
 ///
 /// Text with an unfinished string, name or comment, or unbalanced parentheses, comes back as it was, and so does any
 /// layout that wouldn’t read back as the same tokens.

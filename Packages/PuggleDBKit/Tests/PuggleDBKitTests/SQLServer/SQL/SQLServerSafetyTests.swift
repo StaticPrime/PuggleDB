@@ -160,6 +160,78 @@ struct SQLServerSafetyTests {
         #expect(SyntaxTesting.dialect.readOnlyRefusal(example.sql) == refusal.message && SyntaxTesting.dialect.changesData(example.sql))
     }
 
+    /// PuggleDB’s own reads, written as its admin layers send them on a read-only connection.
+    static let ownReads: [String] = [
+        "EXEC sys.xp_readerrorlog 0, 1, N'error', NULL, NULL, NULL, N'desc'",
+        "EXEC master..xp_readerrorlog 0, 1",
+        "EXEC sys.sp_readerrorlog 0, 1, N'Login'",
+        "EXEC sys.xp_enumerrorlogs 2",
+        "EXEC sys.sp_enumerrorlogs",
+        "SELECT DATEDIFF(second, SYSUTCDATETIME(), SYSDATETIME()) AS utc_offset_seconds;\nEXEC sys.xp_enumerrorlogs 1;",
+        "DECLARE @folder nvarchar(4000);\nEXEC master.dbo.xp_instance_regread N'HKEY_LOCAL_MACHINE', N'Software\\Microsoft\\MSSQLServer\\MSSQLServer', N'BackupDirectory', @folder OUTPUT;\nSELECT @folder AS backup_path;",
+        "EXEC master.sys.xp_instance_regread N'HKEY_LOCAL_MACHINE', N'Software\\Microsoft\\MSSQLServer\\MSSQLServer', N'AuditLevel'",
+        "EXEC sys.sp_testlinkedserver N'archive'",
+        "EXEC msdb.dbo.sp_help_job @job_name = N'nightly'",
+        "EXEC msdb.dbo.sp_help_jobactivity",
+        "EXEC msdb.dbo.sp_help_jobstep @job_name = N'nightly'",
+        "EXEC msdb.dbo.sp_help_jobschedule @job_name = N'nightly'",
+        "EXEC msdb.dbo.sp_help_jobsteplog @job_name = N'nightly'",
+        "EXEC msdb.dbo.sp_help_jobhistory @job_name = N'nightly'",
+        "EXEC msdb..sp_help_schedule",
+        "EXEC msdb.dbo.sp_help_alert",
+        "EXEC msdb.dbo.sp_help_operator",
+        "EXEC msdb.dbo.sp_help_proxy",
+        "EXEC master.sys.xp_dirtree N'/var/opt/mssql/backup', 1, 1;",
+        "EXEC master.dbo.xp_fixeddrives",
+        "EXEC master.dbo.xp_fileexist N'/var/opt/mssql/backup/shop.bak';",
+        "RESTORE HEADERONLY FROM DISK = N'shop.bak'",
+        "RESTORE FILELISTONLY FROM DISK = N'shop.bak' WITH FILE = 1",
+        "RESTORE LABELONLY FROM DISK = N'shop.bak'",
+        "RESTORE VERIFYONLY FROM DISK = N'shop.bak' WITH CHECKSUM",
+        "DBCC SHOW_STATISTICS (N'dbo.orders', N'ix_orders') WITH HISTOGRAM",
+        "DBCC SQLPERF(LOGSPACE)",
+        "DBCC OPENTRAN (N'shop') WITH TABLERESULTS",
+        "DBCC INPUTBUFFER(52)",
+        "DBCC CHECKDB (N'shop') WITH NO_INFOMSGS, ALL_ERRORMSGS",
+        "DBCC CHECKPRIMARYFILE (N'/var/opt/mssql/data/old.mdf', 3) WITH NO_INFOMSGS",
+        "EXEC sys.sp_configure",
+        "EXEC sys.sp_configure N'max server memory (MB)'",
+    ]
+
+    @Test("PuggleDB’s own reads pass on a read-only connection: error logs, registry settings, folders and files, linked servers, SQL Server Agent, backup headers and looking DBCC commands: catches the admin views refused on a read-only connection", arguments: ownReads)
+    func ownReadsPass(_ sql: String) {
+        #expect(SQLServerStatementSafety.refusal(forBatch: sql) == nil)
+    }
+
+    /// The writing forms of the same areas, and words the refusal must name.
+    static let ownWrites: [(sql: String, names: String)] = [
+        ("EXEC sys.sp_configure N'show advanced options', 1;", "sp_configure with a value"),
+        ("EXEC sys.sp_configure @configname = N'max degree of parallelism', @configvalue = 4", "sp_configure with a value"),
+        ("RECONFIGURE WITH OVERRIDE", "RECONFIGURE"),
+        ("EXEC master.sys.xp_instance_regwrite N'HKEY_LOCAL_MACHINE', N'Software\\Microsoft\\MSSQLServer\\MSSQLServer', N'LoginMode', REG_DWORD, 2",
+         "xp_instance_regwrite"),
+        ("EXEC sys.sp_set_firewall_rule @name = N'office', @start_ip_address = '10.0.0.1', @end_ip_address = '10.0.0.9'", "sp_set_firewall_rule"),
+        ("EXEC sys.sp_cycle_errorlog", "sp_cycle_errorlog"),
+        ("EXEC msdb.dbo.sp_cycle_agent_errorlog", "sp_cycle_agent_errorlog"),
+        ("EXEC msdb.dbo.sp_start_job @job_name = N'nightly'", "sp_start_job"),
+        ("EXEC msdb..sp_update_job @job_name = N'nightly', @enabled = 0", "msdb..sp_update_job"),
+        ("EXEC master..xp_cmdshell N'dir'", "master..xp_cmdshell"),
+        ("KILL 57", "KILL"),
+        ("BACKUP DATABASE shop TO DISK = N'shop.bak' WITH COPY_ONLY", "BACKUP DATABASE"),
+        ("RESTORE DATABASE shop FROM DISK = N'shop.bak' WITH REPLACE", "RESTORE DATABASE"),
+        ("RESTORE LOG shop FROM DISK = N'shop.trn' WITH NORECOVERY", "RESTORE LOG"),
+        ("DBCC CHECKDB (N'shop', REPAIR_REBUILD)", "REPAIR"),
+        ("DBCC CHECKTABLE (N'dbo.orders', REPAIR_ALLOW_DATA_LOSS)", "REPAIR"),
+        ("DBCC SHRINKFILE (N'shop_log', 1)", "DBCC SHRINKFILE"),
+        ("DBCC SQLPERF(N'sys.dm_os_wait_stats', CLEAR)", "DBCC SQLPERF"),
+    ]
+
+    @Test("The writing forms of those areas stay refused: settings changed, the registry written, logs cycled, jobs started, sessions killed, backups, restores and repairs: catches a write let through beside the reads", arguments: ownWrites)
+    func ownWritesRefused(_ example: (sql: String, names: String)) throws {
+        let refusal = try #require(SQLServerStatementSafety.refusal(forBatch: example.sql))
+        #expect(refusal.contains(example.names))
+    }
+
     @Test("A refusal points at the statement it refuses: catches the whole batch highlighted for one UPDATE")
     func refusalRange() throws {
         let sql = "SELECT 1;\nUPDATE t SET a = 1;\nSELECT 2;"
@@ -180,6 +252,9 @@ struct SQLServerSafetyTests {
     @Test("A procedure called by name passes only when it’s a reading one, and sp_executesql only with a reading statement: catches a remote call that writes")
     func procedureCalls() {
         #expect(SQLServerStatementSafety.refusal(forProcedure: "sp_who", parameters: []) == nil)
+        #expect(SQLServerStatementSafety.refusal(forProcedure: "msdb..sp_help_schedule", parameters: []) == nil)
+        #expect(SQLServerStatementSafety.refusal(forProcedure: "master.dbo.xp_instance_regread", parameters: []) == nil)
+        #expect(SQLServerStatementSafety.refusal(forProcedure: "master.sys.xp_instance_regwrite", parameters: []) != nil)
         #expect(SQLServerStatementSafety.refusal(forProcedure: "[sys].[sp_help]", parameters: [SQLServerParameter(name: "@objname", typeName: "nvarchar(776)", value: "dbo.t")]) == nil)
         #expect(SQLServerStatementSafety.refusal(forProcedure: "dbo.archive", parameters: [])?.contains("dbo.archive") == true)
         #expect(SQLServerStatementSafety.refusal(forProcedure: "sp_executesql",

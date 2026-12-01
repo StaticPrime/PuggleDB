@@ -62,7 +62,7 @@ struct TSQLTokenList: Sendable {
         source.isMark(token(position), mark)
     }
 
-    /// Whether the token at a position can be a name: a word that isn’t reserved, a bracketed or quoted name, a SQLCMD
+    /// Whether the token at a position can be a name: a word that isn’t reserved, a bracketed or quoted name, a script
     /// variable standing for one.
     func isName(_ position: Int) -> Bool {
         guard let token = token(position) else { return false }

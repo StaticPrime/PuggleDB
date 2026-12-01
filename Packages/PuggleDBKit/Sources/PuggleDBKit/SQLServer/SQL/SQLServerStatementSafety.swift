@@ -37,12 +37,12 @@ public enum SQLServerStatementSafety {
     }
 
     /// The first statement of a batch a read-only connection refuses, with the sentence that says why; nil when every
-    /// statement only reads. `GO` and SQLCMD lines aren’t looked for: the batch is what goes to the server.
+    /// statement only reads. `GO` and script command lines aren’t looked for: the batch is what goes to the server.
     public static func check(batch sql: String) -> Refusal? {
         TSQLSafetyChecker(sql, clientCommands: false, depth: 0).check()
     }
 
-    /// The first statement of a script (with `GO` lines and SQLCMD commands) a read-only connection refuses; nil when
+    /// The first statement of a script (with `GO` lines and script commands) a read-only connection refuses; nil when
     /// every statement only reads.
     public static func check(script: String) -> Refusal? {
         TSQLSafetyChecker(script, clientCommands: true, depth: 0).check()
@@ -62,22 +62,24 @@ public enum SQLServerStatementSafety {
     }
 
     /// SQL Server’s own procedures that only read, which a read-only connection may EXEC (in lower case; they may be
-    /// written schema-qualified, `sys.sp_help`, in any case). Every other procedure is refused, since what it does
-    /// can’t be known. `sp_spaceused` is allowed except with `@updateusage = 'true'`, which updates the server’s counts;
-    /// `sp_configure` only to show settings, with one name at most; `sp_statistics` except with `@accuracy = 'E'`.
-    /// `sp_executesql` isn’t here: the statement it runs is checked instead.
+    /// written qualified, `sys.sp_help`, `master..xp_readerrorlog`, `msdb.dbo.sp_help_job`, in any case). Every other
+    /// procedure is refused, since what it does can’t be known. `sp_spaceused` is allowed except with
+    /// `@updateusage = 'true'`, which updates the server’s counts; `sp_configure` only to show settings, with one name at
+    /// most; `sp_statistics` except with `@accuracy = 'E'`. `sp_executesql` isn’t here: the statement it runs is checked
+    /// instead. PuggleDB’s own reads use these too: the error logs, the registry’s settings, the server’s folders and
+    /// files, linked servers, and SQL Server Agent’s jobs, schedules, alerts, operators and proxies.
     public static let readOnlyProcedures: Set<String> = [
         "sp_catalogs", "sp_column_privileges", "sp_column_privileges_ex", "sp_columns", "sp_columns_ex", "sp_configure", "sp_databases",
         "sp_datatype_info", "sp_depends", "sp_describe_first_result_set", "sp_describe_undeclared_parameters", "sp_enumerrorlogs", "sp_fkeys",
         "sp_foreignkeys", "sp_help", "sp_help_alert", "sp_help_category", "sp_help_job", "sp_help_jobactivity", "sp_help_jobcount",
-        "sp_help_jobhistory", "sp_help_jobs_in_schedule", "sp_help_jobschedule", "sp_help_jobserver", "sp_help_jobstep", "sp_help_notification",
+        "sp_help_jobhistory", "sp_help_jobs_in_schedule", "sp_help_jobschedule", "sp_help_jobserver", "sp_help_jobstep", "sp_help_jobsteplog", "sp_help_notification",
         "sp_help_operator", "sp_help_proxy", "sp_help_schedule", "sp_helpconstraint", "sp_helpdb", "sp_helpdbfixedrole", "sp_helpextendedproc",
         "sp_helpfile", "sp_helpfilegroup", "sp_helpindex", "sp_helplanguage", "sp_helplinkedsrvlogin", "sp_helplogins", "sp_helpntgroup",
         "sp_helprole", "sp_helprolemember", "sp_helprotect", "sp_helpserver", "sp_helpsort", "sp_helpsrvrole", "sp_helpsrvrolemember",
         "sp_helpstats", "sp_helptext", "sp_helptrigger", "sp_helpuser", "sp_indexes", "sp_linkedservers", "sp_lock", "sp_pkeys",
         "sp_primarykeys", "sp_readerrorlog", "sp_server_info", "sp_spaceused", "sp_special_columns", "sp_sproc_columns", "sp_statistics",
         "sp_stored_procedures", "sp_table_privileges", "sp_table_privileges_ex", "sp_tables", "sp_tables_ex", "sp_testlinkedserver", "sp_who",
-        "sp_who2", "xp_dirtree", "xp_enumerrorlogs", "xp_fileexist", "xp_fixeddrives", "xp_msver", "xp_readerrorlog",
+        "sp_who2", "xp_dirtree", "xp_enumerrorlogs", "xp_fileexist", "xp_fixeddrives", "xp_instance_regread", "xp_msver", "xp_readerrorlog",
     ]
 }
 
@@ -501,7 +503,7 @@ struct TSQLSafetyChecker {
         case "sqlperf":
             return rest.contains("logspace") && !rest.contains("clear") ? nil : Self.sentence(name)
         case "show_statistics", "inputbuffer", "outputbuffer", "opentran", "useroptions", "tracestatus", "proccache", "showcontig", "memorystatus",
-             "help", "loginfo", "page", "showfilestats", "dbinfo":
+             "help", "loginfo", "page", "showfilestats", "dbinfo", "checkprimaryfile":
             return nil
         default:
             return Self.sentence(name)
@@ -524,8 +526,12 @@ struct TSQLSafetyChecker {
             parts.append(list.source.name(token) ?? list.source.text(of: token))
             current += 1
             guard list.isMark(current, ".") else { break }
-            // `shop..t` leaves the schema out.
-            while list.isMark(current, ".") { current += 1 }
+            current += 1
+            // `shop..t` leaves the schema out: an empty part.
+            while list.isMark(current, ".") {
+                parts.append("")
+                current += 1
+            }
         }
         return parts.isEmpty ? nil : (parts, current)
     }
