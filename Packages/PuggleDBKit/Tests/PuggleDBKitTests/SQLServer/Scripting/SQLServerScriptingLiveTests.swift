@@ -174,9 +174,10 @@ struct SQLServerScriptingLiveTests {
                 [Exact] decimal(38, 10) NULL, [Cash] money NULL, [Approx] float NULL, [Small] real NULL, [Flag] bit NULL, [Tiny] tinyint NULL, [Big] bigint NULL,
                 [Old] datetime NULL, [Minute] smalldatetime NULL, [Precise] datetime2(7) NULL, [Zoned] datetimeoffset(7) NULL, [Day] date NULL, [Clock] time(7) NULL,
                 [Guid] uniqueidentifier NULL, [Bytes] varbinary(max) NULL, [Doc] xml NULL, [Place] geography NULL, [Shape] geometry NULL, [Node] hierarchyid NULL,
-                [Anything] sql_variant NULL, [Version] rowversion NOT NULL, [Twice] AS ([Big] * 2)
+                [Anything] sql_variant NULL, [Version] rowversion NOT NULL, [Twice] AS ([Tiny] * 2)
             );
             """
+        // [Twice] doubles [Tiny]: doubling the smallest bigint [Big] holds would overflow (error 8115) when it’s read.
         let rows = [
             "INSERT INTO [dbo].[Everything] ([Text], [Latin], [Fixed], [Exact], [Cash], [Approx], [Small], [Flag], [Tiny], [Big], [Old], [Minute], [Precise], [Zoned], [Day], [Clock], [Guid], [Bytes], [Doc], [Place], [Shape], [Node], [Anything]) VALUES "
                 + "(N'O''Brien says ''hi'' — ünïcode ✓', 'Café señor', 'ab', 1234567890123456789012345678.0123456789, -922337203685477.5808, 0.1, 3.4E+38, 1, 255, -9223372036854775808, "
