@@ -3,14 +3,17 @@ import PuggleDBKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The Import sheet (File ▸ Import…, or a file dropped on the connection tree): JSON, CSV or BSON from a file or the
-/// clipboard into a collection, or a dump folder's collections into their databases. It reads the start of the source
-/// to show what the documents will be (for CSV, each column's field name and type, which can be changed), then the
-/// import runs in the background, in Operations.
+/// The Import sheet (File ▸ Import…, or files dropped on the connection tree): JSON, CSV or BSON from a file or the
+/// clipboard into a collection, several files into their collections at once, or a dump folder's collections into
+/// their databases. It reads the start of the source to show what the documents will be (for CSV, each column's field
+/// name and type, which can be changed), then the import runs in the background, in Operations.
 @MainActor
 enum ImportSheet {
-    static func show(connection: OpenConnection, database: String?, collection: String?, url: URL? = nil, app: AppModel, over window: NSWindow?) {
-        guard let session = connection.session else { return }
+    /// Opens the sheet with `url` read straight away, or `urls` (several files at once), or a file chosen first.
+    @discardableResult
+    static func show(connection: OpenConnection, database: String?, collection: String?, url: URL? = nil, urls: [URL] = [], app: AppModel,
+                     over window: NSWindow?) -> ImportSheetState? {
+        guard let session = connection.session else { return nil }
         let closer = SheetCloser()
         let state = ImportSheetState(connection: connection, session: session, database: database, collection: collection, app: app, closer: closer)
         let host = NSHostingController(rootView: ImportSheetView(state: state))
@@ -20,11 +23,14 @@ enum ImportSheet {
         sheet.setContentSize(NSSize(width: 900, height: 660))
         closer.window = sheet
         if let window { window.beginSheet(sheet) } else { sheet.center(); sheet.makeKeyAndOrderFront(nil) }
-        if let url {
+        if !urls.isEmpty {
+            state.open(urls)
+        } else if let url {
             state.open(url)
         } else {
             DispatchQueue.main.async { state.chooseFile() }
         }
+        return state
     }
 }
 
@@ -61,6 +67,25 @@ final class ImportSheetState {
         var id: String { source.id }
     }
 
+    /// What the sheet shows for one file of several, kept while another is shown.
+    struct FileFields {
+        var input: ImportInput?
+        var inputName: String
+        var inputSize: Int64?
+        var kind: Kind
+        var csv: CSVImportOptions
+        var analysis: CSVAnalysis?
+        var preview: ImportPreview?
+        var collection: String
+        var pane: Pane
+    }
+
+    /// One file of several.
+    struct FileSlot: Identifiable {
+        let id: UUID
+        var fields: FileFields
+    }
+
     let connection: OpenConnection
     let session: any MongoSession
     let app: AppModel
@@ -86,6 +111,10 @@ final class ImportSheetState {
     private(set) var isReading = false
     private(set) var problem: String?
     @ObservationIgnored private var readTask: Task<Void, Never>?
+    /// The files of an import of several, when there are two or more; the one selected is in the fields above, and its
+    /// slot is brought up to date when another is selected or the import starts.
+    private(set) var files: [FileSlot] = []
+    private(set) var selectedFileID: UUID?
 
     init(connection: OpenConnection, session: any MongoSession, database: String?, collection: String?, app: AppModel, closer: SheetCloser) {
         self.connection = connection
@@ -94,11 +123,12 @@ final class ImportSheetState {
         self.closer = closer
         self.database = database ?? connection.profile.defaultDatabase ?? connection.databases?.first(where: { !["admin", "config", "local"].contains($0.name) })?.name ?? "test"
         self.collection = collection ?? ""
-        collectionGiven = collection != nil
+        givenCollection = collection
     }
 
     /// A collection given when the sheet opened stays the target whatever file is chosen.
-    @ObservationIgnored private let collectionGiven: Bool
+    @ObservationIgnored private let givenCollection: String?
+    private var collectionGiven: Bool { givenCollection != nil }
 
     var databaseNames: [String] {
         (connection.databases ?? []).map(\.name).filter { !["admin", "config", "local"].contains($0) }
@@ -118,6 +148,7 @@ final class ImportSheetState {
     }
 
     var canImport: Bool {
+        if isMany { return !isReading && manyProblem == nil }
         guard input != nil || dump != nil, !isReading else { return false }
         if kind == .dump { return dumpChoices.contains(where: \.isIncluded) }
         return !database.trimmingCharacters(in: .whitespaces).isEmpty && !collection.trimmingCharacters(in: .whitespaces).isEmpty
@@ -126,22 +157,20 @@ final class ImportSheetState {
     // MARK: The source
 
     func chooseFile() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Choose"
-        panel.message = "Choose a JSON, CSV or BSON file, or a dump folder."
-        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            self?.open(url)
+        ImportFilePicking.choose(message: "Choose JSON, CSV or BSON files, or a dump folder.", foldersToo: true, over: closer.window) { [weak self] urls in
+            self?.open(urls)
         }
-        if let window = closer.window { panel.beginSheetModal(for: window, completionHandler: finish) } else { finish(panel.runModal()) }
     }
 
     func pasteFromClipboard() {
         guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
             problem = "The clipboard holds no text."
+            return
+        }
+        if isMany {
+            let start = text.drop(while: \.isWhitespace).first
+            add([FileFields(input: .text(text), inputName: "The clipboard", inputSize: Int64(text.utf8.count), kind: start == "[" || start == "{" ? .json : .csv,
+                            csv: CSVImportOptions(), collection: givenCollection ?? "imported", pane: .documents)])
             return
         }
         input = .text(text)
@@ -181,6 +210,171 @@ final class ImportSheetState {
     }
 
     @ObservationIgnored private var dumpURL: URL?
+
+    // MARK: Several files
+
+    var isMany: Bool { files.count > 1 }
+
+    /// Opens what was chosen: one file or a dump folder as before, several files as an import of several.
+    func open(_ urls: [URL]) {
+        guard urls.count > 1 else {
+            if let url = urls.first {
+                files = []
+                selectedFileID = nil
+                open(url)
+            }
+            return
+        }
+        if isMany {
+            files = []
+            selectedFileID = nil
+            input = nil
+        }
+        add(urls)
+    }
+
+    /// Adds files to the import, making it one of several: the file shown, if there's one, stays as the first.
+    func add(_ urls: [URL]) {
+        let chosen = urls.filter { !Self.isFolder($0) }
+        problem = chosen.count < urls.count ? "A dump folder is restored on its own: choose it alone." : nil
+        add(chosen.map(fields(for:)))
+    }
+
+    private func add(_ added: [FileFields]) {
+        guard !added.isEmpty else { return }
+        if isMany {
+            storeSelected()
+        } else {
+            files = input != nil && kind != .dump ? [FileSlot(id: UUID(), fields: currentFields)] : []
+            dump = nil
+            dumpURL = nil
+            dumpChoices = []
+        }
+        let firstAdded = UUID()
+        for (index, fields) in added.enumerated() { files.append(FileSlot(id: index == 0 ? firstAdded : UUID(), fields: fields)) }
+        if files.count == 1 {
+            let only = files[0].fields
+            files = []
+            selectedFileID = nil
+            show(only)
+            return
+        }
+        selectFile(selectedFileID ?? firstAdded, force: selectedFileID == nil)
+    }
+
+    /// Shows a file of several: the one shown before is kept in its slot.
+    func selectFile(_ id: UUID?, force: Bool = false) {
+        guard let id, force || id != selectedFileID, let slot = files.first(where: { $0.id == id }) else { return }
+        if !force { storeSelected() }
+        selectedFileID = id
+        show(slot.fields)
+    }
+
+    func removeFile(_ id: UUID) {
+        guard let index = files.firstIndex(where: { $0.id == id }) else { return }
+        storeSelected()
+        files.remove(at: index)
+        if files.count == 1 {
+            let only = files[0].fields
+            files = []
+            selectedFileID = nil
+            show(only)
+        } else if id == selectedFileID, !files.isEmpty {
+            selectFile(files[min(index, files.count - 1)].id, force: true)
+        }
+    }
+
+    /// The fields shown, for the selected file's slot.
+    private var currentFields: FileFields {
+        FileFields(input: input, inputName: inputName, inputSize: inputSize, kind: kind, csv: csv, analysis: analysis, preview: preview,
+                   collection: collection, pane: pane)
+    }
+
+    private func storeSelected() {
+        guard let index = files.firstIndex(where: { $0.id == selectedFileID }) else { return }
+        files[index].fields = currentFields
+    }
+
+    /// Puts a file's fields in the sheet, and reads its start when it hasn't been read.
+    private func show(_ fields: FileFields) {
+        readTask?.cancel()
+        isReading = false
+        input = fields.input
+        inputName = fields.inputName
+        inputSize = fields.inputSize
+        kind = fields.kind
+        csv = fields.csv
+        analysis = fields.analysis
+        preview = fields.preview
+        collection = fields.collection
+        pane = fields.pane
+        dump = nil
+        dumpURL = nil
+        if kind == .csv ? analysis == nil : preview == nil { read() }
+    }
+
+    private func fields(for url: URL) -> FileFields {
+        let kind: Kind = switch ImportFormat.detect(url) {
+        case .csv: .csv
+        case .bson: .bson
+        default: .json
+        }
+        return FileFields(input: .file(url), inputName: url.lastPathComponent,
+                          inputSize: (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value, kind: kind,
+                          csv: CSVImportOptions(), collection: givenCollection ?? Self.collectionName(for: url), pane: .documents)
+    }
+
+    private static func isFolder(_ url: URL) -> Bool {
+        var isFolder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) && isFolder.boolValue
+    }
+
+    /// Every file, the selected one as it's shown.
+    private var allFields: [(id: UUID, fields: FileFields)] {
+        files.map { ($0.id, $0.id == selectedFileID ? currentFields : $0.fields) }
+    }
+
+    var fileRows: [ImportFileRow] {
+        allFields.map { id, fields in
+            let collection = fields.collection.trimmingCharacters(in: .whitespaces)
+            return ImportFileRow(id: id, name: fields.inputName, size: fields.inputSize, target: collection,
+                                 problem: collection.isEmpty ? "Name the collection it goes into." : nil)
+        }
+    }
+
+    /// Why the files can't be imported as set up, or nil.
+    var manyProblem: String? {
+        if database.trimmingCharacters(in: .whitespaces).isEmpty { return "Choose a database to import into." }
+        if let unnamed = allFields.first(where: { $0.fields.collection.trimmingCharacters(in: .whitespaces).isEmpty }) {
+            return "Name the collection \(unnamed.fields.inputName) goes into."
+        }
+        return nil
+    }
+
+    var concurrency: ImportConcurrency { .mongoDB(maxConnections: session.profile.effectiveMaxConnections) }
+
+    var planItems: [ParallelImport.Item] {
+        allFields.map { _, fields in
+            let target = CollectionNamespace(database: database.trimmingCharacters(in: .whitespaces), collection: fields.collection.trimmingCharacters(in: .whitespaces))
+            return ParallelImport.Item(name: fields.inputName, bytes: fields.inputSize ?? 0, target: target.description, preparesTarget: mode == .dropFirst)
+        }
+    }
+
+    var planExplanation: String {
+        ImportPlanText.explanation(concurrency, connections: "MongoDB writes through the connection’s pool of \(session.profile.effectiveMaxConnections), two of which stay free for browsing")
+    }
+
+    /// The jobs of an import of several, in the list's order.
+    private func manyJobs() -> [(name: String, job: ImportJob)] {
+        storeSelected()
+        let database = database.trimmingCharacters(in: .whitespaces)
+        return files.compactMap { slot in
+            let fields = slot.fields
+            guard let input = fields.input, let format = fields.kind.format else { return nil }
+            let target = CollectionNamespace(database: database, collection: fields.collection.trimmingCharacters(in: .whitespaces))
+            return (fields.inputName, ImportJob(input: input, format: format, csv: fields.csv, target: target, mode: mode, stopsAtFirstError: stopsAtFirstError))
+        }
+    }
 
     /// "customers" for customers.csv, "orders" for orders.bson.gz.
     static func collectionName(for url: URL) -> String {
@@ -251,7 +445,7 @@ final class ImportSheetState {
 
     /// A file or a dump folder can be imported again; the clipboard can't.
     var canSaveAsTask: Bool {
-        guard canImport else { return false }
+        guard canImport, !isMany else { return false }
         if kind == .dump { return dumpURL != nil }
         if case .file = input { return true }
         return false
@@ -291,6 +485,23 @@ final class ImportSheetState {
         guard canImport else { return }
         let session = session
         let connection = connection
+        if isMany {
+            let jobs = manyJobs()
+            let database = database.trimmingCharacters(in: .whitespaces)
+            let targets = Set(jobs.map(\.job.target))
+            let stopsAtFirstError = stopsAtFirstError
+            app.operations.start("Import \(jobs.count) files", detail: "into \(database)", symbol: "square.and.arrow.down", connections: [connection.id],
+                                 partsTitle: "Files") { stop, progress in
+                try await ImportJob.run(jobs, session: session, stopsAtFirstError: stopsAtFirstError, stop: stop, progress: progress)
+            } finished: { _ in
+                Self.refresh(databases: [database], in: connection)
+                for model in connection.workspace?.tabs.compactMap(\.collection) ?? [] where targets.contains(model.namespace) && model.connection === connection {
+                    model.refresh()
+                }
+            }
+            closer.close()
+            return
+        }
         if kind == .dump, let dump {
             let items = dumpChoices.filter(\.isIncluded).map {
                 DumpImportJob.Item(source: $0.source, target: CollectionNamespace(database: $0.database, collection: $0.collection))
@@ -345,6 +556,7 @@ private struct ImportSheetView: View {
             HStack(alignment: .top, spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
+                        if state.isMany { filesSection }
                         if state.kind == .csv { csvSection }
                         if state.kind == .dump { dumpSection } else { targetSection }
                         modeSection
@@ -367,22 +579,33 @@ private struct ImportSheetView: View {
                     .disabled(!state.canSaveAsTask)
                     .help("Save this import to run again from Tasks, now or on a schedule")
                 Button("Cancel") { state.closer.close() }.keyboardShortcut(.cancelAction)
-                Button(state.kind == .dump ? "Restore" : "Import") { state.importDocuments() }
+                Button(state.isMany ? "Import \(state.files.count) Files" : state.kind == .dump ? "Restore" : "Import") { state.importDocuments() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!state.canImport)
             }
             .padding(14)
         }
+        // A file of several is shown afresh, so its settings don't read as changes to the one before.
+        .id(state.selectedFileID)
         .frame(minWidth: 820, minHeight: 560)
         .background(isDropTarget ? Theme.dropTarget : .clear)
         .onDrop(of: [.fileURL], isTargeted: $isDropTarget) { providers in
-            guard let provider = providers.first else { return false }
-            _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                guard let url else { return }
-                DispatchQueue.main.async { state.open(url) }
+            ImportFilePicking.takeDrop(providers) { urls in
+                if state.isMany { state.add(urls) } else { state.open(urls) }
             }
-            return true
         }
+    }
+
+    private var filesSection: some View {
+        ImportFilesSection(
+            rows: state.fileRows, selection: Binding(get: { state.selectedFileID }, set: { state.selectFile($0) }),
+            summary: ImportPlanText.summary(state.planItems, concurrency: state.concurrency), explanation: state.planExplanation,
+            hint: "Click a file to see it, and to set its format and collection. The database and what happens to documents already there are for every file.",
+            add: {
+                ImportFilePicking.choose(message: "Choose JSON, CSV or BSON files to add.", prompt: "Add", over: state.closer.window) { urls in state.add(urls) }
+            },
+            remove: { state.removeFile($0) }
+        )
     }
 
     private var sourceBar: some View {
@@ -391,12 +614,17 @@ private struct ImportSheetView: View {
                 .font(.system(size: 22, weight: .light))
                 .foregroundStyle(Theme.accent)
             VStack(alignment: .leading, spacing: 2) {
-                Text(state.inputName.isEmpty ? "Choose a file to import" : state.inputName)
+                Text(state.isMany ? "\(state.files.count) files" : state.inputName.isEmpty ? "Choose a file to import" : state.inputName)
                     .font(.db(14, .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 HStack(spacing: 6) {
-                    if let size = state.inputSize { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
+                    if state.isMany {
+                        Text(state.planItems.reduce(Int64(0)) { $0 + $1.bytes }.fileSize)
+                        Text("· showing \(state.inputName)").lineLimit(1).truncationMode(.middle)
+                    } else if let size = state.inputSize {
+                        Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+                    }
                     Text("into \(state.connection.name)")
                 }
                 .font(.db(11.5))
@@ -405,14 +633,15 @@ private struct ImportSheetView: View {
             if state.isReading { ProgressView().controlSize(.small) }
             Spacer()
             Picker("Format", selection: $state.kind) {
-                ForEach(ImportSheetState.Kind.allCases) { kind in Text(kind.rawValue).tag(kind) }
+                ForEach(ImportSheetState.Kind.allCases.filter { !state.isMany || $0 != .dump }) { kind in Text(kind.rawValue).tag(kind) }
             }
             .labelsHidden()
             .fixedSize()
             .onChange(of: state.kind) { _, _ in state.kindChanged() }
             Button("Choose…") { state.chooseFile() }
+                .help("Choose one file or several, or a dump folder")
             Button("Paste") { state.pasteFromClipboard() }
-                .help("Import JSON or CSV text from the clipboard")
+                .help(state.isMany ? "Add the clipboard’s JSON or CSV text to the files" : "Import JSON or CSV text from the clipboard")
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
@@ -422,7 +651,7 @@ private struct ImportSheetView: View {
 
     @ViewBuilder private var csvSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionTitle("CSV")
+            SectionTitle(state.isMany ? "CSV · \(state.inputName)" : "CSV")
             Picker("Delimiter", selection: Binding(get: { state.csv.delimiter ?? "" }, set: { state.csv.delimiter = $0.isEmpty ? nil : $0 })) {
                 Text("Detect" + (state.csv.delimiter == nil ? detectedDelimiter : "")).tag("")
                 Text("Comma").tag(",")
@@ -477,10 +706,15 @@ private struct ImportSheetView: View {
             FieldRow("Collection") {
                 ComboField(text: $state.collection, choices: state.collectionNames, placeholder: "Collection")
             }
-            Text(state.collectionNames.contains(state.collection) ? "The collection exists: the documents are added to it."
-                 : "A new collection is made.")
-                .font(.db(11)).foregroundStyle(Theme.textTertiary)
+            Text(collectionNote)
+                .font(.db(11)).foregroundStyle(Theme.textTertiary).fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var collectionNote: String {
+        let exists = state.collectionNames.contains(state.collection)
+        guard state.isMany else { return exists ? "The collection exists: the documents are added to it." : "A new collection is made." }
+        return "\(state.inputName) goes into " + (exists ? "a collection that exists: its documents are added to it." : "a new collection.")
     }
 
     @ViewBuilder private var dumpSection: some View {

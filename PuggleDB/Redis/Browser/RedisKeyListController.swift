@@ -439,8 +439,9 @@ final class RedisKeyListController: NSObject, NSTableViewDataSource, NSTableView
     }
 
     func tableView(_ tableView: NSTableView, acceptDrop info: any NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
-        guard let file = droppedFile(info) else { return false }
-        model.importDropped(file)
+        let files = ImportFilePicking.urls(in: info.draggingPasteboard)
+        guard !files.isEmpty else { return false }
+        model.importDropped(files)
         return true
     }
 
@@ -451,8 +452,9 @@ final class RedisKeyListController: NSObject, NSTableViewDataSource, NSTableView
     }
 
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: any NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
-        guard let file = droppedFile(info) else { return false }
-        model.importDropped(file)
+        let files = ImportFilePicking.urls(in: info.draggingPasteboard)
+        guard !files.isEmpty else { return false }
+        model.importDropped(files)
         return true
     }
 

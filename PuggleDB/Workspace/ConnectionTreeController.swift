@@ -338,9 +338,9 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
             windowController.paste(clipboard, into: connection, database: place.database)
             return true
         }
-        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-        guard let url = urls.first else { return false }
-        windowController.importFile(url, connection: connection, database: place.database, collection: place.collection)
+        let urls = ImportFilePicking.urls(in: pasteboard)
+        guard !urls.isEmpty else { return false }
+        windowController.importFiles(urls, connection: connection, database: place.database, collection: place.collection)
         return true
     }
 

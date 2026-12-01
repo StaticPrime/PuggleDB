@@ -250,6 +250,49 @@ public struct ImportJob: Sendable {
         var runner = ImportRunner(job: self, session: session, stop: stop, progress: progress)
         return try await runner.run()
     }
+
+    /// It empties its collection first (Drop First).
+    public var preparesTarget: Bool { mode == .dropFirst }
+
+    /// The same import into a collection another file of the import has already dropped: it only adds to it.
+    public func addingToPreparedTarget() -> ImportJob {
+        var job = self
+        if job.mode == .dropFirst { job.mode = .insert }
+        return job
+    }
+
+    /// The source's size, for the schedule of an import of several.
+    var sourceBytes: Int64 {
+        switch input {
+        case .file(let url): ImportFileSize.of(url)
+        case .text(let text): Int64(text.utf8.count)
+        }
+    }
+
+    /// Imports several sources side by side, as many at once as `concurrency` allows (by default, what the session's
+    /// connection pool can spare: `ImportConcurrency.mongoDB`), as `ParallelImport.run` runs them. `name` names each in
+    /// the report ("orders.json"). Sources going into the same collection share it: with Drop First, the first of them
+    /// drops it and the others only add to it once it has.
+    public static func run(_ jobs: [(name: String, job: ImportJob)], session: any MongoSession, concurrency: ImportConcurrency? = nil,
+                           stopsAtFirstError: Bool = false, stop: TransferStopSignal = TransferStopSignal(),
+                           progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }) async throws -> TransferReport {
+        let items = jobs.map { ParallelImport.Item(name: $0.name, bytes: $0.job.sourceBytes, target: $0.job.target.description, preparesTarget: $0.job.preparesTarget) }
+        let jobs = jobs.map(\.job)
+        return try await ParallelImport.run(
+            items, concurrency: concurrency ?? .mongoDB(maxConnections: session.profile.effectiveMaxConnections), stopsAtFirstError: stopsAtFirstError,
+            stop: stop, progress: progress
+        ) { index, isFirst, stop, progress in
+            let job = isFirst ? jobs[index] : jobs[index].addingToPreparedTarget()
+            return try await job.run(session: session, stop: stop, progress: progress)
+        }
+    }
+}
+
+/// A file's size for an import's schedule and progress; 0 when it can't be read (its import then says why).
+enum ImportFileSize {
+    static func of(_ url: URL) -> Int64 {
+        ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
+    }
 }
 
 // MARK: Dump folders
@@ -369,13 +412,17 @@ public struct DumpImportJob: Sendable {
         self.batchSize = batchSize
     }
 
-    /// Restores the items: collections first, in order, then views. Throws when it can't go on (a file can't be read,
-    /// the connection is lost, the target is read-only); what fails for one collection (a document, an index, an
-    /// option) is an issue, and `parts` holds each collection's numbers. Progress counts the bytes of the documents
-    /// files read against all of theirs, with `item` naming the collection being restored.
-    public func run(session: any MongoSession, stop: TransferStopSignal = TransferStopSignal(),
+    /// Restores the items: the collections side by side, as many at once as `concurrency` allows (by default, what
+    /// the session's connection pool can spare: `ImportConcurrency.mongoDB`), the largest first; then the views. Throws
+    /// when it can't start (the target is read-only, two items have the same target) or when no collection could be
+    /// restored; a collection whose file can't be read is a part with its problem, and the others go on. What fails
+    /// for one collection (a document, an index, an option) is an issue, and `parts` holds each collection's numbers,
+    /// in the items' order. Progress counts the bytes of the documents files read against all of theirs, with `item`
+    /// saying how many collections are done (with one collection, naming it).
+    public func run(session: any MongoSession, concurrency: ImportConcurrency? = nil, stop: TransferStopSignal = TransferStopSignal(),
                     progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }) async throws -> TransferReport {
-        var runner = DumpImportRunner(job: self, session: session, stop: stop, progress: progress)
+        var runner = DumpImportRunner(job: self, session: session, concurrency: concurrency ?? .mongoDB(maxConnections: session.profile.effectiveMaxConnections),
+                                      stop: stop, progress: progress)
         return try await runner.run()
     }
 }

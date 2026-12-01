@@ -50,12 +50,13 @@ extension PostgresExplorerController {
             controller.paste(clipboard, into: place.connection, database: place.database, schema: place.schema)
             return true
         }
-        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        let urls = ImportFilePicking.urls(in: pasteboard)
         guard let url = urls.first else { return false }
-        if url.pathExtension.lowercased() == "sql" {
+        if urls.allSatisfy({ $0.pathExtension.lowercased() == "sql" }) {
+            // A script runs on its own: the first of them.
             controller.restore(into: selection, file: url)
         } else {
-            controller.importRows(into: selection, file: url)
+            controller.importRows(into: selection, files: urls)
         }
         return true
     }

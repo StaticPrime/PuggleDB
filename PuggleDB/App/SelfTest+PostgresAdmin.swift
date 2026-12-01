@@ -389,6 +389,33 @@ extension SelfTest {
         check("a COPY that a row stops is a failure that names the row, and writes nothing",
               message.hasPrefix("Nothing was imported") && message.contains("row 3") && keptCount == "40", message)
         _ = try? await session.execute("DROP TABLE IF EXISTS \(target.qualifiedName)", in: database)
+
+        // Several files into one new table: the first makes it, with a column renamed, and the second's columns go into
+        // the new table's by name.
+        let many = "puggledb_selftest_many"
+        _ = try? await session.execute("DROP TABLE IF EXISTS public.\(many)", in: database)
+        let more = folder.appendingPathComponent("more customers.csv")
+        try? Data("id,name,email,vip\n2001,Ada,ada@example.com,true\n2002,Grace,grace@example.com,false\n".utf8).write(to: more)
+        guard let several = PostgresImportSheet.show(connection: connection, database: database, schema: "public", table: many, files: [file, more],
+                                                     over: controller.window) else {
+            check("the Import sheet opens with several files", false)
+            return
+        }
+        _ = await waitFor(10) { !several.columns.isEmpty && !several.isReading }
+        check("several files open as a list, into the new table the sheet was opened on",
+              several.isMany && several.fileRows.map(\.target) == [many, many] && several.isNewTable && several.fileName == "customers.csv",
+              several.fileRows.map(\.target).joined(separator: ", "))
+        if let index = several.columns.firstIndex(where: { $0.name == "email" }) { several.columns[index].newName = "mail" }
+        several.selectFile(several.files[1].id)
+        check("a file adding to a new table another file makes says which one makes it",
+              several.newTableMaker(before: several.selectedFileID)?.fileName == "customers.csv" && several.fileName == "more customers.csv")
+        let severalReport = await finish(several.start())
+        let manyCount = await value("SELECT count(*) FROM public.\(many)", in: database, session: session)
+        let mailed = await value("SELECT count(*) FROM public.\(many) WHERE id >= 2001 AND mail LIKE '%@example.com'", in: database, session: session)
+        check("several files make one new table once, and the second file's columns go into the first's by name",
+              severalReport?.documents == 42 && manyCount == "42" && mailed == "2",
+              "\(severalReport?.documents ?? -1) rows, \(manyCount ?? "?") in the table, \(mailed ?? "?") mailed: \(severalReport?.issues.first?.message ?? "")")
+        _ = try? await session.execute("DROP TABLE IF EXISTS public.\(many)", in: database)
     }
 
     // MARK: Copying tables

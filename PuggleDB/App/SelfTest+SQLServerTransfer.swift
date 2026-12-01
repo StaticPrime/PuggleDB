@@ -417,6 +417,35 @@ private struct SQLServerTransferSampleChecks {
             refused.closer.close()
             await SelfTest.endTransferSheets(on: window)
         }
+
+        // Several files at once, into a table that's there: side by side, each in a transaction of its own.
+        let more = folder.appendingPathComponent("More Toys.csv")
+        try? Data("Name,Price,InStock\nKite,9.00,true\nFrisbee,3.50,false\n".utf8).write(to: more)
+        guard let several = RelationalImportSheet.show(connection: connection, database: "pugshop", schema: "dbo", table: "Products", files: [file, more],
+                                                       over: window) else {
+            check("the Import sheet opens with several files", false)
+            return
+        }
+        check("several files open in the Import sheet as a list, all into the table it was opened on",
+              several.isMany && several.fileRows.map(\.target) == ["Products", "Products"] && several.fileName == "New Toys.csv",
+              several.fileRows.map(\.target).joined(separator: ", "))
+        _ = await SelfTest.waitFor(10) { !several.isReading && several.columns.count == 3 && !several.tableColumns.isEmpty }
+        several.selectFile(several.files[1].id)
+        check("a file of several is read when it's shown, and matched to the table's columns",
+              await SelfTest.waitFor(10) { !several.isReading && several.fileName == "More Toys.csv" && several.rows.count == 2 && !several.tableColumns.isEmpty }
+                  && several.columns.map(\.mapping) == ["Name", "Price", "InStock"], several.problem ?? several.columns.map { $0.mapping ?? "nil" }.joined(separator: ", "))
+        several.columns[2].mapping = nil
+        several.selectFile(several.files[0].id)
+        several.selectFile(several.files[1].id)
+        check("…and keeps where its columns go while another is shown", several.columns.map(\.mapping) == ["Name", "Price", nil])
+        several.columns[2].mapping = "InStock"
+        SampleSQLServer.recorder.clear()
+        let manyReport = await SelfTest.finishTransfer(await several.start())
+        let begins = SampleSQLServer.recorder.sentSQL.filter { $0 == "BEGIN TRANSACTION" }.count
+        check("an import of several files puts in every file's rows, each file in a transaction of its own",
+              manyReport?.documents == 5 && manyReport?.failed == 0 && begins == 2 && manyReport?.parts.map(\.name) == ["New Toys.csv", "More Toys.csv"],
+              manyReport.map { "\($0.documents) rows, \(begins) transactions, \($0.parts.map(\.name))" } ?? "no report")
+        await SelfTest.endTransferSheets(on: window)
     }
 
     // MARK: Copy and paste

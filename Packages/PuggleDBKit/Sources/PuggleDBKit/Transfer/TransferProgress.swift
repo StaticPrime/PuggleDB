@@ -5,14 +5,23 @@ import Foundation
 /// interrupts it at once, as quitting the app does.
 public final class TransferStopSignal: Sendable {
     private let stopped = LockedValue(false)
+    private let parent: TransferStopSignal?
 
-    public init() {}
+    public init() {
+        parent = nil
+    }
+
+    /// A signal that's stopped when it's stopped itself or when `parent` is: one job of several that run together can
+    /// be stopped alone, and stopping them all stops it too.
+    public init(following parent: TransferStopSignal) {
+        self.parent = parent
+    }
 
     public func stop() {
         stopped.withLock { $0 = true }
     }
 
-    public var isStopped: Bool { stopped.value }
+    public var isStopped: Bool { stopped.value || parent?.isStopped == true }
 }
 
 /// How far a job has got, as it reports it along the way (at most a few times a second).
@@ -65,12 +74,16 @@ public struct TransferReport: Hashable, Sendable {
         public var documents: Int
         public var skipped: Int
         public var failed: Int
+        /// Why this part wasn't done, or not to the end: in an import of several files, a file that couldn't be read,
+        /// or one left alone because the import stopped. Nil for a part that was done.
+        public var problem: String?
 
-        public init(name: String, documents: Int = 0, skipped: Int = 0, failed: Int = 0) {
+        public init(name: String, documents: Int = 0, skipped: Int = 0, failed: Int = 0, problem: String? = nil) {
             self.name = name
             self.documents = documents
             self.skipped = skipped
             self.failed = failed
+            self.problem = problem
         }
     }
 

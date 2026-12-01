@@ -190,7 +190,7 @@ private struct OperationRow: View {
                 if let report = operation.report, !report.issues.isEmpty || TransferReportSheet.listsParts(report, unit: operation.unit) {
                     Button(report.issues.isEmpty ? "Show Details…" : "Show \(report.failed + report.skipped > 0 ? "Issues" : "Details")…") {
                         close()
-                        TransferReportSheet.show(report, title: operation.title, unit: operation.unit)
+                        TransferReportSheet.show(report, title: operation.title, unit: operation.unit, partsTitle: operation.partsTitle)
                     }
                     .buttonStyle(.link)
                     .font(.db(11))
@@ -279,9 +279,10 @@ enum TransferReportSheet {
         }
     }
 
-    static func show(_ report: TransferReport, title: String, unit: OperationUnit = .documents) {
+    /// `partsTitle` heads the parts when they aren't the unit's: "Files", for an import of several files.
+    static func show(_ report: TransferReport, title: String, unit: OperationUnit = .documents, partsTitle: String? = nil) {
         let closer = SheetCloser()
-        let host = NSHostingController(rootView: TransferReportView(report: report, title: title, unit: unit, closer: closer))
+        let host = NSHostingController(rootView: TransferReportView(report: report, title: title, unit: unit, partsTitle: partsTitle, closer: closer))
         let window = NSWindow(contentViewController: host)
         window.title = title
         window.styleMask = [.titled, .closable, .resizable]
@@ -296,6 +297,7 @@ private struct TransferReportView: View {
     let report: TransferReport
     let title: String
     let unit: OperationUnit
+    let partsTitle: String?
     let closer: SheetCloser
 
     var body: some View {
@@ -308,13 +310,15 @@ private struct TransferReportView: View {
             Divider()
             List {
                 if TransferReportSheet.listsParts(report, unit: unit) {
-                    Section(TransferReportSheet.partsTitle(unit)) {
+                    Section(partsTitle ?? TransferReportSheet.partsTitle(unit)) {
                         ForEach(report.parts.indices.map { "part \($0)" }, id: \.self) { key in
                             let part = report.parts[Int(key.dropFirst(5)) ?? 0]
-                            HStack {
+                            HStack(alignment: .firstTextBaseline) {
                                 Text(part.name).font(.db(12))
                                 Spacer()
-                                Text(partText(part)).font(.db(11.5)).foregroundStyle(Theme.textSecondary)
+                                Text(partText(part)).font(.db(11.5)).foregroundStyle(part.problem == nil ? Theme.textSecondary : Theme.warning)
+                                    .multilineTextAlignment(.trailing)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     }
@@ -349,9 +353,11 @@ private struct TransferReportView: View {
     }
 
     private func partText(_ part: TransferReport.Part) -> String {
+        if let problem = part.problem, part.documents == 0 { return problem }
         var text = unit.count(part.documents)
         if part.skipped > 0 { text += ", \(part.skipped.formatted()) skipped" }
         if part.failed > 0 { text += ", \(part.failed.formatted()) failed" }
+        if let problem = part.problem { text += ". " + problem }
         return text
     }
 

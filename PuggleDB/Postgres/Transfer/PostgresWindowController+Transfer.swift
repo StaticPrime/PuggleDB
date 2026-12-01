@@ -158,8 +158,9 @@ extension PostgresWindowController {
         importRows(into: workspace.treeSelection)
     }
 
-    /// Opens the Import sheet aimed at a selection: a table, or a new table in its schema (a database's `public`).
-    func importRows(into selection: PostgresTreeSelection?, file: URL? = nil) {
+    /// Opens the Import sheet aimed at a selection: a table, or a new table in its schema (a database's `public`), with
+    /// `file` read straight away, or `files` (several at once).
+    func importRows(into selection: PostgresTreeSelection?, file: URL? = nil, files: [URL] = []) {
         guard let connection = writableConnection(for: selection) else {
             if let selection, let connection = workspace.connection(selection.connectionID), connection.isReadOnly {
                 alert("“\(connection.name)” is read-only.", "PuggleDB never writes to a read-only connection.")
@@ -171,7 +172,8 @@ extension PostgresWindowController {
         if case .relation(_, let ref)? = selection, [.table, .partitionedTable, .foreignTable].contains(relationKind(ref, on: connection.id) ?? .table) {
             table = ref.name
         }
-        PostgresImportSheet.show(connection: connection, database: database, schema: selection?.schema ?? "public", table: table, file: file, over: window)
+        PostgresImportSheet.show(connection: connection, database: database, schema: selection?.schema ?? "public", table: table, file: file, files: files,
+                                 over: window)
     }
 
     // MARK: Dump and restore

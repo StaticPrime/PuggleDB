@@ -124,14 +124,16 @@ extension MainWindowController {
         ImportSheet.show(connection: connection, database: database, collection: collection, app: app, over: window)
     }
 
-    /// Files dropped on the connection tree: the first opens in the Import sheet, aimed at the row dropped on.
-    func importFile(_ url: URL, connection: OpenConnection, database: String?, collection: String?) {
-        guard connection.session != nil else { return }
+    /// Files dropped on the connection tree open in the Import sheet, aimed at the row dropped on: one file (or a dump
+    /// folder) as before, several as an import of several.
+    @discardableResult
+    func importFiles(_ urls: [URL], connection: OpenConnection, database: String?, collection: String?) -> ImportSheetState? {
+        guard connection.session != nil, !urls.isEmpty else { return nil }
         guard !connection.isReadOnly else {
             alert("“\(connection.name)” is read-only.", "PuggleDB never writes to a read-only connection.")
-            return
+            return nil
         }
-        ImportSheet.show(connection: connection, database: database, collection: collection, url: url, app: app, over: window)
+        return ImportSheet.show(connection: connection, database: database, collection: collection, urls: urls, app: app, over: window)
     }
 
     private func importTarget() -> (String?, String?) {
