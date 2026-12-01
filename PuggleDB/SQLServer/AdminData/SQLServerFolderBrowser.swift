@@ -258,8 +258,17 @@ final class SQLServerFolderBrowserModel {
         if let defaults {
             var items = [("Backups", defaults.backup, "archivebox"), ("Data", defaults.data, "cylinder"), ("Logs", defaults.log, "doc.plaintext")]
             if let errorLog = defaults.errorLog { items.append(("Error log", errorLog, "doc.text.magnifyingglass")) }
-            var seen = Set<String>()
-            sections.append(("On the Server", items.filter { seen.insert($0.1 + $0.0).inserted }))
+            // One place per folder: the data and log folders are often the same one ("Data and logs").
+            var merged: [(String, String, String)] = []
+            for item in items {
+                let path = SQLServerServerPath.trimmingTrailingSeparators(item.1)
+                if let index = merged.firstIndex(where: { SQLServerServerPath.trimmingTrailingSeparators($0.1) == path }) {
+                    merged[index].0 += " and " + item.0.lowercased()
+                } else {
+                    merged.append(item)
+                }
+            }
+            sections.append(("On the Server", merged))
         }
         if !drives.isEmpty { sections.append(("Drives", drives.map { ($0.path, $0.path, "internaldrive") })) }
         if !recent.isEmpty { sections.append(("Recent", recent.map { (SQLServerServerPath.lastComponent($0).isEmpty ? $0 : SQLServerServerPath.lastComponent($0), $0, "clock") })) }

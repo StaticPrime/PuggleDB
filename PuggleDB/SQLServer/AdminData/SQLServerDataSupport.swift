@@ -264,6 +264,11 @@ struct SQLServerDataSQLBox: View {
     var minimumHeight: CGFloat = 56
     var maximumHeight: CGFloat = 200
 
+    /// The T-SQL's height at `width`, within the box's limits.
+    private var textHeight: CGFloat {
+        min(max(RelationalSQLText.height(of: sql, width: width, fontSize: 11.5), minimumHeight), maximumHeight)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
@@ -278,8 +283,9 @@ struct SQLServerDataSQLBox: View {
                 .help("Copy the T-SQL")
                 .disabled(sql.isEmpty)
             }
+            // As tall as the T-SQL needs, up to `maximumHeight`, giving way down to `minimumHeight` in a short window.
             RelationalSQLText(text: sql, syntax: syntax, showsLineNumbers: false, wraps: true, fontSize: 11.5, accessibilityLabel: "T-SQL to run")
-                .frame(height: min(max(RelationalSQLText.height(of: sql, width: width, fontSize: 11.5), minimumHeight), maximumHeight))
+                .frame(minHeight: minimumHeight, idealHeight: textHeight, maxHeight: textHeight)
                 .background(RoundedRectangle(cornerRadius: 6).fill(Theme.bar))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.divider))
             if let note, !note.isEmpty {

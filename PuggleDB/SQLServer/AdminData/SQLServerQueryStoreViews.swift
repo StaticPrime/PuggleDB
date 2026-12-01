@@ -39,12 +39,16 @@ struct SQLServerQueryStoreView: View {
                     Picker("Metric", selection: $model.metric) {
                         ForEach(SQLServerQueryStoreMetric.allCases, id: \.self) { metric in Text(metric.title).tag(metric) }
                     }
+                    .labelsHidden()
                     .fixedSize()
+                    .help("What the queries are ranked by")
                     if model.report != .highVariation && model.report != .tracked {
                         Picker("Statistic", selection: $model.statistic) {
                             ForEach(SQLServerQueryStoreStatistic.allCases, id: \.self) { statistic in Text(statistic.title).tag(statistic) }
                         }
+                        .labelsHidden()
                         .fixedSize()
+                        .help("How each query’s runs are summed up")
                     }
                 }
                 switch model.report {

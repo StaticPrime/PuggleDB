@@ -36,7 +36,7 @@ struct SQLServerRestoreSheet: View {
             .disabled(model.isRunning || model.result != nil)
             Divider()
             VStack(alignment: .leading, spacing: 10) {
-                SQLServerDataSQLBox(sql: model.scriptText, syntax: model.connection.dataSyntax, width: 820, maximumHeight: 140)
+                SQLServerDataSQLBox(sql: model.scriptText, syntax: model.connection.dataSyntax, width: 820, maximumHeight: 110)
                 if model.result == nil { SQLServerDataProblems(problems: model.problems) }
                 if model.isRunning, let progress = model.progress {
                     SQLServerDataProgress(text: "Step \(min(progress.batch + 1, progress.batchCount)) of \(progress.batchCount): \(progress.description) (\(progress.percent)%)",
@@ -65,7 +65,7 @@ struct SQLServerRestoreSheet: View {
             }
             .padding(14)
         }
-        .frame(minWidth: 860, idealWidth: 900, minHeight: 620, idealHeight: 720)
+        .frame(minWidth: 860, idealWidth: 900, minHeight: 560, idealHeight: 720)
     }
 }
 

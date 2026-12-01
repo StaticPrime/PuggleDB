@@ -335,7 +335,7 @@ struct SQLServerJobSheet: View {
             }
             .padding(14)
         }
-        .frame(minWidth: 760, idealWidth: 780, minHeight: 700, idealHeight: 740)
+        .frame(minWidth: 760, idealWidth: 780, minHeight: 600, idealHeight: 720)
     }
 
     private var general: some View {
@@ -496,7 +496,7 @@ struct SQLServerJobStepsPage: View {
                 }
                 .padding(6)
             }
-            .frame(minWidth: 180, idealWidth: 220, maxWidth: 300)
+            .frame(minWidth: 180, idealWidth: 200, maxWidth: 260)
             Group {
                 if let step = model.selectedStep {
                     SQLServerJobStepEditor(model: model, step: step).id(step.id)
@@ -541,30 +541,29 @@ private struct SQLServerJobStepEditor: View {
                     .frame(minHeight: 120)
                     .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.divider))
             }
-            HStack(spacing: 12) {
-                actionPicker("On success", selection: binding(\.onSuccess), success: true)
-                actionPicker("On failure", selection: binding(\.onFailure), success: false)
+            VStack(alignment: .leading, spacing: 6) {
+                FieldRow("On success", width: 70) { actionPicker("On success", selection: binding(\.onSuccess)) }
+                FieldRow("On failure", width: 70) { actionPicker("On failure", selection: binding(\.onFailure)) }
+                FieldRow("Retry", width: 70) {
+                    TextField("0", value: binding(\.retryAttempts), format: .number).textFieldStyle(.roundedBorder).frame(width: 44).accessibilityLabel("Retries")
+                    Text("times, every")
+                    TextField("0", value: binding(\.retryIntervalMinutes), format: .number).textFieldStyle(.roundedBorder).frame(width: 44)
+                        .accessibilityLabel("Minutes between retries")
+                    Text("minutes")
+                }
+                FieldRow("", width: 70) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle("Keep its output in the step’s history", isOn: flag(.outputToStepHistory))
+                        Toggle("Log its output to msdb’s table", isOn: flag(.logToTable))
+                    }
+                    .toggleStyle(.checkbox)
+                }
             }
-            .disabled(!step.subsystem.isEditable)
-            HStack(spacing: 8) {
-                Text("Retry")
-                TextField("0", value: binding(\.retryAttempts), format: .number).textFieldStyle(.roundedBorder).frame(width: 44).accessibilityLabel("Retries")
-                Text("times, every")
-                TextField("0", value: binding(\.retryIntervalMinutes), format: .number).textFieldStyle(.roundedBorder).frame(width: 44)
-                    .accessibilityLabel("Minutes between retries")
-                Text("minutes")
-                Spacer()
-            }
-            .disabled(!step.subsystem.isEditable)
-            HStack(spacing: 14) {
-                Toggle("Keep its output in the step’s history", isOn: flag(.outputToStepHistory))
-                Toggle("Log its output to msdb’s table", isOn: flag(.logToTable))
-            }
-            .toggleStyle(.checkbox)
             .disabled(!step.subsystem.isEditable)
         }
         .font(.db(12))
         .padding(.leading, 12)
+        .padding(.trailing, 2)
     }
 
     private var databaseChoices: [String] {
@@ -583,19 +582,16 @@ private struct SQLServerJobStepEditor: View {
                 set: { on in model.updateStep { if on { $0.flags.insert(flag) } else { $0.flags.remove(flag) } } })
     }
 
-    private func actionPicker(_ label: String, selection: Binding<SQLServerAgentStepAction>, success: Bool) -> some View {
-        HStack(spacing: 6) {
-            Text(label)
-            Picker(label, selection: selection) {
-                Text("Quit, reporting success").tag(SQLServerAgentStepAction.quitWithSuccess)
-                Text("Quit, reporting failure").tag(SQLServerAgentStepAction.quitWithFailure)
-                if step.id < model.draft.steps.count { Text("Go to the next step").tag(SQLServerAgentStepAction.goToNextStep) }
-                ForEach(model.draft.steps.filter { $0.id != step.id }) { other in
-                    Text("Go to step \(other.id): \(other.name)").tag(SQLServerAgentStepAction.goToStep(other.id))
-                }
+    private func actionPicker(_ label: String, selection: Binding<SQLServerAgentStepAction>) -> some View {
+        Picker(label, selection: selection) {
+            Text("Quit, reporting success").tag(SQLServerAgentStepAction.quitWithSuccess)
+            Text("Quit, reporting failure").tag(SQLServerAgentStepAction.quitWithFailure)
+            if step.id < model.draft.steps.count { Text("Go to the next step").tag(SQLServerAgentStepAction.goToNextStep) }
+            ForEach(model.draft.steps.filter { $0.id != step.id }) { other in
+                Text("Go to step \(other.id): \(other.name)").tag(SQLServerAgentStepAction.goToStep(other.id))
             }
-            .labelsHidden()
-            .fixedSize()
         }
+        .labelsHidden()
+        .fixedSize()
     }
 }
