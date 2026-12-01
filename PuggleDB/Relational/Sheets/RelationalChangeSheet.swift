@@ -5,6 +5,10 @@ import SwiftUI
 
 /// A change PuggleDB is about to make to a database, whatever its kind: the statements that make it, where they run,
 /// and how. It’s shown as SQL before it runs (`RelationalChangeState`).
+///
+/// A kind whose scripts run as batches (T-SQL, `RelationalCapabilities.batches`) shows each statement as a batch of its
+/// own, ending with a `GO` line, and runs it as one; statements a kind must run first on the same connection (T-SQL’s
+/// `SET XACT_ABORT ON`) are shown and run before the transaction (`setup`).
 nonisolated struct RelationalChange: Sendable, Equatable {
     /// How the statements run.
     enum Mode: Sendable, Equatable {
@@ -25,6 +29,15 @@ nonisolated struct RelationalChange: Sendable, Equatable {
     var begin = "BEGIN"
     var commit = "COMMIT"
     var rollback = "ROLLBACK"
+    /// Statements that run first, on the same connection and before the transaction begins, and show first in the
+    /// script: T-SQL’s `SET XACT_ABORT ON`, so a failing statement rolls the whole transaction back.
+    var setup: [String] = []
+    /// The line that ends each batch, for kinds whose scripts run as batches (T-SQL’s `GO`): each statement is then a
+    /// batch of its own, shown with the line after it. Nil for kinds whose statements just end with semicolons.
+    var batchSeparator: String?
+    /// Runs on a connection of its own, opened for the change and closed after it, rather than a pooled one: what
+    /// `setup` sets stays with that connection.
+    var usesOwnConnection = false
 
     init(statements: [String], mode: Mode = .together, database: String) {
         self.statements = statements
@@ -32,18 +45,45 @@ nonisolated struct RelationalChange: Sendable, Equatable {
         self.database = database
     }
 
-    /// A change whose transaction is written in the dialect’s words.
+    /// A change whose transaction is written in the dialect’s words; when the dialect’s scripts run as batches (T-SQL),
+    /// each statement is a batch of its own, run on a connection of its own.
     init(statements: [String], mode: Mode = .together, database: String, dialect: any RelationalQueryWriting) {
         self.init(statements: statements, mode: mode, database: database)
         (begin, commit, rollback) = dialect.transactionVerbs
+        if let full = dialect as? any RelationalDialect, full.capabilities.contains(.batches) {
+            batchSeparator = "GO"
+            usesOwnConnection = true
+        }
     }
 
-    /// The SQL exactly as it runs: each statement with its semicolon, inside the transaction’s statements when several
-    /// run together.
+    /// Whether the statements run inside a transaction of their own.
+    var runsInTransaction: Bool { mode == .together && statements.count > 1 }
+
+    /// The SQL exactly as it runs: the setup first, then each statement with its semicolon, inside the transaction’s
+    /// statements when several run together. For a kind that runs batches, each of those is a batch of its own, ending
+    /// with the batch separator’s line.
     var script: String {
-        let lines = statements.map { $0 + ";" }
-        if mode == .together, statements.count > 1 { return ([begin + ";"] + lines + [commit + ";"]).joined(separator: "\n") }
-        return lines.joined(separator: "\n")
+        let parts = setup + (runsInTransaction ? [begin] : []) + statements + (runsInTransaction ? [commit] : [])
+        guard let separator = batchSeparator else { return parts.map { $0 + ";" }.joined(separator: "\n") }
+        let batches = parts.map(Self.terminated).filter { !$0.isEmpty }
+        return batches.map { $0 + "\n" + separator + "\n" }.joined(separator: "\n")
+    }
+
+    /// What runs, in order, each sent on its own: the setup, the transaction’s beginning, the statements and the
+    /// commit, each ending with a semicolon (a batch’s own semicolon, or a comment at its end, kept as it is).
+    var sentStatements: [String] {
+        let parts = setup + (runsInTransaction ? [begin] : []) + statements + (runsInTransaction ? [commit] : [])
+        return batchSeparator == nil ? parts.map { $0 + ";" } : parts.map(Self.terminated).filter { !$0.isEmpty }
+    }
+
+    /// A batch as it’s sent and shown: without the white space around it, and ending with a semicolon unless it ends
+    /// with one already or with a line comment, which a semicolon would join.
+    static func terminated(_ statement: String) -> String {
+        let text = statement.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !text.hasSuffix(";") else { return text }
+        let lastLine = text.split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
+        if lastLine.trimmingCharacters(in: .whitespaces).hasPrefix("--") { return text }
+        return text + ";"
     }
 
     /// What the review says about how it runs.
@@ -60,28 +100,55 @@ nonisolated struct RelationalChange: Sendable, Equatable {
         }
     }
 
-    /// Why a statement failed: the server’s message, and which statement it was when there were several.
+    /// Why a statement failed: the server’s message, which statement it was when there were several, and what that
+    /// left applied: nothing when the transaction was rolled back, or the statements before it when each ran on its own.
     struct Failure: Error, LocalizedError, Sendable {
         let message: String
         /// 1-based, when the change had several statements.
         let statement: Int?
         let count: Int
+        /// The statements applied before the failing one, which stay applied; nil when that isn’t known.
+        var applied: [String]?
+        /// The statements ran in one transaction, rolled back when one failed: nothing was changed.
+        var rolledBack = false
+        /// The error the statement threw, so a lost connection can be told apart.
+        var cause: (any Error)?
 
         var errorDescription: String? {
             guard let statement, count > 1 else { return message }
-            return "Statement \(statement) of \(count) failed: " + message
+            var text = "Statement \(statement) of \(count) failed: " + message
+            if rolledBack {
+                text += " The transaction was rolled back, so nothing was changed."
+            } else if let applied {
+                text += applied.isEmpty ? " Nothing was applied." : applied.count == 1
+                    ? " The statement before it was applied, and stays applied." : " The \(applied.count) statements before it were applied, and stay applied."
+            }
+            return text
         }
 
-        /// The failure of the statement at `index` (from 0) of `count`.
-        static func of(_ error: any Error, at index: Int, count: Int) -> Failure {
+        /// The failure of the statement at `index` (from 0) of `count`; `applied` are the statements that stay applied
+        /// (nil when that isn’t known), and `rolledBack` says the transaction undid everything.
+        static func of(_ error: any Error, at index: Int, count: Int, applied: [String]? = nil, rolledBack: Bool = false) -> Failure {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            return Failure(message: message, statement: index + 1, count: count)
+            return Failure(message: message, statement: index + 1, count: count, applied: applied, rolledBack: rolledBack, cause: error)
         }
     }
 
-    /// Runs the statements on a session: together in a transaction on one pooled connection (rolled back when one
-    /// fails), or each on its own.
+    /// Runs the statements on a session: together in a transaction (rolled back when one fails), or each on its own; on
+    /// a connection of its own when `usesOwnConnection` is set (with the setup run first), else on pooled connections.
+    /// A failure says which statement failed and what stays applied.
     func run(on session: any RelationalSession) async throws {
+        if usesOwnConnection {
+            let connection = try await session.openConnection(to: database)
+            do {
+                try await run(on: connection)
+            } catch {
+                await connection.close()
+                throw error
+            }
+            await connection.close()
+            return
+        }
         let statements = statements.map { $0 + ";" }
         let count = statements.count
         if mode == .eachOnItsOwn || count == 1 {
@@ -89,23 +156,50 @@ nonisolated struct RelationalChange: Sendable, Equatable {
                 do {
                     _ = try await session.execute(statement, in: database)
                 } catch {
-                    throw Failure.of(error, at: index, count: count)
+                    throw Failure.of(error, at: index, count: count, applied: Array(self.statements.prefix(index)))
                 }
             }
             return
         }
-        let (begin, commit, rollback) = (begin, commit, rollback)
+        let (begin, commit, rollback, setup) = (begin, commit, rollback, setup)
         try await session.withConnection(to: database) { connection in
+            for statement in setup { _ = try await connection.execute(statement + ";") }
             _ = try await connection.execute(begin)
             for (index, statement) in statements.enumerated() {
                 do {
                     _ = try await connection.execute(statement)
                 } catch {
                     _ = try? await connection.execute(rollback)
-                    throw Failure.of(error, at: index, count: count)
+                    throw Failure.of(error, at: index, count: count, applied: [], rolledBack: true)
                 }
             }
             _ = try await connection.execute(commit)
+        }
+    }
+
+    /// Runs the change on one connection, in order: the setup, then the statements (in a transaction when they run
+    /// together), each sent as it’s shown. A failure rolls the transaction back and says what stays applied.
+    func run(on connection: any RelationalConnection) async throws {
+        let count = statements.count
+        let together = runsInTransaction
+        func sent(_ statement: String) -> String { batchSeparator == nil ? statement + ";" : Self.terminated(statement) }
+        for statement in setup { _ = try await connection.execute(sent(statement)) }
+        if together { _ = try await connection.execute(sent(begin)) }
+        for (index, statement) in statements.enumerated() {
+            do {
+                _ = try await connection.execute(sent(statement))
+            } catch {
+                if together { _ = try? await connection.execute(sent(rollback)) }
+                throw Failure.of(error, at: index, count: count, applied: together ? [] : Array(statements.prefix(index)), rolledBack: together)
+            }
+        }
+        if together {
+            do {
+                _ = try await connection.execute(sent(commit))
+            } catch {
+                _ = try? await connection.execute(sent(rollback))
+                throw Failure.of(error, at: count - 1, count: count, applied: [], rolledBack: true)
+            }
         }
     }
 }
@@ -148,15 +242,25 @@ final class RelationalChangeState: Identifiable {
     var typedName = ""
     private(set) var isRunning = false
     private(set) var problem: String?
+    /// Why the last run failed, with what it left applied (`RelationalChange.Failure.applied`).
+    private(set) var failure: RelationalChange.Failure?
     /// A note under the SQL: what’s worth knowing before running it.
     var warning: String?
+    /// What the person should know before it runs, a sentence each (a rebuild’s list of what’s made again or lost),
+    /// listed under the SQL with `notesTitle` over them.
+    var notes: [String]
+    var notesTitle = "What to know"
+    /// A big script (a table’s rebuild): the sheet is wider, and its SQL taller.
+    var isLarge = false
     @ObservationIgnored private let build: ([String: Bool]) -> RelationalChange
     /// After the change is made: refresh what shows it.
     @ObservationIgnored var onDone: (() -> Void)?
+    /// After a failure that left some statements applied (they ran each on its own): refresh what shows them.
+    @ObservationIgnored var onPartlyApplied: (() -> Void)?
     @ObservationIgnored var close: () -> Void = {}
 
     init(title: String, message: String, actionTitle: String, isDestructive: Bool = false, connection: any RelationalChangeRunning,
-         options: [RelationalChangeOption] = [], confirmName: String? = nil, warning: String? = nil,
+         options: [RelationalChangeOption] = [], confirmName: String? = nil, warning: String? = nil, notes: [String] = [],
          build: @escaping ([String: Bool]) -> RelationalChange) {
         self.title = title
         self.message = message
@@ -166,14 +270,15 @@ final class RelationalChangeState: Identifiable {
         self.options = options
         self.confirmName = confirmName
         self.warning = warning
+        self.notes = notes
         self.build = build
     }
 
     /// A review of statements with no choices to make.
     convenience init(title: String, message: String, actionTitle: String, isDestructive: Bool = false, connection: any RelationalChangeRunning,
-                     change: RelationalChange, confirmName: String? = nil, warning: String? = nil) {
+                     change: RelationalChange, confirmName: String? = nil, warning: String? = nil, notes: [String] = []) {
         self.init(title: title, message: message, actionTitle: actionTitle, isDestructive: isDestructive, connection: connection,
-                  confirmName: confirmName, warning: warning) { _ in change }
+                  confirmName: confirmName, warning: warning, notes: notes) { _ in change }
     }
 
     var change: RelationalChange {
@@ -186,17 +291,21 @@ final class RelationalChangeState: Identifiable {
 
     var canRun: Bool { !isRunning && isConfirmed && !change.statements.isEmpty && connection.isConnected && !connection.isReadOnly }
 
-    /// Runs the change; true when it was made. A failure stays on the sheet with the server’s message.
+    /// Runs the change; true when it was made. A failure stays on the sheet with the server’s message and what it left
+    /// applied; when some statements stay applied, what shows them is refreshed (`onPartlyApplied`).
     @discardableResult
     func run() async -> Bool {
         guard canRun else { return false }
         problem = nil
+        failure = nil
         isRunning = true
         defer { isRunning = false }
         do {
             try await connection.runChange(change)
         } catch {
             problem = OpenConnection.message(error)
+            failure = error as? RelationalChange.Failure
+            if let applied = failure?.applied, !applied.isEmpty { onPartlyApplied?() }
             return false
         }
         close()
@@ -251,7 +360,7 @@ struct RelationalReviewSheet: View {
             RelationalReviewButtons(state: state, back: nil)
                 .padding(14)
         }
-        .frame(width: 600)
+        .frame(width: state.isLarge ? 760 : 600)
     }
 }
 
@@ -305,6 +414,19 @@ struct RelationalReviewPane: View {
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.divider))
                 Text(state.change.note).font(.db(11)).foregroundStyle(Theme.textSecondary)
             }
+            if !state.notes.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(state.notesTitle).font(.db(11, .semibold)).foregroundStyle(Theme.textSecondary)
+                    ForEach(Array(state.notes.enumerated()), id: \.offset) { _, note in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("•").font(.db(11.5)).foregroundStyle(Theme.textTertiary)
+                            Text(note).font(.db(11.5)).foregroundStyle(Theme.textPrimary).fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
             if let warning = state.warning {
                 Label(warning, systemImage: "info.circle.fill")
                     .font(.db(11.5)).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true)
@@ -320,10 +442,15 @@ struct RelationalReviewPane: View {
                 }
             }
             if let problem = state.problem {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "xmark.octagon.fill").foregroundStyle(Theme.danger)
-                    Text(problem).font(.db(12)).foregroundStyle(Theme.textPrimary).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "xmark.octagon.fill").foregroundStyle(Theme.danger)
+                        Text(problem).font(.db(12)).foregroundStyle(Theme.textPrimary).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let applied = state.failure?.applied, !applied.isEmpty {
+                        RelationalAppliedList(statements: applied)
+                    }
                 }
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -334,7 +461,35 @@ struct RelationalReviewPane: View {
 
     /// Tall enough for the statements, up to a point (then it scrolls).
     private var sqlHeight: CGFloat {
-        min(max(RelationalSQLText.height(of: state.change.script, width: 564), 52), 260)
+        min(max(RelationalSQLText.height(of: state.change.script, width: state.isLarge ? 724 : 564), 52), state.isLarge ? 380 : 260)
+    }
+}
+
+/// What a failed change left applied: each statement that ran before the failing one, by its first line, under
+/// “Applied so far”.
+struct RelationalAppliedList: View {
+    let statements: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Applied so far").font(.db(11, .semibold)).foregroundStyle(Theme.textSecondary)
+            ForEach(Array(statements.enumerated()), id: \.offset) { index, statement in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("\(index + 1).").font(.db(11)).foregroundStyle(Theme.textTertiary).monospacedDigit()
+                    Text(Self.firstLine(of: statement)).font(.code(11)).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.tail)
+                        .help(statement)
+                }
+            }
+        }
+        .padding(.leading, 24)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Applied so far: \(statements.count) \(statements.count == 1 ? "statement" : "statements")")
+    }
+
+    /// A statement’s first line that isn’t empty or a comment.
+    static func firstLine(of statement: String) -> String {
+        let lines = statement.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        return lines.first { !$0.isEmpty && !$0.hasPrefix("--") } ?? lines.first ?? statement
     }
 }
 
