@@ -593,7 +593,19 @@ xcodebuild -project PuggleDB.xcodeproj -scheme PuggleDB -configuration Debug \
 open build/DerivedData/Build/Products/Debug/PuggleDB.app
 ```
 
-The app is sandboxed, with permission to make network connections (to your database servers, and to GitHub for updates) and to open the files you choose (certificates). The update installer inside it (`UpdateInstaller.xpc`, built by the UpdateInstaller target) isn't sandboxed, since it installs updates in /Applications, which the sandbox can't change. Debug builds are signed to run on the Mac that built them, unless `Config/Signing.xcconfig` names a team (see `Config/Debug.xcconfig`); a debug build signed that way is asked only once for the passwords it saved. Releases are signed by `Tools/make-installer.sh`. Debug builds don't update themselves.
+The app is sandboxed, with permission to make network connections (to your database servers, and to GitHub for updates), to listen on this Mac for a sign-in coming back from the browser (OpenID Connect, Microsoft Entra ID), and to open the files you choose (certificates). The update installer inside it (`UpdateInstaller.xpc`, built by the UpdateInstaller target) isn't sandboxed, since it installs updates in /Applications, which the sandbox can't change. Debug builds are signed to run on the Mac that built them, unless `Config/Signing.xcconfig` names a team (see `Config/Debug.xcconfig`); a debug build signed that way is asked only once for the passwords it saved. Releases are signed by `Tools/make-installer.sh`. Debug builds don't update themselves.
+
+### Microsoft Entra ID
+
+Signing in with Microsoft Entra ID in the browser or with a device code needs PuggleDB's application (client) ID, from an app registration in Microsoft Entra ID. Put it in `Config/Secrets.xcconfig`, which Git ignores:
+
+```
+PUGGLEDB_ENTRA_CLIENT_ID = 00000000-0000-0000-0000-000000000000
+```
+
+Or pass `PUGGLEDB_ENTRA_CLIENT_ID=…` as a build setting on the command line above, or set an environment variable of that name where PuggleDB runs, such as the scheme's Run ▸ Arguments ▸ Environment Variables (PuggleDB reads it as it starts). `Tools/make-installer.sh` passes the environment variable of that name on to the build, and the Release workflow sets it from a repository secret of the same name (see below). Without it, PuggleDB builds and every other sign-in works, a service principal's and a pasted access token's included; the browser and device code choices say they aren't set up in that copy.
+
+The app registration is a public client, without a secret of its own: under its authentication settings, the mobile and desktop applications platform with the redirect address `http://localhost` (PuggleDB listens on a free port of its own, which Microsoft Entra ID allows for `localhost`), and public client flows allowed, for device codes; under its API permissions, Azure SQL Database's delegated `user_impersonation`. For a copy that people in other organizations use, it takes accounts in any organizational directory, and an organization may need its administrator to consent.
 
 ### Installer
 
@@ -628,6 +640,8 @@ To sign and notarize releases, add these secrets under the repository's Settings
 | `NOTARY_API_KEY` | The text of an App Store Connect API key file (`AuthKey_….p8`), used to notarize |
 | `NOTARY_KEY_ID` | That key's ID |
 | `NOTARY_ISSUER_ID` | The issuer ID shown above the keys in App Store Connect |
+
+One more secret, `PUGGLEDB_ENTRA_CLIENT_ID`, holds PuggleDB's Microsoft Entra ID application (client) ID (Microsoft Entra ID, above). It's optional: without it, a release's browser and device code sign-ins say they aren't set up in that copy, and every other sign-in works.
 
 ## Tests
 
