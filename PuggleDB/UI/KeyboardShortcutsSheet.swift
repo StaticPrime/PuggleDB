@@ -40,6 +40,8 @@ enum KeyboardShortcutsSheet {
             ("Open the selected table", "Return or ⌘T"), ("Show or hide the inspector", "⌃⌘I"), ("Server Status", "⌥⌘S"),
             ("Import / Export", "⇧⌘I / ⇧⌘X"), ("Disconnect", "⌃⌥D"), ("Find in every database (the explorer’s search)", "⌥⌘F"),
             ("Reveal the tab’s table, or a search result, in the sidebar", "⇧⌘J"), ("Copy the selected tables, or other objects’ names / paste tables (in the sidebar)", "⌘C / ⌘V"),
+            ("Zoom a diagram in / out (with the diagram in front)", "⌘+ / ⌘−"), ("Pick a diagram’s next table / move it", "Tab or arrow keys / ⌥ and an arrow key"),
+            ("Open a diagram’s table’s structure", "Return or double-click"),
         ]),
         ("SQL Server consoles", [
             ("Run the selection, or the statement at the cursor", "⌘↩"), ("Run the batch at the cursor", "⌃⌘↩"),

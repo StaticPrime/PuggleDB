@@ -225,7 +225,7 @@ extension RelationalStructureModel {
             return
         }
         edits.removeAll { if case .alterColumn(let name, _) = $0 { name == rowID } else { false } }
-        edits.append(.dropColumn(name: rowID))
+        if !edits.contains(.dropColumn(name: rowID)) { edits.append(.dropColumn(name: rowID)) }
     }
 
     /// Keeps a column after all: its drop is taken back.
@@ -243,7 +243,7 @@ extension RelationalStructureModel {
             edits.remove(at: place)
             return
         }
-        edits.append(.dropConstraint(name: name))
+        if !edits.contains(.dropConstraint(name: name)) { edits.append(.dropConstraint(name: name)) }
     }
 
     func addIndex(_ draft: RelationalIndexDraft) {
@@ -256,7 +256,7 @@ extension RelationalStructureModel {
             edits.remove(at: place)
             return
         }
-        edits.append(.dropIndex(name: name))
+        if !edits.contains(.dropIndex(name: name)) { edits.append(.dropIndex(name: name)) }
     }
 
     /// Takes back a drop of a key, constraint or index.

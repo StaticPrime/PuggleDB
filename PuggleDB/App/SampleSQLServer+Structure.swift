@@ -4,8 +4,8 @@ import PuggleDBKit
 
 /// The Structure area's canned data for the sample SQL Server (see `SampleSQLServerCanned`): what the structure
 /// sheets' changes send that the base doesn't answer (`SET XACT_ABORT ON`, the guarded rollback), and a responder that
-/// lets changes to objects named `puggledb_t_…` succeed, except those naming `puggledb_t_fail`, which fail as a server
-/// error would (for the self-test's failure checks).
+/// lets changes to objects named `puggledb_s_…` succeed, except those naming `puggledb_s_fail`, which fail as a server
+/// error would (for the self-test's failure checks). (The explorer's responder answers `puggledb_t_…` before this one.)
 nonisolated extension SampleSQLServerData {
     static var structure: SampleSQLServerCanned {
         var canned = SampleSQLServerCanned()
@@ -15,10 +15,10 @@ nonisolated extension SampleSQLServerData {
         ]
         canned.respond = { request in
             let key = request.key
-            guard key.contains("puggledb_t_") else { return nil }
-            if key.contains("puggledb_t_fail") {
+            guard key.contains("puggledb_s_") else { return nil }
+            if key.contains("puggledb_s_fail") {
                 return [.message(RelationalMessage(severity: .error, code: "547", number: 547, state: 0, level: 16,
-                                                   message: "The ALTER TABLE statement conflicted with the CHECK constraint \"puggledb_t_fail\".", line: 1,
+                                                   message: "The ALTER TABLE statement conflicted with the CHECK constraint \"puggledb_s_fail\".", line: 1,
                                                    server: request.server.serverName))]
             }
             return []

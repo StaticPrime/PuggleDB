@@ -10,7 +10,7 @@ struct RelationalDiagramView: View {
     var body: some View {
         VStack(spacing: 0) {
             RelationalToolHeader(connection: RelationalStructureDisplay(model.connection), database: model.database,
-                                 item: model.schema.map { ("folder", $0) }, tool: "Diagram") {
+                                 item: model.schema.map { (symbol: "folder", name: $0) }, tool: "Diagram") {
                 IconButton(symbol: "minus.magnifyingglass", help: "Zoom Out", size: 24, iconSize: 12, isDisabled: model.layout == nil) { model.zoomOut() }
                 Text("\(Int((model.zoom * 100).rounded()))%").font(.db(11.5)).foregroundStyle(Theme.textSecondary).monospacedDigit().frame(width: 40)
                     .accessibilityLabel("Zoom \(Int((model.zoom * 100).rounded())) percent")
