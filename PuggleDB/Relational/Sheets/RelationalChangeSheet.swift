@@ -45,14 +45,16 @@ nonisolated struct RelationalChange: Sendable, Equatable {
         self.database = database
     }
 
-    /// A change whose transaction is written in the dialect’s words; when the dialect’s scripts run as batches (T-SQL),
-    /// each statement is a batch of its own, run on a connection of its own.
+    /// A change whose transaction is written in the dialect’s words. When the dialect’s scripts run as batches (T-SQL),
+    /// each statement is a batch of its own, ending with a `GO` line, run on a connection of its own; statements that
+    /// run together first set `XACT_ABORT ON`, so a failing one rolls the whole transaction back.
     init(statements: [String], mode: Mode = .together, database: String, dialect: any RelationalQueryWriting) {
         self.init(statements: statements, mode: mode, database: database)
         (begin, commit, rollback) = dialect.transactionVerbs
         if let full = dialect as? any RelationalDialect, full.capabilities.contains(.batches) {
             batchSeparator = "GO"
             usesOwnConnection = true
+            if runsInTransaction { setup = ["SET XACT_ABORT ON"] }
         }
     }
 
