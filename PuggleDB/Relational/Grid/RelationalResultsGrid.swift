@@ -239,6 +239,8 @@ final class RelationalResultsGridModel {
     /// Writes rows as text in place of the shared writers, for a kind whose copies must read exactly as its own exports
     /// do. Nil writes CSV, TSV, JSON, Markdown and HTML with `RelationalRowsText`, and INSERTs with `dialect`.
     @ObservationIgnored var rowsWriter: ((RelationalRowsTextRequest) -> String)?
+    /// ⌘C puts the column names before whole rows (a console, when its kind's Settings say so).
+    @ObservationIgnored var copiesHeaders = false
 
     /// The window, for the value editor’s sheet.
     @ObservationIgnored weak var hostWindow: NSWindow?
@@ -373,13 +375,13 @@ final class RelationalResultsGridModel {
     }
 
     /// What ⌘C copies: the focused cells’ values, a line each (NULL as NULL), or with whole rows selected, the rows as
-    /// tab-separated values without a header (spreadsheets read them).
+    /// tab-separated values (spreadsheets read them), without a header unless `copiesHeaders`.
     func copyText() -> String? {
         guard !selectedRows.isEmpty else { return nil }
         if let focusedColumn {
             return selectedRows.map { value(row: $0, column: focusedColumn) ?? "NULL" }.joined(separator: "\n")
         }
-        return text(rows: selectedRows, format: .tsv, includesHeader: false)
+        return text(rows: selectedRows, format: .tsv, includesHeader: copiesHeaders)
     }
 
     // MARK: Dragging

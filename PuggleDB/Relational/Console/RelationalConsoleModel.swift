@@ -182,6 +182,8 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
     @ObservationIgnored var madeTemporaryTables = false
     /// The language Query Code writes in.
     var queryCodeLanguage: String
+    /// Settings' choices were taken (when the console opened, or once its connection knew its kind).
+    @ObservationIgnored private var adoptedPreferences = false
 
     // MARK: Completions
 
@@ -216,22 +218,36 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
     static let messageLimit = 5_000
     /// The most result sets a run keeps; later ones are counted in the messages only.
     static let resultLimit = 100
-    /// The language Query Code wrote in last, for new consoles.
-    static var lastQueryCodeLanguage = ""
 
     init(connection: RelationalOpenConnection, database: String) {
         self.connection = connection
         self.database = database
-        let preferences = connection.workspace?.app?.settings.consolePreferences ?? RelationalConsolePreferences()
+        let preferences = Self.preferences(for: connection)
         layout = preferences.resultsAsText ? .text : .grid
         keepsGoingAfterErrors = preferences.continuesAfterError
-        queryCodeLanguage = Self.lastQueryCodeLanguage
+        queryCodeLanguage = preferences.queryCodeLanguage
+        adoptedPreferences = connection.consoleSupport != nil
         connect()
     }
 
-    /// What Settings says about consoles.
-    var preferences: RelationalConsolePreferences {
-        connection.workspace?.app?.settings.consolePreferences ?? RelationalConsolePreferences()
+    /// What Settings says about the kind's consoles (its defaults until the connection knows its kind), read as it's
+    /// needed, so a change in Settings counts from the next run.
+    var preferences: RelationalConsolePreferences { Self.preferences(for: connection) }
+
+    static func preferences(for connection: RelationalOpenConnection) -> RelationalConsolePreferences {
+        guard let support = connection.consoleSupport, let settings = connection.workspace?.app?.settings else { return RelationalConsolePreferences() }
+        return support.consolePreferences(in: settings)
+    }
+
+    /// A console opened before its connection knew its kind (still connecting) takes Settings' choices once it does,
+    /// unless it has run something already.
+    private func adoptPreferences() {
+        adoptedPreferences = true
+        guard lastRun == nil, messages.isEmpty else { return }
+        let preferences = preferences
+        layout = preferences.resultsAsText ? .text : .grid
+        keepsGoingAfterErrors = preferences.continuesAfterError
+        if queryCodeLanguage.isEmpty { queryCodeLanguage = preferences.queryCodeLanguage }
     }
 
     /// The kind's own part, once connected.
@@ -312,6 +328,7 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
             connectionState = .failed("“\(connection.name)” isn’t connected. Connect to it in the explorer, then run again.")
             return nil
         }
+        if !adoptedPreferences { adoptPreferences() }
         let database = database
         do {
             let opened = try await session.openConnection(to: database)
@@ -321,7 +338,7 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
             }
             serverConnection = opened
             processID = support?.processID(of: opened)
-            if sessionOptions.isEmpty, let support { sessionOptions = support.sessionOptions(from: preferences.sessionOptionsData) }
+            if sessionOptions.isEmpty { sessionOptions = preferences.sessionOptions }
             if let support, !sessionOptions.isEmpty {
                 do {
                     try await support.applySessionOptions(sessionOptions, on: opened)
@@ -338,7 +355,7 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
             return opened
         } catch {
             guard !isClosed, generation == connectGeneration else { return nil }
-            let message = OpenConnection.message(error)
+            let message = support?.connectionFailure(error) ?? OpenConnection.message(error)
             connectionState = .failed(message)
             if connection.noteFailure(error) { return nil }
             note("The console couldn’t connect to \(database): \(message)", isError: true)

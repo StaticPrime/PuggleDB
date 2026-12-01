@@ -1,5 +1,5 @@
 #if DEBUG
-import Foundation
+import AppKit
 import PuggleDBKit
 
 /// The Console area's canned data for the sample SQL Server (see `SampleSQLServerCanned`): what a console's session
@@ -124,16 +124,19 @@ nonisolated extension SampleSQLServerDialect: RelationalConsoleSupport {
     func columnOrigins(ofFirstResultOf batch: String, on connection: any RelationalConnection) async -> [RelationalColumnOrigin?]? {
         await base.columnOrigins(ofFirstResultOf: batch, on: connection)
     }
-    func sessionOptions(from data: Data?) -> [RelationalSessionOption] { base.sessionOptions(from: data) }
-    func sessionOptionsData(_ options: [RelationalSessionOption]) -> Data? { base.sessionOptionsData(options) }
-    func setStatements(for options: [RelationalSessionOption]) -> [String] { base.setStatements(for: options) }
+    @MainActor func connectionFailure(_ error: any Error) -> String { base.connectionFailure(error) }
+    @MainActor func consolePreferences(in settings: AppSettings) -> RelationalConsolePreferences { base.consolePreferences(in: settings) }
+    @MainActor func keepQueryCodeLanguage(_ language: String, in settings: AppSettings) { base.keepQueryCodeLanguage(language, in: settings) }
     func applySessionOptions(_ options: [RelationalSessionOption], on connection: any RelationalConnection) async throws {
         try await base.applySessionOptions(options, on: connection)
     }
     func sessionOptionsInEffect(on connection: any RelationalConnection) async throws -> [String: RelationalSessionOption.Value] {
         try await base.sessionOptionsInEffect(on: connection)
     }
-    func applicationDefaults(_ options: [RelationalSessionOption]) -> (options: [RelationalSessionOption], note: String)? { base.applicationDefaults(options) }
+    @MainActor func editSessionOptions(_ options: [RelationalSessionOption], inEffect: [String: RelationalSessionOption.Value],
+                                       over window: NSWindow?) async -> [RelationalSessionOption]? {
+        await base.editSessionOptions(options, inEffect: inEffect, over: window)
+    }
     func signatureHelp(in text: String, cursor: Int, catalog: RelationalCompletionCatalog) -> RelationalSignatureHelp? {
         base.signatureHelp(in: text, cursor: cursor, catalog: catalog)
     }

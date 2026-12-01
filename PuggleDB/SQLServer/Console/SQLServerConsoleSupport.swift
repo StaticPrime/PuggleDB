@@ -81,20 +81,6 @@ nonisolated extension SQLServerDialect: RelationalConsoleSupport {
 
     // MARK: Session options
 
-    func sessionOptions(from data: Data?) -> [RelationalSessionOption] {
-        let saved = data.flatMap { try? JSONDecoder().decode(SQLServerSessionOptions.self, from: $0) } ?? SQLServerSessionOptions()
-        return SQLServerConsoleOptions.options(from: saved)
-    }
-
-    func sessionOptionsData(_ options: [RelationalSessionOption]) -> Data? {
-        try? JSONEncoder().encode(SQLServerConsoleOptions.sessionOptions(from: options))
-    }
-
-    func setStatements(for options: [RelationalSessionOption]) -> [String] {
-        let session = SQLServerConsoleOptions.sessionOptions(from: options)
-        return session.setStatements + session.beforeRunStatements.map { $0 + "  -- around each run" }
-    }
-
     func applySessionOptions(_ options: [RelationalSessionOption], on connection: any RelationalConnection) async throws {
         let session = SQLServerConsoleOptions.sessionOptions(from: options)
         if let connection = connection as? any SQLServerConnection {
@@ -108,13 +94,6 @@ nonisolated extension SQLServerDialect: RelationalConsoleSupport {
         let result = try await connection.query(SQLServerConsoleOptions.inEffectSQL)
         guard let row = result.rows.first else { return [:] }
         return SQLServerConsoleOptions.inEffect(columns: result.columns.map(\.name), row: row)
-    }
-
-    func applicationDefaults(_ options: [RelationalSessionOption]) -> (options: [RelationalSessionOption], note: String)? {
-        var changed = options
-        for index in changed.indices where changed[index].id == "ARITHABORT" { changed[index].value = .flag(false) }
-        return (changed, "Applications usually connect with ARITHABORT off, and SQL Server keeps a plan for each setting: a query that’s fast "
-            + "here can be slow in the application. Matching the application turns ARITHABORT off.")
     }
 
     // MARK: Editing help
@@ -378,7 +357,7 @@ nonisolated enum SQLServerConsoleMessages {
 
 // MARK: - Session options
 
-/// SQL Server's SET options as the shared Session Options sheet lists them, both ways.
+/// SQL Server's SET options as the shared console keeps them, both ways, and what's in effect on a session.
 nonisolated enum SQLServerConsoleOptions {
     /// What a console's own session reads to show the options in effect.
     static let inEffectSQL = """
@@ -403,52 +382,34 @@ nonisolated enum SQLServerConsoleOptions {
         ("XACT_ABORT", 16384),
     ]
 
+    /// SQL Server's options as the console keeps them; NOEXEC and PARSEONLY are sent around each run.
     static func options(from session: SQLServerSessionOptions) -> [RelationalSessionOption] {
-        let defaults = SQLServerSessionOptions()
-        func flag(_ id: String, _ group: String, _ help: String, _ value: Bool, _ initial: Bool, aroundRuns: Bool = false) -> RelationalSessionOption {
-            RelationalSessionOption(id: id, title: "SET " + id, group: group, help: help, value: .flag(value), defaultValue: .flag(initial),
-                                    aroundRuns: aroundRuns)
+        func flag(_ id: String, _ on: Bool, aroundRuns: Bool = false) -> RelationalSessionOption {
+            RelationalSessionOption(id: id, value: .flag(on), aroundRuns: aroundRuns)
         }
-        func number(_ id: String, _ help: String, _ value: Int, _ initial: Int, _ range: ClosedRange<Int>) -> RelationalSessionOption {
-            RelationalSessionOption(id: id, title: "SET " + id, group: "Execution", help: help, value: .number(value), defaultValue: .number(initial),
-                                    numberRange: range)
-        }
-        let isolation = SQLServerSessionOptions.IsolationLevel.allCases.map(\.rawValue)
-        let priorities = SQLServerSessionOptions.DeadlockPriority.allCases.map(\.rawValue)
+        func number(_ id: String, _ value: Int) -> RelationalSessionOption { RelationalSessionOption(id: id, value: .number(value)) }
         return [
-            number("ROWCOUNT", "Stops each statement after this many rows; 0 lets every row through.", session.rowCount, defaults.rowCount, 0...Int(Int32.max)),
-            number("TEXTSIZE", "The most bytes of a (max), text or image value the server sends.", session.textSize, defaults.textSize, -1...Int(Int32.max)),
-            flag("NOCOUNT", "Execution", "Leaves out the “(n rows affected)” messages.", session.noCount, defaults.noCount),
-            flag("NOEXEC", "Execution", "Compiles each run without running it. It’s sent around each run, so PuggleDB’s own queries still run.",
-                 session.noExec, defaults.noExec, aroundRuns: true),
-            flag("PARSEONLY", "Execution", "Checks each run’s syntax without compiling or running it, around each run.",
-                 session.parseOnly, defaults.parseOnly, aroundRuns: true),
-            flag("CONCAT_NULL_YIELDS_NULL", "Execution", "Joining text with NULL gives NULL.", session.concatNullYieldsNull, defaults.concatNullYieldsNull),
-            flag("ARITHABORT", "Execution", "Ends a statement on an overflow or a division by zero. Applications usually run with it off.",
-                 session.arithAbort, defaults.arithAbort),
-            flag("STATISTICS TIME", "Execution", "Reports each statement’s compile and run times as messages.", session.statisticsTime, defaults.statisticsTime),
-            flag("STATISTICS IO", "Execution", "Reports each statement’s reads, table by table, as messages.", session.statisticsIO, defaults.statisticsIO),
-            RelationalSessionOption(id: "TRANSACTION ISOLATION LEVEL", title: "SET TRANSACTION ISOLATION LEVEL", group: "Execution",
-                                    help: "How much a transaction sees of other sessions’ changes, and how long it holds its locks.",
-                                    value: .choice(session.isolationLevel.rawValue), defaultValue: .choice(defaults.isolationLevel.rawValue), choices: isolation),
-            RelationalSessionOption(id: "DEADLOCK_PRIORITY", title: "SET DEADLOCK_PRIORITY", group: "Execution",
-                                    help: "Which session gives way when two deadlock: the one with the lower priority.",
-                                    value: .choice(session.deadlockPriority.rawValue), defaultValue: .choice(defaults.deadlockPriority.rawValue),
-                                    choices: priorities),
-            number("LOCK_TIMEOUT", "Milliseconds to wait for a lock: -1 waits as long as it takes, 0 doesn’t wait.", session.lockTimeout, defaults.lockTimeout,
-                   -1...Int(Int32.max)),
-            number("QUERY_GOVERNOR_COST_LIMIT", "Refuses queries whose estimated cost is above this; 0 means no limit.", session.queryGovernorCostLimit,
-                   defaults.queryGovernorCostLimit, 0...Int(Int32.max)),
-            flag("XACT_ABORT", "Execution", "A run-time error rolls back the whole transaction. It’s sent only when on, so a server’s own default stays.",
-                 session.xactAbort, defaults.xactAbort),
-            flag("ANSI_NULLS", "ANSI", "Comparing with NULL using = or <> is never true.", session.ansiNulls, defaults.ansiNulls),
-            flag("ANSI_NULL_DFLT_ON", "ANSI", "New columns allow NULL unless they say otherwise.", session.ansiNullDefaultOn, defaults.ansiNullDefaultOn),
-            flag("ANSI_PADDING", "ANSI", "Trailing spaces and zeros are kept as stored.", session.ansiPadding, defaults.ansiPadding),
-            flag("ANSI_WARNINGS", "ANSI", "Warns about NULLs left out of aggregates, and fails on values cut short.", session.ansiWarnings, defaults.ansiWarnings),
-            flag("CURSOR_CLOSE_ON_COMMIT", "ANSI", "Committing a transaction closes its open cursors.", session.cursorCloseOnCommit, defaults.cursorCloseOnCommit),
-            flag("IMPLICIT_TRANSACTIONS", "ANSI", "The first statement that needs one starts a transaction, open until COMMIT or ROLLBACK.",
-                 session.implicitTransactions, defaults.implicitTransactions),
-            flag("QUOTED_IDENTIFIER", "ANSI", "Double quotes quote names rather than text.", session.quotedIdentifier, defaults.quotedIdentifier),
+            number("ROWCOUNT", session.rowCount),
+            number("TEXTSIZE", session.textSize),
+            flag("NOCOUNT", session.noCount),
+            flag("NOEXEC", session.noExec, aroundRuns: true),
+            flag("PARSEONLY", session.parseOnly, aroundRuns: true),
+            flag("CONCAT_NULL_YIELDS_NULL", session.concatNullYieldsNull),
+            flag("ARITHABORT", session.arithAbort),
+            flag("STATISTICS TIME", session.statisticsTime),
+            flag("STATISTICS IO", session.statisticsIO),
+            RelationalSessionOption(id: "TRANSACTION ISOLATION LEVEL", value: .choice(session.isolationLevel.rawValue)),
+            RelationalSessionOption(id: "DEADLOCK_PRIORITY", value: .choice(session.deadlockPriority.rawValue)),
+            number("LOCK_TIMEOUT", session.lockTimeout),
+            number("QUERY_GOVERNOR_COST_LIMIT", session.queryGovernorCostLimit),
+            flag("XACT_ABORT", session.xactAbort),
+            flag("ANSI_NULLS", session.ansiNulls),
+            flag("ANSI_NULL_DFLT_ON", session.ansiNullDefaultOn),
+            flag("ANSI_PADDING", session.ansiPadding),
+            flag("ANSI_WARNINGS", session.ansiWarnings),
+            flag("CURSOR_CLOSE_ON_COMMIT", session.cursorCloseOnCommit),
+            flag("IMPLICIT_TRANSACTIONS", session.implicitTransactions),
+            flag("QUOTED_IDENTIFIER", session.quotedIdentifier),
         ]
     }
 
@@ -483,6 +444,18 @@ nonisolated enum SQLServerConsoleOptions {
             }
         }
         return session
+    }
+
+    /// A console's options with what its session has in effect wherever the server says (a script's own SET statements
+    /// included); options sent around each run, and those the server doesn't report, stay the console's.
+    static func session(_ options: [RelationalSessionOption], inEffect: [String: RelationalSessionOption.Value]) -> SQLServerSessionOptions {
+        let merged = (options.isEmpty ? Self.options(from: SQLServerSessionOptions()) : options).map { option in
+            guard !option.aroundRuns, let value = inEffect[option.id] else { return option }
+            var shown = option
+            shown.value = value
+            return shown
+        }
+        return sessionOptions(from: merged)
     }
 
     /// The options in effect from `inEffectSQL`'s row: the flags `@@OPTIONS` holds, the lock timeout, the text size,

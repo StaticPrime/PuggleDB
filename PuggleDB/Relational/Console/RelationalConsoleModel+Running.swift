@@ -596,6 +596,12 @@ extension RelationalConsoleModel {
             }
         }
         guard !names.isEmpty else { return batches.map { ($0.text, []) } }
+        // Settings' warning: the server refuses a request with more parameters than it takes.
+        if let limit = preferences.parameterLimit, let most = batches.map({ dialect.parameterNames(in: $0.text).count }).max(), most > limit {
+            guard await confirm("A batch uses \(most.formatted()) parameters",
+                                "The server takes at most \(limit.formatted()) parameters in one request, so it will refuse this batch. Send it anyway?",
+                                action: "Send Anyway") else { return nil }
+        }
         let typed: [String: String?]?
         if let parameterPrompt {
             typed = await parameterPrompt(names, parameterValues)

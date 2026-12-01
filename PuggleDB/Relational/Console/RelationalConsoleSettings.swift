@@ -1,13 +1,19 @@
 import Foundation
 import PuggleDBKit
 
-/// What SQL consoles take from Settings: how results show, how Run All treats a failing batch, how many rows a result
-/// keeps before asking, and the session options new consoles start with.
+/// What SQL consoles take from Settings, as each kind keeps it (`RelationalConsoleSupport.consolePreferences(in:)`):
+/// how results show, how Run All treats a failing batch, how many rows a result keeps before asking, the session
+/// options new consoles start with, and the parameter warning.
 struct RelationalConsolePreferences: Equatable {
     /// New consoles show results as text rather than in grids.
     var resultsAsText = false
     /// The most characters Results as Text gives a column.
     var textColumnWidth = 256
+    /// What goes between the columns of Results as Text: nil lines them up, padded to their widths; else a tab or a
+    /// comma, for pasting elsewhere.
+    var textSeparator: String?
+    /// Copying whole rows from a result puts the column names first.
+    var copiesHeaders = false
     /// Run All goes on after a batch fails, rather than stopping there.
     var continuesAfterError = false
     /// A run's messages end with when it finished.
@@ -16,17 +22,13 @@ struct RelationalConsolePreferences: Equatable {
     var rowCap = 10_000
     /// Characters (or bytes) a value keeps in a grid; longer ones are cut and marked. Nil keeps every value whole.
     var maxValueLength: Int? = 65_535
-    /// The session options new consoles start with, as the kind saves them (`RelationalConsoleSupport.sessionOptionsData`);
-    /// nil for the kind's defaults.
-    var sessionOptionsData: Data?
-}
-
-extension AppSettings {
-    /// What consoles take from Settings. Until Settings has its SQL Server sections, these are the defaults: each
-    /// setting the sections add is returned here.
-    var consolePreferences: RelationalConsolePreferences {
-        RelationalConsolePreferences()
-    }
+    /// The session options new consoles start with; empty for the kind's defaults.
+    var sessionOptions: [RelationalSessionOption] = []
+    /// A run that would send more parameters than this in one request asks first, since the server refuses it; nil
+    /// never asks.
+    var parameterLimit: Int?
+    /// The language Query Code was last shown in; empty for the kind's first.
+    var queryCodeLanguage = ""
 }
 
 /// The SQL a console's editor reads before its connection knows its kind's own: no coloring, and the script as one

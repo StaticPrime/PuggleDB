@@ -250,8 +250,9 @@ enum RelationalConsoleText {
 
     /// A result as Results as Text writes it: the column names, a line of dashes under each, the rows (NULL as NULL),
     /// a blank line and the count. Each column is as wide as its name or its longest value, at most `width` characters;
-    /// longer values are cut with "…".
-    static func table(_ result: RelationalConsoleResult, width: Int, values: any RelationalValueSemantics) -> String {
+    /// longer values are cut with "…". With a `separator` (a tab, a comma) the columns aren't lined up: the names, then
+    /// the rows, their values between the separators (quoted when they hold one, a quote or a line break).
+    static func table(_ result: RelationalConsoleResult, width: Int, separator: String? = nil, values: any RelationalValueSemantics) -> String {
         let limit = max(width, 1)
         let names = result.columns.map { $0.name.isEmpty ? "(No column name)" : $0.name }
         let cells: [[String]] = result.rows.map { row in
@@ -261,17 +262,26 @@ enum RelationalConsoleText {
                 return shown.count > limit ? String(shown.prefix(limit - 1)) + "…" : shown
             }
         }
-        let widths = names.indices.map { index in
-            min(limit, max(names[index].count, cells.lazy.map { $0[index].count }.max() ?? 0))
+        var lines: [String]
+        if let separator {
+            func field(_ text: String) -> String {
+                guard text.contains(separator) || text.contains("\"") || text.contains(where: \.isNewline) else { return text }
+                return "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            }
+            lines = [names.map(field).joined(separator: separator)] + cells.map { $0.map(field).joined(separator: separator) }
+        } else {
+            let widths = names.indices.map { index in
+                min(limit, max(names[index].count, cells.lazy.map { $0[index].count }.max() ?? 0))
+            }
+            func pad(_ text: String, _ width: Int) -> String {
+                let cut = text.count > width ? String(text.prefix(max(width - 1, 0))) + "…" : text
+                return cut + String(repeating: " ", count: max(width - cut.count, 0))
+            }
+            lines = [zip(names, widths).map { pad($0, $1) }.joined(separator: " ")]
+            lines.append(widths.map { String(repeating: "-", count: $0) }.joined(separator: " "))
+            for row in cells { lines.append(zip(row, widths).map { pad($0, $1) }.joined(separator: " ")) }
+            lines = lines.map { $0.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
         }
-        func pad(_ text: String, _ width: Int) -> String {
-            let cut = text.count > width ? String(text.prefix(max(width - 1, 0))) + "…" : text
-            return cut + String(repeating: " ", count: max(width - cut.count, 0))
-        }
-        var lines = [zip(names, widths).map { pad($0, $1) }.joined(separator: " ")]
-        lines.append(widths.map { String(repeating: "-", count: $0) }.joined(separator: " "))
-        for row in cells { lines.append(zip(row, widths).map { pad($0, $1) }.joined(separator: " ")) }
-        lines = lines.map { $0.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
         if result.isCut {
             lines.append("")
             lines.append("(\(result.rows.count.formatted()) of \(result.rowCount.formatted()) rows kept)")

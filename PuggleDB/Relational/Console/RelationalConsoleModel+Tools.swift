@@ -7,16 +7,16 @@ import UniformTypeIdentifiers
 extension RelationalConsoleModel {
     // MARK: Session options
 
-    /// Query ▸ Session Options…: the session's options in a sheet, beside what's in effect on its connection; applied
-    /// ones are sent at once and stay with the console.
+    /// Query ▸ Session Options…: the kind's sheet for the session's options, showing what's in effect on its connection;
+    /// the options chosen are sent at once and stay with the console.
     func showSessionOptions() {
         guard !isBusy, let support else { return }
         Task { [weak self] in
             guard let self, let serverConnection = await self.readyConnection() else { return }
-            if self.sessionOptions.isEmpty { self.sessionOptions = support.sessionOptions(from: self.preferences.sessionOptionsData) }
+            if self.sessionOptions.isEmpty { self.sessionOptions = self.preferences.sessionOptions }
             self.sessionOptionsInEffect = (try? await support.sessionOptionsInEffect(on: serverConnection)) ?? [:]
-            guard let chosen = await RelationalConsoleSheets.sessionOptions(self.sessionOptions, inEffect: self.sessionOptionsInEffect, support: support,
-                                                                            over: self.hostWindow) else { return }
+            guard let chosen = await support.editSessionOptions(self.sessionOptions, inEffect: self.sessionOptionsInEffect, over: self.hostWindow)
+            else { return }
             await self.apply(chosen)
         }
     }
@@ -72,7 +72,9 @@ extension RelationalConsoleModel {
 
     /// The last run's messages and results as Results as Text writes them, in the order they came.
     var transcriptText: String {
+        let preferences = preferences
         let width = preferences.textColumnWidth
+        let separator = preferences.textSeparator
         let values = dialect?.values ?? RelationalPlainValues()
         let messagesByID = Dictionary(uniqueKeysWithValues: messages.map { ($0.id, $0) })
         let resultsByID = Dictionary(uniqueKeysWithValues: results.map { ($0.id, $0) })
@@ -84,7 +86,7 @@ extension RelationalConsoleModel {
                 parts.append([message.header, message.text].compactMap { $0 }.joined(separator: "\n"))
             case .result(let id):
                 guard let result = resultsByID[id] else { continue }
-                parts.append(RelationalConsoleText.table(result, width: width, values: values) + "\n")
+                parts.append(RelationalConsoleText.table(result, width: width, separator: separator, values: values) + "\n")
             }
         }
         return parts.joined(separator: "\n")
@@ -92,9 +94,11 @@ extension RelationalConsoleModel {
 
     // MARK: Result cells
 
-    /// Gets a result's grid ready: the window for its value viewer, and the console's own items in a cell's menu.
+    /// Gets a result's grid ready: the window for its value viewer, whether ⌘C puts the column names first, and the
+    /// console's own items in a cell's menu.
     func prepareGrid(of result: RelationalConsoleResult) {
         result.grid.hostWindow = hostWindow
+        result.grid.copiesHeaders = preferences.copiesHeaders
         result.grid.cellMenuItems = { [weak self, weak result] in
             guard let self, let result else { return [] }
             return self.cellMenuItems(for: result)
@@ -245,10 +249,10 @@ extension RelationalConsoleModel {
         return support.queryCode(sql: statement.sql, parameters: statement.parameters, connection: connection.saved, database: database, language: language)
     }
 
-    /// Chooses Query Code's language, for this console and new ones.
+    /// Chooses Query Code's language, for this console and (kept in Settings) new ones.
     func setQueryCodeLanguage(_ id: String) {
         queryCodeLanguage = id
-        Self.lastQueryCodeLanguage = id
+        if let support, let settings = connection.workspace?.app?.settings { support.keepQueryCodeLanguage(id, in: settings) }
     }
 
     // MARK: Script files

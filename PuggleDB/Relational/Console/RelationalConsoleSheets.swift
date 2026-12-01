@@ -4,8 +4,8 @@ import PuggleDBKit
 import SwiftUI
 
 /// The console's sheets: values for script variables, Specify Values for a template's parameters, the snippet and
-/// template pickers, Session Options and Execute Procedure. Each shows over the window and returns what was chosen,
-/// nil when cancelled.
+/// template pickers and Execute Procedure (a kind shows its own Session Options through `present`). Each shows over the
+/// window and returns what was chosen, nil when cancelled.
 @MainActor
 enum RelationalConsoleSheets {
     /// Shows a SwiftUI sheet over a window (on its own when there's none) and waits for its answer.
@@ -64,16 +64,6 @@ enum RelationalConsoleSheets {
             RelationalPickerView(title: "Insert Snippet", items: snippets.map(RelationalPickerItem.init(snippet:)), action: "Insert", syntax: nil) { item in
                 finish(item.flatMap { picked in snippets.first { $0.id == picked.id } })
             }
-        }
-    }
-
-    // MARK: Session options
-
-    /// Session Options: the options chosen to apply; nil when cancelled.
-    static func sessionOptions(_ options: [RelationalSessionOption], inEffect: [String: RelationalSessionOption.Value], support: any RelationalConsoleSupport,
-                               over window: NSWindow?) async -> [RelationalSessionOption]? {
-        await present("Session Options", over: window, resizable: true) { finish in
-            RelationalSessionOptionsView(state: RelationalSessionOptionsState(options: options, inEffect: inEffect, support: support), finish: finish)
         }
     }
 
@@ -319,132 +309,6 @@ private struct RelationalPickerView: View {
         .padding(20)
         .frame(minWidth: 680, minHeight: 440)
         .onAppear { selection = items.first?.id }
-    }
-}
-
-// MARK: - Session options
-
-/// The Session Options sheet's options as they're being changed, and what's in effect.
-@MainActor
-@Observable
-final class RelationalSessionOptionsState {
-    var options: [RelationalSessionOption]
-    let inEffect: [String: RelationalSessionOption.Value]
-    let support: any RelationalConsoleSupport
-
-    init(options: [RelationalSessionOption], inEffect: [String: RelationalSessionOption.Value], support: any RelationalConsoleSupport) {
-        self.options = options
-        self.inEffect = inEffect
-        self.support = support
-    }
-
-    var groups: [String] { options.reduce(into: [String]()) { if !$0.contains($1.group) { $0.append($1.group) } } }
-
-    /// The statements applying sends.
-    var statements: String { support.setStatements(for: options).joined(separator: "\n") }
-
-    func resetToDefaults() {
-        for index in options.indices { options[index].value = options[index].defaultValue }
-    }
-
-    var applicationDefaults: (options: [RelationalSessionOption], note: String)? { support.applicationDefaults(options) }
-}
-
-/// Session Options: each SET option with its value, what's in effect on the console's session beside it, and the
-/// statements Apply sends.
-private struct RelationalSessionOptionsView: View {
-    @Bindable var state: RelationalSessionOptionsState
-    let finish: ([RelationalSessionOption]?) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Session Options").font(.db(15, .bold))
-            Text("The options the console’s session runs with. Apply sends them at once; they stay with the console until it closes.")
-                .font(.db(12))
-                .foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            ScrollView {
-                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
-                    ForEach(state.groups, id: \.self) { group in
-                        GridRow {
-                            Text(group).font(.db(12, .semibold)).padding(.top, 6)
-                            Text("")
-                            Text(group == state.groups.first ? "In effect" : "").font(.db(11.5, .semibold)).foregroundStyle(Theme.textSecondary).padding(.top, 6)
-                        }
-                        ForEach($state.options.filter { $0.wrappedValue.group == group }) { $option in
-                            GridRow {
-                                Text(option.title).font(.code(12)).help(option.help)
-                                control(for: $option)
-                                Text(inEffect(option)).font(.code(11.5)).foregroundStyle(differs(option) ? Theme.warning : Theme.textTertiary)
-                                    .help(differs(option) ? "The session has another value now: Apply sends this one." : "What the session has now")
-                            }
-                        }
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-            .frame(minHeight: 260)
-            if let defaults = state.applicationDefaults {
-                Text(defaults.note).font(.db(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
-            }
-            RelationalSQLPreview(text: state.statements, syntax: (state.support as? any RelationalSyntax) ?? RelationalConsolePlainSyntax.shared, fontSize: 11)
-                .frame(height: 84)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.canvas))
-                .accessibilityLabel("The statements Apply sends")
-            HStack {
-                if let defaults = state.applicationDefaults {
-                    Button("Match Application Defaults") { state.options = defaults.options }
-                        .help("Sets the options as applications usually connect, so a query runs here as it does there")
-                }
-                Button("Reset to Defaults") { state.resetToDefaults() }
-                Button("Copy SQL") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(state.statements, forType: .string)
-                }
-                Spacer()
-                Button("Cancel") { finish(nil) }.keyboardShortcut(.cancelAction)
-                Button("Apply") { finish(state.options) }.keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(20)
-        .frame(minWidth: 640, minHeight: 560)
-    }
-
-    @ViewBuilder private func control(for option: Binding<RelationalSessionOption>) -> some View {
-        switch option.wrappedValue.value {
-        case .flag(let on):
-            Toggle("", isOn: Binding(get: { on }, set: { option.wrappedValue.value = .flag($0) }))
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .labelsHidden()
-                .accessibilityLabel(option.wrappedValue.title)
-        case .number(let number):
-            TextField("", value: Binding(get: { number }, set: { value in
-                let range = option.wrappedValue.numberRange ?? Int.min...Int.max
-                option.wrappedValue.value = .number(min(max(value, range.lowerBound), range.upperBound))
-            }), format: .number.grouping(.never))
-                .textFieldStyle(.roundedBorder)
-                .font(.code(12))
-                .frame(width: 120)
-                .accessibilityLabel(option.wrappedValue.title)
-        case .choice(let choice):
-            Picker("", selection: Binding(get: { choice }, set: { option.wrappedValue.value = .choice($0) })) {
-                ForEach(option.wrappedValue.choices, id: \.self) { Text($0).tag($0) }
-            }
-            .labelsHidden()
-            .fixedSize()
-            .accessibilityLabel(option.wrappedValue.title)
-        }
-    }
-
-    private func inEffect(_ option: RelationalSessionOption) -> String {
-        if option.aroundRuns { return "Around runs" }
-        return state.inEffect[option.id]?.text ?? "—"
-    }
-
-    private func differs(_ option: RelationalSessionOption) -> Bool {
-        guard !option.aroundRuns, let current = state.inEffect[option.id] else { return false }
-        return current != option.value
     }
 }
 

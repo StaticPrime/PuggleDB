@@ -1,14 +1,15 @@
-import Foundation
+import AppKit
 import PuggleDBKit
 
 /// What a SQL kind adds to the shared console, beyond what its dialect (`RelationalDialect`) says about its SQL: how a
 /// script splits into the batches it sends (with its client commands, such as T-SQL's `GO` lines and script commands),
-/// how the server's messages read, Parameter Info, templates and snippets, the session's options, client statistics,
-/// procedures, Query Code and the history's kind of query.
+/// how the server's messages read, Parameter Info, templates and snippets, its Settings, the session's options, client
+/// statistics, procedures, Query Code and the history's kind of query.
 ///
 /// A kind's dialect conforms (SQL Server's in `SQLServer/Console/SQLServerConsoleSupport.swift`), and the console finds it
 /// through its connection (`RelationalOpenConnection.consoleSupport`), so the console's model and views never name a
-/// kind. Every member is safe to call off the main actor.
+/// kind. Members are safe to call off the main actor, except those marked `@MainActor`: they read Settings or show a
+/// sheet.
 nonisolated protocol RelationalConsoleSupport: Sendable {
     // MARK: Scripts
 
@@ -64,17 +65,18 @@ nonisolated protocol RelationalConsoleSupport: Sendable {
     /// its row's key.
     func columnOrigins(ofFirstResultOf batch: String, on connection: any RelationalConnection) async -> [RelationalColumnOrigin?]?
 
+    /// A connection that couldn't open, in words: what the kind's sign-in services say (their error codes) made plain.
+    @MainActor func connectionFailure(_ error: any Error) -> String
+
+    // MARK: Settings
+
+    /// What the kind's consoles take from Settings: its Results and Queries sections.
+    @MainActor func consolePreferences(in settings: AppSettings) -> RelationalConsolePreferences
+
+    /// Keeps the language Query Code was last shown in (`RelationalCodeLanguage.id`), for new consoles.
+    @MainActor func keepQueryCodeLanguage(_ language: String, in settings: AppSettings)
+
     // MARK: Session options
-
-    /// The session's options as the console starts with them: from what was saved (`sessionOptionsData`), or the kind's
-    /// defaults for interactive work.
-    func sessionOptions(from data: Data?) -> [RelationalSessionOption]
-
-    /// The options as saved, for the next console.
-    func sessionOptionsData(_ options: [RelationalSessionOption]) -> Data?
-
-    /// The statements that put a connection in these options, as the Session Options sheet shows them.
-    func setStatements(for options: [RelationalSessionOption]) -> [String]
 
     /// Sends the options on a connection, where they stay until it closes.
     func applySessionOptions(_ options: [RelationalSessionOption], on connection: any RelationalConnection) async throws
@@ -82,9 +84,11 @@ nonisolated protocol RelationalConsoleSupport: Sendable {
     /// The options' values in effect on a connection, by option ID, as far as the server says.
     func sessionOptionsInEffect(on connection: any RelationalConnection) async throws -> [String: RelationalSessionOption.Value]
 
-    /// The options as an application's connection usually has them (where they differ from interactive work), and a
-    /// sentence saying why that matters; nil when the kind has no such difference.
-    func applicationDefaults(_ options: [RelationalSessionOption]) -> (options: [RelationalSessionOption], note: String)?
+    /// Query ▸ Session Options…: the kind's own sheet for a console's options, showing what's in effect on its session
+    /// (`inEffect`, read just before) over the console's `options` where the server says; the options to send, or nil
+    /// when nothing changed.
+    @MainActor func editSessionOptions(_ options: [RelationalSessionOption], inEffect: [String: RelationalSessionOption.Value],
+                                       over window: NSWindow?) async -> [RelationalSessionOption]?
 
     // MARK: Editing help
 
@@ -236,39 +240,19 @@ nonisolated struct RelationalConsoleMessagePlace: Hashable, Sendable {
 
 // MARK: Session options
 
-/// One of a session's options, as the Session Options sheet shows it.
+/// One of a session's options as the console keeps it: the kind makes them (from Settings, or its Session Options
+/// sheet), and the console hands them back to it to send, to wrap runs in, and to edit.
 nonisolated struct RelationalSessionOption: Hashable, Sendable, Identifiable {
     /// An option's value.
     enum Value: Hashable, Sendable {
         case flag(Bool)
         case number(Int)
         case choice(String)
-
-        /// The value as the sheet writes it: "On", "Off", "-1", "READ COMMITTED".
-        var text: String {
-            switch self {
-            case .flag(let on): on ? "On" : "Off"
-            case .number(let number): String(number)
-            case .choice(let choice): choice
-            }
-        }
     }
 
     /// Its name as the server's statement writes it: "ARITHABORT", "TRANSACTION ISOLATION LEVEL".
     var id: String
-    /// What the sheet calls it: "SET ARITHABORT".
-    var title: String
-    /// The sheet's section: "Execution", "ANSI".
-    var group: String
-    /// One sentence about what it does.
-    var help: String
     var value: Value
-    /// The kind's default for interactive work.
-    var defaultValue: Value
-    /// The values a choice takes, in menu order.
-    var choices: [String] = []
-    /// The numbers a number takes.
-    var numberRange: ClosedRange<Int>?
     /// It's sent around each run rather than kept on the connection (it would stop the console's own queries too).
     var aroundRuns = false
 }

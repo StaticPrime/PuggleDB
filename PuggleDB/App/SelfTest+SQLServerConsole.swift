@@ -367,7 +367,7 @@ extension SelfTest {
 
         // Session options: what's in effect, and sending a change.
         guard let support = console.support else { return }
-        var options = support.sessionOptions(from: nil)
+        var options = SQLServerConsoleOptions.options(from: SQLServerSessionOptions())
         for index in options.indices where options[index].id == "ARITHABORT" { options[index].value = .flag(false) }
         for index in options.indices where options[index].id == "NOEXEC" { options[index].value = .flag(true) }
         SampleSQLServer.recorder.clear()
@@ -380,9 +380,12 @@ extension SelfTest {
         await run(console) { $0.runAll() }
         check("sqlserver console: an option sent around each run (NOEXEC) goes on before the run and off after it",
               sent() == ["SET NOEXEC ON", "SELECT 1", "SET NOEXEC OFF"], sent().joined(separator: " | "))
-        await console.apply(support.sessionOptions(from: nil))
-        check("sqlserver console: Match Application Defaults turns ARITHABORT off",
-              support.applicationDefaults(support.sessionOptions(from: nil))?.options.first { $0.id == "ARITHABORT" }?.value == .flag(false))
+        var inEffect = console.sessionOptionsInEffect
+        inEffect["NOCOUNT"] = .flag(true)
+        let shown = SQLServerConsoleOptions.session(options, inEffect: inEffect)
+        check("sqlserver console: Session Options starts from what's in effect on the session (a script's own SET), the rest being the console's own",
+              shown.noCount && shown.noExec && shown.rowCount == 0 && shown.isolationLevel == .readCommitted)
+        await console.apply(SQLServerConsoleOptions.options(from: SQLServerSessionOptions()))
 
         // Client statistics: a trial a run.
         controller.toggleClientStatistics(nil)
@@ -404,6 +407,8 @@ extension SelfTest {
         let code = console.queryCode ?? ""
         check("sqlserver console: Query Code writes the statement at the cursor as a program, with no password in it",
               code.contains("SELECT 1") && code.contains("MSSQL_PASSWORD") && code.contains("pyodbc"), code)
+
+        await checkConsoleSettings(console, support: support, app: app)
 
         // Script files.
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("puggledb-selftest-console.sql")
@@ -532,6 +537,79 @@ extension SelfTest {
         workspace.disconnect(production.id)
         workspace.treeSelection = .connection(connection.id)
         await app.library.delete([readOnly.id, production.id])
+    }
+
+    // MARK: Settings
+
+    /// What consoles take from SQL Server's Settings (Results and Queries): read from settings of their own, then from
+    /// the app's as a run uses them (put back after).
+    private static func checkConsoleSettings(_ console: RelationalConsoleModel, support: any RelationalConsoleSupport, app: AppModel) async {
+        let suite = "com.pugglesoft.PuggleDB.SelfTest.SQLServerConsoleSettings"
+        if let defaults = UserDefaults(suiteName: suite) {
+            defaults.removePersistentDomain(forName: suite)
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let settings = AppSettings(defaults: defaults)
+            let fresh = support.consolePreferences(in: settings)
+            settings.sqlServer.resultsStyle = .text
+            settings.sqlServer.textLayout = .commas
+            settings.sqlServer.copiesHeaders = true
+            settings.sqlServer.valueLimit = 0
+            settings.sqlServer.showsCompletionTime = false
+            settings.sqlServer.continuesAfterError = true
+            settings.sqlServer.warnsAboutParameterLimit = false
+            var options = SQLServerSessionOptions()
+            options.noCount = true
+            settings.sqlServer.sessionOptions = options
+            support.keepQueryCodeLanguage(SQLServerQueryCode.Language.go.rawValue, in: settings)
+            let changed = support.consolePreferences(in: settings)
+            check("sqlserver console: consoles start as SQL Server's settings do: grids, aligned text, values cut at 65,535 characters, the completion time, "
+                  + "the 2,100-parameter warning, SQL Server's session options",
+                  !fresh.resultsAsText && fresh.textSeparator == nil && fresh.textColumnWidth == 256 && !fresh.copiesHeaders && fresh.maxValueLength == 65_535
+                      && fresh.showsCompletionTime && !fresh.continuesAfterError && fresh.parameterLimit == 2_100
+                      && fresh.sessionOptions == SQLServerConsoleOptions.options(from: SQLServerSessionOptions()))
+            check("sqlserver console: …and follow them when they change: text with commas, headers copied, values whole, no completion time, Run All going on, "
+                  + "no warning, NOCOUNT on, Query Code in Go",
+                  changed.resultsAsText && changed.textSeparator == "," && changed.copiesHeaders && changed.maxValueLength == nil && !changed.showsCompletionTime
+                      && changed.continuesAfterError && changed.parameterLimit == nil && SQLServerConsoleOptions.sessionOptions(from: changed.sessionOptions).noCount
+                      && changed.queryCodeLanguage == SQLServerQueryCode.Language.go.rawValue)
+        }
+
+        // The app's own settings, as a run uses them.
+        let sqlServer = app.settings.sqlServer
+        let kept = (layout: sqlServer.textLayout, headers: sqlServer.copiesHeaders, time: sqlServer.showsCompletionTime, language: sqlServer.queryCodeLanguage)
+        defer {
+            sqlServer.textLayout = kept.layout
+            sqlServer.copiesHeaders = kept.headers
+            sqlServer.showsCompletionTime = kept.time
+            sqlServer.queryCodeLanguage = kept.language
+        }
+        sqlServer.textLayout = .commas
+        sqlServer.copiesHeaders = true
+        sqlServer.showsCompletionTime = false
+        await setScript(console, SampleSQLServerConsole.twoResultsSQL)
+        await run(console) { $0.runAll() }
+        let grid = console.results.first?.grid
+        grid?.select(rows: IndexSet(integersIn: 0..<(grid?.rows.count ?? 0)))
+        let copied = grid?.copyText() ?? ""
+        check("sqlserver console: a run follows Settings: text results separated by commas, rows copied with their column names, no completion time",
+              console.transcriptText.contains("Name,Price") && copied.hasPrefix("Name\tPrice") && !console.messages.contains { $0.kind == .completion }, copied)
+        console.setQueryCodeLanguage(SQLServerQueryCode.Language.go.rawValue)
+        check("sqlserver console: the language Query Code was shown in is kept in Settings for new consoles", sqlServer.queryCodeLanguage == .go)
+
+        // More parameters than SQL Server takes in one request: asked first.
+        var asked = ""
+        console.confirmPrompt = { title, _, _ in
+            asked = title
+            return false
+        }
+        await setScript(console, "SELECT " + (1...2_101).map { "@p\($0)" }.joined(separator: ", "))
+        SampleSQLServer.recorder.clear()
+        await run(console) { $0.runAll() }
+        let session = console.processID
+        check("sqlserver console: a batch with more than 2,100 parameters asks first, and doesn't run when told not to",
+              asked == "A batch uses 2,101 parameters" && !SampleSQLServer.recorder.requests.contains { $0.processID == session }, asked)
+        console.confirmPrompt = { _, _, _ in false }
+        await setScript(console, "SELECT 1")
     }
 
     // MARK: Execute Procedure
