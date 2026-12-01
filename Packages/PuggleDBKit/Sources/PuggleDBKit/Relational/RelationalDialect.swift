@@ -579,8 +579,22 @@ public protocol RelationalScripting: Sendable {
     func scriptObjects(_ targets: [RelationalDefinitionTarget], options: RelationalScriptOptions, session: any RelationalSession,
                        progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> String
 
+    /// The same script, handed to `write` a piece at a time as it’s written, so a big one (a dump with rows) never sits
+    /// in memory whole. The pieces, joined in order, are what `scriptObjects` returns. A default implementation hands
+    /// over `scriptObjects`’s script at once.
+    func scriptObjects(_ targets: [RelationalDefinitionTarget], options: RelationalScriptOptions, session: any RelationalSession,
+                       progress: @escaping @Sendable (TransferProgress) -> Void, write: @escaping @Sendable (String) async throws -> Void) async throws
+
     /// What a target uses and what uses it.
     func dependencies(of target: RelationalDefinitionTarget, session: any RelationalSession) async throws -> RelationalDependencies
+}
+
+extension RelationalScripting {
+    public func scriptObjects(_ targets: [RelationalDefinitionTarget], options: RelationalScriptOptions, session: any RelationalSession,
+                              progress: @escaping @Sendable (TransferProgress) -> Void, write: @escaping @Sendable (String) async throws -> Void) async throws {
+        let script = try await scriptObjects(targets, options: options, session: session, progress: progress)
+        if !script.isEmpty { try await write(script) }
+    }
 }
 
 // MARK: The dialect
