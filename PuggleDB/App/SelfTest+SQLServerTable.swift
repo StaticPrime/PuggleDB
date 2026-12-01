@@ -11,7 +11,7 @@ extension SelfTest {
     // MARK: Helpers
 
     /// Waits for a table tab to read its structure and a page (or fail).
-    private static func tableLoaded(_ table: RelationalTableModel, seconds: Double = 15) async -> Bool {
+    private static func tableLoaded(_ table: RelationalTableModel, seconds: Double = 30) async -> Bool {
         _ = await waitFor(seconds) { (table.details != nil && table.ranQuery != nil && !table.isRunning) || table.runError != nil }
         return table.details != nil && table.ranQuery != nil && table.runError == nil
     }
@@ -22,8 +22,8 @@ extension SelfTest {
         table.orderBy = orderBy
         table.readBarIntoBuilder()
         table.run()
-        // The page starts at once; the wait is for it to end.
-        _ = await waitFor(10) { !table.isRunning }
+        // The page starts at once; the wait is for that page, however busy the Mac is.
+        _ = await waitFor(30) { !table.isRunning && table.ranQuery?.whereClause == condition && table.ranQuery?.orderBy == orderBy }
     }
 
     /// A menu item's enabled state and title as the window gives them.
@@ -90,31 +90,31 @@ extension SelfTest {
 
         // MARK: Paging and counting
         customers.setPageSize(2)
-        _ = await waitFor { !customers.isRunning && customers.pagination.pageSize == 2 && customers.grid.rows.count == 2 }
+        _ = await waitFor(30) { !customers.isRunning && customers.pagination.pageSize == 2 && customers.grid.rows.count == 2 }
         check("sqlserver table: a smaller page keeps the count the last page gave", customers.readout == "1–2 of 5", customers.readout)
         customers.refresh()
-        _ = await waitFor { !customers.isRunning && customers.exactTotal == nil }
+        _ = await waitFor(30) { !customers.isRunning && customers.exactTotal == nil }
         check("sqlserver table: read again, a full page shows the server's estimate of the rows",
               grid.rows.count == 2 && customers.readout == "1–2 of ~1,204", customers.readout)
         recorder.clear()
         customers.nextPage()
-        _ = await waitFor { !customers.isRunning && customers.pagination.pageIndex == 1 }
+        _ = await waitFor(30) { !customers.isRunning && customers.pagination.pageIndex == 1 }
         check("sqlserver table: the next page shows the rows after it",
               grid.value(row: 0, column: id) == "3" && customers.readout == "3–4 of ~1,204"
                   && recorder.sentSQL.contains { $0.hasSuffix("OFFSET 2 ROWS FETCH NEXT 2 ROWS ONLY") }, customers.readout)
         customers.lastPage()
-        _ = await waitFor(10) { !customers.isRunning && !customers.isCounting && customers.pagination.pageIndex == 2 }
+        _ = await waitFor(30) { !customers.isRunning && !customers.isCounting && customers.pagination.pageIndex == 2 }
         check("sqlserver table: Last Page counts the rows first, then shows the last of them",
               customers.exactTotal == 5 && customers.readout == "5–5 of 5" && !customers.canGoToNext
                   && recorder.sentSQL.contains("SELECT COUNT_BIG(*) AS [count] FROM [dbo].[Customers]"), customers.readout)
         customers.firstPage()
-        _ = await waitFor { !customers.isRunning && customers.pagination.pageIndex == 0 }
+        _ = await waitFor(30) { !customers.isRunning && customers.pagination.pageIndex == 0 }
         check("sqlserver table: First Page goes back to the start", grid.value(row: 0, column: id) == "1")
         workspace.selectedTabID = workspace.tab(of: customers)?.id
         check("sqlserver table: Page Size ▸ checks the page's size", tableMenuItem(#selector(RelationalWindowController.setPageSize(_:)), tag: 2, in: controller).on
               && !tableMenuItem(#selector(RelationalWindowController.setPageSize(_:)), tag: 50, in: controller).on)
         customers.setPageSize(50)
-        _ = await waitFor { !customers.isRunning && customers.grid.rows.count == 5 }
+        _ = await waitFor(30) { !customers.isRunning && customers.grid.rows.count == 5 }
 
         // MARK: Filtering
         recorder.clear()
@@ -153,23 +153,23 @@ extension SelfTest {
         // MARK: Sorting by a header
         await runTable(customers)
         grid.controller.sort(RelationalGridSortRequest(column: name, ascending: nil, adding: false))
-        _ = await waitFor { !customers.isRunning && customers.ranQuery?.orderBy == "Name" }
+        _ = await waitFor(30) { !customers.isRunning && customers.ranQuery?.orderBy == "Name" }
         var names = grid.rows.compactMap { $0.value(name) }
         check("sqlserver table: clicking a header sorts by its column, writing the ORDER BY",
               customers.orderBy == "Name" && names == names.sorted { $0.caseInsensitiveCompare($1) == .orderedAscending }
                   && grid.sortIndicators == [RelationalGridSort(column: "Name", ascending: true)] && customers.builder.sort.map(\.column) == ["Name"],
               customers.orderBy)
         grid.controller.sort(RelationalGridSortRequest(column: name, ascending: nil, adding: false))
-        _ = await waitFor { !customers.isRunning && customers.ranQuery?.orderBy == "Name DESC" }
+        _ = await waitFor(30) { !customers.isRunning && customers.ranQuery?.orderBy == "Name DESC" }
         names = grid.rows.compactMap { $0.value(name) }
         check("sqlserver table: clicking it again sorts the other way",
               customers.orderBy == "Name DESC" && names == names.sorted { $0.caseInsensitiveCompare($1) == .orderedDescending }, customers.orderBy)
         grid.controller.sort(RelationalGridSortRequest(column: city, ascending: nil, adding: true))
-        _ = await waitFor { !customers.isRunning && customers.ranQuery?.orderBy == "Name DESC, City" }
+        _ = await waitFor(30) { !customers.isRunning && customers.ranQuery?.orderBy == "Name DESC, City" }
         check("sqlserver table: ⇧-clicking another header sorts by it next",
               customers.orderBy == "Name DESC, City" && grid.sortIndicators.map(\.column) == ["Name", "City"], customers.orderBy)
         customers.reverseSort()
-        _ = await waitFor { !customers.isRunning && customers.ranQuery?.orderBy == "Name, City DESC" }
+        _ = await waitFor(30) { !customers.isRunning && customers.ranQuery?.orderBy == "Name, City DESC" }
         check("sqlserver table: Reverse Sort turns every sort column around", customers.orderBy == "Name, City DESC", customers.orderBy)
 
         // MARK: The keyboard
@@ -233,10 +233,10 @@ extension SelfTest {
         check("sqlserver table: Revert drops the changes that weren't submitted", !customers.hasChanges && grid.value(row: 2, column: email) == nil)
         grid.setValue("Self-test: undo me", row: 0, column: city)
         // The undo group closes at the end of the run loop's turn.
-        try? await Task.sleep(for: .milliseconds(60))
+        _ = await waitFor(3) { (window.undoManager?.groupingLevel ?? 0) == 0 }
         window.undoManager?.undo()
         check("sqlserver table: Undo puts an edited cell back", grid.value(row: 0, column: city) == "Portland" && !customers.hasChanges)
-        try? await Task.sleep(for: .milliseconds(60))
+        _ = await waitFor(3) { (window.undoManager?.groupingLevel ?? 0) == 0 }
         window.undoManager?.redo()
         check("sqlserver table: …and Redo changes it again", grid.value(row: 0, column: city) == "Self-test: undo me" && customers.hasChanges)
         customers.revert()
@@ -259,7 +259,7 @@ extension SelfTest {
         customers.revert()
         grid.select(rows: [0], column: city)
         controller.filterBySelectedValue(nil)
-        _ = await waitFor { !customers.isRunning && customers.ranQuery?.whereClause == "City = N'Portland'" }
+        _ = await waitFor(30) { !customers.isRunning && customers.ranQuery?.whereClause == "City = N'Portland'" }
         check("sqlserver table: Filter by Selected Value makes the WHERE from the cell, as T-SQL writes it",
               customers.whereClause == "City = N'Portland'" && grid.rows.count == 1, customers.whereClause)
         controller.clearQuery(nil)
@@ -358,7 +358,7 @@ extension SelfTest {
         orders.goToReferencedRow()
         let referenced = workspace.selectedTab?.table
         if let referenced { referenced.startIfNeeded() }
-        _ = await waitFor(10) { referenced.map { $0.ranQuery != nil && !$0.isRunning } ?? false }
+        _ = await waitFor(30) { referenced.map { $0.ranQuery != nil && !$0.isRunning } ?? false }
         check("sqlserver table: Go to Referenced Row opens the referenced table filtered to that row, in a tab of its own",
               referenced?.object.name == "Customers" && referenced?.whereClause == "CustomerID = 1" && referenced?.grid.rows.count == 1
                   && referenced?.tabIdentity == nil && referenced !== customers, referenced?.whereClause ?? "no tab")
@@ -373,7 +373,7 @@ extension SelfTest {
                 referenced.openReferencingRows(fromOrders.reference)
                 let referencing = workspace.selectedTab?.table
                 referencing?.startIfNeeded()
-                _ = await waitFor(10) { referencing.map { $0.ranQuery != nil && !$0.isRunning } ?? false }
+                _ = await waitFor(30) { referencing.map { $0.ranQuery != nil && !$0.isRunning } ?? false }
                 let ids = referencing?.grid.rows.compactMap { $0.value(referencing?.grid.columnIndex(named: "CustomerID") ?? 0) } ?? []
                 check("sqlserver table: …and opens the rows that point at it", referencing?.object.name == "Orders" && ids == ["1", "1"]
                       && referencing?.exactTotal == 2, "\(ids)")
@@ -441,7 +441,7 @@ extension SelfTest {
         orders.drop([.column(RelationalColumnDrag(column: "Name", table: ref("dbo", "Customers")))], on: .end(group: orders.builder.root.id))
         check("sqlserver table: a column from another table isn't taken", orders.builder.root.items.count == conditionsBefore && orders.builderNote != nil)
         orders.run()
-        _ = await waitFor { !orders.isRunning }
+        _ = await waitFor(30) { !orders.isRunning }
         check("sqlserver table: the builder's columns are the page's, with the key that finds the rows",
               ordersGrid.columns.map(\.name) == ["OrderedAt", "OrderID"] && orders.editing == .full, ordersGrid.columns.map(\.name).joined(separator: ", "))
         orders.editBuilder { builder in
@@ -456,7 +456,7 @@ extension SelfTest {
             orders.editBuilder { $0.updateColumn(newColumn.id) { $0.column = "Status" } }
         }
         orders.run()
-        _ = await waitFor { !orders.isRunning }
+        _ = await waitFor(30) { !orders.isRunning }
         check("sqlserver table: a sort row or column added empty takes the column chosen for it",
               orders.orderBy == "CustomerID, OrderedAt DESC" && ordersGrid.columns.map(\.name) == ["OrderedAt", "Status", "OrderID"],
               orders.orderBy + " / " + ordersGrid.columns.map(\.name).joined(separator: ", "))
@@ -502,7 +502,7 @@ extension SelfTest {
               && view.editing.reason?.contains("Views") == true, "\(view.editing)")
         let history = workspace.openTable(ref("sales", "InvoicesHistory"), in: connection)
         history.startIfNeeded()
-        _ = await waitFor(10) { history.details != nil }
+        _ = await waitFor(30) { history.details != nil }
         check("sqlserver table: a temporal table's history is the server's to write", !history.editing.allowsChanges
               && history.editing.reason?.contains("history") == true, "\(history.editing)")
         let prices = workspace.openTable(SampleSQLServerTable.ref("Prices"), in: connection)
@@ -540,7 +540,7 @@ extension SelfTest {
                   visits.notice?.text ?? "")
             visits.editBuilder { $0.columns = [RelationalSelectColumn(column: "Visitor")] }
             visits.run()
-            _ = await waitFor { !visits.isRunning }
+            _ = await waitFor(30) { !visits.isRunning }
             let insertOnly = if case .insertOnly = visits.editing { true } else { false }
             check("sqlserver table: …unless the page shows only some of its columns: rows can then only be added",
                   insertOnly && !visitGrid.allowsDeletingRows && visitGrid.columns.map(\.name) == ["Visitor"], "\(visits.editing)")
@@ -554,7 +554,7 @@ extension SelfTest {
         try? await app.library.save(production, secrets: nil)
         let readOnlyOpen = workspace.connect(readOnly)
         let productionOpen = workspace.connect(production)
-        _ = await waitFor(10) { readOnlyOpen.session != nil && productionOpen.session != nil }
+        _ = await waitFor(30) { readOnlyOpen.session != nil && productionOpen.session != nil }
         let locked = workspace.openTable(ref("dbo", "Products"), in: readOnlyOpen)
         locked.startIfNeeded()
         _ = await tableLoaded(locked)
@@ -676,19 +676,19 @@ extension SelfTest {
               grid.columns[id].isPrimaryKey && !grid.columns[id].isEditable && !grid.columns[label].isEditable && grid.columns[weight].isEditable
                   && grid.columns[owner].foreignKey?.table.name == "puggledb_t_owners" && pets.editing == .full, "\(pets.editing)")
         pets.setPageSize(2)
-        _ = await waitFor(10) { !pets.isRunning && pets.pagination.pageSize == 2 }
+        _ = await waitFor(30) { !pets.isRunning && pets.pagination.pageSize == 2 }
         pets.refresh()
-        _ = await waitFor(10) { !pets.isRunning && pets.exactTotal == nil }
+        _ = await waitFor(30) { !pets.isRunning && pets.exactTotal == nil }
         pets.nextPage()
-        _ = await waitFor(10) { !pets.isRunning && pets.pagination.pageIndex == 1 }
+        _ = await waitFor(30) { !pets.isRunning && pets.pagination.pageIndex == 1 }
         check("sqlserver table: the next page shows the rows after it, in key order", grid.value(row: 0, column: id) == "3" && grid.rows.count == 2,
               pets.runError ?? pets.readout)
         pets.lastPage()
-        _ = await waitFor(15) { !pets.isRunning && !pets.isCounting && pets.exactTotal != nil }
+        _ = await waitFor(30) { !pets.isRunning && !pets.isCounting && pets.exactTotal != nil }
         check("sqlserver table: Last Page counts the rows on the server", pets.exactTotal == 4 && pets.readout == "3–4 of 4" && !pets.canGoToNext,
               pets.notice?.text ?? pets.readout)
         pets.setPageSize(50)
-        _ = await waitFor(10) { !pets.isRunning && pets.grid.rows.count == 4 }
+        _ = await waitFor(30) { !pets.isRunning && pets.grid.rows.count == 4 }
 
         // MARK: Filters, sorts and the builder, run by the server
         await runTable(pets, where: "Name LIKE N'B%'")
@@ -696,7 +696,7 @@ extension SelfTest {
               && pets.readout == "1–2 of 2", pets.runError ?? pets.readout)
         await runTable(pets)
         grid.controller.sort(RelationalGridSortRequest(column: name, ascending: false, adding: false))
-        _ = await waitFor(10) { !pets.isRunning && pets.ranQuery?.orderBy == "Name DESC" }
+        _ = await waitFor(30) { !pets.isRunning && pets.ranQuery?.orderBy == "Name DESC" }
         check("sqlserver table: the server sorts by a header's column", grid.rows.compactMap { $0.value(name) } == ["Waffle", "Noodle", "Biscuit", "Bao"],
               pets.runError ?? pets.orderBy)
         pets.clearFilter()
@@ -705,7 +705,7 @@ extension SelfTest {
             builder.add(RelationalCondition(column: "Name", op: .contains, values: ["o"]))
         }
         pets.run()
-        _ = await waitFor(10) { !pets.isRunning }
+        _ = await waitFor(30) { !pets.isRunning }
         check("sqlserver table: the builder's conditions run on the server", grid.rows.compactMap { $0.value(name) } == ["Noodle"],
               pets.runError ?? pets.whereClause)
         let querySQL = pets.querySQL.map { String($0.dropLast()) } ?? ""
@@ -800,7 +800,7 @@ extension SelfTest {
             pets.goToReferencedRow()
             let referenced = workspace.selectedTab?.table
             referenced?.startIfNeeded()
-            _ = await waitFor(15) { referenced.map { $0.ranQuery != nil && !$0.isRunning } ?? false }
+            _ = await waitFor(30) { referenced.map { $0.ranQuery != nil && !$0.isRunning } ?? false }
             check("sqlserver table: Go to Referenced Row opens the owner's row", referenced?.object.name == "puggledb_t_owners" && referenced?.grid.rows.count == 1,
                   referenced?.runError ?? referenced?.whereClause ?? "no tab")
             referenced?.grid.select(rows: [0])
@@ -808,7 +808,7 @@ extension SelfTest {
                 referenced.openReferencingRows(reference.reference)
                 let referencing = workspace.selectedTab?.table
                 referencing?.startIfNeeded()
-                _ = await waitFor(15) { referencing.map { $0.ranQuery != nil && !$0.isRunning } ?? false }
+                _ = await waitFor(30) { referencing.map { $0.ranQuery != nil && !$0.isRunning } ?? false }
                 check("sqlserver table: Rows Referencing This opens the owner's pets", referencing?.object.name == "puggledb_t_pets"
                       && referencing?.exactTotal == 2, referencing?.runError ?? "\(referencing?.exactTotal ?? -1)")
             }
