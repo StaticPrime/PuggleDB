@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import os
 import PuggleDBKit
 import SwiftUI
 
@@ -29,6 +30,8 @@ extension SelfTest {
         await checkSQLServerConnectTest(app: app)
         await checkSQLServerConnectManager(app: app, over: window)
         await checkSQLServerConnectSignIn(app: app)
+        await checkSQLServerConnectSignInSettings(app: app)
+        await checkSQLServerConnectPasswordChange(app: app, controller: controller, connection: connection)
         checkSQLServerConnectErrors()
         checkSQLServerConnectSettings()
     }
@@ -430,6 +433,109 @@ extension SelfTest {
         SQLServerSignInScreens.closeDeviceCode()
     }
 
+    // MARK: Windows and Entra settings
+
+    /// The Kerberos service principal name, named instances through SSH, a pasted token handed to the client, signing
+    /// out, and Connection ▸ Sign Out of Microsoft Entra ID.
+    private static func checkSQLServerConnectSignInSettings(app: AppModel) async {
+        let spn = "MSSQLSvc/listener.pugshop.example:1433"
+        let profile = SQLServerProfile(name: "Self-Test", host: "sql01.pugshop.example", authentication: .kerberos(principal: nil),
+                                       extraParameters: ["Server SPN": spn, "Workstation ID": "PUG-MAC"])
+        let draft = SQLServerConnectionDraft(saved: SavedConnection(sqlServer: profile))
+        let made = draft.makeProfile()
+        var typed = draft
+        typed.parameters.append(ParameterRow(key: "ServerSPN", value: "MSSQLSvc/other"))
+        let typedProblem = SQLServerConnectionEditorState(app: app, draft: typed, isNew: true).validation(connecting: false)
+        check("sqlserver connect: Kerberos's service principal name has a field of its own, kept as the ServerSPN keyword",
+              draft.serverSPN == spn && !draft.parameters.contains { $0.key == "Server SPN" } && made.extraParameters["ServerSPN"] == spn
+                  && made.extraParameters["Server SPN"] == nil && made.extraParameters["Workstation ID"] == "PUG-MAC"
+                  && typedProblem?.message == "ServerSPN has a setting of its own, on the Authentication tab: set it there instead."
+                  && typedProblem?.tab == .authentication, "\(made.extraParameters) \(typedProblem?.message ?? "none")")
+
+        var tunneled = SQLServerConnectionDraft()
+        tunneled.user = "pug"
+        tunneled.instance = "SQLEXPRESS"
+        tunneled.profile.transport = .ssh
+        tunneled.profile.ssh = SSHSettings(host: "bastion.pugshop.example", username: "deploy")
+        let viaTunnel = SQLServerConnectionEditorState(app: app, draft: tunneled, isNew: true).validation(connecting: false)
+        tunneled.port = "1500"
+        let withPort = SQLServerConnectionEditorState(app: app, draft: tunneled, isNew: true).validation(connecting: false)
+        check("sqlserver connect: a named instance through an SSH tunnel or a proxy needs its port, as the SQL Server Browser can't be reached",
+              viaTunnel?.message.hasPrefix("A named instance is found through the SQL Server Browser") == true && viaTunnel?.tab == .server && withPort == nil,
+              viaTunnel?.message ?? "none")
+
+        var tokenDraft = SQLServerConnectionDraft(kind: .azureSQL)
+        tokenDraft.profile.name = "Self-Test Connect Pasted Token"
+        tokenDraft.profile.host = "pugshop.database.windows.net"
+        SQLServerConnectSamples.fill(&tokenDraft, signingInWith: .entraAccessToken)
+        let tokenEditor = SQLServerConnectionEditorState(app: app, draft: tokenDraft, isNew: true)
+        let saved = await tokenEditor.save(connecting: true)
+        let handed = saved.map { SQLServerEntraTokens.hasPastedToken(for: $0.id) } ?? false
+        tokenEditor.signOutOfEntra()
+        let forgotten = saved.map { !SQLServerEntraTokens.hasPastedToken(for: $0.id) && SQLServerAccessTokens.token(for: $0.id) == nil } ?? false
+        check("sqlserver connect: a pasted token goes to the client for the connection's sign-in, and Sign Out forgets it",
+              handed && forgotten && tokenEditor.draft.accessToken.isEmpty && !tokenEditor.hasChanges, tokenEditor.problem ?? "")
+        if let saved { await app.library.delete([saved.id]) }
+
+        let other = SQLServerProfile.ID(UUID())
+        SQLServerAccessTokens.set(SQLServerConnectSamples.accessToken(), for: other)
+        let item = SQLServerWindowController.connectMenuItems.first?.item
+        let window = app.sqlServerWindows.first
+        let canSignOut = window?.canPerformConnectCommand(#selector(SQLServerWindowController.signOutOfMicrosoftEntraID(_:)))
+        SQLServerAccessTokens.signOutAll()
+        check("sqlserver connect: Connection ▸ Sign Out of Microsoft Entra ID is a SQL Server window's, and forgets every token",
+              item?.title == "Sign Out of Microsoft Entra ID" && SQLServerWindowController.connectMenuItems.first?.menu == .connection
+                  && item?.keyEquivalent.isEmpty == true && canSignOut == true && window?.canPerformConnectCommand(#selector(NSResponder.selectAll(_:))) == nil
+                  && !SQLServerEntraTokens.hasPastedToken(for: other) && MenuBuilder.owners(of: #selector(SQLServerWindowController.signOutOfMicrosoftEntraID(_:))) == [.sqlServer],
+              "\(String(describing: canSignOut))")
+    }
+
+    // MARK: Expired passwords
+
+    /// Test Connection's Change Password… and a window's connection asking for a new password, against a made-up
+    /// server whose login's password has expired; the new password goes to the keychain.
+    private static func checkSQLServerConnectPasswordChange(app: AppModel, controller: SQLServerWindowController, connection: RelationalOpenConnection) async {
+        let expired = SelfTestExpiredPasswordConnector()
+        let saved = SampleSQLServer.connection("Self-Test Connect Expired Password", color: .red)
+        try? await app.library.save(saved, secrets: ConnectionSecrets(password: "pug-old"))
+        let editor = SQLServerConnectionEditorState(app: app, draft: SQLServerConnectionDraft(saved: saved), isNew: false, connector: expired)
+        _ = await waitFor { editor.draft.password == "pug-old" }
+        editor.test()
+        _ = await waitFor(10) { !editor.isTesting }
+        let asked = editor.passwordChange
+        check("sqlserver connect: Test Connection says when the login's password has expired, and offers to change it",
+              asked?.hasExpired == true && editor.testFailure == asked?.errorDescription, editor.testFailure ?? "none")
+        await editor.changePassword(to: "pug-new-pass")
+        _ = await waitFor(10) { !editor.isTesting }
+        let kept = try? await app.library.secrets(for: saved.id)
+        check("sqlserver connect: Change Password… signs in with the new password, keeps it in the keychain at once, and tests again",
+              expired.changedTo == ["pug-new-pass"] && editor.draft.password == "pug-new-pass" && kept?.password == "pug-new-pass"
+                  && editor.testResult != nil && editor.passwordChange == nil && !editor.hasChanges, editor.testFailure ?? "\(expired.changedTo)")
+        editor.close()
+
+        let windowExpired = SelfTestExpiredPasswordConnector()
+        let windowSaved = SampleSQLServer.connection("Self-Test Connect Expired Window", color: .red)
+        try? await app.library.save(windowSaved, secrets: ConnectionSecrets(password: "pug-old"))
+        let workspace = controller.workspace
+        let open = workspace.connect(windowSaved, using: SQLServerPasswordChangingConnector(base: windowExpired))
+        _ = await waitFor { SQLServerPasswordChange.question != nil }
+        let question = SQLServerPasswordChange.question
+        question?.newPassword = "pug-window-pass"
+        question?.confirmation = "pug-different"
+        let mismatch = question?.problem
+        question?.confirmation = "pug-window-pass"
+        question?.finish(question?.newPassword)
+        let connected = await waitFor(10) { open.session != nil }
+        let windowKept = try? await app.library.secrets(for: windowSaved.id)
+        check("sqlserver connect: a window's connection asks for a new password when the login's has expired, then signs in and keeps it",
+              question?.connectionName == "Self-Test Connect Expired Window" && mismatch == "The two passwords aren’t the same." && connected
+                  && windowExpired.changedTo == ["pug-window-pass"] && windowKept?.password == "pug-window-pass" && SQLServerPasswordChange.question == nil,
+              "\(open.state)")
+        workspace.disconnect(windowSaved.id)
+        workspace.treeSelection = .connection(connection.id)
+        await app.library.delete([saved.id, windowSaved.id])
+    }
+
     // MARK: Entra's errors
 
     private static func checkSQLServerConnectErrors() {
@@ -529,6 +635,42 @@ extension SelfTest {
 /// The pages a self-test's sign-ins would have opened in the browser.
 private final class SelfTestOpenedPages {
     var urls: [URL] = []
+}
+
+/// A made-up server whose login's password has expired: signing in throws `SQLServerPasswordChangeRequired` until the
+/// password is changed, and then takes only the new one; the sessions are the sample server's.
+nonisolated private final class SelfTestExpiredPasswordConnector: RelationalConnecting, SQLServerPasswordChanging {
+    private let changes = OSAllocatedUnfairLock(initialState: [String]())
+
+    /// The new passwords sign-ins changed to, in order.
+    var changedTo: [String] { changes.withLock { $0 } }
+
+    func test(_ saved: SavedConnection, secrets: ConnectionSecrets, progress: @escaping @Sendable (ConnectionTestStep) -> Void) async throws
+        -> RelationalTestResult {
+        try checkPassword(secrets)
+        return try await SampleSQLServer.connector.test(saved, secrets: secrets, progress: progress)
+    }
+
+    func connect(_ saved: SavedConnection, secrets: ConnectionSecrets) async throws -> any RelationalSession {
+        try checkPassword(secrets)
+        return try await SampleSQLServer.connector.connect(saved, secrets: secrets)
+    }
+
+    func connect(_ profile: SQLServerProfile, secrets: ConnectionSecrets, changingPasswordTo newPassword: String) async throws -> any SQLServerSession {
+        changes.withLock { $0.append(newPassword) }
+        guard let session = try await SampleSQLServer.connector.connect(SavedConnection(sqlServer: profile), secrets: secrets) as? any SQLServerSession else {
+            throw DatabaseError.configuration(message: "The sample server didn’t answer as SQL Server.")
+        }
+        return session
+    }
+
+    /// Refuses the expired password: anything but the last new one.
+    private func checkPassword(_ secrets: ConnectionSecrets) throws {
+        let current = changes.withLock { $0.last }
+        guard let current, secrets.password == current else {
+            throw SQLServerPasswordChangeRequired(user: "pug", server: "localhost:1433", hasExpired: true)
+        }
+    }
 }
 
 /// A connector that signs in as the client's Microsoft Entra ID sign-ins do, through the app's hooks (the device code
