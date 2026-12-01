@@ -156,8 +156,8 @@ extension SelfTest {
         window.runQuery(nil)
         check("sqlserver window: …and runs it", tool.runs == 1)
         workspace.selectedTabID = workspace.tab(of: table)?.id
-        check("sqlserver window: a command the selected tab's area hasn't built yet is disabled",
-              !isEnabled(#selector(RelationalWindowController.runQuery(_:)), in: nsWindow))
+        check("sqlserver window: a shared command the selected tab's area doesn't answer is disabled",
+              !isEnabled(#selector(RelationalWindowController.runScript(_:)), in: nsWindow))
         check("sqlserver window: a SQL Server window answers the shared commands and its own",
               isEnabled(#selector(RelationalWindowController.closeTab(_:)), in: nsWindow)
                   && isEnabled(#selector(DatabaseWindowController.showConnectionManager(_:)), in: nsWindow)
