@@ -429,7 +429,7 @@ private struct RelationalBatchRow: View {
                 if let error = entry.error {
                     Text(error).font(.db(11.5)).foregroundStyle(Theme.danger).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text(entry.summary).font(.code(11.5))
+                    Text(entry.summary.prefix(1).uppercased() + entry.summary.dropFirst()).font(.code(11.5))
                 }
                 if entry.repetition > 1 {
                     Text("Run \(entry.repetition.formatted()) of the batch").font(.db(10.5)).foregroundStyle(Theme.textTertiary)

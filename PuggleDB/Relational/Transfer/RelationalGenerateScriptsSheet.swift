@@ -908,10 +908,11 @@ private struct RelationalGenerateScriptsView: View {
 
     private var summary: String {
         let what = state.scope == .database ? "The whole of \(state.database) (\(chosenCount))" : "\(chosenCount) of \(state.database)"
+        let one = state.targets.count == 1
         let holds = switch state.options.data {
-        case .none: "their definitions"
-        case .schemaAndData: "their definitions and rows"
-        case .dataOnly: "their rows"
+        case .none: one ? "its definition" : "their definitions"
+        case .schemaAndData: one ? "its definition and rows" : "their definitions and rows"
+        case .dataOnly: one ? "its rows" : "their rows"
         }
         let preset = state.savedPreset.map { ", as “\($0.name)” has it" } ?? ""
         let version = state.options.targetVersion.flatMap(state.choices.versionName).map { ", for \($0)" } ?? ""
@@ -956,8 +957,10 @@ private struct RelationalGenerateScriptsView: View {
             switch state.place {
             case .clipboard?: return "The scripts are on the clipboard."
             case .console?: return "The scripts are in a new console."
-            case .folder?: return report.failed > 0 ? "Done, with objects that couldn’t be scripted." : "The scripts are in the folder."
-            case .file?, nil: return "The scripts are in the file."
+            case .folder(let url)?:
+                return report.failed > 0 ? "Done, with objects that couldn’t be scripted." : "The scripts are in “\(url.lastPathComponent)”, a file for each object."
+            case .file(let url)?: return "The scripts are in “\(url.lastPathComponent)”."
+            case nil: return "Done."
             }
         }
     }
