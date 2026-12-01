@@ -26,6 +26,14 @@ public struct SQLServerSignInHooks: Sendable {
 /// `SQLServerAuthentication`, named instances, SSH tunnels and proxies. It’s the app’s `RelationalConnecting` for SQL
 /// Server and Azure SQL Database connections.
 ///
+/// - Sign-ins: SQL Server logins (changing an expired password with `connect(_:secrets:changingPasswordTo:)`), Windows
+///   accounts with NTLMv2, Kerberos with the Mac’s tickets, and Microsoft Entra ID in the browser, with a device code,
+///   as a service principal or with a pasted access token (`SQLServerEntraTokens`). Entra ID’s tokens are kept in
+///   memory for the app’s run.
+/// - Servers: a named instance’s port comes from the SQL Server Browser; MultiSubnetFailover connects to each of the
+///   host’s addresses at once; routing (Azure’s gateway, read-only routing) is followed; a database mirroring partner
+///   is tried when the server can’t be reached; Azure’s transient errors are tried again.
+///
 /// - Encryption follows the profile: Mandatory encrypts everything after PRELOGIN and checks the certificate unless
 ///   the profile trusts it; Optional encrypts whenever the server can, checking the certificate only when the server
 ///   forces encryption (login-only encryption isn’t possible here, so it asks for full encryption instead); Strict
@@ -52,6 +60,13 @@ public struct SQLServerConnector: RelationalConnecting {
     var poolSize = TDSClientSession.poolSize
     var idleLimit = TDSClientSession.idleLimit
     var sweepInterval = TDSClientSession.sweepInterval
+    /// Kerberos, host names, the SQL Server Browser, address lookups and Azure’s retry delays; tests replace them.
+    var services = TDSConnectServices()
+    /// Microsoft Entra ID’s endpoints, its tokens for the run, and how long a browser sign-in may take; tests replace
+    /// them.
+    var entraHTTP: any TDSEntraHTTP = TDSEntraURLSession()
+    var entraTokens = TDSEntraTokenCache.shared
+    var entraBrowserTimeout = Duration.seconds(300)
 
     public init(appVersion: String, sshHostKeys: (any SSHHostKeyVerifier)? = nil, signInHooks: SQLServerSignInHooks = SQLServerSignInHooks()) {
         self.appVersion = appVersion
@@ -81,9 +96,19 @@ public struct SQLServerConnector: RelationalConnecting {
     }
 
     /// A live session. Throws `DatabaseError` with a sentence when the server can’t be reached or refuses the sign-in,
-    /// and the server’s error for anything it refuses later.
+    /// `SQLServerPasswordChangeRequired` for a SQL login whose password has expired or must be changed, and the server’s
+    /// error for anything it refuses later.
     public func connect(_ profile: SQLServerProfile, secrets: ConnectionSecrets) async throws -> any SQLServerSession {
         try await establish(profile, secrets: secrets, steps: StepReporter(nil))
+    }
+
+    /// A live session whose first sign-in changes the SQL Server login’s password from `secrets.password` to
+    /// `newPassword` (for a password that has expired or must be changed, or any time); the session’s later connections
+    /// use the new one. PuggleDB doesn’t save it: the caller keeps it in the keychain. Throws like `connect`, with a
+    /// sentence when the server’s password policy refuses the new password.
+    public func connect(_ profile: SQLServerProfile, secrets: ConnectionSecrets, changingPasswordTo newPassword: String) async throws
+        -> any SQLServerSession {
+        try await establish(profile, secrets: secrets, steps: StepReporter(nil), newPassword: newPassword)
     }
 
     public func test(_ saved: SavedConnection, secrets: ConnectionSecrets, progress: @escaping @Sendable (ConnectionTestStep) -> Void) async throws
@@ -106,7 +131,8 @@ public struct SQLServerConnector: RelationalConnecting {
 
 extension SQLServerConnector {
     /// Opens the tunnel, signs in and reads the server’s facts: Test Connection’s steps up to the database list.
-    func establish(_ profile: SQLServerProfile, secrets: ConnectionSecrets, steps: StepReporter) async throws -> TDSClientSession {
+    func establish(_ profile: SQLServerProfile, secrets: ConnectionSecrets, steps: StepReporter, newPassword: String? = nil) async throws
+        -> TDSClientSession {
         var tunnel: SSHTunnel?
         do {
             if profile.usesSSH, let ssh = profile.ssh {
@@ -119,23 +145,13 @@ extension SQLServerConnector {
             }
             let factory: TDSConnectionFactory
             do {
-                factory = try makeFactory(profile, secrets: secrets, tunnel: tunnel)
+                factory = try makeFactory(profile, secrets: secrets, tunnel: tunnel, newPassword: newPassword)
             } catch {
                 // Settings that can't work fail the connecting step, before anything is sent.
                 steps.running(.connecting, "Connecting to \(profile.serverDescription)…")
                 throw error
             }
-            steps.skipped(.resolving, "Not needed: the connection names its port.")
-            steps.running(.connecting, "Connecting to \(factory.place)…")
-            let user = factory.login.userName
-            let openSteps = TDSOpenSteps(
-                connected: { place, tlsVersion in
-                    steps.succeeded(.connecting, "Connected to \(place)" + (tlsVersion.map { " with \($0)" } ?? " without encryption") + ".")
-                },
-                signingIn: { steps.running(.authenticating, "Signing in as \(user)…") },
-                signedIn: { steps.succeeded(.authenticating, "Signed in as \(user).") }
-            )
-            let first = try await factory.open(database: profile.database.isEmpty ? nil : profile.database, steps: openSteps)
+            let first = try await factory.open(database: profile.database.isEmpty ? nil : profile.database, steps: steps)
             steps.skipped(.discovering, "Not needed: a SQL Server connection works with one server.")
             steps.running(.serverVersion, "Asking for the server’s version…")
             let server: SQLServerServerInfo
@@ -185,36 +201,105 @@ extension SQLServerConnector {
     }
 
     /// Everything a session’s connections are opened with, checked before anything is sent.
-    func makeFactory(_ profile: SQLServerProfile, secrets: ConnectionSecrets, tunnel: SSHTunnel?) throws -> TDSConnectionFactory {
+    func makeFactory(_ profile: SQLServerProfile, secrets: ConnectionSecrets, tunnel: SSHTunnel?, newPassword: String? = nil) throws
+        -> TDSConnectionFactory {
         var host = profile.host.trimmingCharacters(in: .whitespaces)
         if host.lowercased().hasPrefix("tcp:") { host = String(host.dropFirst(4)).trimmingCharacters(in: .whitespaces) }
         guard !host.isEmpty else { throw DatabaseError.configuration(message: "Enter the server’s host name.") }
         let instance = profile.instanceName.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0.trimmingCharacters(in: .whitespaces) }
-        if instance != nil, profile.port == nil {
+        if let instance, profile.port == nil, tunnel != nil || profile.proxy != nil {
             throw DatabaseError.configuration(
-                message: "PuggleDB can’t look up the named instance \(instance ?? "") through the SQL Server Browser yet. Enter the instance’s port instead."
+                message: "Through an SSH tunnel or a proxy, PuggleDB can’t ask the SQL Server Browser which port the instance \(instance) listens on. Enter its port."
             )
         }
-        let port = profile.port ?? SQLServerProfile.defaultPort
-        guard case .sqlLogin(let user) = profile.authentication else {
-            throw DatabaseError.configuration(message: "PuggleDB can’t sign in with \(profile.authentication.displayName) yet. Use a SQL Server login.")
+        let method = try signInMethod(profile, secrets: secrets)
+        if let newPassword {
+            guard method.isSQLLogin else {
+                throw DatabaseError.configuration(message: "Only a SQL Server login’s password can be changed while signing in.")
+            }
+            guard !newPassword.isEmpty else { throw DatabaseError.configuration(message: "Enter the new password.") }
         }
-        let userName = user.trimmingCharacters(in: .whitespaces)
-        guard !userName.isEmpty else { throw DatabaseError.configuration(message: "Enter the login’s user name.") }
+        let partner = try failoverPartner(profile)
         let plan = try TDSTLSPlan(profile: profile)
         let proxy = profile.usesSSH ? nil : try profile.proxy.map { settings throws(DatabaseError) in try ProxyOptions(settings: settings, secrets: secrets) }
         var login = TDSLogin.Request()
         login.hostName = TDSLogin.hostName
-        login.userName = userName
-        login.password = secrets.password ?? ""
         login.applicationName = profile.applicationName.trimmingCharacters(in: .whitespaces).isEmpty ? "PuggleDB" : profile.applicationName
         login.serverName = host + (instance.map { "\\" + $0 } ?? "")
         login.readOnlyIntent = profile.applicationIntent == .readOnly
         login.features = TDSLogin.standardFeatures(readOnlyIntent: login.readOnlyIntent)
         login.packetSize = profile.packetSize ?? 8_000
         return TDSConnectionFactory(
-            profile: profile, host: host, port: port, plan: plan, streams: TDSStreamOpener(proxy: proxy, tunnel: tunnel), login: login,
-            connectTimeout: Self.connectTimeout(profile), commandTimeout: Self.commandTimeout(profile), readOnlyRefusal: profile.isReadOnly ? readOnlyRefusal : nil
+            profile: profile, target: TDSTarget(host: host, port: profile.port, instance: instance), partner: partner, plan: plan,
+            streams: TDSStreamOpener(proxy: proxy, tunnel: tunnel), login: login, method: method, connectTimeout: Self.connectTimeout(profile),
+            commandTimeout: Self.commandTimeout(profile), readOnlyRefusal: profile.isReadOnly ? readOnlyRefusal : nil, services: services,
+            newPassword: newPassword
         )
+    }
+
+    /// How the profile signs in, with its secrets; throws a sentence for settings that can’t work.
+    func signInMethod(_ profile: SQLServerProfile, secrets: ConnectionSecrets) throws -> TDSSignInMethod {
+        func entra(_ flow: TDSEntraSignIn.Flow) throws -> TDSSignInMethod {
+            var signIn = TDSEntraSignIn(flow: flow, connection: profile.id, hooks: signInHooks)
+            signIn.http = entraHTTP
+            signIn.cache = entraTokens
+            signIn.browserTimeout = entraBrowserTimeout
+            if let problem = signIn.problem() { throw DatabaseError.configuration(message: problem) }
+            return .entra(signIn)
+        }
+        switch profile.authentication {
+        case .sqlLogin(let user):
+            let name = user.trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { throw DatabaseError.configuration(message: "Enter the login’s user name.") }
+            return .sqlLogin(user: name, password: secrets.password ?? "")
+        case .windows(let user, let domain):
+            var name = user.trimmingCharacters(in: .whitespaces)
+            var realm = domain.trimmingCharacters(in: .whitespaces)
+            if realm.isEmpty, let slash = name.firstIndex(of: "\\") {
+                realm = String(name[..<slash])
+                name = String(name[name.index(after: slash)...])
+            }
+            guard !name.isEmpty else { throw DatabaseError.configuration(message: "Enter the Windows account’s user name.") }
+            guard let password = secrets.password, !password.isEmpty else {
+                throw DatabaseError.configuration(message: "Enter the Windows account’s password.")
+            }
+            return .ntlm(NTLM.Credentials(user: name, domain: realm, password: password))
+        case .kerberos(let principal):
+            let name = principal?.trimmingCharacters(in: .whitespaces) ?? ""
+            return .kerberos(principal: name.isEmpty ? nil : name)
+        case .entraInteractive(let loginHint):
+            return try entra(.interactive(loginHint: loginHint))
+        case .entraDeviceCode:
+            return try entra(.deviceCode)
+        case .entraServicePrincipal(let clientID, let tenantID):
+            return try entra(.servicePrincipal(clientID: clientID, tenantID: tenantID, secret: secrets.clientSecret ?? ""))
+        case .entraAccessToken:
+            return try entra(.accessToken)
+        }
+    }
+
+    /// The profile’s database mirroring partner, checked against the settings it can’t be used with.
+    func failoverPartner(_ profile: SQLServerProfile) throws -> TDSTarget? {
+        guard let text = profile.failoverPartner?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
+        guard let partner = TDSTarget(server: text) else {
+            throw DatabaseError.configuration(message: "PuggleDB can’t read “\(text)” as a failover partner. Write it as host, host,port or host\\instance.")
+        }
+        if profile.multiSubnetFailover {
+            throw DatabaseError.configuration(
+                message: "A failover partner and MultiSubnetFailover can’t be used together: MultiSubnetFailover is for availability groups, which replace database mirroring. Turn one of them off."
+            )
+        }
+        if profile.applicationIntent == .readOnly {
+            throw DatabaseError.configuration(message: "A failover partner can’t be used with a read-only application intent. Turn one of them off.")
+        }
+        if profile.database.trimmingCharacters(in: .whitespaces).isEmpty {
+            throw DatabaseError.configuration(message: "A failover partner needs the connection’s database: database mirroring fails over one database at a time.")
+        }
+        if partner.port == nil, partner.instance != nil, profile.usesSSH || profile.proxy != nil {
+            throw DatabaseError.configuration(
+                message: "Through an SSH tunnel or a proxy, PuggleDB can’t ask the SQL Server Browser for the failover partner’s port. Enter its port."
+            )
+        }
+        return partner
     }
 }

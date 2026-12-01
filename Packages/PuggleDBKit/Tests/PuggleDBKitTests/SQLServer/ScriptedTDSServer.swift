@@ -10,6 +10,11 @@ import os
 /// bulk loads. Each test scripts the replies to its own SQL with `respond`; the client’s own queries (its SET options,
 /// the server’s facts, the database list) are answered here. Everything the client sends is recorded.
 ///
+/// Sign-ins beyond SQL logins are scripted too: Windows accounts with NTLM (the server checks the NTLMv2 response and its
+/// MIC), Kerberos legs with tokens the test chooses, Microsoft Entra ID’s FEDAUTH with an access token or FEDAUTHINFO
+/// first, routing to another server, refused sign-ins queued by the test, expired passwords and changing them, a
+/// mirroring partner and a named instance.
+///
 /// Connect with `profile()` and `secrets` (Optional encryption, which a server without encryption needs, or Strict).
 /// Result columns are declared by T-SQL type name and their values written from canonical text; types that travel as
 /// text (xml, json, vector, spatial, sql_variant, text and ntext) are written as nvarchar(max).
@@ -31,8 +36,46 @@ final class ScriptedTDSServer: Sendable {
         var collation = SQLServerCollation(lcid: 0x0409, flags: 0x0D, version: 0, sortID: 52)
         /// Refuses every sign-in with this error (18456 by default).
         var loginError: (number: Int, message: String)?
+        /// Refuses the first sign-ins with these errors, one each, then signs in.
+        var loginFailures: [(number: Int, message: String)] = []
+        /// A named instance: PRELOGIN naming another one is told it isn’t this one.
+        var instanceName: String?
+        /// A Windows account that signs in with NTLM; the server checks the NTLMv2 response and its MIC.
+        var windowsAccount: (user: String, domain: String, password: String)?
+        /// Kerberos legs.
+        var kerberos: KerberosScript?
+        /// Microsoft Entra ID.
+        var entra: EntraScript?
+        /// Sends every connection on to this address after LOGINACK (routing ENVCHANGE 20).
+        var routing: (host: String, port: Int)?
+        /// Sends every connection back to this server itself, for a route that never ends.
+        var routesToItself = false
+        /// The password has expired: sign-ins fail with 18487 unless they change it.
+        var passwordExpired = false
+        /// Refuses a new password with this error (18466: not complex enough).
+        var newPasswordError: Int?
+        /// The mirroring partner every login response names (ENVCHANGE 13).
+        var mirroringPartner: String?
         /// Answers every other request.
         var respond: @Sendable (Request) async -> [Reply] = { _ in [] }
+    }
+
+    /// Kerberos as the server plays it: the first token it expects (made from the server’s port, which service
+    /// principal names carry), a token it sends back, and the answer it then waits for (nil: LOGINACK follows its token
+    /// at once).
+    struct KerberosScript: Sendable {
+        var expectedToken: @Sendable (_ port: UInt16) -> [UInt8]
+        var replyToken: [UInt8]?
+        var expectedAnswer: [UInt8]?
+    }
+
+    /// Microsoft Entra ID as the server plays it: where its accounts sign in, the resource, the access tokens it takes,
+    /// and whether PRELOGIN asks for FEDAUTH to be echoed.
+    struct EntraScript: Sendable {
+        var stsURL = "https://login.microsoftonline.com/pugs-tenant"
+        var spn = "https://database.windows.net/"
+        var acceptedTokens: Set<String> = []
+        var requiresEcho = true
     }
 
     /// A request the script answers.
@@ -114,6 +157,17 @@ final class ScriptedTDSServer: Sendable {
         case bulkLoad(rows: [[String?]])
         /// A message the client dropped with IGNORE.
         case ignored
+        /// An SSPI message’s token (NTLM’s AUTHENTICATE, Kerberos’s answer).
+        case sspi([UInt8])
+        /// What the server read in NTLM’s AUTHENTICATE: the service name (MsvAvTargetName), whether it had a MIC and
+        /// channel bindings, and whether the response checked out.
+        case ntlm(targetName: String?, hadMIC: Bool, hadChannelBindings: Bool, verified: Bool)
+        /// FEDAUTHINFO sent, for a sign-in that asked where to sign in.
+        case fedAuthInfo
+        /// A Federated Authentication Token message’s token.
+        case fedAuthToken(String)
+        /// PRELOGIN’s instance name, when it had one.
+        case preloginInstance(String)
     }
 
     /// What a LOGIN7 said.
@@ -128,6 +182,15 @@ final class ScriptedTDSServer: Sendable {
         var readOnlyIntent: Bool
         /// The feature extension IDs asked for.
         var features: [UInt8]
+        /// Windows or Kerberos: SSPI instead of a user name and password.
+        var integratedSecurity = false
+        var sspi: [UInt8] = []
+        /// The new password, when the sign-in changes it.
+        var newPassword: String?
+        /// FEDAUTH’s library (1: an access token, 2: FEDAUTHINFO first), its echo bit and its token.
+        var fedAuthLibrary: UInt8?
+        var fedAuthEcho = false
+        var fedAuthToken: String?
     }
 
     let port: UInt16
@@ -143,6 +206,9 @@ final class ScriptedTDSServer: Sendable {
         var sessions: [Int: ScriptedTDSSession] = [:]
         var nextSessionID = 51
         var isStopped = false
+        var loginFailures: [(number: Int, message: String)] = []
+        /// The login’s password since a sign-in changed it.
+        var changedPassword: String?
     }
 
     private init(listener: NWListener, port: UInt16, settings: Settings, certificatePEM: String?) {
@@ -150,6 +216,19 @@ final class ScriptedTDSServer: Sendable {
         self.port = port
         self.settings = settings
         self.certificatePEM = certificatePEM
+        state.withLock { $0.loginFailures = settings.loginFailures }
+    }
+
+    /// The next queued refusal, if any is left.
+    func nextLoginFailure() -> (number: Int, message: String)? {
+        state.withLock { state in state.loginFailures.isEmpty ? nil : state.loginFailures.removeFirst() }
+    }
+
+    /// The login’s password now: the settings’, or the one a sign-in changed it to.
+    var currentPassword: String? { state.withLock { $0.changedPassword } ?? settings.password }
+
+    func changePassword(to password: String) {
+        state.withLock { $0.changedPassword = password }
     }
 
     /// A server listening on a free port of 127.0.0.1.
@@ -243,6 +322,10 @@ final class ScriptedTDSServer: Sendable {
     var batches: [String] { events.compactMap { if case .batch(let sql) = $0 { sql } else { nil } } }
     /// Every LOGIN7 received.
     var logins: [Login] { events.compactMap { if case .login(let login) = $0 { login } else { nil } } }
+    /// What the server read in each NTLM AUTHENTICATE.
+    var ntlmChecks: [(targetName: String?, hadMIC: Bool, hadChannelBindings: Bool, verified: Bool)] {
+        events.compactMap { if case .ntlm(let name, let mic, let bindings, let verified) = $0 { (name, mic, bindings, verified) } else { nil } }
+    }
     /// Connections open now.
     var openSessions: Int { state.withLock { $0.sessions.count } }
 
@@ -291,6 +374,14 @@ final class ScriptedTDSSession: @unchecked Sendable {
     private var attentionPending = false
     private var interruption: CheckedContinuation<Void, Never>?
     private var messages: AsyncStream<(type: UInt8, status: UInt8, payload: [UInt8])>.Continuation?
+    /// A sign-in waiting for its next leg.
+    private var pending: PendingSignIn?
+
+    private enum PendingSignIn {
+        case ntlm(login: ScriptedTDSServer.Login, negotiate: [UInt8], challenge: [UInt8])
+        case kerberos(login: ScriptedTDSServer.Login, answer: [UInt8])
+        case fedAuth(login: ScriptedTDSServer.Login)
+    }
 
     init(server: ScriptedTDSServer, connection: NWConnection, id: Int) {
         self.server = server
@@ -395,6 +486,8 @@ final class ScriptedTDSSession: @unchecked Sendable {
             case TDSPacketType.sqlBatch.rawValue: await batch(message.payload, reset: message.status & 0x08 != 0)
             case TDSPacketType.rpc.rawValue: await rpc(message.payload, reset: message.status & 0x08 != 0)
             case TDSPacketType.bulkLoad.rawValue: await bulkLoad(message.payload)
+            case TDSPacketType.sspi.rawValue: sspiMessage(message.payload)
+            case TDSPacketType.federatedAuthenticationToken.rawValue: fedAuthTokenMessage(message.payload)
             default: close()
             }
         }
@@ -403,18 +496,25 @@ final class ScriptedTDSSession: @unchecked Sendable {
     private func prelogin(_ payload: [UInt8]) {
         let encryption = (try? TDSPreloginRequestReader.encryption(payload)) ?? 0
         server?.record(.prelogin(encryption: encryption))
+        let instance = TDSPreloginRequestReader.instance(payload)
+        if !instance.isEmpty { server?.record(.preloginInstance(instance)) }
         // Without TLS (unless the connection is strict, already encrypted): NOT_SUP.
+        var options: [(UInt8, [UInt8])] = [(0x00, [16, 0, 0x10, 0x27, 0, 0]), (0x01, [TDSPrelogin.Encryption.notSupported.rawValue])]
+        if !instance.isEmpty {
+            let matches = server?.settings.instanceName.map { $0.caseInsensitiveCompare(instance) == .orderedSame } ?? false
+            options.append((0x02, [matches ? 0 : 1]))
+        }
+        if server?.settings.entra?.requiresEcho == true { options.append((0x06, [1])) }
         var writer = TDSWriter()
-        let version: [UInt8] = [16, 0, 0x10, 0x27, 0, 0]
-        writer.uint8(0x00)
-        writer.uint16BE(11)
-        writer.uint16BE(6)
-        writer.uint8(0x01)
-        writer.uint16BE(17)
-        writer.uint16BE(1)
+        var offset = options.count * 5 + 1
+        for (token, data) in options {
+            writer.uint8(token)
+            writer.uint16BE(UInt16(offset))
+            writer.uint16BE(UInt16(data.count))
+            offset += data.count
+        }
         writer.uint8(0xFF)
-        writer.raw(version)
-        writer.uint8(TDSPrelogin.Encryption.notSupported.rawValue)
+        for (_, data) in options { writer.raw(data) }
         send(writer.bytes)
     }
 
@@ -422,15 +522,96 @@ final class ScriptedTDSSession: @unchecked Sendable {
         guard let server, let login = TDSLoginReader.read(payload) else { return close() }
         server.record(.login(login))
         let settings = server.settings
-        if let refusal = settings.loginError ?? ((login.user != settings.user || (settings.password.map { $0 != login.password } ?? false))
-            ? (18456, "Login failed for user '\(login.user)'.") : nil) {
-            var writer = TDSWriter()
-            writer.raw(message(refusal.message, number: refusal.number, level: 14, state: 1, isError: true))
-            writer.raw(done(status: 0x0002))
-            send(writer.bytes)
-            queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.close() }
-            return
+        if let failure = settings.loginError ?? server.nextLoginFailure() {
+            return refuse(failure.number, failure.message)
         }
+        if login.integratedSecurity {
+            if settings.windowsAccount != nil, login.sspi.starts(with: NTLM.signature) {
+                let challenge = TDSNTLMTests.challenge(flags: 0xE289_8215, timestamp: NTLM.fileTime(Date()))
+                lock.withLock { pending = .ntlm(login: login, negotiate: login.sspi, challenge: challenge) }
+                return send(sspiToken(challenge))
+            }
+            if let kerberos = settings.kerberos, login.sspi == kerberos.expectedToken(server.port) {
+                guard let reply = kerberos.replyToken else { return accept(login) }
+                if let answer = kerberos.expectedAnswer {
+                    lock.withLock { pending = .kerberos(login: login, answer: answer) }
+                    return send(sspiToken(reply))
+                }
+                send(sspiToken(reply))
+                return accept(login)
+            }
+            return refuse(18456, "Login failed for user ''.")
+        }
+        if let library = login.fedAuthLibrary {
+            guard let entra = settings.entra else { return refuse(18456, "Login failed for user '<token-identified principal>'.") }
+            // A FEDAUTH whose echo doesn't match PRELOGIN's FEDAUTHREQUIRED ends the connection (MS-TDS 3.3.5.5).
+            guard login.fedAuthEcho == entra.requiresEcho else { return close() }
+            if library == 2 {
+                lock.withLock { pending = .fedAuth(login: login) }
+                server.record(.fedAuthInfo)
+                return send(fedAuthInfo(entra))
+            }
+            guard let token = login.fedAuthToken, entra.acceptedTokens.contains(token) else {
+                return refuse(18456, "Login failed for user '<token-identified principal>'.")
+            }
+            return accept(login)
+        }
+        guard login.user == settings.user, server.currentPassword.map({ $0 == login.password }) ?? true else {
+            return refuse(18456, "Login failed for user '\(login.user)'.")
+        }
+        if let newPassword = login.newPassword {
+            if let error = settings.newPasswordError {
+                return refuse(error, "Login failed for user '\(login.user)'. Reason: Password change failed.")
+            }
+            server.changePassword(to: newPassword)
+        } else if settings.passwordExpired, server.currentPassword == settings.password {
+            return refuse(18487, "Login failed for user '\(login.user)'. Reason: The password of the account has expired.")
+        }
+        accept(login)
+    }
+
+    /// NTLM’s AUTHENTICATE or Kerberos’s answer.
+    private func sspiMessage(_ payload: [UInt8]) {
+        server?.record(.sspi(payload))
+        let waiting = lock.withLock { () -> PendingSignIn? in
+            defer { pending = nil }
+            return pending
+        }
+        switch waiting {
+        case .ntlm(let login, let negotiate, let challenge)?:
+            guard let account = server?.settings.windowsAccount else { return close() }
+            let check = ScriptedNTLMCheck.verify(payload, negotiate: negotiate, challenge: challenge, account: account)
+            server?.record(.ntlm(targetName: check.targetName, hadMIC: check.hadMIC, hadChannelBindings: check.hadChannelBindings, verified: check.verified))
+            if check.verified { accept(login) } else { refuse(18456, "Login failed for user '\(account.domain)\\\(account.user)'.") }
+        case .kerberos(let login, let answer)?:
+            if payload == answer { accept(login) } else { refuse(18456, "Login failed for user ''.") }
+        default:
+            close()
+        }
+    }
+
+    /// The access token after FEDAUTHINFO.
+    private func fedAuthTokenMessage(_ payload: [UInt8]) {
+        guard payload.count >= 8, case .fedAuth(let login)? = lock.withLock({ pending }) else { return close() }
+        lock.withLock { pending = nil }
+        let length = Int(payload[4]) | Int(payload[5]) << 8 | Int(payload[6]) << 16 | Int(payload[7]) << 24
+        let token = TDSWireText.utf16(payload[8..<min(8 + length, payload.count)])
+        server?.record(.fedAuthToken(token))
+        if server?.settings.entra?.acceptedTokens.contains(token) == true { accept(login) } else { refuse(18456, "Login failed for user '<token-identified principal>'.") }
+    }
+
+    /// Refuses the sign-in with `number` and closes the connection.
+    private func refuse(_ number: Int, _ text: String) {
+        var writer = TDSWriter()
+        writer.raw(message(text, number: number, level: 14, state: 1, isError: true))
+        writer.raw(done(status: 0x0002))
+        send(writer.bytes)
+        queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.close() }
+    }
+
+    /// The login response for an accepted sign-in.
+    private func accept(_ login: ScriptedTDSServer.Login) {
+        guard let settings = server?.settings else { return close() }
         let database = login.database.isEmpty ? settings.defaultDatabase : login.database
         lock.withLock {
             self.database = database
@@ -441,17 +622,74 @@ final class ScriptedTDSSession: @unchecked Sendable {
         writer.raw(message("Changed database context to '\(database)'.", number: 5701, level: 0, state: 2, isError: false))
         writer.raw(collationChange(settings.collation))
         writer.raw(environment(type: 2, new: "us_english", old: ""))
+        if let partner = settings.mirroringPartner { writer.raw(environment(type: 13, new: partner, old: "")) }
         writer.raw(loginAck(version: login.tdsVersion == TDSLogin.tds80 ? TDSLogin.tds80 : TDSLogin.tds74, product: settings.productVersion))
         writer.raw(environment(type: 4, new: String(min(max(login.packetSize, 512), 32_767)), old: "4096"))
-        if login.features.contains(0x0A) {
+        if let routing = settings.routing ?? (settings.routesToItself ? ("127.0.0.1", Int(server?.port ?? 0)) : nil) {
+            writer.raw(routingChange(host: routing.host, port: routing.port))
+        }
+        let acknowledged = login.features.filter { $0 == 0x0A || $0 == 0x02 }
+        if !acknowledged.isEmpty {
             writer.uint8(0xAE)
-            writer.uint8(0x0A)
-            writer.uint32(1)
-            writer.uint8(1)
+            for feature in acknowledged {
+                writer.uint8(feature)
+                if feature == 0x0A {
+                    writer.uint32(1)
+                    writer.uint8(1)
+                } else {
+                    writer.uint32(0)
+                }
+            }
             writer.uint8(0xFF)
         }
         writer.raw(done(status: 0))
         send(writer.bytes)
+    }
+
+    private func sspiToken(_ token: [UInt8]) -> [UInt8] {
+        var writer = TDSWriter()
+        writer.uint8(0xED)
+        writer.uint16(UInt16(token.count))
+        writer.raw(token)
+        return writer.bytes
+    }
+
+    private func fedAuthInfo(_ entra: ScriptedTDSServer.EntraScript) -> [UInt8] {
+        let sts = TDSWireText.utf16Bytes(entra.stsURL)
+        let spn = TDSWireText.utf16Bytes(entra.spn)
+        var body = TDSWriter()
+        body.uint32(2)
+        let dataStart = 4 + 2 * 9
+        body.uint8(0x02)
+        body.uint32(UInt32(spn.count))
+        body.uint32(UInt32(dataStart))
+        body.uint8(0x01)
+        body.uint32(UInt32(sts.count))
+        body.uint32(UInt32(dataStart + spn.count))
+        body.raw(spn)
+        body.raw(sts)
+        var writer = TDSWriter()
+        writer.uint8(0xEE)
+        writer.uint32(UInt32(body.count))
+        writer.raw(body.bytes)
+        return writer.bytes
+    }
+
+    private func routingChange(host: String, port: Int) -> [UInt8] {
+        var value = TDSWriter()
+        value.uint8(0)
+        value.uint16(UInt16(port))
+        value.usVarchar(host)
+        var body = TDSWriter()
+        body.uint8(20)
+        body.uint16(UInt16(value.count))
+        body.raw(value.bytes)
+        body.uint16(0)
+        var writer = TDSWriter()
+        writer.uint8(0xE3)
+        writer.uint16(UInt16(body.count))
+        writer.raw(body.bytes)
+        return writer.bytes
     }
 
     // MARK: Requests
@@ -836,6 +1074,18 @@ enum TDSPreloginRequestReader {
         }
         return 0
     }
+
+    /// The INSTOPT option: the instance’s name, empty when there’s none.
+    static func instance(_ payload: [UInt8]) -> String {
+        var reader = TDSByteReader(payload)
+        while let token = try? reader.uint8(), token != 0xFF {
+            guard let offset = try? Int(reader.uint16BE()), let length = try? Int(reader.uint16BE()) else { return "" }
+            if token == 0x02, offset + length <= payload.count {
+                return String(decoding: payload[offset..<offset + length].prefix { $0 != 0 }, as: UTF8.self)
+            }
+        }
+        return ""
+    }
 }
 
 /// The fields of a LOGIN7 message.
@@ -865,10 +1115,38 @@ enum TDSLoginReader {
                 }
             }
         }
-        return ScriptedTDSServer.Login(
+        var login = ScriptedTDSServer.Login(
             user: text(at: 0x28), password: text(at: 0x2C, obfuscated: true), database: text(at: 0x44), applicationName: text(at: 0x30),
             serverName: text(at: 0x34), packetSize: Int(packetSize), tdsVersion: version, readOnlyIntent: typeFlags & 0x20 != 0, features: features
         )
+        login.integratedSecurity = payload[0x19] & 0x80 != 0
+        let sspiOffset = Int(payload[0x4E]) | Int(payload[0x4F]) << 8
+        let sspiLength = Int(payload[0x50]) | Int(payload[0x51]) << 8
+        if sspiLength > 0, sspiOffset + sspiLength <= payload.count { login.sspi = Array(payload[sspiOffset..<sspiOffset + sspiLength]) }
+        if payload[0x1B] & 0x01 != 0 { login.newPassword = text(at: 0x56, obfuscated: true) }
+        if let fedAuth = featureData(payload, id: 0x02), let options = fedAuth.first {
+            login.fedAuthLibrary = options >> 1
+            login.fedAuthEcho = options & 1 == 1
+            if options >> 1 == 1, fedAuth.count >= 5 {
+                let length = Int(fedAuth[1]) | Int(fedAuth[2]) << 8 | Int(fedAuth[3]) << 16 | Int(fedAuth[4]) << 24
+                login.fedAuthToken = TDSWireText.utf16(fedAuth[5..<min(5 + length, fedAuth.count)])
+            }
+        }
+        return login
+    }
+
+    /// A feature extension’s data, by its ID.
+    static func featureData(_ payload: [UInt8], id: UInt8) -> [UInt8]? {
+        guard payload[0x1B] & 0x10 != 0 else { return nil }
+        let extensionOffset = Int(payload[0x38]) | Int(payload[0x39]) << 8
+        guard extensionOffset + 4 <= payload.count else { return nil }
+        var offset = Int(payload[extensionOffset]) | Int(payload[extensionOffset + 1]) << 8 | Int(payload[extensionOffset + 2]) << 16
+        while offset + 5 <= payload.count, payload[offset] != 0xFF {
+            let length = Int(payload[offset + 1]) | Int(payload[offset + 2]) << 8 | Int(payload[offset + 3]) << 16
+            if payload[offset] == id, offset + 5 + length <= payload.count { return Array(payload[offset + 5..<offset + 5 + length]) }
+            offset += 5 + length
+        }
+        return nil
     }
 }
 
@@ -926,5 +1204,37 @@ extension SQLServerConnector {
         connector.readOnlyRefusal = readOnlyRefusal ?? SQLServerLive.simpleRefusal
         connector.poolSize = 2
         return connector
+    }
+}
+
+/// The server’s side of NTLM, for the scripted server: checks an AUTHENTICATE message’s NTLMv2 proof with the account’s
+/// password and, when it has one, its MIC over the three messages.
+enum ScriptedNTLMCheck {
+    static func verify(_ message: [UInt8], negotiate: [UInt8], challenge: [UInt8],
+                       account: (user: String, domain: String, password: String)) -> (targetName: String?, hadMIC: Bool, hadChannelBindings: Bool, verified: Bool) {
+        guard message.count >= 88, Array(message[0..<8]) == NTLM.signature, NTLM.uint32(message, at: 8) == 3 else { return (nil, false, false, false) }
+        let fields = TDSNTLMTests.fields(message)
+        let user = TDSWireText.utf16(fields.user)
+        let domain = TDSWireText.utf16(fields.domain)
+        guard fields.nt.count > 16 + 28, user.caseInsensitiveCompare(account.user) == .orderedSame,
+              domain.caseInsensitiveCompare(account.domain) == .orderedSame else { return (nil, false, false, false) }
+        let key = NTLM.ntowfv2(password: account.password, user: user, domain: domain)
+        let proof = Array(fields.nt.prefix(16))
+        let blob = Array(fields.nt.dropFirst(16))
+        let pairs = (try? NTLM.avPairs(Array(blob[28...]))) ?? []
+        let targetName = pairs.first { $0.id == NTLM.AVPair.targetName }.map { TDSWireText.utf16($0.value) }
+        let hadMIC = pairs.first { $0.id == NTLM.AVPair.flags }.map { NTLM.uint32($0.value, at: 0) & 2 != 0 } ?? false
+        let hadBindings = pairs.contains { $0.id == NTLM.AVPair.channelBindings }
+        let serverChallenge = Array(challenge[24..<32])
+        guard NTLM.hmacMD5(key: key, data: serverChallenge + blob) == proof else { return (targetName, hadMIC, hadBindings, false) }
+        if hadMIC {
+            var zeroed = message
+            zeroed.replaceSubrange(72..<88, with: [UInt8](repeating: 0, count: 16))
+            let sessionKey = NTLM.hmacMD5(key: key, data: proof)
+            guard NTLM.hmacMD5(key: sessionKey, data: negotiate + challenge + zeroed) == Array(message[72..<88]) else {
+                return (targetName, hadMIC, hadBindings, false)
+            }
+        }
+        return (targetName, hadMIC, hadBindings, true)
     }
 }

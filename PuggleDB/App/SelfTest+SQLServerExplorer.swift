@@ -465,7 +465,7 @@ extension SelfTest {
             let copy = connection.dialect?.qualifiedName(RelationalObjectRef(database: "pugshop", schema: "dbo", name: "puggledb_t_customers_copy")) ?? ""
             check("sqlserver explorer: Duplicate shows the copy's CREATE TABLE, keys, rows and indexes, in one transaction",
                   written && script.contains("CREATE TABLE [dbo].[puggledb_t_customers_copy]") && script.contains("INSERT INTO \(copy) (")
-                      && script.contains("PK_puggledb_t_customers_copy") && script.hasPrefix("BEGIN TRANSACTION"), script)
+                      && script.contains("PK_puggledb_t_customers_copy") && script.hasPrefix("SET XACT_ABORT ON;\nGO\n\nBEGIN TRANSACTION;\nGO\n"), script)
             SampleSQLServer.recorder.clear()
             let ran = await flow.review?.run() ?? false
             check("sqlserver explorer: …and runs it", ran && SampleSQLServer.recorder.sentSQL.contains { $0.contains("INSERT INTO \(copy) (") },
