@@ -223,6 +223,8 @@ final class RelationalExplorerController: NSViewController, NSOutlineViewDataSou
             }
             guard shouldBeExpanded(item) else { continue }
             if !outline.isItemExpanded(item) { outline.expandItem(item) }
+            // An open node whose children were forgotten (a refresh, a change) reads them again.
+            if case .node(let id, let node) = item.kind, let connection = workspace.connection(id) { load(node, in: connection) }
             expand(childItems(of: item))
         }
     }

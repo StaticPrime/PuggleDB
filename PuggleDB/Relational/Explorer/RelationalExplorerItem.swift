@@ -269,6 +269,12 @@ final class RelationalExplorerCellView: NSTableCellView {
         setAccessibilityLabel("\(name), \(count)")
     }
 
+    /// The badges shown, in order (for the self-test).
+    var badgeTexts: [String] { badgeViews.map(\.badge.text) }
+
+    /// Whether the connection's funnel (a filter is on) shows.
+    var showsFilterFunnel: Bool { !funnel.isHidden }
+
     /// Leaves the detail out when it wouldn't fit whole beside the name and badges in a cell `width` wide.
     func fitDetail(within width: CGFloat) {
         guard !detail.stringValue.isEmpty, !detail.isHidden else { return }

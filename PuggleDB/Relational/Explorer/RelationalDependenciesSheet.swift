@@ -57,7 +57,8 @@ final class RelationalDependenciesModel {
     private(set) var rows: [Row] = []
     private(set) var note: String?
     private(set) var problem: String?
-    private(set) var isLoading = false
+    /// Reading the first level (from the moment the sheet opens).
+    private(set) var isLoading = true
     var selection: Row.ID?
     @ObservationIgnored var close: () -> Void = {}
     @ObservationIgnored private var cache: [String: RelationalDependencies] = [:]

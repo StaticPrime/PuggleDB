@@ -277,7 +277,7 @@ extension RelationalWindowController {
             }
             guard !referencing.isEmpty else { return }
             state.warning = "Foreign keys point at \(one ? "it" : "them") from " + RelationalExplorerNames.list(referencing)
-                + ": \(connection.kind.displayName) may refuse to truncate while they’re there. Deleting the rows, or dropping those keys first, gets around it."
+                + ", so the server won’t truncate \(one ? "it" : "them") while they’re there. Deleting the rows, or dropping those keys first, gets around it."
         }
     }
 
