@@ -76,6 +76,15 @@ extension SelfTest {
         check("PuggleDB opens with one window, a MongoDB one the first time", app.windows.count == 1 && app.frontmostWindow === launchWindow
               && launchWindow.kind == .mongoDB, "\(app.windows.map(\.kind))")
         check("the first MongoDB window keeps its frame under its autosave name", launchWindow.window?.frameAutosaveName == "PuggleDBMainWindow")
+        guard checks(.postgreSQL) else {
+            // As in the full run, the MongoDB window holds a connection when the other kinds' windows open from it, so
+            // they open beside it instead of taking over an empty window.
+            if let mongo = app.library.connections.first(where: { $0.kind == .mongoDB }) {
+                _ = launchWindow.workspace.connect(mongo)
+            }
+            await checkOtherKinds(app: app, from: launchWindow)
+            return
+        }
 
         let shop = SamplePostgres.connection("Self-Test PostgreSQL", color: .teal)
         let ownDatabase = SamplePostgres.connection("Self-Test Own Database", database: "analytics", color: .purple, showsAllDatabases: false)
@@ -268,22 +277,31 @@ extension SelfTest {
               && app.windows.count == 1 && app.frontmostWindow === mongoWindow)
         await app.library.delete([shop.id, ownDatabase.id, unreachable.id, spare.id])
 
+        await checkOtherKinds(app: app, from: mongoWindow)
+    }
+
+    /// The windows of each kind after PostgreSQL’s, as far as `-DBSelfTestOnly` allows: Redis’s, then SQL Server’s.
+    private static func checkOtherKinds(app: AppModel, from mongoWindow: MainWindowController) async {
         // MARK: Redis windows
-        await checkRedisShell(app: app, from: mongoWindow)
-        await checkRedisTransferSample(app: app, from: mongoWindow)
-        await checkRedisConnectWithSample(app: app, from: mongoWindow)
-        await checkRedisWorkbenchSample(app: app)
-        await checkRedisSearchWithoutSearch(app: app, from: mongoWindow)
-        mongoWindow.bringForward()
-        await checkRedisToolsOnSample(app: app, from: mongoWindow)
-        mongoWindow.bringForward()
-        await checkRedisModuleTypesOnSample(app: app, from: mongoWindow)
-        mongoWindow.bringForward()
-        await checkRedisBrowserSample(app: app, from: mongoWindow)
+        if checks(.redis) {
+            await checkRedisShell(app: app, from: mongoWindow)
+            await checkRedisTransferSample(app: app, from: mongoWindow)
+            await checkRedisConnectWithSample(app: app, from: mongoWindow)
+            await checkRedisWorkbenchSample(app: app)
+            await checkRedisSearchWithoutSearch(app: app, from: mongoWindow)
+            mongoWindow.bringForward()
+            await checkRedisToolsOnSample(app: app, from: mongoWindow)
+            mongoWindow.bringForward()
+            await checkRedisModuleTypesOnSample(app: app, from: mongoWindow)
+            mongoWindow.bringForward()
+            await checkRedisBrowserSample(app: app, from: mongoWindow)
+        }
 
         // MARK: SQL Server windows
-        mongoWindow.bringForward()
-        await checkSQLServerShell(app: app, from: mongoWindow)
+        if checks(.sqlServer) {
+            mongoWindow.bringForward()
+            await checkSQLServerShell(app: app, from: mongoWindow)
+        }
     }
 
     /// Whether a menu item for `action` would be enabled with `window` key: something up its responder chain (or its
