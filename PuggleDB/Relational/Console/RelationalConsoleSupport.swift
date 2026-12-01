@@ -29,7 +29,8 @@ nonisolated protocol RelationalConsoleSupport: Sendable {
     /// options that only make sense around a run, and Check Syntax's.
     func batchesAroundRun(options: [RelationalSessionOption], checkingSyntax: Bool) -> (before: [String], after: [String])
 
-    /// Whether a batch can't run inside a transaction the console opened (a manual commit's BEGIN doesn't go before it).
+    /// Whether a batch can't run inside a transaction the console opened, or begins or ends its transaction itself: a
+    /// manual commit's BEGIN doesn't go before it.
     func mustRunOutsideTransaction(_ batch: String) -> Bool
 
     /// Why a read-only connection refuses a batch, with the refused statement's range in the batch; nil when it only

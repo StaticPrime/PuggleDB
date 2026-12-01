@@ -318,6 +318,13 @@ extension SelfTest {
         _ = await waitFor { !console.isBusy && console.transactionStatus == .idle }
         check("sqlserver console: Roll Back ends it too, even when the server rolled it back already",
               sent() == ["IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION"] && console.transactionStatus == .idle, sent().joined(separator: " | "))
+        await setScript(console, "BEGIN TRANSACTION")
+        SampleSQLServer.recorder.clear()
+        await run(console) { $0.runAll() }
+        check("sqlserver console: …but no transaction is begun before a batch that begins its own",
+              sent() == ["BEGIN TRANSACTION"] && console.transactionStatus == .inTransaction, sent().joined(separator: " | "))
+        console.rollBack()
+        _ = await waitFor { !console.isBusy && console.transactionStatus == .idle }
         await setScript(console, SampleSQLServerConsole.doomedSQL)
         await run(console) { $0.runAll() }
         check("sqlserver console: a transaction an error doomed can only be rolled back",

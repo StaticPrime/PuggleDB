@@ -291,16 +291,20 @@ nonisolated enum SQLServerConsoleScripts {
 
     // MARK: Transactions
 
-    /// Statements SQL Server won't run inside a transaction: databases made, changed or dropped, backups and restores,
-    /// full-text catalogs and indexes, and the server's configuration.
+    /// Statements SQL Server won't run inside a transaction (databases made, changed or dropped, backups and restores,
+    /// full-text catalogs and indexes, the server's configuration), and batches that begin or end a transaction
+    /// themselves, which a BEGIN before them would nest.
     static func mustRunOutsideTransaction(_ batch: String, dialect: SQLServerDialect) -> Bool {
         let text = batch as NSString
         let words = dialect.tokens(in: batch).lazy.filter { $0.kind != .comment }.prefix(4).map { text.substring(with: $0.range).uppercased() }
         let leading = Array(words)
         guard let first = leading.first else { return false }
         switch first {
-        case "BACKUP", "RESTORE", "RECONFIGURE":
+        case "BACKUP", "RESTORE", "RECONFIGURE", "COMMIT", "ROLLBACK":
             return true
+        case "BEGIN", "SAVE":
+            let second = leading.dropFirst().first ?? ""
+            return second == "TRAN" || second == "TRANSACTION" || second == "DISTRIBUTED"
         case "CREATE", "ALTER", "DROP":
             let rest = leading.dropFirst()
             if rest.first == "DATABASE" || rest.first == "FULLTEXT" { return true }
