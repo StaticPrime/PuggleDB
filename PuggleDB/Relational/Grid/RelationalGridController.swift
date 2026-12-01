@@ -857,6 +857,9 @@ final class RelationalGridTableView: NSTableView, NSMenuItemValidation {
 
     @objc func copy(_ sender: Any?) { controller?.copySelection() }
 
+    /// Edit ▸ Copy Value (⌥⌘C): the focused cells' values, or the selected rows, as ⌘C copies them.
+    @objc func copyValue(_ sender: Any?) { controller?.copySelection() }
+
     /// Edit ▸ Delete: the selected rows are deleted when the changes are submitted.
     @objc func delete(_ sender: Any?) {
         guard let model = controller?.model, model.isEditable else { return }
@@ -865,7 +868,7 @@ final class RelationalGridTableView: NSTableView, NSMenuItemValidation {
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(copy(_:)): !selectedRowIndexes.isEmpty
+        case #selector(copy(_:)), #selector(copyValue(_:)): !selectedRowIndexes.isEmpty
         case #selector(delete(_:)): controller?.model.isEditable == true && !selectedRowIndexes.isEmpty
         default: true
         }
