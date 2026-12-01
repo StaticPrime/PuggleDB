@@ -88,7 +88,7 @@ enum SQLServerSignInScreens {
 
     /// Shows a view as a sheet over a window, or in a window of its own without one, and returns its window. PuggleDB
     /// asks for attention when it isn't in front, since a sign-in is waiting.
-    private static func present(_ view: some View, over window: NSWindow?) -> NSWindow {
+    static func present(_ view: some View, over window: NSWindow?) -> NSWindow {
         let host = NSHostingController(rootView: view)
         host.sizingOptions = .preferredContentSize
         let panel = NSWindow(contentViewController: host)
@@ -104,7 +104,7 @@ enum SQLServerSignInScreens {
         return panel
     }
 
-    private static func dismiss(_ panel: NSWindow) {
+    static func dismiss(_ panel: NSWindow) {
         if let parent = panel.sheetParent { parent.endSheet(panel) } else { panel.close() }
     }
 

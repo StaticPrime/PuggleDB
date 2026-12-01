@@ -174,7 +174,11 @@ struct SQLServerAuthenticationTab: View {
             TextField("Your default ticket", text: $editor.draft.kerberosPrincipal).textFieldStyle(.roundedBorder).frame(width: 300)
         }
         Note(text: "Signs in with your Kerberos ticket: get one first, with Ticket Viewer or kinit. Leave the principal empty to use your default ticket, or type the one to use, such as alice@CORP.EXAMPLE.COM. PuggleDB keeps no password for it.")
-        Note(text: "Kerberos finds the server by its full DNS name, such as sql01.corp.example.com, which needs a service principal name (MSSQLSvc/name:port) registered for it.")
+        FormRow(label: "Service principal name:") {
+            TextField(spnPlaceholder, text: $editor.draft.serverSPN)
+                .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 300)
+        }
+        Note(text: "Kerberos finds the server by its full DNS name, such as sql01.corp.example.com, and asks for the service principal name registered for it, MSSQLSvc/ with that name and the port. Type another only when the server’s account registered a different one.")
         if Self.isAddress(editor.draft.serverParts().host) {
             Note(text: "The server is an address, which Kerberos can’t find a service principal name for. Type the server’s full DNS name on the Server tab.",
                  color: Theme.warning)
@@ -188,6 +192,7 @@ struct SQLServerAuthenticationTab: View {
         if isSetUp {
             Note(text: "PuggleDB asks before it opens Microsoft’s sign-in page in your browser, where you sign in (with multifactor authentication, if your organization asks for it). PuggleDB never sees your password, and the sign-in lasts while PuggleDB is open.")
             Note(text: "Type your account to skip choosing it on the sign-in page.")
+            signOut
         } else {
             Note(text: SQLServerEntraSignIn.notSetUpMessage, color: Theme.warning)
         }
@@ -196,6 +201,7 @@ struct SQLServerAuthenticationTab: View {
     @ViewBuilder private var deviceCode: some View {
         if isSetUp {
             Note(text: "PuggleDB shows a code to enter on Microsoft’s sign-in page, on this Mac or on any other device, such as your phone; you sign in there. The connection goes on by itself once you have, and the sign-in lasts while PuggleDB is open.")
+            signOut
         } else {
             Note(text: SQLServerEntraSignIn.notSetUpMessage, color: Theme.warning)
         }
@@ -231,6 +237,23 @@ struct SQLServerAuthenticationTab: View {
         }
         Note(text: "Signs in as an application registered in Microsoft Entra ID, with one of its client secrets (the secret’s value, not its ID). The IDs are on the app registration’s overview. The secret is kept in your keychain.")
         Note(text: "The database needs a user for the application: CREATE USER [the application’s name] FROM EXTERNAL PROVIDER.")
+        signOut
+    }
+
+    /// Sign Out, for the Microsoft Entra ID sign-ins PuggleDB keeps while it's open.
+    @ViewBuilder private var signOut: some View {
+        FormRow(label: "") {
+            Button("Sign Out of Microsoft Entra ID") { editor.signOutOfEntra() }
+                .help("Forget this connection’s Microsoft Entra ID sign-in, so it signs in afresh next time")
+        }
+        Note(text: "PuggleDB keeps the sign-in for this server while it’s open, renewing it by itself. Sign Out forgets it; connections already open stay open.")
+    }
+
+    /// The service principal name PuggleDB makes for the server: MSSQLSvc/host:port.
+    private var spnPlaceholder: String {
+        let server = editor.draft.serverParts()
+        let host = server.host.isEmpty ? "sql01.corp.example.com" : server.host
+        return "MSSQLSvc/\(host):\(server.port.isEmpty ? String(SQLServerProfile.defaultPort) : server.port)"
     }
 
     private var passwordRow: some View {

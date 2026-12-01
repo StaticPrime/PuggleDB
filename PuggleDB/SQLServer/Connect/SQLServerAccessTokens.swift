@@ -2,7 +2,9 @@ import Foundation
 import PuggleDBKit
 
 /// Microsoft Entra ID access tokens pasted into the SQL Server connection editor, by connection, for this run of
-/// PuggleDB. They're never written to the keychain or to a file: after PuggleDB restarts, a token is pasted again.
+/// PuggleDB: handed to the client (`SQLServerEntraTokens`), which sends them when the connection signs in, and kept
+/// here for the editor to say what they are. They're never written to the keychain or to a file: after PuggleDB
+/// restarts, a token is pasted again. Signing out forgets them, and the client's own sign-ins too.
 enum SQLServerAccessTokens {
     private static var tokens: [ConnectionProfile.ID: String] = [:]
 
@@ -11,10 +13,24 @@ enum SQLServerAccessTokens {
         tokens[id]
     }
 
-    /// Keeps a connection's token for this run; nil or an empty one forgets it.
+    /// Keeps a connection's token for this run, for the client too; nil or an empty one forgets it.
     static func set(_ token: String?, for id: ConnectionProfile.ID) {
         let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         tokens[id] = trimmed.isEmpty ? nil : trimmed
+        SQLServerEntraTokens.setPastedToken(trimmed.isEmpty ? nil : trimmed, for: id)
+    }
+
+    /// Signs a connection out of Microsoft Entra ID: its pasted token and the client's sign-in for it are forgotten, so
+    /// its next connection signs in afresh.
+    static func signOut(_ id: ConnectionProfile.ID) {
+        tokens[id] = nil
+        SQLServerEntraTokens.forget(id)
+    }
+
+    /// Signs every connection out of Microsoft Entra ID.
+    static func signOutAll() {
+        tokens = [:]
+        SQLServerEntraTokens.forgetAll()
     }
 }
 

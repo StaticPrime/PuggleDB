@@ -82,6 +82,9 @@ struct SQLServerConnectionDraft: Equatable {
     var sshPrivateKey: Data?
     var sshPrivateKeyPassphrase = ""
     var proxyPassword = ""
+    /// The service principal name Windows and Kerberos sign-ins ask for, when it isn't the one PuggleDB makes
+    /// (`MSSQLSvc/host:port`): the `ServerSPN` keyword. Empty for PuggleDB's own.
+    var serverSPN = ""
     /// The connection string keywords PuggleDB has no setting for, as rows.
     var parameters: [ParameterRow]
 
@@ -105,7 +108,9 @@ struct SQLServerConnectionDraft: Equatable {
         port = profile.port.map(String.init) ?? ""
         instance = profile.instanceName ?? ""
         signIn = SQLServerSignInMethod(profile.authentication)
-        parameters = Self.parameterRows(profile.extraParameters)
+        let keywords = Self.splitSPN(profile.extraParameters)
+        serverSPN = keywords.spn
+        parameters = Self.parameterRows(keywords.rest)
         adopt(profile.authentication)
     }
 
@@ -187,7 +192,9 @@ struct SQLServerConnectionDraft: Equatable {
         if read.kind == .azureSQL { profile.kind = .azureSQL }
         port = read.port.map(String.init) ?? ""
         instance = read.instanceName ?? ""
-        parameters = Self.parameterRows(read.extraParameters)
+        let keywords = Self.splitSPN(read.extraParameters)
+        serverSPN = keywords.spn
+        parameters = Self.parameterRows(keywords.rest)
         // A string with no account and no sign-in of its own says nothing about signing in.
         if read.authentication != .sqlLogin(user: "") || parsed.password != nil { adopt(read.authentication) }
         if let secret = parsed.password { adoptPassword(secret) }
@@ -288,7 +295,10 @@ struct SQLServerConnectionDraft: Equatable {
         let application = profile.applicationName.trimmingCharacters(in: .whitespaces)
         made.applicationName = application.isEmpty ? "PuggleDB" : application
         if made.encryption == .strict { made.trustServerCertificate = false }
-        made.extraParameters = Dictionary(namedParameters.map { ($0.key, $0.value) }, uniquingKeysWith: { first, _ in first })
+        var keywords = Dictionary(namedParameters.map { ($0.key, $0.value) }, uniquingKeysWith: { first, _ in first })
+        let spn = serverSPN.trimmingCharacters(in: .whitespaces)
+        if !spn.isEmpty { keywords["ServerSPN"] = spn }
+        made.extraParameters = keywords
         return made
     }
 
@@ -315,6 +325,17 @@ struct SQLServerConnectionDraft: Equatable {
             let key = row.key.trimmingCharacters(in: .whitespaces)
             return key.isEmpty ? nil : (key, row.value.trimmingCharacters(in: .whitespaces))
         }
+    }
+
+    /// The `ServerSPN` (or `Server SPN`) keyword's value, which has a field of its own, and the other keywords.
+    static func splitSPN(_ parameters: [String: String]) -> (spn: String, rest: [String: String]) {
+        var rest = parameters
+        var spn = ""
+        for key in parameters.keys where key.replacingOccurrences(of: " ", with: "").lowercased() == "serverspn" {
+            spn = parameters[key] ?? ""
+            rest[key] = nil
+        }
+        return (spn, rest)
     }
 
     /// The keywords as rows, in name order.
@@ -356,6 +377,9 @@ final class SQLServerConnectionEditorState {
     var showsTest = false
     /// The connection string sheet (Connection String…).
     var showsConnectionString = false
+    /// What SQL Server said when Test Connection found the login's password expired (or to be changed before its first
+    /// use): Change Password… is offered.
+    var passwordChange: SQLServerPasswordChangeRequired?
     /// The connector tests go through: the app's, unless another is given (a self-test's).
     @ObservationIgnored let connector: (any RelationalConnecting)?
     /// PuggleDB's application (client) ID, which the browser and device code sign-ins need; nil in a copy without one.
@@ -457,6 +481,9 @@ final class SQLServerConnectionEditorState {
         if server.instance.contains(where: { $0.isWhitespace || $0 == "\\" }) {
             return ("An instance’s name has no spaces or backslashes: type just its name, such as SQLEXPRESS.", .server)
         }
+        if !server.instance.isEmpty, server.port.isEmpty, draft.profile.transport == .ssh || draft.profile.proxy != nil {
+            return ("A named instance is found through the SQL Server Browser, which PuggleDB can’t reach through an SSH tunnel or a proxy. Type the instance’s port.", .server)
+        }
         if let problem = signInProblem(connecting: connecting, isAzure: isAzure) { return (problem, .authentication) }
         if let name = draft.profile.hostNameInCertificate, name.trimmingCharacters(in: .whitespaces).contains(where: \.isWhitespace) {
             return ("The host name in the certificate is a host name, so it can’t hold spaces.", .encryption)
@@ -553,7 +580,7 @@ final class SQLServerConnectionEditorState {
         "user id": .authentication, "uid": .authentication, "user": .authentication, "username": .authentication, "userid": .authentication,
         "authentication": .authentication, "integrated security": .authentication, "trusted_connection": .authentication,
         "integratedsecurity": .authentication, "authenticationscheme": .authentication, "domain": .authentication, "tenant id": .authentication,
-        "tenantid": .authentication,
+        "tenantid": .authentication, "server spn": .authentication, "serverspn": .authentication,
         "encrypt": .encryption, "trust server certificate": .encryption, "trustservercertificate": .encryption,
         "host name in certificate": .encryption, "hostnameincertificate": .encryption,
         "application name": .advanced, "app": .advanced, "applicationname": .advanced, "application intent": .advanced,
@@ -602,6 +629,7 @@ final class SQLServerConnectionEditorState {
         testSteps = []
         testResult = nil
         testFailure = nil
+        passwordChange = nil
         isTesting = true
         showsTest = true
         guard let connector else {
@@ -632,10 +660,64 @@ final class SQLServerConnectionEditorState {
             guard generation == testGeneration else { return }
             switch outcome {
             case .success(let result): testResult = result
-            case .failure(let error): testFailure = error is CancellationError ? "Stopped." : SQLServerEntraErrorText.message(error)
+            case .failure(let error):
+                testFailure = error is CancellationError ? "Stopped." : SQLServerEntraErrorText.message(error)
+                passwordChange = error as? SQLServerPasswordChangeRequired
             }
             isTesting = false
         }
+    }
+
+    // MARK: Changing the password
+
+    /// Asks for the login's new password, after Test Connection found it expired, then changes it.
+    func askForNewPassword() {
+        guard let required = passwordChange else { return }
+        let name = draft.profile.name.trimmingCharacters(in: .whitespaces)
+        Task {
+            guard let newPassword = await SQLServerPasswordChange.ask(required, connectionName: name.isEmpty ? draft.profile.suggestedName : name) else { return }
+            await changePassword(to: newPassword)
+        }
+    }
+
+    /// Signs in once with the new password, which the server takes in place of the old one; then the form has it, and a
+    /// saved connection's keychain item too, at once (the server's password has changed, whatever becomes of the form).
+    /// Then it tests again. The server's refusal (its password policy) is said as Test Connection's failure.
+    func changePassword(to newPassword: String) async {
+        guard let changer = connector as? any SQLServerPasswordChanging else {
+            testFailure = "PuggleDB can’t change this login’s password here."
+            return
+        }
+        isTesting = true
+        testFailure = nil
+        let profile = draft.makeProfile()
+        let secrets = draft.secrets
+        do {
+            let session = try await changer.connect(profile, secrets: secrets, changingPasswordTo: newPassword)
+            await session.disconnect()
+        } catch {
+            isTesting = false
+            testFailure = SQLServerEntraErrorText.message(error)
+            return
+        }
+        draft.password = newPassword
+        passwordChange = nil
+        if !isNew, app.library[draft.profile.id] != nil {
+            await SQLServerPasswordChange.keep(newPassword, for: draft.profile.id, in: app.library)
+            openedDraft.password = newPassword
+        }
+        isTesting = false
+        test()
+    }
+
+    // MARK: Microsoft Entra ID
+
+    /// Signs the connection out of Microsoft Entra ID: its pasted token and the sign-in PuggleDB keeps for it are
+    /// forgotten, so it signs in afresh next time.
+    func signOutOfEntra() {
+        SQLServerAccessTokens.signOut(draft.profile.id)
+        draft.accessToken = ""
+        openedDraft.accessToken = ""
     }
 
     private func record(_ step: ConnectionTestStep) {
@@ -785,12 +867,37 @@ private struct SQLServerTestConnectionView: View {
     @Bindable var editor: SQLServerConnectionEditorState
 
     var body: some View {
-        let databases = editor.databasesToOffer
         ConnectionTestSheet(connectionName: editor.draft.profile.name, color: editor.draft.profile.color, isTesting: editor.isTesting,
                             steps: editor.testSteps, connected: editor.testResult.map(SQLServerConnectionEditorView.summary),
                             failure: editor.testFailure, stop: { editor.stopTest() }, done: { editor.showsTest = false },
-                            accessory: databases.isEmpty ? nil : AnyView(SQLServerDatabaseOffer(editor: editor, databases: databases)),
-                            stepTitle: SQLServerConnectionEditorState.stepTitle)
+                            accessory: accessory, stepTitle: SQLServerConnectionEditorState.stepTitle)
+    }
+
+    /// Change Password… when the login's password has expired, else the databases to choose from.
+    private var accessory: AnyView? {
+        if !editor.isTesting, editor.passwordChange != nil { return AnyView(SQLServerPasswordChangeOffer(editor: editor)) }
+        let databases = editor.databasesToOffer
+        return databases.isEmpty ? nil : AnyView(SQLServerDatabaseOffer(editor: editor, databases: databases))
+    }
+}
+
+/// Under Test Connection's steps when SQL Server says the login's password has expired or must be changed: Change
+/// Password…, which asks for the new one and signs in with it.
+private struct SQLServerPasswordChangeOffer: View {
+    @Bindable var editor: SQLServerConnectionEditorState
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Label(editor.passwordChange?.hasExpired == false ? "The login’s password must be changed" : "The login’s password has expired",
+                  systemImage: "key.fill")
+                .font(.db(12.5, .semibold))
+                .foregroundStyle(Theme.accent)
+            Spacer()
+            Button("Change Password…") { editor.askForNewPassword() }
+                .help("Choose a new password for the login, and sign in with it")
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.selection.opacity(0.45)))
     }
 }
 
