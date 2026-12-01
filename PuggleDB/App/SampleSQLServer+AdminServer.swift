@@ -465,7 +465,7 @@ nonisolated enum SampleSQLServerAdmin {
                 ["pugshop", "sales", "Invoices", "[customer_id]", nil, "[amount]", "210", "0", "3.1", "61.2", ago(7200), "39850"],
             ])
         },
-        Rule(fragments: ["sys.dm_db_stats_properties("]) { _ in
+        Rule(fragments: ["sys.dm_db_stats_properties(s.object_id, s.stats_id)"]) { _ in
             table(["schema_name", "table_name", "stats_name", "stats_id", "auto_created", "user_created", "no_recompute", "filter_definition", "is_incremental",
                    "last_updated", "rows", "rows_sampled", "steps", "modification_counter", "persisted_sample_percent", "columns"], [
                 ["dbo", "Orders", "PK_Orders", "1", "0", "0", "0", nil, "0", before(3 * 86_400), "52000", "52000", "200", "18400", nil, names(["id"])],
