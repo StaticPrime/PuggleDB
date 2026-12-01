@@ -66,7 +66,7 @@ nonisolated enum SampleSQLServerAdminData {
         }
         // SQL Server Agent.
         if key.contains("program_name like n'sqlagent - %'") { return agentStatus() }
-        if key.contains("from msdb.dbo.sysjobsteps as st") { return jobDetails(key) }
+        if key.contains("from msdb.dbo.sysjobsteps as st left join msdb.dbo.sysproxies as p") { return jobDetails(key) }
         if key.contains("from msdb.dbo.sysjobs_view as j") { return jobsResult(nil) }
         if key.contains("from msdb.dbo.sysschedules as s order by s.name") { return schedulesResult(SampleAgent.sharedSchedules) }
         if key.hasPrefix("select name from msdb.dbo.syscategories where category_class = 1") {
@@ -108,9 +108,10 @@ nonisolated enum SampleSQLServerAdminData {
         if key.contains("where p.is_forced_plan = 1") { return SampleQueryStore.forcedPlans() }
         if key.contains("group by ws.wait_category, ws.wait_category_desc") { return SampleQueryStore.waitCategories() }
         if key.contains("group by rs.plan_id, p.is_forced_plan, rsi.start_time, rsi.end_time, rs.execution_type") { return SampleQueryStore.planSummary(key) }
+        // Before the plans: its plan count reads sys.query_store_plan too.
+        if key.contains("where qt.query_sql_text like n'%") { return SampleQueryStore.find(key) }
         if key.contains("from sys.query_store_plan as p where p.query_id = ") { return SampleQueryStore.plans(key) }
         if key.hasPrefix("select qt.query_sql_text from sys.query_store_query as q") { return SampleQueryStore.text(key) }
-        if key.contains("where qt.query_sql_text like n'%") { return SampleQueryStore.find(key) }
         if key.contains("from sys.query_store_query_hints") { return SampleQueryStore.hints() }
         if key.hasPrefix("exec sys.sp_query_store_") || (key.hasPrefix("alter database ") && key.contains(" set query_store")) { return [] }
         return nil
