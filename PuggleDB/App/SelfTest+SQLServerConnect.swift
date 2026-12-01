@@ -389,6 +389,24 @@ extension SelfTest {
         _ = await waitFor { !sheetShows() }
         check("sqlserver connect: Open Browser opens Microsoft's sign-in page", opened && pages.urls == [SQLServerConnectSamples.signInPage] && !sheetShows())
 
+        let first = Task.detached { await hooks.openBrowser(SQLServerConnectSamples.signInPage) }
+        _ = await waitFor { SQLServerSignInScreens.question != nil }
+        let firstQuestion = SQLServerSignInScreens.question
+        let tenantPage = URL(string: "https://login.microsoftonline.com/pugshop.onmicrosoft.com/oauth2/v2.0/authorize?client_id=\(SQLServerConnectSamples.clientID)")!
+        let second = Task.detached { await hooks.openBrowser(tenantPage) }
+        try? await Task.sleep(for: .milliseconds(200))
+        let waited = SQLServerSignInScreens.question === firstQuestion
+        firstQuestion?.decide(false)
+        _ = await waitFor { SQLServerSignInScreens.question != nil && SQLServerSignInScreens.question !== firstQuestion }
+        let secondTenant = SQLServerSignInScreens.question?.request.tenant
+        SQLServerSignInScreens.question?.decide(false)
+        let firstOpened = await first.value
+        let secondOpened = await second.value
+        _ = await waitFor { !sheetShows() }
+        check("sqlserver connect: a second sign-in's question waits for the first one's answer, and each one closes",
+              waited && secondTenant == "pugshop.onmicrosoft.com" && !firstOpened && !secondOpened && !sheetShows() && SQLServerSignInScreens.question == nil
+                  && pages.urls.count == 1, "\(waited) \(secondTenant ?? "no second question")")
+
         SQLServerSignInScreens.isSigningIn = { SQLServerSignInScreens.testsRunning > 0 }
         var draft = SQLServerConnectionDraft(kind: .azureSQL)
         draft.profile.name = "Self-Test Connect Device Code"

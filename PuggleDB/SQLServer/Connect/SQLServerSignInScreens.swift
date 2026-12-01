@@ -23,27 +23,30 @@ enum SQLServerSignInScreens {
     private(set) static var question: SQLServerBrowserQuestion?
     /// The device code sheet showing now, if one is.
     private(set) static var deviceCode: SQLServerDeviceCodeModel?
-    private static var questionWindow: NSWindow?
+    /// Sign-ins waiting to ask until the question showing is answered.
+    private static var waitingQuestions: [CheckedContinuation<Void, Never>] = []
     private static var deviceCodeWindow: NSWindow?
 
     // MARK: The browser
 
     /// Asks before Microsoft's sign-in page opens in the browser, showing where it is, the directory (tenant), PuggleDB's
-    /// application (client) ID, the account and the resource; true when the person chooses Open Browser. A new
-    /// question answers one still showing with Cancel.
-    static func askToOpen(_ url: URL, over window: NSWindow?) async -> Bool {
-        question?.decide(false)
+    /// application (client) ID, the account and the resource; true when the person chooses Open Browser. One question
+    /// shows at a time: another sign-in's waits for this one's answer. It shows over `window`, else over the window in
+    /// front as it is when the question shows.
+    static func askToOpen(_ url: URL, over window: NSWindow? = nil) async -> Bool {
+        while question != nil {
+            await withCheckedContinuation { waitingQuestions.append($0) }
+        }
         let model = SQLServerBrowserQuestion(request: SQLServerEntraSignInRequest(url: url))
         question = model
+        var panel: NSWindow?
         let opens = await withCheckedContinuation { continuation in
             model.decided = { continuation.resume(returning: $0) }
-            questionWindow = present(SQLServerBrowserQuestionView(model: model), over: window)
+            panel = present(SQLServerBrowserQuestionView(model: model), over: window ?? DatabaseWindowController.frontmost?.presentingWindow)
         }
-        if question === model {
-            if let questionWindow { dismiss(questionWindow) }
-            question = nil
-            questionWindow = nil
-        }
+        if let panel { dismiss(panel) }
+        question = nil
+        if !waitingQuestions.isEmpty { waitingQuestions.removeFirst().resume() }
         return opens
     }
 
@@ -51,13 +54,13 @@ enum SQLServerSignInScreens {
 
     /// Shows a device code sign-in's code while the sign-in waits, with Microsoft Entra ID's own instructions, and returns
     /// at once. It replaces a code still showing, and closes itself once nothing is signing in (`isSigningIn`), or after
-    /// 20 minutes, when the code has long expired.
-    static func showDeviceCode(message: String, url: URL, code: String, over window: NSWindow?) {
+    /// 20 minutes, when the code has long expired. It shows over `window`, else over the window in front.
+    static func showDeviceCode(message: String, url: URL, code: String, over window: NSWindow? = nil) {
         closeDeviceCode()
         let model = SQLServerDeviceCodeModel(message: message, url: url, code: code)
         model.close = { closeDeviceCode() }
         deviceCode = model
-        deviceCodeWindow = present(SQLServerDeviceCodeView(model: model), over: window)
+        deviceCodeWindow = present(SQLServerDeviceCodeView(model: model), over: window ?? DatabaseWindowController.frontmost?.presentingWindow)
         model.watch = Task { @MainActor [weak model] in
             let started = Date()
             var quietChecks = 0

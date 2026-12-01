@@ -46,7 +46,7 @@ enum SQLServerEntraSignIn {
     /// application (client) the sign-in is for (`SQLServerSignInScreens`), then opens it; false when it's declined (the
     /// sign-in then ends without connecting).
     static func askToOpen(_ url: URL) async -> Bool {
-        guard await SQLServerSignInScreens.askToOpen(url, over: DatabaseWindowController.frontmost?.presentingWindow) else { return false }
+        guard await SQLServerSignInScreens.askToOpen(url) else { return false }
         return SQLServerSignInScreens.openURL(url)
     }
 
@@ -54,6 +54,6 @@ enum SQLServerEntraSignIn {
     /// instructions (`SQLServerSignInScreens`). It doesn't wait for the sheet to be closed: the sheet closes itself once
     /// the sign-in is over.
     static func showDeviceCode(message: String, url: URL, code: String) async {
-        SQLServerSignInScreens.showDeviceCode(message: message, url: url, code: code, over: DatabaseWindowController.frontmost?.presentingWindow)
+        SQLServerSignInScreens.showDeviceCode(message: message, url: url, code: code)
     }
 }
