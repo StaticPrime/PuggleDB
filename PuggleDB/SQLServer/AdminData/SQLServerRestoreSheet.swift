@@ -435,8 +435,7 @@ final class SQLServerRestoreSheetModel {
             failure = SQLServerDataText.message(error)
             if connection.noteFailure(error) { return }
         }
-        await connection.refreshDatabases()
-        connection.forgetChildren(of: "databases")
+        await SQLServerDatabaseTaskSheets.listDatabasesAgain(connection)
         SQLServerBackupHistoryTabModel.refreshOpen(on: connection, database: target)
     }
 

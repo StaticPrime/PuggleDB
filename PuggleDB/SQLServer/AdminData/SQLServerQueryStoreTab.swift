@@ -434,23 +434,26 @@ final class SQLServerQueryStoreTabModel: RelationalDatabaseTabModel {
                                     done: { [weak self] in self?.loadReport() })
     }
 
-    /// Open Plan: the plan's showplan in a plan tab (the Plans area's).
+    /// Open Plan: the plan in a plan tab of its own (the Plans area's).
     func openPlan(_ planID: Int64) {
-        guard let session = connection.sqlServerSession, let workspace = connection.workspace else { return }
-        let database = database
-        Task {
-            do {
-                guard let xml = try await SQLServerQueryStore.planXML(planID, in: database, session: session) else {
-                    notice = ("Query Store no longer has plan \(planID).", true)
-                    return
-                }
-                let plan = try SQLServerShowplan.plan(fromXML: xml)
-                workspace.openPlan(plan, title: "Plan \(planID)", in: connection)
-            } catch {
-                if connection.noteFailure(error) { return }
-                notice = (SQLServerDataText.message(error), true)
-            }
-        }
+        guard let controller = controller ?? connection.dataWindowController else { return }
+        controller.openStoredPlan(Int(planID), in: database, connection: connection)
+    }
+
+    /// The two plans Compare Plans compares: the selected one and the query's forced plan (or, when the selected one is
+    /// forced or none is, the plan before it, else after it). Nil when the query has one plan.
+    var comparisonPair: (Int64, Int64)? {
+        guard plans.count > 1, let selected = selectedPlan ?? plans.last else { return nil }
+        if let forced = plans.first(where: \.isForced), forced.planID != selected.planID { return (forced.planID, selected.planID) }
+        guard let index = plans.firstIndex(where: { $0.planID == selected.planID }) else { return nil }
+        let other = index > 0 ? plans[index - 1] : plans[index + 1]
+        return (other.planID, selected.planID)
+    }
+
+    /// Compare Plans: two of the query's plans side by side, their matching parts lined up (the Plans area's).
+    func comparePlans() {
+        guard let pair = comparisonPair, let controller = controller ?? connection.dataWindowController else { return }
+        controller.compareStoredPlans(Int(pair.0), Int(pair.1), in: database, connection: connection)
     }
 
     /// Opens the selected query's text in a console on the database.

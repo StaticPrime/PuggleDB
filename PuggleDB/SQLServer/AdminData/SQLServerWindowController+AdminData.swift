@@ -168,7 +168,7 @@ extension SQLServerWindowController {
         let model = workspace.openTool(SQLServerEventsTabModel.identity(database: database), in: connection) {
             SQLServerEventsTabModel(connection: connection, database: database, controller: self)
         }
-        if let node = workspace.treeSelection?.node, node.kind == "eventSession", let name = node.values["name"] ?? node.target?.name {
+        if let node = workspace.treeSelection?.node, node.kind == "eventSession" || node.kind == "xeSession", let name = node.values["name"] ?? node.target?.name {
             model.select(name)
         }
     }

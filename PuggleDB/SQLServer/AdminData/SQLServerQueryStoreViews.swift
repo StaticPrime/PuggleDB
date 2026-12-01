@@ -350,6 +350,9 @@ private struct SQLServerQueryStorePlansPane: View {
                     }
                     HStack {
                         Button("Open Plan") { if let id = model.selectedPlanID { model.openPlan(id) } }.disabled(model.selectedPlanID == nil)
+                        Button("Compare") { model.comparePlans() }
+                            .disabled(model.comparisonPair == nil)
+                            .help(model.comparisonPair.map { "Compare plans \($0.0) and \($0.1)" } ?? "The query has one plan")
                         if model.selectedPlan?.isForced == true {
                             Button("Unforce…") { model.unforceSelectedPlan() }.disabled(!model.canChange)
                         } else {

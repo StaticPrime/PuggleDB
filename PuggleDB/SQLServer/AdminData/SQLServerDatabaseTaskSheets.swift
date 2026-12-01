@@ -78,10 +78,13 @@ enum SQLServerDatabaseTaskSheets {
         }
     }
 
-    /// Lists the server's databases again, and has the explorer read its Databases folder again.
+    /// Has the explorer list the server's databases again (or, without a window, lists them on the connection).
     static func listDatabasesAgain(_ connection: RelationalOpenConnection) async {
-        await connection.refreshDatabases()
-        connection.forgetChildren(of: "databases")
+        if let explorer = connection.dataWindowController?.explorer {
+            explorer.noteDatabasesChanged(on: connection)
+        } else {
+            await connection.refreshDatabases()
+        }
     }
 }
 

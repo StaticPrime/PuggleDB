@@ -83,6 +83,8 @@ final class SQLServerAgentTabModel: RelationalTabModel {
     private(set) var isLoading = false
     private(set) var hasLoaded = false
     var notice: (text: String, isError: Bool)?
+    /// A job to select once the jobs are read (from the explorer, by name).
+    @ObservationIgnored private var pendingJobName: String?
     @ObservationIgnored private let timer = SQLServerDataTimer()
     @ObservationIgnored private var loadCount = 0
 
@@ -167,6 +169,10 @@ final class SQLServerAgentTabModel: RelationalTabModel {
             let found = try await SQLServerAgent.jobs(clock: clock, session: session)
             guard let self else { return }
             jobs = found
+            if let name = pendingJobName, let job = found.first(where: { $0.name == name }) {
+                selectedJobID = job.id
+                pendingJobName = nil
+            }
             if let id = selectedJobID, !found.contains(where: { $0.id == id }) { selectedJobID = nil }
             if selectedJobID == nil { selectedJobID = found.first?.id }
         }
@@ -230,7 +236,13 @@ final class SQLServerAgentTabModel: RelationalTabModel {
         switch node.kind {
         case "job":
             page = .jobs
-            if let id = node.values["job_id"].flatMap(UUID.init(uuidString:)) { selectedJobID = id }
+            if let id = node.values["job_id"].flatMap(UUID.init(uuidString:)) {
+                selectedJobID = id
+            } else if let job = jobs.first(where: { $0.name == node.title }) {
+                selectedJobID = job.id
+            } else {
+                pendingJobName = node.title
+            }
         case "jobs", "jobActivity", "agent": page = .jobs
         case "alerts", "alert": page = .alerts
         case "operators", "operator": page = .operators
