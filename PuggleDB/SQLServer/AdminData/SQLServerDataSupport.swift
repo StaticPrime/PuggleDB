@@ -174,11 +174,10 @@ final class SQLServerFolderMemory {
 
     private init() {
         #if DEBUG
-        let usesFile = !DebugLaunchOptions.usesSampleData
+        store = DebugLaunchOptions.usesSampleData ? nil : .sqlServerFolders()
         #else
-        let usesFile = true
+        store = .sqlServerFolders()
         #endif
-        store = usesFile ? .sqlServerFolders() : nil
         folders = store?.load().contents ?? SQLServerRememberedFolders()
     }
 
