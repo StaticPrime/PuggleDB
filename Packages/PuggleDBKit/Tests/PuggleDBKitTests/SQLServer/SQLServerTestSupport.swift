@@ -145,13 +145,17 @@ enum SQLServerLive {
 
     private static func drop(_ name: String, with admin: any SQLServerSession) async throws {
         guard isScratchName(name) else { return }
-        _ = try await admin.execute("""
-            IF DB_ID(N'\(name)') IS NOT NULL
-            BEGIN
-                ALTER DATABASE [\(name)] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
-                DROP DATABASE [\(name)];
-            END
-            """, in: "master")
+        // Other suites make and drop databases at the same time, so the drop can be a deadlock’s victim; the server says
+        // to run it again, and running it again is harmless.
+        try await SQLServerDeadlockRetry.retrying("", repeatable: true) {
+            _ = try await admin.execute("""
+                IF DB_ID(N'\(name)') IS NOT NULL
+                BEGIN
+                    ALTER DATABASE [\(name)] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+                    DROP DATABASE [\(name)];
+                END
+                """, in: "master")
+        }
     }
 
     /// `host:port` (or `[ipv6]:port`) split; a missing port is 1433.
