@@ -432,10 +432,12 @@ final class SQLServerScheduleOnServerModel {
                 return
             }
             self.session = session
-            server = session.server
+            // The server's default folders come first: a job is worked out once `server` is set, and a backup without a
+            // folder of its own would otherwise show a path problem until they arrived.
             if case .backup(let backup) = task, backup.folder.trimmingCharacters(in: .whitespaces).isEmpty, SQLServerServerFiles.unavailableReason(server: session.server) == nil {
                 folders = try? await SQLServerServerFiles.folders(session: session)
             }
+            server = session.server
             connectProblem = nil
         } catch {
             connectProblem = SQLServerDataText.message(error)
