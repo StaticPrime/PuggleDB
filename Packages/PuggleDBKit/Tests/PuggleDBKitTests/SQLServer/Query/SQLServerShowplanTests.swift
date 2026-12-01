@@ -359,6 +359,8 @@ struct SQLServerLiveQueryStatisticsTests {
         let first = try await live.snapshot()
         _ = try await live.snapshot()
         #expect(log.entries.filter { $0.contains("dm_exec_text_query_plan") }.count == 1)
+        // The statement’s offsets are the request’s: the profiles view has none.
+        #expect(live.profilesSQL.contains("r.statement_start_offset, r.statement_end_offset") && !live.profilesSQL.contains("p.statement_"))
         let scan = try #require(first.progress[2])
         #expect(scan.actualRows == 50_000 && scan.elapsedMs == 45 && scan.cpuMs == 65 && scan.logicalReads == 210 && scan.state == .running)
         #expect(scan.fraction == 0.5 && first.progress[0]?.state == .notStarted && first.plan?.isActual == true && first.elapsed == .milliseconds(800))

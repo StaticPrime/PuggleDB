@@ -80,8 +80,9 @@ public struct SQLServerAdminChangeError: LocalizedError, Hashable, Sendable {
 extension SQLServerAdminChange {
     /// Runs the batches in order on one pooled connection to `database` (the session’s default without one), and
     /// returns the messages the server sent (PRINT output, “Configuration option … changed”). Stops at the first batch
-    /// the server refuses and throws `SQLServerAdminChangeError`, which says what was applied before it. Refused on a
-    /// read-only connection before anything is sent.
+    /// the server refuses and throws `SQLServerAdminChangeError`, which says what was applied before it. A batch the
+    /// server chose as a deadlock’s victim runs again when that can’t do anything twice (`SQLServerDeadlockRetry`), as
+    /// a database being made elsewhere can cause. Refused on a read-only connection before anything is sent.
     @discardableResult
     public func apply(session: any SQLServerSession) async throws -> [RelationalMessage] {
         if session.isReadOnly { throw DatabaseError.readOnly }
@@ -90,12 +91,28 @@ extension SQLServerAdminChange {
         return try await session.withConnection(to: database ?? session.defaultDatabase) { connection in
             var messages: [RelationalMessage] = []
             for (index, batch) in batches.enumerated() {
-                for try await event in connection.run(batch, parameters: [], options: RelationalExecuteOptions(timeout: SQLServerAdminChange.timeout)) {
-                    guard case .message(let message) = event else { continue }
-                    if message.isError {
-                        throw SQLServerAdminChangeError(serverMessage: message, failedBatch: index, batchCount: batches.count)
+                var attempt = 1
+                while true {
+                    var said: [RelationalMessage] = []
+                    var deadlocked = false
+                    for try await event in connection.run(batch, parameters: [], options: RelationalExecuteOptions(timeout: SQLServerAdminChange.timeout)) {
+                        guard case .message(let message) = event, !deadlocked else { continue }
+                        if message.isError {
+                            // The server ended the batch and rolled it back; it’s run again once the stream ends.
+                            if SQLServerDeadlockRetry.isVictim(message), attempt < SQLServerDeadlockRetry.attempts, SQLServerDeadlockRetry.canRepeat(batch) {
+                                deadlocked = true
+                                continue
+                            }
+                            throw SQLServerAdminChangeError(serverMessage: message, failedBatch: index, batchCount: batches.count)
+                        }
+                        said.append(message)
                     }
-                    messages.append(message)
+                    guard deadlocked else {
+                        messages += said
+                        break
+                    }
+                    attempt += 1
+                    try await Task.sleep(for: SQLServerDeadlockRetry.pause(before: attempt))
                 }
             }
             return messages

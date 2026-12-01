@@ -16,8 +16,10 @@ struct SQLServerQueryStoreLiveTests {
             let status = try await SQLServerQueryStore.status(in: database, session: session)
             #expect(status.settings.mode == .readWrite && status.settings.intervalLengthMinutes == 1 && status.settings.captureMode == .all)
             _ = try await session.execute("CREATE TABLE dbo.t (id int PRIMARY KEY, v nvarchar(100)); INSERT dbo.t VALUES (1, N'a'), (2, N'b');", in: database)
+            // The server parameterizes a literal in a WHERE this simple and keeps that text (`(@1 tinyint)SELECT [v] FROM
+            // [dbo].[t] WHERE [id]=@1`); with a variable, Query Store keeps the statement as written.
             for _ in 0..<15 {
-                _ = try await session.execute("SELECT v FROM dbo.t WHERE id = 1; SELECT COUNT(*) FROM dbo.t;", in: database)
+                _ = try await session.execute("DECLARE @id int = 1; SELECT v FROM dbo.t WHERE id = @id; SELECT COUNT(*) FROM dbo.t;", in: database)
             }
             try await SQLServerQueryStore.run(SQLServerQueryStore.flushSQL(), in: database, action: "flush Query Store", session: session)
             let top = try await SQLServerQueryStore.topQueries(in: database, metric: .duration, statistic: .total, range: .lastHour, session: session)

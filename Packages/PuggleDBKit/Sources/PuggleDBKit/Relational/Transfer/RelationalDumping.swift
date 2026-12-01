@@ -25,35 +25,38 @@ struct RelationalDumpRunner {
         let stop = stop
         let options = job.options
         let session = session
-        // The dialect gives the script whole; a stop cancels it, and nothing is written.
-        let script: String? = try await withThrowingTaskGroup(of: String?.self) { group in
-            group.addTask {
-                try await scripting.scriptObjects(targets, options: options, session: session) { found in
-                    last.set(found)
-                    progress(found)
+        // The dialect hands the script over a piece at a time, each written to the file as it comes, so a big dump is
+        // never held whole; a stop cancels it, and the file is left out.
+        let file = try RelationalDumpFile(job.file)
+        let completed: Bool
+        do {
+            completed = try await withThrowingTaskGroup(of: Bool.self) { group in
+                group.addTask {
+                    try await scripting.scriptObjects(targets, options: options, session: session, progress: { found in
+                        last.set(found)
+                        progress(found)
+                    }, write: { piece in
+                        try Task.checkCancellation()
+                        try file.write(piece)
+                    })
+                    return true
                 }
+                group.addTask {
+                    while !stop.isStopped { try await Task.sleep(for: Self.stopCheck) }
+                    return false
+                }
+                defer { group.cancelAll() }
+                return try await group.next() ?? false
             }
-            group.addTask {
-                while !stop.isStopped { try await Task.sleep(for: Self.stopCheck) }
-                return nil
-            }
-            defer { group.cancelAll() }
-            guard let first = try await group.next() else { return nil }
-            return first
+            if completed { try file.finish() } else { file.discard() }
+        } catch {
+            file.discard()
+            throw error
         }
-        guard let script else {
+        guard completed else {
             report.wasStopped = true
             report.duration = start.duration(to: clock.now)
             return report
-        }
-        let sink = try ExportSink.file(job.file)
-        do {
-            try sink.append(Array(script.utf8))
-            if !script.isEmpty, !script.hasSuffix("\n") { try sink.append([UInt8(ascii: "\n")]) }
-            _ = try sink.finish()
-        } catch {
-            sink.discard()
-            throw error
         }
         var finished = last.value
         finished.item = nil
@@ -110,5 +113,41 @@ struct RelationalDumpRunner {
         case .schemas(let database, let schemas): schemas.count == 1 ? schemas[0] + " of " + database : TransferText.number(schemas.count) + " schemas of " + database
         case .objects(let refs): refs.count == 1 ? RelationalTransferNames.display(refs[0]) : TransferText.number(refs.count) + " tables"
         }
+    }
+}
+
+/// A dump’s file as the script arrives: written somewhere temporary a megabyte at a time and put in place when the
+/// script is whole, ending with a line break; a stopped or failed dump leaves none.
+final class RelationalDumpFile: @unchecked Sendable {
+    // Unchecked: `sink` and `lastByte` are only touched under `lock`.
+    private let lock = NSLock()
+    private let sink: ExportSink
+    private var lastByte: UInt8?
+
+    /// A dump to write to `url`, which is replaced when it finishes.
+    init(_ url: URL) throws {
+        sink = try ExportSink.file(url)
+    }
+
+    /// Adds a piece of the script.
+    func write(_ text: String) throws {
+        try lock.withLock {
+            let bytes = Array(text.utf8)
+            try sink.append(bytes)
+            if let byte = bytes.last { lastByte = byte }
+        }
+    }
+
+    /// Ends the script with a line break when it has none, and puts the file in place.
+    func finish() throws {
+        try lock.withLock {
+            if let lastByte, lastByte != UInt8(ascii: "\n") { try sink.append([UInt8(ascii: "\n")]) }
+            _ = try sink.finish()
+        }
+    }
+
+    /// Leaves nothing behind.
+    func discard() {
+        lock.withLock { sink.discard() }
     }
 }

@@ -499,7 +499,7 @@ enum TSQLVocabulary {
         routine("sp_stop_job", "[@job_name]; [@job_id]; [@originating_server]; [@server_name]", "", "Stops a running SQL Server Agent job."),
         routine("sp_help_job", "[@job_id]; [@job_name]; [@job_aspect]", "", "Describes SQL Server Agent jobs."),
         routine("sp_help_jobhistory", "[@job_id]; [@job_name]; [@step_id]", "", "Lists SQL Server Agent job runs."),
-        routine("sp_send_dbmail", "[@profile_name]; [@recipients]; [@copy_recipients]; [@blind_copy_recipients]; [@subject]; [@body]; [@body_format]; [@importance]; [@query]; [@file_attachments]", "",
+        routine("sp_send_dbmail", "[@profile_name]; [@recipients]; [@copy_recipients]; [@blind_copy_recipients]; [@subject]; [@body]; [@body_format]; [@importance]; [@sensitivity]; [@file_attachments]; [@query]; [@execute_query_database]; [@attach_query_result_as_file]; [@query_attachment_filename]", "",
                 "Sends an email with Database Mail."),
     ]
 

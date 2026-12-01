@@ -363,6 +363,8 @@ struct SQLServerSecurityTests {
         ])
         #expect(permissions[1].state == .grantWithGrantOption && permissions[1].column == "total" && permissions[2].state == .deny)
         #expect(session.sentSQL[0].contains("p.grantee_principal_id = DATABASE_PRINCIPAL_ID(N'amy')"))
+        // Service Broker’s names are binary-collated, so the name is put in one collation before ORDER BY sorts it.
+        #expect(session.sentSQL[0].contains("END) COLLATE DATABASE_DEFAULT AS securable_name"))
 
         let orders = SQLServerSecurable.object(RelationalObjectRef(database: "shop", schema: "dbo", name: "orders"))
         _ = try await SQLServerSecurity.permissions(on: orders, session: session)
@@ -522,6 +524,8 @@ struct SQLServerSecurityTests {
         #expect(sql.contains("sys.fn_get_audit_file(N'/var/opt/mssql/audit/Logins_*.sqlaudit', DEFAULT, DEFAULT)"))
         #expect(sql.contains("UPPER(f.file_name) LIKE N'%8C5A1E7E-2D65-4F5B-9A0C-6E3F2B1D4A5C%'") && sql.contains("f.succeeded = 0"))
         #expect(sql.contains("N'%50\\%\\_%' ESCAPE N'\\'") && sql.contains("SELECT TOP (100)") && sql.contains("f.event_time >= CONVERT(datetime2, '2026-11-29T00:00:00.000', 126)"))
+        // sys.dm_audit_actions calls an action’s name `name`.
+        #expect(sql.contains("SELECT TOP (1) a.name AS action_name FROM sys.dm_audit_actions"))
         let windows = SQLServerAudit(name: "W", destination: .securityLog)
         await #expect(throws: DatabaseError.self) { try await SQLServerSecurity.auditRecords(of: windows, session: session) }
     }
@@ -534,5 +538,6 @@ struct SQLServerSecurityTests {
         ]))])
         let catalog = try await SQLServerSecurity.auditActionCatalog(session: session)
         #expect(catalog == SQLServerAuditActionCatalog(serverGroups: ["FAILED_LOGIN_GROUP"], databaseGroups: ["SCHEMA_OBJECT_ACCESS_GROUP"], databaseActions: ["SELECT"]))
+        #expect(session.sentSQL.first?.contains("SELECT DISTINCT name AS action_name") == true)
     }
 }

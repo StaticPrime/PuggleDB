@@ -256,13 +256,40 @@ enum SQLServerErrorLogReading {
         """
     }
 
+    /// The archives `xp_enumerrorlogs` lists, the current log (0) first, which is there even when the list leaves it out.
     static func archives(from sets: [[Admin.Row]]) -> [SQLServerLogArchive] {
         let offset = sets.first?.first?.int("utc_offset_seconds") ?? 0
-        return (sets.dropFirst().first ?? []).compactMap { row in
+        let listed = (sets.dropFirst().first ?? []).compactMap { row -> SQLServerLogArchive? in
             guard let number = row.int("Archive #") else { return nil }
-            return SQLServerLogArchive(number: number, date: Admin.date(row.text("Date"), offsetSeconds: offset), sizeBytes: row.int64("Log File Size (Byte)"))
+            return SQLServerLogArchive(number: number, date: logFileDate(row.text("Date"), offsetSeconds: offset), sizeBytes: row.int64("Log File Size (Byte)"))
         }
-        .sorted { $0.number < $1.number }
+        let current = listed.contains { $0.number == 0 } ? [] : [SQLServerLogArchive(number: 0)]
+        return (current + listed).sorted { $0.number < $1.number }
+    }
+
+    /// A log file’s date as `xp_enumerrorlogs` writes it, in the server’s local time (`offsetSeconds` east of UTC):
+    /// `11/30/2026  23:20` (month first, the time with or without seconds or AM/PM), or ISO 8601 text; nil for anything
+    /// else.
+    static func logFileDate(_ text: String?, offsetSeconds: Int) -> Date? {
+        guard let text = text?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
+        if let date = Admin.date(text, offsetSeconds: offsetSeconds) { return date }
+        let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        let day = words.first?.split(separator: "/").compactMap { Int($0) } ?? []
+        guard day.count == 3, (1...12).contains(day[0]), (1...31).contains(day[1]), day[2] >= 1900 else { return nil }
+        var hour = 0, minute = 0, second = 0
+        if words.count >= 2 {
+            let time = words[1].split(separator: ":").compactMap { Int($0) }
+            guard time.count >= 2, time.count <= 3 else { return nil }
+            (hour, minute, second) = (time[0], time[1], time.count == 3 ? time[2] : 0)
+            switch words.count > 2 ? words[2].uppercased() : "" {
+            case "PM" where hour < 12: hour += 12
+            case "AM" where hour == 12: hour = 0
+            default: break
+            }
+            guard hour < 24, minute < 60, second < 60 else { return nil }
+        }
+        let days = Admin.daysSince1970(year: day[2], month: day[0], day: day[1])
+        return Date(timeIntervalSince1970: Double(days * 86_400 + hour * 3600 + minute * 60 + second - offsetSeconds))
     }
 }
 

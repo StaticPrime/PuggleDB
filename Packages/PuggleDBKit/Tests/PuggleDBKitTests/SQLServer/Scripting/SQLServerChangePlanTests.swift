@@ -271,6 +271,8 @@ struct SQLServerChangePlanTests {
             "CREATE TRIGGER [dbo].[trg_Orders_Audit] ON [dbo].[Orders] AFTER INSERT AS SET NOCOUNT ON;",
         ]))
         #expect(statements.contains { $0.contains("DBCC CHECKIDENT (' + N'N''[dbo].[Tmp_Orders]''' + N', RESEED, '") })
+        // EXEC (…) takes literals and variables only, never a function call such as CONVERT.
+        #expect(statements.contains { $0.hasSuffix("IF @next IS NOT NULL\n    EXEC (@reseed);") } && !statements.contains { $0.contains("EXEC (N'") })
         #expect(statements.contains { $0.contains("FROM #puggledb_foreign_keys") })
         #expect(statements.last?.contains("@value = N'Customer orders'") == true)
         #expect(plan.notes.contains { $0.contains("aren’t carried over") })
@@ -325,6 +327,19 @@ struct SQLServerChangePlanTests {
         #expect(text.contains("so this one doesn’t run.', 1;\nALTER TABLE [dbo].[a] ADD [b] int NULL;\nGO\n") && text.hasSuffix("COMMIT TRANSACTION;\nGO\n"))
         let outside = SQLServerScripting.changeScript(RelationalChangePlan(statements: ["DROP DATABASE [x];"], runsInTransaction: false))
         #expect(outside == "DROP DATABASE [x];\nGO\n")
+    }
+
+    @Test("A trigger, view or other module in a plan’s script starts its own batch, its rollback check a batch just before it: catches a CREATE TRIGGER the server refuses after the check")
+    func modulesStartTheirBatches() throws {
+        let trigger = "-- Audit\nCREATE TRIGGER [dbo].[trg_a] ON [dbo].[a] AFTER INSERT AS SET NOCOUNT ON;"
+        let plan = RelationalChangePlan(statements: ["DROP TABLE [dbo].[a_old];", trigger, "CREATE OR ALTER VIEW [dbo].[v] AS SELECT 1 AS x;",
+                                                     "ALTER PROCEDURE [dbo].[p] AS SELECT 1;"])
+        let batches = try SQLServerScript(SQLServerScripting.changeScript(plan)).batches.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let check = "IF @@TRANCOUNT = 0 THROW 50000, N'An earlier batch failed and the transaction was rolled back, so this one doesn’t run.', 1;"
+        #expect(batches == ["SET XACT_ABORT ON;\nBEGIN TRANSACTION;", check + "\nDROP TABLE [dbo].[a_old];", check, trigger, check,
+                            "CREATE OR ALTER VIEW [dbo].[v] AS SELECT 1 AS x;", check, "ALTER PROCEDURE [dbo].[p] AS SELECT 1;", "COMMIT TRANSACTION;"])
+        #expect(["CREATE SCHEMA s", "create default d as 0", "Create Function f() returns int as begin return 1 end"].allSatisfy(SQLServerScriptText.startsItsBatch))
+        #expect(!["ALTER SCHEMA s TRANSFER dbo.t", "CREATE TABLE t (a int)", "ALTER TABLE t ADD b int", "SELECT 1"].contains(where: SQLServerScriptText.startsItsBatch))
     }
 }
 

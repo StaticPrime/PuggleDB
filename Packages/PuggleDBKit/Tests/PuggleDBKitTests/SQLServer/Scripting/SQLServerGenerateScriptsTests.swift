@@ -140,6 +140,27 @@ struct SQLServerGenerateScriptsTests {
         #expect(!script.contains("CREATE ") && !script.contains("SET ANSI_NULLS"))
     }
 
+    @Test("A vector column, which SQL Server 2025 keeps on varbinary’s system type, scripts as vector and its rows are read as text, and sql_variant rows of different types share one VALUES list: catches a vector converted to bytes, which the server refuses")
+    func vectorsAndVariants() async throws {
+        var vector = Catalog.column(2, "Embedding", "vector", length: 20)
+        vector["system_type_name"] = "varbinary"
+        vector["vector_dimensions"] = "3"
+        vector["vector_base_type_desc"] = "float32"
+        var answers = [ScriptingResponder.allFeatures]
+        answers += Catalog.table("Docs", id: 10, columns: [Catalog.column(1, "ID", "int", nullable: false), vector, Catalog.column(3, "Anything", "sql_variant", length: 8016)],
+                                 primaryKey: "PK_Docs")
+        answers.append(ScriptingAnswer("FROM [dbo].[Docs] ", [
+            ["c1": "1", "c2": "[0.5,-1,2.25]", "c3": "42.5", "c4": "decimal", "c5": "5", "c6": "1", "c7": "5"],
+            ["c1": "2", "c2": nil, "c3": "variant text", "c4": "nvarchar", "c5": "0", "c6": "0", "c7": "40"],
+        ]))
+        let session = ScriptingResponder.session(server: ScriptingServers.sql2025, answers)
+        let script = try await SQLServerScripting.generateScript([.object(Self.ref("Docs"), .table)], options: RelationalScriptOptions(data: .schemaAndData, rowsPerInsert: 2),
+                                                                 server: ScriptingServers.sql2025, session: session)
+        #expect(script.contains("[Embedding] vector(3) NULL"))
+        #expect(session.sentSQL.contains { $0.contains("CONVERT(nvarchar(max), [Embedding])") } && !session.sentSQL.contains { $0.contains("CAST([Embedding] AS varbinary") })
+        #expect(script.contains("(1, N'[0.5,-1,2.25]', CAST(CAST(42.5 AS decimal(5, 1)) AS sql_variant)),\n    (2, NULL, CAST(CAST(N'variant text' AS nvarchar(20)) AS sql_variant));"))
+    }
+
     @Test("The computed order lists what’s used first and notes missing references: catches a sheet showing an order the script won’t follow")
     func order() async throws {
         let session = ScriptingResponder.session(Self.shop)

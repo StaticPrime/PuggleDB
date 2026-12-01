@@ -108,6 +108,21 @@ struct SQLServerErrorLogTests {
         #expect(try await SQLServerErrorLog.archives(session: readOnly) == [SQLServerLogArchive(number: 0)] && readOnly.calls.isEmpty)
     }
 
+    @Test("Archive dates read as the server lists them, month first with or without seconds or AM/PM, and the current log is listed even when the server leaves it out: catches every archive dated nothing")
+    func archiveDates() async throws {
+        let session = ServerAdminSession(replies: [
+            ("sys.xp_enumerrorlogs 1", Self.offset + ServerAdminTest.rows(["Archive #", "Date", "Log File Size (Byte)"], [
+                ["2", "11/28/2026  09:05", "100"], ["1", "11/29/2026 11:30:15 PM", "200"]])),
+        ])
+        let archives = try await SQLServerErrorLog.archives(session: session)
+        #expect(archives == [SQLServerLogArchive(number: 0), SQLServerLogArchive(number: 1, date: ServerAdminTest.utc("2026-11-29T22:30:15"), sizeBytes: 200),
+                             SQLServerLogArchive(number: 2, date: ServerAdminTest.utc("2026-11-28T08:05:00"), sizeBytes: 100)])
+        #expect(SQLServerErrorLogReading.logFileDate("12/01/2026  00:20", offsetSeconds: 0) == ServerAdminTest.utc("2026-12-01T00:20:00"))
+        #expect(SQLServerErrorLogReading.logFileDate("12/01/2026 12:20 AM", offsetSeconds: 0) == ServerAdminTest.utc("2026-12-01T00:20:00"))
+        #expect(SQLServerErrorLogReading.logFileDate("2026-12-01 00:20:00.000", offsetSeconds: -18_000) == ServerAdminTest.utc("2026-12-01T05:20:00"))
+        #expect(SQLServerErrorLogReading.logFileDate("13/01/2026 00:20", offsetSeconds: 0) == nil && SQLServerErrorLogReading.logFileDate("soon", offsetSeconds: 0) == nil)
+    }
+
     @Test("Azure SQL Database has no error log and an edition without Agent has no Agent log, each said in a sentence: catches a raw error from a missing log")
     func whereThereIsNoLog() async throws {
         #expect(SQLServerErrorLog.unavailableReason(server: ServerAdminTest.azure) != nil)

@@ -337,8 +337,9 @@ enum SQLServerAuditStatements {
         }
     }
 
+    /// The actions and groups a specification can name (the view calls an action’s name `name`).
     static let actionCatalogQuery = """
-        SELECT DISTINCT action_name, class_desc, configuration_level FROM sys.dm_audit_actions
+        SELECT DISTINCT name AS action_name, class_desc, configuration_level FROM sys.dm_audit_actions
         WHERE configuration_level IN (N'Group', N'Action')
         ORDER BY action_name
         """
@@ -516,7 +517,7 @@ enum SQLServerAuditStatements {
                    CONVERT(int, f.succeeded) AS succeeded, f.session_id, f.server_principal_name, f.database_principal_name, f.database_name,
                    f.schema_name, f.object_name, f.statement, f.client_ip, f.application_name, f.file_name, f.audit_file_offset
             FROM sys.fn_get_audit_file(\(Admin.literal(pattern)), DEFAULT, DEFAULT) AS f
-            OUTER APPLY (SELECT TOP (1) a.action_name FROM sys.dm_audit_actions AS a WHERE a.action_id = f.action_id) AS aa
+            OUTER APPLY (SELECT TOP (1) a.name AS action_name FROM sys.dm_audit_actions AS a WHERE a.action_id = f.action_id) AS aa
             \(conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND "))
             ORDER BY f.event_time DESC, f.sequence_number DESC
             """

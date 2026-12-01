@@ -823,11 +823,13 @@ enum SQLServerTableChangePlanner {
                 if identity.original.map({ $0.identity != .none }) == true,
                    changes.first(where: { $0.column.name == identity.name })?.identityChanged == false {
                     // The new table goes on from where the old one was, not from its largest row (rows deleted at the end
-                    // keep their numbers used).
+                    // keep their numbers used). EXEC (…) joins only literals and variables, so the statement is built
+                    // in a variable first.
                     statements.append("""
                         DECLARE @next numeric(38, 0) = IDENT_CURRENT(\(Text.literal(table)));
+                        DECLARE @reseed nvarchar(max) = N'DBCC CHECKIDENT (' + \(Text.literal(Text.literal(temporary))) + N', RESEED, ' + CONVERT(nvarchar(40), @next) + N') WITH NO_INFOMSGS;';
                         IF @next IS NOT NULL
-                            EXEC (N'DBCC CHECKIDENT (' + \(Text.literal(Text.literal(temporary))) + N', RESEED, ' + CONVERT(nvarchar(40), @next) + N') WITH NO_INFOMSGS;');
+                            EXEC (@reseed);
                         """)
                 } else {
                     notes.append("The identity column “\(identity.name)” keeps its values, and goes on after the largest one.")

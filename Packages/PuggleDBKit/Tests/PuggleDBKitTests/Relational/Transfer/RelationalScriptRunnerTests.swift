@@ -190,4 +190,26 @@ struct RelationalDumpTests {
             #expect(report.wasStopped && !FileManager.default.fileExists(atPath: file.path))
         }
     }
+
+    @Test("A dump writes the script as the dialect hands it over, a piece at a time, ending with a line break, and a stop part way leaves no file: catches a dump held whole in memory")
+    func streams() async throws {
+        try await RelationalTransferTest.withFolder { folder in
+            let dialect = Self.dialect()
+            dialect.scripting.pieces = ["CREATE TABLE a (id int)\nGO\n", "INSERT INTO a VALUES (1);", "\nGO"]
+            let file = folder.appendingPathComponent("pieces.sql")
+            _ = try await RelationalDumpJob(scope: .database("shop"), file: file).run(session: RelationalTransferTest.session(dialect: dialect))
+            #expect(try String(contentsOf: file, encoding: .utf8) == "CREATE TABLE a (id int)\nGO\nINSERT INTO a VALUES (1);\nGO\n")
+            #expect(dialect.scripting.streamed == 3)
+            let stopping = Self.dialect()
+            stopping.scripting.pieces = ["CREATE TABLE a (id int)\nGO\n", nil, "more"]
+            stopping.scripting.delay = .seconds(30)
+            let stop = TransferStopSignal()
+            let later = folder.appendingPathComponent("stopped.sql")
+            let session = RelationalTransferTest.session(dialect: stopping)
+            let run = Task { try await RelationalDumpJob(scope: .database("shop"), file: later).run(session: session, stop: stop) }
+            while stopping.scripting.streamed == 0 { try await Task.sleep(for: .milliseconds(10)) }
+            stop.stop()
+            #expect(try await run.value.wasStopped && !FileManager.default.fileExists(atPath: later.path))
+        }
+    }
 }

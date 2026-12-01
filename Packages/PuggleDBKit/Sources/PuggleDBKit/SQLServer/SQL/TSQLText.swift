@@ -33,7 +33,8 @@ enum TSQLText {
     // MARK: Literals
 
     /// A Unicode string literal that’s always safe in a statement: `N'it''s'`. A NUL character, and a line break right
-    /// after a backslash (which T-SQL would take for a line continuation), are joined on as `NCHAR(…)`.
+    /// after a backslash (which T-SQL would take for a line continuation), are joined on as `NCHAR(…)`. Characters
+    /// beyond the Basic Multilingual Plane (emoji) stay whole, as the surrogate pair the server stores.
     static func stringLiteral(_ text: String, national: Bool = true) -> String {
         let prefix = national ? "N'" : "'"
         var pieces: [String] = []
@@ -43,19 +44,20 @@ enum TSQLText {
             if !current.isEmpty || pieces.isEmpty { pieces.append(prefix + current + "'") }
             current = ""
         }
-        for unit in text.utf16 {
-            if unit == 0 || ((unit == 0x0A || unit == 0x0D) && previousWasBackslash) {
+        for scalar in text.unicodeScalars {
+            let value = scalar.value
+            if value == 0 || ((value == 0x0A || value == 0x0D) && previousWasBackslash) {
                 close()
-                pieces.append("NCHAR(\(unit))")
+                pieces.append("NCHAR(\(value))")
                 previousWasBackslash = false
                 continue
             }
-            if unit == 0x27 {
+            if value == 0x27 {
                 current += "''"
             } else {
-                current += String(decoding: [unit], as: UTF16.self)
+                current.unicodeScalars.append(scalar)
             }
-            previousWasBackslash = unit == 0x5C
+            previousWasBackslash = value == 0x5C
         }
         if !current.isEmpty || pieces.isEmpty { close() }
         return pieces.joined(separator: " + ")

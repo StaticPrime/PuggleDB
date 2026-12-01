@@ -73,6 +73,60 @@ struct SQLServerAgentTests {
         #expect(quiet.nextRun == AdminDataTest.local("2026-11-30T03:00:00"))
     }
 
+    @Test("A job Agent hasn’t scheduled yet, just made, gets its next run from its schedules: catches a new scheduled job shown as never running")
+    func nextRunNotWrittenYet() async throws {
+        let schedule = ["job_id": Self.jobID, "schedule_id": "9", "name": "Later", "enabled": "1", "freq_type": "1", "freq_interval": "0", "freq_subday_type": "1",
+                        "freq_subday_interval": "0", "freq_relative_interval": "0", "freq_recurrence_factor": "0", "active_start_date": "20990101",
+                        "active_end_date": "99991231", "active_start_time": "100000", "active_end_time": "235959"]
+        let session = AdminDataTest.session([("FROM msdb.dbo.sysjobs_view AS j", AdminDataTest.table([Self.jobRow(overrides: ["next_run_number": nil])])),
+                                             ("FROM msdb.dbo.sysjobschedules AS js\nJOIN", AdminDataTest.table([schedule]))])
+        let job = try #require(try await SQLServerAgent.jobs(clock: AdminDataTest.newYorkClock, session: session).first)
+        #expect(job.nextRun == AdminDataTest.local("2099-01-01T10:00:00"))
+        let written = AdminDataTest.session([("FROM msdb.dbo.sysjobs_view AS j", AdminDataTest.table([Self.jobRow()]))])
+        _ = try await SQLServerAgent.jobs(clock: AdminDataTest.newYorkClock, session: written)
+        #expect(!written.sentSQL.contains { $0.contains("FROM msdb.dbo.sysjobschedules AS js\nJOIN") })
+    }
+
+    @Test("Next runs follow Agent’s rules: weeks from the start date’s week, every so many days or months, a day’s repeats, the last weekday, a missing 31st skipped: catches a biweekly job shown a week early")
+    func nextRuns() throws {
+        func day(_ text: String) -> SQLServerAgentDay {
+            let parts = text.split(separator: "-").compactMap { Int($0) }
+            return SQLServerAgentDay(year: parts[0], month: parts[1], day: parts[2])
+        }
+        func utc(_ text: String) -> Date { AdminDataTest.utc(text + "Z") }
+        let tuesday = utc("2026-12-01T04:20:00")
+        let weekly = SQLServerAgentSchedule(name: "w", frequency: .weekly(every: 1, on: [.monday, .thursday]), dailyFrequency: .once(at: SQLServerAgentTime(hour: 3)),
+                                            startDate: day("2026-11-29"))
+        #expect(weekly.nextRun(after: tuesday, offsetSeconds: 0) == utc("2026-12-03T03:00:00"))
+        // In New York it’s still Monday evening, past Monday’s 3:00.
+        #expect(weekly.nextRun(after: tuesday, offsetSeconds: -18_000) == utc("2026-12-03T08:00:00"))
+        let biweekly = SQLServerAgentSchedule(name: "b", frequency: .weekly(every: 2, on: [.monday]), startDate: day("2026-11-29"))
+        #expect(biweekly.nextRun(after: tuesday, offsetSeconds: 0) == utc("2026-12-14T00:00:00"))
+        let everyOtherDay = SQLServerAgentSchedule(name: "d", frequency: .daily(every: 2), dailyFrequency: .once(at: SQLServerAgentTime(hour: 9)), startDate: day("2026-11-29"))
+        #expect(everyOtherDay.nextRun(after: utc("2026-11-30T10:00:00"), offsetSeconds: 0) == utc("2026-12-01T09:00:00"))
+        let quarterHours = SQLServerAgentSchedule(name: "q", frequency: .daily(every: 1),
+                                                  dailyFrequency: .every(15, .minutes, from: SQLServerAgentTime(hour: 9), to: SQLServerAgentTime(hour: 17)),
+                                                  startDate: day("2026-01-01"))
+        #expect(quarterHours.nextRun(after: utc("2026-11-30T09:20:00"), offsetSeconds: 0) == utc("2026-11-30T09:30:00"))
+        #expect(quarterHours.nextRun(after: utc("2026-11-30T17:00:00"), offsetSeconds: 0) == utc("2026-12-01T09:00:00"))
+        let thirtyFirst = SQLServerAgentSchedule(name: "m", frequency: .monthly(every: 1, day: 31), startDate: day("2026-11-01"))
+        #expect(thirtyFirst.nextRun(after: utc("2026-11-15T00:00:00"), offsetSeconds: 0) == utc("2026-12-31T00:00:00"))
+        let lastWeekday = SQLServerAgentSchedule(name: "l", frequency: .monthlyRelative(every: 1, week: .last, day: .weekday),
+                                                 dailyFrequency: .once(at: SQLServerAgentTime(hour: 18)), startDate: day("2026-01-01"))
+        #expect(lastWeekday.nextRun(after: utc("2026-11-15T00:00:00"), offsetSeconds: 0) == utc("2026-11-30T18:00:00"))
+        let secondSunday = SQLServerAgentSchedule(name: "s", frequency: .monthlyRelative(every: 1, week: .second, day: .sunday), startDate: day("2026-01-01"))
+        #expect(secondSunday.nextRun(after: utc("2026-11-15T00:00:00"), offsetSeconds: 0) == utc("2026-12-13T00:00:00"))
+        let once = SQLServerAgentSchedule(name: "o", frequency: .once(at: SQLServerAgentTime(hour: 10)), startDate: day("2026-11-29"))
+        #expect(once.nextRun(after: utc("2026-11-29T09:00:00"), offsetSeconds: 0) == utc("2026-11-29T10:00:00"))
+        #expect(once.nextRun(after: utc("2026-11-29T11:00:00"), offsetSeconds: 0) == nil)
+        var off = weekly
+        off.isEnabled = false
+        var ended = weekly
+        ended.endDate = day("2026-11-30")
+        let atStart = SQLServerAgentSchedule(name: "a", frequency: .whenAgentStarts, startDate: day("2026-01-01"))
+        #expect([off, ended, atStart].allSatisfy { $0.nextRun(after: tuesday, offsetSeconds: 0) == nil })
+    }
+
     @Test("A job’s details read its steps with their actions, its schedules and notifications, and the alerts that run it: catches a step’s go-to target lost")
     func details() async throws {
         let steps = AdminDataTest.table([
@@ -194,6 +248,10 @@ struct SQLServerAgentTests {
         #expect(session.sentSQL[0] == "EXEC sys.sp_readerrorlog @p1 = 0, @p2 = 2, @p3 = N'Alert';" && session.calls[0].database == "master")
         let archives = try await SQLServerAgent.logArchives(clock: AdminDataTest.newYorkClock, session: session)
         #expect(archives.map(\.id) == [0, 2] && archives[1].date == AdminDataTest.local("2026-11-29T20:02:00") && archives[1].sizeBytes == 6912)
+        // A list without the current log, as Linux servers can send, still starts with it.
+        let older = AdminDataTest.session([("sp_enumerrorlogs", AdminDataTest.rows(["Archive #", "Date", "Log File Size (Byte)"], [["1", "11/28/2026  08:00", "512"]]))])
+        let listed = try await SQLServerAgent.logArchives(clock: AdminDataTest.newYorkClock, session: older)
+        #expect(listed.map(\.id) == [0, 1] && listed[0].date == nil && listed[1].date == AdminDataTest.local("2026-11-28T08:00:00"))
     }
 
     // MARK: Changes

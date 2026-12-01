@@ -20,6 +20,9 @@ public struct SQLServerActivitySample: Hashable, Sendable {
     public var waitingTasks: Int
     /// Bytes read and written since start, on every database file (the database’s own files on Azure SQL Database).
     public var ioBytes: Int64
+    /// The same bytes by database ID, on SQL Server and Managed Instance; empty on Azure SQL Database. A database
+    /// dropped, detached or taken offline takes its bytes out of `ioBytes`, so rates compare databases by these.
+    public var ioBytesByDatabase: [Int: Int64]
     /// The server’s batch count since start (the `Batch Requests/sec` counter, which counts up).
     public var batchRequests: Int64?
     /// User sessions connected now, and those running a request.
@@ -29,13 +32,14 @@ public struct SQLServerActivitySample: Hashable, Sendable {
     public var serverStart: Date?
 
     public init(time: Date, ticks: Int64? = nil, processorCount: Int? = nil, processorMilliseconds: Int64? = nil, waitingTasks: Int = 0, ioBytes: Int64 = 0,
-                batchRequests: Int64? = nil, userSessions: Int = 0, activeRequests: Int = 0, serverStart: Date? = nil) {
+                ioBytesByDatabase: [Int: Int64] = [:], batchRequests: Int64? = nil, userSessions: Int = 0, activeRequests: Int = 0, serverStart: Date? = nil) {
         self.time = time
         self.ticks = ticks
         self.processorCount = processorCount
         self.processorMilliseconds = processorMilliseconds
         self.waitingTasks = waitingTasks
         self.ioBytes = ioBytes
+        self.ioBytesByDatabase = ioBytesByDatabase
         self.batchRequests = batchRequests
         self.userSessions = userSessions
         self.activeRequests = activeRequests

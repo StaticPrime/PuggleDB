@@ -12,6 +12,9 @@ enum SQLServerConnectionStringFormatter {
             if !user.isEmpty { settings.append(("User ID", user)) }
         case .windows(let user, let domain):
             settings.append(("Integrated Security", "True"))
+            // `DOMAIN\user` says NTLM by itself; without a domain, integrated security alone reads back as Kerberos, so
+            // the scheme is written too.
+            if domain.isEmpty { settings.append(("AuthenticationScheme", "NTLM")) }
             let account = domain.isEmpty ? user : domain + "\\" + user
             if !account.isEmpty { settings.append(("User ID", account)) }
         case .kerberos(let principal):

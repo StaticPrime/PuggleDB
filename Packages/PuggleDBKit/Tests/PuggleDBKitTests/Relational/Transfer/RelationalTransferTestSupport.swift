@@ -217,6 +217,11 @@ struct TransferTestDialect: RelationalDialect, RelationalScripting, RelationalTr
         try await scripting.script(targets, options: options, progress: progress)
     }
 
+    func scriptObjects(_ targets: [RelationalDefinitionTarget], options: RelationalScriptOptions, session: any RelationalSession,
+                       progress: @escaping @Sendable (TransferProgress) -> Void, write: @escaping @Sendable (String) async throws -> Void) async throws {
+        try await scripting.stream(targets, options: options, progress: progress, write: write)
+    }
+
     func dependencies(of target: RelationalDefinitionTarget, session: any RelationalSession) async throws -> RelationalDependencies { RelationalDependencies() }
 
     // MARK: Transfers
@@ -374,13 +379,18 @@ final class TransferTestScripting: @unchecked Sendable {
     // Unchecked: everything is only touched under `lock`.
     private let lock = NSLock()
     private var calls: [(targets: [RelationalDefinitionTarget], options: RelationalScriptOptions)] = []
+    private var streamedPieces = 0
     /// What it returns.
     var output = "CREATE TABLE [dbo].[orders] ([id] int NOT NULL)\nGO\n"
+    /// The pieces it hands over when streaming, `output` whole when nil; a piece of `nil` waits `delay` instead.
+    var pieces: [String?]?
     /// How long it takes, so a test can stop it.
     var delay: Duration = .zero
 
     var lastTargets: [RelationalDefinitionTarget] { lock.withLock { calls.last?.targets ?? [] } }
     var lastOptions: RelationalScriptOptions? { lock.withLock { calls.last?.options } }
+    /// How many pieces it has handed over a piece at a time.
+    var streamed: Int { lock.withLock { streamedPieces } }
 
     func script(_ targets: [RelationalDefinitionTarget], options: RelationalScriptOptions, progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> String {
         lock.withLock { calls.append((targets, options)) }
@@ -388,7 +398,25 @@ final class TransferTestScripting: @unchecked Sendable {
             progress(TransferProgress(documents: index + 1, expectedDocuments: targets.count, item: target.name))
         }
         if delay > .zero { try await Task.sleep(for: delay) }
-        return output
+        return pieces.map { $0.compactMap { $0 }.joined() } ?? output
+    }
+
+    /// The same script, handed to `write` a piece at a time.
+    func stream(_ targets: [RelationalDefinitionTarget], options: RelationalScriptOptions, progress: @escaping @Sendable (TransferProgress) -> Void,
+                write: @escaping @Sendable (String) async throws -> Void) async throws {
+        guard let pieces else {
+            try await write(script(targets, options: options, progress: progress))
+            return
+        }
+        lock.withLock { calls.append((targets, options)) }
+        for piece in pieces {
+            guard let piece else {
+                try await Task.sleep(for: delay)
+                continue
+            }
+            try await write(piece)
+            lock.withLock { streamedPieces += 1 }
+        }
     }
 }
 

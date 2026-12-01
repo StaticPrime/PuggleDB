@@ -53,12 +53,29 @@ public enum SQLServerAgent {
     // MARK: Jobs
 
     /// Every job the login can see, in name order, as the job activity list shows them: running now (in Agent’s
-    /// current session), how and when they last ran, and when they run next.
+    /// current session), how and when they last ran, and when they run next (worked out from its schedules while Agent
+    /// hasn’t written it yet, as just after a job is made).
     public static func jobs(clock: SQLServerServerClock? = nil, session: any SQLServerSession) async throws -> [SQLServerAgentJob] {
         try requireAgent(session)
         let clock = try await SQLServerBackupHistory.clockOrRead(clock, session: session)
         let result = try await readMsdb("read SQL Server Agent’s jobs", session: session) { jobsSQL(nil) }
-        return AdminDataRows(result).all.compactMap { job($0, clock: clock) }
+        var jobs = AdminDataRows(result).all.compactMap { job($0, clock: clock) }
+        guard jobs.contains(where: { $0.nextRun == nil && $0.isEnabled && $0.isScheduled }) else { return jobs }
+        let links = try await readMsdb("read SQL Server Agent’s schedules", session: session) { jobSchedulesSQL }
+        var schedules: [UUID: [SQLServerAgentSchedule]] = [:]
+        for row in AdminDataRows(links).all {
+            if let id = row.uuid("job_id") { schedules[id, default: []].append(schedule(row)) }
+        }
+        for index in jobs.indices where jobs[index].nextRun == nil && jobs[index].isEnabled {
+            jobs[index].nextRun = nextRun(of: schedules[jobs[index].id] ?? [], clock: clock)
+        }
+        return jobs
+    }
+
+    /// The soonest run of any of a job’s schedules, as Agent works them out, from now in the server’s time.
+    static func nextRun(of schedules: [SQLServerAgentSchedule], clock: SQLServerServerClock) -> Date? {
+        let now = max(clock.now, Date())
+        return schedules.compactMap { $0.nextRun(after: now, offsetSeconds: clock.utcOffsetSeconds) }.min()
     }
 
     /// One job with its steps, schedules, notifications and the alerts that run it.
@@ -80,11 +97,12 @@ public enum SQLServerAgent {
                 SELECT name FROM msdb.dbo.sysalerts WHERE job_id = \(key) ORDER BY name;
                 """, in: "msdb")
         }
-        guard results.count >= 4, let row = AdminDataRows(results[0]).all.first, let job = job(row, clock: clock) else {
+        guard results.count >= 4, let row = AdminDataRows(results[0]).all.first, var job = job(row, clock: clock) else {
             throw SQLServerToolsError(.notFound, "The job isn’t on the server any more.")
         }
         let steps = AdminDataRows(results[1]).all.map { step($0, clock: clock) }
         let schedules = AdminDataRows(results[2]).all.map(schedule)
+        if job.nextRun == nil, job.isEnabled { job.nextRun = nextRun(of: schedules, clock: clock) }
         let notifications = SQLServerAgentNotifications(
             emailOperator: row.nonEmpty("email_operator"), emailLevel: level(row.int("notify_level_email")), pageOperator: row.nonEmpty("page_operator"),
             pageLevel: level(row.int("notify_level_page")), netSendOperator: row.nonEmpty("netsend_operator"), netSendLevel: level(row.int("notify_level_netsend")),
@@ -233,18 +251,20 @@ public enum SQLServerAgent {
 
     // MARK: The log
 
-    /// Agent’s error log files, the current one (0) first.
+    /// Agent’s error log files, the current one (0) first; it’s listed even when the server’s list leaves it out, as it
+    /// can on Linux, since Agent always writes one.
     public static func logArchives(clock: SQLServerServerClock? = nil, session: any SQLServerSession) async throws -> [SQLServerAgentLogArchive] {
         try requireAgent(session)
         let clock = try await SQLServerBackupHistory.clockOrRead(clock, session: session)
         let result = try await AdminDataFailure.explaining("list SQL Server Agent’s error logs", permission: "a sysadmin or a member of securityadmin") {
             try await session.query("EXEC sys.sp_enumerrorlogs 2;", in: "master")
         }
-        return AdminDataRows(result).all.compactMap { row in
+        let listed = AdminDataRows(result).all.compactMap { row -> SQLServerAgentLogArchive? in
             guard let number = row.int("Archive #") else { return nil }
             return SQLServerAgentLogArchive(id: number, date: row.text("Date").flatMap { archiveDate($0, clock: clock) }, sizeBytes: row.int64("Log File Size (Byte)"))
         }
-        .sorted { $0.id < $1.id }
+        let current = listed.contains { $0.id == 0 } ? [] : [SQLServerAgentLogArchive(id: 0, date: nil, sizeBytes: nil)]
+        return (current + listed).sorted { $0.id < $1.id }
     }
 
     /// One of Agent’s error log files (0 is the current one), newest line first, only lines holding `search` when it’s
@@ -376,6 +396,18 @@ public enum SQLServerAgent {
             """
     }
 
+    /// Every job’s schedules, each row with its job’s ID: for working out next runs Agent hasn’t written yet.
+    static var jobSchedulesSQL: String {
+        """
+        SELECT \(AdminDataSQL.guid("js.job_id")) AS job_id, s.schedule_id, s.name, \(AdminDataSQL.flag("s.enabled")) AS enabled, s.freq_type, s.freq_interval,
+               s.freq_subday_type, s.freq_subday_interval, s.freq_relative_interval, s.freq_recurrence_factor, s.active_start_date, s.active_end_date,
+               s.active_start_time, s.active_end_time
+        FROM msdb.dbo.sysjobschedules AS js
+        JOIN msdb.dbo.sysschedules AS s ON s.schedule_id = js.schedule_id
+        ORDER BY js.job_id, s.name;
+        """
+    }
+
     static func schedulesSQL(job: String?) -> String {
         let source = job.map { "msdb.dbo.sysjobschedules AS js JOIN msdb.dbo.sysschedules AS s ON s.schedule_id = js.schedule_id WHERE js.job_id = \($0)" }
             ?? "msdb.dbo.sysschedules AS s"
@@ -470,13 +502,9 @@ public enum SQLServerAgent {
         return runs.sorted { $0.id > $1.id }
     }
 
-    /// sp_enumerrorlogs’ date, "11/29/2026  20:02", in the server’s time (it has no seconds).
+    /// sp_enumerrorlogs’ date, "11/29/2026  20:02" (or ISO 8601 text), in the server’s time.
     static func archiveDate(_ text: String, clock: SQLServerServerClock) -> Date? {
-        let parts = text.split(whereSeparator: { $0 == " " || $0 == "/" || $0 == ":" }).compactMap { Int($0) }
-        guard parts.count >= 5 else { return nil }
-        let iso = AdminDataTime.padded(parts[2], 4) + "-" + AdminDataTime.padded(parts[0], 2) + "-" + AdminDataTime.padded(parts[1], 2) + "T"
-            + AdminDataTime.padded(parts[3], 2) + ":" + AdminDataTime.padded(parts[4], 2) + ":00"
-        return clock.date(fromServerTime: iso)
+        SQLServerErrorLogReading.logFileDate(text, offsetSeconds: clock.utcOffsetSeconds)
     }
 
     /// The GUID msdb writes for “no job”.

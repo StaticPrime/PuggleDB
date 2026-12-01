@@ -132,4 +132,20 @@ struct SQLServerConnectionStringTests {
         let entraRead = try parse(SQLServerConnectionString.format(entra)).profile
         #expect(entraRead.authentication == .entraServicePrincipal(clientID: "app", tenantID: "tenant") && entraRead.kind == .azureSQL)
     }
+
+    @Test("Windows and Kerberos sign-ins write strings that read back as the same sign-in, NTLM without a domain included: catches NTLM read back as Kerberos")
+    func integratedRoundTrips() throws {
+        let sign: [SQLServerAuthentication] = [
+            .windows(user: "pug", domain: ""), .windows(user: "pug@corp.example", domain: ""), .windows(user: "", domain: ""),
+            .windows(user: "pug", domain: "CORP"), .kerberos(principal: nil), .kerberos(principal: "pug@CORP.EXAMPLE"),
+        ]
+        for authentication in sign {
+            let text = SQLServerConnectionString.format(SQLServerProfile(host: "db", authentication: authentication))
+            #expect(try parse(text).profile.authentication == authentication, "\(text)")
+        }
+        let ntlm = SQLServerConnectionString.format(SQLServerProfile(host: "db", authentication: .windows(user: "pug", domain: "")))
+        #expect(ntlm == "Server=db;Integrated Security=True;AuthenticationScheme=NTLM;User ID=pug;Encrypt=Mandatory")
+        let domain = SQLServerConnectionString.format(SQLServerProfile(host: "db", authentication: .windows(user: "pug", domain: "CORP")))
+        #expect(domain == "Server=db;Integrated Security=True;User ID=CORP\\pug;Encrypt=Mandatory")
+    }
 }

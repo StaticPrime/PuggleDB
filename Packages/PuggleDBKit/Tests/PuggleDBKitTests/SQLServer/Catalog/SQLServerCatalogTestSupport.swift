@@ -258,7 +258,8 @@ enum LiveCatalogFixture {
              @params = NULL, @hints = N'OPTION (MAXDOP 1)';
         INSERT INTO dbo.Customers (name) VALUES (N'Ann'), (N'Bo');
         INSERT INTO dbo.Orders (customer_id, code, total, status) VALUES (1, N'A1', 10, 1), (2, N'B1', 20, 2);
-        UPDATE STATISTICS dbo.Orders st_orders_status WITH FULLSCAN;
+        -- NORECOMPUTE again: an UPDATE STATISTICS without it turns automatic updates back on.
+        UPDATE STATISTICS dbo.Orders st_orders_status WITH FULLSCAN, NORECOMPUTE;
         EXEC sys.sp_addextendedproperty @name = N'MS_Description', @value = N'People', @level0type = N'SCHEMA', @level0name = N'dbo',
              @level1type = N'TABLE', @level1name = N'Customers';
         """,

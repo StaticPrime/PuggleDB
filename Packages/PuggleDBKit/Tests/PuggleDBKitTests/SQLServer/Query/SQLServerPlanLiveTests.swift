@@ -60,27 +60,29 @@ struct SQLServerPlanLiveTests {
                 #expect(delete.nodes.allSatisfy { ($0.actualTimeMs ?? 0) >= 0 })
                 let shares = explanation.plan.statements.compactMap(\.costShare).reduce(0, +)
                 #expect(abs(shares - 1) < 0.000_1)
-                #expect(try await connection.query("SELECT @@TRANCOUNT AS open").rows.first?.first == "0")
+                // OPEN is a reserved word, so the column has another name.
+                #expect(try await connection.query("SELECT @@TRANCOUNT AS open_transactions").rows.first?.first == "0")
                 await connection.close()
                 #expect(try await session.query("SELECT COUNT(*) FROM dbo.Orders", in: database).rows.first?.first == "50000")
             }
         }
     }
 
-    @Test("An estimated plan of a batch that makes its own temp table says why it can’t, and suggests the actual plan, which works: catches the server’s bare Invalid object name")
+    /// SQL Server 2022 and 2025 plan the statements on a temp table the batch makes, though the estimate doesn’t run
+    /// the CREATE (older servers refuse with error 208, which `SQLServerShowplan.problem(with:sql:)` explains).
+    @Test("An estimated plan of a batch that makes its own temp table plans the statements that use it on SQL Server 2022 and 2025, and so does the actual plan: catches a batch the server can plan refused")
     func temporaryTable() async throws {
-        try await SQLServerLive.withScratchDatabase("plan_temp") { session, database in
-            let connection = try await session.openConnection(to: database)
-            let sql = "CREATE TABLE #parts (id int);\nINSERT INTO #parts VALUES (1);\nSELECT * FROM #parts;"
-            do {
-                _ = try await SQLServerShowplan.explain(sql, analyze: false, on: connection)
-                Issue.record("The estimated plan should have failed.")
-            } catch let error as SQLServerPlanError {
-                #expect(error.message.contains("#parts") && error.message.contains("actual plan"))
+        for server in Self.servers {
+            try await SQLServerLive.withScratchDatabase("plan_temp", on: server) { session, database in
+                let connection = try await session.openConnection(to: database)
+                let sql = "CREATE TABLE #parts (id int);\nINSERT INTO #parts VALUES (1);\nSELECT * FROM #parts;"
+                let estimated = try await SQLServerShowplan.explain(sql, analyze: false, on: connection)
+                #expect(estimated.plan.statements.map(\.kind) == ["CREATE TABLE", "INSERT", "SELECT"], "\(server)")
+                #expect(estimated.plan.statements.dropFirst().allSatisfy { $0.root != nil }, "\(server)")
+                let actual = try await SQLServerShowplan.explain(sql, analyze: true, on: connection)
+                #expect(actual.plan.statements.contains { $0.kind == "SELECT" })
+                await connection.close()
             }
-            let actual = try await SQLServerShowplan.explain(sql, analyze: true, on: connection)
-            #expect(actual.plan.statements.contains { $0.kind == "SELECT" })
-            await connection.close()
         }
     }
 
@@ -111,8 +113,12 @@ struct SQLServerPlanLiveTests {
 /// Live Query Statistics watching a real query run.
 @Suite("Live: SQL Server live query statistics", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
 struct SQLServerLiveQueryStatisticsLiveTests {
-    /// A query that runs far longer than the test watches it.
-    static let longQuery = "SELECT COUNT_BIG(*) AS n FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b CROSS JOIN sys.all_objects AS c OPTION (MAXDOP 1)"
+    /// A query that runs far longer than the test watches it. The condition on every row keeps the optimizer from
+    /// counting the cross join by multiplying each side’s count, which answers in a fraction of a second.
+    static let longQuery = """
+        SELECT COUNT_BIG(*) AS n FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b CROSS JOIN sys.all_objects AS c
+        WHERE CHECKSUM(a.object_id, b.object_id, c.object_id) <> 0 OPTION (MAXDOP 1)
+        """
 
     /// Runs the long query on a connection of its own, watches it, cancels it after two running readings, and returns
     /// every reading.

@@ -39,14 +39,15 @@ struct LiveSQLServerSyntaxTests {
         await session.disconnect()
     }
 
-    /// Batches whose statements, split without semicolons, must each run on their own.
+    /// Batches whose statements, split without semicolons, must each run on their own. (The statement before a WITH
+    /// keeps its semicolon: the server refuses a common table expression after one without, error 319.)
     static let splitScripts: [String] = [
         """
         CREATE TABLE dbo.t (id int NOT NULL PRIMARY KEY, a int NULL, note nvarchar(50) NULL)
         INSERT INTO dbo.t (id, a) VALUES (1, 10), (2, 20)
         INSERT INTO dbo.t (id, a) SELECT 3, 30
         UPDATE dbo.t SET a = a + 1 WHERE id = 1
-        SELECT * FROM dbo.t WHERE a > 10 ORDER BY id OFFSET 0 ROWS FETCH NEXT 5 ROWS ONLY
+        SELECT * FROM dbo.t WHERE a > 10 ORDER BY id OFFSET 0 ROWS FETCH NEXT 5 ROWS ONLY;
         WITH c AS (SELECT id, a FROM dbo.t) SELECT COUNT(*) FROM c
         MERGE INTO dbo.t AS tgt USING (SELECT 4 AS id, 40 AS a) AS src ON tgt.id = src.id WHEN MATCHED THEN UPDATE SET tgt.a = src.a WHEN NOT MATCHED THEN INSERT (id, a) VALUES (src.id, src.a);
         IF EXISTS (SELECT 1 FROM dbo.t WHERE id = 4) UPDATE dbo.t SET note = N'four' WHERE id = 4 ELSE PRINT 'none'
@@ -97,13 +98,19 @@ struct LiveSQLServerSyntaxTests {
         let probe = try await SQLServerLive.session(database: "master")
         let info = probe.server
         await probe.disconnect()
-        var texts: [(String, String)] = []
-        for (sql, _) in SQLServerFormatterTests.layouts { texts.append(("formatted", SyntaxTesting.dialect.format(sql))) }
-        for template in SQLServerTemplates.builtIn where template.isAvailable(on: info) {
-            texts.append((template.id, SQLServerTemplates.replacingParameters(in: template.text, values: [:])))
-        }
-        for snippet in SQLServerSnippets.builtIn { texts.append((snippet.id, snippet.expanded().text)) }
         try await SQLServerLive.withScratchDatabase("syntax_parse") { session, database in
+            var texts: [(String, String)] = []
+            // The layouts use variables they don’t declare, and the parser refuses those even with PARSEONLY on (error
+            // 137), so they’re declared first; a CREATE of a module or table must start its batch, and declares none.
+            for (sql, _) in SQLServerFormatterTests.layouts {
+                let formatted = SyntaxTesting.dialect.format(sql)
+                texts.append(("formatted", formatted.hasPrefix("CREATE") ? formatted : "DECLARE @x int, @y int, @i int;\n" + formatted))
+            }
+            // USE takes effect while the batch is parsed, so a template’s database is one that exists.
+            for template in SQLServerTemplates.builtIn where template.isAvailable(on: info) {
+                texts.append((template.id, SQLServerTemplates.replacingParameters(in: template.text, values: ["database_name": database])))
+            }
+            for snippet in SQLServerSnippets.builtIn { texts.append((snippet.id, snippet.expanded().text)) }
             let connection = try await session.openConnection(to: database)
             for (name, text) in texts {
                 for batch in try SQLServerScript(text).batches {
