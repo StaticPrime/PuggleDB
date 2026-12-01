@@ -18,8 +18,9 @@ nonisolated protocol RelationalTableBuilderReading {
 /// it is.
 nonisolated enum RelationalTableBuilderReader {
     /// The builder for the filter bar’s WHERE and ORDER BY text, keeping `builder`’s rows where they still say the same.
-    static func reading(_ builder: RelationalQueryBuilder, whereClause: String, orderBy: String,
-                        using dialect: any RelationalQueryWriting) -> RelationalQueryBuilder {
+    /// `types` are the columns’ types, by name: two rows say the same when the dialect writes them the same for them.
+    static func reading(_ builder: RelationalQueryBuilder, whereClause: String, orderBy: String, using dialect: any RelationalQueryWriting,
+                        types: [String: RelationalColumnType] = [:]) -> RelationalQueryBuilder {
         if let own = dialect as? any RelationalTableBuilderReading {
             return own.reading(builder, whereClause: whereClause, orderBy: orderBy)
         }
@@ -30,7 +31,7 @@ nonisolated enum RelationalTableBuilderReader {
             if builder.root.match == .none, fresh.items.count == 1, case .group(let only) = fresh.items[0], only.match == .none {
                 fresh = RelationalConditionGroup(match: .none, items: only.items)
             }
-            read.root = adopting(fresh, from: builder.root, using: dialect)
+            read.root = adopting(fresh, from: builder.root, using: dialect, types: types)
             read.root.isEnabled = builder.root.isEnabled
         }
         if builder.isSortEnabled {
@@ -41,8 +42,8 @@ nonisolated enum RelationalTableBuilderReader {
 
     /// What an item writes, with its white space evened out, for telling whether two rows say the same; nil for one that
     /// writes nothing.
-    private static func written(_ item: RelationalConditionItem, using dialect: any RelationalQueryWriting) -> String? {
-        let text = dialect.whereClause(RelationalConditionGroup(items: [item]), types: [:])
+    private static func written(_ item: RelationalConditionItem, using dialect: any RelationalQueryWriting, types: [String: RelationalColumnType]) -> String? {
+        let text = dialect.whereClause(RelationalConditionGroup(items: [item]), types: types)
         let normalized = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return normalized.isEmpty ? nil : normalized
     }
@@ -68,14 +69,14 @@ nonisolated enum RelationalTableBuilderReader {
 
     /// A group read from text, with `old`’s rows kept where they say the same thing.
     private static func adopting(_ fresh: RelationalConditionGroup, from old: RelationalConditionGroup,
-                                 using dialect: any RelationalQueryWriting) -> RelationalConditionGroup {
+                                 using dialect: any RelationalQueryWriting, types: [String: RelationalColumnType]) -> RelationalConditionGroup {
         var result = fresh
         result.id = old.id
         // With one item, all and any say the same.
         if result.items.count <= 1, old.match != .none, result.match != .none { result.match = old.match }
-        let oldTexts = old.items.map { written($0, using: dialect) }
+        let oldTexts = old.items.map { written($0, using: dialect, types: types) }
         let writing = old.items.indices.filter { oldTexts[$0] != nil }
-        let freshTexts = result.items.map { written($0, using: dialect) ?? "" }
+        let freshTexts = result.items.map { written($0, using: dialect, types: types) ?? "" }
         let pairs = commonSubsequence(freshTexts, writing.map { oldTexts[$0] ?? "" })
         var freshForOld: [Int: Int] = [:]
         for (freshIndex, index) in pairs {
@@ -94,7 +95,7 @@ nonisolated enum RelationalTableBuilderReader {
                     result.items[gapFresh] = .condition(condition)
                     freshForOld[gapOld] = gapFresh
                 case (.group(let group), .group(let replaced)):
-                    result.items[gapFresh] = .group(adopting(group, from: replaced, using: dialect))
+                    result.items[gapFresh] = .group(adopting(group, from: replaced, using: dialect, types: types))
                     freshForOld[gapOld] = gapFresh
                 default:
                     break

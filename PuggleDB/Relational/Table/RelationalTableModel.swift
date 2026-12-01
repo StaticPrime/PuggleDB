@@ -570,7 +570,7 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
             return false
         }
         guard let dialect else { return false }
-        builder = RelationalTableBuilderReader.reading(builder, whereClause: whereClause, orderBy: orderBy, using: dialect)
+        builder = RelationalTableBuilderReader.reading(builder, whereClause: whereClause, orderBy: orderBy, using: dialect, types: columnTypes)
         builderNote = nil
         return true
     }

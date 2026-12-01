@@ -4,8 +4,8 @@ import PuggleDBKit
 
 /// The Table area's canned data for the sample SQL Server (see `SampleSQLServerCanned`): two more tables in `analytics`
 /// (`dbo.StoreVisits`, a heap without a key and with a computed column, and `dbo.Prices`, a temporal table whose period
-/// columns aren't hidden), the rollback the table tab sends when a submit fails, and a responder for the SQL table tabs
-/// send to any table with canned rows:
+/// columns aren't hidden), rows for `pugshop`'s view `dbo.ActiveCustomers`, the rollback the table tab sends when a submit
+/// fails, and a responder for the SQL table tabs send to any table with canned rows:
 /// - pages (`SELECT … FROM [s].[t] [WHERE …] ORDER BY … OFFSET n ROWS FETCH NEXT m ROWS ONLY`) and counts
 ///   (`SELECT COUNT_BIG(*) AS [count] …`), filtered by simple conditions (`=`, `<>`, `<`, `>`, IN, LIKE, IS NULL, joined
 ///   by AND or OR) and sorted by plain columns;
@@ -19,6 +19,10 @@ nonisolated extension SampleSQLServerData {
         var canned = SampleSQLServerCanned()
         canned.details = [SampleSQLServerTable.storeVisits, SampleSQLServerTable.prices]
         canned.rows = [
+            RelationalObjectRef(database: "pugshop", schema: "dbo", name: "ActiveCustomers"): [
+                ["1", "Ann Lee", "ann@pugshop.example"], ["2", "Sam Ortiz", "sam@pugshop.example"], ["3", "Mei Chen", nil],
+                ["4", "Biscuit Fan Club", "club@pugshop.example"],
+            ],
             SampleSQLServerTable.ref("StoreVisits"): [
                 ["2026-03-02", "Ann Lee", "2", "Bought a raincoat.", "Ann Lee (2)"],
                 ["2026-03-02", "Sam Ortiz", "1", nil, "Sam Ortiz (1)"],
@@ -33,6 +37,13 @@ nonisolated extension SampleSQLServerData {
         canned.runs = ["IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION": [.transactionStatus(.idle)]]
         canned.respond = SampleSQLServerTable.respond
         return canned
+    }
+}
+
+/// The sample's dialect reads the filter bar back into a table tab's builder as SQL Server's does.
+nonisolated extension SampleSQLServerDialect: RelationalTableBuilderReading {
+    func reading(_ builder: RelationalQueryBuilder, whereClause: String, orderBy: String) -> RelationalQueryBuilder {
+        base.reading(builder, whereClause: whereClause, orderBy: orderBy)
     }
 }
 
