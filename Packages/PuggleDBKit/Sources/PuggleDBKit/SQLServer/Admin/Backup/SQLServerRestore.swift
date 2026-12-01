@@ -292,7 +292,9 @@ public enum SQLServerRestore {
         for (index, batch) in script.batches.enumerated() {
             progress(SQLServerRestoreProgress(batch: index, batchCount: script.batches.count, percent: 0, description: batch.description))
             do {
-                let errors = try await AdminDataRunning.run(batch.sql, on: connection) { message in
+                // A step the server chose as a deadlock’s victim restored nothing (closing connections first is
+                // harmless twice), so it runs again.
+                let errors = try await AdminDataRunning.run(batch.sql, on: connection, repeatable: true) { message in
                     messages.append(message)
                     if let percent = AdminDataRunning.percent(in: message) {
                         progress(SQLServerRestoreProgress(batch: index, batchCount: script.batches.count, percent: percent, description: batch.description))
@@ -361,17 +363,29 @@ public enum SQLServerRestore {
 
 /// Running backups, restores and other long statements on a connection of their own, with their messages.
 enum AdminDataRunning {
-    /// Runs `sql` and hands every message to `message` as it arrives; returns the error messages (a T-SQL batch goes on
-    /// after some errors, so they don’t end the run).
+    /// Runs `sql` and hands every message to `message` (other messages as they arrive, errors once the run ends);
+    /// returns the error messages (a T-SQL batch goes on after some errors, so they don’t end the run). A batch the
+    /// server chose as a deadlock’s victim runs again when that can’t do anything twice (`SQLServerDeadlockRetry`), or
+    /// when `repeatable` says it can (a backup or restore step the deadlock stopped did nothing); the failed attempt’s
+    /// errors are left out.
     static func run(_ sql: String, on connection: any RelationalConnection, options: RelationalExecuteOptions = AdminDataSQL.longRunning,
-                    message: (RelationalMessage) -> Void) async throws -> [RelationalMessage] {
-        var errors: [RelationalMessage] = []
-        for try await event in connection.run(sql, parameters: [], options: options) {
-            guard case .message(let found) = event else { continue }
-            message(found)
-            if found.isError { errors.append(found) }
+                    repeatable: Bool = false, message: (RelationalMessage) -> Void) async throws -> [RelationalMessage] {
+        var attempt = 1
+        while true {
+            var errors: [RelationalMessage] = []
+            for try await event in connection.run(sql, parameters: [], options: options) {
+                guard case .message(let found) = event else { continue }
+                if found.isError { errors.append(found) } else { message(found) }
+            }
+            if attempt < SQLServerDeadlockRetry.attempts, errors.contains(where: SQLServerDeadlockRetry.isVictim),
+               repeatable || SQLServerDeadlockRetry.canRepeat(sql) {
+                attempt += 1
+                try await Task.sleep(for: SQLServerDeadlockRetry.pause(before: attempt))
+                continue
+            }
+            errors.forEach(message)
+            return errors
         }
-        return errors
     }
 
     /// The percentage in SQL Server’s “n percent processed.” message (3211), or nil for any other message.

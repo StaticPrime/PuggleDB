@@ -249,6 +249,16 @@ final class TDSClientSession: SQLServerSession {
         try await withClientConnection(to: database, body)
     }
 
+    /// Runs SQL on a pooled connection to `database` and gathers what it returned. A batch the server chose as a
+    /// deadlock’s victim runs again when that can’t do anything twice (`SQLServerDeadlockRetry`), as SQL Server advises.
+    func execute(_ sql: String, parameters: [RelationalParameter], in database: String, options: RelationalExecuteOptions) async throws -> [RelationalResult] {
+        try await SQLServerDeadlockRetry.retrying(sql) {
+            try await withConnection(to: database) { connection in
+                try await connection.execute(sql, parameters: parameters, options: options)
+            }
+        }
+    }
+
     private func withClientConnection<T: Sendable>(to database: String, _ body: @Sendable (TDSClientConnection) async throws -> T) async throws -> T {
         let pool = try pool(for: database)
         let connection = try await pool.checkOut()
