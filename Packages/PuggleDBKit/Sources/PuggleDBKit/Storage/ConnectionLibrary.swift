@@ -78,6 +78,8 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case redis(RedisProfile)
         /// A SQL Server or Azure SQL Database connection: the profile’s `kind` says which.
         case sqlServer(SQLServerProfile)
+        /// An Amazon Aurora MySQL or MySQL connection: the profile’s `kind` says which.
+        case mySQL(MySQLProfile)
     }
 
     public var settings: Settings
@@ -105,12 +107,18 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         self.folderID = folderID
     }
 
+    public init(mySQL: MySQLProfile, folderID: UUID? = nil) {
+        settings = .mySQL(mySQL)
+        self.folderID = folderID
+    }
+
     public var kind: DatabaseKind {
         switch settings {
         case .mongoDB: .mongoDB
         case .postgreSQL: .postgreSQL
         case .redis: .redis
         case .sqlServer(let profile): profile.kind
+        case .mySQL(let profile): profile.kind
         }
     }
 
@@ -139,12 +147,19 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         set { if let newValue { settings = .sqlServer(newValue) } }
     }
 
+    /// The Amazon Aurora MySQL or MySQL settings, nil for another kind. Setting them makes this a MySQL connection.
+    public var mySQL: MySQLProfile? {
+        get { if case .mySQL(let profile) = settings { profile } else { nil } }
+        set { if let newValue { settings = .mySQL(newValue) } }
+    }
+
     public var id: ConnectionProfile.ID {
         switch settings {
         case .mongoDB(let profile): profile.id
         case .postgreSQL(let profile): profile.id
         case .redis(let profile): profile.id
         case .sqlServer(let profile): profile.id
+        case .mySQL(let profile): profile.id
         }
     }
 
@@ -155,6 +170,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .postgreSQL(let profile): profile.name
         case .redis(let profile): profile.name
         case .sqlServer(let profile): profile.name
+        case .mySQL(let profile): profile.name
         }
     }
 
@@ -166,6 +182,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .postgreSQL(let profile): return profile.suggestedName
         case .redis(let profile): return profile.suggestedName
         case .sqlServer(let profile): return profile.suggestedName
+        case .mySQL(let profile): return profile.suggestedName
         }
     }
 
@@ -176,6 +193,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .postgreSQL(let profile): profile.serverDescription
         case .redis(let profile): profile.serverDescription
         case .sqlServer(let profile): profile.serverDescription
+        case .mySQL(let profile): profile.serverDescription
         }
     }
 
@@ -186,6 +204,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .postgreSQL(let profile): profile.color
             case .redis(let profile): profile.color
             case .sqlServer(let profile): profile.color
+            case .mySQL(let profile): profile.color
             }
         }
         set {
@@ -202,6 +221,9 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .sqlServer(var profile):
                 profile.color = newValue
                 settings = .sqlServer(profile)
+            case .mySQL(var profile):
+                profile.color = newValue
+                settings = .mySQL(profile)
             }
         }
     }
@@ -212,6 +234,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .postgreSQL(let profile): profile.isReadOnly
         case .redis(let profile): profile.isReadOnly
         case .sqlServer(let profile): profile.isReadOnly
+        case .mySQL(let profile): profile.isReadOnly
         }
     }
 
@@ -222,6 +245,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .postgreSQL(let profile): profile.lastConnectedAt
             case .redis(let profile): profile.lastConnectedAt
             case .sqlServer(let profile): profile.lastConnectedAt
+            case .mySQL(let profile): profile.lastConnectedAt
             }
         }
         set {
@@ -238,6 +262,9 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .sqlServer(var profile):
                 profile.lastConnectedAt = newValue
                 settings = .sqlServer(profile)
+            case .mySQL(var profile):
+                profile.lastConnectedAt = newValue
+                settings = .mySQL(profile)
             }
         }
     }
@@ -250,6 +277,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .postgreSQL(let profile): copy.settings = .postgreSQL(profile.duplicate(id: id))
         case .redis(let profile): copy.settings = .redis(profile.duplicate(id: id))
         case .sqlServer(let profile): copy.settings = .sqlServer(profile.duplicate(id: id))
+        case .mySQL(let profile): copy.settings = .mySQL(profile.duplicate(id: id))
         }
         return copy
     }
@@ -447,8 +475,8 @@ private struct LibraryFile: Codable {
 
 /// One connection in the file: `{ "kind": "mongodb", "folder": "…", "tags": […], "mongodb": { … } }`, or the same
 /// with `"postgresql"` or `"redis"`. SQL Server and Azure SQL Database connections both keep their settings under
-/// `"sqlserver"`, with the entry’s kind saying which (`"sqlserver"` or `"azuresql"`). Entries this version can’t read
-/// keep their JSON.
+/// `"sqlserver"`, with the entry’s kind saying which (`"sqlserver"` or `"azuresql"`), and Amazon Aurora MySQL and MySQL
+/// connections theirs under `"mysql"` (`"auroramysql"` or `"mysql"`). Entries this version can’t read keep their JSON.
 private struct LibraryEntry: Codable {
     var connection: SavedConnection?
     var raw: JSONValue
@@ -464,7 +492,7 @@ private struct LibraryEntry: Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, folder, tags, mongodb, postgresql, redis, sqlserver
+        case kind, folder, tags, mongodb, postgresql, redis, sqlserver, mysql
     }
 
     init(from decoder: any Decoder) throws {
@@ -485,6 +513,15 @@ private struct LibraryEntry: Codable {
                 profile.kind = kind == DatabaseKind.azureSQL.rawValue ? .azureSQL : .sqlServer
                 return SavedConnection(sqlServer: profile, folderID: folder)
             }
+        case DatabaseKind.mySQL.rawValue?, DatabaseKind.auroraMySQL.rawValue?:
+            connection = (try? container.decode(MySQLProfile.self, forKey: .mysql)).map { profile in
+                var profile = profile
+                profile.kind = kind == DatabaseKind.auroraMySQL.rawValue ? .auroraMySQL : .mySQL
+                if profile.kind == .auroraMySQL, profile.aws == nil {
+                    profile.aws = MySQLAWSSettings(region: RDSAuthToken.region(fromHost: profile.host) ?? MySQLAWSSettings.defaultRegion)
+                }
+                return SavedConnection(mySQL: profile, folderID: folder)
+            }
         default:
             connection = nil
         }
@@ -504,6 +541,7 @@ private struct LibraryEntry: Codable {
         case .postgreSQL(let profile): try container.encode(profile, forKey: .postgresql)
         case .redis(let profile): try container.encode(profile, forKey: .redis)
         case .sqlServer(let profile): try container.encode(profile, forKey: .sqlserver)
+        case .mySQL(let profile): try container.encode(profile, forKey: .mysql)
         }
     }
 }

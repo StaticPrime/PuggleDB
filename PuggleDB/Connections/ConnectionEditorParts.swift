@@ -852,6 +852,9 @@ struct ConnectionTestSheet: View {
         case .discovering: "Finding the servers"
         case .serverVersion: "Reading the server’s version"
         case .listingDatabases: "Listing the databases you can use"
+        case .awsCredentials: "Finding the AWS keys"
+        case .awsSecret: "Reading the secret from AWS Secrets Manager"
+        case .iamToken: "Making the IAM sign-in token"
         }
     }
 }

@@ -55,11 +55,14 @@ struct TaskExecution {
 
     /// A session for a connection of a SQL kind after PostgreSQL; `role` names it in a job of two ("source", "target").
     func relationalSession(_ id: ConnectionProfile.ID, role: String? = nil) async throws -> any RelationalSession {
+        let session: any RelationalSession
         do {
-            return try await relationalSessions(id)
+            session = try await relationalSessions(id)
         } catch is TaskRunner.MissingConnection {
             throw TransferError("Its \(role.map { $0 + " " } ?? "")connection was deleted.")
         }
+        try refuseUnbuiltMySQLTasks(session)
+        return session
     }
 
     /// A SQL Server session for a connection, for SQL Server’s own tasks; a connection of another kind fails the run.

@@ -102,6 +102,12 @@ public struct ConnectionTestStep: Hashable, Sendable, Identifiable {
         case serverVersion
         /// Listing the databases the user can see.
         case listingDatabases
+        /// Finding the AWS keys a sign-in needs: the connection’s, from the keychain, or the environment’s.
+        case awsCredentials
+        /// Reading the user name and password from AWS Secrets Manager.
+        case awsSecret
+        /// Making the IAM token that signs in in place of a password.
+        case iamToken
     }
 
     public enum Outcome: Hashable, Sendable {

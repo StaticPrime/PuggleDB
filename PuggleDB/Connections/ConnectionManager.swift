@@ -150,6 +150,9 @@ final class ConnectionManagerState {
             .redisEditor(RedisConnectionEditorState(app: app, draft: RedisConnectionDraft(saved: saved), isNew: false))
         case .sqlServer:
             .sqlServerEditor(SQLServerConnectionEditorState(app: app, draft: SQLServerConnectionDraft(saved: saved), isNew: false))
+        case .mySQL:
+            // Amazon Aurora MySQL and MySQL connections can't be edited yet.
+            .list
         }
     }
 
@@ -350,6 +353,8 @@ final class ConnectionManagerState {
             case .postgreSQL(let profile): PostgresConnectionString.format(profile)
             case .redis(let profile): RedisConnectionString.format(profile)
             case .sqlServer(let profile): SQLServerConnectionString.format(profile)
+            // MySQL connection strings aren't written yet.
+            case .mySQL: nil
             }
         }
         guard !strings.isEmpty else { return }
@@ -893,6 +898,7 @@ private struct ConnectionRow: View {
         case .postgreSQL(let profile): profile.serverDescription
         case .redis(let profile): profile.serverDescription
         case .sqlServer(let profile): profile.serverDescription
+        case .mySQL(let profile): profile.serverDescription
         }
     }
 
@@ -918,6 +924,10 @@ private struct ConnectionRow: View {
             if profile.encryption != .optional { parts.append("[TLS]") }
             let user = profile.authentication.userName.flatMap { $0.isEmpty ? nil : $0 } ?? profile.authentication.displayName
             parts.append(user + " @ " + (profile.database.isEmpty ? "default" : profile.database))
+        case .mySQL(let profile):
+            if profile.tlsMode.requiresTLS { parts.append("[TLS]") }
+            let user = profile.authentication.userName.flatMap { $0.isEmpty ? nil : $0 } ?? profile.authentication.displayName
+            parts.append(user + " @ " + (profile.database.isEmpty ? "no database" : profile.database))
         }
         return parts.joined(separator: " ")
     }

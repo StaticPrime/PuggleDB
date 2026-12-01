@@ -508,8 +508,9 @@ public struct TaskRunner: Sendable {
     /// that's no longer saved (or isn't a Redis connection).
     public typealias RedisSessions = @Sendable (ConnectionProfile.ID) async throws -> any RedisSession
 
-    /// A live session for a saved connection of a SQL kind after PostgreSQL (SQL Server, Azure SQL Database), as
-    /// `Sessions` is for MongoDB ones: `MissingConnection` for one that’s no longer saved (or isn’t of such a kind).
+    /// A live session for a saved connection of a SQL kind after PostgreSQL (SQL Server, Azure SQL Database, Amazon
+    /// Aurora MySQL, MySQL), as `Sessions` is for MongoDB ones: `MissingConnection` for one that’s no longer saved (or
+    /// isn’t of such a kind).
     public typealias RelationalSessions = @Sendable (ConnectionProfile.ID) async throws -> any RelationalSession
 
     /// What `sessions` throws for a connection that isn't saved any more: the run fails with "Its connection was

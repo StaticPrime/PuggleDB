@@ -45,7 +45,7 @@ public enum MySQLConnectProgress: Hashable, Sendable {
 ///   `AuroraFailover`), connections are opened again to the cluster’s writer.
 /// - A refused sign-in throws `DatabaseError.configuration` with a sentence; an unreachable or busy server throws
 ///   `DatabaseError.connection`.
-public struct MySQLConnector: Sendable {
+public struct MySQLConnector: RelationalConnecting {
     /// PuggleDB’s version, sent with the connection attributes.
     public let appVersion: String
     /// Checks SSH servers' host keys (the app’s known hosts); without one, SSH connections are refused.
@@ -71,5 +71,22 @@ public struct MySQLConnector: Sendable {
     public func connect(_ profile: MySQLProfile, secrets: ConnectionSecrets, progress: (@Sendable (MySQLConnectProgress) -> Void)? = nil) async throws
         -> any MySQLSession {
         fatalError("MySQLConnector isn't built yet")
+    }
+
+    public func test(_ saved: SavedConnection, secrets: ConnectionSecrets, progress: @escaping @Sendable (ConnectionTestStep) -> Void) async throws
+        -> RelationalTestResult {
+        try await test(try Self.profile(of: saved), secrets: secrets, progress: progress)
+    }
+
+    public func connect(_ saved: SavedConnection, secrets: ConnectionSecrets) async throws -> any RelationalSession {
+        try await connect(try Self.profile(of: saved), secrets: secrets)
+    }
+
+    /// A saved connection’s MySQL settings, or a sentence for one of another kind.
+    private static func profile(of saved: SavedConnection) throws -> MySQLProfile {
+        guard let profile = saved.mySQL else {
+            throw DatabaseError.configuration(message: "“\(saved.displayName)” isn’t an Amazon Aurora MySQL or MySQL connection.")
+        }
+        return profile
     }
 }

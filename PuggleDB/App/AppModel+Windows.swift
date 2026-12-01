@@ -204,6 +204,8 @@ extension AppModel {
     /// that window's selected tab or connection. Returns what went wrong, if anything.
     func load(_ query: SavedQuery) -> String? {
         let kind = query.body.databaseKind
+        // MySQL windows aren't built yet.
+        guard kind.windowKind != .mySQL else { return "Amazon Aurora MySQL queries can’t be opened yet." }
         if let target = query.target {
             guard let id = target.connectionID, let saved = library[id] else {
                 return "Its connection, “\(target.connectionName)”, isn’t in the Connection Manager any more."
@@ -244,6 +246,7 @@ extension QueryBody {
         case .postgreSQL: .postgreSQL
         case .redis, .redisSearch: .redis
         case .sqlServer: .sqlServer
+        case .mySQL: .mySQL
         }
     }
 }

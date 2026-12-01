@@ -281,6 +281,10 @@ extension SavedConnection {
             RelationalConnectionSettings(database: profile.database, showsAllDatabases: profile.showsAllDatabases,
                                          hidesSystemObjects: profile.hidesSystemObjects, isProduction: profile.environment == .production,
                                          isDevelopment: profile.environment == .development)
+        case .mySQL(let profile):
+            RelationalConnectionSettings(database: profile.database, showsAllDatabases: profile.showsAllDatabases,
+                                         hidesSystemObjects: !profile.showsSystemDatabases, isProduction: profile.environment == .production,
+                                         isDevelopment: profile.environment == .development)
         case .mongoDB, .postgreSQL, .redis:
             RelationalConnectionSettings()
         }

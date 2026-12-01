@@ -265,6 +265,7 @@ private struct QueryList: View {
         case .redis: "chevron.left.forwardslash.chevron.right"
         case .redisSearch: "text.magnifyingglass"
         case .sqlServer: "cylinder"
+        case .mySQL: "cylinder.split.1x2"
         }
     }
 }
