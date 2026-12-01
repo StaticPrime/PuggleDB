@@ -137,8 +137,8 @@ extension RelationalConsoleModel {
     }
 
     /// Load Whole Value: the cut value read again by its row's key (the table's primary key, whose columns the result
-    /// must have), and put whole in the cell.
-    func loadWholeValue(in result: RelationalConsoleResult, row: Int, column: Int) {
+    /// must have), and put whole in the cell, then shown in the value viewer (unless `opensViewer` is false).
+    func loadWholeValue(in result: RelationalConsoleResult, row: Int, column: Int, opensViewer: Bool = true) {
         guard let session = connection.session, let dialect, let support else { return }
         let serverConnection = isBusy ? nil : serverConnection
         Task { [weak self] in
@@ -172,7 +172,7 @@ extension RelationalConsoleModel {
                     + conditions.joined(separator: " AND ")
                 let read = try await session.query(sql, in: origin.object.database)
                 guard let first = read.rows.first else { throw RelationalConsoleProblem("The row isn’t there any more: it was changed or deleted since the query ran.") }
-                if let index = result.replace(row: row, column: column, value: first.first ?? nil) {
+                if let index = result.replace(row: row, column: column, value: first.first ?? nil), opensViewer {
                     result.grid.openValueEditor(row: index, column: column)
                 }
             } catch {

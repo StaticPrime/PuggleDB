@@ -522,7 +522,6 @@ private struct RelationalConsoleStatusBar: View {
                 Text(model.connectionState == .ready ? "Ready" : "Not connected")
             }
             Spacer(minLength: 8)
-            if model.usesScriptCommands { Text("Script commands").foregroundStyle(Theme.textTertiary).help("Query ▸ Script Commands is on") }
             Text(model.database).lineLimit(1)
         }
     }

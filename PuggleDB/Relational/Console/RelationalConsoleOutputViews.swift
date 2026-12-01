@@ -215,7 +215,8 @@ struct RelationalConsoleResultView: View {
         }
         .onAppear {
             result.grid.hostWindow = model.hostWindow
-            result.showRows()
+            // Not before rows come: the grid sizes its columns to the first rows it's given.
+            if result.isFinished || !result.rows.isEmpty { result.showRows() }
         }
     }
 

@@ -71,7 +71,7 @@ final class RelationalConsoleResult: Identifiable {
             grid.values = dialect.values
             grid.dialect = dialect
         }
-        grid.show(columns, rows: [])
+        // The grid first gets the columns with rows (`showRows`), so it sizes them to what they hold.
     }
 
     var title: String { "Batch \(batch) · Result \(number)" }

@@ -92,7 +92,7 @@ nonisolated enum SampleSQLServerConsole {
                 .map { RelationalColumn(name: $0, type: text) }
             return SampleSQLServerData.result(columns, [["1", "OrderID", "pugshop", "dbo", "Orders", "OrderID"], ["2", "Note", "pugshop", "dbo", "Orders", "Note"]])
         }
-        if request.key.contains("execute @return_value = [dbo].[usp_placeorder]") {
+        if request.key.contains("exec @return_value = [dbo].[usp_placeorder]") {
             return [.rowsAffected(1, summary: "(1 row affected)"),
                     .returnStatus(0)] + SampleSQLServerData.result([RelationalColumn(name: "Return Value", type: RelationalColumnType(name: "int", category: .integer))], [["0"]])
         }
