@@ -981,7 +981,7 @@ Bug reports, ideas and pull requests are welcome. Before your first pull request
 
 ## Trademarks
 
-MongoDB, MySQL, PostgreSQL, SQLite, Microsoft SQL Server, Azure SQL Database, Amazon Aurora MySQL, Redis and their logos are trademarks of their respective owners. Postgres, PostgreSQL and the Slonik Logo are trademarks or registered trademarks of the PostgreSQL Community Association of Canada. PuggleDB shows them only to say which databases it connects to, or will; it isn't affiliated with, sponsored or endorsed by any of them. The logos in `PuggleDB/Resources/Assets.xcassets/Databases` belong to those owners and aren't covered by PuggleDB's license.
+MongoDB, MySQL, PostgreSQL, SQLite, Microsoft SQL Server, Azure SQL Database, Amazon Aurora MySQL, Redis and their logos are trademarks of their respective owners. Postgres, PostgreSQL and the Slonik Logo are trademarks or registered trademarks of the PostgreSQL Community Association of Canada. Microsoft SQL Server, Azure SQL Database, Microsoft Entra ID and Windows are trademarks of the Microsoft group of companies. PuggleDB shows them only to say which databases it connects to, or will, and how it signs in to them; it isn't affiliated with, sponsored or endorsed by any of them. The logos in `PuggleDB/Resources/Assets.xcassets/Databases` belong to those owners and aren't covered by PuggleDB's license.
 
 ## License
 
