@@ -1,48 +1,6 @@
 import Foundation
 import Security
 
-/// AWS credentials for MONGODB-AWS: an access key ID, its secret access key and, for temporary credentials, a session
-/// token. Only the access key ID may be shown, and only its first characters: printing or dumping the credentials
-/// never shows the secret access key or the session token.
-struct AWSCredentials: Hashable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var accessKeyID: String
-    var secretAccessKey: String
-    var sessionToken: String?
-
-    /// The access key ID's first four characters, which say what kind of key it is ("AKIA…" for a user's, "ASIA…" for
-    /// temporary credentials).
-    var shortAccessKeyID: String { String(accessKeyID.prefix(4)) + "…" }
-
-    /// The credentials AWS's own tools read from the environment: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
-    /// `AWS_SESSION_TOKEN`. Nil unless both of the first two are set.
-    static func environment(_ variables: [String: String]) -> AWSCredentials? {
-        guard let id = variables["AWS_ACCESS_KEY_ID"], !id.isEmpty, let secret = variables["AWS_SECRET_ACCESS_KEY"], !secret.isEmpty else {
-            return nil
-        }
-        let token = variables["AWS_SESSION_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
-        return AWSCredentials(accessKeyID: id, secretAccessKey: secret, sessionToken: token)
-    }
-
-    var description: String {
-        let mark = ConnectionString.redactionMark
-        return "AWSCredentials(accessKeyID: \(shortAccessKeyID), secretAccessKey: \(mark), sessionToken: \(sessionToken == nil ? "none" : mark))"
-    }
-
-    var debugDescription: String { description }
-
-    var customMirror: Mirror { Mirror(self, children: ["description": description]) }
-}
-
-/// Where MONGODB-AWS sign-in takes its credentials from.
-enum AWSCredentialSource: Hashable, Sendable {
-    /// The connection's: the access key ID as the user name, the secret access key as the password, and the session
-    /// token from the keychain.
-    case connection(AWSCredentials)
-    /// The environment's, read again at each sign-in, for a connection that leaves all three empty. A Mac app sees
-    /// them only when it's started from a shell that sets them.
-    case environment
-}
-
 /// The client side of MONGODB-AWS (authentication spec). The server has AWS STS check a `GetCallerIdentity` request
 /// the client signed with its AWS credentials, so the secret access key never leaves the Mac; the server's nonce in
 /// the signed headers ties the signature to this sign-in.
