@@ -14,6 +14,21 @@ extension SQLServerWindowController: RelationalExplorerKindSupport {
 
     var explorerEditsDescriptions: Bool { true }
 
+    /// Query Store's reports open Query Store, the job activity list and Agent's logs SQL Server Agent, the server's
+    /// logs Error Logs, and an Extended Events session Extended Events, when those tools can open.
+    func openExplorerNode(_ node: RelationalExplorerNode, connection: RelationalOpenConnection) -> Bool {
+        let action: Selector? = switch Self.explorerKind(of: node) {
+        case .queryStoreReport?: #selector(S.showQueryStore(_:))
+        case .jobActivity?, .job?, .agentLog?: #selector(S.showAgent(_:))
+        case .serverLog?: #selector(S.showErrorLogs(_:))
+        case .eventSession?: #selector(S.showExtendedEvents(_:))
+        default: nil
+        }
+        guard let action, canPerform(action) else { return false }
+        _ = perform(action, with: nil)
+        return true
+    }
+
     func explorerDetailsSections(for selection: RelationalTreeSelection, connection: RelationalOpenConnection) -> AnyView? {
         AnyView(SQLServerExplorerDetails(selection: selection, connection: connection, window: self))
     }

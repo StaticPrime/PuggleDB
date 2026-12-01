@@ -618,11 +618,12 @@ final class RelationalExplorerController: NSViewController, NSOutlineViewDataSou
     /// the same object (or with the same title).
     static func standsForSame(_ lhs: RelationalExplorerNode, _ rhs: RelationalExplorerNode) -> Bool {
         guard lhs.kind == rhs.kind, lhs.database == rhs.database else { return false }
+        if lhs.kind == RelationalExplorerKinds.database { return lhs.database != nil }
         if let left = lhs.target, let right = rhs.target { return left == right }
         if let left = lhs.object, let right = rhs.object, lhs.kind == RelationalExplorerKinds.table || lhs.kind == RelationalExplorerKinds.view {
             return left == right
         }
-        return lhs.title == rhs.title && lhs.target == nil && rhs.target == nil && lhs.kind == RelationalExplorerKinds.database
+        return false
     }
 
     /// Opens the rows along a path (each must be shown, or the path stops) and gives the last one's row.
@@ -671,6 +672,7 @@ final class RelationalExplorerController: NSViewController, NSOutlineViewDataSou
             Task { await reveal(node, in: connection) }
         case .node(let id, let node):
             guard let connection = workspace.connection(id), connection.session != nil else { return }
+            if let kind = windowController as? any RelationalExplorerKindSupport, kind.openExplorerNode(node, connection: connection) { return }
             if node.opensAsTable, let object = node.object {
                 workspace.openTable(object, in: connection)
             } else if node.isExpandable {

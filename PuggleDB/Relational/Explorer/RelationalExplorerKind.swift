@@ -20,6 +20,10 @@ protocol RelationalExplorerKindSupport: AnyObject {
     /// Whether the kind's sections show and edit descriptions themselves (SQL Server's extended properties), so the
     /// shared Description section stays out.
     var explorerEditsDescriptions: Bool { get }
+
+    /// Opens a node the kind opens with a tool of its own (double-click or Return: one of Query Store's reports, the
+    /// job activity list, a log); true when it did.
+    func openExplorerNode(_ node: RelationalExplorerNode, connection: RelationalOpenConnection) -> Bool
 }
 
 /// What a kind's dialect plans itself for the explorer, reading what it needs from the server: renames that keep stored
