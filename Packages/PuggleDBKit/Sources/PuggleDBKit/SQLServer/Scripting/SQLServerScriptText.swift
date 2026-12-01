@@ -114,6 +114,28 @@ enum SQLServerScriptText {
         return String(normalized.prefix { $0 != "(" })
     }
 
+    // MARK: Batches
+
+    /// What CREATE or ALTER makes when the statement must be the first in its batch; SCHEMA, DEFAULT and RULE only
+    /// with CREATE.
+    private static let modules: Set<String> = ["view", "procedure", "proc", "function", "trigger"]
+    private static let createdAlone: Set<String> = ["schema", "default", "rule"]
+
+    /// Whether a statement must start its batch, comments before it aside: CREATE, ALTER or CREATE OR ALTER of a view,
+    /// procedure, function or trigger, and CREATE SCHEMA, DEFAULT or RULE.
+    static func startsItsBatch(_ statement: String) -> Bool {
+        let list = SQLServerBuilderTokens.List(statement)
+        switch list.word(0) {
+        case "create":
+            let what = list.isWord(1, "or") && list.isWord(2, "alter") ? list.word(3) : list.word(1)
+            return what.map { modules.contains($0) || createdAlone.contains($0) } ?? false
+        case "alter":
+            return list.word(1).map(modules.contains) ?? false
+        default:
+            return false
+        }
+    }
+
     // MARK: Expressions
 
     /// The expression wrapped in parentheses unless one pair already wraps all of it, as CHECK and DEFAULT want:

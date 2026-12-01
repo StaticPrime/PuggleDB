@@ -136,14 +136,21 @@ public enum SQLServerScripting {
 
     /// A plan as one script to review, save or run in a console: its notes as comments, then `SET XACT_ABORT ON` and
     /// its batches in one transaction (when it runs in one), each later batch refusing to run once an earlier one has
-    /// rolled the transaction back.
+    /// rolled the transaction back. A statement that must start its batch (CREATE VIEW, TRIGGER, PROCEDURE, FUNCTION,
+    /// SCHEMA…) gets that check as a batch of its own just before it, which stops a run that stops at the first error.
     public static func changeScript(_ plan: RelationalChangePlan) -> String {
         var batches: [String] = []
         let notes = plan.notes.map(SQLServerScriptText.comment)
         if plan.runsInTransaction, !plan.statements.isEmpty {
             batches.append((notes + ["SET XACT_ABORT ON;", "BEGIN TRANSACTION;"]).joined(separator: "\n"))
             let guardLine = "IF @@TRANCOUNT = 0 THROW 50000, N'An earlier batch failed and the transaction was rolled back, so this one doesn’t run.', 1;"
-            batches += plan.statements.map { guardLine + "\n" + $0 }
+            for statement in plan.statements {
+                if SQLServerScriptText.startsItsBatch(statement) {
+                    batches += [guardLine, statement]
+                } else {
+                    batches.append(guardLine + "\n" + statement)
+                }
+            }
             batches.append("COMMIT TRANSACTION;")
         } else {
             if !notes.isEmpty { batches.append(notes.joined(separator: "\n")) }
