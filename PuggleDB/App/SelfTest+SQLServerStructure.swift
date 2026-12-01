@@ -18,6 +18,7 @@ extension SelfTest {
         await checkStructureDDL(controller: controller, connection: connection, orders: orders)
         await checkStructureDiagram(controller: controller, connection: connection)
         await checkStructureCommands(controller: controller, connection: connection, orders: orders)
+        await checkStructureQuestions(app: app, controller: controller, connection: connection, orders: orders)
         // Leave the window as it was found.
         for tab in workspace.tabs { tab.structure?.discardEdits() }
         workspace.closeTabs { _ in true }
@@ -497,6 +498,75 @@ extension SelfTest {
             if let found = menuItem(with: action, in: item.submenu) { return found }
         }
         return nil
+    }
+
+    // MARK: Asking before changes are forgotten
+
+    /// Closing the window, disconnecting and quitting with structure changes not applied ask first, as closing the tab
+    /// does; Cancel keeps the changes, and Discard Changes forgets them and goes on.
+    private static func checkStructureQuestions(app: AppModel, controller: SQLServerWindowController, connection: RelationalOpenConnection,
+                                                orders: RelationalObjectRef) async {
+        let workspace = controller.workspace
+        guard let window = controller.window else { return }
+        let model = workspace.openStructure(orders, in: connection)
+        model.load()
+        guard await waitFor(5, { model.details != nil && !model.isLoading }) else {
+            check("sqlserver structure: closing the window with structure changes not applied asks first", false, model.loadError ?? "not read")
+            return
+        }
+        model.discardEdits()
+        model.addColumn(RelationalColumnDraft(name: "puggledb_s_pending", type: "int"))
+
+        let closing = !controller.windowShouldClose(window) && window.attachedSheet != nil
+        let closingQuestion = sheetTexts(of: window)
+        check("sqlserver structure: closing the window with structure changes not applied asks first",
+              closing && closingQuestion.contains("Close the window without applying the structure changes to Orders?"),
+              closingQuestion.joined(separator: " | "))
+        await answerStructureQuestion(of: window, with: .alertSecondButtonReturn)
+        check("sqlserver structure: …and Cancel keeps the window and the changes", window.isVisible && model.edits.count == 1)
+
+        workspace.treeSelection = .connection(connection.id)
+        controller.disconnectSelected(nil)
+        let disconnecting = await waitFor(3) { window.attachedSheet != nil }
+        let disconnectingQuestion = sheetTexts(of: window)
+        check("sqlserver structure: so does disconnecting",
+              disconnecting && workspace.connection(connection.id) != nil
+                  && disconnectingQuestion.contains("Disconnect without applying the structure changes to Orders?"),
+              disconnectingQuestion.joined(separator: " | "))
+        await answerStructureQuestion(of: window, with: .alertSecondButtonReturn)
+        check("sqlserver structure: …and Cancel keeps the connection and the changes",
+              workspace.connection(connection.id) != nil && connection.session != nil && model.edits.count == 1)
+
+        let quitting = RelationalStructureModel.quittingQuestion(app)
+        check("sqlserver structure: and so does quitting", quitting?.title == "Quit without applying the structure changes to Orders?",
+              quitting?.title ?? "no question")
+
+        var wentOn = false
+        controller.confirmDiscardingStructureChanges(of: connection.id) { wentOn = true }
+        await answerStructureQuestion(of: window, with: .alertFirstButtonReturn)
+        _ = await waitFor(3) { wentOn }
+        let quiet = model.edits.isEmpty && controller.structuresAllowClose(window) && RelationalStructureModel.quittingQuestion(app) == nil
+        check("sqlserver structure: Discard Changes forgets the changes and goes on, and then nothing asks", wentOn && quiet)
+        if window.attachedSheet != nil { await answerStructureQuestion(of: window, with: .alertSecondButtonReturn) }
+        model.discardEdits()
+        workspace.closeTab(workspace.tab(of: model)?.id ?? UUID())
+    }
+
+    /// The words of the sheet the window shows: an alert's question and what it says.
+    private static func sheetTexts(of window: NSWindow) -> [String] {
+        func texts(in view: NSView) -> [String] {
+            ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(texts)
+        }
+        return window.attachedSheet?.contentView.map(texts) ?? []
+    }
+
+    /// Answers the sheet the window shows with a button (`.alertFirstButtonReturn`…), once it's there.
+    @discardableResult
+    private static func answerStructureQuestion(of window: NSWindow, with response: NSApplication.ModalResponse) async -> Bool {
+        guard await waitFor(3, { window.attachedSheet != nil }), let sheet = window.attachedSheet else { return false }
+        window.endSheet(sheet, returnCode: response)
+        _ = await waitFor(3) { window.attachedSheet == nil }
+        return true
     }
 
     // MARK: A real server

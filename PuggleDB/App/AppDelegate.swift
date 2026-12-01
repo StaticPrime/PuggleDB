@@ -105,13 +105,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if DEBUG
         if DebugLaunchOptions.isAutomated { return .terminateNow }
         #endif
-        // Consoles with transactions open lose them, and table tabs their changes that haven't been submitted; Redis
-        // windows' Pub/Sub subscriptions and Profilers stop, and SQL Server windows' event sessions and Query Profilers.
+        // Consoles with transactions open lose them, table tabs their changes that haven't been submitted, and SQL
+        // windows' structure tabs their changes that haven't been applied; Redis windows' Pub/Sub subscriptions and
+        // Profilers stop, and SQL Server windows' event sessions and Query Profilers.
         if PostgresConsoleModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
         if PostgresTableModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
         if RedisWorkspaceModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
         if RelationalConsoleModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
         if RelationalTableModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
+        if RelationalStructureModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
         if SQLServerWindowController.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
         let running = app.operations.running
         guard !running.isEmpty else { return .terminateNow }

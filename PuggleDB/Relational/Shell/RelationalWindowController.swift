@@ -95,10 +95,10 @@ class RelationalWindowController: DatabaseWindowController, NSToolbarDelegate, N
 
     override func hasConnection(_ id: ConnectionProfile.ID) -> Bool { workspace.connection(id) != nil }
 
-    /// Unsubmitted table changes, open console transactions and the kind's running tools are asked about before the
-    /// window closes.
+    /// Unsubmitted table changes, structure changes not applied, open console transactions and the kind's running tools
+    /// are asked about before the window closes.
     override func asksBeforeClosing(_ sender: NSWindow) -> Bool {
-        tablesAllowClose(sender) && consolesAllowClose(sender) && toolsAllowClose(sender)
+        tablesAllowClose(sender) && structuresAllowClose(sender) && consolesAllowClose(sender) && toolsAllowClose(sender)
     }
 
     override func open(_ saved: SavedConnection) {
@@ -319,13 +319,15 @@ class RelationalWindowController: DatabaseWindowController, NSToolbarDelegate, N
         ConnectionManager.show(app: app, over: window, startingWith: .edit(connection.id))
     }
 
-    /// Disconnects the selected connection, once its consoles' open transactions, its tables' unsubmitted changes and
-    /// the kind's running tools on it have been asked about.
+    /// Disconnects the selected connection, once its consoles' open transactions, its tables' unsubmitted changes, its
+    /// structure changes not applied and the kind's running tools on it have been asked about.
     @objc func disconnectSelected(_ sender: Any?) {
         guard let connection = selectedConnection else { return }
         settleConsoles(of: connection) { [weak self] in
             self?.confirmDiscardingTableChanges(of: connection.id) { [weak self] in
-                self?.toolsAllowDisconnecting(connection) { [weak self] in self?.workspace.disconnect(connection.id) }
+                self?.confirmDiscardingStructureChanges(of: connection.id) { [weak self] in
+                    self?.toolsAllowDisconnecting(connection) { [weak self] in self?.workspace.disconnect(connection.id) }
+                }
             }
         }
     }
