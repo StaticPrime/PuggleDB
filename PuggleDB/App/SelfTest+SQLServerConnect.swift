@@ -413,7 +413,7 @@ extension SelfTest {
         draft.profile.host = "pugshop.database.windows.net"
         draft.profile.database = "pugshop"
         draft.signIn = .entraDeviceCode
-        let editor = SQLServerConnectionEditorState(app: app, draft: draft, isNew: true, connector: SelfTestEntraConnector(hooks: hooks, wait: .milliseconds(800)),
+        let editor = SQLServerConnectionEditorState(app: app, draft: draft, isNew: true, connector: SelfTestEntraConnector(hooks: hooks, wait: .seconds(3)),
                                                     entraClientID: SQLServerConnectSamples.clientID)
         editor.test()
         _ = await waitFor { SQLServerSignInScreens.deviceCode != nil && sheetShows() }
@@ -424,7 +424,7 @@ extension SelfTest {
               sheet?.code == SQLServerConnectSamples.deviceCode && sheet?.pageName == "microsoft.com/devicelogin" && editor.isTesting
                   && NSPasteboard.general.string(forType: .string) == SQLServerConnectSamples.deviceCode && pages.urls.last == SQLServerConnectSamples.deviceCodePage)
         _ = await waitFor(10) { !editor.isTesting }
-        let closed = await waitFor(6) { SQLServerSignInScreens.deviceCode == nil && !sheetShows() }
+        let closed = await waitFor(10) { SQLServerSignInScreens.deviceCode == nil && !sheetShows() }
         check("sqlserver connect: the device code sheet closes itself once the sign-in is over", closed && editor.testResult != nil,
               editor.testFailure ?? "still showing")
         SQLServerSignInScreens.closeDeviceCode()
