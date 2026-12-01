@@ -268,6 +268,7 @@ struct RelationalColumnFormView: View {
                             Image(systemName: "chevron.down")
                         }
                         .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
                         .fixedSize()
                         .accessibilityLabel("Choose a type")
                     }

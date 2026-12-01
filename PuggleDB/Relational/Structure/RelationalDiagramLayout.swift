@@ -241,7 +241,7 @@ enum RelationalDiagramDrawing {
             let typeWidth = min(CGFloat(column.typeName.count) * 6.1 + 4, frame.width * 0.45)
             draw(column.name, font: columnFont, color: column.isComputed ? Theme.textSecondaryNS : Theme.textPrimaryNS,
                  in: NSRect(x: frame.minX + 26, y: y + 2, width: frame.width - 36 - typeWidth, height: 15))
-            draw(column.typeName + (column.isNullable ? "" : " ·"), font: typeFont, color: Theme.textTertiaryNS,
+            draw(column.typeName, font: typeFont, color: Theme.textTertiaryNS,
                  in: NSRect(x: frame.maxX - typeWidth - 8, y: y + 3, width: typeWidth, height: 14), alignment: .right)
             y += metrics.rowHeight
         }
@@ -279,10 +279,21 @@ enum RelationalDiagramDrawing {
             end = CGPoint(x: pointsRight ? toFrame.minX : toFrame.maxX, y: toY)
             startDirection = pointsRight ? 1 : -1
             endDirection = pointsRight ? -1 : 1
-            let reach = max(abs(end.x - start.x) / 2, 40)
             path.move(to: start)
-            path.curve(to: end, controlPoint1: CGPoint(x: start.x + reach * startDirection, y: start.y),
-                       controlPoint2: CGPoint(x: end.x + reach * endDirection, y: end.y))
+            if let detour = detour(from: start, to: end, avoiding: relationship, layout: layout) {
+                // Around the tables between the two: along the free line above or below them.
+                let first = CGPoint(x: pointsRight ? detour.left : detour.right, y: detour.y)
+                let second = CGPoint(x: pointsRight ? detour.right : detour.left, y: detour.y)
+                path.curve(to: first, controlPoint1: CGPoint(x: start.x + 40 * startDirection, y: start.y),
+                           controlPoint2: CGPoint(x: first.x - 30 * startDirection, y: first.y))
+                path.line(to: second)
+                path.curve(to: end, controlPoint1: CGPoint(x: second.x + 30 * startDirection, y: second.y),
+                           controlPoint2: CGPoint(x: end.x + 40 * endDirection, y: end.y))
+            } else {
+                let reach = max(abs(end.x - start.x) / 2, 40)
+                path.curve(to: end, controlPoint1: CGPoint(x: start.x + reach * startDirection, y: start.y),
+                           controlPoint2: CGPoint(x: end.x + reach * endDirection, y: end.y))
+            }
         }
         let color = highlighted ? Theme.accentNS : Theme.textTertiaryNS
         color.setStroke()
@@ -316,6 +327,27 @@ enum RelationalDiagramDrawing {
             marks.line(to: CGPoint(x: end.x + 11 * endDirection, y: end.y + 5))
         }
         marks.stroke()
+    }
+
+    /// The free line a line between two tables takes past the tables in its way (between them, across the rows it
+    /// spans): just above them or just below, whichever is closer; nil when nothing is in the way.
+    static func detour(from start: CGPoint, to end: CGPoint, avoiding relationship: RelationalDiagramData.Relationship, layout: RelationalDiagramLayout)
+        -> (y: CGFloat, left: CGFloat, right: CGFloat)? {
+        let lowX = min(start.x, end.x)
+        let highX = max(start.x, end.x)
+        let lowY = min(start.y, end.y) - 8
+        let highY = max(start.y, end.y) + 8
+        let blocking = layout.frames.filter { ref, frame in
+            ref != relationship.from && ref != relationship.to && frame.maxX > lowX + 4 && frame.minX < highX - 4 && frame.maxY > lowY && frame.minY < highY
+        }.map(\.value)
+        guard !blocking.isEmpty else { return nil }
+        let above = (blocking.map(\.minY).min() ?? 0) - 14
+        let below = (blocking.map(\.maxY).max() ?? 0) + 14
+        let y = abs(start.y - above) + abs(end.y - above) <= abs(start.y - below) + abs(end.y - below) ? above : below
+        let left = max((blocking.map(\.minX).min() ?? lowX) - 18, lowX + 12)
+        let right = min((blocking.map(\.maxX).max() ?? highX) + 18, highX - 12)
+        guard left < right else { return nil }
+        return (y, left, right)
     }
 
     private static func draw(_ text: String, font: NSFont, color: NSColor, in rect: NSRect, alignment: NSTextAlignment = .left) {

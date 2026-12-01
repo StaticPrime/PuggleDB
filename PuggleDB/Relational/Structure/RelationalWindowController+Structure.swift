@@ -5,7 +5,7 @@ import SwiftUI
 /// The SQL window's commands for objects' structure and definitions (Structure area): Structure and Show DDL (shared
 /// with PostgreSQL's windows), Script As ▸ (a script of the selected object, `scriptAs` with the kind as the item's
 /// tag, see `scriptKinds`), Show Diagram, New Table…, New View… and New Object ▸ (declared beside the explorer's commands,
-/// `RelationalWindowController+NewObject.swift`, with `newObjectKinds`), the structure tab's
+/// `RelationalWindowController+NewObject.swift`, with `newObjectKinds`), the structure tab's Add Column…, Add Index…,
 /// Review Structure Changes…, Discard Structure Changes and Rebuild Table…, Properties… for an index or statistics,
 /// and the diagram's zoom, Arrange Diagram Again and Copy Diagram as Image.
 ///
@@ -87,8 +87,8 @@ extension RelationalWindowController {
             return canMakeObject(kind, on: connection)
         case #selector(reviewStructureChanges(_:)), #selector(discardStructureChanges(_:)):
             return !(selectedStructure?.edits.isEmpty ?? true) && selectedStructure?.isPlanning == false
-        case #selector(rebuildTable(_:)):
-            return selectedStructure?.canChange == true
+        case #selector(rebuildTable(_:)), #selector(addStructureColumn(_:)), #selector(addStructureIndex(_:)):
+            return selectedStructure?.canChange == true && selectedStructure?.details != nil
         case #selector(showObjectProperties(_:)):
             return propertiesTarget != nil
         case #selector(zoomDiagramIn(_:)), #selector(zoomDiagramOut(_:)), #selector(zoomDiagramToFit(_:)), #selector(zoomDiagramToActualSize(_:)),
@@ -181,6 +181,21 @@ extension RelationalWindowController {
     /// Table ▸ Rebuild Table…: the selected structure's columns in a new order, through a rebuild.
     @objc func rebuildTable(_ sender: Any?) {
         selectedStructure?.showRebuildSheet()
+    }
+
+    /// Table ▸ Add Column…: a column for the selected structure, kept with its other changes until they're applied.
+    @objc func addStructureColumn(_ sender: Any?) {
+        guard let structure = selectedStructure else { return }
+        structure.section = .columns
+        structure.showColumnForm(nil)
+    }
+
+    /// Table ▸ Add Index…: an index for the selected structure, kept with its other changes until they're applied.
+    @objc func addStructureIndex(_ sender: Any?) {
+        guard let structure = selectedStructure else { return }
+        structure.section = .indexes
+        structure.showsStatistics = false
+        structure.showIndexForm()
     }
 
     /// What Properties… is of: an index or statistics selected in the explorer, or in the selected structure tab.
@@ -306,6 +321,8 @@ extension RelationalWindowController {
     /// Menu items the structure area adds beyond the menu bar's own (they go at the end of their menus).
     static var structureMenuItems: [MenuBuilder.Extra] {
         [
+            MenuBuilder.Extra(menu: .collection, item: MenuBuilder.item("Add Column…", #selector(addStructureColumn(_:)), symbol: "plus")),
+            MenuBuilder.Extra(menu: .collection, item: MenuBuilder.item("Add Index…", #selector(addStructureIndex(_:)))),
             MenuBuilder.Extra(menu: .collection, item: MenuBuilder.item("Review Structure Changes…", #selector(reviewStructureChanges(_:)),
                                                                         symbol: "doc.text.magnifyingglass")),
             MenuBuilder.Extra(menu: .collection, item: MenuBuilder.item("Discard Structure Changes", #selector(discardStructureChanges(_:)))),

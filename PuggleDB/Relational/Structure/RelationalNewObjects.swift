@@ -271,6 +271,7 @@ struct RelationalNewTableView: View {
                                 Image(systemName: "chevron.down")
                             }
                             .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
                             .fixedSize()
                             .accessibilityLabel("Choose a type")
                         }
@@ -556,6 +557,7 @@ struct RelationalSchemaObjectView: View {
                             Image(systemName: "chevron.down")
                         }
                         .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
                         .fixedSize()
                         .accessibilityLabel("Choose a base type")
                     }

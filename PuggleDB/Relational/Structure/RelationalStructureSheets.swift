@@ -274,8 +274,7 @@ struct RelationalIndexPropertiesView: View {
 
     var body: some View {
         RelationalFormSheet(title: "Index “\(form.index.name)”", subtitle: RelationalStructureView.indexKind(form.index), flow: flow, syntax: syntax,
-                            problem: canChange ? form.problem : "The connection is read-only, so the index can’t be changed.",
-                            preview: (sql: form.statements.isEmpty ? "" : script(form.statements, !form.runsAlone), action: "Apply Changes"), width: 620) {
+                            problem: canChange ? form.problem : "The connection is read-only, so the index can’t be changed.", width: 620) {
             if let settings = form.settings {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -384,9 +383,9 @@ struct RelationalStatisticsPropertiesView: View {
                         Text("Histogram").font(.db(12, .semibold)).foregroundStyle(Theme.textSecondary)
                         Chart {
                             ForEach(Array(details.histogram.enumerated()), id: \.offset) { place, step in
-                                BarMark(x: .value("Step", place + 1), y: .value("Rows", step.rangeRows))
+                                BarMark(x: .value("Step", String(place + 1)), y: .value("Rows", step.rangeRows))
                                     .foregroundStyle(by: .value("Rows", "Between keys"))
-                                BarMark(x: .value("Step", place + 1), y: .value("Rows", step.equalRows))
+                                BarMark(x: .value("Step", String(place + 1)), y: .value("Rows", step.equalRows))
                                     .foregroundStyle(by: .value("Rows", "Equal to the key"))
                             }
                         }
@@ -550,7 +549,9 @@ extension RelationalStructureModel {
         flow.makeChange = { [weak self] in
             guard let self, form.problem == nil else { return nil }
             let change = kind.change(form.statements, together: !form.runsAlone, database: object.database)
-            let state = RelationalChangeState(title: "Change “\(name)”", message: "", actionTitle: "Apply Changes", connection: runner, change: change)
+            let described = form.changes.map { "• \($0.setting.title): \($0.setting.currentChoice?.title ?? $0.setting.current) → \($0.choice.title)" }
+            let state = RelationalChangeState(title: "Change the index “\(name)”?", message: described.joined(separator: "\n"), actionTitle: "Apply Changes",
+                                              connection: runner, change: change, notes: form.changes.compactMap(\.setting.note))
             state.onDone = { [weak self] in self?.changed("Changed the index “\(name)”.") }
             return state
         }

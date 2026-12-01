@@ -87,7 +87,7 @@ struct RelationalStructureView: View {
                 if let row = selectedColumn { model.dropColumn(row.id) }
             }
             BarDivider()
-            BarButton(title: "Rebuild Table…", symbol: "arrow.triangle.2.circlepath", help: "Put the columns in a new order, which rebuilds the table",
+            BarButton(symbol: "arrow.triangle.2.circlepath", help: "Rebuild Table…: put the columns in a new order, which rebuilds the table",
                       isDisabled: cannotChange) { model.showRebuildSheet() }
         case .keys where model.isTable:
             Menu {

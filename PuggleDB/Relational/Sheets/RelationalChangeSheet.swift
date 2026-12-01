@@ -419,12 +419,10 @@ struct RelationalReviewPane: View {
             if !state.notes.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(state.notesTitle).font(.db(11, .semibold)).foregroundStyle(Theme.textSecondary)
-                    ForEach(Array(state.notes.enumerated()), id: \.offset) { _, note in
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text("•").font(.db(11.5)).foregroundStyle(Theme.textTertiary)
-                            Text(note).font(.db(11.5)).foregroundStyle(Theme.textPrimary).fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
-                        }
+                    if state.isLarge {
+                        ScrollView { notesList }.frame(maxHeight: 132)
+                    } else {
+                        notesList
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -461,9 +459,23 @@ struct RelationalReviewPane: View {
         }
     }
 
+    /// The notes, a bullet each.
+    private var notesList: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(state.notes.enumerated()), id: \.offset) { _, note in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("•").font(.db(11.5)).foregroundStyle(Theme.textTertiary)
+                    Text(note).font(.db(11.5)).foregroundStyle(Theme.textPrimary).fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     /// Tall enough for the statements, up to a point (then it scrolls).
     private var sqlHeight: CGFloat {
-        min(max(RelationalSQLText.height(of: state.change.script, width: state.isLarge ? 724 : 564), 52), state.isLarge ? 380 : 260)
+        min(max(RelationalSQLText.height(of: state.change.script, width: state.isLarge ? 724 : 564), 52), state.isLarge ? 300 : 260)
     }
 }
 
