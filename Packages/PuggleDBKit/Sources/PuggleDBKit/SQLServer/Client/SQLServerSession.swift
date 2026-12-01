@@ -39,6 +39,10 @@ public protocol SQLServerConnection: RelationalConnection {
     /// Resets the connection to how it was after signing in: temporary tables, SET options and an open transaction go
     /// (the transaction is rolled back).
     func reset() async throws
+
+    /// What the connection has sent and received since it signed in (packets, bytes, round trips, times), for the
+    /// console’s Client Statistics. Connections without counters report zeros.
+    var clientStatistics: SQLServerClientStatistics { get async }
 }
 
 // MARK: The server
