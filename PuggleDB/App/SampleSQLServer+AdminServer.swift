@@ -146,10 +146,10 @@ nonisolated enum SampleSQLServerAdmin {
             table(["query_hash", "plan_handle", "statement_start_offset", "statement_end_offset", "statement_text", "database_name"],
                   queryTotals.map { [$0.hash, "0x0600050042A1B2C3D4E5F60718293A4B5C6D7E8F", "0", "-1", $0.text, "pugshop"] })
         },
-        Rule(fragments: ["from sys.database_query_store_options"], excluded: ["desired_state"]) { request in
+        Rule(fragments: ["select convert(int, actual_state) as actual_state from sys.database_query_store_options"]) { request in
             table(["actual_state"], [[request.database == "pugshop" ? "2" : "0"]])
         },
-        Rule(fragments: ["from sys.query_store_runtime_stats as rs"]) { _ in
+        Rule(fragments: ["as first_start from sys.query_store_runtime_stats as rs"]) { _ in
             table(["query_id", "sampled_at", "first_start", "executions", "query_hash", "query_sql_text", "cpu_us", "physical_reads", "logical_writes",
                    "logical_reads", "duration_us", "plan_count", "last_execution"], [
                 ["41", iso(Date()), ago(3600), "18240", "0x8D3A11F0C2B4E507", "SELECT TOP (20) * FROM dbo.Orders WHERE customer_id = @p ORDER BY placed_at DESC",
@@ -379,7 +379,7 @@ nonisolated enum SampleSQLServerAdmin {
         Rule(fragments: ["serverproperty('isintegratedsecurityonly')) as windows_only"]) { _ in
             table(["windows_only"], [["0"]])
         },
-        Rule(fragments: ["from sys.databases as d where d.name = "]) { request in
+        Rule(fragments: ["suser_sname(d.owner_sid) as owner_name", "from sys.databases as d where d.name = "]) { request in
             let name = argument(of: "where d.name = ", in: request.key.replacingOccurrences(of: "d.name = n'", with: "where d.name = (n'")) ?? "pugshop"
             var values: [String: String] = Dictionary(uniqueKeysWithValues: SQLServerDatabaseOption.allCases.map { ($0.rawValue, "OFF") })
             values["collation"] = "SQL_Latin1_General_CP1_CI_AS"
@@ -407,7 +407,7 @@ nonisolated enum SampleSQLServerAdmin {
         Rule(fragments: ["from sys.database_files as f where f.type in (0, 1)"]) { _ in
             table(["size_mb", "free_mb", "user_count"], [["612.0", "143.5", "4"]])
         },
-        Rule(fragments: ["from sys.database_files as f left join sys.filegroups as fg"]) { request in
+        Rule(fragments: ["as size_pages", "from sys.database_files as f left join sys.filegroups as fg"]) { request in
             table(["file_id", "name", "type_desc", "filegroup_name", "physical_name", "size_pages", "used_pages", "growth", "is_percent_growth", "max_size",
                    "state_desc", "is_read_only"], [
                 ["1", request.database, "ROWS", "PRIMARY", "/var/opt/mssql/data/\(request.database).mdf", "49152", "33120", "8192", "0", "-1", "ONLINE", "0"],
@@ -434,7 +434,7 @@ nonisolated enum SampleSQLServerAdmin {
     // MARK: Health
 
     static let healthRules: [Rule] = [
-        Rule(fragments: ["sys.dm_db_index_physical_stats("]) { _ in
+        Rule(fragments: ["sys.dm_db_index_physical_stats(", ") as ips"]) { _ in
             table(["schema_name", "table_name", "index_name", "index_id", "type_desc", "partition_number", "partition_count", "avg_fragmentation_in_percent",
                    "avg_page_space_used_in_percent", "page_count", "record_count"], [
                 ["sales", "Invoices", "IX_Invoices_Date", "3", "NONCLUSTERED", "1", "1", "33.4", nil, "12000", nil],
@@ -478,7 +478,7 @@ nonisolated enum SampleSQLServerAdmin {
             table(["name", "last_good"], [["analytics", "1900-01-01T00:00:00.000"], ["master", before(6 * 86_400)], ["msdb", before(6 * 86_400)],
                                           ["pugshop", before(2 * 86_400)]])
         },
-        Rule(fragments: ["dbcc checkdb"], excluded: ["xp_readerrorlog"]) { request in
+        Rule(fragments: ["dbcc checkdb ("], excluded: ["xp_readerrorlog"]) { request in
             let name = request.key.components(separatedBy: "(n'").dropFirst().first?.prefix { $0 != "'" } ?? "pugshop"
             return info("CHECKDB found 0 allocation errors and 0 consistency errors in database '\(name)'.", request)
         },
@@ -547,6 +547,14 @@ nonisolated enum SampleSQLServerAdmin {
                 ["dbo", "OrderLines", "180400", "30400", "27600", "2400", "400"], ["dbo", "Customers", "8100", "6400", "4800", "1400", "200"],
                 ["audit", "Changes", "22000", "4200", "3900", "200", "100"],
             ])
+        },
+        // Azure SQL Database's automatic backups of the last week, newest first.
+        Rule(fragments: ["as [in retention] from sys.dm_database_backups"]) { _ in
+            func time(_ seconds: Double) -> String { String(ago(seconds).replacingOccurrences(of: "T", with: " ").prefix(19)) }
+            return table(["Type", "Started", "Finished", "In retention"], (0..<7).map { day in
+                let finished = Double(day) * 86_400 + 1800
+                return [day == 6 ? "Full" : (day % 2 == 0 ? "Differential" : "Log"), time(finished + 300), time(finished), "1"]
+            })
         },
     ]
 
