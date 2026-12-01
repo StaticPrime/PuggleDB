@@ -524,8 +524,13 @@ extension SQLServerTableDefinition {
         let xmlCollection = row.optional("xml_collection").map { SQLServerQualifiedName(schema: row.text("xml_collection_schema"), name: $0) }
         let rule = row.optional("rule_name").map { SQLServerQualifiedName(schema: row.text("rule_schema"), name: $0) }
         let boundDefault = row.optional("bound_default_name").map { SQLServerQualifiedName(schema: row.text("bound_default_schema"), name: $0) }
+        // SQL Server 2025 keeps vector on varbinary’s system type; its rows are read and written as vectors, not bytes.
+        let maxLength = row.int("max_length") ?? 0
+        let isVector = row.int("vector_dimensions") != nil || (!row.bool("is_user_defined") && row.text("type_name").lowercased() == "vector")
+        let vectorDimensions = row.int("vector_dimensions") ?? (isVector && maxLength > 8 ? (maxLength - 8) / 4 : nil)
         return Column(id: row.int("column_id") ?? 0, name: row.text("name"), typeName: row.text("type_name"), typeSchema: row.text("type_schema"),
-                      systemTypeName: row.optional("system_type_name"), isUserDefinedType: row.bool("is_user_defined"), isAssemblyType: row.bool("is_assembly_type"), maxLength: row.int("max_length") ?? 0,
+                      systemTypeName: isVector ? "vector" : row.optional("system_type_name"), isUserDefinedType: row.bool("is_user_defined"),
+                      isAssemblyType: row.bool("is_assembly_type"), maxLength: maxLength,
                       precision: row.int("precision") ?? 0, scale: row.int("scale") ?? 0, collation: row.optional("collation_name"),
                       isNullable: row.bool("is_nullable"), isIdentity: row.bool("is_identity"), isComputed: row.bool("is_computed"),
                       isRowGuidCol: row.bool("is_rowguidcol"), isFileStream: row.bool("is_filestream"), isSparse: row.bool("is_sparse"),
@@ -538,7 +543,7 @@ extension SQLServerTableDefinition {
                       generatedAlwaysType: row.int("generated_always_type") ?? 0, isHidden: row.bool("is_hidden"), graphType: row.int("graph_type") ?? 0,
                       encryptionKey: row.optional("encryption_key"), encryptionType: row.optional("encryption_type_desc"),
                       encryptionAlgorithm: row.optional("encryption_algorithm_name"), boundRule: rule, boundDefault: boundDefault,
-                      isDroppedLedgerColumn: row.bool("is_dropped_ledger_column"), vectorDimensions: row.int("vector_dimensions"),
+                      isDroppedLedgerColumn: row.bool("is_dropped_ledger_column"), vectorDimensions: vectorDimensions,
                       vectorBaseType: row.optional("vector_base_type_desc"))
     }
 

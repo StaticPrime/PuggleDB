@@ -66,12 +66,14 @@ enum SQLServerCatalogTypes {
     /// `system_type_name` (its base type), `type_is_user_defined`, `type_is_assembly`, `type_schema`, `max_length`,
     /// `precision`, `scale` and, when present, `vector_dimensions` and `vector_base_type`. An alias type is described
     /// by its base type, which is what result sets and parameters carry; `userType` names the alias (or a CLR type),
-    /// schema-qualified.
+    /// schema-qualified. SQL Server 2025 keeps vector on varbinary’s system type, so a vector is known by its own type
+    /// name or its dimensions.
     static func columnType(_ row: SQLServerCatalogRow) -> (type: RelationalColumnType, userType: String?) {
         let userName = row.optional("type_name") ?? ""
-        let systemName = row.optional("system_type_name") ?? userName
         let isAssembly = row.bool("type_is_assembly")
         let isUserDefined = row.bool("type_is_user_defined")
+        let isVector = row.int("vector_dimensions") != nil || (!isUserDefined && userName.lowercased() == "vector")
+        let systemName = isVector ? "vector" : row.optional("system_type_name") ?? userName
         let schema = row.optional("type_schema") ?? "sys"
         let maxLength = row.int("max_length")
         let precision = row.int("precision")

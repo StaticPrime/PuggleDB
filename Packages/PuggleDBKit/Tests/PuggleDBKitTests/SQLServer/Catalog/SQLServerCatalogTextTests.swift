@@ -33,6 +33,17 @@ struct SQLServerCatalogTextTests {
         #expect(SQLServerCatalogTypes.name("vector", maxLength: 20, precision: 0, scale: 0, vectorDimensions: 3, vectorBaseType: "float32") == "vector(3)")
     }
 
+    @Test("A vector column reads as vector though SQL Server 2025 keeps it on varbinary’s system type, by its dimensions or its type’s name: catches vector(3) shown as varbinary(20)")
+    func vectorColumns() {
+        let column = SQLServerCatalogRow(["type_name": "vector", "system_type_name": "varbinary", "type_is_user_defined": "0", "max_length": "20",
+                                          "vector_dimensions": "3", "vector_base_type": "float32"])
+        #expect(SQLServerCatalogTypes.columnType(column) == (RelationalColumnType(name: "vector(3)", category: .vector), nil))
+        let parameter = SQLServerCatalogRow(["type_name": "vector", "system_type_name": "varbinary", "type_is_user_defined": "0", "max_length": "20"])
+        #expect(SQLServerCatalogTypes.columnType(parameter) == (RelationalColumnType(name: "vector(3)", category: .vector), nil))
+        let bytes = SQLServerCatalogRow(["type_name": "varbinary", "system_type_name": "varbinary", "type_is_user_defined": "0", "max_length": "20"])
+        #expect(SQLServerCatalogTypes.columnType(bytes) == (RelationalColumnType(name: "varbinary(20)", category: .binary), nil))
+    }
+
     @Test("Every base type falls in the category its values behave like", arguments: [
         ("bit", RelationalValueCategory.boolean), ("tinyint", .integer), ("bigint", .integer), ("decimal", .decimal), ("numeric", .decimal),
         ("real", .floatingPoint), ("float", .floatingPoint), ("money", .money), ("smallmoney", .money), ("nvarchar", .text), ("sysname", .text),
