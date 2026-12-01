@@ -161,20 +161,23 @@ extension DumpFolder.Collection {
 
 // MARK: Restoring
 
-/// Runs one restore of a dump's collections.
+/// Runs one restore of a dump's collections: the collections side by side (`ParallelImport`), then the views.
 struct DumpImportRunner {
     let job: DumpImportJob
     let session: any MongoSession
+    let concurrency: ImportConcurrency
     let stop: TransferStopSignal
-    var reporter: ProgressReporter
+    let progress: @Sendable (TransferProgress) -> Void
     private var report = TransferReport()
     private var infos = CollectionInfoCache()
 
-    init(job: DumpImportJob, session: any MongoSession, stop: TransferStopSignal, progress: @escaping @Sendable (TransferProgress) -> Void) {
+    init(job: DumpImportJob, session: any MongoSession, concurrency: ImportConcurrency, stop: TransferStopSignal,
+         progress: @escaping @Sendable (TransferProgress) -> Void) {
         self.job = job
         self.session = session
+        self.concurrency = concurrency
         self.stop = stop
-        reporter = ProgressReporter(send: progress)
+        self.progress = progress
     }
 
     mutating func run() async throws -> TransferReport {
@@ -191,28 +194,20 @@ struct DumpImportRunner {
         // Collections first, so a view on one of them finds it.
         let collections = job.items.filter { !$0.source.isView }
         let views = job.items.filter(\.source.isView)
-        reporter.progress.expectedBytes = collections.reduce(0) { $0 + $1.source.bytes }
-        reporter.progress.item = (collections.first ?? views.first)?.target.description
-        reporter.reportNow()
-        var bytesDone: Int64 = 0
-        var ended = false
-        for item in collections {
-            if stop.isStopped {
-                report.wasStopped = true
-                ended = true
-                break
-            }
-            reporter.progress.item = item.target.description
-            reporter.report()
-            let outcome = try await restore(item, bytesBase: bytesDone)
-            bytesDone += item.source.bytes
-            if outcome.wasStopped { report.wasStopped = true }
-            if outcome.wasStopped || outcome.stoppedAtFailure {
-                ended = true
-                break
+        let total = collections.reduce(Int64(0)) { $0 + $1.source.bytes }
+        if !collections.isEmpty {
+            let job = job
+            let session = session
+            let items = collections.map { ParallelImport.Item(name: $0.target.description, bytes: $0.source.bytes, target: $0.target.description) }
+            report = try await ParallelImport.run(items, concurrency: concurrency, noun: .collection, stopsAtFirstError: job.stopsAtFirstError, stop: stop,
+                                                  progress: progress) { index, _, stop, progress in
+                var restorer = DumpCollectionRestorer(job: job, item: collections[index], session: session, stop: stop, progress: progress)
+                return try await restorer.run()
             }
         }
-        if !ended {
+        if report.wasStopped || stop.isStopped || (job.stopsAtFirstError && report.failed > 0) {
+            if stop.isStopped { report.wasStopped = true }
+        } else {
             for item in views {
                 if stop.isStopped {
                     report.wasStopped = true
@@ -222,12 +217,69 @@ struct DumpImportRunner {
             }
         }
         report.duration = start.duration(to: clock.now)
-        reporter.progress.item = nil
+        progress(TransferProgress(documents: report.documents + report.skipped + report.failed, bytes: total, expectedBytes: total > 0 ? total : nil))
+        return report
+    }
+
+    private mutating func restoreView(_ item: DumpImportJob.Item) async throws {
+        let target = item.target
+        report.parts.append(TransferReport.Part(name: target.description))
+        guard let options = item.source.metadata?.options, options["viewOn"] != nil else {
+            report.record(TransferIssue(location: target.description, message: "The dump doesn’t say what this view is on, so it wasn’t restored."))
+            return
+        }
+        // A view on a collection restored under another name follows it there.
+        var renamed: [String: String] = [:]
+        for other in job.items where other.source.database == item.source.database && other.target.database == target.database {
+            renamed[other.source.name] = renamed[other.source.name] ?? other.target.collection
+        }
+        let definition = CollectionMaking.viewOptions(options, renamed: renamed)
+        do {
+            if let existing = try await infos.info(target, session: session) {
+                if job.mode == .dropFirst {
+                    try await session.dropCollection(target)
+                } else if CollectionMaking.isSameView(existing, definition) {
+                    return
+                } else {
+                    report.record(TransferIssue(location: target.description, message: "Something by this name is already there, so the view wasn’t restored."))
+                    return
+                }
+            }
+            try await session.createCollection(target, options: definition)
+            infos.forget(target.database)
+        } catch let error as DatabaseError where error.serverCode != nil {
+            report.record(TransferIssue(location: target.description, message: "The view wasn’t restored: \(error.errorDescription ?? "the server refused it.")"))
+        }
+    }
+}
+
+/// Restores one collection of a dump: makes it (or drops it first), writes its documents, then makes its indexes.
+private struct DumpCollectionRestorer {
+    let job: DumpImportJob
+    let item: DumpImportJob.Item
+    let session: any MongoSession
+    let stop: TransferStopSignal
+    var reporter: ProgressReporter
+    private var report = TransferReport()
+    private var infos = CollectionInfoCache()
+
+    init(job: DumpImportJob, item: DumpImportJob.Item, session: any MongoSession, stop: TransferStopSignal,
+         progress: @escaping @Sendable (TransferProgress) -> Void) {
+        self.job = job
+        self.item = item
+        self.session = session
+        self.stop = stop
+        reporter = ProgressReporter(TransferProgress(expectedBytes: item.source.bytes, item: item.target.description), send: progress)
+    }
+
+    mutating func run() async throws -> TransferReport {
+        reporter.reportNow()
+        report.wasStopped = try await restore().wasStopped
         reporter.reportNow()
         return report
     }
 
-    private mutating func restore(_ item: DumpImportJob.Item, bytesBase: Int64) async throws -> (wasStopped: Bool, stoppedAtFailure: Bool) {
+    private mutating func restore() async throws -> (wasStopped: Bool, stoppedAtFailure: Bool) {
         let target = item.target
         let metadata = item.source.metadata
         let holdsBuckets = item.source.holdsBuckets
@@ -293,7 +345,7 @@ struct DumpImportRunner {
             )
             let documentsBase = reporter.progress.documents
             wasStopped = try await TransferImporting.importBSON(
-                &stream, file: file.lastPathComponent, into: writer, stop: stop, reporter: &reporter, progressBase: documentsBase, bytesBase: bytesBase
+                &stream, file: file.lastPathComponent, into: writer, stop: stop, reporter: &reporter, progressBase: documentsBase
             )
             try await writer.flush()
             writer.add(to: &report)
@@ -302,43 +354,12 @@ struct DumpImportRunner {
             part.failed = writer.failed
             stoppedAtFailure = writer.stoppedAtFailure
             reporter.progress.documents = documentsBase + writer.processed
-            reporter.progress.bytes = bytesBase + item.source.bytes
+            reporter.progress.bytes = item.source.bytes
             reporter.report()
         }
         if !wasStopped, !stoppedAtFailure, job.restoresIndexes, let indexes = metadata?.indexes {
             for issue in try await CollectionMaking.createIndexes(indexes, on: target, session: session) { report.record(issue) }
         }
         return (wasStopped, stoppedAtFailure)
-    }
-
-    private mutating func restoreView(_ item: DumpImportJob.Item) async throws {
-        let target = item.target
-        report.parts.append(TransferReport.Part(name: target.description))
-        guard let options = item.source.metadata?.options, options["viewOn"] != nil else {
-            report.record(TransferIssue(location: target.description, message: "The dump doesn’t say what this view is on, so it wasn’t restored."))
-            return
-        }
-        // A view on a collection restored under another name follows it there.
-        var renamed: [String: String] = [:]
-        for other in job.items where other.source.database == item.source.database && other.target.database == target.database {
-            renamed[other.source.name] = renamed[other.source.name] ?? other.target.collection
-        }
-        let definition = CollectionMaking.viewOptions(options, renamed: renamed)
-        do {
-            if let existing = try await infos.info(target, session: session) {
-                if job.mode == .dropFirst {
-                    try await session.dropCollection(target)
-                } else if CollectionMaking.isSameView(existing, definition) {
-                    return
-                } else {
-                    report.record(TransferIssue(location: target.description, message: "Something by this name is already there, so the view wasn’t restored."))
-                    return
-                }
-            }
-            try await session.createCollection(target, options: definition)
-            infos.forget(target.database)
-        } catch let error as DatabaseError where error.serverCode != nil {
-            report.record(TransferIssue(location: target.description, message: "The view wasn’t restored: \(error.errorDescription ?? "the server refused it.")"))
-        }
     }
 }
