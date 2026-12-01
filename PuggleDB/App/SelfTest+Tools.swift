@@ -68,6 +68,7 @@ extension SelfTest {
         check("a dump restores into another database, with its indexes",
               restoredOrders == ordersCount && restoredIndexes.contains("orderNumber_1"), "\(restored.status); \(restoredIndexes)")
         check("Operations lists every job, newest first", app.operations.operations.first?.title == "Restore" && app.operations.operations.count >= 7)
+        await checkImportingSeveral(app: app, open: open, session: session, window: window, folder: folder)
         PasteCollectionsSheet.show(CollectionClipboard(connection: open, namespaces: [customers]), into: open, database: "shop", app: app, over: window)
         check("Paste Collections asks where the copies go", await waitFor { window.attachedSheet != nil })
         if let sheet = window.attachedSheet { window.endSheet(sheet) }
@@ -220,11 +221,60 @@ extension SelfTest {
         // MARK: Cleaning up
         for namespace in [imported, copied] { try? await session.dropCollection(namespace) }
         try? await session.dropDatabase("selftest_restore")
+        try? await session.dropDatabase("selftest_many")
         workspace.closeTabs { !tabsBefore.contains($0.id) }
         app.operations.clearFinished()
         await open.loadDatabases()
         await open.database("shop")?.loadCollections()
         check("the tools' tabs close", workspace.tabs.allSatisfy { tabsBefore.contains($0.id) })
+    }
+
+    /// Several files in the Import sheet at once: each keeps its own settings, two going into one collection with Drop
+    /// First drop it once, and the report lists the files.
+    private static func checkImportingSeveral(app: AppModel, open: OpenConnection, session: any MongoSession, window: NSWindow, folder: URL) async {
+        let parts = folder.appendingPathComponent("parts.json")
+        let moreParts = folder.appendingPathComponent("more parts.json")
+        let people = folder.appendingPathComponent("people.csv")
+        try? Data("{\"_id\": 1}\n{\"_id\": 2}\n{\"_id\": 3}\n".utf8).write(to: parts)
+        try? Data("[{\"_id\": 4}, {\"_id\": 5}]".utf8).write(to: moreParts)
+        try? Data("name;age\nAnn;31\nBob;42\n".utf8).write(to: people)
+        let partsTarget = CollectionNamespace(database: "selftest_many", collection: "parts")
+        _ = try? await session.insert(RawDocumentBatch([["_id": .int32(99)]]), into: partsTarget, options: WriteOptions())
+        guard let sheet = ImportSheet.show(connection: open, database: "selftest_many", collection: nil, urls: [parts, moreParts, people], app: app, over: window)
+        else {
+            check("the Import sheet opens with several files", false)
+            return
+        }
+        check("several files open in the Import sheet as a list, each named for its collection",
+              sheet.isMany && sheet.fileRows.map(\.target) == ["parts", "more parts", "people"] && sheet.inputName == "parts.json",
+              sheet.fileRows.map(\.target).joined(separator: ", "))
+        sheet.selectFile(sheet.files[1].id)
+        sheet.collection = "parts"
+        sheet.selectFile(sheet.files[2].id)
+        check("a file of several is read when it's shown, with its own format", await waitFor(10) { sheet.analysis?.delimiter == ";" } && sheet.kind == .csv,
+              sheet.problem ?? "")
+        sheet.selectFile(sheet.files[0].id)
+        check("…and keeps what was chosen for it while another is shown", sheet.fileRows[1].target == "parts" && sheet.collection == "parts"
+              && sheet.inputName == "parts.json")
+        sheet.mode = .dropFirst
+        // Shown again, the file's start is read again, and Import waits for that as it does for one file.
+        check("…and the shown file's start is read before Import can start", await waitFor(10) { !sheet.isReading } && sheet.canImport,
+              sheet.problem ?? sheet.manyProblem ?? "")
+        let summary = ImportPlanText.summary(sheet.planItems, concurrency: sheet.concurrency)
+        check("the sheet says how many go at once: the second file into parts waits for the first, which drops it",
+              summary.hasPrefix("3 files, ") && summary.hasSuffix(": 2 at a time, the largest first."), summary)
+        sheet.importDocuments()
+        guard let operation = app.operations.operations.first, operation.title == "Import 3 files" else {
+            check("an import of several files runs in Operations", false, app.operations.operations.first?.title ?? "none")
+            return
+        }
+        _ = await waitFor(30) { !operation.isRunning }
+        let stored = (try? await session.count(of: partsTarget, spec: QuerySpec())) ?? -1
+        let peopleCount = (try? await session.count(of: CollectionNamespace(database: "selftest_many", collection: "people"), spec: QuerySpec())) ?? -1
+        check("an import of several files runs in Operations, and Drop First drops a collection two files share once",
+              operation.report?.documents == 7 && stored == 5 && peopleCount == 2, "\(operation.status); parts \(stored), people \(peopleCount)")
+        check("…and its report lists the files", operation.partsTitle == "Files"
+              && operation.report?.parts.map(\.name) == ["parts.json", "more parts.json", "people.csv"])
     }
 
     /// Runs a job through Operations, as the app's sheets do, and waits for it to end.

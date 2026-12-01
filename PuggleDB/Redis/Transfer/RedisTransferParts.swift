@@ -348,9 +348,9 @@ struct RedisTransferQuestion: Equatable {
 enum RedisTransferResults {
     /// Shows a finished transfer's report when there's something in it to read: keys that failed or were skipped, issues,
     /// or (for a copy) the ways the keys went.
-    static func show(_ report: TransferReport, title: String, unit: OperationUnit = .keys, always: Bool = false) {
-        guard always || report.failed > 0 || report.skipped > 0 || !report.issues.isEmpty else { return }
-        TransferReportSheet.show(report, title: title, unit: unit)
+    static func show(_ report: TransferReport, title: String, unit: OperationUnit = .keys, always: Bool = false, partsTitle: String? = nil) {
+        guard always || report.failed > 0 || report.skipped > 0 || !report.issues.isEmpty || report.parts.contains(where: { $0.problem != nil }) else { return }
+        TransferReportSheet.show(report, title: title, unit: unit, partsTitle: partsTitle)
     }
 
     /// The keyspace counts read again on every open connection to a server whose keys a transfer changed.

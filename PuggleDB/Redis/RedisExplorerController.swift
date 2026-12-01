@@ -327,7 +327,13 @@ final class RedisExplorerController: NSViewController, NSOutlineViewDataSource, 
     }
 
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: any NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
-        guard let file = Self.droppedFile(info), let item = item as? RedisTreeItem, dropTarget(for: item) != nil else { return false }
+        guard let file = Self.droppedFile(info), let item = item as? RedisTreeItem, let target = dropTarget(for: item) else { return false }
+        let files = ImportFilePicking.urls(in: info.draggingPasteboard)
+        if files.count > 1 {
+            // Several files: Import Keys… takes them all, key files and files of commands alike.
+            windowController?.importKeys(from: files, into: target.connection, database: target.database)
+            return true
+        }
         Task { _ = await dropFile(file, on: item) }
         return true
     }

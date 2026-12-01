@@ -26,11 +26,12 @@ final class OperationsModel {
 
     /// Starts a job and lists it. `finished` runs on the main actor once it ends well or is stopped (not when it
     /// fails): to refresh the connection tree, or open what it made. `connections` are the ones it works on, so closing
-    /// their window asks first; `unit` is what it counts.
+    /// their window asks first; `unit` is what it counts; `partsTitle` heads its report's parts when they aren't its
+    /// unit's ("Files", for an import of several files).
     @discardableResult
     func start(_ title: String, detail: String? = nil, symbol: String, connections: [ConnectionProfile.ID] = [], unit: OperationUnit = .documents,
-               work: @escaping Work, finished: ((TransferReport) -> Void)? = nil) -> Operation {
-        let operation = Operation(title: title, detail: detail, symbol: symbol, connections: Set(connections), unit: unit)
+               partsTitle: String? = nil, work: @escaping Work, finished: ((TransferReport) -> Void)? = nil) -> Operation {
+        let operation = Operation(title: title, detail: detail, symbol: symbol, connections: Set(connections), unit: unit, partsTitle: partsTitle)
         operations.insert(operation, at: 0)
         revealRequest &+= 1
         let signal = operation.stopSignal
@@ -88,6 +89,8 @@ final class OperationsModel {
         let connectionIDs: Set<ConnectionProfile.ID>
         /// What it counts: documents, rows, statements.
         let unit: OperationUnit
+        /// What its report's parts are, when they aren't its unit's ("Files").
+        let partsTitle: String?
         let started = Date()
         private(set) var progress = TransferProgress()
         private(set) var state: State = .running
@@ -97,12 +100,14 @@ final class OperationsModel {
         @ObservationIgnored let stopSignal = TransferStopSignal()
         @ObservationIgnored fileprivate var task: Task<Void, Never>?
 
-        init(title: String, detail: String?, symbol: String, connections: Set<ConnectionProfile.ID> = [], unit: OperationUnit = .documents) {
+        init(title: String, detail: String?, symbol: String, connections: Set<ConnectionProfile.ID> = [], unit: OperationUnit = .documents,
+             partsTitle: String? = nil) {
             self.title = title
             self.detail = detail
             self.symbol = symbol
             connectionIDs = connections
             self.unit = unit
+            self.partsTitle = partsTitle
         }
 
         var isRunning: Bool {
@@ -172,6 +177,9 @@ final class OperationsModel {
             var extras: [String] = []
             if report.skipped > 0 { extras.append("\(report.skipped.formatted()) skipped") }
             if report.failed > 0 { extras.append("\(report.failed.formatted()) failed") }
+            // Parts with a problem: files of an import of several that couldn't be imported.
+            let undone = report.parts.filter { $0.problem != nil }.count
+            if undone > 0 { extras.append("\(undone.formatted()) of \(report.parts.count.formatted()) not imported") }
             if !extras.isEmpty { text += " (" + extras.joined(separator: ", ") + ")" }
             return text
         }

@@ -44,12 +44,13 @@ extension RelationalWindowController {
         }
         switch drop {
         case .tables(let clipboard): return pastePlace(for: clipboard, onto: selection) != nil
-        case .files(let urls): return urls.count == 1
+        case .files(let urls): return !urls.isEmpty
         }
     }
 
     /// Takes a drop on a row: copied tables open Paste Tables… there, a .sql file opens Run SQL File… on the row's
-    /// database, any other file opens Import… into the row's table, or a new one in its schema or database.
+    /// database, other files open Import… into the row's table, or new ones in its schema or database (several files
+    /// as an import of several).
     @discardableResult
     func acceptTransferDrop(on selection: RelationalTreeSelection, pasteboard: NSPasteboard) -> Bool {
         guard canAcceptTransferDrop(on: selection, pasteboard: pasteboard), let connection = writableTransferConnection(for: selection),
@@ -61,12 +62,13 @@ extension RelationalWindowController {
         case .files(let urls):
             guard let url = urls.first else { return false }
             let database = transferDatabase(for: selection, on: connection)
-            if url.pathExtension.lowercased() == "sql" {
+            if urls.allSatisfy({ $0.pathExtension.lowercased() == "sql" }) {
+                // A script runs on its own: the first of them.
                 RelationalRunScriptSheet.show(connection: connection, database: database, file: url, over: window)
             } else {
                 var table: String?
                 if let node = selection.node, case .object(let ref, let kind)? = node.target, RelationalTransferItems.tableKinds.contains(kind) { table = ref.name }
-                RelationalImportSheet.show(connection: connection, database: database, schema: transferSchema(for: selection), table: table, file: url,
+                RelationalImportSheet.show(connection: connection, database: database, schema: transferSchema(for: selection), table: table, files: urls,
                                            over: window)
             }
         }

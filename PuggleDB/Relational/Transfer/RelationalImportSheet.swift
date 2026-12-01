@@ -3,8 +3,8 @@ import PuggleDBKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The SQL windows' Import sheet (File ▸ Import…, ⇧⌘I, or a file dropped on the explorer): a CSV, TSV or JSON file into a
-/// table, one that's there or a new one made from the file's columns. It reads the start of the file to show its rows
+/// The SQL windows' Import sheet (File ▸ Import…, ⇧⌘I, or files dropped on the explorer): a CSV, TSV or JSON file into a
+/// table, one that's there or a new one made from the file's columns, or several files into their tables at once. It reads the start of the file to show its rows
 /// and to guess each column's type in the kind's words, which can be changed; the file's columns are matched to the
 /// table's by name, which can be changed too. The rows go in by the kind's bulk load or by INSERTs, in one transaction,
 /// in Operations (`RelationalImportJob`); rows that can't go in are reported by row or line, and the rest go in. It can
@@ -14,14 +14,16 @@ enum RelationalImportSheet {
     /// Opens the sheet aimed at a table of `connection` (`table` in `schema` of `database`, there or to be made), with
     /// `file` read straight away, or a file chosen first.
     @discardableResult
-    static func show(connection: RelationalOpenConnection, database: String?, schema: String?, table: String?, file: URL? = nil,
+    static func show(connection: RelationalOpenConnection, database: String?, schema: String?, table: String?, file: URL? = nil, files: [URL] = [],
                      over window: NSWindow?) -> RelationalImportState? {
         guard let session = connection.session, let app = connection.workspace?.app else { return nil }
         let closer = SheetCloser()
         let state = RelationalImportState(connection: connection, session: session, database: database, schema: schema, table: table, app: app, closer: closer)
         RelationalTransferSheet.present("Import", size: NSSize(width: 960, height: 660), over: window, closer: closer, content: RelationalImportView(state: state))
         state.loadTargets()
-        if let file {
+        if !files.isEmpty {
+            state.open(files)
+        } else if let file {
             state.open(file)
         } else {
             DispatchQueue.main.async { state.chooseFile() }
@@ -52,6 +54,28 @@ final class RelationalImportState {
         var newName: String
         var type: String
         var id: Int { index }
+    }
+
+    /// What the sheet shows for one file of several, kept while another is shown.
+    struct FileFields {
+        var file: URL?
+        var fileName: String
+        var fileSize: Int64?
+        var isFromClipboard: Bool
+        var kind: Kind
+        var delimiter: String
+        var hasHeader: Bool
+        var nullText: String
+        var table: String
+        var columns: [FileColumn]
+        var rows: [RelationalRow]
+        var foundDelimiter: String
+    }
+
+    /// One file of several.
+    struct FileSlot: Identifiable {
+        let id: UUID
+        var fields: FileFields
     }
 
     let connection: RelationalOpenConnection
@@ -86,10 +110,15 @@ final class RelationalImportState {
     private(set) var isReading = false
     private(set) var problem: String?
     /// A table given when the sheet opened stays the target whatever file is chosen.
-    @ObservationIgnored private let tableGiven: Bool
+    @ObservationIgnored private let givenTable: String?
+    private var tableGiven: Bool { givenTable != nil }
     @ObservationIgnored private var readTask: Task<Void, Never>?
     @ObservationIgnored private var targetTask: Task<Void, Never>?
     @ObservationIgnored private var columnsTask: Task<Void, Never>?
+    /// The files of an import of several, when there are two or more; the one selected is in the fields above, and its
+    /// slot is brought up to date when another is selected or the import starts.
+    private(set) var files: [FileSlot] = []
+    private(set) var selectedFileID: UUID?
 
     init(connection: RelationalOpenConnection, session: any RelationalSession, database: String?, schema: String?, table: String?, app: AppModel,
          closer: SheetCloser) {
@@ -101,7 +130,7 @@ final class RelationalImportState {
         self.database = database ?? connection.initialDatabase
         self.schema = schema ?? choices.defaultSchema
         self.table = table ?? ""
-        tableGiven = table != nil
+        givenTable = table
         method = session.dialect.capabilities.contains(.bulkLoad) ? .bulkLoad : .insert
     }
 
@@ -160,7 +189,7 @@ final class RelationalImportState {
         return nil
     }
 
-    var canImport: Bool { !isReading && setupProblem == nil }
+    var canImport: Bool { !isReading && (isMany ? manyProblem == nil : setupProblem == nil) }
 
     /// The file's columns (by position) to the table's.
     var mapping: [String?] {
@@ -180,13 +209,9 @@ final class RelationalImportState {
     // MARK: The file
 
     func chooseFile() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Choose"
-        panel.message = "Choose a CSV, TSV or JSON file to import, or a SQL file to run."
-        RelationalTransferSheet.run(panel, over: closer.window) { [weak self] url in self?.open(url) }
+        ImportFilePicking.choose(message: "Choose CSV, TSV or JSON files to import, or a SQL file to run.", over: closer.window) { [weak self] urls in
+            self?.open(urls)
+        }
     }
 
     /// Imports the clipboard's text: it's kept in a file of its own for the import to read.
@@ -202,6 +227,14 @@ final class RelationalImportState {
             try Data(text.utf8).write(to: url)
         } catch {
             problem = OpenConnection.message(error)
+            return
+        }
+        if isMany {
+            var fields = fields(for: url)
+            fields.isFromClipboard = true
+            fields.fileName = "The clipboard"
+            if !tableGiven { fields.table = "imported" }
+            add([fields])
             return
         }
         open(url)
@@ -271,6 +304,277 @@ final class RelationalImportState {
                 problem = "The file couldn’t be read: \(OpenConnection.message(error))"
             }
         }
+    }
+
+    // MARK: Several files
+
+    var isMany: Bool { files.count > 1 }
+
+    /// Opens what was chosen: one file as before (a SQL file is run), several as an import of several.
+    func open(_ urls: [URL]) {
+        guard urls.count > 1 else {
+            if let url = urls.first {
+                files = []
+                selectedFileID = nil
+                open(url)
+            }
+            return
+        }
+        if isMany {
+            files = []
+            selectedFileID = nil
+            file = nil
+        }
+        add(urls)
+    }
+
+    /// Adds files to the import, making it one of several: the file shown, if there's one, stays as the first.
+    func add(_ urls: [URL]) {
+        let chosen = urls.filter { $0.pathExtension.lowercased() != "sql" }
+        problem = chosen.count < urls.count ? "A SQL file is run on its own: choose it alone." : nil
+        add(chosen.map(fields(for:)))
+    }
+
+    private func add(_ added: [FileFields]) {
+        guard !added.isEmpty else { return }
+        if isMany {
+            storeSelected()
+        } else {
+            files = file != nil ? [FileSlot(id: UUID(), fields: currentFields)] : []
+        }
+        let firstAdded = UUID()
+        for (index, fields) in added.enumerated() { files.append(FileSlot(id: index == 0 ? firstAdded : UUID(), fields: fields)) }
+        if files.count == 1 {
+            let only = files[0].fields
+            files = []
+            selectedFileID = nil
+            show(only)
+            return
+        }
+        selectFile(selectedFileID ?? firstAdded, force: selectedFileID == nil)
+    }
+
+    /// Shows a file of several: the one shown before is kept in its slot.
+    func selectFile(_ id: UUID?, force: Bool = false) {
+        guard let id, force || id != selectedFileID, let slot = files.first(where: { $0.id == id }) else { return }
+        if !force { storeSelected() }
+        selectedFileID = id
+        show(slot.fields)
+    }
+
+    func removeFile(_ id: UUID) {
+        guard let index = files.firstIndex(where: { $0.id == id }) else { return }
+        storeSelected()
+        files.remove(at: index)
+        if files.count == 1 {
+            let only = files[0].fields
+            files = []
+            selectedFileID = nil
+            show(only)
+        } else if id == selectedFileID, !files.isEmpty {
+            selectFile(files[min(index, files.count - 1)].id, force: true)
+        }
+    }
+
+    private var currentFields: FileFields {
+        FileFields(file: file, fileName: fileName, fileSize: fileSize, isFromClipboard: isFromClipboard, kind: kind, delimiter: delimiter, hasHeader: hasHeader,
+                   nullText: nullText, table: table, columns: columns, rows: rows, foundDelimiter: foundDelimiter)
+    }
+
+    private func storeSelected() {
+        guard let index = files.firstIndex(where: { $0.id == selectedFileID }) else { return }
+        files[index].fields = currentFields
+    }
+
+    /// Puts a file's fields in the sheet: its start is read when it hasn't been, and its table's columns are listed
+    /// again without changing where its columns go.
+    private func show(_ fields: FileFields) {
+        readTask?.cancel()
+        columnsTask?.cancel()
+        isReading = false
+        file = fields.file
+        fileName = fields.fileName
+        fileSize = fields.fileSize
+        isFromClipboard = fields.isFromClipboard
+        kind = fields.kind
+        delimiter = fields.delimiter
+        hasHeader = fields.hasHeader
+        nullText = fields.nullText
+        table = fields.table
+        columns = fields.columns
+        rows = fields.rows
+        foundDelimiter = fields.foundDelimiter
+        tableColumns = []
+        if columns.isEmpty {
+            read()
+            targetChanged()
+        } else {
+            columnsTask = Task {
+                guard !isNewTable else { return }
+                var ref = target
+                if let listed = tableNames.first(where: { $0.caseInsensitiveCompare(ref.name) == .orderedSame }) { ref.name = listed }
+                tableColumns = (try? await dialect.catalog.columns(of: ref, session: session)) ?? []
+            }
+        }
+    }
+
+    private func fields(for url: URL) -> FileFields {
+        FileFields(file: url, fileName: url.lastPathComponent, fileSize: RelationalTransferText.fileSize(of: url), isFromClipboard: false, kind: Self.kind(of: url),
+                   delimiter: "", hasHeader: true, nullText: "", table: givenTable ?? RelationalTransferText.tableName(for: url), columns: [], rows: [],
+                   foundDelimiter: "")
+    }
+
+    /// Every file, the selected one as it's shown.
+    private var allFields: [(id: UUID, fields: FileFields)] {
+        files.map { ($0.id, $0.id == selectedFileID ? currentFields : $0.fields) }
+    }
+
+    /// A file's table, named as the server lists it when it's there (names don't differ by case).
+    private func target(of fields: FileFields) -> RelationalObjectRef {
+        var name = fields.table.trimmingCharacters(in: .whitespaces)
+        if let listed = tableNames.first(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) { name = listed }
+        return RelationalObjectRef(database: database.trimmingCharacters(in: .whitespaces), schema: usesSchemas ? schema.trimmingCharacters(in: .whitespaces) : "",
+                                   name: name)
+    }
+
+    private func isNewTable(_ fields: FileFields) -> Bool {
+        let name = fields.table.trimmingCharacters(in: .whitespaces)
+        return !tableNames.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    private func sameTable(_ lhs: RelationalObjectRef, _ rhs: RelationalObjectRef) -> Bool {
+        lhs.database == rhs.database && lhs.schema.caseInsensitiveCompare(rhs.schema) == .orderedSame && lhs.name.caseInsensitiveCompare(rhs.name) == .orderedSame
+    }
+
+    /// The first file before `id` going into the same new table: it makes the table, and `id`'s file adds to it.
+    func newTableMaker(before id: UUID?) -> FileFields? {
+        let all = allFields
+        guard let index = all.firstIndex(where: { $0.id == id }) else { return nil }
+        let fields = all[index].fields
+        guard isNewTable(fields) else { return nil }
+        return all[..<index].first { sameTable(target(of: $0.fields), target(of: fields)) }?.fields
+    }
+
+    var fileRows: [ImportFileRow] {
+        allFields.map { id, fields in
+            ImportFileRow(id: id, name: fields.fileName, size: fields.fileSize, target: target(of: fields).name, problem: slotProblem(id, fields))
+        }
+    }
+
+    /// What's wrong with one file of several, or nil. A file never shown is checked when it's imported.
+    private func slotProblem(_ id: UUID, _ fields: FileFields) -> String? {
+        if fields.table.trimmingCharacters(in: .whitespaces).isEmpty { return "Name the table it goes into." }
+        guard !fields.columns.isEmpty, newTableMaker(before: id) == nil else { return nil }
+        if isNewTable(fields) {
+            let included = fields.columns.filter(\.isIncluded)
+            if included.isEmpty { return "Choose at least one column for the new table." }
+            if included.contains(where: { $0.newName.trimmingCharacters(in: .whitespaces).isEmpty }) { return "Every column of the new table needs a name." }
+            if included.contains(where: { $0.type.trimmingCharacters(in: .whitespaces).isEmpty }) { return "Every column of the new table needs a type." }
+            let names = included.map { $0.newName.trimmingCharacters(in: .whitespaces).lowercased() }
+            if Set(names).count != names.count { return "Two columns of the new table have the same name." }
+        } else {
+            let mapped = fields.columns.compactMap(\.mapping)
+            if mapped.isEmpty { return "Choose the table’s column for at least one of the file’s columns." }
+            if Set(mapped).count != mapped.count { return "Two of the file’s columns go into the same column of the table." }
+        }
+        return nil
+    }
+
+    /// Why the files can't be imported as set up, or nil.
+    var manyProblem: String? {
+        if connection.isReadOnly { return RelationalTransferText.readOnly(connection) }
+        if database.trimmingCharacters(in: .whitespaces).isEmpty || (usesSchemas && schema.trimmingCharacters(in: .whitespaces).isEmpty) {
+            return usesSchemas ? "Choose the database and schema to import into." : "Choose the database to import into."
+        }
+        for (id, fields) in allFields {
+            if let problem = slotProblem(id, fields) { return "\(fields.fileName): \(problem)" }
+        }
+        return nil
+    }
+
+    var concurrency: ImportConcurrency { .relational() }
+
+    var planItems: [ParallelImport.Item] {
+        var targets: [RelationalObjectRef] = []
+        return allFields.map { _, fields in
+            // Files whose tables differ only by case share their target, as the server sees one table.
+            var target = target(of: fields)
+            if let same = targets.first(where: { sameTable($0, target) }) { target = same } else { targets.append(target) }
+            return ParallelImport.Item(name: fields.fileName, bytes: fields.fileSize ?? 0, target: target.database + "." + target.displayName,
+                                       preparesTarget: isNewTable(fields) || truncatesFirst)
+        }
+    }
+
+    var planExplanation: String {
+        ImportPlanText.explanation(concurrency, connections: "each file is written over a connection of its own, beside the ones the window uses")
+    }
+
+    /// A file's job as it's set up. A file never shown leaves its columns to the import: by name, or for a new table
+    /// the file's own with their guessed types.
+    private func job(for fields: FileFields) -> RelationalImportJob? {
+        guard let file = fields.file else { return nil }
+        let format: RelationalImportFormat = switch fields.kind {
+        case .csv: .csv(delimiter: fields.delimiter, hasHeader: fields.hasHeader, nullText: fields.nullText)
+        case .tsv: .csv(delimiter: "\t", hasHeader: fields.hasHeader, nullText: fields.nullText)
+        case .json: .json
+        }
+        let isNew = isNewTable(fields)
+        let mapping: [String?] = fields.columns.isEmpty ? [] : isNew
+            ? fields.columns.map { $0.isIncluded ? $0.newName.trimmingCharacters(in: .whitespaces) : nil } : fields.columns.map(\.mapping)
+        let createColumns = isNew ? fields.columns.filter(\.isIncluded).map {
+            RelationalImportJob.Column(name: $0.newName.trimmingCharacters(in: .whitespaces), type: $0.type.trimmingCharacters(in: .whitespaces))
+        } : []
+        return RelationalImportJob(file: file, format: format, target: target(of: fields), createsTable: isNew, createColumns: createColumns, mapping: mapping,
+                                   method: method, truncatesFirst: !isNew && truncatesFirst)
+    }
+
+    /// Starts an import of several in Operations and closes the sheet, once a production connection has confirmed it.
+    private func startMany() async -> OperationsModel.Operation? {
+        if let manyProblem {
+            problem = manyProblem
+            return nil
+        }
+        storeSelected()
+        let database = database.trimmingCharacters(in: .whitespaces)
+        let count = allFields.count
+        let what = truncatesFirst ? "empties tables that are there first, then imports \(count) files into them" : "imports \(count) files"
+        guard await RelationalTransferSheet.confirm(truncatesFirst ? .bulk : .edit, on: connection, title: "Import into “\(connection.name)”?",
+                                                    message: "This \(what), into \(database), on a production connection.", action: "Import") else { return nil }
+        // A file adding to a new table that another makes goes into that table as it's spelled there, with its columns
+        // matched to the new table's names when it runs.
+        var planned: [(name: String, job: RelationalImportJob, first: [(name: String, newName: String?)]?)] = []
+        for (id, fields) in allFields {
+            guard var job = job(for: fields) else { continue }
+            let maker = newTableMaker(before: id)
+            if let maker { job.target = target(of: maker) }
+            let first = maker.flatMap { $0.columns.isEmpty ? nil : $0.columns.map { ($0.name, $0.isIncluded ? $0.newName.trimmingCharacters(in: .whitespaces) : nil) } }
+            planned.append((fields.fileName, job, first))
+        }
+        let plan = planned
+        let session = session
+        let connection = connection
+        let dialect = dialect
+        let title = "Import \(plan.count) files"
+        let operation = app.operations.start(title, detail: "into \(database)", symbol: "square.and.arrow.down", connections: [connection.id], unit: .rows,
+                                             partsTitle: "Files") { stop, progress in
+            let jobs = plan.map { item -> (name: String, job: RelationalImportJob) in
+                guard let first = item.first,
+                      let columns = try? RelationalImportJob.preview(of: item.job.file, format: item.job.format, rows: 0, dialect: dialect).columns else {
+                    return (item.name, item.job)
+                }
+                var job = item.job
+                job.mapping = ImportFollowerMapping.mapping(columns.map(\.name), first: first)
+                return (item.name, job)
+            }
+            return try await RelationalImportJob.run(jobs, session: session, stop: stop, progress: progress)
+        } finished: { report in
+            RelationalTransferRefresh.objectsChanged(in: database, on: connection)
+            if report.failed > 0 || report.parts.contains(where: { $0.problem != nil }) {
+                TransferReportSheet.show(report, title: title, unit: .rows, partsTitle: "Files")
+            }
+        }
+        closer.close()
+        return operation
     }
 
     // MARK: The target
@@ -345,6 +649,7 @@ final class RelationalImportState {
     /// the operation, or nil when it can't run as set up (`problem` says why) or wasn't confirmed.
     @discardableResult
     func start() async -> OperationsModel.Operation? {
+        if isMany { return await startMany() }
         if let setupProblem {
             problem = setupProblem
             return nil
@@ -376,7 +681,7 @@ final class RelationalImportState {
         return operation
     }
 
-    var canSaveAsTask: Bool { canImport && !isFromClipboard }
+    var canSaveAsTask: Bool { canImport && !isFromClipboard && !isMany }
 
     /// The task's job for this import.
     func taskJob() throws -> TaskDefinition.Job? {
@@ -417,6 +722,7 @@ private struct RelationalImportView: View {
             HStack(alignment: .top, spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
+                        if state.isMany { filesSection }
                         if state.kind != .json { fileSection }
                         targetSection
                         methodSection
@@ -430,28 +736,39 @@ private struct RelationalImportView: View {
             }
             Divider()
             HStack {
-                RelationalTransferProblem(text: state.problem ?? (state.columns.isEmpty ? nil : state.setupProblem))
+                RelationalTransferProblem(text: state.problem ?? (state.isMany ? state.manyProblem : state.columns.isEmpty ? nil : state.setupProblem))
                 Spacer()
                 Button("Save as Task…") { state.saveAsTask() }
                     .disabled(!state.canSaveAsTask)
                     .help("Save this import to run again from Tasks, now or on a schedule")
                 Button("Cancel") { state.closer.close() }.keyboardShortcut(.cancelAction)
-                Button("Import") { Task { await state.start() } }
+                Button(state.isMany ? "Import \(state.files.count) Files" : "Import") { Task { await state.start() } }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!state.canImport)
             }
             .padding(14)
         }
+        // A file of several is shown afresh, so its settings don't read as changes to the one before.
+        .id(state.selectedFileID)
         .frame(minWidth: 880, minHeight: 560)
         .background(isDropTarget ? Theme.dropTarget : .clear)
         .onDrop(of: [.fileURL], isTargeted: $isDropTarget) { providers in
-            guard let provider = providers.first else { return false }
-            _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                guard let url else { return }
-                DispatchQueue.main.async { state.open(url) }
+            ImportFilePicking.takeDrop(providers) { urls in
+                if state.isMany { state.add(urls) } else { state.open(urls) }
             }
-            return true
         }
+    }
+
+    private var filesSection: some View {
+        ImportFilesSection(
+            rows: state.fileRows, selection: Binding(get: { state.selectedFileID }, set: { state.selectFile($0) }),
+            summary: ImportPlanText.summary(state.planItems, concurrency: state.concurrency), explanation: state.planExplanation,
+            hint: "Click a file to see it, and to set how it reads, its table and its columns. The database\(state.usesSchemas ? ", schema" : "") and how rows go in are for every file.",
+            add: {
+                ImportFilePicking.choose(message: "Choose CSV, TSV or JSON files to add.", prompt: "Add", over: state.closer.window) { urls in state.add(urls) }
+            },
+            remove: { state.removeFile($0) }
+        )
     }
 
     private var sourceBar: some View {
@@ -461,12 +778,17 @@ private struct RelationalImportView: View {
                 .foregroundStyle(Theme.accent)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(state.fileName.isEmpty ? "Choose a file to import" : state.fileName)
+                Text(state.isMany ? "\(state.files.count) files" : state.fileName.isEmpty ? "Choose a file to import" : state.fileName)
                     .font(.db(14, .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 HStack(spacing: 6) {
-                    if let size = state.fileSize { Text(size.fileSize) }
+                    if state.isMany {
+                        Text(state.planItems.reduce(Int64(0)) { $0 + $1.bytes }.fileSize)
+                        Text("· showing \(state.fileName)").lineLimit(1).truncationMode(.middle)
+                    } else if let size = state.fileSize {
+                        Text(size.fileSize)
+                    }
                     Text("into \(state.connection.name)")
                 }
                 .font(.db(11.5))
@@ -482,8 +804,9 @@ private struct RelationalImportView: View {
             .accessibilityLabel("Format")
             .onChange(of: state.kind) { _, _ in state.read() }
             Button("Choose…") { state.chooseFile() }
+                .help("Choose one file or several")
             Button("Paste") { state.pasteFromClipboard() }
-                .help("Import CSV or JSON text from the clipboard")
+                .help(state.isMany ? "Add the clipboard’s CSV or JSON text to the files" : "Import CSV or JSON text from the clipboard")
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
@@ -493,7 +816,7 @@ private struct RelationalImportView: View {
 
     private var fileSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(state.kind == .tsv ? "TSV" : "CSV")
+            SectionTitle((state.kind == .tsv ? "TSV" : "CSV") + (state.isMany ? " · \(state.fileName)" : ""))
             if state.kind == .csv {
                 Picker("Delimiter", selection: $state.delimiter) {
                     Text(state.foundDelimiter.isEmpty || state.delimiter != "" ? "Find it" : "Find it (\(Self.delimiterName(state.foundDelimiter)))").tag("")
@@ -543,9 +866,17 @@ private struct RelationalImportView: View {
                 ComboField(text: $state.table, choices: state.tableNames, placeholder: "Table")
                     .onChange(of: state.table) { _, _ in state.targetChanged() }
             }
-            RelationalTransferNote(state.isNewTable ? "A new table is made from the file’s columns, with the types beside them. A later row a guessed type can’t hold widens its column."
-                                   : "The table is there: the rows are added to it, each of the file’s columns into the column chosen beside it.")
+            RelationalTransferNote(tableNote)
         }
+    }
+
+    private var tableNote: String {
+        if let maker = state.newTableMaker(before: state.selectedFileID) {
+            return "\(maker.fileName) makes this new table first: this file’s rows are added to it, its columns going into the table’s of the same names."
+        }
+        let note = state.isNewTable ? "A new table is made from the file’s columns, with the types beside them. A later row a guessed type can’t hold widens its column."
+            : "The table is there: the rows are added to it, each of the file’s columns into the column chosen beside it."
+        return state.isMany ? "\(state.fileName): " + note : note
     }
 
     private var methodSection: some View {
@@ -581,7 +912,15 @@ private struct RelationalImportView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 Divider()
-                if state.isNewTable { newTableColumns } else { mappingColumns }
+                if let maker = state.newTableMaker(before: state.selectedFileID) {
+                    Text("\(maker.fileName) makes this table, so its columns are set there. This file’s columns go into the columns of the same names.")
+                        .font(.db(12)).foregroundStyle(Theme.textSecondary).padding(16)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                } else if state.isNewTable {
+                    newTableColumns
+                } else {
+                    mappingColumns
+                }
             }
             .frame(minHeight: 180, idealHeight: 280)
             VStack(spacing: 0) {

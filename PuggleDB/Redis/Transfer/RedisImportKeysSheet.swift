@@ -3,8 +3,8 @@ import PuggleDBKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Import Keys… (File, ⇧⌘I, in a Redis window): a file read into a database. Its format is found from its first line
-/// (PuggleDB's key file, or Redis commands), and its first keys (or lines) are shown. A key file's keys can replace
+/// Import Keys… (File, ⇧⌘I, in a Redis window): a file read into a database, or several at once. A file's format is
+/// found from its first line (PuggleDB's key file, or Redis commands), and its first keys (or lines) are shown. A key file's keys can replace
 /// keys already there, skip them or stop at the first, keep their times to live, and lose or gain a prefix; a commands
 /// file runs as it is. A read-only connection can't be the target, and a production one asks for its name to be typed.
 /// The import runs in Operations, and can be saved as a task.
@@ -13,7 +13,7 @@ enum RedisImportKeysSheet {
     /// Opens the sheet aimed at a database of `connection` (or the first of `connections` that may be written to), with
     /// `file` read straight away, or a file chosen first.
     @discardableResult
-    static func show(connection: RedisOpenConnection, database: Int, file: URL? = nil, connections: [RedisOpenConnection],
+    static func show(connection: RedisOpenConnection, database: Int, file: URL? = nil, files: [URL] = [], connections: [RedisOpenConnection],
                      over window: NSWindow?) -> RedisImportKeysState? {
         guard let app = connection.workspace?.app else { return nil }
         let open = connections.filter { $0.session != nil }
@@ -28,7 +28,9 @@ enum RedisImportKeysSheet {
         sheet.setContentSize(NSSize(width: 880, height: 600))
         closer.window = sheet
         if let window { window.beginSheet(sheet) } else { sheet.center(); sheet.makeKeyAndOrderFront(nil) }
-        if let file {
+        if !files.isEmpty {
+            state.open(files)
+        } else if let file {
             state.open(file)
         } else {
             DispatchQueue.main.async { state.chooseFile() }
@@ -40,6 +42,21 @@ enum RedisImportKeysSheet {
 @MainActor
 @Observable
 final class RedisImportKeysState {
+    /// What the sheet shows for one file of several, kept while another is shown.
+    struct FileFields {
+        var file: URL?
+        var fileSize: Int64?
+        var format: RedisImportFormat?
+        var entries: [RedisDumpFileEntry]
+        var firstLines: String
+    }
+
+    /// One file of several.
+    struct FileSlot: Identifiable {
+        let id: UUID
+        var fields: FileFields
+    }
+
     let app: AppModel
     let closer: SheetCloser
     /// The window's connected connections; read-only ones can't be chosen.
@@ -61,6 +78,10 @@ final class RedisImportKeysState {
     private(set) var isReading = false
     private(set) var problem: String?
     @ObservationIgnored private var readTask: Task<Void, Never>?
+    /// The files of an import of several, when there are two or more; the one selected is in the fields above, and its
+    /// slot is brought up to date when another is selected or the import starts.
+    private(set) var files: [FileSlot] = []
+    private(set) var selectedFileID: UUID?
 
     init(target: RedisOpenConnection, database: Int, connections: [RedisOpenConnection], app: AppModel, closer: SheetCloser) {
         self.target = target
@@ -90,11 +111,12 @@ final class RedisImportKeysState {
         return nil
     }
 
-    var canImport: Bool { !isReading && setupProblem == nil }
+    var canImport: Bool { !isReading && (isMany ? manyProblem == nil : setupProblem == nil) }
 
     /// What's asked before the import runs, or nil: a production target asks every time, by typing its name; any other
     /// asks when keys already there are replaced, or the file's commands run as they are.
     var question: RedisTransferQuestion? {
+        if isMany { return manyQuestion }
         guard let file else { return nil }
         let replaces = !isKeyFile || existing == .replace
         guard target.isProduction || replaces else { return nil }
@@ -121,17 +143,9 @@ final class RedisImportKeysState {
     // MARK: The file
 
     func chooseFile() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Choose"
-        panel.message = "Choose a key file PuggleDB exported (.jsonl), or a file of Redis commands, one per line."
-        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            self?.open(url)
+        ImportFilePicking.choose(message: "Choose key files PuggleDB exported (.jsonl), or files of Redis commands, one per line.", over: closer.window) {
+            [weak self] urls in self?.open(urls)
         }
-        if let window = closer.window { panel.beginSheetModal(for: window, completionHandler: finish) } else { finish(panel.runModal()) }
     }
 
     /// Reads a file's format and its first keys or lines.
@@ -185,11 +199,185 @@ final class RedisImportKeysState {
         return lines.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }.joined(separator: "\n")
     }
 
+    // MARK: Several files
+
+    var isMany: Bool { files.count > 1 }
+
+    /// Opens what was chosen: one file as before, several as an import of several.
+    func open(_ urls: [URL]) {
+        guard urls.count > 1 else {
+            if let url = urls.first {
+                files = []
+                selectedFileID = nil
+                open(url)
+            }
+            return
+        }
+        if isMany {
+            files = []
+            selectedFileID = nil
+            file = nil
+        }
+        add(urls)
+    }
+
+    /// Adds files to the import, making it one of several: the file shown, if there's one, stays as the first. Each
+    /// one's format is found from its first line.
+    func add(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        problem = nil
+        if isMany {
+            storeSelected()
+        } else {
+            files = file != nil ? [FileSlot(id: UUID(), fields: currentFields)] : []
+        }
+        let firstAdded = UUID()
+        for (index, url) in urls.enumerated() {
+            let fields = FileFields(file: url, fileSize: (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value,
+                                    format: RedisImportFormat.detect(url), entries: [], firstLines: "")
+            files.append(FileSlot(id: index == 0 ? firstAdded : UUID(), fields: fields))
+        }
+        if files.count == 1 {
+            let only = files[0].fields
+            files = []
+            selectedFileID = nil
+            show(only)
+            return
+        }
+        selectFile(selectedFileID ?? firstAdded, force: selectedFileID == nil)
+    }
+
+    /// Shows a file of several: the one shown before is kept in its slot.
+    func selectFile(_ id: UUID?, force: Bool = false) {
+        guard let id, force || id != selectedFileID, let slot = files.first(where: { $0.id == id }) else { return }
+        if !force { storeSelected() }
+        selectedFileID = id
+        show(slot.fields)
+    }
+
+    func removeFile(_ id: UUID) {
+        guard let index = files.firstIndex(where: { $0.id == id }) else { return }
+        storeSelected()
+        files.remove(at: index)
+        if files.count == 1 {
+            let only = files[0].fields
+            files = []
+            selectedFileID = nil
+            show(only)
+        } else if id == selectedFileID, !files.isEmpty {
+            selectFile(files[min(index, files.count - 1)].id, force: true)
+        }
+    }
+
+    private var currentFields: FileFields {
+        FileFields(file: file, fileSize: fileSize, format: format, entries: entries, firstLines: firstLines)
+    }
+
+    private func storeSelected() {
+        guard let index = files.firstIndex(where: { $0.id == selectedFileID }) else { return }
+        files[index].fields = currentFields
+    }
+
+    /// Puts a file's fields in the sheet, and reads its start when it hasn't been.
+    private func show(_ fields: FileFields) {
+        readTask?.cancel()
+        isReading = false
+        file = fields.file
+        fileSize = fields.fileSize
+        format = fields.format
+        entries = fields.entries
+        firstLines = fields.firstLines
+        if entries.isEmpty, firstLines.isEmpty { read(detecting: format == nil) }
+    }
+
+    /// Every file, the selected one as it's shown.
+    private var allFields: [(id: UUID, fields: FileFields)] {
+        files.map { ($0.id, $0.id == selectedFileID ? currentFields : $0.fields) }
+    }
+
+    var fileRows: [ImportFileRow] {
+        allFields.map { id, fields in
+            ImportFileRow(id: id, name: fields.file?.lastPathComponent ?? "", size: fields.fileSize,
+                          target: fields.format.map { $0 == .commands ? "commands, from db\(database)" : "keys, into db\(database)" } ?? "",
+                          problem: fields.format == nil ? "The file is empty, or can’t be read." : nil)
+        }
+    }
+
+    /// Why the files can't be imported as set up, or nil.
+    var manyProblem: String? {
+        if target.isReadOnly { return "“\(target.name)” is read-only: PuggleDB never writes to a read-only connection." }
+        if target.session == nil { return "“\(target.name)” isn’t connected." }
+        if target.isCluster, database != 0 { return "A cluster has only database 0." }
+        if let empty = allFields.first(where: { $0.fields.format == nil }) { return "\(empty.fields.file?.lastPathComponent ?? "A file") is empty, or can’t be read." }
+        return nil
+    }
+
+    var concurrency: ImportConcurrency { .redis() }
+
+    var planItems: [ParallelImport.Item] {
+        allFields.map { _, fields in
+            ParallelImport.Item(name: fields.file?.lastPathComponent ?? "", bytes: fields.fileSize ?? 0, target: "db\(database)")
+        }
+    }
+
+    var planExplanation: String {
+        ImportPlanText.explanation(concurrency, connections: "Redis writes through the connection’s pool of four, one of which stays free for browsing")
+    }
+
+    /// The question before an import of several: a production target asks by typing its name; any other asks when
+    /// keys already there are replaced, or commands run as they are.
+    private var manyQuestion: RedisTransferQuestion? {
+        let formats = allFields.compactMap(\.fields.format)
+        let hasKeys = formats.contains(.jsonLines)
+        let hasCommands = formats.contains(.commands)
+        guard target.isProduction || hasCommands || (hasKeys && existing == .replace) else { return nil }
+        var lines: [String] = []
+        if hasKeys {
+            switch existing {
+            case .replace: lines.append("Keys already in db\(database) with the same names are replaced.")
+            case .skip: lines.append("Keys already in db\(database) with the same names are left as they are.")
+            case .stop: lines.append("Each key file stops at its first key that’s already in db\(database).")
+            }
+        }
+        if hasCommands { lines.append("Every command in the files of commands runs, as written, starting in db\(database).") }
+        lines.append("The files are imported at the same time, so when two hold the same key, either one may be kept.")
+        return RedisTransferQuestion(title: "Import \(formats.count) files into \(target.name) · db\(database)?", message: lines.joined(separator: " "),
+                                     action: "Import", typesName: target.isProduction, connectionName: target.name)
+    }
+
+    /// Starts an import of several in Operations and closes the sheet, without asking.
+    private func startMany() -> OperationsModel.Operation? {
+        if let manyProblem {
+            problem = manyProblem
+            return nil
+        }
+        guard let session = target.session else { return nil }
+        storeSelected()
+        let jobs = files.compactMap { slot -> (name: String, job: RedisImportJob)? in
+            guard let file = slot.fields.file, let format = slot.fields.format else { return nil }
+            return (file.lastPathComponent, RedisImportJob(file: file, format: format, database: database, existing: existing, keepsTTLs: keepsTTLs,
+                                                           rename: format == .jsonLines ? rename : .none))
+        }
+        let title = "Import \(jobs.count) files"
+        let unit: OperationUnit = jobs.allSatisfy { $0.job.format == .commands } ? .commands : .keys
+        let id = target.id
+        let app = app
+        let operation = app.operations.start(title, detail: "into \(target.name) · db\(database)", symbol: "square.and.arrow.down", connections: [id],
+                                             unit: unit, partsTitle: "Files") { stop, progress in
+            try await RedisImportJob.run(jobs, session: session, stop: stop, progress: progress)
+        } finished: { report in
+            RedisTransferResults.refreshKeyspace(of: id, app: app)
+            RedisTransferResults.show(report, title: title, unit: unit, partsTitle: "Files")
+        }
+        closer.close()
+        return operation
+    }
+
     // MARK: Importing
 
     /// Asks what the target wants asked, then starts the import.
     func importKeys() {
-        if let setupProblem {
+        if let setupProblem = isMany ? manyProblem : setupProblem {
             problem = setupProblem
             return
         }
@@ -207,6 +395,7 @@ final class RedisImportKeysState {
     /// run as set up (`problem` says why).
     @discardableResult
     func start() -> OperationsModel.Operation? {
+        if isMany { return startMany() }
         if let setupProblem {
             problem = setupProblem
             return nil
@@ -229,7 +418,7 @@ final class RedisImportKeysState {
 
     // MARK: Saving as a task
 
-    var canSaveAsTask: Bool { canImport }
+    var canSaveAsTask: Bool { canImport && !isMany }
 
     /// The task the import would be.
     func task() throws -> RedisImportTask? {
@@ -270,6 +459,7 @@ private struct RedisImportKeysView: View {
             HStack(alignment: .top, spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
+                        if state.isMany { filesSection }
                         targetSection
                         if state.isKeyFile {
                             RedisExistingKeysPicker(existing: $state.existing)
@@ -297,28 +487,39 @@ private struct RedisImportKeysView: View {
             }
             Divider()
             HStack {
-                RedisTransferProblem(text: state.problem ?? (state.file == nil || state.isReading ? nil : state.setupProblem))
+                RedisTransferProblem(text: state.problem ?? (state.isMany ? state.manyProblem : state.file == nil || state.isReading ? nil : state.setupProblem))
                 Spacer()
                 Button("Save as Task…") { state.saveAsTask() }
                     .disabled(!state.canSaveAsTask)
                     .help("Save this import to run again from Tasks, now or on a schedule")
                 Button("Cancel") { state.closer.close() }.keyboardShortcut(.cancelAction)
-                Button("Import") { state.importKeys() }
+                Button(state.isMany ? "Import \(state.files.count) Files" : "Import") { state.importKeys() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!state.canImport)
             }
             .padding(14)
         }
+        // A file of several is shown afresh, so its settings don't read as changes to the one before.
+        .id(state.selectedFileID)
         .frame(minWidth: 800, minHeight: 520)
         .background(isDropTarget ? Theme.dropTarget : .clear)
         .onDrop(of: [.fileURL], isTargeted: $isDropTarget) { providers in
-            guard let provider = providers.first else { return false }
-            _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                guard let url else { return }
-                DispatchQueue.main.async { state.open(url) }
+            ImportFilePicking.takeDrop(providers) { urls in
+                if state.isMany { state.add(urls) } else { state.open(urls) }
             }
-            return true
         }
+    }
+
+    private var filesSection: some View {
+        ImportFilesSection(
+            rows: state.fileRows, selection: Binding(get: { state.selectedFileID }, set: { state.selectFile($0) }),
+            summary: ImportPlanText.summary(state.planItems, concurrency: state.concurrency), explanation: state.planExplanation,
+            hint: "Click a file to see it, and whether it’s read as keys or commands. The database and what happens to keys already there are for every file.",
+            add: {
+                ImportFilePicking.choose(message: "Choose key files or files of commands to add.", prompt: "Add", over: state.closer.window) { urls in state.add(urls) }
+            },
+            remove: { state.removeFile($0) }
+        )
     }
 
     private var fileBar: some View {
@@ -326,10 +527,15 @@ private struct RedisImportKeysView: View {
             Image(systemName: "doc.text").font(.system(size: 22, weight: .light)).foregroundStyle(Theme.accent)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(state.file?.lastPathComponent ?? "Choose a file to import")
+                Text(state.isMany ? "\(state.files.count) files" : state.file?.lastPathComponent ?? "Choose a file to import")
                     .font(.db(14, .semibold)).lineLimit(1).truncationMode(.middle)
                 HStack(spacing: 6) {
-                    if let size = state.fileSize { Text(size.fileSize) }
+                    if state.isMany {
+                        Text(state.planItems.reduce(Int64(0)) { $0 + $1.bytes }.fileSize)
+                        Text("· showing \(state.file?.lastPathComponent ?? "")").lineLimit(1).truncationMode(.middle)
+                    } else if let size = state.fileSize {
+                        Text(size.fileSize)
+                    }
                     if let format = state.format { Text(format.displayName) }
                 }
                 .font(.db(11.5))
@@ -349,6 +555,7 @@ private struct RedisImportKeysView: View {
                 .accessibilityLabel("Read the file as")
             }
             Button("Choose…") { state.chooseFile() }
+                .help("Choose one file or several")
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)

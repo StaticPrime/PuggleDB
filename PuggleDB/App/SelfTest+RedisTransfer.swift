@@ -272,6 +272,25 @@ extension SelfTest {
             check("redis transfer: an import can put another prefix on the keys' names", renamed?.documents == keys.count && renamedValues == original)
         }
 
+        // Several files at once: a key file and a file of commands, side by side.
+        let manyCommands = folder.appendingPathComponent("many commands.txt")
+        try? Data("SET puggledb:selftest:many:one 1\n".utf8).write(to: manyCommands)
+        if let several = controller.importKeys(from: [keyFile, manyCommands], into: connection, database: databases.imported) {
+            check("redis transfer: several files open in Import Keys as a list, each read as what it holds",
+                  several.isMany && several.fileRows.map(\.target) == ["keys, into db\(databases.imported)", "commands, from db\(databases.imported)"],
+                  several.fileRows.map(\.target).joined(separator: ", "))
+            check("redis transfer: …and asks first, saying they're imported at the same time",
+                  several.question?.message.contains("at the same time") == true, several.question?.message ?? "no question")
+            let report = await finishTransfer(several.start(), in: controller)
+            let one = try? await session.send(RedisCommand("GET", "puggledb:selftest:many:one"), database: databases.imported).string
+            check("redis transfer: an import of several files writes every file's keys", report?.documents == keys.count + 1 && report?.failed == 0 && one == "1"
+                  && report?.parts.map(\.name) == ["\(keyFile.lastPathComponent)", "many commands.txt"],
+                  "\(report?.documents ?? -1) written, \(report?.parts.map(\.name) ?? [])")
+            _ = try? await session.send(RedisCommand("DEL", "puggledb:selftest:many:one"), database: databases.imported)
+        } else {
+            check("redis transfer: Import Keys opens with several files", false)
+        }
+
         // MARK: Upload
         let commandsFile = folder.appendingPathComponent("commands.txt")
         let upload = """

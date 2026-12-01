@@ -127,11 +127,17 @@ extension RedisWindowController {
     /// on a database in the explorer. A read-only connection says why nothing happens.
     @discardableResult
     func importKeys(from file: URL, into connection: RedisOpenConnection, database: Int) -> RedisImportKeysState? {
+        importKeys(from: [file], into: connection, database: database)
+    }
+
+    /// Import Keys… with several files at once (dropped on a database in the explorer, or on a Browser's key list).
+    @discardableResult
+    func importKeys(from files: [URL], into connection: RedisOpenConnection, database: Int) -> RedisImportKeysState? {
         guard !connection.isReadOnly else {
             alert("“\(connection.name)” is read-only.", "PuggleDB never writes to a read-only connection.")
             return nil
         }
-        return RedisImportKeysSheet.show(connection: connection, database: database, file: file, connections: workspace.connections, over: window)
+        return RedisImportKeysSheet.show(connection: connection, database: database, files: files, connections: workspace.connections, over: window)
     }
 
     /// Upload Commands… with a file of commands dropped on a database in the explorer.

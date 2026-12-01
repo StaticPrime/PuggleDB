@@ -3,8 +3,8 @@ import PuggleDBKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The PostgreSQL Import sheet (File ▸ Import…, or a file dropped on the explorer): a CSV, TSV or JSON file into a table,
-/// an existing one or a new one made from the file's columns. It reads the start of the file to show its rows and to
+/// The PostgreSQL Import sheet (File ▸ Import…, or files dropped on the explorer): a CSV, TSV or JSON file into a table,
+/// an existing one or a new one made from the file's columns, or several files into their tables at once. It reads the start of the file to show its rows and to
 /// guess each column's type, which can be changed; the file's columns are matched to the table's, and that can be
 /// changed too. The import runs in the background, in Operations, by COPY (fast, all or nothing) or INSERTs (a bad row
 /// is skipped), and says at the end what it did.
@@ -13,7 +13,7 @@ enum PostgresImportSheet {
     /// Opens the sheet aimed at a table of `connection` (`table` in `schema` of `database`, existing or to be made),
     /// with `file` read straight away, or a file chosen first.
     @discardableResult
-    static func show(connection: PostgresOpenConnection, database: String?, schema: String?, table: String?, file: URL? = nil,
+    static func show(connection: PostgresOpenConnection, database: String?, schema: String?, table: String?, file: URL? = nil, files: [URL] = [],
                      over window: NSWindow?) -> PostgresImportState? {
         guard let session = connection.session, let app = connection.workspace?.app else { return nil }
         let closer = SheetCloser()
@@ -26,7 +26,9 @@ enum PostgresImportSheet {
         closer.window = sheet
         if let window { window.beginSheet(sheet) } else { sheet.center(); sheet.makeKeyAndOrderFront(nil) }
         state.loadTargets()
-        if let file {
+        if !files.isEmpty {
+            state.open(files)
+        } else if let file {
             state.open(file)
         } else {
             DispatchQueue.main.async { state.chooseFile() }
@@ -63,6 +65,27 @@ final class PostgresImportState {
         var id: Int { index }
     }
 
+    /// What the sheet shows for one file of several, kept while another is shown.
+    struct FileFields {
+        var file: URL?
+        var fileName: String
+        var fileSize: Int64?
+        var isFromClipboard: Bool
+        var kind: Kind
+        var delimiter: String
+        var hasHeader: Bool
+        var nullText: String
+        var table: String
+        var columns: [FileColumn]
+        var rows: [PGRow]
+    }
+
+    /// One file of several.
+    struct FileSlot: Identifiable {
+        let id: UUID
+        var fields: FileFields
+    }
+
     let connection: PostgresOpenConnection
     let session: any PostgresSession
     let app: AppModel
@@ -91,10 +114,15 @@ final class PostgresImportState {
     private(set) var isReading = false
     private(set) var problem: String?
     /// A table given when the sheet opened stays the target whatever file is chosen.
-    @ObservationIgnored private let tableGiven: Bool
+    @ObservationIgnored private let givenTable: String?
+    private var tableGiven: Bool { givenTable != nil }
     @ObservationIgnored private var readTask: Task<Void, Never>?
     @ObservationIgnored private var targetTask: Task<Void, Never>?
     @ObservationIgnored private var columnsTask: Task<Void, Never>?
+    /// The files of an import of several, when there are two or more; the one selected is in the fields above, and its
+    /// slot is brought up to date when another is selected or the import starts.
+    private(set) var files: [FileSlot] = []
+    private(set) var selectedFileID: UUID?
 
     init(connection: PostgresOpenConnection, session: any PostgresSession, database: String?, schema: String?, table: String?, app: AppModel,
          closer: SheetCloser) {
@@ -105,7 +133,7 @@ final class PostgresImportState {
         self.database = database ?? session.profile.initialDatabase
         self.schema = schema ?? "public"
         self.table = table ?? ""
-        tableGiven = table != nil
+        givenTable = table
     }
 
     var databaseNames: [String] {
@@ -152,7 +180,7 @@ final class PostgresImportState {
         return nil
     }
 
-    var canImport: Bool { !isReading && setupProblem == nil }
+    var canImport: Bool { !isReading && (isMany ? manyProblem == nil : setupProblem == nil) }
 
     /// The file's columns (by position) to the table's.
     var mapping: [String?] {
@@ -172,17 +200,9 @@ final class PostgresImportState {
     // MARK: The file
 
     func chooseFile() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Choose"
-        panel.message = "Choose a CSV, TSV or JSON file to import, or a SQL file to run."
-        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            self?.open(url)
+        ImportFilePicking.choose(message: "Choose CSV, TSV or JSON files to import, or a SQL file to run.", over: closer.window) { [weak self] urls in
+            self?.open(urls)
         }
-        if let window = closer.window { panel.beginSheetModal(for: window, completionHandler: finish) } else { finish(panel.runModal()) }
     }
 
     /// Imports the clipboard's text: it's kept in a file of its own for the import to read.
@@ -198,6 +218,14 @@ final class PostgresImportState {
             try Data(text.utf8).write(to: url)
         } catch {
             problem = OpenConnection.message(error)
+            return
+        }
+        if isMany {
+            var fields = fields(for: url)
+            fields.isFromClipboard = true
+            fields.fileName = "The clipboard"
+            if !tableGiven { fields.table = "imported" }
+            add([fields])
             return
         }
         open(url)
@@ -276,6 +304,250 @@ final class PostgresImportState {
         }
     }
 
+    // MARK: Several files
+
+    var isMany: Bool { files.count > 1 }
+
+    /// Opens what was chosen: one file as before (a SQL file in Restore), several as an import of several.
+    func open(_ urls: [URL]) {
+        guard urls.count > 1 else {
+            if let url = urls.first {
+                files = []
+                selectedFileID = nil
+                open(url)
+            }
+            return
+        }
+        if isMany {
+            files = []
+            selectedFileID = nil
+            file = nil
+        }
+        add(urls)
+    }
+
+    /// Adds files to the import, making it one of several: the file shown, if there's one, stays as the first.
+    func add(_ urls: [URL]) {
+        let chosen = urls.filter { $0.pathExtension.lowercased() != "sql" }
+        problem = chosen.count < urls.count ? "A SQL file is run on its own, by Restore: choose it alone." : nil
+        add(chosen.map(fields(for:)))
+    }
+
+    private func add(_ added: [FileFields]) {
+        guard !added.isEmpty else { return }
+        if isMany {
+            storeSelected()
+        } else {
+            files = file != nil ? [FileSlot(id: UUID(), fields: currentFields)] : []
+        }
+        let firstAdded = UUID()
+        for (index, fields) in added.enumerated() { files.append(FileSlot(id: index == 0 ? firstAdded : UUID(), fields: fields)) }
+        if files.count == 1 {
+            let only = files[0].fields
+            files = []
+            selectedFileID = nil
+            show(only)
+            return
+        }
+        selectFile(selectedFileID ?? firstAdded, force: selectedFileID == nil)
+    }
+
+    /// Shows a file of several: the one shown before is kept in its slot.
+    func selectFile(_ id: UUID?, force: Bool = false) {
+        guard let id, force || id != selectedFileID, let slot = files.first(where: { $0.id == id }) else { return }
+        if !force { storeSelected() }
+        selectedFileID = id
+        show(slot.fields)
+    }
+
+    func removeFile(_ id: UUID) {
+        guard let index = files.firstIndex(where: { $0.id == id }) else { return }
+        storeSelected()
+        files.remove(at: index)
+        if files.count == 1 {
+            let only = files[0].fields
+            files = []
+            selectedFileID = nil
+            show(only)
+        } else if id == selectedFileID, !files.isEmpty {
+            selectFile(files[min(index, files.count - 1)].id, force: true)
+        }
+    }
+
+    private var currentFields: FileFields {
+        FileFields(file: file, fileName: fileName, fileSize: fileSize, isFromClipboard: isFromClipboard, kind: kind, delimiter: delimiter, hasHeader: hasHeader,
+                   nullText: nullText, table: table, columns: columns, rows: rows)
+    }
+
+    private func storeSelected() {
+        guard let index = files.firstIndex(where: { $0.id == selectedFileID }) else { return }
+        files[index].fields = currentFields
+    }
+
+    /// Puts a file's fields in the sheet: its start is read when it hasn't been, and its table's columns are listed
+    /// again without changing where its columns go.
+    private func show(_ fields: FileFields) {
+        readTask?.cancel()
+        columnsTask?.cancel()
+        isReading = false
+        file = fields.file
+        fileName = fields.fileName
+        fileSize = fields.fileSize
+        isFromClipboard = fields.isFromClipboard
+        kind = fields.kind
+        delimiter = fields.delimiter
+        hasHeader = fields.hasHeader
+        nullText = fields.nullText
+        table = fields.table
+        columns = fields.columns
+        rows = fields.rows
+        tableColumns = []
+        if columns.isEmpty {
+            read()
+            targetChanged()
+        } else {
+            columnsTask = Task {
+                guard !isNewTable else { return }
+                tableColumns = (try? await PostgresCatalog.columns(of: target, session: session)) ?? []
+            }
+        }
+    }
+
+    private func fields(for url: URL) -> FileFields {
+        FileFields(file: url, fileName: url.lastPathComponent, fileSize: (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value,
+                   isFromClipboard: false, kind: Self.kind(of: url), delimiter: "", hasHeader: true, nullText: "",
+                   table: givenTable ?? Self.tableName(for: url), columns: [], rows: [])
+    }
+
+    /// Every file, the selected one as it's shown.
+    private var allFields: [(id: UUID, fields: FileFields)] {
+        files.map { ($0.id, $0.id == selectedFileID ? currentFields : $0.fields) }
+    }
+
+    private func target(of fields: FileFields) -> PGRelationRef {
+        PGRelationRef(database: database.trimmingCharacters(in: .whitespaces), schema: schema.trimmingCharacters(in: .whitespaces),
+                      name: fields.table.trimmingCharacters(in: .whitespaces))
+    }
+
+    private func isNewTable(_ fields: FileFields) -> Bool { !tableNames.contains(fields.table.trimmingCharacters(in: .whitespaces)) }
+
+    /// The first file before `id` going into the same new table: it makes the table, and `id`'s file adds to it.
+    func newTableMaker(before id: UUID?) -> FileFields? {
+        let all = allFields
+        guard let index = all.firstIndex(where: { $0.id == id }) else { return nil }
+        let fields = all[index].fields
+        guard isNewTable(fields) else { return nil }
+        return all[..<index].first { target(of: $0.fields) == target(of: fields) }?.fields
+    }
+
+    var fileRows: [ImportFileRow] {
+        allFields.map { id, fields in
+            ImportFileRow(id: id, name: fields.fileName, size: fields.fileSize, target: target(of: fields).name, problem: slotProblem(id, fields))
+        }
+    }
+
+    /// What's wrong with one file of several, or nil. A file never shown is checked when it's imported.
+    private func slotProblem(_ id: UUID, _ fields: FileFields) -> String? {
+        if fields.table.trimmingCharacters(in: .whitespaces).isEmpty { return "Name the table it goes into." }
+        guard !fields.columns.isEmpty, newTableMaker(before: id) == nil else { return nil }
+        if isNewTable(fields) {
+            let included = fields.columns.filter(\.isIncluded)
+            if included.isEmpty { return "Choose at least one column for the new table." }
+            if included.contains(where: { $0.newName.trimmingCharacters(in: .whitespaces).isEmpty }) { return "Every column of the new table needs a name." }
+            if included.contains(where: { $0.type.trimmingCharacters(in: .whitespaces).isEmpty }) { return "Every column of the new table needs a type." }
+            let names = included.map { $0.newName.trimmingCharacters(in: .whitespaces) }
+            if Set(names).count != names.count { return "Two columns of the new table have the same name." }
+        } else {
+            let mapped = fields.columns.compactMap(\.mapping)
+            if mapped.isEmpty { return "Choose the table’s column for at least one of the file’s columns." }
+            if Set(mapped).count != mapped.count { return "Two of the file’s columns go into the same column of the table." }
+        }
+        return nil
+    }
+
+    /// Why the files can't be imported as set up, or nil.
+    var manyProblem: String? {
+        if connection.isReadOnly { return "“\(connection.name)” is read-only: PuggleDB never writes to a read-only connection." }
+        if database.trimmingCharacters(in: .whitespaces).isEmpty || schema.trimmingCharacters(in: .whitespaces).isEmpty { return "Choose the database and schema to import into." }
+        for (id, fields) in allFields {
+            if let problem = slotProblem(id, fields) { return "\(fields.fileName): \(problem)" }
+        }
+        return nil
+    }
+
+    var concurrency: ImportConcurrency { .relational() }
+
+    var planItems: [ParallelImport.Item] {
+        allFields.map { _, fields in
+            let target = target(of: fields)
+            return ParallelImport.Item(name: fields.fileName, bytes: fields.fileSize ?? 0, target: target.database + "." + target.schema + "." + target.name,
+                                       preparesTarget: isNewTable(fields) || truncatesFirst)
+        }
+    }
+
+    var planExplanation: String {
+        ImportPlanText.explanation(concurrency, connections: "each file is written over a connection of its own, beside the ones the window uses")
+    }
+
+    /// A file's job as it's set up. A file never shown leaves its columns to the import: by name, or for a new table
+    /// the file's own with their guessed types.
+    private func job(for fields: FileFields) -> PGImportJob? {
+        guard let file = fields.file else { return nil }
+        let format: PGImportFormat = switch fields.kind {
+        case .csv: .csv(delimiter: fields.delimiter, hasHeader: fields.hasHeader, nullText: fields.nullText)
+        case .tsv: .csv(delimiter: "\t", hasHeader: fields.hasHeader, nullText: fields.nullText)
+        case .json: .json
+        }
+        let isNew = isNewTable(fields)
+        let mapping: [String?] = fields.columns.isEmpty ? [] : isNew
+            ? fields.columns.map { $0.isIncluded ? $0.newName.trimmingCharacters(in: .whitespaces) : nil } : fields.columns.map(\.mapping)
+        let createColumns = isNew ? fields.columns.filter(\.isIncluded).map { ($0.newName.trimmingCharacters(in: .whitespaces), $0.type.trimmingCharacters(in: .whitespaces)) } : []
+        return PGImportJob(file: file, format: format, target: target(of: fields), createsTable: isNew, createColumns: createColumns, mapping: mapping,
+                           method: method, truncatesFirst: !isNew && truncatesFirst)
+    }
+
+    /// Starts an import of several in Operations and closes the sheet.
+    private func startMany() -> OperationsModel.Operation? {
+        if let manyProblem {
+            problem = manyProblem
+            return nil
+        }
+        storeSelected()
+        // A file adding to a new table that another makes has its columns matched to the new table's names when it runs.
+        var planned: [(name: String, job: PGImportJob, first: [(name: String, newName: String?)]?)] = []
+        for (id, fields) in allFields {
+            guard let job = job(for: fields) else { continue }
+            let maker = newTableMaker(before: id)
+            let first = maker.flatMap { $0.columns.isEmpty ? nil : $0.columns.map { ($0.name, $0.isIncluded ? $0.newName.trimmingCharacters(in: .whitespaces) : nil) } }
+            planned.append((fields.fileName, job, first))
+        }
+        let session = session
+        let connection = connection
+        let database = database.trimmingCharacters(in: .whitespaces)
+        let schema = schema.trimmingCharacters(in: .whitespaces)
+        let title = "Import \(planned.count) files"
+        let plan = planned
+        let operation = app.operations.start(title, detail: "into \(database).\(schema)", symbol: "square.and.arrow.down", connections: [connection.id],
+                                             unit: .rows, partsTitle: "Files") { stop, progress in
+            let jobs = plan.map { item -> (name: String, job: PGImportJob) in
+                guard let first = item.first, let columns = try? PGImportJob.preview(of: item.job.file, format: item.job.format, rows: 0).columns else {
+                    return (item.name, item.job)
+                }
+                var job = item.job
+                job.mapping = ImportFollowerMapping.mapping(columns.map(\.name), first: first)
+                return (item.name, job)
+            }
+            return try await PGImportJob.run(jobs, session: session, stop: stop, progress: progress)
+        } finished: { report in
+            PostgresTransferRefresh.schema(schema, of: database, on: connection)
+            if report.failed > 0 || report.parts.contains(where: { $0.problem != nil }) {
+                TransferReportSheet.show(report, title: title, unit: .rows, partsTitle: "Files")
+            }
+        }
+        closer.close()
+        return operation
+    }
+
     // MARK: The target
 
     /// Lists the database's schemas and the schema's tables, and the target's columns when it's there; as they're
@@ -337,6 +609,7 @@ final class PostgresImportState {
     /// Starts the import in Operations and closes the sheet. A copy that a row stops is a failure: nothing was written.
     @discardableResult
     func start() -> OperationsModel.Operation? {
+        if isMany { return startMany() }
         if let setupProblem {
             problem = setupProblem
             return nil
@@ -362,7 +635,7 @@ final class PostgresImportState {
         return operation
     }
 
-    var canSaveAsTask: Bool { canImport && !isFromClipboard }
+    var canSaveAsTask: Bool { canImport && !isFromClipboard && !isMany }
 
     func saveAsTask() {
         guard canSaveAsTask, let file, let job else { return }
@@ -402,6 +675,7 @@ private struct PostgresImportView: View {
             HStack(alignment: .top, spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
+                        if state.isMany { filesSection }
                         if state.kind != .json { fileSection }
                         targetSection
                         methodSection
@@ -415,7 +689,7 @@ private struct PostgresImportView: View {
             }
             Divider()
             HStack {
-                if let problem = state.problem ?? (state.columns.isEmpty ? nil : state.setupProblem) {
+                if let problem = state.problem ?? (state.isMany ? state.manyProblem : state.columns.isEmpty ? nil : state.setupProblem) {
                     Label(problem, systemImage: "exclamationmark.triangle.fill")
                         .font(.db(11.5)).foregroundStyle(Theme.danger).lineLimit(2)
                 }
@@ -424,22 +698,33 @@ private struct PostgresImportView: View {
                     .disabled(!state.canSaveAsTask)
                     .help("Save this import to run again from Tasks, now or on a schedule")
                 Button("Cancel") { state.closer.close() }.keyboardShortcut(.cancelAction)
-                Button("Import") { state.start() }
+                Button(state.isMany ? "Import \(state.files.count) Files" : "Import") { state.start() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!state.canImport)
             }
             .padding(14)
         }
+        // A file of several is shown afresh, so its settings don't read as changes to the one before.
+        .id(state.selectedFileID)
         .frame(minWidth: 860, minHeight: 560)
         .background(isDropTarget ? Theme.dropTarget : .clear)
         .onDrop(of: [.fileURL], isTargeted: $isDropTarget) { providers in
-            guard let provider = providers.first else { return false }
-            _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                guard let url else { return }
-                DispatchQueue.main.async { state.open(url) }
+            ImportFilePicking.takeDrop(providers) { urls in
+                if state.isMany { state.add(urls) } else { state.open(urls) }
             }
-            return true
         }
+    }
+
+    private var filesSection: some View {
+        ImportFilesSection(
+            rows: state.fileRows, selection: Binding(get: { state.selectedFileID }, set: { state.selectFile($0) }),
+            summary: ImportPlanText.summary(state.planItems, concurrency: state.concurrency), explanation: state.planExplanation,
+            hint: "Click a file to see it, and to set how it reads, its table and its columns. The database, schema and how rows go in are for every file.",
+            add: {
+                ImportFilePicking.choose(message: "Choose CSV, TSV or JSON files to add.", prompt: "Add", over: state.closer.window) { urls in state.add(urls) }
+            },
+            remove: { state.removeFile($0) }
+        )
     }
 
     private var sourceBar: some View {
@@ -448,12 +733,17 @@ private struct PostgresImportView: View {
                 .font(.system(size: 22, weight: .light))
                 .foregroundStyle(Theme.accent)
             VStack(alignment: .leading, spacing: 2) {
-                Text(state.fileName.isEmpty ? "Choose a file to import" : state.fileName)
+                Text(state.isMany ? "\(state.files.count) files" : state.fileName.isEmpty ? "Choose a file to import" : state.fileName)
                     .font(.db(14, .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 HStack(spacing: 6) {
-                    if let size = state.fileSize { Text(size.fileSize) }
+                    if state.isMany {
+                        Text(state.planItems.reduce(Int64(0)) { $0 + $1.bytes }.fileSize)
+                        Text("· showing \(state.fileName)").lineLimit(1).truncationMode(.middle)
+                    } else if let size = state.fileSize {
+                        Text(size.fileSize)
+                    }
                     Text("into \(state.connection.name)")
                 }
                 .font(.db(11.5))
@@ -468,8 +758,9 @@ private struct PostgresImportView: View {
             .fixedSize()
             .onChange(of: state.kind) { _, _ in state.read() }
             Button("Choose…") { state.chooseFile() }
+                .help("Choose one file or several")
             Button("Paste") { state.pasteFromClipboard() }
-                .help("Import CSV or JSON text from the clipboard")
+                .help(state.isMany ? "Add the clipboard’s CSV or JSON text to the files" : "Import CSV or JSON text from the clipboard")
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
@@ -479,7 +770,7 @@ private struct PostgresImportView: View {
 
     private var fileSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(state.kind == .tsv ? "TSV" : "CSV")
+            SectionTitle((state.kind == .tsv ? "TSV" : "CSV") + (state.isMany ? " · \(state.fileName)" : ""))
             if state.kind == .csv {
                 Picker("Delimiter", selection: $state.delimiter) {
                     Text("Find it").tag("")
@@ -516,10 +807,18 @@ private struct PostgresImportView: View {
                 ComboField(text: $state.table, choices: state.tableNames, placeholder: "Table")
                     .onChange(of: state.table) { _, _ in state.targetChanged() }
             }
-            Text(state.isNewTable ? "A new table is made from the file’s columns, with the types below."
-                 : "The table exists: the rows are added to it, each of the file’s columns into the column chosen below.")
+            Text(tableNote)
                 .font(.db(11)).foregroundStyle(Theme.textTertiary).fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var tableNote: String {
+        if let maker = state.newTableMaker(before: state.selectedFileID) {
+            return "\(maker.fileName) makes this new table first: this file’s rows are added to it, its columns going into the table’s of the same names."
+        }
+        let note = state.isNewTable ? "A new table is made from the file’s columns, with the types below."
+            : "The table exists: the rows are added to it, each of the file’s columns into the column chosen below."
+        return state.isMany ? "\(state.fileName): " + note : note
     }
 
     private var methodSection: some View {
@@ -554,7 +853,15 @@ private struct PostgresImportView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 Divider()
-                if state.isNewTable { newTableColumns } else { mappingColumns }
+                if let maker = state.newTableMaker(before: state.selectedFileID) {
+                    Text("\(maker.fileName) makes this table, so its columns are set there. This file’s columns go into the columns of the same names.")
+                        .font(.db(12)).foregroundStyle(Theme.textSecondary).padding(16)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                } else if state.isNewTable {
+                    newTableColumns
+                } else {
+                    mappingColumns
+                }
             }
             .frame(minHeight: 180, idealHeight: 280)
             VStack(spacing: 0) {

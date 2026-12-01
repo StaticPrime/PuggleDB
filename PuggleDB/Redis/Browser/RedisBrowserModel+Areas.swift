@@ -49,9 +49,9 @@ extension RedisBrowserModel: RedisTransferKeySource {
         windowController?.copyKeys(matching: filter, from: connection)
     }
 
-    /// A file dropped on the key list: a key file or a file of commands, in the Import Keys sheet for this database.
-    func importDropped(_ file: URL) {
-        windowController?.importKeys(from: file, into: connection, database: database)
+    /// Files dropped on the key list: key files or files of commands, in the Import Keys sheet for this database.
+    func importDropped(_ files: [URL]) {
+        windowController?.importKeys(from: files, into: connection, database: database)
     }
 }
 
