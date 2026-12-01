@@ -271,6 +271,8 @@ struct SQLServerChangePlanTests {
             "CREATE TRIGGER [dbo].[trg_Orders_Audit] ON [dbo].[Orders] AFTER INSERT AS SET NOCOUNT ON;",
         ]))
         #expect(statements.contains { $0.contains("DBCC CHECKIDENT (' + N'N''[dbo].[Tmp_Orders]''' + N', RESEED, '") })
+        // EXEC (…) takes literals and variables only, never a function call such as CONVERT.
+        #expect(statements.contains { $0.hasSuffix("IF @next IS NOT NULL\n    EXEC (@reseed);") } && !statements.contains { $0.contains("EXEC (N'") })
         #expect(statements.contains { $0.contains("FROM #puggledb_foreign_keys") })
         #expect(statements.last?.contains("@value = N'Customer orders'") == true)
         #expect(plan.notes.contains { $0.contains("aren’t carried over") })
