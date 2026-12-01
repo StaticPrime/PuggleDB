@@ -218,6 +218,10 @@ extension RelationalExplorerController: NSMenuDelegate, NSMenuItemValidation {
             return workspace.treeSelection.flatMap { workspace.connection($0.connectionID)?.session } != nil
         case #selector(filterClicked(_:)):
             return !filterBar.isHidden
+        case #selector(copy(_:)):
+            return outline.selectedRowIndexes.contains { (outline.item(atRow: $0) as? RelationalExplorerItem)?.node != nil }
+        case #selector(paste(_:)):
+            return windowController?.canPerform(#selector(RelationalWindowController.pasteTables(_:))) == true
         default:
             return true
         }
@@ -262,19 +266,6 @@ extension RelationalExplorerController: NSMenuDelegate, NSMenuItemValidation {
         guard let object = sender.representedObject as? RelationalObjectRef, let selection = workspace.treeSelection,
               let connection = workspace.connection(selection.connectionID) else { return }
         workspace.openStructure(object, in: connection)
-    }
-
-    /// Edit ▸ Copy (⌘C) with the explorer focused: the selected rows' names, quoted and schema-qualified as their
-    /// connection's dialect writes them (for pasting into SQL).
-    @objc func copy(_ sender: Any?) {
-        let rows = outline.selectedRowIndexes.compactMap { outline.item(atRow: $0) as? RelationalExplorerItem }
-        let names = rows.compactMap { item -> String? in
-            guard let node = item.node, let dialect = workspace.connection(item.connectionID)?.dialect else { return nil }
-            return RelationalExplorerNames.qualified(node, syntax: dialect) ?? node.title
-        }
-        guard !names.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(names.joined(separator: "\n"), forType: .string)
     }
 }
 

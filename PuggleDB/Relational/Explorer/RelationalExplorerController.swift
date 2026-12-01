@@ -100,7 +100,7 @@ final class RelationalExplorerController: NSViewController, NSOutlineViewDataSou
         outline.menu = menu
         outline.setDraggingSourceOperationMask(.copy, forLocal: true)
         outline.setDraggingSourceOperationMask(.copy, forLocal: false)
-        outline.registerForDraggedTypes([.relationalExplorerObjects])
+        outline.registerForDraggedTypes(RelationalWindowController.transferDraggedTypes)
         outline.setAccessibilityLabel("Databases")
         scroll.documentView = outline
         NotificationCenter.default.addObserver(self, selector: #selector(columnResized(_:)), name: NSOutlineView.columnDidResizeNotification, object: outline)

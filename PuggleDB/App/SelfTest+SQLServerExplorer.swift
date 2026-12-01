@@ -98,10 +98,29 @@ extension SelfTest {
 
         // Dragging out.
         guard let dialect = connection.dialect, let customersRef = customers.object else { return }
+        explorer.select([.node(id, customers)])
         let writer = explorer.outlineView(explorer.outline, pasteboardWriterForItem: customersItem) as? NSPasteboardItem
-        let drag = writer?.data(forType: .relationalExplorerObjects).flatMap(RelationalExplorerDrag.init(data:))
-        check("sqlserver explorer: a table drags out as its name, quoted as T-SQL needs, and as itself for drops on databases",
-              writer?.string(forType: .string) == dialect.qualifiedName(customersRef) && drag?.table == customersRef, writer?.string(forType: .string) ?? "nothing")
+        let copied = writer?.data(forType: RelationalTableClipboard.type).flatMap { try? JSONDecoder().decode(RelationalTableClipboard.self, from: $0) }
+        check("sqlserver explorer: a table drags out as its name, quoted as T-SQL needs, and as copied tables for drops on databases",
+              writer?.string(forType: .string) == dialect.qualifiedName(customersRef) && copied?.tables == [customersRef], writer?.string(forType: .string) ?? "nothing")
+        explorer.outline.selectRowIndexes(IndexSet([explorer.outline.row(forItem: customersItem), explorer.outline.row(forItem: ordersItem)]),
+                                          byExtendingSelection: false)
+        let first = explorer.outlineView(explorer.outline, pasteboardWriterForItem: customersItem) as? NSPasteboardItem
+        let second = explorer.outlineView(explorer.outline, pasteboardWriterForItem: ordersItem)
+        let both = first?.data(forType: RelationalTableClipboard.type).flatMap { try? JSONDecoder().decode(RelationalTableClipboard.self, from: $0) }
+        check("sqlserver explorer: several selected tables drag out as one item of copied tables", both?.tables.count == 2 && second == nil,
+              both.map { $0.tables.map(\.displayName).joined(separator: ", ") } ?? "nothing")
+        let dropPasteboard = NSPasteboard(name: NSPasteboard.Name("PuggleDBSelfTestExplorerDrop"))
+        let emptyPasteboard = NSPasteboard(name: NSPasteboard.Name("PuggleDBSelfTestExplorerEmpty"))
+        dropPasteboard.clearContents()
+        emptyPasteboard.clearContents()
+        if let writer { dropPasteboard.writeObjects([writer]) }
+        check("sqlserver explorer: copied tables can be dropped on a database, as the Transfer area says",
+              controller.canAcceptTransferDrop(on: .node(id, pugshop), pasteboard: dropPasteboard)
+                  && !controller.canAcceptTransferDrop(on: .node(id, pugshop), pasteboard: emptyPasteboard))
+        dropPasteboard.releaseGlobally()
+        emptyPasteboard.releaseGlobally()
+        explorer.select([.node(id, customers)])
         explorer.expand(customersItem)
         _ = await waitFor { connection.explorerChildren[customers.id] != nil }
         explorer.reload()
