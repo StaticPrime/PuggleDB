@@ -25,6 +25,12 @@ extension SQLServerAdminTool {
 
     /// The SQL Server window the tab is in, for confirming changes and opening other tabs.
     var windowController: SQLServerWindowController? { hostWindow?.windowController as? SQLServerWindowController }
+
+    /// Tells the explorer that a change made here (a login, a user, a schema, an index…) changed the catalog, so its
+    /// tree reads that database again (with no database, the whole connection).
+    func noteCatalogChange(database: String?) {
+        windowController?.explorer.noteCatalogChange(on: connection, database: database)
+    }
 }
 
 /// What the tool chrome shows about a connection (its name, color, read-only and production marks), for the

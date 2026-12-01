@@ -110,8 +110,10 @@ final class SQLServerDatabaseUsersModel: SQLServerAdminTool {
 
     private func done(_ text: String) -> () -> Void {
         { [weak self] in
-            self?.notice = (text, false)
-            self?.load()
+            guard let self else { return }
+            notice = (text, false)
+            load()
+            noteCatalogChange(database: database)
         }
     }
 
@@ -181,10 +183,7 @@ final class SQLServerDatabaseUsersModel: SQLServerAdminTool {
                                                : "It’s empty.",
                                            actionTitle: "Drop Schema", isDestructive: true, risk: .delete, connection: connection,
                                            changes: [SQLServerSecurity.dropSchema(named: schema.name, in: database)])
-        review.onDone = { [weak self] _ in
-            self?.done("The schema was dropped.")()
-            self?.connection.workspace?.treeChanged()
-        }
+        review.onDone = { [weak self] _ in self?.done("The schema was dropped.")() }
         review.present(over: hostWindow)
     }
 }

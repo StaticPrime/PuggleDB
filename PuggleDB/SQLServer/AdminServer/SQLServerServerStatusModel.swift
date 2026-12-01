@@ -33,8 +33,9 @@ final class SQLServerServerStatusModel: SQLServerAdminTool {
     static let identity = "sqlserver.status"
     /// The refresh intervals offered, in seconds.
     static let intervals: [Double] = [1, 2, 5, 10, 30]
-    /// The least time between two plan-cache readings for recent expensive queries: shorter spans say little.
-    static let minimumQuerySpan: TimeInterval = 10
+    /// The least time between two plan-cache readings for recent expensive queries: shorter spans say little. (The
+    /// self-tests shorten it.)
+    static var minimumQuerySpan: TimeInterval = 10
 
     let connection: RelationalOpenConnection
     @ObservationIgnored weak var hostWindow: NSWindow?
@@ -406,42 +407,26 @@ final class SQLServerServerStatusModel: SQLServerAdminTool {
 
     // MARK: Plans and consoles
 
-    /// Opens a running session's plan, with the rows each operator has made so far, in a plan tab.
+    /// Watches a running session's plan live, with the rows each operator has made so far, in a plan tab (the Plans
+    /// area's), until its query ends.
     func showLivePlan(of sessionID: Int) {
-        guard let session else { return }
-        Task {
-            do {
-                guard let xml = try await SQLServerServerStatus.livePlan(of: sessionID, session: session) else {
-                    notice = ("Session \(sessionID) isn’t running a query now, so it has no live plan.", false)
-                    return
-                }
-                let plan = try SQLServerShowplan.plan(fromXML: xml)
-                connection.workspace?.openPlan(plan, title: "Session \(sessionID)", in: connection)
-            } catch {
-                if let text = failed(error) { notice = (text, true) }
-            }
+        let database = process(withSession: sessionID)?.database ?? activeQueries.first { $0.sessionID == sessionID }?.database
+            ?? connection.initialDatabase
+        guard windowController?.watchLivePlan(sessionID: sessionID, database: database, in: connection) != nil else {
+            notice = ("This server can’t show session \(sessionID)’s plan as it runs.", false)
+            return
         }
     }
 
-    /// Opens a cached query's plan in a plan tab.
+    /// Opens a recent query's plan from the plan cache in a plan tab (the Plans area's).
     func showPlan(of query: SQLServerExpensiveQuery) {
-        guard let session, let handle = query.planHandle else {
+        guard let handle = query.planHandle else {
             notice = ("This query’s plan isn’t in the plan cache any more.", false)
             return
         }
-        Task {
-            do {
-                guard let xml = try await SQLServerServerStatus.queryPlan(planHandle: handle, statementStart: query.statementStart,
-                                                                          statementEnd: query.statementEnd, session: session) else {
-                    notice = ("This query’s plan has left the plan cache.", false)
-                    return
-                }
-                let plan = try SQLServerShowplan.plan(fromXML: xml)
-                connection.workspace?.openPlan(plan, title: "Plan · " + String(SQLServerAdminText.oneLine(query.statement).prefix(30)), in: connection)
-            } catch {
-                if let text = failed(error) { notice = (text, true) }
-            }
-        }
+        windowController?.openCachedPlan(handle: handle, statementStart: query.statementStart ?? 0, statementEnd: query.statementEnd ?? -1,
+                                         title: "Plan · " + String(SQLServerAdminText.oneLine(query.statement).prefix(30)),
+                                         database: query.database ?? connection.initialDatabase, in: connection)
     }
 
     /// Opens a statement in a new console on its database.

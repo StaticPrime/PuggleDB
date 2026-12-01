@@ -129,6 +129,7 @@ final class SQLServerSecurityModel: SQLServerAdminTool {
         editor.onDone = { [weak self] in
             self?.notice = (login == nil ? "The login was created." : "The login was changed.", false)
             self?.load(.logins)
+            self?.noteCatalogChange(database: nil)
         }
         editor.present(over: hostWindow)
     }
@@ -144,6 +145,7 @@ final class SQLServerSecurityModel: SQLServerAdminTool {
         review.onDone = { [weak self] _ in
             self?.notice = (chosen.count == 1 ? "The login was dropped." : "The logins were dropped.", false)
             self?.load(.logins)
+            self?.noteCatalogChange(database: nil)
         }
         review.present(over: hostWindow)
     }
@@ -184,6 +186,7 @@ final class SQLServerSecurityModel: SQLServerAdminTool {
             SQLServerServerRoleSheet(connection: connection, existing: role, logins: logins, roles: roles, window: hostWindow, close: close) { [weak self] in
                 self?.notice = (role == nil ? "The server role was created." : "The server role was changed.", false)
                 self?.load(.serverRoles)
+                self?.noteCatalogChange(database: nil)
             }
         }
     }
@@ -193,7 +196,10 @@ final class SQLServerSecurityModel: SQLServerAdminTool {
                                            message: role.members.isEmpty ? "" : "Its \(SQLServerAdminText.plural(role.members.count, "member")) are taken out of it first.",
                                            actionTitle: "Drop Role", isDestructive: true, risk: .delete, connection: connection,
                                            changes: [SQLServerSecurity.dropServerRole(role)])
-        review.onDone = { [weak self] _ in self?.load(.serverRoles) }
+        review.onDone = { [weak self] _ in
+            self?.load(.serverRoles)
+            self?.noteCatalogChange(database: nil)
+        }
         review.present(over: hostWindow)
     }
 
@@ -205,6 +211,7 @@ final class SQLServerSecurityModel: SQLServerAdminTool {
         SQLServerSheets.present(credential == nil ? "New Credential" : "Edit Credential", over: hostWindow) { close in
             SQLServerCredentialSheet(connection: connection, existing: credential, database: nil, window: hostWindow, close: close) { [weak self] in
                 self?.load(.credentials)
+                self?.noteCatalogChange(database: nil)
             }
         }
     }
@@ -214,7 +221,10 @@ final class SQLServerSecurityModel: SQLServerAdminTool {
                                            message: "Logins, proxies and linked servers that use it stop working until they’re given another.",
                                            actionTitle: "Drop Credential", isDestructive: true, risk: .delete, connection: connection,
                                            changes: [SQLServerSecurity.dropCredential(named: credential.name)])
-        review.onDone = { [weak self] _ in self?.load(.credentials) }
+        review.onDone = { [weak self] _ in
+            self?.load(.credentials)
+            self?.noteCatalogChange(database: nil)
+        }
         review.present(over: hostWindow)
     }
 
@@ -224,7 +234,10 @@ final class SQLServerSecurityModel: SQLServerAdminTool {
 
     func editAudit(_ audit: SQLServerAudit?) {
         SQLServerSheets.present(audit == nil ? "New Audit" : "Edit Audit", over: hostWindow) { close in
-            SQLServerAuditSheet(connection: connection, existing: audit, window: hostWindow, close: close) { [weak self] in self?.load(.audits) }
+            SQLServerAuditSheet(connection: connection, existing: audit, window: hostWindow, close: close) { [weak self] in
+                self?.load(.audits)
+                self?.noteCatalogChange(database: nil)
+            }
         }
     }
 
@@ -244,7 +257,10 @@ final class SQLServerSecurityModel: SQLServerAdminTool {
         let review = SQLServerChangeReview(title: "Drop the audit “\(audit.name)”?", message: "The records it wrote stay where they are.",
                                            actionTitle: "Drop Audit", isDestructive: true, risk: .delete, connection: connection,
                                            changes: [SQLServerSecurity.dropAudit(audit)])
-        review.onDone = { [weak self] _ in self?.load(.audits) }
+        review.onDone = { [weak self] _ in
+            self?.load(.audits)
+            self?.noteCatalogChange(database: nil)
+        }
         review.present(over: hostWindow)
     }
 

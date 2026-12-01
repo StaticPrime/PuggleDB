@@ -131,7 +131,7 @@ final class SQLServerDatabasePropertiesModel: SQLServerAdminTool {
         changeTracking = nil
         configurations = []
         load()
-        connection.workspace?.treeChanged()
+        noteCatalogChange(database: database)
     }
 
     // MARK: Options

@@ -175,7 +175,7 @@ final class SQLServerTableHealthModel: SQLServerAdminTool {
         review.onDone = { [weak self] _ in
             self?.notice = ("The index was created.", false)
             self?.load(.missing)
-            self?.connection.workspace?.treeChanged()
+            self?.noteCatalogChange(database: index.table.database)
         }
         review.present(over: hostWindow)
     }
@@ -188,7 +188,7 @@ final class SQLServerTableHealthModel: SQLServerAdminTool {
         review.onDone = { [weak self] _ in
             self?.notice = ("The index was dropped.", false)
             self?.load(.unused)
-            self?.connection.workspace?.treeChanged()
+            self?.noteCatalogChange(database: index.table.database)
         }
         review.present(over: hostWindow)
     }
