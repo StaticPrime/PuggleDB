@@ -16,8 +16,8 @@ import SwiftUI
 /// - `-DBSQLServerEditorProblem YES` saves, to show the first problem; `-DBSQLServerEditorTest YES` runs Test
 ///   Connection; `-DBSQLServerEditorString YES` opens the connection string sheet;
 /// - `-DBSQLServerEditorDatabase <name>`: the new connection's database (empty for none), else pugshop;
-/// - `-DBSQLServerSignIn browser|device`: a Microsoft Entra ID sign-in's question before the browser opens, or its
-///   device code sheet, with sample values. The browser never opens;
+/// - `-DBSQLServerSignIn browser|device|password`: a Microsoft Entra ID sign-in's question before the browser opens, its
+///   device code sheet, or the question for an expired password's new one, with sample values. The browser never opens;
 /// - `-DBSQLServerSessionOptionsSheet YES`: the default session options sheet, over the window.
 ///
 /// Settings' SQL Server sections show with `-DBSettings results` or `queries` (`-DBSQLServerSessionOptions YES` opens the
@@ -83,6 +83,9 @@ extension DebugLaunchOptions {
         SQLServerSignInScreens.openURL = { _ in false }
         SQLServerSignInScreens.isSigningIn = { true }
         switch screen.lowercased() {
+        case "password":
+            let required = SQLServerPasswordChangeRequired(user: "pug", server: "sql01.pugshop.example:1433", hasExpired: true)
+            Task { _ = await SQLServerPasswordChange.ask(required, connectionName: "Pug Shop Reports", over: controller.presentingWindow) }
         case "device":
             SQLServerSignInScreens.showDeviceCode(message: SQLServerConnectSamples.deviceCodeMessage, url: SQLServerConnectSamples.deviceCodePage,
                                                   code: SQLServerConnectSamples.deviceCode, over: controller.presentingWindow)
