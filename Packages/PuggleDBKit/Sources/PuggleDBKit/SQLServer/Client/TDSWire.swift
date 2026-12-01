@@ -255,24 +255,12 @@ struct TDSWriter: Sendable {
         bytes.append(contentsOf: data.prefix(255))
     }
 
-    /// Writes a little-endian UInt16 over the bytes at `offset`.
-    mutating func setUInt16(_ value: UInt16, at offset: Int) {
-        bytes[offset] = UInt8(value & 0xFF)
-        bytes[offset + 1] = UInt8(value >> 8)
-    }
-
     /// Writes a little-endian UInt32 over the bytes at `offset`.
     mutating func setUInt32(_ value: UInt32, at offset: Int) {
         bytes[offset] = UInt8(value & 0xFF)
         bytes[offset + 1] = UInt8(value >> 8 & 0xFF)
         bytes[offset + 2] = UInt8(value >> 16 & 0xFF)
         bytes[offset + 3] = UInt8(value >> 24)
-    }
-
-    /// Writes a big-endian UInt16 over the bytes at `offset`.
-    mutating func setUInt16BE(_ value: UInt16, at offset: Int) {
-        bytes[offset] = UInt8(value >> 8)
-        bytes[offset + 1] = UInt8(value & 0xFF)
     }
 }
 
