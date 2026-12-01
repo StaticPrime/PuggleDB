@@ -98,6 +98,8 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
     @ObservationIgnored var onCompletionsReady: ((Int) -> Void)?
     /// Parameter Info for the call the caret is in.
     var signatureHelp: RelationalSignatureHelp?
+    /// Where the caret's line is in the editor, from its top-left corner: Parameter Info shows under it (or over it).
+    var signatureAnchor: (x: CGFloat, top: CGFloat, bottom: CGFloat)?
     @ObservationIgnored var signatureTask: Task<Void, Never>?
     /// A snippet's replacement points being typed over (Tab moves between them).
     @ObservationIgnored var snippetSession: RelationalConsoleSnippetSession?

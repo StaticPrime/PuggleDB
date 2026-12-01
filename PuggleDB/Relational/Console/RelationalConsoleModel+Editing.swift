@@ -106,8 +106,30 @@ extension RelationalConsoleModel {
                 support.signatureHelp(in: text, cursor: selection.location, catalog: catalog)
             }.value
             guard let self, !Task.isCancelled, self.editorSelection == selection, self.script == text else { return }
+            self.signatureAnchor = help == nil ? nil : self.caretLine(at: selection.location)
             if self.signatureHelp != help { self.signatureHelp = help }
         }
+    }
+
+    /// Where the line holding `location` is in the editor as it's scrolled, from its top-left corner; nil without an
+    /// editor on screen.
+    func caretLine(at location: Int) -> (x: CGFloat, top: CGFloat, bottom: CGFloat)? {
+        guard let editor, let layoutManager = editor.layoutManager, let container = editor.textContainer, let scroll = editor.enclosingScrollView,
+              location <= (editor.string as NSString).length else { return nil }
+        layoutManager.ensureLayout(for: container)
+        let glyphs = layoutManager.glyphRange(forCharacterRange: NSRange(location: location, length: 0), actualCharacterRange: nil)
+        var line = layoutManager.boundingRect(forGlyphRange: glyphs, in: container)
+        if glyphs.length == 0, location > 0 {
+            // At the end of the text: the line of the character before the caret.
+            let previous = layoutManager.glyphRange(forCharacterRange: NSRange(location: location - 1, length: 1), actualCharacterRange: nil)
+            let rect = layoutManager.boundingRect(forGlyphRange: previous, in: container)
+            line = NSRect(x: rect.maxX, y: rect.minY, width: 0, height: rect.height)
+        }
+        line = line.offsetBy(dx: editor.textContainerOrigin.x, dy: editor.textContainerOrigin.y)
+        let top = editor.convert(NSPoint(x: line.minX, y: line.minY), to: scroll)
+        let bottom = editor.convert(NSPoint(x: line.minX, y: line.maxY), to: scroll)
+        let flip: (CGFloat) -> CGFloat = { scroll.isFlipped ? $0 : scroll.bounds.height - $0 }
+        return (top.x, min(flip(top.y), flip(bottom.y)), max(flip(top.y), flip(bottom.y)))
     }
 
     // MARK: Templates

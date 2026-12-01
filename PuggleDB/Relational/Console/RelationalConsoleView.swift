@@ -31,11 +31,23 @@ struct RelationalConsoleView: View {
 
     private var editor: some View {
         RelationalSQLEditor(model: model)
-            .overlay(alignment: .bottomLeading) {
+            .overlay(alignment: .topLeading) {
                 if let help = model.signatureHelp {
-                    RelationalParameterInfo(help: help)
-                        .padding(10)
-                        .allowsHitTesting(false)
+                    GeometryReader { proxy in
+                        // Under the caret's line, or over it when there's no room below; at the bottom without one.
+                        let size = proxy.size
+                        let anchor = model.signatureAnchor ?? (x: 10, top: size.height - 10, bottom: size.height - 10)
+                        let fitsBelow = anchor.bottom + 66 < size.height
+                        ZStack(alignment: .topLeading) {
+                            Color.clear
+                            RelationalParameterInfo(help: help)
+                                .frame(maxWidth: min(640, max(size.width - 24, 200)), alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .alignmentGuide(.top) { $0[fitsBelow ? .top : .bottom] }
+                                .offset(x: min(max(anchor.x - 12, 8), max(8, size.width - 340)), y: fitsBelow ? anchor.bottom + 4 : anchor.top - 4)
+                        }
+                    }
+                    .allowsHitTesting(false)
                 }
             }
     }

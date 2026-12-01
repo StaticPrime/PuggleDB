@@ -56,7 +56,8 @@ private struct RelationalConsoleMessagesText: NSViewRepresentable {
         }
         storage.endEditing()
         coordinator.shown = ids
-        if wasAtEnd || coordinator.shown.count <= 1 { textView.scrollToEndOfDocument(nil) }
+        // Scrolling to a range lays the text out first, which scrolling to the end doesn't.
+        if wasAtEnd || coordinator.shown.count <= 1 { textView.scrollRangeToVisible(NSRange(location: storage.length, length: 0)) }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -149,7 +150,7 @@ private struct RelationalConsoleTextOutput: NSViewRepresentable {
         context.coordinator.revision = revision
         let wasAtEnd = scroll.documentVisibleRect.maxY >= textView.bounds.maxY - 24
         textView.string = text()
-        if wasAtEnd { textView.scrollToEndOfDocument(nil) }
+        if wasAtEnd { textView.scrollRangeToVisible(NSRange(location: (textView.string as NSString).length, length: 0)) }
     }
 
     final class Coordinator {
