@@ -25,6 +25,8 @@ struct RelationalTransferChoices {
     var defaultSchema: String
     /// The database statements about databases run in (CREATE DATABASE): "master"; empty for the session's own.
     var serverDatabase: String
+    /// What the kind's own scripting lists for Generate Scripts beyond the catalog; nil to list the catalog's objects.
+    var generateScriptsSource: (any RelationalGenerateScriptsSource)?
 
     /// A kind's choices (an Azure SQL Database connection's are SQL Server's).
     static func choices(for kind: DatabaseKind) -> RelationalTransferChoices {
@@ -43,6 +45,89 @@ struct RelationalTransferChoices {
     /// The name of a server version, as Generate Scripts offers it ("SQL Server 2019"); nil for one it doesn't list.
     func versionName(_ version: Int) -> String? {
         serverVersions.first { $0.version == version }?.name
+    }
+}
+
+/// What a kind's own scripting adds to Generate Scripts beyond its catalog: every object its chooser can include (users,
+/// roles and types besides schemas, tables, views and routines), and what it notices about the order they'd be scripted
+/// in. SQL Server's is `SQLServerGenerateScriptsSource`.
+protocol RelationalGenerateScriptsSource {
+    /// The objects the chooser lists from a database, each in its group; nil when the kind's scripting can't list them
+    /// for this session, so the catalog's are listed instead.
+    func items(in database: String, session: any RelationalSession) async throws -> [RelationalGenerateScriptsState.Item]?
+
+    /// Sentences about references the order can't honor or that point elsewhere; none when there's nothing to say.
+    func orderNotes(for targets: [RelationalDefinitionTarget], session: any RelationalSession) async throws -> [String]
+}
+
+/// A script being written to a file a piece at a time: into a scratch file beside it, put in place (replacing a file of
+/// the same name) only when the script is whole, so a stopped or failed run leaves nothing. Pieces may come from any
+/// task, one at a time.
+nonisolated final class RelationalScriptFile: @unchecked Sendable {
+    private let destination: URL
+    private let temporary: URL
+    private let scratchFolder: URL?
+    private let handle: FileHandle
+    private let lock = NSLock()
+    private var isClosed = false
+    /// Whether what's written so far ends a line (or nothing is written yet).
+    private var endsLine = true
+
+    init(destination: URL) throws {
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: destination.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            throw TransferError("“\(destination.lastPathComponent)” is a folder, so the script can’t replace it with a file.")
+        }
+        self.destination = destination
+        scratchFolder = try? FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
+        temporary = scratchFolder?.appendingPathComponent(destination.lastPathComponent, isDirectory: false)
+            ?? destination.deletingLastPathComponent().appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).partial", isDirectory: false)
+        do {
+            try Data().write(to: temporary)
+            handle = try FileHandle(forWritingTo: temporary)
+        } catch {
+            try? FileManager.default.removeItem(at: scratchFolder ?? temporary)
+            throw error
+        }
+    }
+
+    deinit {
+        discard()
+    }
+
+    /// Adds a piece of the script.
+    func append(_ text: String) throws {
+        try lock.withLock {
+            guard !isClosed, !text.isEmpty else { return }
+            try handle.write(contentsOf: Data(text.utf8))
+            endsLine = text.hasSuffix("\n")
+        }
+    }
+
+    /// Puts the file in place, ending with a line break.
+    func finish() throws {
+        try lock.withLock {
+            guard !isClosed else { return }
+            isClosed = true
+            defer { try? FileManager.default.removeItem(at: scratchFolder ?? temporary) }
+            if !endsLine { try handle.write(contentsOf: Data([UInt8(ascii: "\n")])) }
+            try handle.close()
+            if FileManager.default.fileExists(atPath: destination.path) {
+                _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary)
+            } else {
+                try FileManager.default.moveItem(at: temporary, to: destination)
+            }
+        }
+    }
+
+    /// Leaves nothing behind.
+    func discard() {
+        lock.withLock {
+            guard !isClosed else { return }
+            isClosed = true
+            try? handle.close()
+            try? FileManager.default.removeItem(at: scratchFolder ?? temporary)
+        }
     }
 }
 

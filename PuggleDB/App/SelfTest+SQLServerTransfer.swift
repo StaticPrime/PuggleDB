@@ -276,6 +276,35 @@ private struct SQLServerTransferSampleChecks {
         choosing.closer.close()
         await SelfTest.endTransferSheets(on: window)
 
+        // A table's rows: its first ones read for the preview through the dialect's page, written as INSERTs or CSV.
+        guard let table = RelationalExportSheet.show(source: .object(customers, nil), connection: connection, over: window) else { return }
+        check("a table's preview reads its first rows", await SelfTest.waitFor(10) { !table.isLoadingPreview && table.previewRows.count == 5 }
+              && table.preview.hasPrefix("CustomerID,Name,Email,City,CreatedAt,RowVersion\n1,Ann Lee,"), table.previewNote ?? String(table.preview.prefix(80)))
+        table.format = .sql
+        check("…and its INSERT statements go into the table itself", table.preview.contains("INSERT INTO [dbo].[Customers] (") && table.insertSchema == "dbo"
+              && table.insertTable == "Customers" && table.insertTarget == nil, String(table.preview.prefix(120)))
+        table.insertTable = "CustomersArchive"
+        check("…or into another table", table.preview.contains("INSERT INTO [dbo].[CustomersArchive] (") && table.insertTarget?.name == "CustomersArchive")
+        table.insertTable = "Customers"
+        let inserts = folder.appendingPathComponent("Customers.sql")
+        let insertReport = await SelfTest.finishTransfer(table.start(to: .file(inserts)))
+        let insertText = (try? String(contentsOf: inserts, encoding: .utf8)) ?? ""
+        // (The identity insert and GO lines around them are the real dialect's, checked against a real server.)
+        check("a table's INSERT statements take its identity values and leave out the row version, which the server fills in",
+              insertReport?.documents == 5 && insertText.contains("INSERT INTO [dbo].[Customers] ([CustomerID], [Name], [Email], [City], [CreatedAt])")
+                  && !insertText.contains("RowVersion"), String(insertText.prefix(160)))
+        guard let chosen = RelationalExportSheet.show(source: .object(customers, nil), connection: connection, over: window) else { return }
+        _ = await SelfTest.waitFor(10) { !chosen.isLoadingPreview && !chosen.columns.isEmpty }
+        for name in ["CreatedAt", "RowVersion"] {
+            if let index = chosen.columns.firstIndex(where: { $0.name == name }) { chosen.columns[index].isIncluded = false }
+        }
+        let narrowed = folder.appendingPathComponent("Customers.csv")
+        let narrowedReport = await SelfTest.finishTransfer(chosen.start(to: .file(narrowed)))
+        let narrowedText = (try? String(contentsOf: narrowed, encoding: .utf8)) ?? ""
+        check("a table's columns can be chosen, and only those are read", narrowedReport?.documents == 5
+              && narrowedText.hasPrefix("CustomerID,Name,Email,City\n1,Ann Lee,ann@pugshop.example,Portland\n"), String(narrowedText.prefix(80)))
+        await SelfTest.endTransferSheets(on: window)
+
         // A tab that offers its rows (as consoles and tables will) is what Export… exports.
         let offer = workspace.openTool("selftest.transfer", in: connection) { SelfTestTransferOffer(connection: connection, columns: columns, rows: rows) }
         workspace.treeSelection = nil
@@ -329,6 +358,30 @@ private struct SQLServerTransferSampleChecks {
         importing.closer.close()
         await SelfTest.endTransferSheets(on: window)
 
+        // Into a table that's there, in a transaction, the rows sent as INSERTs (the sample server has no bulk load).
+        if let run = RelationalImportSheet.show(connection: connection, database: "pugshop", schema: "dbo", table: "Products", file: file, over: window) {
+            _ = await SelfTest.waitFor(10) { !run.isReading && run.columns.count == 3 && !run.tableColumns.isEmpty }
+            SampleSQLServer.recorder.clear()
+            let report = await SelfTest.finishTransfer(await run.start())
+            let sent = SampleSQLServer.recorder.sentSQL
+            let begin = sent.firstIndex(of: "BEGIN TRANSACTION")
+            let insert = sent.firstIndex { $0.hasPrefix("INSERT INTO [dbo].[Products] ([Name], [Price], [InStock])") }
+            let commit = sent.firstIndex(of: "COMMIT TRANSACTION")
+            check("an import into a table that's there runs in Operations, in one transaction", report?.documents == 3 && report?.failed == 0
+                  && begin != nil && insert != nil && commit != nil && begin! < insert! && insert! < commit!, sent.joined(separator: " | "))
+        }
+        let bad = folder.appendingPathComponent("bad toys.csv")
+        try? Data("Name,Price,InStock\nBone,1.00,true\nKite,a lot,false\nBall,2.00,true\n".utf8).write(to: bad)
+        if let failing = RelationalImportSheet.show(connection: connection, database: "pugshop", schema: "dbo", table: "Products", file: bad, over: window) {
+            _ = await SelfTest.waitFor(10) { !failing.isReading && failing.columns.count == 3 && !failing.tableColumns.isEmpty }
+            let report = await SelfTest.finishTransfer(await failing.start())
+            check("a row the column's type can't hold is reported by its row, and the rest go in", report?.documents == 2 && report?.failed == 1
+                  && report?.issues.first?.location == "row 3" && report?.issues.first?.message.contains("Price") == true,
+                  report.map { "\($0.documents) in, \($0.failed) failed: \($0.issues.first.map { "\($0.location) \($0.message)" } ?? "")" } ?? "no report")
+            check("…in the report that opens over the window", await SelfTest.transferSheetTitle(on: window) == "Import bad toys.csv")
+            await SelfTest.endTransferSheets(on: window)
+        }
+
         // Names that differ only in case still match; columns the server fills in take nothing.
         let people = folder.appendingPathComponent("people.csv")
         try? Data("name,EMAIL,city\nAda,ada@pugshop.example,Lyon\n".utf8).write(to: people)
@@ -370,6 +423,8 @@ private struct SQLServerTransferSampleChecks {
     private func checkCopyAndPaste(window: NSWindow, nodes: Nodes, readOnly: RelationalOpenConnection) async {
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("PuggleDB self-test \(UUID().uuidString)"))
         defer { pasteboard.releaseGlobally() }
+        // An import made the explorer forget the Tables folder's tables; it reads them again as it shows them.
+        await connection.loadChildren(of: nodes.tables)
         let clipboard = RelationalTableClipboard(connection: connection, tables: [customers, orders])
         clipboard.write(to: pasteboard)
         check("copied tables go on the pasteboard, as tables and as their names", RelationalTableClipboard.read(from: pasteboard) == clipboard
@@ -378,6 +433,12 @@ private struct SQLServerTransferSampleChecks {
         let folder = RelationalTableClipboard.read(from: pasteboard)?.tables ?? []
         check("Copy Table on a Tables folder copies the tables listed in it", folder.contains(customers) && folder.contains(products) && folder.count >= 5,
               folder.map(\.name).joined(separator: ", "))
+        RelationalTableClipboard(connection: connection, tables: [orders]).write(to: pasteboard)
+        controller.copyTables(.schema(database: "pugshop", name: "sales"), node: nil, on: connection, to: pasteboard)
+        let read = await SelfTest.waitFor(5) { RelationalTableClipboard.read(from: pasteboard)?.tables != [orders] }
+        let sales = RelationalTableClipboard.read(from: pasteboard)?.tables ?? []
+        check("…and on a schema, its tables, read from the catalog", read && !sales.isEmpty && sales.allSatisfy { $0.schema == "sales" },
+              sales.map(\.displayName).joined(separator: ", "))
 
         guard let paste = RelationalPasteTablesSheet.show(clipboard, into: connection, database: "analytics", schema: "dbo", over: window) else {
             check("the Paste Tables sheet opens", false)
@@ -465,9 +526,9 @@ private struct SQLServerTransferSampleChecks {
         }
         check("the Generate Scripts sheet opens on the window", await SelfTest.transferSheetTitle(on: window) == "Generate Scripts")
         _ = await SelfTest.waitFor(10) { !scripts.isLoading && !scripts.items.isEmpty }
-        let groups = Set(scripts.items.map(\.group))
-        check("it lists the database's schemas, tables, views, synonyms, sequences and routines",
-              groups == Set(RelationalGenerateScriptsState.Group.allCases) && scripts.items.contains { $0.title == "dbo.usp_PlaceOrder" }
+        check("it lists the database's schemas, tables, views, synonyms, sequences and routines, in the order a script makes them",
+              scripts.groups.map(\.title) == ["Schemas", "Sequences", "Synonyms", "Tables", "Views", "Functions", "Stored Procedures"]
+                  && scripts.items.contains { $0.title == "dbo.usp_PlaceOrder" }
                   && !scripts.items.contains { $0.title == "sys" }, scripts.items.map(\.title).joined(separator: ", "))
         check("it starts with what was selected ticked", scripts.scope == .chosen && scripts.targets == [.object(customers, .table)])
         scripts.search = "order"
@@ -526,7 +587,10 @@ private struct SQLServerTransferSampleChecks {
         let file = folder.appendingPathComponent("generated.sql")
         let fileReport = await SelfTest.finishTransfer(toFile.start(to: .file(file)))
         let script = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-        check("…or to one file", fileReport?.documents == 1 && fileReport?.output == file && script.contains("CREATE TABLE [dbo].[Customers]"))
+        var failure = ""
+        if case .failed(let message)? = toFile.operation?.state { failure = message }
+        check("…or to one file, written a piece at a time", fileReport?.documents == 1 && fileReport?.output == file && script.contains("CREATE TABLE [dbo].[Customers]")
+              && script.hasSuffix("\n"), failure.isEmpty ? String(script.prefix(80)) : failure)
         if let procedure = toFile.items.first(where: { $0.group == .procedures }) { toFile.setChosen(procedure, true) }
         check("a routine among the objects keeps the scripts from saving as a dump task", toFile.taskScope == nil && !toFile.canSaveAsTask)
         toFile.closer.close()
@@ -558,6 +622,32 @@ private struct SQLServerTransferSampleChecks {
         }
         run.closer.close()
         await SelfTest.endTransferSheets(on: window)
+
+        // A script with a repeated batch and a failure, run a batch at a time.
+        let checks = folder.appendingPathComponent("checks.sql")
+        try? Data("SELECT 1\nGO\nPRINT 'Hello from the sample server'\nGO 2\nSELECT 1/0\nGO\nSELECT 1\nGO\n".utf8).write(to: checks)
+        if let going = RelationalRunScriptSheet.show(connection: connection, database: "pugshop", file: checks, over: window) {
+            going.stopsOnError = false
+            going.run()
+            _ = await SelfTest.waitFor(20) { going.phase != .running }
+            check("a script runs a batch at a time, GO 2 twice, and goes on past a failure when asked",
+                  going.phase == .finished && going.ran == 4 && going.failed == 1 && going.report?.documents == 4, "\(going.phase) \(going.ran) ran, \(going.failed) failed")
+            check("…its failure shown at the script’s own line, with what the server said",
+                  going.entries.contains { $0.error?.contains("Divide by zero") == true && $0.errorLine == 5 },
+                  going.entries.map { "\($0.line) \($0.errorLine ?? 0) \($0.error ?? $0.summary)" }.joined(separator: " | "))
+            check("…and what it printed, each run of a repeated batch on its own", going.entries.filter { $0.messages.contains("Hello from the sample server") }.count == 2
+                  && going.entries.contains { $0.repetition == 2 })
+            going.closer.close()
+            await SelfTest.endTransferSheets(on: window)
+        }
+        if let stopping = RelationalRunScriptSheet.show(connection: connection, database: "pugshop", file: checks, over: window) {
+            stopping.run()
+            _ = await SelfTest.waitFor(20) { stopping.phase != .running }
+            check("…or stops at the first failure, keeping what ran", stopping.phase == .finished && stopping.ran == 3 && stopping.failed == 1
+                  && stopping.entries.count == 4, "\(stopping.ran) ran, \(stopping.failed) failed")
+            stopping.closer.close()
+            await SelfTest.endTransferSheets(on: window)
+        }
         if let refused = RelationalRunScriptSheet.show(connection: readOnly, database: "pugshop", file: file, over: window) {
             check("a read-only connection runs no script", refused.setupProblem == RelationalTransferText.readOnly(readOnly))
             refused.closer.close()
@@ -667,6 +757,7 @@ private struct SQLServerTransferSampleChecks {
     // MARK: Drag and drop
 
     private func checkDragAndDrop(window: NSWindow, nodes: Nodes, folder: URL, readOnly: RelationalOpenConnection) async {
+        await connection.loadChildren(of: nodes.tables)
         let types = RelationalWindowController.transferDraggedTypes
         check("the explorer takes tables and files dropped on it", types.contains(RelationalTableClipboard.type) && types.contains(.fileURL))
         let dragged = controller.transferDragItem(for: .node(connection.id, nodes.customers))
@@ -730,13 +821,223 @@ private final class SelfTestTransferOffer: RelationalTabModel, RelationalExportO
     func makeView(app: AppModel) -> AnyView { AnyView(Text("Self-test rows")) }
 }
 
-/// The SQL Server self-test's checks of the transfer area, against a real server: written once the client is in.
+/// The SQL Server self-test's checks of the transfer area, against a real server: in a scratch database of its own
+/// (`puggledb_t_transfer`, dropped at the end with the one a restore makes), every sheet's job runs for real: exports
+/// read back by imports with guessed T-SQL types and the bulk load, a bad row reported, tables pasted into a new schema
+/// with their foreign key, a dump restored into a new database by Run SQL File, a failing batch at its line, Generate
+/// Scripts through SQL Server's own scripting, and a task.
 @MainActor
 private struct SQLServerTransferLiveChecks {
     let app: AppModel
     let controller: SQLServerWindowController
     let connection: RelationalOpenConnection
 
-    func run() async {}
+    private let database = "puggledb_t_transfer"
+    private let restored = "puggledb_t_transfer_restored"
+
+    private func check(_ name: String, _ condition: Bool, _ detail: @autoclosure () -> String = "") {
+        SelfTest.check("sqlserver transfer: " + name, condition, detail())
+    }
+
+    private func ref(_ name: String, schema: String = "dbo", in database: String? = nil) -> RelationalObjectRef {
+        RelationalObjectRef(database: database ?? self.database, schema: schema, name: name)
+    }
+
+    /// The first value a query gives, as text; nil when it fails.
+    private func value(_ sql: String, in database: String? = nil) async -> String? {
+        guard let session = connection.session, let result = try? await session.query(sql, in: database ?? self.database) else { return nil }
+        return result.rows.first?.first ?? nil
+    }
+
+    /// Drops a scratch database, its connections ended first.
+    private func drop(_ name: String) async {
+        guard let session = connection.session else { return }
+        _ = try? await session.execute("""
+            IF DB_ID(N'\(name)') IS NOT NULL
+            BEGIN
+                ALTER DATABASE [\(name)] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+                DROP DATABASE [\(name)];
+            END
+            """, in: "master")
+    }
+
+    func run() async {
+        guard let session = connection.session, let window = controller.window else { return }
+        let workspace = controller.workspace
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("PuggleDB transfer live \(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        await drop(database)
+        await drop(restored)
+        do {
+            _ = try await session.execute("CREATE DATABASE [\(database)]", in: "master")
+            _ = try await session.execute("""
+                CREATE TABLE dbo.puggledb_t_owners (OwnerID int IDENTITY(1,1) CONSTRAINT PK_puggledb_t_owners PRIMARY KEY, Name nvarchar(100) NOT NULL);
+                CREATE TABLE dbo.puggledb_t_pets (
+                    PetID int IDENTITY(1,1) CONSTRAINT PK_puggledb_t_pets PRIMARY KEY,
+                    OwnerID int NOT NULL CONSTRAINT FK_puggledb_t_pets_owners REFERENCES dbo.puggledb_t_owners (OwnerID),
+                    Name nvarchar(100) NOT NULL, Born date NULL, Weight decimal(5,2) NULL, Tag uniqueidentifier NOT NULL DEFAULT NEWID(),
+                    Seen datetime2(3) NULL, Version rowversion, NameLength AS LEN(Name));
+                INSERT INTO dbo.puggledb_t_owners (Name) VALUES (N'Ann'), (N'Sam'), (N'Mei');
+                INSERT INTO dbo.puggledb_t_pets (OwnerID, Name, Born, Weight, Seen) VALUES
+                    (1, N'Biscuit', '2019-04-01', 8.20, '2026-11-01T10:00:00.123'), (1, N'Noodle', NULL, 7.50, NULL),
+                    (2, N'Pépé “the pug”, again', '2021-01-15', 9.05, '2026-11-20T08:30:00'), (3, N'Mochi', '2020-07-07', NULL, NULL);
+                """, in: database)
+        } catch {
+            check("a scratch database is made for the transfer checks", false, OpenConnection.message(error))
+            await drop(database)
+            return
+        }
+        await connection.refreshDatabases()
+        let pets = ref("puggledb_t_pets")
+        let owners = ref("puggledb_t_owners")
+
+        // MARK: Export and import back
+        guard let export = RelationalExportSheet.show(source: .object(pets, nil), connection: connection, over: window) else {
+            check("the Export sheet opens on a real server", false)
+            await cleanUp()
+            return
+        }
+        check("the Export sheet previews a real table's first rows", await SelfTest.waitFor(20) { !export.isLoadingPreview && export.previewRows.count == 4 }
+              && export.preview.hasPrefix("PetID,OwnerID,Name,Born,Weight,Tag,Seen,Version,NameLength\n1,1,Biscuit,2019-04-01,8.20,"),
+              export.previewNote ?? String(export.preview.prefix(100)))
+        export.format = .sql
+        let inserts = folder.appendingPathComponent("pets.sql")
+        let insertReport = await SelfTest.finishTransfer(export.start(to: .file(inserts)))
+        let insertText = (try? String(contentsOf: inserts, encoding: .utf8)) ?? ""
+        check("INSERT statements keep a real table's identity values, with GO lines, leaving out what the server fills in",
+              insertReport?.documents == 4 && insertText.contains("SET IDENTITY_INSERT [dbo].[puggledb_t_pets] ON") && insertText.contains("\nGO\n")
+                  && !insertText.contains("[Version]") && !insertText.contains("[NameLength]"), String(insertText.prefix(200)))
+        guard let csvExport = RelationalExportSheet.show(source: .object(pets, nil), connection: connection, over: window) else { return }
+        _ = await SelfTest.waitFor(20) { !csvExport.isLoadingPreview }
+        let csv = folder.appendingPathComponent("pets.csv")
+        let exported = await SelfTest.finishTransfer(csvExport.start(to: .file(csv)))
+        check("a real table is exported to CSV", exported?.documents == 4 && FileManager.default.fileExists(atPath: csv.path), "\(exported?.documents ?? -1) rows")
+        await SelfTest.endTransferSheets(on: window)
+
+        guard let importing = RelationalImportSheet.show(connection: connection, database: database, schema: "dbo", table: "puggledb_t_pets_csv", file: csv,
+                                                         over: window) else { return }
+        _ = await SelfTest.waitFor(20) { !importing.isReading && importing.columns.count == 9 }
+        _ = await SelfTest.waitFor(10) { importing.tableNames.contains("puggledb_t_pets") }
+        let guessed = Dictionary(importing.columns.map { ($0.name, $0.guessedType) }, uniquingKeysWith: { first, _ in first })
+        check("the file's types are guessed in T-SQL's words", guessed["PetID"] == "int" && guessed["Born"] == "date" && guessed["Tag"] == "uniqueidentifier"
+              && guessed["Seen"]?.hasPrefix("datetime2") == true && guessed["Weight"]?.hasPrefix("decimal") == true && importing.isNewTable,
+              guessed.map { "\($0.key) \($0.value)" }.sorted().joined(separator: ", "))
+        let imported = await SelfTest.finishTransfer(await importing.start())
+        let importedCount = await value("SELECT COUNT(*) FROM dbo.puggledb_t_pets_csv")
+        check("the CSV is bulk-loaded into a new table made from it", imported?.documents == 4 && imported?.failed == 0 && importedCount == "4",
+              "\(imported?.documents ?? -1) rows, \(importedCount ?? "?") there, \(imported?.issues.first?.message ?? "")")
+        let names = await value("SELECT Name FROM dbo.puggledb_t_pets_csv WHERE PetID = 3")
+        check("…keeping every value as it was", names == "Pépé “the pug”, again", names ?? "")
+        await SelfTest.endTransferSheets(on: window)
+
+        if let again = RelationalImportSheet.show(connection: connection, database: database, schema: "dbo", table: "puggledb_t_pets_csv", file: csv, over: window) {
+            _ = await SelfTest.waitFor(20) { !again.isReading && !again.columns.isEmpty && !again.tableColumns.isEmpty }
+            again.method = .insert
+            again.truncatesFirst = true
+            let report = await SelfTest.finishTransfer(await again.start())
+            let count = await value("SELECT COUNT(*) FROM dbo.puggledb_t_pets_csv")
+            check("INSERTs into the table, emptied first, leave the same rows", report?.documents == 4 && count == "4", count ?? "")
+            await SelfTest.endTransferSheets(on: window)
+        }
+
+        let bad = folder.appendingPathComponent("bad.csv")
+        try? Data("OwnerID,Name\n1,Rex\nnobody,Ghost\n2,Pip\n".utf8).write(to: bad)
+        if let failing = RelationalImportSheet.show(connection: connection, database: database, schema: "dbo", table: "puggledb_t_pets", file: bad, over: window) {
+            _ = await SelfTest.waitFor(20) { !failing.isReading && !failing.columns.isEmpty && !failing.tableColumns.isEmpty }
+            let report = await SelfTest.finishTransfer(await failing.start())
+            check("a row that can't go in is reported by its row, and the rest go in", report?.documents == 2 && report?.failed == 1
+                  && report?.issues.first?.location == "row 3", report?.issues.first.map { "\($0.location): \($0.message)" } ?? "no report")
+            await SelfTest.endTransferSheets(on: window)
+        }
+        _ = try? await session.execute("DELETE FROM dbo.puggledb_t_pets WHERE PetID > 4", in: database)
+
+        // MARK: Paste Tables
+        let clipboard = RelationalTableClipboard(connection: connection, tables: [pets, owners])
+        if let paste = RelationalPasteTablesSheet.show(clipboard, into: connection, database: database, schema: "puggledb_t_copy", over: window) {
+            _ = await SelfTest.waitFor(10) { !paste.schemaNames.isEmpty }
+            check("a schema that isn't there is made for pasted tables", paste.makesSchema)
+            let report = await SelfTest.finishTransfer(paste.run())
+            let counts = await value("SELECT CONCAT((SELECT COUNT(*) FROM puggledb_t_copy.puggledb_t_pets), '/', (SELECT COUNT(*) FROM puggledb_t_copy.puggledb_t_owners))")
+            let keys = await value("""
+                SELECT COUNT(*) FROM sys.foreign_keys
+                WHERE parent_object_id = OBJECT_ID(N'puggledb_t_copy.puggledb_t_pets') AND referenced_object_id = OBJECT_ID(N'puggledb_t_copy.puggledb_t_owners')
+                """)
+            check("tables are pasted with their rows, keeping identity values, and the foreign key between them",
+                  report?.documents == 7 && counts == "4/3" && keys == "1", "\(report?.documents ?? -1) rows, \(counts ?? "?"), \(keys ?? "?") keys, \(report?.issues.first?.message ?? "")")
+            await SelfTest.endTransferSheets(on: window)
+        }
+
+        // MARK: Dump, and Run SQL File into a new database
+        let dumpFile = folder.appendingPathComponent("dump.sql")
+        if let dump = RelationalDumpSheet.show(scope: .schemas(database: database, ["dbo"]), connection: connection, over: window) {
+            _ = await SelfTest.waitFor(10) { !dump.schemaNames.isEmpty }
+            let report = await SelfTest.finishTransfer(dump.start(to: dumpFile), seconds: 120)
+            let script = (try? String(contentsOf: dumpFile, encoding: .utf8)) ?? ""
+            check("a schema is dumped with its tables and rows", (report?.documents ?? 0) >= 2 && script.contains("CREATE TABLE [dbo].[puggledb_t_pets]")
+                  && script.contains("INSERT"), "\(report?.documents ?? -1) objects")
+            await SelfTest.endTransferSheets(on: window)
+        }
+        if let restore = RelationalRunScriptSheet.show(connection: connection, database: database, file: dumpFile, over: window) {
+            restore.createsDatabase = true
+            restore.newDatabase = restored
+            check("Run SQL File can run into a new database", restore.setupProblem == nil, restore.setupProblem ?? "")
+            restore.run()
+            _ = await SelfTest.waitFor(120) { restore.phase != .running }
+            let counts = await value("SELECT CONCAT((SELECT COUNT(*) FROM dbo.puggledb_t_pets), '/', (SELECT COUNT(*) FROM dbo.puggledb_t_owners))", in: restored)
+            check("the dump runs into a new database, a batch at a time, making the tables and their rows again",
+                  restore.phase == .finished && restore.failed == 0 && restore.ran > 2 && counts == "4/3",
+                  "\(restore.phase), \(restore.failed) failed: \(restore.entries.first { $0.error != nil }?.error ?? ""), \(counts ?? "?")")
+            await SelfTest.endTransferSheets(on: window)
+        }
+        let failing = folder.appendingPathComponent("failing.sql")
+        try? Data("SELECT 1\nGO\nSELECT * FROM dbo.puggledb_t_missing\nGO\nSELECT 2\nGO\n".utf8).write(to: failing)
+        if let going = RelationalRunScriptSheet.show(connection: connection, database: database, file: failing, over: window) {
+            going.stopsOnError = false
+            going.run()
+            _ = await SelfTest.waitFor(60) { going.phase != .running }
+            check("a batch that fails is shown at the script’s own line, and the rest run when asked",
+                  going.ran == 2 && going.failed == 1 && going.entries.contains { $0.errorLine == 3 && $0.error?.contains("puggledb_t_missing") == true },
+                  going.entries.map { "\($0.errorLine ?? $0.line): \($0.error ?? $0.summary)" }.joined(separator: " | "))
+            await SelfTest.endTransferSheets(on: window)
+        }
+
+        // MARK: Generate Scripts, through SQL Server's own scripting
+        if let scripts = RelationalGenerateScriptsSheet.show(connection: connection, database: database, chosen: [.object(pets, .table)], over: window) {
+            _ = await SelfTest.waitFor(30) { !scripts.isLoading && !scripts.items.isEmpty }
+            check("Generate Scripts lists what SQL Server's scripting can script", scripts.items.contains { $0.target == .object(owners, .table) }
+                  && scripts.items.contains { $0.group.title == "Schemas" } && scripts.targets.count == 1, scripts.loadProblem ?? scripts.items.map(\.title).joined(separator: ", "))
+            scripts.apply(.schemaAndData)
+            let file = folder.appendingPathComponent("pets.sql")
+            let report = await SelfTest.finishTransfer(scripts.start(to: .file(file)), seconds: 120)
+            let script = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            check("…and writes a table's script with its rows to a file, a piece at a time", report?.documents == 1
+                  && script.contains("CREATE TABLE [dbo].[puggledb_t_pets]") && script.contains("INSERT"), String(script.prefix(120)))
+            await SelfTest.endTransferSheets(on: window)
+        }
+
+        // MARK: A task
+        if let location = try? TaskLocation(url: folder.appendingPathComponent("pets.jsonl"), isFolder: false, bookmarksFolder: true) {
+            let task = TaskDefinition(name: "Self-test pets", job: .relationalExport(RelationalExportTask(connectionID: connection.id, source: .object(pets, nil),
+                                                                                                      format: .json(lines: true, pretty: false), destination: location)))
+            app.tasks.save(task)
+            app.tasks.run(task)
+            _ = await SelfTest.waitFor(60) { app.tasks.library.lastRun(of: task.id) != nil }
+            let run = app.tasks.library.lastRun(of: task.id)
+            check("an export saved as a task runs on the window's connection", run?.outcome == .succeeded && run?.documents == 4, "\(String(describing: run?.outcome))")
+            app.tasks.edit { $0.remove([task.id]) }
+        }
+
+        workspace.closeTabs { _ in true }
+        await cleanUp()
+    }
+
+    private func cleanUp() async {
+        await drop(restored)
+        await drop(database)
+        await connection.refreshDatabases()
+        check("the scratch databases are dropped afterwards", await value("SELECT COUNT(*) FROM sys.databases WHERE name LIKE N'puggledb_t_transfer%'", in: "master") == "0")
+        controller.workspace.treeSelection = .connection(connection.id)
+    }
 }
 #endif

@@ -148,35 +148,25 @@ final class RelationalGenerateScriptsState {
         case console
     }
 
-    /// A kind of object, as the list groups them.
-    enum Group: Int, CaseIterable, Identifiable {
-        case schemas, tables, views, synonyms, sequences, procedures, functions
+    /// A group of the list: "Tables", "Stored Procedures". A kind's own scripting may list groups the catalog doesn't
+    /// (users, roles, types…: `RelationalGenerateScriptsSource`).
+    struct Group: Hashable, Identifiable {
+        /// Unique among the groups: "tables".
+        let id: String
+        let title: String
+        /// An SF Symbol's name.
+        let symbol: String
+        /// Where it comes in the list: the order a script makes objects in.
+        let rank: Int
 
-        var id: Self { self }
-
-        var title: String {
-            switch self {
-            case .schemas: "Schemas"
-            case .tables: "Tables"
-            case .views: "Views"
-            case .synonyms: "Synonyms"
-            case .sequences: "Sequences"
-            case .procedures: "Stored Procedures"
-            case .functions: "Functions"
-            }
-        }
-
-        var symbol: String {
-            switch self {
-            case .schemas: "folder"
-            case .tables: "tablecells"
-            case .views: "eye"
-            case .synonyms: "arrow.triangle.turn.up.right.diamond"
-            case .sequences: "number"
-            case .procedures: "gearshape"
-            case .functions: "function"
-            }
-        }
+        // The groups the catalog's objects fall in.
+        static let schemas = Group(id: "schemas", title: "Schemas", symbol: "folder", rank: 3)
+        static let sequences = Group(id: "sequences", title: "Sequences", symbol: "number", rank: 12)
+        static let synonyms = Group(id: "synonyms", title: "Synonyms", symbol: "arrow.triangle.turn.up.right.diamond", rank: 13)
+        static let tables = Group(id: "tables", title: "Tables", symbol: "tablecells", rank: 14)
+        static let views = Group(id: "views", title: "Views", symbol: "eye", rank: 15)
+        static let functions = Group(id: "functions", title: "Functions", symbol: "function", rank: 16)
+        static let procedures = Group(id: "procedures", title: "Stored Procedures", symbol: "gearshape", rank: 17)
     }
 
     /// One object the list offers.
@@ -203,6 +193,9 @@ final class RelationalGenerateScriptsState {
     var options = RelationalScriptOptions()
     var destination: Destination = .file
     private(set) var savedPresets: [RelationalScriptPreset] = RelationalScriptPreset.saved()
+    /// What the kind's scripting noticed about the order the objects would be scripted in (references to other
+    /// databases, to objects that aren't there), for the last step to show before it runs.
+    private(set) var orderNotes: [String] = []
     private(set) var isLoading = false
     private(set) var loadProblem: String?
     private(set) var operation: OperationsModel.Operation?
@@ -210,6 +203,7 @@ final class RelationalGenerateScriptsState {
     private(set) var place: Place?
     private(set) var problem: String?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var notesTask: Task<Void, Never>?
 
     init(connection: RelationalOpenConnection, session: any RelationalSession, scripting: any RelationalScripting, database: String,
          chosen: [RelationalDefinitionTarget], app: AppModel, closer: SheetCloser) {
@@ -235,6 +229,12 @@ final class RelationalGenerateScriptsState {
     /// The preset's name the options go by: the person's preset they are, else PuggleDB's they match.
     var presetName: String { savedPreset?.name ?? builtInPreset.name }
 
+    /// The groups the list has, in order.
+    var groups: [Group] {
+        var seen = Set<String>()
+        return items.map(\.group).filter { seen.insert($0.id).inserted }
+    }
+
     /// The items the search leaves, by group.
     var shownItems: [Item] {
         let text = search.trimmingCharacters(in: .whitespaces)
@@ -258,18 +258,22 @@ final class RelationalGenerateScriptsState {
 
     // MARK: The objects
 
-    /// Lists the database's schemas, objects and routines (the system's left out, and history tables, which come
-    /// with their tables).
+    /// Lists what the database holds to script: what the kind's own scripting lists (`RelationalGenerateScriptsSource`),
+    /// else the catalog's schemas, objects and routines (the system's left out, and history tables, which come with
+    /// their tables).
     func loadItems() {
         let session = session
         let database = database
+        let source = choices.generateScriptsSource
         loadTask?.cancel()
         isLoading = true
         loadProblem = nil
         loadTask = Task {
             defer { isLoading = false }
             do {
-                let found = try await Self.items(in: database, session: session)
+                var kindsOwn = try await source?.items(in: database, session: session)
+                if kindsOwn == nil { kindsOwn = try await Self.items(in: database, session: session) }
+                let found = kindsOwn ?? []
                 guard !Task.isCancelled else { return }
                 items = found
                 let listed = Set(found.map(\.target))
@@ -306,8 +310,13 @@ final class RelationalGenerateScriptsState {
                 items.append(Item(target: .routine(routine), group: routine.kind == .procedure ? .procedures : .functions, title: title))
             }
         }
-        return items.sorted { lhs, rhs in
-            lhs.group != rhs.group ? lhs.group.rawValue < rhs.group.rawValue : lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+        return sorted(items)
+    }
+
+    /// Items by their group's rank, then by name.
+    static func sorted(_ items: [Item]) -> [Item] {
+        items.sorted { lhs, rhs in
+            lhs.group.rank != rhs.group.rank ? lhs.group.rank < rhs.group.rank : lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
         }
     }
 
@@ -351,6 +360,21 @@ final class RelationalGenerateScriptsState {
         problem = stepProblem
         guard problem == nil, let following = Step(rawValue: step.rawValue + 1), following != .progress else { return }
         step = following
+        if following == .destination { loadOrderNotes() }
+    }
+
+    /// Asks the kind's scripting what it notices about the order the objects would be scripted in.
+    func loadOrderNotes() {
+        orderNotes = []
+        guard let source = choices.generateScriptsSource else { return }
+        let targets = targets
+        let session = session
+        notesTask?.cancel()
+        notesTask = Task {
+            let notes = (try? await source.orderNotes(for: targets, session: session)) ?? []
+            guard !Task.isCancelled else { return }
+            orderNotes = notes
+        }
     }
 
     func back() {
@@ -449,11 +473,10 @@ final class RelationalGenerateScriptsState {
             let started = clock.now
             switch place {
             case .file(let url):
-                guard let script = try await Self.script(targets, scripting: scripting, options: options, session: session, stop: stop, progress: progress) else {
+                guard try await Self.write(targets, scripting: scripting, options: options, session: session, stop: stop, progress: progress, to: url) else {
                     report.wasStopped = true
                     break
                 }
-                try Self.write(script, to: url)
                 report.documents = targets.count
                 report.output = url
             case .folder(let folder):
@@ -535,6 +558,38 @@ final class RelationalGenerateScriptsState {
         }
     }
 
+    /// Writes the scripts for `targets` to `url` a piece at a time as the kind's scripting hands them over (rows as
+    /// they're read), to a file beside it moved into place at the end, so a stopped or failed run leaves none. False
+    /// when the run was stopped.
+    nonisolated static func write(_ targets: [RelationalDefinitionTarget], scripting: any RelationalScripting, options: RelationalScriptOptions,
+                                  session: any RelationalSession, stop: TransferStopSignal, progress: @escaping @Sendable (TransferProgress) -> Void,
+                                  to url: URL) async throws -> Bool {
+        let file = try RelationalScriptFile(destination: url)
+        do {
+            let finished = try await withThrowingTaskGroup(of: Bool.self) { group in
+                group.addTask {
+                    try await scripting.scriptObjects(targets, options: options, session: session, progress: progress) { piece in try file.append(piece) }
+                    return true
+                }
+                group.addTask {
+                    while !stop.isStopped { try await Task.sleep(for: .milliseconds(100)) }
+                    return false
+                }
+                defer { group.cancelAll() }
+                return try await group.next() ?? false
+            }
+            guard finished else {
+                file.discard()
+                return false
+            }
+            try file.finish()
+            return true
+        } catch {
+            file.discard()
+            throw error
+        }
+    }
+
     /// Writes a script to a file, ending with a line break, all at once (a failed write leaves no part of it).
     nonisolated static func write(_ script: String, to url: URL) throws {
         let text = script.hasSuffix("\n") || script.isEmpty ? script : script + "\n"
@@ -546,16 +601,7 @@ final class RelationalGenerateScriptsState {
     static func fileNames(_ items: [Item?]) -> [String] {
         var used = Set<String>()
         return items.enumerated().map { index, item in
-            let kind = switch item?.group {
-            case .schemas?: "Schema"
-            case .tables?: "Table"
-            case .views?: "View"
-            case .synonyms?: "Synonym"
-            case .sequences?: "Sequence"
-            case .procedures?: "StoredProcedure"
-            case .functions?: "Function"
-            case nil: "Object"
-            }
+            let kind = item.map { kindWord($0.target) } ?? "Object"
             let base = (item?.title ?? "object \(index + 1)").map { "/:\\".contains($0) ? "_" : $0 }
             let name = String(base) + "." + kind
             var unique = name
@@ -565,6 +611,23 @@ final class RelationalGenerateScriptsState {
                 suffix += 1
             }
             return unique
+        }
+    }
+
+    /// What a file's name says the object is: "Table", "StoredProcedure", "User".
+    static func kindWord(_ target: RelationalDefinitionTarget) -> String {
+        switch target {
+        case .object(_, let kind): kind.displayName.replacingOccurrences(of: " ", with: "")
+        case .routine(let routine):
+            switch routine.kind {
+            case .procedure: "StoredProcedure"
+            case .aggregate: "Aggregate"
+            case .function, .tableFunction, .window: "Function"
+            }
+        case .schema: "Schema"
+        case .index: "Index"
+        case .trigger: "Trigger"
+        case .other(let kind, _, _, _, _): kind.prefix(1).uppercased() + kind.dropFirst()
         }
     }
 
@@ -709,7 +772,7 @@ private struct RelationalGenerateScriptsView: View {
             }
             .font(.db(11.5))
             List {
-                ForEach(RelationalGenerateScriptsState.Group.allCases) { group in
+                ForEach(state.groups) { group in
                     let items = state.shownItems.filter { $0.group == group }
                     if !items.isEmpty {
                         Section(group.title) {
@@ -832,6 +895,10 @@ private struct RelationalGenerateScriptsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Summary").font(.db(12, .semibold))
                 Text(summary).font(.db(12)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                ForEach(Array(state.orderNotes.enumerated()), id: \.offset) { _, note in
+                    Label(note, systemImage: "exclamationmark.triangle").font(.db(11.5)).foregroundStyle(Theme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer()
         }

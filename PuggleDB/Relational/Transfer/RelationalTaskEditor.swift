@@ -392,6 +392,7 @@ final class RelationalTaskEditorState: Identifiable {
             let target = RelationalObjectRef(database: targetDatabase.trimmingCharacters(in: .whitespaces), schema: targetSchema.trimmingCharacters(in: .whitespaces),
                                              name: targetTable.trimmingCharacters(in: .whitespaces))
             guard !target.database.isEmpty, !target.name.isEmpty else { return fail("Name the table to import into.") }
+            if target.schema.isEmpty, Self.usesSchemas(connection.kind) { return fail("Name the schema of the table to import into.") }
             return .relationalImport(RelationalImportTask(connectionID: connectionID, source: location, format: importFormat, target: target,
                                                           createsTable: createsTable, createColumns: createsTable ? createColumns : [], mapping: mapping,
                                                           method: method, truncatesFirst: !createsTable && truncatesFirst))
@@ -404,6 +405,7 @@ final class RelationalTaskEditorState: Identifiable {
             let database = targetDatabase.trimmingCharacters(in: .whitespaces)
             let schema = targetSchema.trimmingCharacters(in: .whitespaces)
             guard !database.isEmpty else { return fail("Name the database to copy into.") }
+            if schema.isEmpty, Self.usesSchemas(target.kind) { return fail("Name the schema to copy into.") }
             guard !sources.isEmpty else { return fail("Keep at least one table to copy.") }
             if !createsTables, !copiesRows { return fail("Choose to make the tables, copy their rows, or both.") }
             if targetID == connectionID, let onto = sources.first(where: { ($0.database.caseInsensitiveCompare(database) == .orderedSame)
@@ -423,6 +425,11 @@ final class RelationalTaskEditorState: Identifiable {
             guard let location else { return fail("Choose the file the dump writes.") }
             return .relationalDump(RelationalDumpTask(connectionID: connectionID, scope: scope, options: options, destination: location, datesFileNames: datesFileNames))
         }
+    }
+
+    /// Whether a kind keeps tables in schemas (it has a default one: SQL Server's `dbo`).
+    static func usesSchemas(_ kind: DatabaseKind) -> Bool {
+        !RelationalTransferChoices.choices(for: kind).defaultSchema.isEmpty
     }
 
     /// Saves the task with its edited job; false when it can't be saved as it is.
