@@ -197,48 +197,83 @@ enum TDSLogin {
     }
 }
 
-/// Sentences for a server’s refusal to sign in, by error number, with the state’s detail when the server gives one
-/// (it usually hides it as state 1).
+/// Sentences for a server’s refusal to sign in, by error number and sign-in, with the state’s detail when the server
+/// gives one (it usually hides it as state 1).
 enum TDSLoginErrors {
-    static func describe(_ errors: [TDSServerMessage], user: String, database: String, place: String) -> DatabaseError {
+    /// The error for a login response without LOGINACK: a `DatabaseError` with a sentence, or for a SQL login whose
+    /// password has expired or must change, `SQLServerPasswordChangeRequired`. `unboundTLS` says an NTLM sign-in went
+    /// over TLS without channel bindings, which a server requiring Extended Protection refuses.
+    static func describe(_ errors: [TDSServerMessage], method: TDSSignInMethod, database: String, place: String, unboundTLS: Bool) -> any Error {
         // A database that can't be opened comes before the generic 18456; it's the useful one.
         let error = errors.first(where: { $0.number == 4060 }) ?? errors.first(where: { $0.number != 18456 && $0.number != 0 }) ?? errors.first
         guard let error else {
-            return .connection(message: "\(place) refused the sign-in without saying why.")
+            return DatabaseError.connection(message: "\(place) refused the sign-in without saying why.")
         }
-        let who = user.isEmpty ? "the login" : user
+        let who = method.account.isEmpty ? "the login" : method.account
         let databaseName = database.isEmpty ? "the login’s default database" : "“\(database)”"
+        let protection = unboundTLS && { if case .ntlm = method { true } else { false } }()
+            ? " If the server’s Extended Protection is set to Required, it refuses NTLM from PuggleDB, which can’t bind the sign-in to this TLS connection: ask an administrator to set it to Allowed or Off, or sign in with Kerberos."
+            : ""
         switch error.number {
         case 18456:
-            var sentence = "\(place) refused to sign in \(who): the user name or password is wrong, or the login isn’t allowed in. Check them, and that the server allows SQL Server logins."
+            var sentence: String
+            switch method {
+            case .sqlLogin:
+                sentence = "\(place) refused to sign in \(who): the user name or password is wrong, or the login isn’t allowed in. Check them, and that the server allows SQL Server logins."
+            case .ntlm:
+                sentence = "\(place) refused the Windows sign-in for \(who): the password is wrong, the account has no login on the server, or the server takes no NTLM sign-ins from this Mac." + protection
+            case .kerberos:
+                sentence = "\(place) refused the Kerberos sign-in for \(who): the account has no login on the server, or the server’s service principal name belongs to another account."
+            case .entra(let entra):
+                sentence = entra.flow == .accessToken
+                    ? "\(place) refused the Microsoft Entra ID access token: it may have expired or be for another resource, or its account has no user in the database. Paste a new token."
+                    : "\(place) refused the Microsoft Entra ID sign-in for \(who): the account has no user in the database (CREATE USER … FROM EXTERNAL PROVIDER), or no access to it."
+            }
             if let detail = stateDetail(error.state, database: databaseName) { sentence += " " + detail }
-            return .configuration(message: sentence)
+            return DatabaseError.configuration(message: sentence)
         case 4060:
-            return .configuration(message: "\(who) can’t open \(databaseName) on \(place): the database doesn’t exist, is offline, or the login has no access to it. Check the database name.")
+            return DatabaseError.configuration(message: "\(who) can’t open \(databaseName) on \(place): the database doesn’t exist, is offline, or the login has no access to it. Check the database name.")
         case 4062, 4063, 4064:
-            return .configuration(message: "\(place) couldn’t open the login’s default database for \(who). Choose a database in the connection’s settings.")
+            return DatabaseError.configuration(message: "\(place) couldn’t open the login’s default database for \(who). Choose a database in the connection’s settings.")
         case 18452:
-            return .configuration(message: "\(place) refused the Windows sign-in: the domain isn’t trusted, the password is wrong, or NTLM is turned off.")
+            return DatabaseError.configuration(message: "\(place) refused the Windows sign-in: the domain isn’t trusted, the password is wrong, or NTLM is turned off." + protection)
         case 18461:
-            return .connection(message: "\(place) is in single-user mode, and someone else has its one connection.")
+            return DatabaseError.connection(message: "\(place) is in single-user mode, and someone else has its one connection.")
         case 18470:
-            return .configuration(message: "The login \(who) is disabled on \(place).")
+            return DatabaseError.configuration(message: "The login \(who) is disabled on \(place).")
         case 18486:
-            return .configuration(message: "The login \(who) is locked out on \(place) after too many failed sign-ins. An administrator must unlock it.")
-        case 18487:
-            return .configuration(message: "The password for \(who) on \(place) has expired. Change it, then connect again.")
-        case 18488:
-            return .configuration(message: "The password for \(who) on \(place) must be changed before it can sign in.")
+            return DatabaseError.configuration(message: "The login \(who) is locked out on \(place) after too many failed sign-ins. An administrator must unlock it.")
+        case 18487, 18488:
+            if case .sqlLogin(let user, _) = method { return SQLServerPasswordChangeRequired(user: user, server: place, hasExpired: error.number == 18487) }
+            return DatabaseError.configuration(message: "The password for \(who) has expired or must be changed. Change it, then connect again.")
+        case 18462:
+            return DatabaseError.configuration(message: "\(place) didn’t change the password for \(who): it was changed too recently to change again yet.")
+        case 18463:
+            return DatabaseError.configuration(message: "\(place) didn’t change the password for \(who): the new password can’t be used, perhaps because it was used before.")
+        case 18464:
+            return DatabaseError.configuration(message: "\(place) didn’t change the password for \(who): the new password is too short for the server’s password policy.")
+        case 18465:
+            return DatabaseError.configuration(message: "\(place) didn’t change the password for \(who): the new password is too long for the server’s password policy.")
+        case 18466:
+            return DatabaseError.configuration(message: "\(place) didn’t change the password for \(who): the new password isn’t complex enough for the server’s password policy. Mix upper and lower case letters, digits and symbols.")
+        case 18467:
+            return DatabaseError.configuration(message: "\(place) didn’t change the password for \(who): the server’s password filter refused the new password.")
+        case 18468:
+            return DatabaseError.configuration(message: "\(place) couldn’t change the password for \(who): \(error.text)")
+        case 18471:
+            return DatabaseError.configuration(message: "\(who) isn’t allowed to change its own password on \(place). Ask an administrator to change it.")
         case 18401:
-            return .connection(message: "\(place) is starting or upgrading and only takes administrators right now. Try again in a minute.")
+            return DatabaseError.connection(message: "\(place) is starting or upgrading and only takes administrators right now. Try again in a minute.")
         case 40532:
-            return .configuration(message: "Azure couldn’t tell which server \(place) is: connect with the server’s own name (….database.windows.net), or add @server to the user name.")
+            return DatabaseError.configuration(message: "Azure couldn’t tell which server \(place) is: connect with the server’s own name (….database.windows.net), or add @server to the user name.")
         case 40615:
-            return .configuration(message: "Azure’s firewall refused this Mac’s address. Add it to the server’s firewall rules. \(error.text)")
-        case 40613, 40197, 40501, 10928, 10929, 49918, 4221:
-            return .connection(message: "\(place) is busy, failing over or resuming (error \(error.number)). Try again in a minute. \(error.text)")
+            return DatabaseError.configuration(message: "Azure’s firewall refused this Mac’s address. Add it to the server’s firewall rules. \(error.text)")
+        case 42108:
+            return DatabaseError.configuration(message: "\(place) can’t take connections while its SQL pool is paused. Resume the pool, then connect again.")
+        case 40613, 40197, 40501, 10928, 10929, 49918, 49919, 49920, 4221, 42109:
+            return DatabaseError.connection(message: "\(place) is busy, failing over or resuming (error \(error.number)). Try again in a minute. \(error.text)")
         default:
-            return .connection(message: "\(place) refused the sign-in: \(error.text) (error \(error.number))")
+            return DatabaseError.connection(message: "\(place) refused the sign-in: \(error.text) (error \(error.number))")
         }
     }
 
@@ -253,6 +288,7 @@ enum TDSLoginErrors {
         case 18: "The password must be changed."
         case 38, 46: "\(database) doesn’t exist or can’t be opened."
         case 58: "The server takes only Windows sign-ins."
+        case 102...111, 132, 133: "Microsoft Entra ID’s token wasn’t accepted."
         case 122, 123, 124: "The user name or password is empty."
         case 126: "\(database) doesn’t exist."
         default: nil

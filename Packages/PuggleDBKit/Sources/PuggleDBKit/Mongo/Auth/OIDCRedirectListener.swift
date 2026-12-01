@@ -22,6 +22,8 @@ final class OIDCRedirectListener: @unchecked Sendable {
     private let queue = DispatchQueue(label: "PuggleDB.OIDCRedirectListener")
     private let requestedPort: UInt16
     private let expectedState: String
+    /// The path the redirect comes to.
+    private let redirectPath: String
     private var listener: NWListener?
     private var started: CheckedContinuation<UInt16, any Error>?
     private var waiter: CheckedContinuation<Redirect, any Error>?
@@ -32,9 +34,11 @@ final class OIDCRedirectListener: @unchecked Sendable {
     /// - Parameters:
     ///   - port: 27097 in the app; 0 picks a free port, for tests.
     ///   - state: the sign-in's `state`, which the redirect must carry.
-    init(port: UInt16, state: String) {
+    ///   - path: the redirect's path: `/redirect` for MongoDB's tools, `/` for an app registered with `http://localhost`.
+    init(port: UInt16, state: String, path: String = OIDCRedirectListener.path) {
         requestedPort = port
         expectedState = state
+        redirectPath = path
     }
 
     /// Starts listening; returns the port. A port another app holds fails with `OIDCFlowError.redirectPortInUse`.
@@ -166,7 +170,7 @@ final class OIDCRedirectListener: @unchecked Sendable {
         let lineEnd = request.firstIndex { $0 == UInt8(ascii: "\r") || $0 == UInt8(ascii: "\n") } ?? request.endIndex
         let requestLine = String(decoding: request[..<lineEnd], as: UTF8.self).split(separator: " ")
         guard requestLine.count == 3, requestLine[0] == "GET", let components = URLComponents(string: "http://localhost" + requestLine[1]),
-              components.path == Self.path
+              components.path == redirectPath || (redirectPath == "/" && components.path.isEmpty)
         else {
             return respond(on: connection, status: "404 Not Found", message: "There’s nothing here.")
         }
