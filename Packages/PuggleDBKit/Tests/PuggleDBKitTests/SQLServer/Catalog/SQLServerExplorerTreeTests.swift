@@ -461,18 +461,45 @@ struct SQLServerExplorerTreeTests {
 
     @Test("Searching every database is one batch through three-part names, and a database that fails is skipped rather than failing the search: catches one offline database hiding every result")
     func searchAcrossDatabases() async throws {
+        let crm = CatalogFake.rows(Self.searchColumns, [Self.hit("crm", "object", "dbo", "Customers", type: "U", rank: 0)])
+        let refused: [RelationalEvent] = [.message(Scripted.error("The server principal is not able to access the database “shop”.", number: 916))]
         let session = CatalogFake.session(rules: [
             .init("FROM sys.databases AS d", in: "master", CatalogFake.rows(Self.databaseColumns, [
                 Self.database(5, "crm"), Self.database(6, "gone", state: 6), Self.database(1, "master", system: true), Self.database(7, "shop"),
             ]) + CatalogFake.empty(["name"]) + CatalogFake.empty(["name"])),
-            .init("FROM [crm].sys.objects", in: "master", CatalogFake.rows(Self.searchColumns, [Self.hit("crm", "object", "dbo", "Customers", type: "U", rank: 0)])
-                + [.message(Scripted.error("The server principal is not able to access the database “shop”.", number: 916))]),
+            // The batch reads both; each database read alone answers for itself.
+            .init("hits.*", in: "master") { sql, _, _ in
+                switch (sql.contains("FROM [crm].sys.objects"), sql.contains("FROM [shop].sys.objects")) {
+                case (true, true): crm + refused
+                case (true, false): crm
+                default: refused
+                }
+            },
             .init("FROM sys.server_principals AS p", in: "master", CatalogFake.empty(["name", "type", "is_disabled", "match_rank"])),
         ])
         let results = try await tree().search("customers", session: session, limit: 10)
         #expect(results.map(\.id) == ["databases/database:crm/tables/table:dbo.Customers"])
         let batch = try #require(session.calls.first { $0.sql.contains("FROM [crm].sys.objects") })
         #expect(batch.sql.contains("FROM [shop].sys.objects") && !batch.sql.contains("[gone].") && !batch.sql.contains("[master]."))
+    }
+
+    @Test("A batch a database cut short (dropped or closed while it ran) is read again a database at a time, so the others’ matches stay: catches results lost after a failing database")
+    func searchAfterABatchIsCutShort() async throws {
+        let session = CatalogFake.session(rules: [
+            .init("FROM sys.databases AS d", in: "master", CatalogFake.rows(Self.databaseColumns, [Self.database(5, "crm"), Self.database(7, "shop")])
+                + CatalogFake.empty(["name"]) + CatalogFake.empty(["name"])),
+            .init("hits.*", in: "master") { sql, _, _ in
+                switch (sql.contains("FROM [crm].sys.objects"), sql.contains("FROM [shop].sys.objects")) {
+                case (true, true): [.message(Scripted.error("Database 'crm' cannot be opened. It is in the middle of a restore.", number: 927))]
+                case (false, true): CatalogFake.rows(Self.searchColumns, [Self.hit("shop", "object", "dbo", "OrdersHistory", type: "U", rank: 0)])
+                default: [.message(Scripted.error("Database 'crm' cannot be opened. It is in the middle of a restore.", number: 927))]
+                }
+            },
+            .init("FROM sys.server_principals AS p", in: "master", CatalogFake.empty(["name", "type", "is_disabled", "match_rank"])),
+        ])
+        let results = try await tree().search("OrdersHistory", session: session, limit: 10)
+        #expect(results.map(\.title) == ["dbo.OrdersHistory"] && results.first?.database == "shop")
+        #expect(session.calls.filter { $0.sql.contains("hits.*") }.count == 3)
     }
 
     // MARK: Stamps and owners

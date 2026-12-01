@@ -146,9 +146,10 @@ extension SQLServerExplorerTree {
 
     /// Nodes whose names match `text` in every database the tree shows (and logins, at the server), at most `limit`,
     /// exact matches first, then those that start with it, then the rest. Each has the id the tree gives it, so it can
-    /// be revealed (`ancestorIDs(of:)`). On SQL Server and Managed Instance one batch reads every database through
-    /// three-part names; a database that fails is skipped. On Azure SQL Database each database is read on its own
-    /// connection.
+    /// be revealed (`ancestorIDs(of:)`). On SQL Server and Managed Instance one batch reads up to 16 databases through
+    /// three-part names; when a database in it fails (dropped, taken offline or closed to the login meanwhile, which
+    /// can end the batch there) each of those databases is read on its own, and one that fails is skipped. On Azure SQL
+    /// Database each database is read on its own connection.
     func search(_ text: String, limit: Int, context: SQLServerExplorerContext) async throws -> [RelationalExplorerNode] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, limit > 0 else { return [] }
@@ -164,12 +165,20 @@ extension SQLServerExplorerTree {
                 if let rows = try? await context.session.query(sql, parameters: parameters, in: name).catalogRows { sets.append(rows) }
             }
         } else {
+            func searchSQL(_ database: (name: String, place: DatabasePlace)) -> String {
+                Self.searchSQL(database: database.name, prefix: SQLServerCatalogText.quote(database.name) + ".",
+                               systemObjects: context.showsSystem && database.name.caseInsensitiveCompare("master") == .orderedSame, features: context.features)
+            }
             for chunk in stride(from: 0, to: databases.count, by: 16).map({ Array(databases[$0..<min($0 + 16, databases.count)]) }) {
-                let sql = chunk.map { database in
-                    Self.searchSQL(database: database.name, prefix: SQLServerCatalogText.quote(database.name) + ".",
-                                   systemObjects: context.showsSystem && database.name.caseInsensitiveCompare("master") == .orderedSame, features: context.features)
-                }.joined(separator: ";\n") + ";"
-                sets += try await tolerantResults(sql, parameters: parameters, in: context.master, context)
+                let found = try await tolerantResults(chunk.map(searchSQL).joined(separator: ";\n") + ";", parameters: parameters, in: context.master, context)
+                // Each database gives one result set; with fewer, a failure cut the batch short, so each is read alone.
+                guard found.count < chunk.count else {
+                    sets += found
+                    continue
+                }
+                for database in chunk {
+                    if let rows = try? await context.session.query(searchSQL(database), parameters: parameters, in: context.master).catalogRows { sets.append(rows) }
+                }
             }
         }
         var hits: [(rank: Int, order: Int, node: RelationalExplorerNode)] = []
