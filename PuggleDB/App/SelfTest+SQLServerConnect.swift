@@ -450,7 +450,7 @@ extension SelfTest {
               draft.serverSPN == spn && !draft.parameters.contains { $0.key == "Server SPN" } && made.extraParameters["ServerSPN"] == spn
                   && made.extraParameters["Server SPN"] == nil && made.extraParameters["Workstation ID"] == "PUG-MAC"
                   && typedProblem?.message == "ServerSPN has a setting of its own, on the Authentication tab: set it there instead."
-                  && typedProblem?.tab == .authentication, "\(made.extraParameters) \(typedProblem?.message ?? "none")")
+                  && typedProblem?.tab == .advanced, "\(made.extraParameters) \(typedProblem?.message ?? "none")")
 
         var tunneled = SQLServerConnectionDraft()
         tunneled.user = "pug"
