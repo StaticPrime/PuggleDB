@@ -107,7 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
         // Consoles with transactions open lose them, table tabs their changes that haven't been submitted, and SQL
         // windows' structure tabs their changes that haven't been applied; Redis windows' Pub/Sub subscriptions and
-        // Profilers stop, and SQL Server windows' event sessions and Query Profilers.
+        // Profilers stop, and SQL Server windows' Query Profilers; Extended Events sessions keep running on the server.
         if PostgresConsoleModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
         if PostgresTableModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
         if RedisWorkspaceModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
