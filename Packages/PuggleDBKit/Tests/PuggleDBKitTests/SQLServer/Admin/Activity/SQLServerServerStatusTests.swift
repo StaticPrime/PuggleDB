@@ -48,6 +48,28 @@ struct SQLServerServerStatusTests {
         #expect(SQLServerServerStatus.rates(from: later, to: later) == nil)
     }
 
+    @Test("A database dropped between readings takes its bytes out of the total, and the rates go on from the databases both readings have: catches every chart blank after a DROP DATABASE")
+    func ioWhenADatabaseGoes() async throws {
+        let earlier = SQLServerActivitySample(time: ServerAdminTest.utc("2026-11-29T12:00:00"), ticks: 10_000, processorCount: 4, processorMilliseconds: 1_000,
+                                              ioBytes: 10 * 1_048_576, ioBytesByDatabase: [1: 2 * 1_048_576, 7: 8 * 1_048_576], batchRequests: 100)
+        var later = earlier
+        later.ticks = 12_000
+        later.processorMilliseconds = 3_000
+        // Database 7 was dropped and 9 made; master did 1 MB, and 9 has done 2 MB since it was made.
+        later.ioBytesByDatabase = [1: 3 * 1_048_576, 9: 2 * 1_048_576]
+        later.ioBytes = 5 * 1_048_576
+        let rates = try #require(SQLServerServerStatus.rates(from: earlier, to: later))
+        #expect(rates.databaseIO == 1.5 && rates.processorTime == 25)
+        // Without the bytes by database (Azure SQL Database), a smaller total still voids the reading.
+        var azure = later
+        azure.ioBytesByDatabase = [:]
+        #expect(SQLServerServerStatus.rates(from: earlier, to: azure) == nil)
+        let session = ServerAdminSession(replies: [("sys.dm_os_sys_info", ServerAdminTest.rows(["sampled_at", "io_bytes", "io_by_database"],
+                                                                                                [["2026-11-29T12:00:00.000", "300", "1:100,5:200,x:9"]])
+                                                    + ServerAdminTest.rows(["wait_type", "tasks"], []))])
+        #expect(try await SQLServerServerStatus.sample(session: session).ioBytesByDatabase == [1: 100, 5: 200])
+    }
+
     @Test("Azure SQL Database reads its own files and sessions, has no processor counters, and keeps resource statistics: catches an Azure Server Status that fails on sys.dm_os_sys_info")
     func azureOverview() async throws {
         let session = ServerAdminSession(server: ServerAdminTest.azure, defaultDatabase: "shop", replies: [

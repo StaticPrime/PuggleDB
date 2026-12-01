@@ -12,9 +12,9 @@ enum SQLServerStatusReading {
 
     // MARK: Overview
 
-    /// One round trip on SQL Server and Managed Instance: the process’s processor time, I/O bytes on every file, the
-    /// batch counter, session counts and the start time; then waiting tasks by wait type, which are counted here
-    /// without the idle ones.
+    /// One round trip on SQL Server and Managed Instance: the process’s processor time, I/O bytes on every file (and by
+    /// database, as `id:bytes` pairs), the batch counter, session counts and the start time; then waiting tasks by wait
+    /// type, which are counted here without the idle ones.
     static func sampleQuery(server: SQLServerServerInfo) -> String {
         if server.isAzureSQLDatabase {
             return """
@@ -36,6 +36,9 @@ enum SQLServerStatusReading {
             SELECT \(Admin.utcText(utc: "SYSUTCDATETIME()")) AS sampled_at, si.ms_ticks, si.cpu_count,
                    si.process_kernel_time_ms + si.process_user_time_ms AS sql_cpu_ms,
                    (SELECT SUM(v.num_of_bytes_read + v.num_of_bytes_written) FROM sys.dm_io_virtual_file_stats(NULL, NULL) AS v) AS io_bytes,
+                   (SELECT STRING_AGG(CONVERT(varchar(max), CONCAT(d.database_id, ':', d.bytes)), ',')
+                    FROM (SELECT v.database_id, SUM(v.num_of_bytes_read + v.num_of_bytes_written) AS bytes
+                          FROM sys.dm_io_virtual_file_stats(NULL, NULL) AS v GROUP BY v.database_id) AS d) AS io_by_database,
                    (SELECT TOP (1) pc.cntr_value FROM sys.dm_os_performance_counters AS pc
                      WHERE pc.counter_name = N'Batch Requests/sec' AND pc.object_name LIKE N'%SQL Statistics%') AS batch_requests,
                    (SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE is_user_process = 1) AS user_sessions,
@@ -67,6 +70,7 @@ enum SQLServerStatusReading {
             processorMilliseconds: row.int64("sql_cpu_ms"),
             waitingTasks: waiting,
             ioBytes: row.int64("io_bytes") ?? 0,
+            ioBytesByDatabase: ioBytesByDatabase(row.text("io_by_database")),
             batchRequests: row.int64("batch_requests"),
             userSessions: row.int("user_sessions") ?? 0,
             activeRequests: row.int("active_requests") ?? 0,
@@ -74,8 +78,22 @@ enum SQLServerStatusReading {
         )
     }
 
+    /// `5:1024,6:2048` (database ID and bytes) as a dictionary; pairs that don’t read are left out.
+    static func ioBytesByDatabase(_ text: String?) -> [Int: Int64] {
+        var bytes: [Int: Int64] = [:]
+        for pair in (text ?? "").split(separator: ",") {
+            let parts = pair.split(separator: ":")
+            guard parts.count == 2, let id = Int(parts[0]), let value = Int64(parts[1]) else { continue }
+            bytes[id] = value
+        }
+        return bytes
+    }
+
     /// Rates between two readings; nil when SQL Server restarted between them, a counter went backwards, or no time
-    /// passed. The interval is the server’s ticks when both have them, else its clock.
+    /// passed. The interval is the server’s ticks when both have them, else its clock. I/O is added up database by
+    /// database when both readings have them, so a database dropped, detached or taken offline in between (whose
+    /// bytes leave the total) doesn’t void the reading; one that came in between counts all its bytes, and one whose
+    /// counters started again (made again under its ID) counts none.
     static func rates(from earlier: SQLServerActivitySample, to later: SQLServerActivitySample) -> SQLServerActivityRates? {
         if let start = earlier.serverStart, let laterStart = later.serverStart, abs(start.timeIntervalSince(laterStart)) > 1 { return nil }
         let milliseconds: Double
@@ -84,7 +102,13 @@ enum SQLServerStatusReading {
         } else {
             milliseconds = later.time.timeIntervalSince(earlier.time) * 1000
         }
-        guard milliseconds > 0, milliseconds.isFinite, later.ioBytes >= earlier.ioBytes else { return nil }
+        let ioBytes: Int64
+        if !earlier.ioBytesByDatabase.isEmpty, !later.ioBytesByDatabase.isEmpty {
+            ioBytes = later.ioBytesByDatabase.reduce(0) { sum, database in sum + max(database.value - (earlier.ioBytesByDatabase[database.key] ?? 0), 0) }
+        } else {
+            ioBytes = later.ioBytes - earlier.ioBytes
+        }
+        guard milliseconds > 0, milliseconds.isFinite, ioBytes >= 0 else { return nil }
         if let first = earlier.batchRequests, let second = later.batchRequests, second < first { return nil }
         if let first = earlier.processorMilliseconds, let second = later.processorMilliseconds, second < first { return nil }
         let seconds = milliseconds / 1000
@@ -95,7 +119,7 @@ enum SQLServerStatusReading {
         var batches: Double?
         if let first = earlier.batchRequests, let second = later.batchRequests { batches = Double(second - first) / seconds }
         return SQLServerActivityRates(processorTime: processor, waitingTasks: later.waitingTasks,
-                                      databaseIO: Double(later.ioBytes - earlier.ioBytes) / seconds / 1_048_576, batchRequests: batches, interval: seconds)
+                                      databaseIO: Double(ioBytes) / seconds / 1_048_576, batchRequests: batches, interval: seconds)
     }
 
     /// The last `limit` 15-second rows of `sys.dm_db_resource_stats`, the newest first.
