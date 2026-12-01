@@ -13,7 +13,7 @@ import Foundation
 ///   RETURNS, before `::`, and as a column’s type in CREATE TABLE, a table variable, ALTER TABLE ADD and ALTER COLUMN.
 /// - `@name` is a variable when its batch declares it (DECLARE, or a procedure’s or function’s parameters), otherwise a
 ///   parameter the person supplies; `@@ROWCOUNT` and its kind are variables.
-/// - `GO` lines, SQLCMD commands and `$(name)` are directives.
+/// - `GO` lines, script commands and script variables (`$(name)`) are directives.
 struct TSQLTokenClassifier {
     private let list: TSQLTokenList
     /// The variables each batch declares, by position of the batch, in lower case.

@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: Scripts
 
-/// A T-SQL script read into what PuggleDB sends: its batches, split at `GO` lines, with the SQLCMD commands PuggleDB runs
+/// A T-SQL script read into what PuggleDB sends: its batches, split at `GO` lines, with the script commands PuggleDB runs
 /// already applied.
 ///
 /// **Batches.** A line whose first word is `GO` (in any case, after spaces or tabs only) ends a batch and is never sent.
@@ -10,7 +10,7 @@ import Foundation
 /// is a mistake (`GO;`, `GO x`), and so is a count of 0. A `GO` inside a string, a quoted name or a comment is just text.
 /// Batches that hold only white space and comments are left out.
 ///
-/// **SQLCMD.** These lines, also first on their line, are PuggleDB’s rather than the server’s:
+/// **Script commands.** These lines, also first on their line, are PuggleDB’s rather than the server’s:
 /// - `:setvar name value` sets a variable (a value with spaces goes in double quotes, `""` for a quote), and
 ///   `:setvar name` removes one. `$(name)` is replaced by its value wherever the script isn’t a comment, strings included,
 ///   and in a `GO` count. Names are compared without regard to case; the options’ variables come first, and `:setvar`
@@ -27,18 +27,18 @@ import Foundation
 /// A command’s line is sent as an empty line, so the server’s line numbers still match the script’s.
 ///
 /// **Values that aren’t defined.** A `$(name)` without a value is a mistake, except inside a string or a quoted name of a
-/// script that uses no SQLCMD command and was given no variables: there it’s most likely just text, and stays as written.
+/// script that uses no script command and was given no variables: there it’s most likely just text, and stays as written.
 public struct SQLServerScript: Hashable, Sendable {
     /// The batches to send, in order.
     public var batches: [SQLServerBatch]
     /// What PuggleDB says about the script’s commands, in order: commands it skips, `:listvar`’s list, where the script
     /// stops.
     public var notes: [SQLServerScriptNote]
-    /// The SQLCMD variables when the script ends: the options’ and those `:setvar` set, by name.
+    /// The script variables when the script ends: the options’ and those `:setvar` set, by name.
     public var variables: [String: String]
-    /// The script uses SQLCMD (a command, or variables it was given): a `$(name)` without a value is a mistake even in a
-    /// string. Pass it on in the options when reading the rest of a script in pieces.
-    public var usesSQLCMD: Bool
+    /// The script uses script commands (it has one, or was given variables): a `$(name)` without a value is a mistake,
+    /// even in a string. Pass it on in the options when reading the rest of a script in pieces.
+    public var usesScriptCommands: Bool
 
     /// Reads `script`, or only the part of it in `range` (a selection, or the statement ⌘↩ runs): ranges and lines
     /// stay the script’s, and the `:setvar` and `:on error` lines before `range` count, so a selection can use variables
@@ -50,11 +50,11 @@ public struct SQLServerScript: Hashable, Sendable {
     }
 
     /// Makes a script from what was read.
-    init(batches: [SQLServerBatch], notes: [SQLServerScriptNote], variables: [String: String], usesSQLCMD: Bool) {
+    init(batches: [SQLServerBatch], notes: [SQLServerScriptNote], variables: [String: String], usesScriptCommands: Bool) {
         self.batches = batches
         self.notes = notes
         self.variables = variables
-        self.usesSQLCMD = usesSQLCMD
+        self.usesScriptCommands = usesScriptCommands
     }
 
     /// The batch whose part of the script holds `location` (from the line after the `GO` before it through its own `GO`
@@ -66,20 +66,20 @@ public struct SQLServerScript: Hashable, Sendable {
 
 /// What reading a script needs from outside it.
 public struct SQLServerScriptOptions: Sendable {
-    /// SQLCMD variables the script starts with, by name (a variables inspector’s); `:setvar` overrides them.
+    /// Script variables the script starts with, by name (a variables inspector’s); `:setvar` overrides them.
     public var variables: [String: String]
-    /// Read the script as SQLCMD even when it holds no command: a `$(name)` without a value is a mistake even in a
-    /// string. For the rest of a script read in pieces, after a piece that used SQLCMD (`usesSQLCMD`).
-    public var isSQLCMD: Bool
+    /// Read the script as one that uses script commands even when it holds none: a `$(name)` without a value is a
+    /// mistake, even in a string. For the rest of a script read in pieces, after a piece that used them.
+    public var usesScriptCommands: Bool
     /// Reads a file `:r` names, as written (variables already replaced), and returns its text; nil when files can’t be
     /// included here, which makes `:r` a mistake. The app resolves the path (next to the script, with access the person
     /// granted) and throws a sentence when it can’t read it.
     public var readFile: (@Sendable (String) throws -> String)?
 
     /// Options with these variables and file reader.
-    public init(variables: [String: String] = [:], isSQLCMD: Bool = false, readFile: (@Sendable (String) throws -> String)? = nil) {
+    public init(variables: [String: String] = [:], usesScriptCommands: Bool = false, readFile: (@Sendable (String) throws -> String)? = nil) {
         self.variables = variables
-        self.isSQLCMD = isSQLCMD
+        self.usesScriptCommands = usesScriptCommands
         self.readFile = readFile
     }
 }
@@ -103,8 +103,8 @@ public struct SQLServerBatch: Hashable, Sendable {
     /// Where each line of `text` comes from, as the server counts lines (a new line after each line feed), from its
     /// first.
     public var lines: [SQLServerLineOrigin]
-    /// The SQLCMD variables where its text starts in the script. To read a long script in pieces, start the piece that
-    /// begins at this batch’s `range` with them (and with `isSQLCMD` when the script used SQLCMD).
+    /// The script variables where its text starts in the script. To read a long script in pieces, start the piece that
+    /// begins at this batch’s `range` with them (and with `usesScriptCommands` when the script used script commands).
     public var variables: [String: String]
 
     /// Makes a batch.
@@ -309,7 +309,7 @@ struct TSQLScriptReader {
         let range = range ?? NSRange(location: 0, length: script.count)
         let lower = min(max(range.location, 0), script.count)
         let upper = min(max(NSMaxRange(range), lower), script.count)
-        isStrict = !options.variables.isEmpty || options.isSQLCMD
+        isStrict = !options.variables.isEmpty || options.usesScriptCommands
         // The commands before a selection count: its variables, and whether failures stop the script.
         if lower > 0 { try applySettings(before: lower) }
         let lineStart = scriptLines.lineStart(of: lower)
@@ -330,7 +330,7 @@ struct TSQLScriptReader {
         pending = Pending(regionStart: lower)
         try read(source, tokens: tokens, from: lower, to: upper)
         if !stopped { finish(repeatCount: 1, regionEnd: upper) }
-        return SQLServerScript(batches: batches, notes: notes, variables: namedVariables, usesSQLCMD: isStrict)
+        return SQLServerScript(batches: batches, notes: notes, variables: namedVariables, usesScriptCommands: isStrict)
     }
 
     /// The variables by the names they were last written with.
@@ -396,12 +396,12 @@ struct TSQLScriptReader {
                 append(source, from: cursor, to: token.range.location)
                 let name = String(decoding: source.units[(token.range.location + 2)..<(token.end - 1)], as: UTF16.self)
                 guard let value = variables[name.lowercased()]?.value else {
-                    throw error("The SQLCMD variable \(name) has no value: set it with :setvar \(name) followed by its value.", at: token.range, in: source)
+                    throw error("The script variable \(name) has no value: set it with :setvar \(name) followed by its value.", at: token.range, in: source)
                 }
                 appendValue(value, source, at: token.range.location)
                 cursor = token.end
             case .unknown where source.units[token.range.location] == 0x24 && token.end < source.units.count && source.units[token.end] == 0x28:
-                throw error("“$(” starts a SQLCMD variable, whose name starts with a letter and ends at “)”: $(DatabaseName).",
+                throw error("“$(” starts a script variable, whose name starts with a letter and ends at “)”: $(DatabaseName).",
                             at: NSRange(location: token.range.location, length: 2), in: source)
             case .string, .nationalString, .quoted, .bracketed:
                 guard containsVariable(source.units, token.range) else { continue }
@@ -459,7 +459,7 @@ struct TSQLScriptReader {
         if text.hasPrefix("$(") {
             let name = String(text.dropFirst(2).dropLast())
             guard let value = variables[name.lowercased()]?.value else {
-                throw error("The SQLCMD variable \(name) has no value: set it with :setvar \(name) followed by its value.", at: count, in: source)
+                throw error("The script variable \(name) has no value: set it with :setvar \(name) followed by its value.", at: count, in: source)
             }
             text = value.trimmingCharacters(in: .whitespaces)
         }
@@ -477,7 +477,7 @@ struct TSQLScriptReader {
 
     // MARK: Commands
 
-    /// Runs a SQLCMD command; false when its line is replaced by something (an included file) rather than left empty.
+    /// Runs a script command; false when its line is replaced by something (an included file) rather than left empty.
     private mutating func command(_ name: String, arguments: NSRange, token: TSQLToken, in source: Source) throws(SQLServerScriptError) -> Bool {
         let text = String(decoding: source.units[arguments.location..<NSMaxRange(arguments)], as: UTF16.self)
         let line = source.includedAt?.line ?? source.lines.line(of: token.range.location)
@@ -515,14 +515,14 @@ struct TSQLScriptReader {
             throw error(":connect isn’t run by PuggleDB: open a console on the other connection, and run that part there.", at: token.range, in: source)
         case "listvar":
             let list = variables.values.sorted { $0.name.lowercased() < $1.name.lowercased() }.map { "\($0.name) = \"\($0.value)\"" }
-            note(list.isEmpty ? "No SQLCMD variables are set (:listvar on line \(line))." : "SQLCMD variables (:listvar on line \(line)): "
+            note(list.isEmpty ? "No script variables are set (:listvar on line \(line))." : "Script variables (:listvar on line \(line)): "
                  + list.joined(separator: ", ") + ".", line: line, file: source.file)
         case "out", "error":
             note(":\(name) on line \(line) is skipped: PuggleDB shows the output and errors in the run’s messages.", line: line, file: source.file)
         case "ed", "help", "list", "perftrace", "serverlist", "xml":
             note(":\(name) on line \(line) is skipped: it’s a command-line tool’s, and does nothing here.", line: line, file: source.file)
         default:
-            note(":\(name) on line \(line) is skipped: it isn’t a SQLCMD command PuggleDB knows.", line: line, file: source.file)
+            note(":\(name) on line \(line) is skipped: it isn’t a script command PuggleDB knows.", line: line, file: source.file)
         }
         return true
     }
@@ -536,8 +536,8 @@ struct TSQLScriptReader {
             return SQLServerScriptError(message: message, range: range, line: line, file: file)
         }
         var position = 0
-        while position < text.count, TSQLLexer.isSQLCMDNameCharacter(text[position]) { position += 1 }
-        guard position > 0, TSQLLexer.isSQLCMDNameStart(text[0]) else {
+        while position < text.count, TSQLLexer.isScriptVariableNameCharacter(text[position]) { position += 1 }
+        guard position > 0, TSQLLexer.isScriptVariableNameStart(text[0]) else {
             throw fail(":setvar needs a variable’s name, starting with a letter: “:setvar DatabaseName shop”.")
         }
         let name = String(decoding: text[0..<position], as: UTF16.self)
@@ -635,7 +635,7 @@ struct TSQLScriptReader {
             }
             let name = String(rest[open.upperBound..<close])
             guard let value = variables[name.lowercased()]?.value else {
-                throw error("The SQLCMD variable \(name) has no value: set it with :setvar \(name) followed by its value.", at: range, in: source)
+                throw error("The script variable \(name) has no value: set it with :setvar \(name) followed by its value.", at: range, in: source)
             }
             output += value
             rest = rest[rest.index(after: close)...]
@@ -658,9 +658,9 @@ struct TSQLScriptReader {
     /// Where a `$(name)` at `index` ends, within `limit`.
     private func variableEnd(_ units: [UInt16], at index: Int, limit: Int) -> Int? {
         var end = index + 2
-        guard end < limit, TSQLLexer.isSQLCMDNameStart(units[end]) else { return nil }
+        guard end < limit, TSQLLexer.isScriptVariableNameStart(units[end]) else { return nil }
         end += 1
-        while end < limit, TSQLLexer.isSQLCMDNameCharacter(units[end]) { end += 1 }
+        while end < limit, TSQLLexer.isScriptVariableNameCharacter(units[end]) { end += 1 }
         guard end < limit, units[end] == 0x29 else { return nil }
         return end + 1
     }
@@ -679,7 +679,7 @@ struct TSQLScriptReader {
                     appendValue(value, source, at: index)
                     cursor = end
                 } else if isStrict {
-                    throw error("The SQLCMD variable \(name) has no value: set it with :setvar \(name) followed by its value.",
+                    throw error("The script variable \(name) has no value: set it with :setvar \(name) followed by its value.",
                                 at: NSRange(location: index, length: end - index), in: source)
                 }
                 index = end

@@ -3,7 +3,7 @@ import Foundation
 /// T-SQL’s syntax: `[names]`, `N'…'` literals, `@variables`, `GO` batches, statements whose semicolons are optional,
 /// read-only checks, formatting and completions.
 ///
-/// For more than the shared protocol offers, see `SQLServerScript` (batches with SQLCMD variables, included files and
+/// For more than the shared protocol offers, see `SQLServerScript` (batches with script variables, included files and
 /// lines traced to their files), `SQLServerStatementSafety` (refusals with the refused statement’s range, and procedure
 /// calls by name), `SQLServerSignatures` (Parameter Info), `SQLServerTemplates` and `SQLServerSnippets`.
 extension SQLServerDialect {
@@ -42,15 +42,16 @@ extension SQLServerDialect {
 
     // MARK: Coloring, statements and batches
 
-    /// The text’s tokens for coloring, comments and `GO`/SQLCMD lines included: keywords (those that aren’t reserved
-    /// only where they’re used as keywords), names, functions, types, declared variables and undeclared parameters.
+    /// The text’s tokens for coloring, comments, `GO` lines and script commands included: keywords (those that aren’t
+    /// reserved only where they’re used as keywords), names, functions, types, declared variables and undeclared
+    /// parameters.
     public func tokens(in text: String) -> [RelationalToken] {
         TSQLTokenClassifier.tokens(in: text)
     }
 
     /// The top-level statements of every batch, for ⌘↩: split where semicolons are optional, compound statements (IF …
     /// ELSE, WHILE, BEGIN … END, TRY … CATCH) whole, a procedure’s, function’s, trigger’s or view’s definition to the
-    /// end of its batch. `GO` and SQLCMD lines belong to none.
+    /// end of its batch. `GO` and script command lines belong to none.
     public func statements(in script: String) -> [SQLStatement] {
         TSQLStatements.statements(in: script)
     }
@@ -61,7 +62,7 @@ extension SQLServerDialect {
         TSQLStatements.statement(at: location, in: script)
     }
 
-    /// The script’s batches for ⇧⌘↩, split at `GO` lines with SQLCMD variables applied (`SQLServerScript` does the work).
+    /// The script’s batches for ⇧⌘↩, split at `GO` lines with script variables applied (`SQLServerScript` does the work).
     /// Throws a sentence for a `GO` line that’s wrong, a command PuggleDB doesn’t run, an undefined variable, or `:r`
     /// (which needs `SQLServerScript` with a file reader). Text that starts where a batch starts splits the same way,
     /// its lines counted from its start, so a long file can be read a piece at a time.
