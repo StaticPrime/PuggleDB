@@ -133,4 +133,25 @@ struct LiveSQLServerBulkLoadTests {
             await connection.close()
         }
     }
+
+    @Test("json and vector columns load on SQL Server 2025, sent as text the server converts: catches a 2025 type the bulk load can’t send")
+    func jsonAndVector() async throws {
+        guard SQLServerLive.is2025Available else { return }
+        try await SQLServerLive.withScratchDatabase("bulk2025", on: .sql2025) { session, database in
+            _ = try await session.execute("CREATE TABLE dbo.t (id int NOT NULL, doc json, embedding vector(3))", in: database)
+            let connection = try await session.openConnection(database: database)
+            let loaded = try await connection.bulkLoad(
+                into: RelationalObjectRef(database: database, schema: "dbo", name: "t"),
+                columns: [SQLServerBulkColumn(name: "id", typeName: "int", isNullable: false), SQLServerBulkColumn(name: "doc", typeName: "json"),
+                          SQLServerBulkColumn(name: "embedding", typeName: "vector(3)")],
+                rows: AsyncThrowingStream { continuation in
+                    continuation.yield([["1", #"{"a":1}"#, "[1,2.5,-3]"], ["2", nil, nil]])
+                    continuation.finish()
+                }, options: SQLServerBulkLoadOptions(batchSize: nil))
+            #expect(loaded == 2)
+            let back = try await connection.query("SELECT doc, embedding FROM dbo.t ORDER BY id")
+            #expect(back.rows.first?[0] == #"{"a":1}"# && back.rows.first?[1] == "[1,2.5,-3]" && back.rows.last == [nil, nil])
+            await connection.close()
+        }
+    }
 }

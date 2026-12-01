@@ -316,4 +316,38 @@ struct SQLServerClientScriptedTests {
         #expect(try await session.query("SELECT 1", in: session.defaultDatabase).rows == [["1"]])
         await session.disconnect()
     }
+
+    @Test("A connection through an SSH tunnel reaches the server through the tunnel’s channel, and Test Connection says so: catches a stream opened to the host directly")
+    func sshTunnel() async throws {
+        let server = try await ScriptedTDSServer.start { settings in
+            settings.respond = { _ in [.rows([.init("a", "int")], [["1"]])] }
+        }
+        defer { server.stop() }
+        let targetPort = server.port
+        let behavior = SSHHarness.behavior { behavior in
+            behavior.targets = { host, port in host == "db.internal" && port == 1433 ? PGBridgeTarget(port: targetPort) : nil }
+        }
+        let started = LockedValue<[TestSSHServer]>([])
+        var connector = SQLServerConnector(appVersion: "9.9.9", sshHostKeys: RecordingHostKeyVerifier())
+        connector.readOnlyRefusal = SQLServerLive.simpleRefusal
+        connector.sshStreamOpener = { _, _, _, _ in
+            let (sshServer, stream) = TestSSHServer.start(behavior)
+            started.withLock { $0.append(sshServer) }
+            return stream
+        }
+        var profile = server.profile()
+        profile.host = "db.internal"
+        profile.port = 1433
+        profile.transport = .ssh
+        profile.ssh = SSHSettings(host: "bastion.example.com", username: "deploy")
+        var secrets = server.secrets
+        secrets.sshPassword = SSHHarness.password
+        let steps = ClientStepLog()
+        _ = try await connector.test(profile, secrets: secrets) { steps.record($0) }
+        #expect(steps.outcome(.tunneling)?.detail.hasPrefix("Signed in to bastion.example.com as deploy") == true)
+        #expect(steps.outcome(.connecting)?.detail == "Connected to db.internal:1433 without encryption.")
+        let session = try await connector.connect(profile, secrets: secrets)
+        #expect(try await session.query("SELECT a", in: session.defaultDatabase).rows == [["1"]])
+        await session.disconnect()
+    }
 }

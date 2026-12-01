@@ -32,7 +32,7 @@ struct LiveSQLServerClientTests {
                 """, in: database)
             #expect(result.columns.map(\.type.category) == [.json, .vector])
             #expect(result.rows.first?[0] == #"{"a":1}"#)
-            #expect(result.rows.first?[1] == "[1.0,2.5,-3.0]")
+            #expect(result.rows.first?[1] == "[1,2.5,-3]")
         }
     }
 
@@ -326,6 +326,11 @@ struct LiveSQLServerClientTests {
             }
             await connection.close()
             await readOnly.disconnect()
+            // The syntax layer's own check, as the app connects.
+            let real = try await SQLServerLive.connector().connect(profile, secrets: SQLServerLive.secrets)
+            await #expect(throws: DatabaseError.self) { _ = try await real.execute("DELETE FROM dbo.t", in: database) }
+            #expect(try await real.query("SELECT COUNT(*) FROM dbo.t", in: database).rows == [["1"]])
+            await real.disconnect()
         }
     }
 
