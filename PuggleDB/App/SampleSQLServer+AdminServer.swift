@@ -684,7 +684,8 @@ nonisolated enum SampleSQLServerAdmin {
                 address: "127.0.0.1", waitMS: 40, waitType: "BACKUPIO", status: "suspended", percent: 42.5, cpu: 3100, since: 240),
             row(64, login: "shop_app", app: "Pug Shop Web", host: "web-02", address: "10.0.4.22", status: "sleeping", since: 4),
         ]
-        return table(columns, rows)
+        // A made-up session never has the reading connection's own ID.
+        return table(columns, rows.filter { $0[0] != String(request.processID) || $0[26] == "1" })
     }
 
     private static func fileIO(_ request: SampleSQLServerRequest) -> [RelationalEvent] {
