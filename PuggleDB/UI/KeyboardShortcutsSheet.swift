@@ -53,6 +53,8 @@ enum KeyboardShortcutsSheet {
         ("SQL Server tables", [
             ("Run the query", "⌘↩, or Return in the filter bar"), ("Add Row / Duplicate Row", "⌘D / ⇧⌘D"), ("Submit Changes", "⇧⌘S"),
             ("Table View / Record View", "⌥⌘2 / ⌥⌘4"), ("Show or hide the Visual Query Builder", "⌘B"),
+            ("Edit a cell", "Return, double-click, or start typing"), ("Open a value in the value editor", "⌥↩"),
+            ("Move between cells / back to whole rows", "← → / Esc"), ("Delete Rows", "Delete"), ("Next page / previous page", "⌘] / ⌘["),
         ]),
         ("Redis windows", [
             ("Open the Browser on the selected database", "⌥⌘B"), ("New Workbench", "⌥⌘N"), ("Search Indexes", "⇧⌘F"),
