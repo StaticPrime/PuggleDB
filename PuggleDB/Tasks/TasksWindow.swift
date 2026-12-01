@@ -38,6 +38,8 @@ final class TasksWindowState {
     let model: TaskLibraryModel
     var selection: Set<UUID> = []
     var editingSchedule: ScheduleEditorState?
+    /// The SQL Server backup or restore task being edited (`SQLServerBackupTaskEditor`).
+    var editingSQLServerBackup: SQLServerBackupTaskEditorState?
     /// The Redis task being edited.
     var editingRedis: RedisTaskEditorState?
     /// The SQL task being edited (a SQL window's script, export, import, copy or dump).
@@ -197,6 +199,9 @@ private struct TasksView: View {
                 if state.selectedHasPostgresScript {
                     BarButton(symbol: "curlybraces", help: "Edit the script") { state.editScript() }
                 }
+                if state.selectedIsSQLServerBackup {
+                    BarButton(symbol: "slider.horizontal.3", help: "Edit the task’s database, files on the server and options") { state.editSQLServerBackupTask() }
+                }
                 if state.selectedIsRedis {
                     BarButton(symbol: "slider.horizontal.3", help: "Edit the task’s keys, connections, file and options") { state.editRedisTask() }
                 }
@@ -236,6 +241,7 @@ private struct TasksView: View {
         }
         .frame(minWidth: 760, minHeight: 420)
         .sheet(item: $state.editingSchedule) { editor in ScheduleEditor(state: editor) { state.editingSchedule = nil } }
+        .sheet(item: $state.editingSQLServerBackup) { editor in SQLServerBackupTaskEditor(state: editor) { state.editingSQLServerBackup = nil } }
         .sheet(item: $state.editingRedis) { editor in RedisTaskEditor(state: editor) { state.editingRedis = nil } }
         .sheet(item: $state.editingRelational) { editor in RelationalTaskEditor(state: editor) { state.editingRelational = nil } }
     }
@@ -286,6 +292,12 @@ private struct TasksView: View {
             Button("Run Now") { state.selection = ids; state.runSelected() }
             if ids.count == 1 {
                 Button("Schedule…") { state.selection = ids; state.editSchedule() }
+                if let id = ids.first, let task = state.model.library[id], SQLServerBackupTaskEditorState.isSQLServerBackup(task.job) {
+                    Button("Edit…") { state.selection = ids; state.editSQLServerBackupTask() }
+                }
+                if let id = ids.first, let task = state.model.library[id], SQLServerScheduleOnServerModel.canSchedule(task.job) {
+                    Button("Schedule on the Server…") { state.scheduleOnServer(task) }
+                }
                 if let id = ids.first, let task = state.model.library[id], RedisTaskEditorState.isRedis(task.job) {
                     Button("Edit…") { state.selection = ids; state.editRedisTask() }
                 }
