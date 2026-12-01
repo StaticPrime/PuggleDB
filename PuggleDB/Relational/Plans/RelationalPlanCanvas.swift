@@ -155,6 +155,29 @@ final class RelationalPlanCanvas: NSView, NSViewToolTipOwner, RelationalPlanDiag
 
     private var selectionShown: Int? { document.selectedNodeID }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        DispatchQueue.main.async { [weak self] in self?.settle() }
+    }
+
+    /// Once the diagram is in a window: a plan wider than the view is zoomed out to fit its width the first time it
+    /// shows (no further than 70%, so it stays readable), and the chosen operator is scrolled into view.
+    private func settle() {
+        guard let scroll = enclosingScrollView, let layout else { return }
+        if !document.hasFitted {
+            document.hasFitted = true
+            let fit = scroll.contentSize.width / max(layout.size.width, 1)
+            if fit < 1, document.zoom == 1 {
+                document.zoom = max(fit, 0.7)
+                scroll.magnification = document.zoom
+            }
+        }
+        if let id = document.selectedNodeID, let node = layout.node(id) {
+            scrollToVisible(node.frame.insetBy(dx: -24, dy: -24))
+        }
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         symbols = [:]
@@ -237,8 +260,8 @@ final class RelationalPlanCanvas: NSView, NSViewToolTipOwner, RelationalPlanDiag
             let shape = NSBezierPath(roundedRect: highlight, xRadius: 9, yRadius: 9)
             Theme.accentNS.withAlphaComponent(focused ? 0.2 : 0.12).setFill()
             shape.fill()
-            Theme.accentNS.withAlphaComponent(focused ? 0.9 : 0.55).setStroke()
-            shape.lineWidth = focused ? 2 : 1.25
+            Theme.accentNS.withAlphaComponent(focused ? 1 : 0.8).setStroke()
+            shape.lineWidth = focused ? 2.25 : 1.75
             shape.stroke()
         }
         let tile = NSBezierPath(roundedRect: place.iconFrame, xRadius: 10, yRadius: 10)
@@ -264,12 +287,10 @@ final class RelationalPlanCanvas: NSView, NSViewToolTipOwner, RelationalPlanDiag
             }
         }
         var y = place.iconFrame.maxY + 5
-        for line in lines(of: place.id) {
-            if !line.text.isEmpty {
-                let attributes: [NSAttributedString.Key: Any] = [.font: line.font, .foregroundColor: line.color, .paragraphStyle: Self.centered]
-                (line.text as NSString).draw(with: CGRect(x: place.frame.minX, y: y, width: place.frame.width, height: RelationalPlanLayout.lineHeight),
-                                             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes)
-            }
+        for line in lines(of: place.id) where !line.text.isEmpty {
+            let attributes: [NSAttributedString.Key: Any] = [.font: line.font, .foregroundColor: line.color, .paragraphStyle: Self.centered]
+            (line.text as NSString).draw(with: CGRect(x: place.frame.minX, y: y, width: place.frame.width, height: RelationalPlanLayout.lineHeight),
+                                         options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes)
             y += RelationalPlanLayout.lineHeight
         }
         if let live = document.live, !isStatement {
@@ -316,7 +337,8 @@ final class RelationalPlanCanvas: NSView, NSViewToolTipOwner, RelationalPlanDiag
         ]
         if document.isActual {
             let live = document.live?.operators[id]
-            lines.append(Line(text: RelationalPlanNodeText.time(node, live: live) ?? "", font: regular, color: Theme.textSecondaryNS))
+            let time = document.live != nil && (live == nil || live?.state == .notStarted) ? "Not started" : RelationalPlanNodeText.time(node, live: live)
+            lines.append(Line(text: time ?? "", font: regular, color: document.live != nil && time == "Not started" ? Theme.textTertiaryNS : Theme.textSecondaryNS))
             let misestimated = live == nil && RelationalPlanNodeText.isMisestimated(node)
             lines.append(Line(text: RelationalPlanNodeText.actualOfEstimated(node, live: live) ?? "", font: regular,
                               color: misestimated ? Self.warningNS : Theme.textSecondaryNS))

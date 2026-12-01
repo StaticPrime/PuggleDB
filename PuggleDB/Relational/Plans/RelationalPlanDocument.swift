@@ -75,6 +75,8 @@ final class RelationalPlanDocument {
     var fileURL: URL?
     /// The diagram's magnification.
     var zoom: CGFloat = 1
+    /// The diagram has zoomed to fit the plan once, the first time it showed.
+    @ObservationIgnored var hasFitted = false
     /// When compared: each operator's region (node ID → group), which the diagram colors.
     var matchGroups: [Int: Int] = [:]
     /// The plan as the server sent it, laid out for reading, once asked for (`prepareSource`).

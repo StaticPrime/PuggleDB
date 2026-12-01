@@ -209,7 +209,7 @@ struct RelationalPlanProperties: View {
             Text(line.property.name)
                 .font(.db(11.5))
                 .foregroundStyle(Theme.textSecondary)
-                .frame(minWidth: 80, maxWidth: 150, alignment: .leading)
+                .frame(minWidth: 90, maxWidth: 165, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
             Text(line.property.value)
                 .font(.code(11))
