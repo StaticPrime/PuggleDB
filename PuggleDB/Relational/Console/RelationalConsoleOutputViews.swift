@@ -56,8 +56,7 @@ private struct RelationalConsoleMessagesText: NSViewRepresentable {
         }
         storage.endEditing()
         coordinator.shown = ids
-        // Scrolling to a range lays the text out first, which scrolling to the end doesn't.
-        if wasAtEnd || coordinator.shown.count <= 1 { textView.scrollRangeToVisible(NSRange(location: storage.length, length: 0)) }
+        if wasAtEnd || coordinator.shown.count <= 1 { textView.scrollToLastLine() }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -125,10 +124,18 @@ private struct RelationalConsoleTextOutput: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
+        let scroll = NSScrollView()
         scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
-        guard let textView = scroll.documentView as? NSTextView else { return scroll }
+        scroll.drawsBackground = true
+        scroll.backgroundColor = Theme.surfaceNS
+        // TextKit 1: TextKit 2 draws a text view wider than its scroll view shifted sideways, cutting off the lines' starts.
+        let textView = NSTextView(usingTextLayoutManager: false)
+        textView.autoresizingMask = [.width]
+        textView.minSize = .zero
+        textView.isVerticallyResizable = true
+        scroll.documentView = textView
         textView.isEditable = false
         textView.isSelectable = true
         textView.isRichText = false
@@ -150,11 +157,27 @@ private struct RelationalConsoleTextOutput: NSViewRepresentable {
         context.coordinator.revision = revision
         let wasAtEnd = scroll.documentVisibleRect.maxY >= textView.bounds.maxY - 24
         textView.string = text()
-        if wasAtEnd { textView.scrollRangeToVisible(NSRange(location: (textView.string as NSString).length, length: 0)) }
+        if wasAtEnd { textView.scrollToLastLine() }
     }
 
     final class Coordinator {
         var revision = -1
+    }
+}
+
+private extension NSTextView {
+    /// Scrolls down to the last line on the next turn, once the view has its new size, staying as far across as it was:
+    /// scrolling to a range lays the text out first (which scrolling to the end doesn't), but follows a long line sideways.
+    func scrollToLastLine() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let scroll = enclosingScrollView else { return }
+            let clip = scroll.contentView
+            let across = clip.bounds.origin.x
+            scrollRangeToVisible(NSRange(location: (string as NSString).length, length: 0))
+            guard clip.bounds.origin.x != across else { return }
+            clip.scroll(to: NSPoint(x: across, y: clip.bounds.origin.y))
+            scroll.reflectScrolledClipView(clip)
+        }
     }
 }
 
