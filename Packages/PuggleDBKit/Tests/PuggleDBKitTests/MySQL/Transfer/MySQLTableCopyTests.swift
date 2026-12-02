@@ -211,6 +211,21 @@ struct MySQLTableCopyTests {
         #expect(Self.changes(target).isEmpty)
     }
 
+    @Test("Spatial values read as their own bytes are written as bytes, BIT values as bits and the rest as their own type, through MySQL’s INSERT writer: catches a geometry’s bytes passed to ST_GeomFromText as WKT")
+    func writtenTypes() {
+        func column(_ dataType: String, _ columnType: String) -> MySQLTableCopyRunner.Column {
+            MySQLTableCopyRunner.Column(name: "c", dataType: dataType, columnType: columnType, isNullable: true, isGenerated: false, isAutoIncrement: false, collation: nil)
+        }
+        let point = column("point", "point")
+        let types = [point, column("bit", "bit(10)"), column("decimal", "decimal(10,2)")].map { MySQLTableCopyRunner.writtenType($0, readFrom: $0) }
+        #expect(types == [RelationalColumnType(name: "longblob", category: .binary), RelationalColumnType(name: "bit(10)", category: .bitString),
+                          RelationalColumnType(name: "decimal(10,2)", category: .decimal)])
+        let columns = types.map { RelationalColumn(name: "c", type: $0) }
+        let statement = MySQLDialect(server: nil).insertStatements(into: MySQLTransferTest.orders, columns: columns, rows: [["0xE6100000010100000000", "101", "1.50"]],
+                                                                   rowsPerStatement: 1)
+        #expect(statement.first?.hasSuffix("(0xE6100000010100000000, b'101', 1.50);") == true)
+    }
+
     @Test("Without the bulk load, rows go in as INSERT statements: catches LOAD DATA used when the copy was asked not to")
     func insertsWhenAsked() async throws {
         var targetServer = Server()

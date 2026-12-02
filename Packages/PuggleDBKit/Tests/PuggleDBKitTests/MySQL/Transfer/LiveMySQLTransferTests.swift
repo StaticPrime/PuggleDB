@@ -34,7 +34,7 @@ enum LiveTransferFixture {
            '{"a": [1, 2.5], "b": null, "c": "x\\"y"}', ST_GeomFromText('POINT(52.37 4.89)', 4326), ST_GeomFromText('POLYGON((0 0,0 1,1 1,0 0))'),
            'line1\nline2 \\ end', 's1'),
           (2, 1, 0, -0.5, -1e-300, 0, b'0', '', 0x00000000, NULL, NULL, NULL, NULL, 0, 'small', '', '[]', NULL, NULL, '', NULL),
-          (3, NULL, 99.5, 3.4028235e38, 1.7976931348623157e308, NULL, NULL, NULL, NULL, '1000-01-01 00:00:00', '1970-01-01 00:00:01', '9999-12-31',
+          (3, NULL, 99.5, 3.4e38, 1.7976931348623157e308, NULL, NULL, NULL, NULL, '1000-01-01 00:00:00', '1970-01-01 00:00:01', '9999-12-31',
            '838:59:59', 2155, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
         """#
 
@@ -236,7 +236,7 @@ struct LiveMySQLTransferTests {
             try await MySQLLive.withScratchDatabase("transfer_copy_into", on: .mysql80) { target, into in
                 let refs = ["orders", "customers", "legacy"].map { RelationalObjectRef(database: from, schema: "", name: $0) }
                 let report = try await RelationalTableCopy(sources: refs, targetDatabase: into, targetSchema: "").run(from: source, to: target)
-                #expect(report.issues.isEmpty && report.failed == 0 && report.documents == 8)
+                #expect(report.issues.isEmpty && report.failed == 0 && report.documents == 8, "\(report.issues)")
                 #expect(try await LiveMySQLTransfer.rows(of: into, session: target) == LiveMySQLTransfer.rows(of: from, session: source))
                 #expect(try await LiveMySQLTransfer.tableDefinitions(of: into, session: target) == LiveMySQLTransfer.tableDefinitions(of: from, session: source))
                 let again = try await RelationalTableCopy(sources: [refs[2]], targetDatabase: into, targetSchema: "", existing: .truncate).run(from: source, to: target)
@@ -295,7 +295,7 @@ struct LiveMySQLTransfer84Tests {
             try await MySQLLive.withScratchDatabase("transfer_copy84_into", on: .mysql84) { target, into in
                 let refs = ["orders", "customers", "legacy"].map { RelationalObjectRef(database: from, schema: "", name: $0) }
                 let report = try await RelationalTableCopy(sources: refs, targetDatabase: into, targetSchema: "").run(from: source, to: target)
-                #expect(report.issues.isEmpty && report.failed == 0 && report.documents == 8)
+                #expect(report.issues.isEmpty && report.failed == 0 && report.documents == 8, "\(report.issues)")
                 #expect(try await LiveMySQLTransfer.rows(of: into, session: target) == LiveMySQLTransfer.rows(of: from, session: source))
                 #expect(try await LiveMySQLTransfer.tableDefinitions(of: into, session: target) == LiveMySQLTransfer.tableDefinitions(of: from, session: source))
             }

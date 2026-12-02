@@ -398,7 +398,7 @@ struct MySQLTableCopyRunner {
                                    writing: any RelationalConnection) async throws -> (rows: Int, wasStopped: Bool) {
         let select = "SELECT " + pairs.map { Self.readExpression($0.read) }.joined(separator: ", ") + " FROM " + MySQLTransferSQL.qualifiedName(item.source)
         let columns = pairs.enumerated().map { index, pair in
-            RelationalColumnInfo(name: pair.written.name, position: index + 1, type: RelationalColumnType(name: pair.written.columnType, category: Self.category(pair.read.dataType)),
+            RelationalColumnInfo(name: pair.written.name, position: index + 1, type: Self.writtenType(pair.written, readFrom: pair.read),
                                  isNullable: pair.written.isNullable, identity: pair.written.isAutoIncrement ? .byDefault : .none)
         }
         let loader = MySQLBulkLoader(anyDialect: target.dialect,
@@ -471,6 +471,14 @@ struct MySQLTableCopyRunner {
         case "float": return "CAST(\(name) + 0e0 AS CHAR)"
         default: return "CAST(\(name) AS CHAR)"
         }
+    }
+
+    /// The type a column’s values are written as: its own, except that a spatial value read as its own bytes is written
+    /// as bytes (`0x…`, or `UNHEX` in LOAD DATA), which the server takes as the geometry it is, SRID and axis order
+    /// included; as WKT it would go through `ST_GeomFromText`.
+    static func writtenType(_ written: Column, readFrom read: Column) -> RelationalColumnType {
+        if MySQLDumpData.spatialTypes.contains(read.dataType) { return RelationalColumnType(name: "longblob", category: .binary) }
+        return RelationalColumnType(name: written.columnType, category: category(read.dataType))
     }
 
     /// How a column’s values behave, from its type, for the bulk load: bytes (and spatial values, read as bytes), bit
