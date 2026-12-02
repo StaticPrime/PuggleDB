@@ -22,7 +22,8 @@ enum MySQLQueryCodePrograms {
             notes.add("The connection’s init statements aren’t run here: run them after connecting if the statement needs them.")
         }
         if input.usesAmazonRDSBundle, input.verification == .authority || input.verification == .identity {
-            notes.add("\(MySQLQueryCode.amazonRDSBundleFile) is Amazon RDS’s CA certificate bundle: download it from \(MySQLQueryCode.amazonRDSBundleURL).")
+            notes.add("Keep Amazon RDS’s CA certificate bundle, \(MySQLQueryCode.amazonRDSBundleFile), beside this program: AWS publishes it at "
+                + "\(MySQLQueryCode.amazonRDSBundleURL) for every commercial region.")
         }
         if case .awsIAM = input.authentication, input.verification == .none {
             notes.add("An IAM sign-in token is sent as the password in clear, so the server takes it only over TLS: turn TLS on.")
@@ -52,11 +53,13 @@ enum MySQLQueryCodePrograms {
         let hasValues = !input.values.isEmpty
         // PyMySQL formats the statement with % when it has parameters: %s marks each, and other % are doubled.
         let sql = hasValues ? input.sql(marking: { _ in "%s" }, escapingPercent: true) : input.sql
-        var imports = ["import os"]
+        var imports: [String] = []
+        if input.authentication.usesPassword { imports.append("import os") }
         if input.verification != .none { imports.append("import ssl") }
-        if case .secretsManager = input.authentication { imports = ["import json"] + imports }
-        var lines = imports.sorted() + ["", "import pymysql"]
-        if input.authentication.usesAWS { lines.append("import boto3") }
+        if case .secretsManager = input.authentication { imports.append("import json") }
+        var external = ["import pymysql"]
+        if input.authentication.usesAWS { external.append("import boto3") }
+        var lines = imports.sorted() + (imports.isEmpty ? [] : [""]) + external.sorted()
         lines += ["", "QUERY = " + pythonQuery(sql)]
         if hasValues { lines.append("PARAMETERS = (" + input.values.map { $0.map(PythonQueryCode.string) ?? "None" }.joined(separator: ", ") + (input.values.count == 1 ? ",)" : ")")) }
         lines += ["", "HOST = " + PythonQueryCode.string(input.host), "PORT = \(input.port)", ""]
@@ -255,9 +258,8 @@ enum MySQLQueryCodePrograms {
         case .identity where input.caFile == nil:
             lines.append("\tsettings.TLSConfig = \"true\"")
         case .identity, .authority:
-            lines.append("\tpool := x509.NewCertPool()")
             if let caFile = input.caFile {
-                lines += ["\tpem, err := os.ReadFile(" + GoQueryCode.string(caFile) + ")", "\tcheck(err)",
+                lines += ["\tpool := x509.NewCertPool()", "\tpem, err := os.ReadFile(" + GoQueryCode.string(caFile) + ")", "\tcheck(err)",
                           "\tif !pool.AppendCertsFromPEM(pem) {", "\t\tcheck(fmt.Errorf(\"no certificates in %s\", " + GoQueryCode.string(caFile) + "))", "\t}"]
             } else {
                 lines += ["\tpool, err := x509.SystemCertPool()", "\tcheck(err)"]
@@ -615,8 +617,16 @@ enum MySQLQueryCodePrograms {
         case .none:
             break
         case .encrypt:
-            notes.add("PDO turns TLS on by naming a CA file, so this program names one and doesn’t check the server’s certificate.")
-            options += ["    PDO::MYSQL_ATTR_SSL_CA => " + PHPQueryCode.string(input.caFile ?? "ca.pem") + ",", "    PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT => false,"]
+            // mysqlnd turns TLS on when it’s given a TLS setting: the CA file when there is one, else the default cipher list.
+            if let caFile = input.caFile {
+                options.append("    PDO::MYSQL_ATTR_SSL_CA => " + PHPQueryCode.string(caFile) + ",")
+            } else {
+                options.append("    PDO::MYSQL_ATTR_SSL_CIPHER => 'DEFAULT',")
+            }
+            options.append("    PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT => false,")
+            if input.tlsMode == .preferred {
+                notes.add("PDO has no preferred TLS mode, so this program uses TLS without checking the server’s certificate.")
+            }
         case .authority, .identity:
             if input.verification == .authority {
                 notes.add("PDO checks the server’s name whenever it checks its certificate, so this program does both (VERIFY_IDENTITY rather than VERIFY_CA).")
@@ -743,9 +753,11 @@ enum MySQLQueryCodePrograms {
                 + "signs in as \(user) with a password from \(MySQLQueryCode.passwordVariable) instead.")
             authentication = .password(user: user)
         }
-        var packages = ["https://github.com/vapor/mysql-nio.git"]
-        if case .secretsManager = authentication { packages.append("https://github.com/awslabs/aws-sdk-swift.git (AWSSecretsManager)") }
-        var lines = ["// Package.swift: " + packages.joined(separator: " and ") + ".", "import Foundation", "import MySQLNIO", "import NIOPosix"]
+        var lines = ["// Package.swift: mysql-nio (https://github.com/vapor/mysql-nio.git), with swift-nio’s NIOPosix and swift-nio-ssl’s NIOSSL."]
+        if case .secretsManager = authentication {
+            lines.append("// And the AWS SDK for Swift (https://github.com/awslabs/aws-sdk-swift.git) for its AWSSecretsManager library.")
+        }
+        lines += ["import Foundation", "import MySQLNIO", "import NIOPosix"]
         if input.verification != .none { lines.append("import NIOSSL") }
         if case .secretsManager = authentication { lines.append("import AWSSecretsManager") }
         lines += ["", "let query = " + swiftQuery(input.sql), ""]
