@@ -134,11 +134,14 @@ struct LiveAuroraStandInEndToEndTests {
                 await connection.close()
                 await session.disconnect()
                 try await Task.sleep(for: .seconds(1.2))
+                // Only the writer endpoint's first connection after the failover is stale, so the write goes on that one (the
+                // session's first, back in its pool once the topology was read).
                 let stale = try await Self.connect(harness, host: writer, authentication: .password(user: MySQLLive.user))
                 #expect(await stale.aurora?.serverID == "puggledb-test-instance-1" && stale.server.innoDBReadOnly)
-                await #expect { try await stale.execute("INSERT INTO pugs VALUES (3)", in: database) } throws: { error in
-                    Self.isReadOnly(error) && AuroraFailover.shouldReconnect(after: error, expectingWriter: true)
-                }
+                let first = try await stale.openConnection(database: "")
+                await #expect { try await first.execute("INSERT INTO `\(database)`.pugs VALUES (3)", parameters: [], options: RelationalExecuteOptions()) }
+                    throws: { error in Self.isReadOnly(error) && AuroraFailover.shouldReconnect(after: error, expectingWriter: true) }
+                await first.close()
                 await stale.disconnect()
                 let fresh = try await Self.connect(harness, host: writer, authentication: .password(user: MySQLLive.user))
                 #expect(await fresh.aurora?.serverID == "puggledb-test-instance-2" && !fresh.server.innoDBReadOnly)
