@@ -22,13 +22,15 @@ extension SelfTest {
         await checkAuroraExplorer(controller: controller, connection: connection)
         guard let model = await checkAuroraView(controller: controller, connection: connection, cluster: cluster, window: window) else { return }
         await checkAuroraConsoleQuery(workspace: workspace, connection: connection)
-        let made = await checkAuroraTableEdit(workspace: workspace, connection: connection, table: table)
+        let made = await checkAuroraTableEdit(workspace: workspace, connection: connection, cluster: cluster, table: table)
         await checkAuroraFailover(controller: controller, connection: connection, model: model, window: window)
-        if made {
-            // The table is dropped on the new writer, as everything after the failover goes there.
-            _ = try? await connection.session?.withConnection(to: "pugshop") { try await $0.execute("DROP TABLE IF EXISTS `\(table)`") }
-        }
         await checkAuroraIAMSetup(controller: controller, connection: connection, window: window, user: "puggledb_t_iam_" + stamp)
+        // What the IAM user may not do (drop the table, a user) is done as the master user, on the new writer.
+        if let master = await masterSession(for: cluster) {
+            if made { _ = try? await master.withConnection(to: "pugshop") { try await $0.execute("DROP TABLE IF EXISTS `\(table)`") } }
+            _ = try? await master.withConnection(to: "") { try await $0.execute("DROP USER IF EXISTS `puggledb_t_iam_\(stamp)`@`%`") }
+            await master.disconnect()
+        }
         await checkAuroraWakeUps(app: app, controller: controller, connection: connection, cluster: cluster, window: window)
         await checkAuroraReader(app: app, window: window, cluster: cluster, stamp: stamp)
     }
@@ -105,14 +107,22 @@ extension SelfTest {
     // MARK: A table edit
 
     /// Makes a scratch table, edits a row in its table tab and saves it; true when the table was made (to drop it).
-    private static func checkAuroraTableEdit(workspace: RelationalWorkspaceModel, connection: RelationalOpenConnection, table: String) async -> Bool {
+    private static func checkAuroraTableEdit(workspace: RelationalWorkspaceModel, connection: RelationalOpenConnection, cluster: AuroraCluster,
+                                             table: String) async -> Bool {
         guard let session = connection.session else { return false }
+        // The IAM user may change rows but not make tables: the master user makes it.
+        guard let master = await masterSession(for: cluster) else {
+            check("aurora workflow: the master user signs in to make a scratch table (-DBMySQLPassword)", false)
+            return false
+        }
         do {
-            _ = try await session.withConnection(to: "pugshop") { connection in
+            _ = try await master.withConnection(to: "pugshop") { connection in
                 _ = try await connection.execute("CREATE TABLE `\(table)` (id INT PRIMARY KEY, name VARCHAR(40) NOT NULL)")
                 return try await connection.execute("INSERT INTO `\(table)` VALUES (1, 'Biscuit'), (2, 'Waffles')")
             }
+            await master.disconnect()
         } catch {
+            await master.disconnect()
             check("aurora workflow: a scratch table is made on Aurora’s writer", false, OpenConnection.message(error))
             return false
         }
@@ -239,7 +249,6 @@ extension SelfTest {
         check("aurora workflow: applying where the server has no IAM sign-in says to turn on IAM database authentication",
               model.applyError?.contains("Turn on IAM database authentication") == true && model.applied == nil,
               model.applyError ?? model.applied ?? "nothing")
-        _ = try? await connection.session?.withConnection(to: "") { try await $0.execute("DROP USER IF EXISTS `\(user)`@`%`") }
     }
 
     // MARK: Pauses and wake-ups
@@ -267,6 +276,8 @@ extension SelfTest {
         }
         var testWaking = ""
         if let editor {
+            // The secret access key comes from the keychain a moment after the editor opens.
+            _ = await waitFor(10) { !editor.draft.awsSecretAccessKey.isEmpty }
             editor.test()
             let clock = ContinuousClock()
             let deadline = clock.now + .seconds(60)
@@ -298,27 +309,39 @@ extension SelfTest {
         check("aurora workflow: connecting while the cluster is paused shows the wake-up in the explorer and the badge, then connects",
               row.hasPrefix("Waking up (") && badge && connection.session != nil, row.isEmpty ? "\(connection.state)" : row)
 
-        // A console's first run while it's paused again: the window says it's waking the database up for it.
+        // A console's first run while it's paused again (the window's pooled connections close after 2 seconds idle).
+        // Something else in the window may wake it first (the explorer reading as it shows): then it's tried once more.
         _ = await waitFor(20) { controller.mySQL.auroraInstance(of: connection) != nil }
-        try? await Task.sleep(for: .seconds(pause + 3))
-        let console = workspace.openConsole(in: connection, database: "pugshop", script: "SELECT 1;")
         var noticed = ""
         var badged = false
-        let opening = Task { await console.readyConnection() }
-        let consoleDeadline = ContinuousClock.now + .seconds(60)
-        while console.connectionState == .connecting, ContinuousClock.now < consoleDeadline {
-            if let notice = workspace.notices[connection.id], notice.style == .progress, notice.text.hasPrefix("Aurora is waking the database up") {
-                noticed = notice.text
+        var heardWait = false
+        var took = Duration.zero
+        var console: RelationalConsoleModel?
+        for _ in 1...2 where noticed.isEmpty {
+            if let earlier = console { workspace.closeTabs { $0.console === earlier } }
+            try? await Task.sleep(for: .seconds(pause + 3))
+            let opened = workspace.openConsole(in: connection, database: "pugshop", script: "SELECT 1;")
+            console = opened
+            let started = ContinuousClock.now
+            let opening = Task { await opened.readyConnection() }
+            while opened.connectionState == .connecting, started.duration(to: .now) < .seconds(60) {
+                if let notice = workspace.notices[connection.id], notice.style == .progress, notice.text.hasPrefix("Aurora is waking the database up") {
+                    noticed = notice.text
+                }
+                if controller.mySQL.isWakingUp(connection), controller.showsAuroraBadge { badged = true }
+                if controller.mySQL.follower.isWakingUp(connection) { heardWait = true }
+                try? await Task.sleep(for: .milliseconds(100))
             }
-            if controller.mySQL.isWakingUp(connection), controller.showsAuroraBadge { badged = true }
-            try? await Task.sleep(for: .milliseconds(100))
+            _ = await opening.value
+            took = started.duration(to: .now)
         }
-        _ = await opening.value
         check("aurora workflow: a console’s first run while the cluster is paused shows the wake-up over the tabs and in the badge",
-              !noticed.isEmpty && badged && console.connectionState == .ready, noticed.isEmpty ? "\(console.connectionState)" : noticed)
+              !noticed.isEmpty && badged && console?.connectionState == .ready,
+              "\(String(describing: console?.connectionState)); notice: \(noticed.isEmpty ? "none" : noticed); badge: \(badged); heard a wait: \(heardWait); "
+                  + "the connection took \(took)")
         check("aurora workflow: the wake-up’s notice goes once the console is connected", workspace.notices[connection.id] == nil,
               workspace.notices[connection.id]?.text ?? "")
-        workspace.closeTabs { $0.console === console }
+        if let console { workspace.closeTabs { $0.console === console } }
     }
 
     // MARK: The reader endpoint
@@ -408,6 +431,16 @@ extension SelfTest {
     }
 
     // MARK: Helpers
+
+    /// A session as the cluster's master user (the stand-in's writer endpoint, with `-DBMySQLPassword`), for what the
+    /// workflow's IAM user may not do: making and dropping its scratch table.
+    private static func masterSession(for cluster: AuroraCluster) async -> (any MySQLSession)? {
+        guard let password = DebugLaunchOptions.rawArgument("DBMySQLPassword"), let ca = DebugLaunchOptions.auroraTestCA else { return nil }
+        let profile = MySQLProfile(name: "Self-Test Aurora Master", kind: .auroraMySQL, host: cluster.endpoint,
+                                   authentication: .password(user: cluster.masterUsername), tlsMode: .verifyIdentity, certificateAuthorities: .custom(ca),
+                                   aws: MySQLAWSSettings(region: "us-east-1", clusterIdentifier: cluster.identifier, endpoint: .writer))
+        return try? await AppModel.liveMySQLConnector().connect(profile, secrets: ConnectionSecrets(password: password))
+    }
 
     /// Answers a confirm-by-typing alert over the window: types `name` into its field and clicks its action button.
     static func answerTypedConfirmation(on window: NSWindow, typing name: String) async -> Bool {
