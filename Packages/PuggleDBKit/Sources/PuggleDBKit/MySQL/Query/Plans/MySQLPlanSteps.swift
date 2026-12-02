@@ -203,15 +203,16 @@ enum MySQLPlanSteps {
         if name.hasPrefix("filter") { return "filter" }
         if name.hasPrefix("sort") || name.hasPrefix("order") { return "sort" }
         if name.hasPrefix("limit") { return "limit" }
+        if name.hasPrefix("remove duplicate") || name.hasPrefix("duplicates removal") { return "removeDuplicates" }
         if name.contains("using temporary table") { return "temporaryAggregate" }
         if name.hasPrefix("window") { return "window" }
         if name.contains("aggregate") || name.hasPrefix("group") { return "aggregate" }
         if name.hasPrefix("materialize") || name.hasPrefix("temporary table") || name.hasPrefix("buffer result") { return "materialize" }
         if name.hasPrefix("stream") { return "stream" }
         if name.hasPrefix("zero") || name.hasPrefix("no matching") || name.hasPrefix("impossible") { return "zeroRows" }
-        if name.hasPrefix("rows fetched before execution") || name.hasPrefix("constant row") || name.hasPrefix("no tables") { return "constantRow" }
+        if name.hasPrefix("rows fetched before execution") || name.hasPrefix("constant row") || name.hasPrefix("no tables")
+            || name.hasPrefix("select tables optimized away") { return "constantRow" }
         if name.hasPrefix("union") || name.hasPrefix("append") || name.hasPrefix("intersect") || name.hasPrefix("except") { return "union" }
-        if name.hasPrefix("remove duplicate") || name.hasPrefix("duplicates removal") { return "removeDuplicates" }
         if name.hasPrefix("update") { return "update" }
         if name.hasPrefix("delete") { return "delete" }
         if name.hasPrefix("insert") || name.hasPrefix("replace") { return "insert" }
@@ -311,13 +312,15 @@ enum MySQLPlanSteps {
             + "it joins (range checked for each record).")
     }
 
-    /// The warnings a step earns from its operation and the table it reads: a full table scan, a filesort, a temporary
-    /// table, or a join without a condition.
-    static func warnings(for step: Step) -> [RelationalPlanWarning] {
+    /// The warnings a step earns from its operation and the table it reads: a full table scan (not of a table an input
+    /// materializes), a filesort, a temporary table, or a join without a condition.
+    static func warnings(for step: Step, children: [RelationalPlanNode] = []) -> [RelationalPlanWarning] {
         let symbol = symbol(step.operation, object: step.object)
         let operation = step.operation.lowercased()
         var warnings: [RelationalPlanWarning] = []
-        if symbol == "tableScan", let object = step.object, isBaseTable(object) { warnings.append(fullScanWarning(object)) }
+        if symbol == "tableScan", let object = step.object, isBaseTable(object), !children.contains(where: { $0.symbol == "materialize" }) {
+            warnings.append(fullScanWarning(object))
+        }
         if symbol == "sort", operation.hasPrefix("sort") { warnings.append(filesortWarning) }
         if symbol == "temporaryAggregate" || (symbol == "materialize" && !operation.hasPrefix("buffer")) { warnings.append(temporaryTableWarning) }
         if symbol == "hashJoin", step.details.contains(where: { $0.name == "Condition" && $0.value == "no condition" }) {

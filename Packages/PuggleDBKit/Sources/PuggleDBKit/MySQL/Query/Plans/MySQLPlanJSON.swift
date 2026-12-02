@@ -259,7 +259,8 @@ enum MySQLPlanJSON {
         var warnings: [RelationalPlanWarning] = []
         let possibleKeys = info.planMember("possible_keys")?.planItems.compactMap(\.columnText) ?? []
         let isWrite = ["update", "delete", "insert", "replace"].contains { info.planMember($0)?.planBool ?? false }
-        if access == "ALL", MySQLPlanSteps.isBaseTable(name), !(info.planMember("insert")?.planBool ?? false) {
+        let isDerived = info.planMember("materialized_from_subquery") != nil
+        if access == "ALL", MySQLPlanSteps.isBaseTable(name), !isDerived, !(info.planMember("insert")?.planBool ?? false) {
             warnings.append(MySQLPlanSteps.fullScanWarning(name ?? "", possibleKeys: possibleKeys))
         }
         if let buffer = info.planMember("using_join_buffer")?.columnText { warnings.append(MySQLPlanSteps.joinBufferWarning(name ?? "", method: buffer.lowercased())) }

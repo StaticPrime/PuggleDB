@@ -170,6 +170,6 @@ enum MySQLPlanTree {
                                   properties: properties, estimatedRows: line.rows, estimatedCost: line.cost,
                                   actualRows: isActual ? (line.actualRows ?? (line.neverExecuted ? 0 : nil)) : nil,
                                   actualExecutions: isActual ? (line.loops ?? (line.neverExecuted ? 0 : nil)) : nil, actualTimeMs: actualTime,
-                                  warnings: MySQLPlanSteps.warnings(for: step), children: children)
+                                  warnings: MySQLPlanSteps.warnings(for: step, children: children), children: children)
     }
 }

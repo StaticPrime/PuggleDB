@@ -79,8 +79,10 @@ enum MySQLPlanJSONV2 {
             }.reduce(0, +)
             actualTime = max(last * max(loops ?? 1, 1) - inputs, 0)
         }
-        var warnings = MySQLPlanSteps.warnings(for: MySQLPlanSteps.Step(operation: step.operation, object: object, index: index, details: step.details))
-        if text("access_type") == "table", MySQLPlanSteps.isBaseTable(object), !warnings.contains(where: { $0.kind == MySQLPlanSteps.WarningKind.fullTableScan }) {
+        var warnings = MySQLPlanSteps.warnings(for: MySQLPlanSteps.Step(operation: step.operation, object: object, index: index, details: step.details),
+                                               children: children)
+        if text("access_type") == "table", MySQLPlanSteps.isBaseTable(object), !children.contains(where: { $0.symbol == "materialize" }),
+           !warnings.contains(where: { $0.kind == MySQLPlanSteps.WarningKind.fullTableScan }) {
             warnings.append(MySQLPlanSteps.fullScanWarning(object ?? ""))
         }
         let properties = [RelationalPlanProperty(name: "Step", value: words)]
