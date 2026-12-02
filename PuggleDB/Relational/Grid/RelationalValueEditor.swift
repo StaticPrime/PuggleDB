@@ -315,25 +315,31 @@ private struct RelationalValueChoices: View {
     let choices: [String]
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(state.choosesSeveral ? "Members" : "Value").font(.db(12)).foregroundStyle(Theme.textSecondary)
+        Group {
             if state.choosesSeveral {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), alignment: .leading)], alignment: .leading, spacing: 4) {
-                    ForEach(choices, id: \.self) { member in
-                        Toggle(member, isOn: Binding(get: { !state.isNull && state.pickedMembers.contains(member) }, set: { state.pick(member, on: $0) }))
-                            .toggleStyle(.checkbox)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Members").font(.db(12)).foregroundStyle(Theme.textSecondary)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3), alignment: .leading, spacing: 4) {
+                        ForEach(choices, id: \.self) { member in
+                            Toggle(member, isOn: Binding(get: { !state.isNull && state.pickedMembers.contains(member) }, set: { state.pick(member, on: $0) }))
+                                .toggleStyle(.checkbox)
+                        }
                     }
                 }
             } else {
-                Picker("Value", selection: Binding(get: { state.isNull || !choices.contains(state.text) ? "" : state.text }, set: { state.pick($0) })) {
-                    if state.isNull || !choices.contains(state.text) { Text("Choose…").tag("") }
-                    ForEach(choices, id: \.self) { label in Text(label).tag(label) }
+                HStack(spacing: 10) {
+                    Text("Value").font(.db(12)).foregroundStyle(Theme.textSecondary)
+                    Picker("Value", selection: Binding(get: { state.isNull || !choices.contains(state.text) ? "" : state.text }, set: { state.pick($0) })) {
+                        if state.isNull || !choices.contains(state.text) { Text("Choose…").tag("") }
+                        ForEach(choices, id: \.self) { label in Text(label).tag(label) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    Spacer()
                 }
-                .labelsHidden()
-                .fixedSize()
-                Spacer()
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
     }

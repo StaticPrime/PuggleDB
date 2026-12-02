@@ -329,6 +329,8 @@ nonisolated enum MySQLConsoleOptions {
     static func merged(_ options: [RelationalSessionOption], inEffect: [String: RelationalSessionOption.Value]) -> (MySQLSessionOptions, Bool) {
         var byID = Dictionary(options.map { ($0.id, $0.value) }, uniquingKeysWith: { _, last in last })
         for (id, value) in inEffect { byID[id] = value }
+        // A time limit of 0 is no limit at all.
+        if byID[maxExecutionTime] == .number(0) { byID[maxExecutionTime] = nil }
         let merged = byID.map { RelationalSessionOption(id: $0.key, value: $0.value) }
         return (sessionOptions(from: merged), fetchesWarnings(in: merged))
     }

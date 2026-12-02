@@ -199,6 +199,13 @@ struct RelationalStructureView: View {
         }
     }
 
+    /// Whether the kind numbers rows with AUTO_INCREMENT columns rather than identities (MySQL): its words show for such a
+    /// column, and a generated column shows its declared type.
+    private var usesAutoIncrementWords: Bool {
+        guard let capabilities = model.connection.dialect?.capabilities else { return false }
+        return capabilities.contains(.autoIncrementColumns) && !capabilities.contains(.identityColumns)
+    }
+
     private func columns(_ preview: RelationalStructurePreview) -> some View {
         Table(preview.columns, selection: $model.selectedColumn) {
             TableColumn("Name") { row in
@@ -210,7 +217,8 @@ struct RelationalStructureView: View {
             }
             .width(min: 120, ideal: 160)
             TableColumn("Type") { row in
-                Text(row.draft.computedExpression.map { _ in "computed" } ?? row.draft.type).font(.code(11.5)).foregroundStyle(Theme.textSecondary)
+                Text(row.draft.computedExpression.map { _ in usesAutoIncrementWords ? row.draft.type : "computed" } ?? row.draft.type).font(.code(11.5))
+                    .foregroundStyle(Theme.textSecondary)
             }
             .width(min: 90, ideal: 140)
             TableColumn("Allows NULL") { row in RelationalStructureCheck(isOn: row.draft.isNullable) }
@@ -220,9 +228,10 @@ struct RelationalStructureView: View {
                     .help(row.draft.defaultConstraintName.map { "Kept as the default constraint “\($0)”" } ?? "")
             }
             .width(min: 70, ideal: 130)
-            TableColumn("Identity or Computed") { row in
-                Text(row.draft.computedExpression ?? row.generation).font(.code(11.5)).foregroundStyle(Theme.textSecondary).lineLimit(1)
-                    .help(row.draft.computedExpression ?? row.generation)
+            TableColumn(usesAutoIncrementWords ? "AUTO_INCREMENT or Generated" : "Identity or Computed") { row in
+                let text = row.draft.computedExpression ?? (usesAutoIncrementWords && row.draft.identity != nil ? "AUTO_INCREMENT" : row.generation)
+                Text(text).font(.code(11.5)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                    .help(text)
             }
             .width(min: 90, ideal: 150)
             TableColumn("Collation") { row in

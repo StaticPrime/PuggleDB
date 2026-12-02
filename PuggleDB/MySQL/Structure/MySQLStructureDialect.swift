@@ -81,7 +81,8 @@ nonisolated extension MySQLDialect: RelationalStructureDialect {
             return draft.statement(server: server) + ";\n"
         case "trigger":
             let target = table ?? RelationalObjectRef(database: "", schema: "", name: "<table_name, , sample_table>")
-            let draft = MySQLTriggerDraft(table: target, name: "<trigger_name, , \(target.name)_before_update>", timing: "BEFORE", event: "UPDATE",
+            let suggested = table.map { $0.name + "_before_update" } ?? "new_trigger"
+            let draft = MySQLTriggerDraft(table: target, name: "<trigger_name, , \(suggested)>", timing: "BEFORE", event: "UPDATE",
                                           body: "SET NEW.<column_name, , updated_at> = CURRENT_TIMESTAMP(6)")
             return draft.statement + ";\n"
         case "view":

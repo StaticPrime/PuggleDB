@@ -82,9 +82,10 @@ extension SelfTest {
         quietMySQLConsole(console)
         _ = await waitFor(15) { console.connectionState == .ready }
         await runMySQLConsole(console) { $0.runAll() }
-        let ownPlan = await waitFor(10) { console.plan?.plan?.nodes.isEmpty == false }
-        check("mysql plans: a console's own EXPLAIN is recognized as a plan, and opens in the console's plan view rather than as rows",
-              ownPlan && console.results.isEmpty, mySQLConsoleTexts(console).joined(separator: " | "))
+        let cell = console.results.first?.rows.first?.first ?? nil
+        check("mysql plans: a console's own EXPLAIN stays in its results, where its cell opens as a plan",
+              console.results.count == 1 && cell.map(support.isPlanText) == true && (cell.flatMap { try? support.plan(fromText: $0) })?.nodes.isEmpty == false,
+              mySQLConsoleTexts(console).joined(separator: " | "))
         closeMySQLTabs(controller, connection)
     }
 }
