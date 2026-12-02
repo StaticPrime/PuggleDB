@@ -53,6 +53,11 @@ final class StandInMySQLClient: Sendable {
     /// The capabilities both sides agreed on when signing in.
     var capabilities: StandInCapabilities { negotiated.withLock { $0 } }
 
+    /// Records the capabilities of a sign-in sent without `signIn` (the stand-in passing a client’s through).
+    func setCapabilities(_ capabilities: StandInCapabilities) {
+        negotiated.withLock { $0 = capabilities }
+    }
+
     // MARK: Signing in
 
     /// What to sign in with.

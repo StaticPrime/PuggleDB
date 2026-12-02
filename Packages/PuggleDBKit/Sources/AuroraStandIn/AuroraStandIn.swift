@@ -60,38 +60,82 @@ public enum AuroraStandInEvent: Hashable, Sendable {
 /// endpoint names, shows TLS with the test identity, checks IAM tokens signed with the test keys, passes connections on
 /// to the local MySQL servers, answers Aurora’s own variables and topology table as the instance it plays, and runs a
 /// fake AWS endpoint for the RDS API and AWS Secrets Manager. Failovers and serverless pauses happen when a test asks.
+///
+/// - Each endpoint name gets its own port on 127.0.0.1 (`AuroraStandInEndpoints.hostMap`); a client reaches it through
+///   `NetworkHostOverrides` and keeps the name for TLS and IAM tokens. TLS is required on the 8.4 line and for IAM users.
+/// - Sign-in: IAM users with a token checked against the endpoint’s name and port 3306; the master user with the
+///   backend’s admin password (`caching_sha2_password` on the 8.4 line, full sign-in first, fast after); anyone else
+///   as themselves on the backend.
+/// - Readers are read-only, and writes there fail with Aurora’s 1290.
+/// - A failover drops every connection of the cluster, refuses new ones for `failoverRefusalSeconds`, and sends the
+///   writer endpoint’s next `staleWriterConnections` connections to the old writer, now a reader, as stale DNS would.
+/// - A serverless cluster with a minimum of 0 ACUs pauses after `secondsUntilAutoPause` without connections; the next
+///   connection waits `wakeUpDelaySeconds` before its greeting.
 public final class AuroraStandIn: Sendable {
     public let configuration: AuroraStandInConfiguration
-    /// What the stand-in sees, as it sees it; one consumer.
+    /// What the stand-in sees, as it sees it; one consumer. `recordedEvents` has them all too.
     public let events: AsyncStream<AuroraStandInEvent>
     private let eventSink: AsyncStream<AuroraStandInEvent>.Continuation
+    private let core: StandInCore
 
     public init(configuration: AuroraStandInConfiguration) {
         self.configuration = configuration
-        (events, eventSink) = AsyncStream.makeStream()
+        let (events, sink) = AsyncStream<AuroraStandInEvent>.makeStream()
+        self.events = events
+        eventSink = sink
+        core = StandInCore(configuration: configuration, sink: { sink.yield($0) })
     }
 
     /// Starts listening on free local ports, and returns where each endpoint and the fake AWS endpoint are. Throws a
-    /// sentence when the identity can’t be read or a port can’t be opened.
+    /// sentence when the identity can’t be read or a port can’t be opened. A MySQL server behind it that can’t be reached
+    /// yet isn’t an error: the stand-in sets it up at the first connection, which fails with a sentence while it’s down.
     public func start() async throws -> AuroraStandInEndpoints {
-        fatalError("AuroraStandIn isn't built yet")
+        try await core.start()
     }
 
     /// Fails `cluster` over to `instance` (nil: the reader with the best promotion tier): its connections drop, and the
     /// cluster endpoint reaches the new writer once the old one has answered as a reader for a moment, as stale DNS
-    /// would make it.
+    /// would make it. Does nothing for a cluster or instance the stand-in doesn’t play.
     public func failover(cluster: String, to instance: String?) async {
-        fatalError("AuroraStandIn isn't built yet")
+        await core.failover(cluster: cluster, to: instance)
     }
 
     /// Pauses `cluster`’s serverless instances: the next connection waits `wakeUpDelaySeconds` before the server greets
-    /// it.
+    /// it. Connections already open carry on. Does nothing for a cluster without serverless pauses.
     public func pause(cluster: String) async {
-        fatalError("AuroraStandIn isn't built yet")
+        core.pause(cluster: cluster)
     }
 
-    /// Stops listening and closes every connection; `events` finishes.
+    /// Reboots an instance as `RebootDBInstance` does: its connections drop and new ones are refused for
+    /// `failoverRefusalSeconds`; with `failover`, a writer fails over first.
+    public func reboot(instance: String, failover: Bool = false) async {
+        await core.reboot(instance: instance, forceFailover: failover)
+    }
+
+    /// The cluster’s writer now; nil for a cluster the stand-in doesn’t play.
+    public func writer(of cluster: String) -> String? {
+        core.clusterIndex(cluster).map(core.writer(ofClusterAt:))
+    }
+
+    /// Whether the cluster’s serverless instances are paused (or still waking) now.
+    public func isPaused(_ cluster: String) -> Bool {
+        guard let index = core.clusterIndex(cluster) else { return false }
+        return core.clusterState(index).isPaused(at: Date())
+    }
+
+    /// Every event so far, in order, whether or not `events` is read.
+    public var recordedEvents: [AuroraStandInEvent] { core.events }
+
+    /// The backend schema that holds a cluster’s topology table and procedures (`aurora_standin_…`), for tests that
+    /// look at it directly.
+    public func backendSchema(of cluster: String) -> String? {
+        core.clusterIndex(cluster).map(core.schema)
+    }
+
+    /// Stops listening and closes every connection, drops the stand-in’s schemas from the MySQL servers, and finishes
+    /// `events`.
     public func stop() async {
-        fatalError("AuroraStandIn isn't built yet")
+        await core.stop()
+        eventSink.finish()
     }
 }
