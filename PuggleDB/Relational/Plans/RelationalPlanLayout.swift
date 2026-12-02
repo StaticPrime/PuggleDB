@@ -196,12 +196,14 @@ enum RelationalPlanNodeText {
         CGFloat(min(9, max(1, 0.8 + 0.95 * log10(max(rows, 0) + 1))))
     }
 
-    /// "96 of 120 (80%)": rows found against those expected, over all executions; nil in an estimated plan.
+    /// "96 of 120 (80%)": rows found against those expected, over all executions; nil in an estimated plan. A step that
+    /// expected no rows (MySQL's estimate for a temporary table) shows no percentage: "31 of 0".
     static func actualOfEstimated(_ node: RelationalPlanNode, live: RelationalLiveOperator?) -> String? {
         let actual: Double
         if let live { actual = live.actualRows } else if let rows = actualRows(node) { actual = rows } else { return nil }
         let estimated = estimatedRows(node)
-        let percent = Int((100 * actual / max(estimated.rounded(), 1)).rounded(.down))
+        guard estimated.rounded() > 0 else { return "\(RelationalPlanText.rows(actual)) of 0" }
+        let percent = Int((100 * actual / estimated.rounded()).rounded(.down))
         return "\(RelationalPlanText.rows(actual)) of \(RelationalPlanText.rows(estimated.rounded())) (\(percent.formatted())%)"
     }
 

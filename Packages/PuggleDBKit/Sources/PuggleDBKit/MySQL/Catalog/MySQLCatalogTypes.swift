@@ -366,7 +366,7 @@ public struct MySQLTableDetails: Hashable, Sendable {
     public var rowIdentityProblem: String? {
         guard rowIdentity.isEmpty else { return nil }
         if let view, !view.isUpdatable { return "This view can’t be updated, so its rows can’t be changed here." }
-        return "This table has no primary key and no unique key on columns that can’t be NULL, so PuggleDB can’t tell its rows apart: rows can be added, but not changed or deleted one at a time. Add a primary key to edit them."
+        return "This table has no primary key and no unique key on columns that can’t be NULL, so PuggleDB finds a row by all of its values and changes or deletes one row at a time: of two identical rows, only one changes. Add a primary key to tell its rows apart."
     }
 }
 
