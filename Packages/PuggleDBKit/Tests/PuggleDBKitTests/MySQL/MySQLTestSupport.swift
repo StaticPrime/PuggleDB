@@ -100,8 +100,10 @@ enum MySQLLive {
     }
 
     /// Runs `body` with a database of its own, `puggledb_t_<suite>_<8 hex>`, made for it and always dropped afterwards.
-    /// No other database is touched. Server-level statements run with no database (`in: ""`).
+    /// No other database is touched, but the first scratch database a test process makes on a server waits for that
+    /// server's leftovers to be swept (`sweepLeftovers`). Server-level statements run with no database (`in: ""`).
     static func withScratchDatabase(_ suite: String, on server: Server = .mysql80, _ body: (any MySQLSession, String) async throws -> Void) async throws {
+        await LeftoverSweep.shared.once(on: server)
         let admin = try await session(for: server)
         let name: String
         do {
@@ -144,6 +146,20 @@ enum MySQLLive {
             throw error
         }
         await admin.disconnect()
+    }
+
+    /// Sweeps each server's leftovers once per test process, before its first scratch database; suites that start at
+    /// the same time wait for the same sweep.
+    private actor LeftoverSweep {
+        static let shared = LeftoverSweep()
+        private var sweeps: [Server: Task<Void, Never>] = [:]
+
+        func once(on server: Server) async {
+            if let sweep = sweeps[server] { return await sweep.value }
+            let sweep = Task<Void, Never> { _ = try? await MySQLLive.sweepLeftovers(on: server) }
+            sweeps[server] = sweep
+            await sweep.value
+        }
     }
 
     // MARK: The Aurora stand-in
