@@ -63,7 +63,7 @@ public struct MySQLVariable: Hashable, Sendable, Identifiable {
     public var name: String
     /// The server-wide value; nil for a variable that exists only in sessions (`timestamp`, `pseudo_thread_id`).
     public var globalValue: String?
-    /// The value in PuggleDB’s own session; nil for a global-only variable (on MySQL 8.3 and later, which say
+    /// The value in PuggleDB’s own session; nil for a global-only variable (on servers whose `variables_metadata` says
     /// which they are) or when it wasn’t read.
     public var sessionValue: String?
     /// Where the global value came from; nil without the Performance Schema.
@@ -79,12 +79,12 @@ public struct MySQLVariable: Hashable, Sendable, Identifiable {
     public var setHost: String?
     /// The value SET PERSIST saved for the next start; nil when none is saved.
     public var persistedValue: String?
-    /// Where it can be set, from MySQL 8.3’s `variables_metadata`: “GLOBAL” (for the server only), “SESSION” (for the
-    /// server and each session) or “SESSION_ONLY”; nil before.
+    /// Where it can be set, from `performance_schema.variables_metadata` (MySQL 9): “GLOBAL” (for the server only),
+    /// “SESSION” (for the server and each session) or “SESSION_ONLY”; nil on servers without it.
     public var scope: String?
-    /// “Integer”, “Boolean”, “Enumeration”, “String”… from MySQL 8.3’s `variables_metadata`; nil before.
+    /// “Integer”, “Boolean”, “Enumeration”, “String”… from `variables_metadata` (MySQL 9); nil on servers without it.
     public var dataType: String?
-    /// MySQL’s own description, from MySQL 8.3’s `variables_metadata`; nil before.
+    /// MySQL’s own description, from `variables_metadata` (MySQL 9); nil on servers without it.
     public var documentation: String?
 
     public init(name: String, globalValue: String? = nil, sessionValue: String? = nil, source: MySQLVariableSource? = nil, path: String? = nil, minimum: String? = nil,
@@ -125,8 +125,9 @@ public enum MySQLVariables {
     // MARK: Reading
 
     /// Every system variable, in name order, with its global and session values, source, option file, limits, the
-    /// last change while the server ran, and any persisted value; from MySQL 8.3 also its scope, type and
-    /// description. Without the Performance Schema, the values come from SHOW VARIABLES without their sources.
+    /// last change while the server ran, and any persisted value; on MySQL 9 also its scope, type and description
+    /// (`variables_metadata`, which 8.0 and 8.4 don’t have). Without the Performance Schema, the values come from SHOW
+    /// VARIABLES without their sources.
     public static func variables(session: any MySQLSession) async throws -> [MySQLVariable] {
         let server = session.server
         guard server.performanceSchema else {
@@ -134,15 +135,21 @@ public enum MySQLVariables {
             let local = try await Admin.rows("SHOW SESSION VARIABLES", session: session)
             return merged(global: global, session: local)
         }
-        let rows = try await Admin.rows(variablesQuery(server: server), session: session,
-                                        refusal: Admin.refusal("Reading the server’s settings", needs: "SELECT on performance_schema"))
-        return rows.map(variable(from:))
+        let refusal = Admin.refusal("Reading the server’s settings", needs: "SELECT on performance_schema")
+        var metadata = server.isAtLeast(9, 0)
+        while true {
+            do {
+                return try await Admin.rows(variablesQuery(metadata: metadata), session: session, refusal: refusal).map(variable(from:))
+            } catch let error as any RelationalServerError where metadata && error.serverMessage.number == Admin.missingTableError {
+                metadata = false
+            }
+        }
     }
 
-    /// The variables with their values, sources, persisted values and (from 8.3) metadata.
-    static func variablesQuery(server: MySQLServerInfo) -> String {
-        let metadata = server.isAtLeast(8, 3)
-        return """
+    /// The variables with their values, sources, persisted values and, when asked, `variables_metadata`’s scope, type
+    /// and description.
+    static func variablesQuery(metadata: Bool) -> String {
+        """
             SELECT i.VARIABLE_NAME AS name, g.VARIABLE_VALUE AS global_value, s.VARIABLE_VALUE AS session_value, i.VARIABLE_SOURCE AS source,
             i.VARIABLE_PATH AS path, i.MIN_VALUE AS min_value, i.MAX_VALUE AS max_value, UNIX_TIMESTAMP(i.SET_TIME) AS set_time,
             i.SET_USER AS set_user, i.SET_HOST AS set_host, p.VARIABLE_VALUE AS persisted_value,
@@ -156,8 +163,8 @@ public enum MySQLVariables {
             """
     }
 
-    /// A variable from a row of `variablesQuery`: from MySQL 8.3 a global-only variable has no session value and a
-    /// session-only one no global value; before, a session-only variable has no global row.
+    /// A variable from a row of `variablesQuery`: with metadata, a global-only variable has no session value and a
+    /// session-only one no global value; without it, a session-only variable has no global row.
     static func variable(from row: Admin.Row) -> MySQLVariable {
         let scope = row.text("scope")
         var global = row.text("global_value")

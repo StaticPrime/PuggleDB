@@ -316,12 +316,15 @@ public enum MySQLInnoDB {
         return rows.map(lockWait(from:))
     }
 
-    /// The waits with both sides’ connections, statements and lock modes.
+    /// The waits with both sides’ connections, statements and lock modes. The statements come from the threads
+    /// themselves, which are always current; `INNODB_TRX` (for when the wait began) is a copy InnoDB refreshes only when
+    /// no one has read it for a tenth of a second, so it can lag behind while something polls it.
     static let lockWaitsQuery = """
         SELECT w.REQUESTING_ENGINE_TRANSACTION_ID AS waiting_trx, w.BLOCKING_ENGINE_TRANSACTION_ID AS blocking_trx,
         rt.PROCESSLIST_ID AS waiting_pid, bt.PROCESSLIST_ID AS blocking_pid, rl.OBJECT_SCHEMA AS db, rl.OBJECT_NAME AS table_name,
         rl.INDEX_NAME AS index_name, rl.LOCK_TYPE AS lock_type, rl.LOCK_MODE AS waiting_mode, bl.LOCK_MODE AS blocking_mode, rl.LOCK_DATA AS lock_data,
-        rx.trx_query AS waiting_query, bx.trx_query AS blocking_query, UNIX_TIMESTAMP(rx.trx_wait_started) AS wait_started
+        COALESCE(rt.PROCESSLIST_INFO, rx.trx_query) AS waiting_query, COALESCE(bt.PROCESSLIST_INFO, bx.trx_query) AS blocking_query,
+        UNIX_TIMESTAMP(rx.trx_wait_started) AS wait_started
         FROM performance_schema.data_lock_waits w
         JOIN performance_schema.data_locks rl ON rl.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID
         JOIN performance_schema.data_locks bl ON bl.ENGINE_LOCK_ID = w.BLOCKING_ENGINE_LOCK_ID
@@ -367,7 +370,8 @@ public enum MySQLInnoDB {
     // MARK: Transactions
 
     /// InnoDB’s open transactions (`information_schema.INNODB_TRX`), the oldest first: long-running ones hold back
-    /// purging and keep locks.
+    /// purging and keep locks. InnoDB refreshes this view only when no one has read it for a tenth of a second, so it
+    /// can lag a moment behind (longer while something polls it faster than that).
     public static func transactions(session: any MySQLSession) async throws -> [MySQLTransactionInfo] {
         let rows = try await Admin.rows(transactionsQuery(where: nil), session: session,
                                         refusal: Admin.refusal("Reading InnoDB’s transactions", needs: "the PROCESS privilege"))
