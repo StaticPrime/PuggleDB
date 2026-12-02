@@ -30,8 +30,7 @@ struct MySQLTLSPlan: Sendable {
         if mode.verifiesCertificate {
             switch profile.certificateAuthorities {
             case .amazonRDS:
-                let roots = AmazonRDSCertificates.roots
-                authority = CACertificate(fileName: "Amazon RDS", pem: roots.map(\.pem).joined(separator: "\n"))
+                authority = AmazonRDSCertificates.bundle
             case .system:
                 authority = nil
             case .custom(let certificate):

@@ -15,8 +15,8 @@ final class AppModel {
     /// Redis servers: PuggleDB's own client.
     let redisConnector: any RedisConnector
     /// The SQL databases after PostgreSQL, each kind's connector by its window kind (`DatabaseKind.windowKind`): SQL
-    /// Server's (which Azure SQL Database connections use too) is PuggleDB's own client. The SQL windows, tasks and
-    /// Test Connection reach every kind through it (`relationalConnector(for:)`).
+    /// Server's (which Azure SQL Database connections use too) and MySQL's (Amazon Aurora MySQL's) are PuggleDB's own
+    /// clients. The SQL windows, tasks and Test Connection reach every kind through it (`relationalConnector(for:)`).
     let relationalConnectors: [DatabaseKind: any RelationalConnecting]
     let settings: AppSettings
     /// The database windows, each with its connections and tabs, the one in front first. They open, come forward and
@@ -82,9 +82,16 @@ final class AppModel {
     }
 
     /// The SQL databases' connectors over the network: SQL Server's, for SQL Server and Azure SQL Database, which asks a
-    /// window's connection for a new password when the login's has expired (`SQLServerPasswordChangingConnector`).
+    /// window's connection for a new password when the login's has expired (`SQLServerPasswordChangingConnector`); and
+    /// MySQL's, for Amazon Aurora MySQL and MySQL, which tells the windows what a connection is doing while it connects
+    /// (`MySQLWindowConnector`).
     static func liveRelationalConnectors() -> [DatabaseKind: any RelationalConnecting] {
-        [.sqlServer: SQLServerPasswordChangingConnector(base: liveSQLServerConnector())]
+        [.sqlServer: SQLServerPasswordChangingConnector(base: liveSQLServerConnector()), .mySQL: MySQLWindowConnector(base: liveMySQLConnector())]
+    }
+
+    /// Amazon Aurora MySQL and MySQL over the network, with the app's known SSH hosts.
+    static func liveMySQLConnector() -> MySQLConnector {
+        MySQLConnector(appVersion: AboutView.shortVersion, sshHostKeys: KnownHosts.shared)
     }
 
     /// SQL Server over the network, with the app's known SSH hosts, and Microsoft Entra ID sign-in that asks before

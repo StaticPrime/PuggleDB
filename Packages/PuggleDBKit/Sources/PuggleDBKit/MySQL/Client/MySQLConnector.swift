@@ -50,8 +50,8 @@ public struct MySQLConnector: RelationalConnecting {
     public let appVersion: String
     /// Checks SSH servers' host keys (the app’s known hosts); without one, SSH connections are refused.
     public let sshHostKeys: (any SSHHostKeyVerifier)?
-    /// A read-only profile’s check of each statement before it’s sent; tests replace it.
-    var readOnlyRefusal: @Sendable (String) -> String? = { MySQLStatementSafety.refusal(forStatement: $0) }
+    /// A read-only profile’s check of each statement before it’s sent, given the session’s `sql_mode`; tests replace it.
+    var readOnlyRefusal: @Sendable (_ sql: String, _ sqlMode: String) -> String? = { MySQLStatementSafety.refusal(forStatement: $0, sqlMode: $1) }
     /// Opens the byte stream to an SSH server: TCP through Network.framework, or an in-process server in tests.
     var sshStreamOpener: SSHTunnel.StreamOpener = SSHTunnel.networkStreams
     /// The SSH algorithms offered; tests narrow them.
@@ -149,7 +149,6 @@ extension MySQLConnector {
                 steps.running(.connecting, "Connecting to \(profile.serverDescription)…")
                 throw error
             }
-            let signIn = try await makeSignIn(profile, secrets: secrets, host: host, steps: steps, progress: progress)
             if profile.usesSSH, let ssh = profile.ssh {
                 tunnel = try await openTunnel(ssh, profile: profile, secrets: secrets, steps: steps)
             } else if profile.transport == .ssh {
@@ -158,6 +157,7 @@ extension MySQLConnector {
             } else {
                 steps.skipped(.tunneling, "Not needed: the connection doesn’t use an SSH tunnel.")
             }
+            let signIn = try await makeSignIn(profile, secrets: secrets, host: host, steps: steps, progress: progress)
             let proxy = profile.usesSSH ? nil : try profile.proxy.map { settings throws(DatabaseError) in try ProxyOptions(settings: settings, secrets: secrets) }
             let factory = MySQLConnectionFactory(
                 profile: profile, host: host, plan: plan, streams: MySQLStreamOpener(proxy: proxy, tunnel: tunnel), signIn: signIn,
@@ -169,15 +169,18 @@ extension MySQLConnector {
             steps.running(.serverVersion, "Asking for the server’s version…")
             let server: MySQLServerInfo
             do {
-                server = try await MySQLServerFacts.read(on: first)
+                server = try await MySQLServerFacts.read(on: first, timeout: Self.connectTimeout(profile))
             } catch {
                 await first.close()
                 throw error
             }
             steps.succeeded(.serverVersion, server.serverDescription + ".")
+            factory.sqlMode.set(server.sqlMode)
+            // Aurora’s instance and topology, read once; a failure here leaves them to be read when they’re first asked for.
+            let aurora = server.isAurora ? try? await AuroraTopologyReader().info(on: first) : nil
             let user = try await signIn.credentials().user
             let session = MySQLClientSession(
-                profile: profile, server: server, user: user, first: first, factory: factory, tunnel: tunnel, aurora: nil, poolSize: poolSize,
+                profile: profile, server: server, user: user, first: first, factory: factory, tunnel: tunnel, aurora: aurora, poolSize: poolSize,
                 idleLimit: idleLimit, sweepInterval: sweepInterval
             )
             await session.adopt(first)
@@ -216,7 +219,10 @@ extension MySQLConnector {
             steps.skipped(.awsSecret, "Not needed: the connection signs in with an IAM token.")
             steps.running(.iamToken, "Making an IAM sign-in token…")
             progress?(.makingToken)
-            let signIn = MySQLSignIn(method: .iam(user: name, host: host, port: profile.effectivePort, region: region, credentials: credentials))
+            // Signed for the endpoint’s name in lower case, as AWS writes it, and the profile’s port: never the address a
+            // tunnel or a test map sends the connection to.
+            let signIn = MySQLSignIn(method: .iam(user: name, host: host.lowercased(), port: profile.effectivePort, region: region,
+                                                  credentials: credentials))
             _ = try await signIn.credentials()
             steps.succeeded(.iamToken, "Made a token for \(name) at \(HostAddress(host: host, port: profile.effectivePort).displayString), good for 15 minutes.")
             return signIn

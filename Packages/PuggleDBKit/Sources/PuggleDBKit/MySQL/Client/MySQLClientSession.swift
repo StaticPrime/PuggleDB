@@ -436,12 +436,13 @@ enum MySQLServerFacts {
     /// Aurora’s version; a server that isn’t Aurora refuses it as an unknown variable (1193).
     static let auroraSQL = "SELECT @@aurora_version"
 
-    /// The server’s facts, from the connection’s greeting and two queries.
-    static func read(on connection: MySQLClientConnection) async throws -> MySQLServerInfo {
+    /// The server’s facts, from the connection’s greeting and two queries, each within `timeout`.
+    static func read(on connection: MySQLClientConnection, timeout: Duration? = nil) async throws -> MySQLServerInfo {
         var values: [String: String] = [:]
         var currentUser = ""
+        let options = RelationalExecuteOptions(timeout: timeout)
         do {
-            let result = try await connection.runInternal(factsSQL).last(where: \.hasResultSet)
+            let result = try await connection.runInternal(factsSQL, options: options).last(where: \.hasResultSet)
             let names = ["version", "version_comment", "hostname", "sql_mode", "lower_case_table_names", "time_zone", "system_time_zone", "current_user",
                          "character_set_connection", "collation_connection", "read_only", "super_read_only", "innodb_read_only",
                          "require_secure_transport", "local_infile", "performance_schema"]
@@ -452,15 +453,15 @@ enum MySQLServerFacts {
             }
             currentUser = values["current_user"] ?? ""
         } catch let error as MySQLServerError where error.code == 1193 {
-            let result = try await connection.runInternal(fallbackSQL).last(where: \.hasResultSet)
+            let result = try await connection.runInternal(fallbackSQL, options: options).last(where: \.hasResultSet)
             for row in result?.rows ?? [] where row.count >= 2 {
                 if let name = row[0], let value = row[1] { values[name.lowercased()] = value }
             }
-            currentUser = (try? await connection.runInternal("SELECT CURRENT_USER()").last?.rows.first?.first ?? nil) ?? ""
+            currentUser = (try? await connection.runInternal("SELECT CURRENT_USER()", options: options).last?.rows.first?.first ?? nil) ?? ""
         }
         var auroraVersion: String?
         do {
-            auroraVersion = try await connection.runInternal(auroraSQL).last?.rows.first?.first ?? nil
+            auroraVersion = try await connection.runInternal(auroraSQL, options: options).last?.rows.first?.first ?? nil
         } catch let error as MySQLServerError where error.code == 1193 {
             auroraVersion = nil
         }

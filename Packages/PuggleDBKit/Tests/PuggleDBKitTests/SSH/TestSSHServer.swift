@@ -88,6 +88,12 @@ final class MemoryStream: SSHByteStream {
 protocol SSHTestTarget: Sendable {
     /// Bytes from the client; `reply` sends bytes back on the channel.
     func received(_ bytes: [UInt8], reply: @escaping @Sendable ([UInt8]) async -> Void) async
+    /// The channel was confirmed: a target whose server speaks first (MySQL’s greeting) can send with `reply` now.
+    func opened(reply: @escaping @Sendable ([UInt8]) async -> Void) async
+}
+
+extension SSHTestTarget {
+    func opened(reply: @escaping @Sendable ([UInt8]) async -> Void) async {}
 }
 
 /// Sends back what it receives.
@@ -567,9 +573,15 @@ actor TestSSHServer {
             Task { [weak self] in
                 try? await Task.sleep(for: delay)
                 await self?.sendRaw(message)
+                let server = self
+                await target.opened { reply in await server?.write(reply, on: id) }
             }
         } else {
             send(confirmation.bytes)
+            Task { [weak self] in
+                let server = self
+                await target.opened { reply in await server?.write(reply, on: id) }
+            }
         }
     }
 

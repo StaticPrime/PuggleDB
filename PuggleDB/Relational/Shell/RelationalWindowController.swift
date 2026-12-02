@@ -89,6 +89,30 @@ class RelationalWindowController: DatabaseWindowController, NSToolbarDelegate, N
     /// Every menu item the window's areas add: the shared areas' and the kind's own.
     static var areaMenuItems: [MenuBuilder.Extra] { sharedAreaMenuItems + kindMenuItems }
 
+    /// Shared commands a kind's windows answer, being SQL windows, but have no use for (a MySQL window has no batches
+    /// and no schemas): the menu bar hides them in its windows (`MenuBuilder.owners(of:)` leaves the kind out), and
+    /// `canPerform` disables them, since a hidden item still answers its shortcut. None here.
+    class var unusedSharedCommands: Set<Selector> { [] }
+
+    // MARK: What a kind adds to the toolbar and the explorer
+
+    /// The kind's own toolbar items that aren't plain buttons (a database picker, a status badge), made by
+    /// `makeKindToolbarItem`: these go after Disconnect, before Console. None here.
+    var kindLeadingToolbarItems: [NSToolbarItem.Identifier] { [] }
+
+    /// The kind's own toolbar items that go on the right, after the flexible space and before the areas' buttons. None
+    /// here.
+    var kindTrailingToolbarItems: [NSToolbarItem.Identifier] { [] }
+
+    /// Makes one of the kind's own toolbar items (`kindLeadingToolbarItems`, `kindTrailingToolbarItems`); nil for an
+    /// identifier that isn't one.
+    func makeKindToolbarItem(_ identifier: NSToolbarItem.Identifier, willBeInserted: Bool) -> NSToolbarItem? { nil }
+
+    /// What the explorer says under a connection while it connects: "Connecting…" here; a kind's window can say what
+    /// its connector is doing ("Waking the database up (20 seconds so far)…"), calling `workspace.treeChanged()` when
+    /// that changes.
+    func connectingMessage(for connection: RelationalOpenConnection) -> String { "Connecting…" }
+
     // MARK: The window's connections
 
     override var hasConnections: Bool { !workspace.connections.isEmpty }
@@ -232,6 +256,7 @@ class RelationalWindowController: DatabaseWindowController, NSToolbarDelegate, N
 
     /// Whether a command can run in this window now, as its menu item and toolbar button say.
     func canPerform(_ action: Selector) -> Bool {
+        if Self.unusedSharedCommands.contains(action) { return false }
         if Self.sharedCommands.contains(action) { return canPerformSharedCommand(action) }
         if let allowed = canPerformAreaCommand(action) { return allowed }
         switch action {
