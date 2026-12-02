@@ -323,6 +323,9 @@ final class RelationalPasteTablesState {
 private struct RelationalPasteTablesView: View {
     @Bindable var state: RelationalPasteTablesState
 
+    /// What the target's kind says about its copies.
+    private var choices: RelationalTransferChoices { RelationalTransferChoices.choices(for: state.target.kind) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(state.title).font(.db(15, .bold))
@@ -382,12 +385,12 @@ private struct RelationalPasteTablesView: View {
                 .pickerStyle(.radioGroup)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Toggle("Make missing tables, with their columns, defaults, identity, keys and checks", isOn: $state.createsTables)
+                Toggle("Make missing tables, with their columns, defaults, \(choices.identityName), keys and checks", isOn: $state.createsTables)
                 Toggle("Their indexes too", isOn: $state.copiesIndexes)
                     .padding(.leading, 20)
                     .disabled(!state.createsTables)
                 Toggle("Copy the rows", isOn: $state.copiesRows)
-                Toggle("Keep identity values, so foreign keys still line up", isOn: $state.keepsIdentity)
+                Toggle("Keep \(choices.identityName) values, so foreign keys still line up", isOn: $state.keepsIdentity)
                     .padding(.leading, 20)
                     .disabled(!state.copiesRows)
                 Toggle("Copy foreign keys between the tables pasted", isOn: $state.copiesForeignKeys)
@@ -403,7 +406,8 @@ private struct RelationalPasteTablesView: View {
                     }
                     .disabled(!state.copiesRows)
                 }
-                RelationalTransferNote("A view is pasted as a table of its rows. Each table is copied in a transaction of its own, and keys and indexes are made after its rows.")
+                RelationalTransferNote(choices.copyNote
+                    ?? "A view is pasted as a table of its rows. Each table is copied in a transaction of its own, and keys and indexes are made after its rows.")
                     .padding(.leading, 20)
             }
             .toggleStyle(.checkbox)

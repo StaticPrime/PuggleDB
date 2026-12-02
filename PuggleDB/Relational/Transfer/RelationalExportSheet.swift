@@ -62,13 +62,22 @@ enum RelationalExportSheet {
         }
     }
 
-    /// The file's name for a source: the table's, "query", the rows' name, or the schema's for several tables of one.
+    /// The file's name for a source: the table's, "query", the rows' name, or the schema's for several tables of one (the
+    /// database's, for a kind without schemas).
     static func defaultName(for source: RelationalExportSource) -> String {
         switch source {
         case .object(let ref, _): ref.name
         case .query: "query"
         case .rows(_, _, let name): name.isEmpty ? "rows" : name
-        case .objects(let refs): refs.count == 1 ? refs[0].name : (Set(refs.map(\.schema)).count == 1 ? refs.first?.schema ?? "tables" : "tables")
+        case .objects(let refs):
+            if refs.count == 1 {
+                refs[0].name
+            } else if let first = refs.first, Set(refs.map(\.schema)).count == 1 {
+                // Tables of a kind without schemas (MySQL's) are named after their database.
+                first.schema.isEmpty ? (Set(refs.map(\.database)).count == 1 && !first.database.isEmpty ? first.database : "tables") : first.schema
+            } else {
+                "tables"
+            }
         }
     }
 }

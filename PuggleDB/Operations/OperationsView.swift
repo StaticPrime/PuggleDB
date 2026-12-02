@@ -451,10 +451,12 @@ enum TransferReportSheet {
         }
     }
 
-    /// `partsTitle` heads the parts when they aren't the unit's: "Files", for an import of several files.
-    static func show(_ report: TransferReport, title: String, unit: OperationUnit = .documents, partsTitle: String? = nil) {
+    /// `partsTitle` heads the parts when they aren't the unit's: "Files", for an import of several files. `notes` are
+    /// sentences about how the job went, under its numbers (a MySQL import's load method and the server's notes).
+    static func show(_ report: TransferReport, title: String, unit: OperationUnit = .documents, partsTitle: String? = nil, notes: [String] = []) {
         let closer = SheetCloser()
-        let host = NSHostingController(rootView: TransferReportView(report: report, title: title, unit: unit, partsTitle: partsTitle, closer: closer))
+        let host = NSHostingController(rootView: TransferReportView(report: report, title: title, unit: unit, partsTitle: partsTitle, notes: notes,
+                                                                    closer: closer))
         let window = NSWindow(contentViewController: host)
         window.title = title
         window.styleMask = [.titled, .closable, .resizable]
@@ -470,6 +472,7 @@ private struct TransferReportView: View {
     let title: String
     let unit: OperationUnit
     let partsTitle: String?
+    var notes: [String] = []
     let closer: SheetCloser
 
     var body: some View {
@@ -477,6 +480,9 @@ private struct TransferReportView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(title).font(.db(15, .semibold))
                 Text(OperationsModel.Operation.reportText(report, unit: unit)).font(.db(12)).foregroundStyle(Theme.textSecondary)
+                ForEach(notes.indices, id: \.self) { index in
+                    Text(notes[index]).font(.db(12)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(16)
             Divider()
@@ -534,7 +540,7 @@ private struct TransferReportView: View {
     }
 
     private var text: String {
-        var lines = [title, OperationsModel.Operation.reportText(report, unit: unit)]
+        var lines = [title, OperationsModel.Operation.reportText(report, unit: unit)] + notes
         for part in report.parts where TransferReportSheet.listsParts(report, unit: unit) { lines.append("\(part.name): \(partText(part))") }
         for issue in report.issues { lines.append("\(issue.location): \(issue.message)") }
         return lines.joined(separator: "\n")

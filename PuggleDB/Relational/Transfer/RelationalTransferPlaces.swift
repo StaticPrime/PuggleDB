@@ -26,10 +26,10 @@ enum RelationalTransferItems: Hashable {
         }
     }
 
-    /// The schema it's in, when it's in one.
+    /// The schema it's in, when it's in one (a MySQL table's empty schema isn't one).
     var schema: String? {
         switch self {
-        case .objects(let refs): Set(refs.map(\.schema)).count == 1 ? refs.first?.schema : nil
+        case .objects(let refs): Set(refs.map(\.schema)).count == 1 ? refs.first.flatMap { $0.schema.isEmpty ? nil : $0.schema } : nil
         case .folder(_, let schema, _): schema
         case .schema(_, let name): name
         case .database: nil

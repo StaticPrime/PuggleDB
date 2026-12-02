@@ -27,11 +27,24 @@ struct RelationalTransferChoices {
     var serverDatabase: String
     /// What the kind's own scripting lists for Generate Scripts beyond the catalog; nil to list the catalog's objects.
     var generateScriptsSource: (any RelationalGenerateScriptsSource)?
+    /// What the kind adds to Import: how its bulk load sends rows, and what an import did; nil for nothing.
+    var importSupport: (any RelationalImportSupport)?
+    /// The kind's own way of running Run SQL File…'s scripts; nil for the shared runner's batches.
+    var scriptFileRunner: (any RelationalScriptFileRunning)?
+    /// What Run SQL File… says about running a script in one transaction; nil for the shared sentence.
+    var transactionNote: String?
+    /// What Paste Tables… says about how the kind copies tables; nil for the shared sentence.
+    var copyNote: String?
+    /// What the kind calls a column that numbers a table's rows: "identity", "AUTO_INCREMENT".
+    var identityName = "identity"
+    /// The Tasks window's options for the kind's dump tasks, in place of the shared ones; nil for the shared ones.
+    var dumpTaskOptions: ((Binding<RelationalScriptOptions>) -> AnyView)?
 
-    /// A kind's choices (an Azure SQL Database connection's are SQL Server's).
+    /// A kind's choices (an Azure SQL Database connection's are SQL Server's, an Amazon Aurora MySQL one's MySQL's).
     static func choices(for kind: DatabaseKind) -> RelationalTransferChoices {
         switch kind.windowKind {
         case .sqlServer: .sqlServer
+        case .mySQL: .mySQL
         default: .standard
         }
     }
@@ -58,6 +71,28 @@ protocol RelationalGenerateScriptsSource {
 
     /// Sentences about references the order can't honor or that point elsewhere; none when there's nothing to say.
     func orderNotes(for targets: [RelationalDefinitionTarget], session: any RelationalSession) async throws -> [String]
+}
+
+/// What a kind adds to the Import sheet: a sentence about how its bulk load would send the rows on a connection, and a
+/// watch over each import, so its report can say how the rows went in. MySQL's is `MySQLImportSupport` (LOAD DATA LOCAL
+/// INFILE or INSERT statements, and what the server noted).
+protocol RelationalImportSupport: Sendable {
+    /// A sentence about how a bulk load sends the rows on `connection`, read from the server; nil for nothing to say.
+    func bulkLoadNote(on connection: RelationalOpenConnection) async -> String?
+
+    /// Runs an import (`run`, the shared job) and says how it went, in sentences its report shows.
+    nonisolated func watch(method: RelationalImportMethod, _ run: @Sendable () async throws -> TransferReport) async throws
+        -> (report: TransferReport, notes: [String])
+}
+
+/// A kind's own way of running Run SQL File…'s scripts. MySQL's (`MySQLScriptFileRunner`) runs one statement at a time,
+/// never sends one bigger than the server takes, and ends with a sentence saying how much of the script ran.
+protocol RelationalScriptFileRunning: Sendable {
+    /// Runs the script in `file` on `database`, handing each statement's (or batch's) result to `batch` as it ends;
+    /// returns the report and the sentence for its end ("All 345 statements ran.").
+    nonisolated func run(file: URL, database: String, options: RelationalScriptRunner.Options, session: any RelationalSession, stop: TransferStopSignal,
+                         batch: @escaping @Sendable (RelationalScriptRunner.BatchResult) -> Void,
+                         progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> (report: TransferReport, summary: String)
 }
 
 /// A script being written to a file a piece at a time: into a scratch file beside it, put in place (replacing a file of

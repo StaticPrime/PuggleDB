@@ -757,7 +757,8 @@ private struct RelationalGenerateScriptsView: View {
             }
             .font(.db(12))
             Picker("What", selection: $state.scope) {
-                Text("The whole database: every schema, table, view and routine in it").tag(RelationalGenerateScriptsState.Scope.database)
+                Text(state.session.dialect.capabilities.contains(.schemas) ? "The whole database: every schema, table, view and routine in it"
+                     : "The whole database: every table, view, routine, trigger and event in it").tag(RelationalGenerateScriptsState.Scope.database)
                 Text("The objects chosen below").tag(RelationalGenerateScriptsState.Scope.chosen)
             }
             .labelsHidden()
