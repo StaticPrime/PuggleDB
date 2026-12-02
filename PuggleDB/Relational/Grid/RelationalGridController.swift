@@ -448,10 +448,12 @@ final class RelationalResultsGridController: NSObject, NSTableViewDataSource, NS
 
     // MARK: Editing in place
 
-    /// Values edited in the value editor rather than in their cell: JSON (laid out), binary, XML, and long or
-    /// multi-line text.
+    /// Values edited in the value editor rather than in their cell: JSON (laid out), binary, XML, ENUM and SET (picked
+    /// from their labels), and long or multi-line text.
     static func editsInSheet(_ value: String?, type: RelationalColumnType) -> Bool {
         if [.json, .binary, .xml].contains(type.category) { return true }
+        // ENUM and SET values are picked from their labels there.
+        if type.choiceLabels != nil { return true }
         guard let value else { return false }
         return value.count > 300 || value.contains(where: \.isNewline)
     }
