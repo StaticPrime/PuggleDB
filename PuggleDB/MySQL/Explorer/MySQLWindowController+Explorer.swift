@@ -42,11 +42,13 @@ extension MySQLWindowController: RelationalExplorerKindSupport {
     /// MySQL's comments are the shared Description section's to edit.
     var explorerEditsDescriptions: Bool { false }
 
-    /// A user or role opens Accounts and Roles, an Aurora instance the cluster, when those tools can open.
+    /// A user or role opens Accounts and Roles at that account (the Users and Roles folders open it filtered), and the
+    /// Aurora cluster or one of its instances opens the cluster view, when those tools can open.
     func openExplorerNode(_ node: RelationalExplorerNode, connection: RelationalOpenConnection) -> Bool {
+        if openAccountsNode(node, connection: connection) { return true }
         let action: Selector? = switch MySQLExplorerKind(rawValue: node.kind) {
         case .user?, .role?: #selector(M.showSecurity(_:))
-        case .instance?: connection.isAurora ? #selector(M.showAuroraCluster(_:)) : nil
+        case .cluster?, .instance?: connection.isAurora ? #selector(M.showAuroraCluster(_:)) : nil
         default: nil
         }
         guard let action, canPerform(action) else { return false }
