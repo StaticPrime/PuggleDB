@@ -394,7 +394,7 @@ final class MySQLRunOperation: @unchecked Sendable {
             }
             sawError = true
             guard !stopping else { return }
-            report(error.relationalMessage)
+            report(Self.explained(error, allowsLocalFiles: connection.allowsLocalFiles))
         case .localFile(let name):
             flushRows()
             try await sendLocalFile(name, after: packet.sequenceID, stopping: stopping)
@@ -447,6 +447,24 @@ final class MySQLRunOperation: @unchecked Sendable {
         let affected = MySQLWireText.affected(ok.affectedRows)
         let info = ok.info.replacingOccurrences(of: "  ", with: ", ").trimmingCharacters(in: .whitespaces)
         return info.isEmpty ? affected : affected + " (" + info + ")"
+    }
+
+    /// The server’s error with advice where MySQL’s own message leaves the person stuck.
+    static func explained(_ error: MySQLErrorPacket, allowsLocalFiles: Bool) -> RelationalMessage {
+        var message = error.relationalMessage
+        switch error.code {
+        case 1148, 3948:
+            message.hint = allowsLocalFiles
+                ? "The server doesn’t take LOAD DATA LOCAL INFILE: its local_infile setting is off. On Aurora it’s a setting of the cluster’s parameter group."
+                : "The connection’s settings don’t allow local files. Allow them in the connection’s settings, or load the file another way."
+        case 1227:
+            message.hint = "The account lacks the privilege. On Amazon Aurora even the master user has no SUPER: global settings change in the cluster’s parameter group, and sessions end with CALL mysql.rds_kill(id)."
+        case 3159:
+            message.hint = "The server takes only TLS connections. Choose a TLS mode other than Disabled."
+        default:
+            break
+        }
+        return message
     }
 
     private func report(_ message: RelationalMessage) {

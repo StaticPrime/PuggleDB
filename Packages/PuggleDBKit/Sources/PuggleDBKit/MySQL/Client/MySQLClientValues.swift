@@ -43,7 +43,9 @@ enum MySQLClientValues {
         case .float:
             guard bytes.count == 4 else { throw MySQLProtocolError("a FLOAT is \(bytes.count) bytes long") }
             let bits = UInt32(bytes[0]) | UInt32(bytes[1]) << 8 | UInt32(bytes[2]) << 16 | UInt32(bytes[3]) << 24
-            return (floatText(Double(Float(bitPattern: bits))), false)
+            let value = Float(bitPattern: bits)
+            if value.isFinite, value == value.rounded(), abs(value) < 1e7 { return (String(Int64(value)), false) }
+            return (floatText(Double(value), shortest: value.description), false)
         case .double:
             guard bytes.count == 8 else { throw MySQLProtocolError("a DOUBLE is \(bytes.count) bytes long") }
             var bits: UInt64 = 0
@@ -103,12 +105,13 @@ enum MySQLClientValues {
         return String(text.suffix(keep))
     }
 
-    /// The shortest text that reads back as the same number, as MySQL writes it (1e20, not 1e+20).
-    private static func floatText(_ value: Double) -> String {
+    /// The shortest text that reads back as the same number, as MySQL writes it (1e20, not 1e+20). `shortest` is the
+    /// text to start from when it isn’t the double’s own (a FLOAT’s shortest text is shorter).
+    private static func floatText(_ value: Double, shortest: String? = nil) -> String {
         if value.isNaN { return "NaN" }
         if value.isInfinite { return value < 0 ? "-inf" : "inf" }
-        if value == value.rounded(), abs(value) < 1e15 { return String(Int64(value)) }
-        return value.description.replacingOccurrences(of: "e+", with: "e")
+        if shortest == nil, value == value.rounded(), abs(value) < 1e15 { return String(Int64(value)) }
+        return (shortest ?? value.description).replacingOccurrences(of: "e+", with: "e")
     }
 
     private static func pad(_ value: Int, _ width: Int) -> String {
