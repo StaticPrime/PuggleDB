@@ -143,8 +143,11 @@ struct AWSHTTPClient: Sendable {
 
     /// A try that got no reply.
     private struct Unreachable: Error {
+        /// What URLSession said went wrong.
         var code: URLError.Code
+        /// The host the request went to.
         var host: String?
+        /// URLSession’s sentence for it.
         var description: String
 
         /// A timeout or a dropped connection, which another try may get past.
@@ -166,6 +169,7 @@ struct AWSHTTPClient: Sendable {
 
 /// Refuses redirects, so a signed request is never sent on to an address AWS didn’t publish.
 private final class AWSNoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+    /// Declines every redirect, so the redirect reply itself comes back as the request’s reply.
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest) async -> URLRequest? {
         nil
@@ -309,21 +313,31 @@ public struct AWSServiceError: LocalizedError, Sendable, Hashable {
         }
     }
 
+    /// What the codes of errors PuggleDB finds itself start with.
     static let ownPrefix = "PuggleDB."
+    /// Codes for a request dated too far from AWS’s clock.
     private static let clockSkewCodes: Set<String> = ["RequestExpired", "RequestTimeTooSkewed", "RequestInTheFuture"]
+    /// Codes for expired temporary credentials.
     private static let expiredCodes: Set<String> = ["ExpiredToken", "ExpiredTokenException", "TokenRefreshRequired"]
+    /// Codes for an access key ID AWS doesn’t know.
     private static let unknownKeyCodes: Set<String> = ["InvalidClientTokenId", "UnrecognizedClientException", "InvalidAccessKeyId", "AuthFailure"]
+    /// Codes for a signature that doesn’t match: the wrong secret access key.
     private static let wrongSignatureCodes: Set<String> = ["SignatureDoesNotMatch", "InvalidSignatureException", "IncompleteSignature"]
+    /// Codes for a permission the keys lack.
     private static let accessDeniedCodes: Set<String> = ["AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "NotAuthorized",
                                                          "AuthorizationError", "UnauthorizedException"]
+    /// Codes for throttling, which AWS’s own clients try again after.
     private static let throttlingCodes: Set<String> = ["Throttling", "ThrottlingException", "ThrottledException", "RequestThrottledException",
                                                        "TooManyRequestsException", "ProvisionedThroughputExceededException", "RequestLimitExceeded",
                                                        "BandwidthLimitExceeded", "RequestThrottled", "SlowDown", "PriorRequestNotComplete",
                                                        "EC2ThrottledException"]
+    /// Codes for a cluster, instance, endpoint or secret that isn’t there.
     private static let notFoundCodes: Set<String> = ["DBClusterNotFoundFault", "DBInstanceNotFoundFault", "DBClusterEndpointNotFoundFault",
                                                      "ResourceNotFoundException"]
+    /// Codes for a cluster or instance that can’t do it in its current state.
     private static let invalidStateCodes: Set<String> = ["InvalidDBClusterStateFault", "InvalidDBInstanceStateFault",
                                                          "InvalidDBClusterEndpointStateFault"]
+    /// Codes for a problem on AWS’s side.
     private static let serverFaultCodes: Set<String> = ["InternalFailure", "InternalError", "InternalServiceError", "ServiceUnavailable",
                                                         "ServiceUnavailableException", "RequestTimeout", "RequestTimeoutException"]
 
@@ -399,9 +413,11 @@ public struct AWSServiceError: LocalizedError, Sendable, Hashable {
 /// An element of an AWS XML reply, with its text and its child elements, as `XMLParser` reads it. The RDS API’s
 /// replies and the AWS Query protocol’s errors are read this way.
 struct AWSXMLElement: Hashable, Sendable {
+    /// The element’s name without any namespace prefix: "DBCluster".
     var name: String
     /// The element’s own text (an element with children has only the whitespace between them).
     var text: String
+    /// The child elements, in order.
     var children: [AWSXMLElement]
 
     init(name: String, text: String = "", children: [AWSXMLElement] = []) {
@@ -467,25 +483,31 @@ struct AWSXMLElement: Hashable, Sendable {
 
     /// Builds the element tree as the parser reads it.
     private final class Builder: NSObject, XMLParserDelegate {
+        /// The document’s root, once its end tag is read.
         var root: AWSXMLElement?
+        /// The elements open now, the innermost last.
         private var stack: [AWSXMLElement] = []
 
+        /// Opens an element.
         func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName: String?,
                     attributes: [String: String] = [:]) {
             let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
             stack.append(AWSXMLElement(name: name))
         }
 
+        /// Adds text to the innermost open element.
         func parser(_ parser: XMLParser, foundCharacters string: String) {
             guard !stack.isEmpty else { return }
             stack[stack.count - 1].text += string
         }
 
+        /// Adds a CDATA section’s text to the innermost open element.
         func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
             guard !stack.isEmpty else { return }
             stack[stack.count - 1].text += String(decoding: CDATABlock, as: UTF8.self)
         }
 
+        /// Closes the innermost element, adding it to its parent (or making it the root).
         func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
             guard let element = stack.popLast() else { return }
             if stack.isEmpty {

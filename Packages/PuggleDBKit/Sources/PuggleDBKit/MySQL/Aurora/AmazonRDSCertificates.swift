@@ -21,8 +21,10 @@ public enum AmazonRDSCertificates {
     /// certificates). Nil only if the built-in text were damaged, which the tests rule out.
     static let certificateList: CertificateList? = try? CertificateList(pem: builtBundle.pem, fileName: builtBundle.fileName)
 
+    /// `roots`, made once.
     private static let builtRoots: [CACertificate] = bundledRoots.map { CACertificate(fileName: $0.name, pem: $0.pem) }
 
+    /// `bundle`, made once.
     private static let builtBundle = CACertificate(fileName: "Amazon RDS root certificate authorities",
                                                    pem: bundledRoots.map(\.pem).joined(separator: "\n") + "\n")
 }

@@ -112,9 +112,13 @@ enum RDSQuery {
 /// (`arn:aws:rds:us-east-1:123456789012:cluster:puggledb-test`) or a secret’s
 /// (`arn:aws:secretsmanager:us-east-1:123456789012:secret:rds!cluster-…`).
 struct AWSARN: Hashable, Sendable {
+    /// "aws", "aws-cn", "aws-us-gov".
     var partition: String
+    /// "rds", "secretsmanager".
     var service: String
+    /// "us-east-1"; empty for resources that have none.
     var region: String
+    /// The account’s 12 digits.
     var account: String
     /// "cluster:puggledb-test", "secret:rds!cluster-….".
     var resource: String
