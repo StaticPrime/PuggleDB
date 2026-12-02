@@ -1,10 +1,11 @@
 import AppKit
 import PuggleDBKit
 
-/// A SQL window's toolbar: Connect and the sidebar button over the sidebar; then Disconnect, Console and Refresh; the
-/// buttons the areas add (`toolbarButtons`: Import, Export, Server Status…) on the right; and over the inspector, its
-/// button and Operations. It can be customized, like the other windows' toolbars. Each button is a menu command's, so
-/// it's enabled when the command is (`validateToolbarItem`).
+/// A SQL window's toolbar: Connect and the sidebar button over the sidebar; then Disconnect, the kind's own items
+/// (`kindLeadingToolbarItems`: a MySQL window's database picker, Run and Explain), Console and Refresh; on the right the
+/// kind's trailing items (a MySQL window's Aurora badge) and the buttons the areas add (`toolbarButtons`: Import,
+/// Export, Server Status…); and over the inspector, its button and Operations. It can be customized, like the other
+/// windows' toolbars. Each button is a menu command's, so it's enabled when the command is (`validateToolbarItem`).
 extension RelationalWindowController {
     enum ToolbarItem {
         static let connect = NSToolbarItem.Identifier("Connect")
@@ -16,8 +17,9 @@ extension RelationalWindowController {
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [ToolbarItem.connect, .toggleSidebar, .sidebarTrackingSeparator, ToolbarItem.disconnect, ToolbarItem.newConsole, ToolbarItem.refresh,
-         .flexibleSpace] + toolbarButtons.map(\.identifier) + [.inspectorTrackingSeparator, ToolbarItem.inspector, ToolbarItem.operations]
+        [ToolbarItem.connect, .toggleSidebar, .sidebarTrackingSeparator, ToolbarItem.disconnect] + kindLeadingToolbarItems
+            + [ToolbarItem.newConsole, ToolbarItem.refresh, .flexibleSpace] + kindTrailingToolbarItems + toolbarButtons.map(\.identifier)
+            + [.inspectorTrackingSeparator, ToolbarItem.inspector, ToolbarItem.operations]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -40,13 +42,15 @@ extension RelationalWindowController {
         case ToolbarItem.operations:
             return makeOperationsItem(identifier, willBeInserted: flag)
         default:
+            if let item = makeKindToolbarItem(identifier, willBeInserted: flag) { return item }
             guard let button = toolbarButtons.first(where: { $0.identifier == identifier }) else { return nil }
             return toolbarButton(identifier, button.label, button.symbol, button.toolTip, button.action)
         }
     }
 
-    private func toolbarButton(_ identifier: NSToolbarItem.Identifier, _ label: String, _ symbol: String, _ tooltip: String,
-                               _ action: Selector) -> NSToolbarItem {
+    /// A toolbar button for a menu command, enabled when the command is; a kind's window makes its own with it too.
+    func toolbarButton(_ identifier: NSToolbarItem.Identifier, _ label: String, _ symbol: String, _ tooltip: String,
+                       _ action: Selector) -> NSToolbarItem {
         let item = NSToolbarItem(itemIdentifier: identifier)
         item.label = label
         item.paletteLabel = label

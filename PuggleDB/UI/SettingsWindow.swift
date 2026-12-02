@@ -178,11 +178,12 @@ private struct ResultsSettings: View {
                     .font(.db(11.5)).foregroundStyle(.secondary)
             }
             Section("Safety") {
-                Toggle("Ask before deleting documents and keys", isOn: $settings.confirmsDeletes)
-                Text("Production Redis connections always ask, and development ones never do.")
+                Toggle("Ask before deleting documents, rows and keys", isOn: $settings.confirmsDeletes)
+                Text("Production connections to Redis, SQL Server and Amazon Aurora MySQL always ask, and development ones never do.")
                     .font(.db(11.5)).foregroundStyle(.secondary)
             }
             SQLServerResultsSettings(settings: settings)
+            MySQLResultsSettings(settings: settings)
         }
         .formStyle(.grouped)
         .frame(width: 520)
@@ -228,6 +229,7 @@ private struct QuerySettings: View {
                     .font(.db(11.5)).foregroundStyle(.secondary)
             }
             SQLServerQuerySettings(settings: settings)
+            MySQLQuerySettings(settings: settings)
         }
         .formStyle(.grouped)
         .frame(width: 520)
