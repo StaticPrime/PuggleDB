@@ -295,13 +295,15 @@ enum MySQLAlterPlanner {
         }
         for index in addedIndexes {
             let method = index.method.uppercased()
-            let blocks = method == "FULLTEXT" || method == "SPATIAL"
+            // FULLTEXT and SPATIAL indexes, and indexes on expressions (which add a hidden column), block writes.
+            let hasExpression = index.keys.contains { $0.isExpression && !MySQLDDLStatements.isPrefixPart($0.column) }
+            let blocks = method == "FULLTEXT" || method == "SPATIAL" || hasExpression
             clauses.append(Clause(sql: MySQLDDLStatements.addIndexClause(index, server: server), cost: context.addIndexCost(index),
                                   needsSharedLock: blocks && context.table.isInnoDB))
         }
         if let tableComment {
             clauses.append(Clause(sql: "COMMENT = " + Text.scriptLiteral(tableComment, noBackslashEscapes: Text.noBackslashEscapes(server)),
-                                  cost: context.table.isInnoDB ? .inplace : .copy))
+                                  cost: context.table.isInnoDB ? .inplace : .instant))
         }
 
         let refusalStatements = refusals.map(MySQLDDLStatements.refusal)
@@ -348,7 +350,7 @@ enum MySQLAlterPlanner {
         if let size = new.keyBlockSize, size != old.keyBlockSize { clauses.append(Clause(sql: "KEY_BLOCK_SIZE = \(size)", cost: context.rebuildCost)) }
         if new.comment != old.comment {
             clauses.append(Clause(sql: "COMMENT = " + Text.scriptLiteral(new.comment, noBackslashEscapes: noBackslashEscapes),
-                                  cost: context.table.isInnoDB ? .inplace : .copy))
+                                  cost: context.table.isInnoDB ? .inplace : .instant))
         }
         if let next = new.autoIncrement, next != old.autoIncrement { clauses.append(Clause(sql: "AUTO_INCREMENT = \(next)", cost: .inplace)) }
         for (name, oldValue, newValue) in [("STATS_PERSISTENT", old.statsPersistent, new.statsPersistent),
@@ -363,7 +365,8 @@ enum MySQLAlterPlanner {
             clauses.append(Clause(sql: "ENCRYPTION = " + Text.literal(encryption.uppercased()), cost: .copy))
         }
         guard !clauses.isEmpty else { return MySQLChangePlan() }
-        let cost = context.table.isInnoDB ? clauses.map(\.cost).max() ?? .inplace : .copy
+        // Other engines than InnoDB copy the table for anything but a comment.
+        let cost = context.table.isInnoDB || clauses.allSatisfy({ $0.cost == .instant }) ? clauses.map(\.cost).max() ?? .inplace : .copy
         let algorithm: MySQLAlterAlgorithm = cost == .copy ? .copy : cost == .instant ? .instant : .inplace
         let lock: MySQLAlterLock? = algorithm == .inplace ? MySQLAlterLock.none : nil
         var statement = "ALTER TABLE \(Text.qualified(table.object.ref)) " + clauses.map(\.sql).joined(separator: ", ") + ", ALGORITHM=" + algorithm.rawValue

@@ -102,13 +102,23 @@ extension MySQLCatalogReader {
     /// semicolons. A password’s hash is left out: the statement asks for a password instead (`<password, text,>`, for
     /// Specify Values).
     func accountStatements(_ account: String, session: any RelationalSession) async throws -> [String] {
-        var statements: [String] = []
-        let create = try await session.query("SHOW CREATE USER " + account, in: "")
-        if let text = create.rows.first?.first ?? nil { statements.append(MySQLScriptingAccounts.withoutPasswordHash(text)) }
-        for row in try await session.query("SHOW GRANTS FOR " + account, in: "").rows {
-            if let grant = row.first ?? nil { statements.append(grant) }
+        // A dedicated connection, so the setting that prints hashes as hexadecimal (8.0.17) stays off the pool.
+        let connection = try await session.openConnection(to: "")
+        do {
+            _ = try? await connection.execute("SET SESSION print_identified_with_as_hex = ON")
+            var statements: [String] = []
+            if let text = try await connection.query("SHOW CREATE USER " + account).rows.first?.first ?? nil {
+                statements.append(MySQLScriptingAccounts.withoutPasswordHash(text))
+            }
+            for row in try await connection.query("SHOW GRANTS FOR " + account).rows {
+                if let grant = row.first ?? nil { statements.append(grant) }
+            }
+            await connection.close()
+            guard !statements.isEmpty else { throw MySQLCatalogError("PuggleDB couldn’t read the account \(account).") }
+            return statements
+        } catch {
+            await connection.close()
+            throw error
         }
-        guard !statements.isEmpty else { throw MySQLCatalogError("PuggleDB couldn’t read the account \(account).") }
-        return statements
     }
 }

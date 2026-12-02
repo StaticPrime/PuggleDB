@@ -256,7 +256,7 @@ enum MySQLCatalogKeys {
     static func partSQL(_ part: MySQLIndexFacts.Part) -> String {
         var text: String
         if let expression = part.expression {
-            text = "(" + MySQLCatalogText.parenthesized(expression) + ")"
+            text = "(" + expression + ")"
         } else {
             text = MySQLCatalogText.quote(part.column ?? "")
             if let prefix = part.prefixLength { text += "(\(prefix))" }
