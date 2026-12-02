@@ -88,6 +88,7 @@ enum MySQLTemporalText {
         return value
     }
 
+    /// `YYYY-MM-DD`.
     private static func appendDate(year: Int, month: Int, day: Int, to output: inout [UInt8]) {
         appendDigits(year, width: 4, to: &output)
         output.append(UInt8(ascii: "-"))
@@ -96,6 +97,7 @@ enum MySQLTemporalText {
         appendDigits(day, width: 2, to: &output)
     }
 
+    /// `hh:mm:ss`, hours at least two digits.
     private static func appendClock(hours: Int, minutes: Int, seconds: Int, to output: inout [UInt8]) {
         appendDigits(hours, width: 2, to: &output)
         output.append(UInt8(ascii: ":"))
@@ -104,6 +106,7 @@ enum MySQLTemporalText {
         appendDigits(seconds, width: 2, to: &output)
     }
 
+    /// `.` and the first `digits` digits of the microseconds; nothing for no digits.
     private static func appendFraction(_ micro: Int, digits: Int, to output: inout [UInt8]) {
         guard digits > 0 else { return }
         output.append(UInt8(ascii: "."))
@@ -128,17 +131,25 @@ enum MySQLTemporalText {
 
     /// A date’s parts.
     struct DateParts: Hashable, Sendable {
+        /// 0 to 9999.
         var year: Int
+        /// 0 to 12 (0 in a zero date).
         var month: Int
+        /// 0 to 31 (0 in a zero date).
         var day: Int
     }
 
     /// A time of day’s parts, or a TIME’s (hours past 24, and negative).
     struct ClockParts: Hashable, Sendable {
+        /// A negative TIME.
         var isNegative = false
+        /// Hours, past 24 for a TIME (its days included).
         var hours: Int
+        /// 0 to 59.
         var minutes: Int
+        /// 0 to 59.
         var seconds: Int
+        /// Microseconds, from the first six fractional digits.
         var micro: Int
         /// The fractional digits written; more than 6 can’t travel as binary.
         var fractionDigits: Int
@@ -146,8 +157,11 @@ enum MySQLTemporalText {
 
     /// A DATETIME’s or TIMESTAMP’s parts, with the offset written after it (`+05:30`), if any.
     struct DateTimeParts: Hashable, Sendable {
+        /// The date.
         var date: DateParts
+        /// The time of day; nil for a date alone.
         var clock: ClockParts?
+        /// The offset written after the time (`+05:30`); nil for none.
         var offset: String?
     }
 

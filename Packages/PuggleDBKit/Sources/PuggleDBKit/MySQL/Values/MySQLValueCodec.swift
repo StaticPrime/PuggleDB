@@ -116,7 +116,8 @@ public struct MySQLValueError: LocalizedError, Hashable, Sendable {
 
 // MARK: Decoding
 
-/// Row bytes to canonical text, per type: the hot path every row’s every value takes.
+/// Row bytes to canonical text, per type: the hot path every row’s every value takes. The client calls it with the
+/// bytes it already holds, so nothing is copied into `Data`; `MySQLValueCodec`’s public functions wrap it.
 enum MySQLValueDecoder {
     /// A text-protocol value’s canonical text, cut at `limit`, and whether it was cut.
     static func textProtocol(_ bytes: UnsafeRawBufferPointer, column: MySQLColumnDefinition, limit: Int?) throws -> (String?, Bool) {

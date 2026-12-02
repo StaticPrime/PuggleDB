@@ -31,8 +31,9 @@ public struct MySQLValueSemantics: RelationalValueSemantics {
     /// Orders two values the way MySQL would, NULLs last: numbers by value with every digit (BIGINT UNSIGNED and
     /// DECIMAL exactly), dates and times by when they are (zero dates first), TIME by its signed length, BIT by its
     /// value, ENUM by its labels’ order and SET by its members’ bits when the type names them, binary byte by byte,
-    /// text by its collation as far as its name tells (`_bin` by character code, `_ci` ignoring case, `_ai` ignoring
-    /// accents, PAD SPACE ignoring trailing spaces), anything else by code point.
+    /// text by its collation as far as its name tells (`_bin` by character code; the others by letter, then by accent
+    /// unless they’re `_ai`, then by case, lower case first, when they’re `_cs`; PAD SPACE ignoring trailing spaces),
+    /// anything else by code point.
     public func compare(_ lhs: String?, _ rhs: String?, type: RelationalColumnType) -> ComparisonResult {
         MySQLValueOrder.compare(lhs, rhs, type: type)
     }
@@ -83,6 +84,7 @@ enum MySQLValueText {
 
 /// The MySQL types of shared column types, read once each: sorting compares many times.
 enum MySQLTypeCache {
+    /// The types read so far, at most 512 of them.
     private static let cache = OSAllocatedUnfairLock<[RelationalColumnType: MySQLTypeInfo]>(initialState: [:])
 
     /// The MySQL type a shared column type describes.
@@ -402,14 +404,20 @@ enum MySQLValueCheck {
         return nil
     }
 
-    /// Whether text is one of the labels, as the column’s collation compares them.
+    /// Whether text is one of the labels, as the server matches them: without trailing spaces, and ignoring case and
+    /// accents as far as the column’s collation does (binary ones match exactly).
     private static func matches(_ text: String, labels: [String], info: MySQLTypeInfo) -> Bool {
         var value = Substring(text)
         while value.last == " " { value = value.dropLast() }
-        let byCode = info.hasBinaryCollation || info.characterSet?.comparesByCode == true
-        return labels.contains { label in
-            byCode ? label == value : label.compare(value, options: [.caseInsensitive]) == .orderedSame
-        }
+        let collation = info.characterSet
+        if info.hasBinaryCollation || collation?.comparesByCode == true { return labels.contains { $0 == value } }
+        let name = collation?.collation ?? "utf8mb4_0900_ai_ci"
+        let caseSensitive = name.hasSuffix("_cs")
+        let accentSensitive = name.contains("_as_") || (caseSensitive && !name.contains("_ai_"))
+        var options: String.CompareOptions = []
+        if !caseSensitive { options.insert(.caseInsensitive) }
+        if !accentSensitive { options.insert(.diacriticInsensitive) }
+        return labels.contains { $0.compare(value, options: options) == .orderedSame }
     }
 
     /// Labels for a sentence: up to ten, then “…”.

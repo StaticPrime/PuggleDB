@@ -72,7 +72,7 @@ enum MySQLText {
 
     // MARK: latin1
 
-    /// What Windows code page 1252 puts at 0x80–0x9F, as MySQL’s latin1 reads it: its five unassigned bytes (0x81, 0x8D,
+    /// What code page 1252 (cp1252) puts at 0x80–0x9F, as MySQL’s latin1 reads it: its five unassigned bytes (0x81, 0x8D,
     /// 0x8F, 0x90, 0x9D) are the C1 controls of the same number.
     static let latin1High: [UInt32] = [
         0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,

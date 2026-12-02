@@ -102,7 +102,7 @@ struct MySQLValueSemanticsTests {
         ("char(3)", ["abcd"], ["abc", "日本語", "🐶🐶🐶"]), ("varchar(2)", ["abc"], ["é🐶", ""]),
         ("tinytext", [String(repeating: "é", count: 128)], [String(repeating: "é", count: 127)]),
         ("binary(2)", ["0x010203", "abc", "0x0"], ["0x0102", "0x"]), ("varbinary(2)", ["0x010203"], ["0xFFFF"]),
-        ("enum('a','b')", ["c", "a,b"], ["a", "B", "b  "]), ("set('x','y')", ["w", "x,w"], ["", "x", "y,x", "X"]),
+        ("enum('a','b')", ["c", "a,b"], ["a", "B", "b  ", "á"]), ("set('x','y')", ["w", "x,w"], ["", "x", "y,x", "X"]),
         ("json", ["{", "{'a': 1}", "[1,]"], ["{\"a\": 1}", "1", "\"s\"", "null", "[]"]),
         ("geometry", ["POINT(1)", "nope"], ["POINT(1 2)", "SRID=4326;POINT(10 20)"]),
         ("vector(2)", ["[1,2,3]", "[\"a\"]", "1"], ["[1,2.5]", "[]"]),
@@ -127,6 +127,9 @@ struct MySQLValueSemanticsTests {
         #expect(values.problem(with: String(repeating: "ï", count: 200), for: V.type("tinytext", collation: "latin1_swedish_ci")) == nil)
         #expect(values.problem(with: String(repeating: "ï", count: 200), for: V.type("tinytext")) == "That’s 400 bytes, but tinytext holds 255.")
         #expect(values.problem(with: "B", for: V.type("enum('a','b')", collation: "utf8mb4_bin")) != nil)
+        #expect(values.problem(with: "á", for: V.type("enum('a','b')", collation: "utf8mb4_0900_as_ci")) != nil)
+        #expect(values.problem(with: "A", for: V.type("enum('a','b')", collation: "utf8mb4_0900_as_ci")) == nil)
+        #expect(values.problem(with: "A", for: V.type("enum('a','b')", collation: "utf8mb4_0900_as_cs")) != nil)
         // Result columns arrive converted to utf8mb4, so only the type’s length is known.
         let wire = MySQLValueCodec.columnType(for: V.text(length: 8))
         #expect(values.problem(with: "日本", for: wire) == nil)

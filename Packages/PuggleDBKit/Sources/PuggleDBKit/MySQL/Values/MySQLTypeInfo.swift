@@ -8,18 +8,29 @@ import Foundation
 struct MySQLTypeInfo: Hashable, Sendable {
     /// The kinds of type.
     enum Kind: Hashable, Sendable {
+        /// TINYINT, SMALLINT, MEDIUMINT, INT and BIGINT.
         case tinyint, smallint, mediumint, int, bigint
+        /// DECIMAL, FLOAT and DOUBLE.
         case decimal, float, double
+        /// BIT(n).
         case bit
+        /// DATE, DATETIME, TIMESTAMP, TIME and YEAR.
         case date, datetime, timestamp, time, year
+        /// CHAR, VARCHAR, BINARY and VARBINARY.
         case char, varchar, binary, varbinary
+        /// The TEXT types.
         case tinytext, text, mediumtext, longtext
+        /// The BLOB types.
         case tinyblob, blob, mediumblob, longblob
+        /// ENUM and SET.
         case enumeration, set
+        /// JSON.
         case json
         /// A spatial type, by its name: "geometry", "point", "polygon"…
         case spatial(String)
+        /// VECTOR (MySQL 9).
         case vector
+        /// NULL’s own type, for a column of NULL.
         case null
         /// Another kind’s boolean, for values handed over from elsewhere.
         case boolean
@@ -27,8 +38,11 @@ struct MySQLTypeInfo: Hashable, Sendable {
         case unknown(String)
     }
 
+    /// What kind of type it is.
     var kind: Kind
+    /// UNSIGNED (ZEROFILL implies it).
     var isUnsigned = false
+    /// ZEROFILL: integers shown zero-padded to their width.
     var isZerofill = false
     /// CHAR, VARCHAR, BINARY and VARBINARY’s length (characters or bytes), BIT’s width, VECTOR’s dimensions, DECIMAL’s
     /// precision, FLOAT(M,D)’s and DOUBLE(M,D)’s M, and an integer’s display width when it shows (ZEROFILL, or
@@ -43,10 +57,13 @@ struct MySQLTypeInfo: Hashable, Sendable {
     var collationID: UInt16?
     /// A text type with a binary collation (`_bin`), which compares by character code.
     var hasBinaryCollation = false
-    /// The wire type, flags, length and decimals the server sends for the type.
+    /// The wire type the server sends for the type.
     var wireType: MySQLFieldType
+    /// The column flags the server sends for it.
     var flags: MySQLColumnFlags
+    /// The column length the server sends for it, in bytes.
     var wireLength: UInt32
+    /// The decimals the server sends for it (31 when they aren’t fixed).
     var decimals: UInt8
 
     // MARK: From a column definition
@@ -569,11 +586,15 @@ struct MySQLTypeName {
     var base: String
     /// What the parentheses hold, split at commas: numbers as written, labels unquoted.
     var arguments: [String]
+    /// `unsigned` after the type.
     var isUnsigned = false
+    /// `zerofill` after the type.
     var isZerofill = false
     /// `binary` after a text type (`char(10) binary`): the character set’s binary collation.
     var isBinaryText = false
+    /// The character set named after the type (`character set latin1`).
     var characterSet: String?
+    /// The collation named after the type (`collate latin1_bin`).
     var collation: String?
 
     /// The words that end a type’s name and start what follows it.

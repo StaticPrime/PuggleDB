@@ -76,7 +76,7 @@ struct MySQLCharacterSetTests {
         #expect(MySQLText.byteCount(of: "日本", characterSet: "sjis") == 4)
     }
 
-    @Test("latin1 reads and writes Windows 1252, its five holes as C1 controls: catches 0x80 read as U+0080 instead of €")
+    @Test("latin1 reads and writes code page 1252, its five holes as C1 controls: catches 0x80 read as U+0080 instead of €")
     func latin1() {
         let bytes: [UInt8] = Array(0x80...0x9F)
         let text = bytes.withUnsafeBytes { MySQLText.latin1($0) }

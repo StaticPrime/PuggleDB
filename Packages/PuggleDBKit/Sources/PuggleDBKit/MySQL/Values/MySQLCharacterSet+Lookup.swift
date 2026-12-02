@@ -60,13 +60,18 @@ enum MySQLCollations {
 
     /// The collations, read from `list`.
     struct Table: Sendable {
+        /// The collations by ID.
         var byID: [UInt16: MySQLCharacterSet] = [:]
+        /// The collations by name, in lower case.
         var byName: [String: MySQLCharacterSet] = [:]
+        /// Each character set’s default collation, by the character set’s name.
         var defaults: [String: MySQLCharacterSet] = [:]
+        /// Whether each collation, by ID, ignores trailing spaces (PAD SPACE).
         var padsWithSpaces: [UInt16: Bool] = [:]
         /// Each ID’s text encoding, for the hot path (IDs up to 1023).
         var encodings: [MySQLTextEncoding?] = Array(repeating: nil, count: 1024)
 
+        /// The table, read from `list`.
         init() {
             let tokens = MySQLCollations.list.split(whereSeparator: { $0 == " " || $0 == "\n" })
             var index = 0
@@ -103,6 +108,7 @@ enum MySQLCollations {
         Int(id) < shared.encodings.count ? shared.encodings[Int(id)] ?? .utf8 : .utf8
     }
 
+    /// The collations: each one’s ID, then its name with `*` and `!` as above.
     static let list = """
         1 big5_chinese_ci* 2 latin2_czech_cs 3 dec8_swedish_ci* 4 cp850_general_ci* 5 latin1_german1_ci 6 hp8_english_ci*
         7 koi8r_general_ci* 8 latin1_swedish_ci* 9 latin2_general_ci* 10 swe7_swedish_ci* 11 ascii_general_ci* 12 ujis_japanese_ci*
@@ -166,13 +172,15 @@ enum MySQLCollations {
 enum MySQLTextEncoding: Hashable, Sendable {
     /// utf8mb4 and utf8mb3.
     case utf8
-    /// MySQL’s latin1: Windows code page 1252, with its five unassigned bytes kept as the C1 controls of the same number.
+    /// MySQL’s latin1: code page 1252 (cp1252), with its five unassigned bytes kept as the C1 controls of the same number.
     case latin1
     /// ASCII; other bytes read as U+FFFD.
     case ascii
     /// utf16 and ucs2.
     case utf16BigEndian
+    /// utf16le.
     case utf16LittleEndian
+    /// utf32.
     case utf32BigEndian
     /// Bytes, not characters.
     case binary
@@ -192,7 +200,8 @@ enum MySQLTextEncoding: Hashable, Sendable {
         case "utf16le": self = .utf16LittleEndian
         case "utf32": self = .utf32BigEndian
         case "binary": self = .binary
-        case "macroman": self = .foundation(CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringBuiltInEncodings.macRoman.rawValue)))
+        case "macroman":
+            self = .foundation(CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringBuiltInEncodings.macRoman.rawValue)))
         default:
             if let encoding = MySQLTextEncoding.foundationEncodings[name] {
                 self = .foundation(CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(encoding.rawValue)))

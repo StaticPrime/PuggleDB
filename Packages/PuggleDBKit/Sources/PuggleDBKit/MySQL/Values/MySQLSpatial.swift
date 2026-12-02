@@ -69,8 +69,11 @@ enum MySQLSpatial {
 
     /// Reads WKB into WKT.
     private struct WKBReader {
+        /// The value’s bytes, SRID first.
         let bytes: UnsafeRawBufferPointer
+        /// Where the next part starts.
         var offset: Int
+        /// Whether WKT writes the second coordinate first (a latitude-first geographic system).
         let swapsAxes: Bool
 
         /// The next geometry’s WKT (of `expected` type when given); nil when the bytes don’t read.
@@ -192,10 +195,14 @@ enum MySQLSpatial {
 
     /// Reads WKT and writes WKB (little-endian), in MySQL’s storage order.
     private struct WKTParser {
+        /// The WKT’s bytes.
         let characters: [UInt8]
+        /// The SRID the WKT is in, which says its axis order and whether its coordinates are degrees.
         let srid: UInt32
+        /// Where reading is.
         var index = 0
 
+        /// A parser for WKT in a spatial reference system.
         init(text: String, srid: UInt32) {
             characters = Array(text.utf8)
             self.srid = srid
@@ -356,6 +363,7 @@ enum MySQLSpatial {
             return value
         }
 
+        /// Whether a byte can be part of a number: digits, a point, signs and exponents.
         private func isNumberCharacter(_ byte: UInt8) -> Bool {
             (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9")) || byte == UInt8(ascii: ".") || byte == UInt8(ascii: "-") || byte == UInt8(ascii: "+")
                 || byte == UInt8(ascii: "e") || byte == UInt8(ascii: "E")
@@ -374,17 +382,20 @@ enum MySQLSpatial {
             return String(decoding: characters[start..<index], as: UTF8.self).uppercased()
         }
 
+        /// The next word, upper-cased, without reading past it.
         private mutating func peekWord() -> String {
             let saved = index
             defer { index = saved }
             return word()
         }
 
+        /// Reads past spaces, tabs and line breaks.
         private mutating func skipSpaces() {
             while index < characters.count, characters[index] == UInt8(ascii: " ") || characters[index] == UInt8(ascii: "\t")
                     || characters[index] == UInt8(ascii: "\n") || characters[index] == UInt8(ascii: "\r") { index += 1 }
         }
 
+        /// Whether `character` comes next (spaces skipped).
         private mutating func peek(_ character: Unicode.Scalar) -> Bool {
             skipSpaces()
             return index < characters.count && characters[index] == UInt8(ascii: character)
@@ -398,16 +409,19 @@ enum MySQLSpatial {
             return peek(character)
         }
 
+        /// Reads past `character` when it comes next; whether it did.
         private mutating func accept(_ character: Unicode.Scalar) -> Bool {
             guard peek(character) else { return false }
             index += 1
             return true
         }
 
+        /// Reads past an opening parenthesis, or throws.
         private mutating func open() throws {
             guard accept("(") else { throw problem("an opening parenthesis is missing") }
         }
 
+        /// Reads past a closing parenthesis, or throws.
         private mutating func close() throws {
             guard accept(")") else { throw problem("a closing parenthesis is missing") }
         }
@@ -418,10 +432,12 @@ enum MySQLSpatial {
             append(type, into: &output)
         }
 
+        /// A count or type, little-endian.
         private func append(_ value: UInt32, into output: inout [UInt8]) {
             output += (0..<4).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) }
         }
 
+        /// A count written over the placeholder at `position`, once the items are counted.
         private func write(_ value: UInt32, at position: Int, in output: inout [UInt8]) {
             for offset in 0..<4 { output[position + offset] = UInt8(truncatingIfNeeded: value >> (8 * UInt32(offset))) }
         }
