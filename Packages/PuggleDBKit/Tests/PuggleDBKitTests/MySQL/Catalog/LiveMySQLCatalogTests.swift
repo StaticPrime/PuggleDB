@@ -526,6 +526,31 @@ struct LiveMySQLCatalogTests {
             } catch let error where MySQLCatalogErrors.number(error) == 1644 {
                 #expect(error.localizedDescription.contains("MySQL indexes can’t have a WHERE condition"))
             }
+            // Views, routines, triggers and events from drafts, each made for the current user.
+            let viewRef = RelationalObjectRef(database: database, schema: "", name: "v_kids")
+            try await run(dialect.createView(MySQLViewDraft(view: viewRef, algorithm: "MERGE", query: "SELECT id, name FROM kids", checkOption: "CASCADED")))
+            let view = try await MySQLCatalogReader(server: session.server).mysqlDetails(of: viewRef, session: session)
+            #expect(view.view?.algorithm == "MERGE" && view.view?.checkOption == "CASCADED")
+            try await run(dialect.createView(MySQLViewDraft(view)))
+            try await run(dialect.createRoutine(MySQLRoutineDraft(database: database, name: "p_count",
+                                                                  parameters: [MySQLRoutineParameter(position: 1, mode: "OUT", name: "n", type: "bigint")],
+                                                                  dataAccess: "READS SQL DATA", body: "BEGIN SELECT COUNT(*) INTO n FROM kids; END")))
+            try await run(dialect.createEvent(MySQLEventDraft(database: database, name: "e_purge", schedule: .at("2031-01-01 00:00:00"), isEnabled: false,
+                                                              comment: "later", body: "DELETE FROM kids")))
+            try await run([MySQLEventDraft.enable(false, database: database, name: "e_purge")])
+            do {
+                try await run(dialect.createTrigger(MySQLTriggerDraft(table: kids, name: "trg_kids", body: "BEGIN SET NEW.name = trim(NEW.name); END")))
+            } catch let error where MySQLCatalogErrors.number(error) == 1419 {}
+            do {
+                try await run(dialect.createRoutine(MySQLRoutineDraft(database: database, name: "f_twice", kind: .function,
+                                                                      parameters: [MySQLRoutineParameter(position: 1, name: "x", type: "int")],
+                                                                      isDeterministic: true, dataAccess: "NO SQL", body: "RETURN x * 2")))
+            } catch let error where MySQLCatalogErrors.number(error) == 1419 {}
+            let routines = try await MySQLCatalogReader(server: session.server).routineInfos(in: database, session: session)
+            #expect(routines.first { $0.routine.name == "p_count" }?.dataAccess == "READS SQL DATA")
+            let events = try await MySQLCatalogReader(server: session.server).events(in: database, session: session)
+            #expect(events.first?.schedule == .at("2031-01-01 00:00:00") && events.first?.comment == "later")
+            try await run(dialect.drop(.object(viewRef, .view), cascade: false))
             try await run(dialect.drop(.object(kids, .table), cascade: true))
             try await run(dialect.drop(.object(parentRef, .table), cascade: false))
         }

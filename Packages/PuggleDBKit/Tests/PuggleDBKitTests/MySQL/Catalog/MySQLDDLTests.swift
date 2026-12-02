@@ -147,6 +147,48 @@ struct MySQLDDLTests {
             .contains("can’t be deferred") == true)
     }
 
+    // MARK: Views, routines, triggers and events
+
+    @Test("Views, routines, triggers and events are made for whoever runs the statement, with their options: catches a DEFINER that needs SET_USER_ID")
+    func objects() {
+        let view = MySQLViewDraft(view: Self.orders, algorithm: "merge", securityType: "invoker", columns: ["a"], query: "SELECT 1;", checkOption: "local",
+                                  replaces: true)
+        #expect(Self.dialect.createView(view)
+            == ["CREATE OR REPLACE ALGORITHM = MERGE DEFINER = CURRENT_USER SQL SECURITY INVOKER VIEW `shop`.`orders` (`a`) AS SELECT 1 WITH LOCAL CHECK OPTION"])
+        let details = MySQLTableDetails(details: RelationalTableDetails(object: RelationalObject(ref: Self.orders, kind: .view), columns: []),
+                                        view: MySQLViewInfo(algorithm: "TEMPTABLE", checkOption: "CASCADED", query: "select 1 AS `one` WITH CASCADED CHECK OPTION"))
+        let edit = MySQLViewDraft(details)
+        #expect(edit.query == "select 1 AS `one`" && edit.checkOption == "CASCADED" && edit.replaces && edit.algorithm == "TEMPTABLE")
+        let procedure = MySQLRoutineDraft(database: "shop", name: "p", parameters: [MySQLRoutineParameter(position: 1, mode: "IN", name: "pid", type: "int"),
+                                                                                   MySQLRoutineParameter(position: 2, mode: "OUT", name: "n", type: "bigint")],
+                                          securityType: "INVOKER", comment: "counts", body: "BEGIN SELECT COUNT(*) INTO n FROM kid WHERE parent_id = pid; END;")
+        #expect(Self.dialect.createRoutine(procedure) == ["""
+            CREATE DEFINER = CURRENT_USER PROCEDURE `shop`.`p`(IN `pid` int, OUT `n` bigint)
+            COMMENT 'counts'
+            NOT DETERMINISTIC
+            CONTAINS SQL
+            SQL SECURITY INVOKER
+            BEGIN SELECT COUNT(*) INTO n FROM kid WHERE parent_id = pid; END
+            """])
+        let function = MySQLRoutineDraft(database: "shop", name: "f", kind: .function, parameters: [MySQLRoutineParameter(position: 1, mode: "IN", name: "x", type: "int")],
+                                         returns: "int", isDeterministic: true, dataAccess: "no sql", body: "RETURN x * 2")
+        #expect(Self.dialect.createRoutine(function).first?.hasPrefix("CREATE DEFINER = CURRENT_USER FUNCTION `shop`.`f`(`x` int) RETURNS int\nDETERMINISTIC\nNO SQL") == true)
+        let trigger = MySQLTriggerDraft(table: Self.orders, name: "trg", timing: "after", event: "update", order: .follows("trg0"), body: "SET @n = @n + 1")
+        #expect(Self.dialect.createTrigger(trigger)
+            == ["CREATE DEFINER = CURRENT_USER TRIGGER `shop`.`trg` AFTER UPDATE ON `shop`.`orders` FOR EACH ROW FOLLOWS `trg0`\nSET @n = @n + 1"])
+        let event = MySQLEventDraft(database: "shop", name: "e", schedule: .every(value: "1", field: "HOUR", starts: nil, ends: "2031-01-01 00:00:00"),
+                                    preservesOnCompletion: true, isEnabled: false, comment: "it's", body: "DELETE FROM kid")
+        #expect(Self.dialect.createEvent(event) == ["""
+            CREATE DEFINER = CURRENT_USER EVENT `shop`.`e`
+            ON SCHEDULE EVERY 1 HOUR ENDS '2031-01-01 00:00:00'
+            ON COMPLETION PRESERVE
+            DISABLE
+            COMMENT 'it''s'
+            DO DELETE FROM kid
+            """])
+        #expect(MySQLEventDraft.enable(true, database: "shop", name: "e") == "ALTER EVENT `shop`.`e` ENABLE")
+    }
+
     // MARK: Drops, renames, truncation, comments and databases
 
     @Test("Drops name each kind as MySQL does, and what it lacks fails with a sentence: catches DROP INDEX PRIMARY, or a drop that ignores the constraint’s kind")
