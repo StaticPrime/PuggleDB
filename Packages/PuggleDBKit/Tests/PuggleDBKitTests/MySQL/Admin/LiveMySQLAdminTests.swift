@@ -38,6 +38,10 @@ struct LiveMySQLAdminTests {
                 _ = try await session.execute("CREATE PROCEDURE p() SELECT 1", in: database)
                 let info = session.server
                 let settings = try await MySQLAccounts.settings(session: session)
+                #expect(settings.defaultPlugin == (server == .mysql84 ? .cachingSHA2 : .native) && !settings.partialRevokes)
+                let dynamicPrivileges = try await MySQLAccounts.dynamicPrivileges(session: session)
+                #expect(dynamicPrivileges.contains { $0.name == "CONNECTION_ADMIN" })
+                #expect(!dynamicPrivileges.contains { MySQLPrivileges.staticPrivileges.contains($0.name) || !$0.name.contains("_") })
 
                 try await MySQLAccounts.create(MySQLAccountDraft(kind: .role, name: role, authentication: .none), server: info).apply(session: session)
                 let draft = MySQLAccountDraft(name: user, authentication: .password(.cachingSHA2), password: password,
