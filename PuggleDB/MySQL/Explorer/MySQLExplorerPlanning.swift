@@ -22,18 +22,18 @@ nonisolated extension MySQLDialect: RelationalExplorerPlanning {
             return RelationalChangePlan(statements: rename(ref, kind: kind, to: name), notes: notes, runsInTransaction: false)
         case .index(let table, let index):
             guard index != "PRIMARY" else { throw MySQLExplorerProblem("A primary key is always named PRIMARY in MySQL, so it can’t be renamed.") }
-            return RelationalChangePlan(statements: ["ALTER TABLE \(qualifiedName(table)) RENAME INDEX \(quoteIdentifier(index)) TO \(quoteIdentifier(name))"],
+            return RelationalChangePlan(statements: ["ALTER TABLE \(MySQLNames.qualified(table)) RENAME INDEX \(MySQLNames.quote(index)) TO \(MySQLNames.quote(name))"],
                                         notes: ["Index hints that name it by its old name stop working until they’re changed."], runsInTransaction: false)
         case .other(let kind, let database, _, let old, let parent):
             switch MySQLExplorerKind(rawValue: kind) {
             case .column?:
                 guard let parent else { break }
-                return RelationalChangePlan(statements: ["ALTER TABLE \(qualifiedName(parent)) RENAME COLUMN \(quoteIdentifier(old)) TO \(quoteIdentifier(name))"],
+                return RelationalChangePlan(statements: ["ALTER TABLE \(MySQLNames.qualified(parent)) RENAME COLUMN \(MySQLNames.quote(old)) TO \(MySQLNames.quote(name))"],
                                             notes: ["Its indexes and foreign keys follow the new name. " + laterUses], runsInTransaction: false)
             case .event?:
                 let place = database ?? parent?.database ?? ""
-                let from = qualifiedName(RelationalObjectRef(database: place, schema: "", name: old))
-                let to = qualifiedName(RelationalObjectRef(database: place, schema: "", name: name))
+                let from = MySQLNames.qualified(RelationalObjectRef(database: place, schema: "", name: old))
+                let to = MySQLNames.qualified(RelationalObjectRef(database: place, schema: "", name: name))
                 return RelationalChangePlan(statements: ["ALTER EVENT \(from) RENAME TO \(to)"], runsInTransaction: false)
             case .database?:
                 throw MySQLExplorerProblem("MySQL can’t rename a database. Make a database with the new name and move each table into it with Rename "
@@ -74,7 +74,7 @@ nonisolated extension MySQLDialect: RelationalExplorerPlanning {
         }
         plan.referencingForeignKeys = references
         if options.dropsReferencingForeignKeys {
-            plan.statements += references.map { "ALTER TABLE \(qualifiedName($0.table)) DROP FOREIGN KEY \(quoteIdentifier($0.constraint))" }
+            plan.statements += references.map { "ALTER TABLE \(MySQLNames.qualified($0.table)) DROP FOREIGN KEY \(MySQLNames.quote($0.constraint))" }
         } else if !references.isEmpty {
             plan.notes.append("Foreign keys in other tables point at it, so MySQL won’t drop it until they’re dropped too: choose to drop them with it.")
         }
@@ -181,6 +181,19 @@ nonisolated enum MySQLExplorerReading {
             }
         }
         return found
+    }
+}
+
+/// Names as MySQL's structure statements write them (the catalog's DDL does the same): always in backticks, a backtick
+/// inside doubled, so every review reads alike.
+nonisolated enum MySQLNames {
+    static func quote(_ name: String) -> String {
+        "`" + name.replacingOccurrences(of: "`", with: "``") + "`"
+    }
+
+    /// `` `database`.`name` ``, or the name alone when there's no database.
+    static func qualified(_ ref: RelationalObjectRef) -> String {
+        ref.database.isEmpty ? quote(ref.name) : quote(ref.database) + "." + quote(ref.name)
     }
 }
 

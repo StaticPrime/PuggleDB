@@ -205,7 +205,7 @@ nonisolated enum MySQLStructureFacts {
         }
         var settings: [RelationalStructureSetting] = []
         if !index.isPrimary {
-            let alter = "ALTER TABLE \(dialect.qualifiedName(details.details.object.ref)) ALTER INDEX \(dialect.quoteIdentifier(name)) "
+            let alter = "ALTER TABLE \(MySQLNames.qualified(details.details.object.ref)) ALTER INDEX \(MySQLNames.quote(name)) "
             settings.append(RelationalStructureSetting(
                 id: "visible", group: "Index", title: "Visible to the optimizer",
                 help: "An invisible index is kept up to date but never used: a way to see whether queries still need it before dropping it.",
