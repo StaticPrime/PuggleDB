@@ -69,25 +69,35 @@ struct LiveAuroraStandInEndToEndTests {
         }
     }
 
-    @Test("The managed secret, read from the fake Secrets Manager, signs in through the reader endpoint, which reads as a reader: catches a secret or a role misread")
+    @Test("The managed secret, read from the fake Secrets Manager, signs in through the reader endpoint, which reads as a reader and refuses writes: catches a secret or a role misread")
     func secretThroughReader() async throws {
-        try await Self.withStandIn { harness in
-            let arn = try #require(Self.test.managedSecretARN)
-            let session = try await Self.connect(harness, host: harness.configuration.readerEndpoint(of: Self.test), authentication: .secretsManager(secretID: arn))
-            do {
-                let aurora = try #require(await session.aurora)
-                #expect(!aurora.isWriter && aurora.serverID == "puggledb-test-instance-2" && aurora.writer?.serverID == "puggledb-test-instance-1")
-                await #expect { try await session.execute("CREATE TABLE puggledb_t_never (id INT)", in: "") } throws: { error in
-                    ((error as? RelationalStatementError)?.serverMessage.number ?? (error as? MySQLServerError).map { Int($0.code) }) == 1290
-                        || (error as? MySQLServerError)?.isReadOnly == true
+        try await MySQLLive.withScratchDatabase("standin_e2e_reader") { direct, database in
+            _ = try await direct.execute("CREATE TABLE pugs (id INT PRIMARY KEY)", in: database)
+            try await Self.withStandIn { harness in
+                let arn = try #require(Self.test.managedSecretARN)
+                let session = try await Self.connect(harness, host: harness.configuration.readerEndpoint(of: Self.test),
+                                                     authentication: .secretsManager(secretID: arn))
+                do {
+                    let aurora = try #require(await session.aurora)
+                    #expect(!aurora.isWriter && aurora.serverID == "puggledb-test-instance-2" && aurora.writer?.serverID == "puggledb-test-instance-1")
+                    await #expect { try await session.execute("INSERT INTO pugs VALUES (1)", in: database) } throws: { error in
+                        Self.isReadOnly(error)
+                    }
+                } catch {
+                    await session.disconnect()
+                    throw error
                 }
-            } catch {
                 await session.disconnect()
-                throw error
+                #expect(harness.standIn.recordedEvents.contains(.awsRequest(service: "secretsmanager", action: "GetSecretValue", status: 200)))
             }
-            await session.disconnect()
-            #expect(harness.standIn.recordedEvents.contains(.awsRequest(service: "secretsmanager", action: "GetSecretValue", status: 200)))
         }
+    }
+
+    /// Whether an error is the read-only refusal Aurora’s readers give (1290), as the client reports it.
+    static func isReadOnly(_ error: any Error) -> Bool {
+        if let statement = error as? RelationalStatementError { return statement.serverMessage.number == 1290 }
+        if let server = error as? MySQLServerError { return server.code == 1290 }
+        return AuroraFailover.isReadOnlyAfterFailover(error)
     }
 
     @Test("Choose Cluster’s directory lists the cluster, and its reader endpoint connects through the host map: catches the workflow from listing to connecting broken")
@@ -105,32 +115,37 @@ struct LiveAuroraStandInEndToEndTests {
 
     @Test("After a failover the client’s connection is lost, the next one may reach the old writer as a reader, and the one after reaches the new writer: catches failover handling")
     func failoverAndReconnect() async throws {
-        try await Self.withStandIn { harness in
-            let writer = harness.configuration.writerEndpoint(of: Self.test)
-            let session = try await Self.connect(harness, host: writer, authentication: .password(user: MySQLLive.user))
-            let connection = try await session.openConnection(database: "")
-            #expect(try await connection.query("SELECT 1").rows == [["1"]])
-            _ = try await AuroraClusterDirectory().failover(cluster: Self.test.identifier, to: nil, region: harness.configuration.region,
-                                                            credentials: harness.endpoints.credentials)
-            do {
-                _ = try await connection.query("SELECT 1")
-                Issue.record("The connection outlived the failover.")
-            } catch {
-                #expect(AuroraFailover.isLostConnection(error), "\(error)")
-                #expect(AuroraFailover.shouldReconnect(after: error, expectingWriter: true))
+        try await MySQLLive.withScratchDatabase("standin_e2e_failover") { direct, database in
+            _ = try await direct.execute("CREATE TABLE pugs (id INT PRIMARY KEY)", in: database)
+            try await Self.withStandIn { harness in
+                let writer = harness.configuration.writerEndpoint(of: Self.test)
+                let session = try await Self.connect(harness, host: writer, authentication: .password(user: MySQLLive.user))
+                let connection = try await session.openConnection(database: database)
+                _ = try await connection.execute("INSERT INTO pugs VALUES (1)", parameters: [], options: RelationalExecuteOptions())
+                _ = try await AuroraClusterDirectory().failover(cluster: Self.test.identifier, to: nil, region: harness.configuration.region,
+                                                                credentials: harness.endpoints.credentials)
+                do {
+                    _ = try await connection.execute("INSERT INTO pugs VALUES (2)", parameters: [], options: RelationalExecuteOptions())
+                    Issue.record("The connection outlived the failover.")
+                } catch {
+                    #expect(AuroraFailover.isLostConnection(error), "\(error)")
+                    #expect(AuroraFailover.shouldReconnect(after: error, expectingWriter: true))
+                }
+                await connection.close()
+                await session.disconnect()
+                try await Task.sleep(for: .seconds(1.2))
+                let stale = try await Self.connect(harness, host: writer, authentication: .password(user: MySQLLive.user))
+                #expect(await stale.aurora?.serverID == "puggledb-test-instance-1" && stale.server.innoDBReadOnly)
+                await #expect { try await stale.execute("INSERT INTO pugs VALUES (3)", in: database) } throws: { error in
+                    Self.isReadOnly(error) && AuroraFailover.shouldReconnect(after: error, expectingWriter: true)
+                }
+                await stale.disconnect()
+                let fresh = try await Self.connect(harness, host: writer, authentication: .password(user: MySQLLive.user))
+                #expect(await fresh.aurora?.serverID == "puggledb-test-instance-2" && !fresh.server.innoDBReadOnly)
+                _ = try await fresh.execute("INSERT INTO pugs VALUES (4)", in: database)
+                #expect(try await fresh.query("SELECT COUNT(*) FROM pugs", in: database).rows == [["2"]])
+                await fresh.disconnect()
             }
-            await connection.close()
-            await session.disconnect()
-            try await Task.sleep(for: .seconds(1.2))
-            let stale = try await Self.connect(harness, host: writer, authentication: .password(user: MySQLLive.user))
-            #expect(await stale.aurora?.serverID == "puggledb-test-instance-1" && stale.server.innoDBReadOnly == true)
-            await #expect { try await stale.execute("CREATE TABLE puggledb_t_never (id INT)", in: "") } throws: { error in
-                AuroraFailover.isReadOnlyAfterFailover(error) || AuroraFailover.shouldReconnect(after: error, expectingWriter: true)
-            }
-            await stale.disconnect()
-            let fresh = try await Self.connect(harness, host: writer, authentication: .password(user: MySQLLive.user))
-            #expect(await fresh.aurora?.serverID == "puggledb-test-instance-2" && fresh.server.innoDBReadOnly == false)
-            await fresh.disconnect()
         }
     }
 
