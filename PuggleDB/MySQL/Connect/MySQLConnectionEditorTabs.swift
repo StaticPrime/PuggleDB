@@ -19,11 +19,11 @@ struct MySQLClusterTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             FormRow(label: "Host:") {
-                TextField("puggledb.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com", text: editor.host)
-                    .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 330)
-                Text("Port:").font(.db(12.5))
+                TextField("shop.cluster-abc.us-east-1.rds.amazonaws.com", text: editor.host)
+                    .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 352)
+                Text("Port:").font(.db(12.5)).fixedSize()
                 TextField(String(MySQLProfile.defaultPort), text: Binding(get: { editor.draft.port }, set: { editor.draft.port = $0.filter(\.isNumber) }))
-                    .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 64)
+                    .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 56)
             }
             Note(text: "The endpoint’s host name, as the cluster’s page in AWS shows it: its writer (cluster) endpoint, its reader endpoint, a custom endpoint or an instance’s own. Leave the port empty for 3306.")
             FormRow(label: "Cluster:") {

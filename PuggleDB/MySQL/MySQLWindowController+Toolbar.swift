@@ -55,7 +55,29 @@ extension MySQLWindowController {
             showAuroraCluster(nil)
         })
         item.visibilityPriority = .high
+        followAuroraBadge(item)
         return item
+    }
+
+    /// Whether the Aurora badge has something to say about the connection in front: it's waking up, or it's connected to
+    /// Aurora and the instance it reached is known.
+    var showsAuroraBadge: Bool {
+        guard let connection = workspace.frontConnection else { return false }
+        return mySQL.isWakingUp(connection) || (connection.isAurora && connection.session != nil && mySQL.auroraInstance(of: connection) != nil)
+    }
+
+    /// The badge's toolbar item is hidden while it has nothing to say (macOS 15 and later can hide a toolbar item), so it
+    /// takes no room.
+    private func followAuroraBadge(_ item: NSToolbarItem) {
+        guard #available(macOS 15.0, *) else { return }
+        withObservationTracking {
+            item.isHidden = !showsAuroraBadge
+        } onChange: { [weak self, weak item] in
+            DispatchQueue.main.async {
+                guard let self, let item else { return }
+                self.followAuroraBadge(item)
+            }
+        }
     }
 
     // MARK: Use Database
@@ -182,6 +204,11 @@ struct MySQLAuroraBadge: View {
     let mySQL: MySQLWorkspaceModel
     let open: () -> Void
 
+    /// Whether the badge draws a capsule of its own: before macOS 26, whose toolbar puts each item in one.
+    static var drawsCapsule: Bool {
+        if #available(macOS 26.0, *) { false } else { true }
+    }
+
     var body: some View {
         if let connection = workspace.frontConnection {
             if mySQL.isWakingUp(connection) {
@@ -208,11 +235,10 @@ struct MySQLAuroraBadge: View {
                 }
                 Text(text).font(.db(11.5, .semibold))
             }
-            .foregroundStyle(filled ? Theme.onAccent : color)
+            .foregroundStyle(color)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(Capsule().fill(filled ? color : color.opacity(0.12)))
-            .overlay(Capsule().strokeBorder(color.opacity(filled ? 0 : 0.5), lineWidth: 1))
+            .background(Self.drawsCapsule ? Capsule().fill(color.opacity(filled ? 0.16 : 0.1)) : nil)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)

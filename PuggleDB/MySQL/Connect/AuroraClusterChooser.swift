@@ -115,14 +115,14 @@ final class AuroraClusterChooserModel {
         return rows
     }
 
-    /// A cluster's capacity in a few words: "0–2 ACU, pauses after 5 minutes idle", "db.r7g.large".
+    /// A cluster's capacity in a few words: "0–2 ACU; pauses after 5 minutes", "db.r7g.large".
     static func capacity(of cluster: AuroraCluster) -> String {
         if let serverless = cluster.serverless {
             func units(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(0...1))) }
             var text = "\(units(serverless.minCapacity))–\(units(serverless.maxCapacity)) ACU"
             if serverless.pausesWhenIdle {
                 let minutes = (serverless.secondsUntilAutoPause ?? 300) / 60
-                text += ", pauses after \(minutes) minute\(minutes == 1 ? "" : "s") idle"
+                text += "; pauses after \(minutes) minute\(minutes == 1 ? "" : "s")"
             }
             return text
         }
@@ -200,20 +200,26 @@ struct AuroraClusterChooserView: View {
 
     private var clusterTable: some View {
         Table(model.clusters, selection: $model.selectedClusterID) {
-            TableColumn("Cluster") { cluster in Text(cluster.identifier).font(.code(12)) }
-                .width(min: 150, ideal: 200)
+            TableColumn("Cluster") { cluster in Text(cluster.identifier).font(.code(12)).help(cluster.identifier) }
+                .width(min: 120, ideal: 160)
             TableColumn("Status") { cluster in
                 Text(cluster.status).foregroundStyle(cluster.status == "available" ? Theme.textPrimary : Theme.warning)
             }
-            .width(min: 70, ideal: 80)
-            TableColumn("Version") { cluster in Text(AuroraClusterChooserModel.version(of: cluster)) }
-                .width(min: 110, ideal: 130)
-            TableColumn("Capacity") { cluster in Text(AuroraClusterChooserModel.capacity(of: cluster)) }
-                .width(min: 120, ideal: 190)
-            TableColumn("IAM Sign-In") { cluster in
-                Text(cluster.iamAuthenticationEnabled ? "On" : "Off").foregroundStyle(cluster.iamAuthenticationEnabled ? Theme.success : Theme.textSecondary)
+            .width(70)
+            TableColumn("Aurora Version") { cluster in
+                Text(cluster.auroraVersion ?? cluster.engineVersion).help(cluster.engineVersion)
             }
-            .width(min: 70, ideal: 80)
+            .width(96)
+            TableColumn("Capacity") { cluster in
+                let capacity = AuroraClusterChooserModel.capacity(of: cluster)
+                Text(capacity).help(capacity)
+            }
+            .width(min: 180, ideal: 236)
+            TableColumn("IAM") { cluster in
+                Text(cluster.iamAuthenticationEnabled ? "On" : "Off").foregroundStyle(cluster.iamAuthenticationEnabled ? Theme.success : Theme.textSecondary)
+                    .help(cluster.iamAuthenticationEnabled ? "The cluster takes IAM sign-ins." : "The cluster doesn’t take IAM sign-ins.")
+            }
+            .width(44)
         }
         .frame(height: 170)
     }

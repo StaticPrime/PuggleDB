@@ -111,10 +111,21 @@ final class MySQLWindowController: RelationalWindowController {
 
     // MARK: Connecting
 
-    /// What the connector is doing, in the explorer under a connection that's connecting: “Waking the database up (20
-    /// seconds so far)…” while a paused serverless Aurora instance wakes, “Signing in as admin…”, and so on.
+    /// What the connector is doing, in a few words for the explorer's row under a connection that's connecting: “Waking up
+    /// (20 s so far)…” while a paused serverless Aurora instance wakes, “Signing in as admin…”, and so on. (The toolbar's
+    /// badge says it in full.)
     override func connectingMessage(for connection: RelationalOpenConnection) -> String {
-        mySQL.connectProgress(of: connection)?.sentence ?? super.connectingMessage(for: connection)
+        guard let progress = mySQL.connectProgress(of: connection) else { return super.connectingMessage(for: connection) }
+        return switch progress {
+        case .readingSecret: "Reading the secret…"
+        case .makingToken: "Making the IAM token…"
+        case .resolving: "Looking up the host…"
+        case .connecting: "Connecting…"
+        case .waitingForServer(let elapsed): "Waking up (\(elapsed.components.seconds) s so far)…"
+        case .securing: "Securing the connection…"
+        case .signingIn(let user): "Signing in as \(user)…"
+        case .ready: "Connected."
+        }
     }
 
     /// The window's MySQL model follows its connections: each Aurora connection that connects has its instance read.

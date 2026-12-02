@@ -53,7 +53,7 @@ extension SelfTest {
         let wakingOpen = workspace.connect(waking, using: MadeUpMySQLConnector(behavior: .waking))
         let isWaking = await waitFor(10) { window.mySQL.isWakingUp(wakingOpen) }
         check("mysql window: a paused serverless instance waking up shows in the explorer and the toolbar’s badge",
-              isWaking && window.connectingMessage(for: wakingOpen) == "Waking the database up (20 seconds so far)…", window.connectingMessage(for: wakingOpen))
+              isWaking && window.connectingMessage(for: wakingOpen) == "Waking up (20 s so far)…", window.connectingMessage(for: wakingOpen))
         workspace.disconnect(waking.id)
         check("mysql window: disconnecting stops the wait, which is forgotten",
               await waitFor(10) { MySQLConnectActivity.shared.progress[waking.id] == nil } && workspace.connection(waking.id) == nil)
@@ -431,7 +431,7 @@ extension SelfTest {
         _ = await waitFor { chooser.state == .loaded }
         check("mysql window: Choose Cluster… lists the region’s clusters with their version, capacity and IAM sign-in",
               chooser.clusters.map(\.identifier) == ["puggledb-test", "puggledb-test-84"] && chooser.selectedClusterID == "puggledb-test"
-                  && AuroraClusterChooserModel.capacity(of: chooser.clusters[0]) == "0–2 ACU, pauses after 5 minutes idle"
+                  && AuroraClusterChooserModel.capacity(of: chooser.clusters[0]) == "0–2 ACU; pauses after 5 minutes"
                   && AuroraClusterChooserModel.capacity(of: chooser.clusters[1]) == "db.r7g.large"
                   && AuroraClusterChooserModel.version(of: chooser.clusters[1]) == "Aurora MySQL 8.4.12" && chooser.region.code == "eu-west-1",
               "\(chooser.state) \(chooser.clusters.map(\.identifier))")
