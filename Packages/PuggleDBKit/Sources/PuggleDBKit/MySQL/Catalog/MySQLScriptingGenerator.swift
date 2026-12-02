@@ -126,13 +126,15 @@ enum MySQLScriptingGenerator {
             let statement = try await reader.createStatement(for: subject.target, session: session)
             var lines: [String] = []
             if subject.keepsSQLMode, let objectMode = statement.sqlMode, let set = mode.set(objectMode) { lines.append(set) }
-            if options.checkExistence, case .table = subject {
-                // CREATE TABLE IF NOT EXISTS is enough.
-            } else if options.checkExistence {
-                lines.append(MySQLScriptingBuilder.dropScript(subject, ifExists: true, server: server))
-            }
+            // With checkExistence a CREATE runs only when the object isn’t there: IF NOT EXISTS (OR REPLACE for a view), or
+            // a guarded DROP first where the server takes neither (routines and triggers before 8.0.29). Indexes and
+            // constraints, which MySQL can’t guard, are written as they are.
             var createOptions = scriptOptions
-            createOptions.checkExistence = options.checkExistence && { if case .table = subject { true } else { false } }()
+            createOptions.checkExistence = options.checkExistence
+            if options.checkExistence, !isView(subject), !isPart(subject), statement.ifNotExists(server: server) == nil {
+                lines.append(MySQLScriptingBuilder.dropScript(subject, ifExists: true, server: server))
+                createOptions.checkExistence = false
+            }
             lines.append(MySQLScriptingBuilder.createText(statement, subject: subject, options: createOptions, server: server))
             return lines.joined(separator: "\n")
         } catch is CancellationError {
@@ -140,6 +142,19 @@ enum MySQLScriptingGenerator {
         } catch {
             let reason = (error as? any LocalizedError)?.errorDescription ?? String(describing: error)
             return MySQLScriptText.comment("“\(subject.displayName)” wasn’t scripted: \(reason)")
+        }
+    }
+
+    /// Whether a subject is a view (which takes OR REPLACE rather than IF NOT EXISTS).
+    static func isView(_ subject: MySQLScriptSubject) -> Bool {
+        if case .view = subject { true } else { false }
+    }
+
+    /// Whether a subject is part of a table (an index or constraint), which MySQL can’t guard with IF NOT EXISTS.
+    static func isPart(_ subject: MySQLScriptSubject) -> Bool {
+        switch subject {
+        case .index, .constraint: true
+        default: false
         }
     }
 

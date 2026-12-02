@@ -415,9 +415,11 @@ struct LiveMySQLCatalogTests {
     func algorithms(_ server: MySQLLive.Server) async throws {
         guard MySQLLive.isAvailable(server) else { return }
         try await MySQLLive.withScratchDatabase("catalog_alter", on: server) { session, database in
+            // One connection of its own runs every change, so a plan’s SET FOREIGN_KEY_CHECKS pair stays together.
+            let connection = try await session.openConnection(database: database)
             for change in Self.changes {
                 for statement in ["DROP TABLE IF EXISTS t", "DROP TABLE IF EXISTS r"] + change.create.components(separatedBy: ";") {
-                    _ = try await session.execute(statement, in: database)
+                    _ = try await connection.execute(statement)
                 }
                 let table = RelationalObjectRef(database: database, schema: "", name: "t")
                 let edits = change.edits.map { Self.retargetForeignKeys($0, database: database) }
@@ -425,24 +427,26 @@ struct LiveMySQLCatalogTests {
                 #expect(plan.algorithm == change.algorithm, "\(change.name): the plan picked \(plan.algorithm?.rawValue ?? "nothing")\n\(plan.statements)")
                 #expect(plan.lock == change.lock, "\(change.name): the plan’s lock")
                 #expect(!plan.relationalPlan.runsInTransaction && plan.relationalPlan.requiresRebuild == (change.algorithm == .copy))
-                let connection = try await session.openConnection(database: database)
                 if let faster = Self.faster(plan) {
                     do {
                         for statement in faster { _ = try await connection.execute(statement) }
                         Issue.record("\(change.name): MySQL took a faster algorithm than the plan’s:\n\(faster)")
-                    } catch let error where [1845, 1846].contains(MySQLCatalogErrors.number(error) ?? 0) {}
+                    } catch let error where [1845, 1846].contains(MySQLCatalogErrors.number(error) ?? 0) {
+                        // A refused plan with a SET pair leaves FOREIGN_KEY_CHECKS off; put it back.
+                        _ = try await connection.execute("SET FOREIGN_KEY_CHECKS = 1")
+                    }
                 }
                 do {
                     for statement in plan.statements { _ = try await connection.execute(statement) }
                 } catch {
                     Issue.record("\(change.name): the plan failed: \(error.localizedDescription)\n\(plan.statements)")
                 }
-                await connection.close()
                 if let check = change.check {
                     let details = try await MySQLCatalogReader(server: session.server).mysqlDetails(of: table, session: session)
                     #expect(check(details), "\(change.name): the table isn’t as the edits asked")
                 }
             }
+            await connection.close()
         }
     }
 

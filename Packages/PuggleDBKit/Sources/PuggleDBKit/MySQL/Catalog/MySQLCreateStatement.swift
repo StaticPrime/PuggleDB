@@ -116,7 +116,7 @@ struct MySQLCreateStatement: Hashable, Sendable {
     /// The statement with `IF NOT EXISTS` after its kind of object: for tables, databases and events always, and for
     /// procedures, functions and triggers from 8.0.29 (nil before, or for a view, which takes OR REPLACE instead).
     func ifNotExists(server: MySQLServerInfo?) -> String? {
-        guard let word = Self.objectWordRange(in: text) else { return nil }
+        guard text.uppercased().hasPrefix("CREATE "), let word = Self.objectWordRange(in: text) else { return nil }
         let kind = text[word].uppercased()
         switch kind {
         case "TABLE", "DATABASE", "SCHEMA", "EVENT": break
