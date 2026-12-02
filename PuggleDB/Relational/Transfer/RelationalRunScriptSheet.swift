@@ -178,7 +178,7 @@ final class RelationalRunScriptState {
         let said = OSAllocatedUnfairLock<String?>(initialState: nil)
         let (results, continuation) = AsyncStream<RelationalScriptRunner.BatchResult>.makeStream()
         let operation = app.operations.start("Run \(file.lastPathComponent)", detail: "on \(target)", symbol: "play.rectangle", connections: [connection.id],
-                                             unit: .batches) { stop, progress in
+                                             unit: runsBatches ? .batches : .statements) { stop, progress in
             defer { continuation.finish() }
             if !createStatements.isEmpty {
                 // A database is made outside any transaction, and before the script's connection opens in it.
