@@ -143,12 +143,13 @@ final class MySQLMaintenanceState {
 
     var canRun: Bool { !isRunning && problems.isEmpty && areaRefusal == nil && connection.mySQLSession != nil }
 
+    /// The sheet's header (and the confirmation's question): the operation and the tables, short enough to show whole
+    /// beside the operation picker.
     var title: String {
-        let verb = isHistogram ? (analyzeKind == .updateHistograms ? "Update Histograms of" : "Drop Histograms of") : operation.rawValue
-        return tables.count == 1 ? "\(verb) \(tables[0].name)" : "\(verb) \(MySQLServerText.plural(tables.count, "table"))"
+        tables.count == 1 ? "\(operation.rawValue) \(tables[0].name)" : "\(operation.rawValue) \(MySQLServerText.plural(tables.count, "table"))"
     }
 
-    /// The Run button's title.
+    /// The Run button's title, and the confirmation's: what's done, histograms named.
     var actionTitle: String {
         isHistogram ? (analyzeKind == .updateHistograms ? "Update Histograms" : "Drop Histograms") : operation.rawValue
     }
