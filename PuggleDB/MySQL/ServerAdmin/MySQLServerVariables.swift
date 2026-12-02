@@ -1,0 +1,423 @@
+import AppKit
+import Observation
+import PuggleDBKit
+import SwiftUI
+
+/// The Server Variables tab of a MySQL connection: every system variable's global value (and the session's, where it
+/// differs), where the value came from (a default, an option file, the command line, SET PERSIST, a change at run
+/// time), who set it and when, and its range; with search, and Edit Value… (SET GLOBAL, SET PERSIST or SET
+/// PERSIST_ONLY, shown first) and Reset Persisted… where the server allows them.
+///
+/// Amazon Aurora sets its global settings only in parameter groups, so on Aurora the tab is read-only and says, for the
+/// selected setting, which parameter group to change it in. Elsewhere, once the server refuses a change for want of a
+/// privilege, the tab turns read-only and says what's needed.
+@Observable
+final class MySQLServerVariablesModel: MySQLServerTool {
+    static let identity = MySQLToolKind.variables.identity()
+
+    let connection: RelationalOpenConnection
+    @ObservationIgnored weak var hostWindow: NSWindow?
+    private(set) var variables: [MySQLVariable] = []
+    private(set) var hasLoaded = false
+    private(set) var isLoading = false
+    private(set) var problem: String?
+    var notice: (text: String, isError: Bool)?
+    var search = ""
+    var onlyChanged = false
+    var onlyDiffering = false
+    var selection: MySQLVariable.ID?
+
+    init(connection: RelationalOpenConnection) {
+        self.connection = connection
+    }
+
+    var tabTitle: String { MySQLToolKind.variables.title }
+    var tabSymbol: String { MySQLToolKind.variables.symbol }
+    var tabIdentity: String? { Self.identity }
+
+    func makeView(app: AppModel) -> AnyView { AnyView(MySQLServerVariablesView(model: self)) }
+
+    func close() {}
+
+    func refresh() {
+        Task { await load() }
+    }
+
+    /// Reads every variable again.
+    func load() async {
+        guard let session else {
+            problem = mySQLServerNotConnected
+            return
+        }
+        isLoading = true
+        defer {
+            isLoading = false
+            hasLoaded = true
+        }
+        do {
+            variables = try await MySQLVariables.variables(session: session)
+            problem = nil
+        } catch {
+            if error is CancellationError { return }
+            if connection.noteFailure(error) { return }
+            problem = MySQLServerText.message(error)
+        }
+    }
+
+    /// The variables the search and the filters let through.
+    var shown: [MySQLVariable] {
+        variables.filter { variable in
+            (!onlyChanged || (variable.source != nil && variable.source != .compiled)) && (!onlyDiffering || variable.differsInSession)
+                && MySQLServerText.matches(search, variable.name, variable.globalValue, variable.sessionValue)
+        }
+    }
+
+    var selected: MySQLVariable? { variables.first { $0.id == selection } }
+
+    /// Why global settings can't be changed here: a read-only connection, Amazon Aurora (where they live in parameter
+    /// groups), or a privilege the server said the account lacks; nil when they can.
+    var tabRefusal: String? {
+        if isAurora {
+            return "Amazon Aurora doesn’t let its master user change global settings with SET GLOBAL or SET PERSIST: change them in the DB cluster parameter group or the instance’s DB parameter group in Amazon RDS. Select a setting to see which."
+        }
+        return editRefusal(.variables)
+    }
+
+    /// Why the selected variable can't be changed here, naming its parameter group on Amazon Aurora; nil when it can.
+    var selectedRefusal: String? {
+        guard let variable = selected else { return "Select a setting to change." }
+        if let server, let refusal = MySQLVariables.editRefusal(for: variable.name, server: server) { return refusal }
+        if variable.globalValue == nil { return "\(variable.name) is a session setting; it can’t be set for the whole server." }
+        return editRefusal(.variables)
+    }
+
+    // MARK: Changing
+
+    /// Edit Value…: the selected variable's sheet.
+    func editSelected() {
+        guard let variable = selected, selectedRefusal == nil else { return }
+        let state = MySQLVariableEditState(variable: variable, connection: connection)
+        state.onDone = { [weak self] in self?.applied(variable.name) }
+        state.present(over: hostWindow)
+    }
+
+    /// Reset Persisted…: forgets the selected variable's saved value (RESET PERSIST IF EXISTS).
+    func resetSelected() {
+        guard let variable = selected, let server else { return }
+        let review = MySQLServerChangeReview(
+            title: "Forget \(variable.name)’s saved value?",
+            message: "SET PERSIST saved \(variable.name) = \(variable.persistedValue ?? variable.globalValue ?? "") for the server’s next start.",
+            actionTitle: "Reset Persisted", risk: .edit, connection: connection, area: .variables,
+            change: MySQLVariables.resetPersist(variable.name, server: server))
+        review.onDone = { [weak self] _ in self?.applied(variable.name) }
+        review.present(over: hostWindow)
+    }
+
+    /// After a change: reads the variables again and says what the server has now.
+    private func applied(_ name: String) {
+        Task {
+            await load()
+            selection = name
+            if let variable = variables.first(where: { $0.name == name }) {
+                let value = variable.globalValue.map { $0.isEmpty ? "empty" : $0 } ?? "not set"
+                let saved = variable.persistedValue.map { " Saved for the next start: \($0.isEmpty ? "empty" : $0)." } ?? ""
+                notice = ("The server now has \(name) = \(value).\(saved)", false)
+            }
+        }
+    }
+}
+
+// MARK: Editing one variable
+
+/// The Edit Value sheet's contents: the new value, how it's set (now only, now and at the next start, or only at the
+/// next start), and the SQL that makes it.
+@MainActor
+@Observable
+final class MySQLVariableEditState {
+    /// How the new value is set.
+    enum Mode: String, CaseIterable, Identifiable {
+        case global = "Now (SET GLOBAL)"
+        case persist = "Now and after a restart (SET PERSIST)"
+        case persistOnly = "Only after a restart (SET PERSIST_ONLY)"
+        var id: Self { self }
+    }
+
+    /// The sheet being shown, for the self-tests.
+    static weak var shown: MySQLVariableEditState?
+
+    let variable: MySQLVariable
+    let connection: RelationalOpenConnection
+    var value: String
+    var mode: Mode = .global
+    let runner = MySQLServerChangeRunner()
+    @ObservationIgnored var onDone: (() -> Void)?
+    @ObservationIgnored var close: () -> Void = {}
+    @ObservationIgnored weak var window: NSWindow?
+
+    init(variable: MySQLVariable, connection: RelationalOpenConnection) {
+        self.variable = variable
+        self.connection = connection
+        value = variable.globalValue ?? ""
+    }
+
+    var change: MySQLServerAdminChange {
+        guard let server = connection.mySQLServerInfo else { return MySQLServerAdminChange() }
+        switch mode {
+        case .global: return MySQLVariables.setGlobal(variable.name, to: value, server: server)
+        case .persist: return MySQLVariables.setPersist(variable.name, to: value, server: server)
+        case .persistOnly: return MySQLVariables.setPersistOnly(variable.name, to: value, server: server)
+        }
+    }
+
+    var problems: [String] {
+        value == (variable.globalValue ?? "") && mode == .global ? ["Type the new value."] : []
+    }
+
+    var areaRefusal: String? { MySQLServerAccess.of(connection).refusal(.variables) }
+
+    var canApply: Bool {
+        !runner.isRunning && problems.isEmpty && change.refusal == nil && areaRefusal == nil && connection.mySQLSession != nil && !connection.isReadOnly
+    }
+
+    func apply() async -> Bool {
+        guard canApply else { return false }
+        guard await runner.run(change, on: connection, area: .variables, risk: .edit, title: "Change \(variable.name)?", action: "Apply",
+                               window: window) else { return false }
+        close()
+        onDone?()
+        return true
+    }
+
+    func present(over window: NSWindow?) {
+        self.window = window
+        Self.shown = self
+        RelationalSheet.present("Edit \(variable.name)", over: window) { closer in
+            self.close = { [weak self] in
+                closer.close()
+                if Self.shown === self { Self.shown = nil }
+            }
+            return MySQLVariableEditSheet(state: self)
+        }
+    }
+}
+
+/// The Edit Value sheet.
+struct MySQLVariableEditSheet: View {
+    @Bindable var state: MySQLVariableEditState
+
+    var body: some View {
+        let change = state.change
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "slider.horizontal.3").foregroundStyle(Theme.accent)
+                    Text(state.variable.name).font(.code(15, .bold))
+                }
+                if let documentation = state.variable.documentation, !documentation.isEmpty {
+                    Text(documentation).font(.db(12)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                    GridRow {
+                        Text("Now").font(.db(12)).foregroundStyle(Theme.textSecondary).gridColumnAlignment(.trailing)
+                        Text(state.variable.globalValue ?? "—").font(.code(12)).textSelection(.enabled)
+                    }
+                    if let minimum = state.variable.minimum, let maximum = state.variable.maximum {
+                        GridRow {
+                            Text("Range").font(.db(12)).foregroundStyle(Theme.textSecondary)
+                            Text("\(minimum) to \(maximum)").font(.code(12))
+                        }
+                    }
+                    GridRow {
+                        Text("New value").font(.db(12)).foregroundStyle(Theme.textSecondary)
+                        TextField("Value, or DEFAULT", text: $state.value)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.code(12))
+                            .accessibilityLabel("New value")
+                    }
+                    GridRow {
+                        Text("Applies").font(.db(12)).foregroundStyle(Theme.textSecondary)
+                        Picker("Applies", selection: $state.mode) {
+                            ForEach(MySQLVariableEditState.Mode.allCases) { mode in Text(mode.rawValue).tag(mode) }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.radioGroup)
+                    }
+                }
+                MySQLServerScriptPreview(change: change, connection: state.connection)
+                MySQLServerChangeStatus(change: change, problems: state.problems, runner: state.runner, areaRefusal: state.areaRefusal)
+            }
+            .padding(18)
+            Divider()
+            MySQLServerChangeButtons(change: change, problems: state.problems, runner: state.runner, connection: state.connection, actionTitle: "Apply", canApply: state.canApply,
+                                     cancel: { state.close() }, apply: { Task { await state.apply() } })
+                .padding(14)
+        }
+        .frame(width: 560)
+    }
+}
+
+// MARK: The view
+
+/// The Server Variables tab: the filters, the list, and the selected variable's facts under it.
+struct MySQLServerVariablesView: View {
+    @Bindable var model: MySQLServerVariablesModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            RelationalToolHeader(connection: MySQLServerConnectionDisplay(model.connection), tool: "Server Variables") { EmptyView() }
+            Divider()
+            RelationalToolFilterBar {
+                RelationalSearchField(text: $model.search, placeholder: "Search names and values", width: 220)
+                Toggle("Changed", isOn: $model.onlyChanged).help("Show only variables that don’t have their default value’s source")
+                Toggle("Differs in this session", isOn: $model.onlyDiffering).help("Show only variables whose session value differs from the global one")
+                Spacer()
+                BarButton(symbol: "arrow.clockwise", help: "Read the variables again") { model.refresh() }
+                BarDivider()
+                BarButton(title: "Edit Value…", symbol: "pencil", help: model.selectedRefusal ?? "Change the selected variable’s global value",
+                          isDisabled: model.selectedRefusal != nil) { model.editSelected() }
+                BarButton(title: "Reset Persisted…", symbol: "arrow.uturn.backward",
+                          help: model.selected?.source == .persisted || model.selected?.persistedValue != nil
+                            ? (model.selectedRefusal ?? "Forget the value SET PERSIST saved") : "The selected variable has no saved value",
+                          isDisabled: model.selectedRefusal != nil || (model.selected?.source != .persisted && model.selected?.persistedValue == nil)) {
+                    model.resetSelected()
+                }
+            }
+            Divider()
+            if let refusal = model.tabRefusal {
+                MySQLServerReadOnlyBar(text: refusal, symbol: model.isAurora ? "server.rack" : "lock.fill")
+                Divider()
+            }
+            if let notice = model.notice {
+                NoticeBar(text: notice.text, isError: notice.isError) { model.notice = nil }
+                Divider()
+            }
+            if let problem = model.problem, model.hasLoaded, !model.variables.isEmpty {
+                NoticeBar(text: problem) { model.refresh() }
+                Divider()
+            }
+            VSplitView {
+                table
+                    .frame(minHeight: 200, idealHeight: 420)
+                MySQLVariableDetailView(model: model)
+                    .frame(minHeight: 90, idealHeight: 130)
+            }
+            Divider()
+            RelationalStatusBar {
+                if model.isLoading { ProgressView().controlSize(.small) }
+                Text("\(model.shown.count.formatted()) of \(MySQLServerText.plural(model.variables.count, "variable"))")
+                Spacer()
+            }
+        }
+        .background(Theme.surface)
+        .task { if !model.hasLoaded { await model.load() } }
+    }
+
+    private var table: some View {
+        Table(model.shown, selection: $model.selection) {
+            TableColumn("Name") { variable in Text(variable.name).font(.code(11.5)).lineLimit(1) }
+                .width(min: 120, ideal: 230)
+            TableColumn("Value") { variable in
+                Text(variable.globalValue ?? "session only").font(.code(11.5)).lineLimit(1)
+                    .foregroundStyle(variable.globalValue == nil ? Theme.textTertiary : Theme.textPrimary).help(variable.globalValue ?? "")
+            }
+            .width(min: 80, ideal: 200)
+            TableColumn("This Session") { variable in
+                Text(variable.differsInSession ? variable.sessionValue ?? "" : "").font(.code(11.5)).foregroundStyle(Theme.accent).lineLimit(1)
+                    .help(variable.sessionValue ?? "")
+            }
+            .width(min: 60, ideal: 120)
+            TableColumn("Source") { variable in
+                Text(variable.source?.displayName ?? "").foregroundStyle(variable.source == .compiled ? Theme.textTertiary : Theme.textPrimary)
+                    .lineLimit(1).help(variable.path ?? "")
+            }
+            .width(min: 70, ideal: 120)
+            TableColumn("Changed") { variable in
+                Text(changedText(variable)).foregroundStyle(Theme.textSecondary).lineLimit(1).help(MySQLServerText.full(variable.setTime))
+            }
+            .width(min: 70, ideal: 150)
+            TableColumn("Range") { variable in
+                Text(rangeText(variable)).font(.code(11)).foregroundStyle(Theme.textTertiary).lineLimit(1)
+            }
+            .width(min: 60, ideal: 140)
+        }
+        .font(.db(12))
+        .contextMenu(forSelectionType: MySQLVariable.ID.self) { ids in
+            if let id = ids.first, let variable = model.variables.first(where: { $0.id == id }) {
+                Button("Edit Value…") { model.selection = id; model.editSelected() }
+                    .disabled(model.selectedRefusal != nil || model.selection != id)
+                Divider()
+                Button("Copy Name") { MySQLServerText.copy(variable.name) }
+                Button("Copy Value") { MySQLServerText.copy(variable.globalValue ?? variable.sessionValue ?? "") }
+            }
+        } primaryAction: { ids in
+            if let id = ids.first { model.selection = id; model.editSelected() }
+        }
+        .overlay {
+            MySQLServerLoadOverlay(isLoading: !model.hasLoaded, isEmpty: model.shown.isEmpty, problem: model.problem, emptySymbol: "slider.horizontal.3",
+                                   emptyTitle: "No Variables", emptyMessage: "No variable matches the search and filters.")
+        }
+    }
+
+    private func changedText(_ variable: MySQLVariable) -> String {
+        guard let time = variable.setTime, variable.source == .dynamic || variable.source == .persisted else { return "" }
+        let who = variable.setUser.map { " by \($0)" } ?? ""
+        return MySQLServerText.when(time) + who
+    }
+
+    private func rangeText(_ variable: MySQLVariable) -> String {
+        guard let minimum = variable.minimum, let maximum = variable.maximum, minimum != maximum, maximum != "0" else { return "" }
+        return "\(minimum) to \(maximum)"
+    }
+}
+
+/// The selected variable's facts: its values, where they came from, and on Amazon Aurora where to change it.
+private struct MySQLVariableDetailView: View {
+    let model: MySQLServerVariablesModel
+
+    var body: some View {
+        Group {
+            if let variable = model.selected {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(variable.name).font(.code(13, .semibold)).textSelection(.enabled)
+                            if let source = variable.source { RelationalBadge(text: source.displayName, color: Theme.textSecondary) }
+                            if let scope = variable.scope { RelationalBadge(text: scope.capitalized, color: Theme.accent) }
+                            if let type = variable.dataType { Text(type).font(.db(11)).foregroundStyle(Theme.textTertiary) }
+                        }
+                        if let documentation = variable.documentation, !documentation.isEmpty {
+                            Text(documentation).font(.db(12)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let server = model.server, let refusal = MySQLVariables.editRefusal(for: variable.name, server: server) {
+                            MySQLServerProblemBox(text: refusal, symbol: "server.rack", color: Theme.warning)
+                        }
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12, alignment: .leading)], alignment: .leading, spacing: 4) {
+                            MySQLServerFactRow(label: "Global value", value: variable.globalValue ?? "", isCode: true, labelWidth: 120)
+                            MySQLServerFactRow(label: "This session", value: variable.sessionValue ?? "", isCode: true, labelWidth: 120)
+                            if let persisted = variable.persistedValue {
+                                MySQLServerFactRow(label: "Saved for restart", value: persisted, isCode: true, labelWidth: 120)
+                            }
+                            if let path = variable.path, !path.isEmpty {
+                                MySQLServerFactRow(label: "Option file", value: path, isCode: true, labelWidth: 120)
+                            }
+                            if let time = variable.setTime {
+                                MySQLServerFactRow(label: "Set", value: MySQLServerText.when(time)
+                                                   + [variable.setUser, variable.setHost].compactMap { $0 }.joined(separator: "@").prefixed(" by "), labelWidth: 120)
+                            }
+                        }
+                    }
+                    .padding(12)
+                }
+            } else {
+                Text("Select a variable to see where its value came from.").font(.db(12)).foregroundStyle(Theme.textTertiary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(Theme.canvas)
+    }
+}
+
+private extension String {
+    /// The text with a prefix before it, or nothing when it's empty.
+    func prefixed(_ prefix: String) -> String { isEmpty ? "" : prefix + self }
+}

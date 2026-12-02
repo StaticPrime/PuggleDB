@@ -1,0 +1,369 @@
+import AppKit
+import Observation
+import PuggleDBKit
+import SwiftUI
+
+/// The Table Health tab of one database: its tables' sizes and free space (with Analyze…, Optimize…, Check… and
+/// Checksum… for the selected ones), indexes nothing has used since the server started and indexes another one
+/// already covers (with Drop Index…, shown first), tables without a primary key (which row-based replication and
+/// PuggleDB's table editing need), and how far each auto-increment column has gone toward its type's largest value.
+/// Fresh Statistics reads sizes on a connection of its own with `information_schema_stats_expiry = 0`, so they're
+/// current rather than cached.
+@Observable
+final class MySQLTableHealthModel: MySQLServerTool, RelationalDatabaseTabModel {
+    enum Pane: String, CaseIterable, Identifiable {
+        case sizes = "Sizes"
+        case indexes = "Indexes"
+        case keys = "Without a Primary Key"
+        case autoIncrement = "Auto-Increment"
+        var id: Self { self }
+    }
+
+    let connection: RelationalOpenConnection
+    let database: String
+    @ObservationIgnored weak var hostWindow: NSWindow?
+    var pane: Pane = .sizes { didSet { if pane != oldValue, !loaded.contains(pane) { refresh() } } }
+    var fresh = false { didSet { if fresh != oldValue { refresh() } } }
+    private(set) var sizes: [MySQLTableSize] = []
+    private(set) var unused: [MySQLUnusedIndex] = []
+    private(set) var redundant: [MySQLRedundantIndex] = []
+    private(set) var indexProblem: String?
+    private(set) var withoutKey: [MySQLTableWithoutPrimaryKey] = []
+    private(set) var autoIncrement: [MySQLAutoIncrementUsage] = []
+    private(set) var loaded: Set<Pane> = []
+    private(set) var isLoading = false
+    private(set) var problem: String?
+    var notice: (text: String, isError: Bool)?
+    var selectedTables: Set<MySQLTableSize.ID> = []
+    var selectedIndex: String?
+
+    init(connection: RelationalOpenConnection, database: String, pane: Pane = .sizes) {
+        self.connection = connection
+        self.database = database
+        self.pane = pane
+    }
+
+    var tabTitle: String { MySQLToolKind.tableHealth.title }
+    var tabSymbol: String { MySQLToolKind.tableHealth.symbol }
+    var tabIdentity: String? { MySQLToolKind.tableHealth.identity(database: database) }
+
+    func makeView(app: AppModel) -> AnyView { AnyView(MySQLTableHealthView(model: self)) }
+
+    func close() {}
+
+    func refresh() {
+        Task { await load() }
+    }
+
+    /// Reads what the pane in front shows.
+    func load() async {
+        guard let session else {
+            problem = mySQLServerNotConnected
+            return
+        }
+        isLoading = true
+        let pane = pane
+        defer {
+            isLoading = false
+            loaded.insert(pane)
+        }
+        do {
+            switch pane {
+            case .sizes:
+                sizes = try await MySQLSchemaHealth.tableSizes(in: database, fresh: fresh, session: session)
+            case .indexes:
+                do {
+                    unused = try await MySQLSchemaHealth.unusedIndexes(in: database, session: session)
+                    redundant = try await MySQLSchemaHealth.redundantIndexes(in: database, session: session)
+                    indexProblem = nil
+                } catch let error as DatabaseError {
+                    if connection.noteFailure(error) { return }
+                    indexProblem = MySQLServerText.message(error)
+                    unused = []
+                    redundant = []
+                }
+            case .keys:
+                withoutKey = try await MySQLSchemaHealth.tablesWithoutPrimaryKey(in: database, session: session)
+            case .autoIncrement:
+                autoIncrement = try await MySQLSchemaHealth.autoIncrementUsage(in: database, fresh: fresh, session: session)
+                    .sorted { $0.usedPercent > $1.usedPercent }
+            }
+            problem = nil
+        } catch {
+            if error is CancellationError { return }
+            if connection.noteFailure(error) { return }
+            problem = MySQLServerText.message(error)
+        }
+    }
+
+    /// The tables selected in Sizes, for maintenance.
+    var tablesForMaintenance: [RelationalObjectRef] {
+        sizes.filter { selectedTables.contains($0.id) }.map { RelationalObjectRef(database: $0.database, schema: "", name: $0.table) }
+    }
+
+    /// Analyze…, Optimize…, Check… or Checksum… on the selected tables.
+    func maintain(_ operation: MySQLMaintenanceState.Operation) {
+        let tables = tablesForMaintenance
+        guard !tables.isEmpty else { return }
+        let state = MySQLMaintenanceState(connection: connection, tables: tables, operation: operation)
+        state.onDone = { [weak self] in if operation == .optimize || operation == .analyze { self?.refresh() } }
+        state.present(over: hostWindow)
+    }
+
+    /// The index selected in Indexes, as (table, index, why).
+    var selectedIndexItem: (table: String, index: String, reason: String)? {
+        guard let id = selectedIndex else { return nil }
+        if let index = unused.first(where: { "unused/" + $0.id == id }) {
+            return (index.table, index.index, "Nothing has used it since the server started.")
+        }
+        if let index = redundant.first(where: { "redundant/" + $0.id == id }) {
+            return (index.table, index.index, "\(index.dominantIndex) (\(index.dominantColumns)) already covers what it does.")
+        }
+        return nil
+    }
+
+    /// Why the selected index can't be dropped from here; nil when it can.
+    var dropRefusal: String? {
+        guard selectedIndexItem != nil else { return "Select an index." }
+        return editRefusal(.maintenance)
+    }
+
+    /// Drop Index…: the selected index, after showing ALTER TABLE … DROP INDEX.
+    func dropSelectedIndex() {
+        guard let item = selectedIndexItem, let server, dropRefusal == nil else { return }
+        let review = MySQLServerChangeReview(
+            title: "Drop the index \(item.index) on \(item.table)?",
+            message: item.reason + " Dropping it saves space and makes writes cheaper; queries that used it would need another.",
+            actionTitle: "Drop Index", isDestructive: true, risk: .delete, connection: connection, area: .maintenance,
+            change: MySQLSchemaHealth.dropIndex(item.index, table: item.table, database: database, server: server))
+        review.onDone = { [weak self] _ in
+            guard let self else { return }
+            notice = ("The index \(item.index) on \(item.table) was dropped.", false)
+            selectedIndex = nil
+            windowController?.explorer.noteCatalogChange(on: connection, database: database)
+            refresh()
+        }
+        review.present(over: hostWindow)
+    }
+}
+
+// MARK: The view
+
+/// The Table Health tab: its panes, chosen in the header.
+struct MySQLTableHealthView: View {
+    @Bindable var model: MySQLTableHealthModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            RelationalToolHeader(connection: MySQLServerConnectionDisplay(model.connection), database: model.database, tool: "Table Health") {
+                Picker("Show", selection: $model.pane) {
+                    ForEach(MySQLTableHealthModel.Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .fixedSize()
+                .accessibilityLabel("Table Health pane")
+            }
+            Divider()
+            RelationalToolFilterBar {
+                if model.pane == .sizes || model.pane == .autoIncrement {
+                    Toggle("Fresh statistics", isOn: $model.fresh).help("Read the sizes as they are now, rather than the server’s cached statistics")
+                }
+                Spacer()
+                BarButton(symbol: "arrow.clockwise", help: "Read it again") { model.refresh() }
+                if model.pane == .sizes {
+                    BarDivider()
+                    let none = model.tablesForMaintenance.isEmpty
+                    let changeRefusal = none ? "Select tables." : model.isReadOnly ? "The connection is read-only." : model.access.refusal(.maintenance)
+                    BarButton(title: "Analyze…", symbol: "chart.bar.doc.horizontal", help: changeRefusal ?? "Read the selected tables’ key distribution again",
+                              isDisabled: changeRefusal != nil) { model.maintain(.analyze) }
+                    BarButton(title: "Optimize…", symbol: "arrow.down.right.and.arrow.up.left", help: changeRefusal ?? "Rebuild the selected tables to reclaim free space",
+                              isDisabled: changeRefusal != nil) { model.maintain(.optimize) }
+                    BarButton(title: "Check…", symbol: "checkmark.shield", help: none ? "Select tables." : "Look for errors in the selected tables",
+                              isDisabled: none) { model.maintain(.check) }
+                    BarButton(title: "Checksum…", symbol: "number", help: none ? "Select tables." : "Compute the selected tables’ checksums",
+                              isDisabled: none) { model.maintain(.checksum) }
+                }
+                if model.pane == .indexes {
+                    BarDivider()
+                    BarButton(title: "Drop Index…", symbol: "trash", help: model.dropRefusal ?? "Drop the selected index",
+                              isDisabled: model.dropRefusal != nil) { model.dropSelectedIndex() }
+                }
+            }
+            Divider()
+            if let notice = model.notice {
+                NoticeBar(text: notice.text, isError: notice.isError) { model.notice = nil }
+                Divider()
+            }
+            if let problem = model.problem {
+                NoticeBar(text: problem) { model.refresh() }
+                Divider()
+            }
+            Group {
+                switch model.pane {
+                case .sizes: sizes
+                case .indexes: indexes
+                case .keys: keys
+                case .autoIncrement: autoIncrement
+                }
+            }
+            .frame(maxHeight: .infinity)
+            Divider()
+            RelationalStatusBar {
+                if model.isLoading { ProgressView().controlSize(.small) }
+                Text(summary)
+                Spacer()
+            }
+        }
+        .background(Theme.surface)
+        .task { if model.loaded.isEmpty { await model.load() } }
+    }
+
+    private var summary: String {
+        switch model.pane {
+        case .sizes:
+            let total = model.sizes.reduce(Int64(0)) { $0 + $1.totalBytes }
+            let free = model.sizes.reduce(Int64(0)) { $0 + $1.freeBytes }
+            return "\(MySQLServerText.plural(model.sizes.count, "table")), \(MySQLServerText.bytes(total)) with indexes, \(MySQLServerText.bytes(free)) free"
+        case .indexes: return "\(MySQLServerText.plural(model.unused.count, "unused index", "unused indexes")), \(model.redundant.count.formatted()) covered by another"
+        case .keys: return MySQLServerText.plural(model.withoutKey.count, "table") + " without a primary key"
+        case .autoIncrement: return MySQLServerText.plural(model.autoIncrement.count, "auto-increment column")
+        }
+    }
+
+    private func overlay(isEmpty: Bool, symbol: String, title: String, message: String) -> some View {
+        MySQLServerLoadOverlay(isLoading: !model.loaded.contains(model.pane), isEmpty: isEmpty, problem: model.problem, emptySymbol: symbol,
+                               emptyTitle: title, emptyMessage: message)
+    }
+
+    private var sizes: some View {
+        Table(model.sizes, selection: $model.selectedTables) {
+            TableColumn("Table") { size in Text(size.table).lineLimit(1) }
+                .width(min: 100, ideal: 180)
+            TableColumn("Engine") { size in Text(size.engine ?? "").foregroundStyle(size.engine == "InnoDB" ? Theme.textSecondary : Theme.warning) }
+                .width(min: 50, ideal: 70)
+            TableColumn("Rows") { size in Text(size.estimatedRows.map { "~" + $0.formatted() } ?? "").monospacedDigit() }
+                .width(min: 50, ideal: 80)
+            TableColumn("Data") { size in Text(MySQLServerText.bytes(size.dataBytes)).monospacedDigit() }
+                .width(min: 50, ideal: 80)
+            TableColumn("Indexes") { size in Text(MySQLServerText.bytes(size.indexBytes)).monospacedDigit() }
+                .width(min: 50, ideal: 80)
+            TableColumn("Free") { size in
+                Text("\(MySQLServerText.bytes(size.freeBytes)) (\(MySQLServerText.percent(size.freePercent)))").monospacedDigit()
+                    .foregroundStyle(size.freePercent >= 20 && size.freeBytes > 10_485_760 ? Theme.warning : Theme.textSecondary)
+                    .help(size.freePercent >= 20 ? "Optimize reclaims this space" : "")
+            }
+            .width(min: 70, ideal: 120)
+            TableColumn("Row Format") { size in Text(size.rowFormat ?? "").foregroundStyle(Theme.textSecondary) }
+                .width(min: 50, ideal: 80)
+            TableColumn("Next ID") { size in Text(size.autoIncrement.map { $0.formatted() } ?? "").monospacedDigit().foregroundStyle(Theme.textSecondary) }
+                .width(min: 50, ideal: 80)
+            TableColumn("Changed") { size in Text(MySQLServerText.when(size.updated)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                .width(min: 60, ideal: 110)
+        }
+        .font(.db(12))
+        .contextMenu(forSelectionType: MySQLTableSize.ID.self) { ids in
+            if !ids.isEmpty {
+                Button("Analyze…") { model.selectedTables = ids; model.maintain(.analyze) }.disabled(model.isReadOnly)
+                Button("Optimize…") { model.selectedTables = ids; model.maintain(.optimize) }.disabled(model.isReadOnly)
+                Button("Check…") { model.selectedTables = ids; model.maintain(.check) }
+                Button("Checksum…") { model.selectedTables = ids; model.maintain(.checksum) }
+            }
+        }
+        .overlay { overlay(isEmpty: model.sizes.isEmpty, symbol: "tablecells", title: "No Tables", message: "\(model.database) has no tables.") }
+    }
+
+    private var indexes: some View {
+        VStack(spacing: 0) {
+            if let problem = model.indexProblem {
+                MySQLServerReadOnlyBar(text: problem, symbol: "info.circle")
+                Divider()
+            }
+            List(selection: $model.selectedIndex) {
+                Section("Not used since the server started") {
+                    if model.unused.isEmpty {
+                        Text(model.loaded.contains(.indexes) ? "None." : "Asking the server…").foregroundStyle(Theme.textTertiary)
+                    }
+                    ForEach(model.unused) { index in
+                        HStack(spacing: 8) {
+                            Text(index.table).font(.code(12))
+                            Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(Theme.textTertiary)
+                            Text(index.index).font(.code(12, .semibold))
+                            if index.isUnique { RelationalBadge(text: "Unique", color: Theme.accent).help("It also keeps the values unique") }
+                        }
+                        .tag("unused/" + index.id)
+                    }
+                }
+                Section("Covered by another index") {
+                    if model.redundant.isEmpty {
+                        Text(model.loaded.contains(.indexes) ? "None." : "Asking the server…").foregroundStyle(Theme.textTertiary)
+                    }
+                    ForEach(model.redundant) { index in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 8) {
+                                Text(index.table).font(.code(12))
+                                Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(Theme.textTertiary)
+                                Text("\(index.index) (\(index.columns))").font(.code(12, .semibold))
+                            }
+                            Text("\(index.dominantIndex) (\(index.dominantColumns)) covers it\(index.hasPrefixParts ? "; it uses column prefixes, so check before dropping" : "")")
+                                .font(.db(11)).foregroundStyle(Theme.textSecondary)
+                        }
+                        .tag("redundant/" + index.id)
+                    }
+                }
+            }
+            .listStyle(.inset)
+            .font(.db(12))
+        }
+    }
+
+    private var keys: some View {
+        Table(model.withoutKey) {
+            TableColumn("Table") { table in Text(table.table).lineLimit(1) }
+                .width(min: 100, ideal: 200)
+            TableColumn("Engine") { table in Text(table.engine ?? "").foregroundStyle(Theme.textSecondary) }
+                .width(min: 50, ideal: 80)
+            TableColumn("Rows") { table in Text(table.estimatedRows.map { "~" + $0.formatted() } ?? "").monospacedDigit() }
+                .width(min: 50, ideal: 90)
+            TableColumn("Unique Key") { table in
+                Text(table.hasUniqueNotNullKey ? "A unique key on columns that can’t be empty stands in for one" : "None: InnoDB adds a hidden row ID")
+                    .foregroundStyle(table.hasUniqueNotNullKey ? Theme.textSecondary : Theme.warning).lineLimit(1)
+            }
+            .width(min: 160, ideal: 380)
+        }
+        .font(.db(12))
+        .overlay { overlay(isEmpty: model.withoutKey.isEmpty, symbol: "key", title: "Every Table Has a Primary Key", message: "Nothing to fix here.") }
+    }
+
+    private var autoIncrement: some View {
+        Table(model.autoIncrement) {
+            TableColumn("Table") { usage in Text(usage.table).lineLimit(1) }
+                .width(min: 100, ideal: 170)
+            TableColumn("Column") { usage in Text(usage.column).font(.code(11.5)).lineLimit(1) }
+                .width(min: 60, ideal: 110)
+            TableColumn("Type") { usage in
+                Text(usage.dataType + (usage.isUnsigned ? " unsigned" : "")).font(.code(11)).foregroundStyle(Theme.textSecondary)
+            }
+            .width(min: 60, ideal: 110)
+            TableColumn("Used") { usage in
+                HStack(spacing: 6) {
+                    ProgressView(value: min(usage.usedPercent, 100), total: 100)
+                        .tint(usage.usedPercent >= 80 ? Theme.danger : usage.usedPercent >= 50 ? Theme.warning : Theme.accent)
+                        .frame(width: 70)
+                    Text(MySQLServerText.percent(usage.usedPercent)).monospacedDigit()
+                        .foregroundStyle(usage.usedPercent >= 80 ? Theme.danger : usage.usedPercent >= 50 ? Theme.warning : Theme.textPrimary)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            .width(min: 100, ideal: 130)
+            TableColumn("Next Value") { usage in Text(usage.nextValue.formatted()).monospacedDigit() }
+                .width(min: 60, ideal: 110)
+            TableColumn("Left") { usage in Text(usage.remaining.formatted()).monospacedDigit().foregroundStyle(Theme.textSecondary) }
+                .width(min: 60, ideal: 140)
+        }
+        .font(.db(12))
+        .overlay {
+            overlay(isEmpty: model.autoIncrement.isEmpty, symbol: "number", title: "No Auto-Increment Columns", message: "\(model.database) has no auto-increment columns.")
+        }
+    }
+}
