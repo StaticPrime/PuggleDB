@@ -107,7 +107,15 @@ struct MySQLConnectionFactory: Sendable {
             let packets = MySQLDirectPackets(stream: stream)
             let ok: MySQLOK
             do {
-                ok = try await MySQLAuthenticator.signIn(packets, credentials: credentials, database: database, attributes: attributes)
+                // The sign-in has the connect timeout too, and a cancel closes the stream, so a server that takes the
+                // handshake response and never answers can’t hold the connect.
+                let attributes = attributes
+                let place = place
+                ok = try await MySQLDeadline.run(connectTimeout, expire: { stream.close() }, onTimeout: { limit in
+                    DatabaseError.connection(message: "\(place) didn’t answer the sign-in within \(limit.wholeSecondsText).")
+                }) {
+                    try await MySQLAuthenticator.signIn(packets, credentials: credentials, database: database, attributes: attributes)
+                }
             } catch let error as MySQLServerError {
                 stream.close()
                 if AuroraFailover.shouldRefetchSecret(after: error), signIn.usesSecret || signIn.usesIAM, !refreshed {
@@ -147,8 +155,8 @@ struct MySQLConnectionFactory: Sendable {
             if !isSide {
                 for statement in setupStatements {
                     do {
-                        _ = try await connection.runInternal(statement)
-                    } catch let error as MySQLServerError {
+                        _ = try await connection.runInternal(statement, options: RelationalExecuteOptions(timeout: connectTimeout))
+                    } catch let error as MySQLServerError where !error.isTimeout {
                         await connection.close()
                         throw DatabaseError.configuration(message: "The connection’s session settings failed on \(place): \(error.message) (\(statement))")
                     } catch {

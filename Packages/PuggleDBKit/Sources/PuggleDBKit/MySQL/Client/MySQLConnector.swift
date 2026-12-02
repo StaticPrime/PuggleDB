@@ -149,7 +149,6 @@ extension MySQLConnector {
                 steps.running(.connecting, "Connecting to \(profile.serverDescription)…")
                 throw error
             }
-            let signIn = try await makeSignIn(profile, secrets: secrets, host: host, steps: steps, progress: progress)
             if profile.usesSSH, let ssh = profile.ssh {
                 tunnel = try await openTunnel(ssh, profile: profile, secrets: secrets, steps: steps)
             } else if profile.transport == .ssh {
@@ -158,6 +157,7 @@ extension MySQLConnector {
             } else {
                 steps.skipped(.tunneling, "Not needed: the connection doesn’t use an SSH tunnel.")
             }
+            let signIn = try await makeSignIn(profile, secrets: secrets, host: host, steps: steps, progress: progress)
             let proxy = profile.usesSSH ? nil : try profile.proxy.map { settings throws(DatabaseError) in try ProxyOptions(settings: settings, secrets: secrets) }
             let factory = MySQLConnectionFactory(
                 profile: profile, host: host, plan: plan, streams: MySQLStreamOpener(proxy: proxy, tunnel: tunnel), signIn: signIn,
@@ -169,7 +169,7 @@ extension MySQLConnector {
             steps.running(.serverVersion, "Asking for the server’s version…")
             let server: MySQLServerInfo
             do {
-                server = try await MySQLServerFacts.read(on: first)
+                server = try await MySQLServerFacts.read(on: first, timeout: Self.connectTimeout(profile))
             } catch {
                 await first.close()
                 throw error

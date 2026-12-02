@@ -67,8 +67,13 @@ final class ScriptedMySQLServer: Sendable {
         var offersTLS = false
         /// `require_secure_transport`: a sign-in without TLS is refused with 3159.
         var requiresTLS = false
-        /// Answers `@@aurora_version` (otherwise it’s an unknown variable, 1193).
+        /// Answers `@@aurora_version` (otherwise it’s an unknown variable, 1193), and Aurora’s topology queries.
         var auroraVersion: String?
+        /// `@@aurora_server_id`: the instance reached.
+        var auroraServerID = "puggledb-test-instance-1"
+        /// `information_schema.replica_host_status`’s rows: SERVER_ID, SESSION_ID, CPU, REPLICA_LAG_IN_MILLISECONDS,
+        /// LAST_UPDATE_TIMESTAMP. Empty: one row, the writer reached, updated now.
+        var replicas: [[String?]] = []
         var innoDBReadOnly = false
         var readOnly = false
         var localInfile = true
@@ -100,6 +105,8 @@ final class ScriptedMySQLServer: Sendable {
         var events: [ScriptedMySQLEvent] = []
         var requests: [ScriptedMySQLRequest] = []
         var sessions: [UInt32: ScriptedMySQLSession] = [:]
+        /// Every connection’s session from when it’s accepted until it ends, so it lives until it’s ready.
+        var live: [ObjectIdentifier: ScriptedMySQLSession] = [:]
         var greetings: [String: ScriptedMySQLGreetingRecord] = [:]
         var cached: Set<String> = []
         var nextConnectionID: UInt32 = 100
@@ -199,7 +206,7 @@ final class ScriptedMySQLServer: Sendable {
     func stop() {
         let sessions = state.withLock { state -> [ScriptedMySQLSession] in
             state.isStopped = true
-            return Array(state.sessions.values)
+            return Array(state.live.values)
         }
         listener.cancel()
         for session in sessions { session.close() }
@@ -234,7 +241,7 @@ final class ScriptedMySQLServer: Sendable {
 
     /// Ends every connection at once, as a failover or a crash does.
     func dropConnections() {
-        let sessions = state.withLock { Array($0.sessions.values) }
+        let sessions = state.withLock { Array($0.live.values) }
         for session in sessions { session.close() }
     }
 
@@ -289,9 +296,20 @@ final class ScriptedMySQLServer: Sendable {
     }
 
     private func accept(_ connection: NWConnection) {
-        state.withLock { $0.accepted += 1 }
         let session = ScriptedMySQLSession(server: self, connection: connection)
+        let stopped = state.withLock { state -> Bool in
+            state.accepted += 1
+            guard !state.isStopped else { return true }
+            state.live[ObjectIdentifier(session)] = session
+            return false
+        }
+        guard !stopped else { return connection.cancel() }
         session.start()
+    }
+
+    /// Forgets a session that ended.
+    func release(_ session: ScriptedMySQLSession) {
+        state.withLock { _ = $0.live.removeValue(forKey: ObjectIdentifier(session)) }
     }
 
     /// The greeting the framer sent to the client at `key`.
@@ -584,7 +602,9 @@ final class ScriptedMySQLGreetingFramer: NWProtocolFramerImplementation {
             try? framer.prependApplicationProtocol(options: tls)
         }
         settled = true
-        if record?.usedTLS != true {
+        // Hands on whatever the framer holds: the handshake response, or after an SSLRequest the ClientHello, which a
+        // MySQL client sends at once (no reply comes between them) and which goes up into the TLS just added.
+        do {
             var pending = Data()
             _ = framer.parseInput(minimumIncompleteLength: 1, maximumLength: 1 << 20) { buffer, _ in
                 guard let buffer else { return 0 }
@@ -673,6 +693,7 @@ final class ScriptedMySQLSession: @unchecked Sendable {
     private func finish() {
         let id = lock.withLock { self.id }
         if id != 0 { server?.ended(id) }
+        server?.release(self)
         interrupt()
     }
 
@@ -995,6 +1016,16 @@ final class ScriptedMySQLSession: @unchecked Sendable {
         let reply: ScriptedMySQLReply
         if trimmed == MySQLServerFacts.factsSQL {
             reply = .text(Self.factNames, [factsRow()])
+        } else if trimmed == AuroraTopologyReader.instanceQuery, let version = settings.auroraVersion {
+            reply = .text(["@@aurora_version", "@@aurora_server_id", "@@innodb_read_only"],
+                          [[version, settings.auroraServerID, settings.innoDBReadOnly ? "1" : "0"]])
+        } else if trimmed == AuroraTopologyReader.topologyQuery, settings.auroraVersion != nil {
+            let now = Self.timestamp(Date())
+            let rows = settings.replicas.isEmpty ? [[settings.auroraServerID, AuroraReplicaStatus.writerSessionID, "2.5", "0", now]] : settings.replicas
+            reply = .text(["SERVER_ID", "SESSION_ID", "CPU", "REPLICA_LAG_IN_MILLISECONDS", "LAST_UPDATE_TIMESTAMP"], rows)
+        } else if trimmed == MySQLClientSession.databasesSQL {
+            let names = (["information_schema", "mysql", "performance_schema", "sys"] + settings.databases).sorted()
+            reply = .rows(columns: [.varchar("SCHEMA_NAME"), .decimal("size_bytes", precision: 41, scale: 0)], rows: names.map { [$0, nil] })
         } else if trimmed == MySQLServerFacts.auroraSQL {
             reply = settings.auroraVersion.map { .text(["@@aurora_version"], [[$0]]) }
                 ?? .error(1193, "Unknown system variable 'aurora_version'")
@@ -1036,6 +1067,15 @@ final class ScriptedMySQLSession: @unchecked Sendable {
                                                database: database, isClientsOwn: false))
         }
         try await send(reply, binary: prepared, more: false, sequence: &sequence)
+    }
+
+    /// A `datetime(6)` in UTC, as `replica_host_status` writes `LAST_UPDATE_TIMESTAMP`.
+    static func timestamp(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSSSSS"
+        return formatter.string(from: date)
     }
 
     /// The client’s facts query’s one row, from the settings.

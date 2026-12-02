@@ -204,6 +204,36 @@ final class MySQLDirectPackets: @unchecked Sendable {
     }
 }
 
+/// Runs work with a time limit and a cancel that reach a stream’s reads: when `limit` passes first, or the task is
+/// cancelled, `expire` runs (closing what the work waits on), and the work’s error becomes `onTimeout`’s (or
+/// `CancellationError`).
+enum MySQLDeadline {
+    static func run<T: Sendable>(_ limit: Duration?, expire: @escaping @Sendable () -> Void, onTimeout: @escaping @Sendable (Duration) -> any Error,
+                                 _ body: () async throws -> T) async throws -> T {
+        let expired = LockedValue(false)
+        let watchdog = limit.map { limit in
+            Task {
+                try? await Task.sleep(for: limit)
+                guard !Task.isCancelled else { return }
+                expired.set(true)
+                expire()
+            }
+        }
+        defer { watchdog?.cancel() }
+        do {
+            return try await withTaskCancellationHandler {
+                try await body()
+            } onCancel: {
+                expire()
+            }
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            if expired.value, let limit { throw onTimeout(limit) }
+            throw error
+        }
+    }
+}
+
 /// Text the client writes in summaries and messages.
 enum MySQLWireText {
     /// "1 row affected", "3 rows affected".
