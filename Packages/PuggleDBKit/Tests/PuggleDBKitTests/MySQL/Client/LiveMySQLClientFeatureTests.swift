@@ -281,6 +281,30 @@ struct LiveMySQLClientFeatureTests {
         _ = try await admin.execute("DROP USER IF EXISTS '\(user)'@'%'", in: "")
     }
 
+    @Test("A read-only connection refuses writes and turning read-only off before sending them, and its session is read-only on the server too, so a write that got past the check would still be refused: catches a write that gets through")
+    func readOnlyConnections() async throws {
+        try await MySQLLive.withScratchDatabase("client_readonly", on: .mysql80) { session, database in
+            _ = try await session.execute("CREATE TABLE t (id INT)", in: database)
+            var profile = MySQLLive.profile(for: .mysql80, database: database)
+            profile.isReadOnly = true
+            let readOnly = try await MySQLConnector(appVersion: "test").connect(profile, secrets: MySQLLive.secrets)
+            #expect(try await readOnly.query("SELECT @@transaction_read_only", in: database).rows == [["1"]])
+            #expect(try await readOnly.query("SELECT COUNT(*) FROM t", in: database).rows == [["0"]])
+            await #expect(throws: DatabaseError.self) { _ = try await readOnly.execute("INSERT INTO t VALUES (2)", in: database) }
+            await #expect(throws: DatabaseError.self) { _ = try await readOnly.execute("SET transaction_read_only = OFF", in: database) }
+            // What a stored function called from a SELECT would do, which no statement check can see: the server refuses it.
+            let connection = try await readOnly.openConnection(database: database) as! MySQLClientConnection
+            await #expect {
+                _ = try await connection.runInternal("INSERT INTO t VALUES (3)")
+            } throws: { error in
+                (error as? MySQLServerError)?.code == 1792
+            }
+            await connection.close()
+            await readOnly.disconnect()
+            #expect(try await session.query("SELECT COUNT(*) FROM t", in: database).rows == [["0"]])
+        }
+    }
+
     @Test("An IAM sign-in never goes out without TLS: catches a token sent in clear text")
     func iamNeedsTLS() async throws {
         var profile = MySQLLive.profile(for: .mysql80)

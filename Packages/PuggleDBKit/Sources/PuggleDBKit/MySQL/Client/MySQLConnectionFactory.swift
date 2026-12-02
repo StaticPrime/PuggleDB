@@ -17,16 +17,18 @@ struct MySQLConnectionFactory: Sendable {
     /// hold it while they wake.
     let greetingLimit: Duration
     let commandTimeout: Duration?
-    let readOnlyRefusal: (@Sendable (String) -> String?)?
+    /// A read-only profile’s check of a statement, given the session’s `sql_mode`; nil allows everything.
+    let readOnlyRefusal: (@Sendable (_ sql: String, _ sqlMode: String) -> String?)?
+    /// The session’s `sql_mode` as the server’s facts give it, for the read-only check; set once they’re read.
+    let sqlMode = LockedValue("")
     let appVersion: String
-    /// The statements every new connection runs: the profile’s time zone and SQL mode, then its init statements.
-    let setupStatements: [String]
     /// Who hears about failover signs from the session’s connections, set once the session exists.
     let watch: LockedValue<MySQLFailoverWatch>
     private let counter = LockedValue(0)
 
     init(profile: MySQLProfile, host: String, plan: MySQLTLSPlan, streams: MySQLStreamOpener, signIn: MySQLSignIn, connectTimeout: Duration?,
-         greetingLimit: Duration, commandTimeout: Duration?, readOnlyRefusal: (@Sendable (String) -> String?)?, appVersion: String) {
+         greetingLimit: Duration, commandTimeout: Duration?, readOnlyRefusal: (@Sendable (_ sql: String, _ sqlMode: String) -> String?)?,
+         appVersion: String) {
         self.profile = profile
         self.host = host
         port = profile.effectivePort
@@ -38,9 +40,12 @@ struct MySQLConnectionFactory: Sendable {
         self.commandTimeout = commandTimeout
         self.readOnlyRefusal = readOnlyRefusal
         self.appVersion = appVersion
-        setupStatements = Self.setupStatements(profile)
         watch = LockedValue(MySQLFailoverWatch())
     }
+
+    /// How long a sign-in with a secret waits before its last try when the secret read again still holds the refused
+    /// password: a rotation finishing.
+    static let rotationPause = Duration.milliseconds(2_500)
 
     /// "db.example.com:3306", for steps and errors.
     var place: String { HostAddress(host: host, port: port).displayString }
@@ -48,23 +53,28 @@ struct MySQLConnectionFactory: Sendable {
     /// Connections report a slow greeting as a server waking up: Aurora’s, by kind or by an RDS host name.
     var reportsWaking: Bool { profile.kind == .auroraMySQL || RDSAuthToken.region(fromHost: host) != nil }
 
-    /// The profile’s time zone and SQL mode as one `SET`, then its init statements one at a time.
-    static func setupStatements(_ profile: MySQLProfile) -> [String] {
+    /// The statements every new connection runs: the profile’s time zone and SQL mode as one `SET` (with
+    /// `transaction_read_only = ON` on a read-only profile, so even a stored function that writes is refused by the
+    /// server), then its init statements one at a time. `backslashEscapes` is how the session reads backslashes in
+    /// literals: as escapes, unless its `sql_mode` has `NO_BACKSLASH_ESCAPES`.
+    static func setupStatements(_ profile: MySQLProfile, backslashEscapes: Bool = true) -> [String] {
         var assignments: [String] = []
         if let zone = profile.sessionTimeZone?.trimmingCharacters(in: .whitespaces), !zone.isEmpty {
-            assignments.append("time_zone = " + literal(zone))
+            assignments.append("time_zone = " + literal(zone, backslashEscapes: backslashEscapes))
         }
         if let mode = profile.sqlMode?.trimmingCharacters(in: .whitespaces) {
-            assignments.append("sql_mode = " + literal(mode))
+            assignments.append("sql_mode = " + literal(mode, backslashEscapes: backslashEscapes))
         }
+        if profile.isReadOnly { assignments.append("transaction_read_only = ON") }
         var statements = assignments.isEmpty ? [] : ["SET " + assignments.joined(separator: ", ")]
         statements += MySQLInitStatements.split(profile.initStatements)
         return statements
     }
 
-    /// A string literal that stays one whether or not backslashes are escapes: quotes and backslashes doubled.
-    static func literal(_ text: String) -> String {
-        "'" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "''") + "'"
+    /// A string literal: quotes doubled, and backslashes too when the session reads them as escapes.
+    static func literal(_ text: String, backslashEscapes: Bool = true) -> String {
+        let escaped = backslashEscapes ? text.replacingOccurrences(of: "\\", with: "\\\\") : text
+        return "'" + escaped.replacingOccurrences(of: "'", with: "''") + "'"
     }
 
     // MARK: Opening
@@ -76,7 +86,7 @@ struct MySQLConnectionFactory: Sendable {
               isSide: Bool = false) async throws -> MySQLClientConnection {
         let database = database.flatMap { $0.isEmpty ? nil : $0 }
         var credentials = try await signIn.credentials()
-        var refreshedSecret = false
+        var refreshed = false
         while true {
             progress?(.connecting(host: host, port: port))
             steps?.running(.connecting, "Connecting to \(place)…")
@@ -103,13 +113,24 @@ struct MySQLConnectionFactory: Sendable {
             let packets = MySQLDirectPackets(stream: stream)
             let ok: MySQLOK
             do {
-                ok = try await MySQLAuthenticator.signIn(packets, credentials: credentials, database: database, attributes: attributes)
+                // The sign-in has the connect timeout too, and a cancel closes the stream, so a server that takes the
+                // handshake response and never answers can’t hold the connect.
+                let attributes = attributes
+                let place = place
+                ok = try await MySQLDeadline.run(connectTimeout, expire: { stream.close() }, onTimeout: { limit in
+                    DatabaseError.connection(message: "\(place) didn’t answer the sign-in within \(limit.wholeSecondsText).")
+                }) {
+                    try await MySQLAuthenticator.signIn(packets, credentials: credentials, database: database, attributes: attributes)
+                }
             } catch let error as MySQLServerError {
                 stream.close()
-                if error.code == 1045, signIn.usesSecret, !refreshedSecret {
-                    // The secret may have been rotated since it was read.
-                    refreshedSecret = true
-                    credentials = try await signIn.credentials(refreshingSecret: true)
+                if AuroraFailover.shouldRefetchSecret(after: error), signIn.usesSecret || signIn.usesIAM, !refreshed {
+                    // A secret may have been rotated since it was read; a token may have been refused for a moment.
+                    // Either is tried once more with a fresh one, after a pause when a rotation is still finishing.
+                    refreshed = true
+                    let fresh = try await signIn.credentials(refreshing: true)
+                    if signIn.usesSecret, fresh.password == credentials.password { try await Task.sleep(for: Self.rotationPause) }
+                    credentials = fresh
                     continue
                 }
                 throw MySQLSignInWords.refusal(error, user: credentials.user, database: database, place: place, signIn: signIn)
@@ -131,17 +152,20 @@ struct MySQLConnectionFactory: Sendable {
                 value += 1
                 return value
             }
+            let setupStatements = isSide ? [] : Self.setupStatements(profile, backslashEscapes: !ok.status.contains(.noBackslashEscapes))
+            let sqlMode = sqlMode
+            let refusal = readOnlyRefusal.map { check in { @Sendable (sql: String) in check(sql, sqlMode.value) } }
             let startup = MySQLClientConnection.Startup(
-                id: id, database: database ?? "", place: place, currentDatabase: current, status: ok.status, readOnlyRefusal: readOnlyRefusal,
-                commandTimeout: commandTimeout, allowsLocalFiles: profile.allowsLocalFiles && !isSide, setupStatements: isSide ? [] : setupStatements,
+                id: id, database: database ?? "", place: place, currentDatabase: current, status: ok.status, readOnlyRefusal: refusal,
+                commandTimeout: commandTimeout, allowsLocalFiles: profile.allowsLocalFiles && !isSide, setupStatements: setupStatements,
                 hooks: isSide ? MySQLClientConnection.Hooks() : hooks
             )
             let connection = MySQLClientConnection(stream: stream, leftover: packets.takeRemaining(), startup: startup)
             if !isSide {
                 for statement in setupStatements {
                     do {
-                        _ = try await connection.runInternal(statement)
-                    } catch let error as MySQLServerError {
+                        _ = try await connection.runInternal(statement, options: RelationalExecuteOptions(timeout: connectTimeout))
+                    } catch let error as MySQLServerError where !error.isTimeout {
                         await connection.close()
                         throw DatabaseError.configuration(message: "The connection’s session settings failed on \(place): \(error.message) (\(statement))")
                     } catch {
