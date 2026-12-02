@@ -40,6 +40,7 @@ extension SelfTest {
     /// The MySQL self-test's checks (`-DBSelfTestMySQL YES`), against a real server, on the window's connected
     /// connection (`-DBSelfTestMySQLAreas plans` runs only this area's).
     static func checkMySQLPlans(app: AppModel, controller: MySQLWindowController, connection: RelationalOpenConnection) async {
+        await ensureMySQLSample(connection)
         let workspace = controller.workspace
         guard let support = connection.planSupport, let session = connection.session else {
             check("mysql plans: a MySQL connection has plans", false)

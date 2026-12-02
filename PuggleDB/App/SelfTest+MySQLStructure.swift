@@ -56,6 +56,7 @@ extension SelfTest {
     /// The MySQL self-test's checks (`-DBSelfTestMySQL YES`), against a real server, on the window's connected
     /// connection (`-DBSelfTestMySQLAreas structure` runs only this area's).
     static func checkMySQLStructure(app: AppModel, controller: MySQLWindowController, connection: RelationalOpenConnection) async {
+        await ensureMySQLSample(connection)
         let workspace = controller.workspace
         guard let kind = RelationalStructureKind(connection), let dialect = connection.dialect as? MySQLDialect, let session = connection.session else { return }
         let customers = RelationalObjectRef(database: "pugshop", schema: "", name: "customers")

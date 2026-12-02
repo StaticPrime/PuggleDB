@@ -39,6 +39,7 @@ extension SelfTest {
     /// The MySQL self-test's checks (`-DBSelfTestMySQL YES`), against a real server, on the window's connected
     /// connection (`-DBSelfTestMySQLAreas table` runs only this area's).
     static func checkMySQLTable(app: AppModel, controller: MySQLWindowController, connection: RelationalOpenConnection) async {
+        await ensureMySQLSample(connection)
         let workspace = controller.workspace
         let customers = workspace.openTable(RelationalObjectRef(database: "pugshop", schema: "", name: "customers"), in: connection)
         customers.startIfNeeded()

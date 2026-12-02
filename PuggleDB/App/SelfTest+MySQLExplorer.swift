@@ -28,6 +28,7 @@ extension SelfTest {
     /// The MySQL self-test's checks (`-DBSelfTestMySQL YES`), against a real server, on the window's connected
     /// connection (`-DBSelfTestMySQLAreas explorer` runs only this area's).
     static func checkMySQLExplorer(app: AppModel, controller: MySQLWindowController, connection: RelationalOpenConnection) async {
+        await ensureMySQLSample(connection)
         let workspace = controller.workspace
         await connection.loadExplorerRoots()
         let roots = connection.explorerRoots ?? []

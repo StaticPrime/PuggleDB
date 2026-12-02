@@ -85,6 +85,7 @@ extension SelfTest {
     /// The MySQL self-test's checks (`-DBSelfTestMySQL YES`), against a real server, on the window's connected
     /// connection (`-DBSelfTestMySQLAreas console` runs only this area's).
     static func checkMySQLConsole(app: AppModel, controller: MySQLWindowController, connection: RelationalOpenConnection) async {
+        await ensureMySQLSample(connection)
         let workspace = controller.workspace
         let console = workspace.openConsole(in: connection, database: "pugshop")
         quietMySQLConsole(console)
@@ -268,6 +269,25 @@ extension SelfTest {
         }
         controller.workspace.closeTabs { $0.database == name }
         _ = try? await session.execute("DROP DATABASE IF EXISTS `\(name)`", in: "")
+        await connection.refreshDatabases()
+    }
+
+    /// Makes sure the server has the sample database (`pugshop`) the areas' checks read: `live-run.sh` loads
+    /// `Tools/mysql-sample.sql` on each start from the main repository, which doesn't have it until phase 8 merges, so a
+    /// run may pass the file's text instead (`-DBMySQLSampleSQL <base64>`), loaded here statement by statement on one
+    /// connection when the database is missing.
+    static func ensureMySQLSample(_ connection: RelationalOpenConnection) async {
+        guard connection.database("pugshop") == nil, let session = connection.session,
+              let encoded = DebugLaunchOptions.rawArgument("DBMySQLSampleSQL"), let data = Data(base64Encoded: encoded),
+              let script = String(data: data, encoding: .utf8), let statements = try? MySQLScript(script).statements else { return }
+        do {
+            let loader = try await session.openConnection(to: "")
+            for statement in statements { _ = try await loader.execute(statement.text) }
+            await loader.close()
+            print("SELFTEST NOTE loaded the sample database pugshop (\(statements.count) statements)")
+        } catch {
+            print("SELFTEST NOTE the sample database couldn’t be loaded: \(OpenConnection.message(error))")
+        }
         await connection.refreshDatabases()
     }
 
