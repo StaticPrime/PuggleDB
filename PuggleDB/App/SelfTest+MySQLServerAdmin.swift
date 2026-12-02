@@ -440,9 +440,12 @@ extension SelfTest {
             _ = await roleSheet.apply()
         }
         _ = await waitFor(10) { accounts.accounts.contains { $0.name == role && $0.isRole } }
+        _ = await waitFor(10) { accounts.hasLoaded && !accounts.isLoading }
         accounts.select(user)
         accounts.editSelected()
-        if let edit = MySQLAccountSheetState.shown {
+        var editOutcome = "no sheet"
+        // Only ever the checks’ own accounts: anything else would change the shared server’s.
+        if let edit = MySQLAccountSheetState.shown, edit.existing?.name == user {
             edit.setDefault(role, true)
             edit.draft.limits.queriesPerHour = 500
             let statements = edit.change.statements
@@ -450,24 +453,32 @@ extension SelfTest {
                   statements.contains { $0.hasPrefix("GRANT") && $0.contains(role.user) } && statements.contains { $0.hasPrefix("SET DEFAULT ROLE") }
                       && statements.contains { $0.hasPrefix("ALTER USER") && $0.contains("MAX_QUERIES_PER_HOUR 500") && !$0.contains("IDENTIFIED") },
                   statements.joined(separator: "; "))
-            _ = await edit.apply()
+            let applied = await edit.apply()
+            editOutcome = applied ? "applied" : "not applied: " + (edit.runner.problem ?? edit.problems.joined(separator: " ")) + (edit.change.refusal ?? "")
         }
+        MySQLAccountSheetState.shown?.close()
         let edited = await waitFor(10) {
             accounts.accounts.first { $0.name == user }.map { $0.roles.contains { $0.role == role } && $0.defaultRoles == [role] && $0.limits.queriesPerHour == 500 } ?? false
         }
-        check("mysql admin: …read back as the server has it", edited)
+        let readBack = accounts.accounts.first { $0.name == user }
+        check("mysql admin: …read back as the server has it", edited,
+              "\(editOutcome); roles \(readBack?.roles.map(\.role.description) ?? []), defaults \(readBack?.defaultRoles.map(\.description) ?? []), limit \(readBack?.limits.queriesPerHour ?? -1)")
 
         // Lock and unlock.
+        _ = await waitFor(10) { accounts.hasLoaded && !accounts.isLoading }
         accounts.select(user)
         accounts.toggleLock()
-        if let review = MySQLServerChangeReview.shown {
+        if let review = MySQLServerChangeReview.shown, review.change.statements.allSatisfy({ $0.contains(user.user) }) {
             check("mysql admin: Lock… shows ALTER USER … ACCOUNT LOCK", review.change.statements.first?.contains("ACCOUNT LOCK") == true)
             _ = await review.run()
         }
+        MySQLServerChangeReview.shown?.close()
         let locked = await waitFor(10) { accounts.accounts.first { $0.name == user }?.isLocked == true }
+        _ = await waitFor(10) { accounts.hasLoaded && !accounts.isLoading }
         accounts.select(user)
         accounts.toggleLock()
-        if let review = MySQLServerChangeReview.shown { _ = await review.run() }
+        if let review = MySQLServerChangeReview.shown, review.change.statements.allSatisfy({ $0.contains(user.user) }) { _ = await review.run() }
+        MySQLServerChangeReview.shown?.close()
         let unlocked = await waitFor(10) { accounts.accounts.first { $0.name == user }?.isLocked == false }
         check("mysql admin: …which locks the account, and Unlock… unlocks it", locked && unlocked)
 
@@ -475,7 +486,7 @@ extension SelfTest {
         accounts.select(user)
         accounts.editPrivileges(focus: .database(exactly: database, partialRevokes: false))
         let editorShown = await waitFor(10) { MySQLGrantEditorState.shown != nil }
-        if editorShown, let editor = MySQLGrantEditorState.shown, let index = editor.selectedIndex {
+        if editorShown, let editor = MySQLGrantEditorState.shown, editor.grantee == user, let index = editor.selectedIndex {
             editor.levels[index].privileges = ["SELECT", "INSERT"]
             editor.newKind = .table
             editor.newDatabase = database
@@ -497,6 +508,7 @@ extension SelfTest {
         } else {
             check("mysql admin: the Privileges sheet shows GRANT at the database, table and column levels", false)
         }
+        MySQLGrantEditorState.shown?.close()
         let granted = await waitFor(10) {
             accounts.pane == .privileges && Set(accounts.grants.map(\.level.kind)).isSuperset(of: [.database, .table, .column])
         }
@@ -527,13 +539,13 @@ extension SelfTest {
         }
         accounts.pane = .grants
         let shownGrants = await waitFor(10) { accounts.grantsText.contains { $0.contains("GRANT") && $0.contains(role.user) } }
-        check("mysql admin: SHOW GRANTS shows what the account can do with its roles", shownGrants, accounts.grantsProblem ?? "")
+        check("mysql admin: SHOW GRANTS shows what the account can do with its roles", shownGrants, accounts.grantsProblem ?? accounts.grantsText.joined(separator: "; "))
         accounts.pane = .overview
         for name in [user, role] {
             _ = await waitFor(10) { accounts.hasLoaded && !accounts.isLoading }
             accounts.select(name)
             accounts.dropSelected()
-            if let review = MySQLServerChangeReview.shown {
+            if let review = MySQLServerChangeReview.shown, review.change.statements.allSatisfy({ $0.contains(name.user) }) {
                 check("mysql admin: Drop… shows \(name == user ? "DROP USER" : "DROP ROLE") first",
                       review.change.statements.first?.hasPrefix(name == user ? "DROP USER" : "DROP ROLE") == true && review.isDestructive,
                       review.change.statements.joined())
@@ -613,7 +625,7 @@ extension SelfTest {
                   properties.problem ?? "\(String(describing: properties.facts))")
             properties.collation = "utf8mb4_bin"
             check("mysql admin: …shows ALTER DATABASE for what changed",
-                  properties.change.statements == ["ALTER DATABASE `\(context.database)` COLLATE utf8mb4_bin"], properties.change.statements.joined())
+                  properties.change.statements == ["ALTER DATABASE \((context.connection.dialect ?? MySQLDialect(server: nil)).quoteIdentifier(context.database)) COLLATE utf8mb4_bin"], properties.change.statements.joined())
             properties.apply()
             if let review = MySQLServerChangeReview.shown {
                 _ = await review.run()

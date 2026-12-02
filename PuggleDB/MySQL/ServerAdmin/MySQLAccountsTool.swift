@@ -84,14 +84,16 @@ final class MySQLAccountsModel: MySQLServerTool {
             accounts = try await MySQLAccounts.accounts(session: session)
             settings = try? await MySQLAccounts.settings(session: session)
             problem = nil
+            hasLoaded = true
+            let before = selection
             if let pending = pendingSelection {
                 pendingSelection = nil
                 select(pending)
             } else if let selection, !accounts.contains(where: { $0.id == selection }) {
                 self.selection = nil
-            } else {
-                loadSelected()
             }
+            // The same account selected again still has its privileges read again: they may have changed.
+            if selection == before { loadSelected() }
         } catch {
             if error is CancellationError { return }
             if connection.noteFailure(error) { return }
