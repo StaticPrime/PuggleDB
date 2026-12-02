@@ -74,7 +74,7 @@ extension SelfTest {
             func execute(_ sql: String) async throws { _ = try await session.execute(sql, in: database) }
             try await execute("""
                 CREATE TABLE puggledb_t_items (id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, name VARCHAR(20) NOT NULL, flags BIT(4) NOT NULL DEFAULT b'0000',
-                    kind ENUM('small','large') NOT NULL DEFAULT 'small', doubled INT AS (id * 2) STORED)
+                    kind ENUM('small','large') NOT NULL DEFAULT 'small', name_length INT AS (CHAR_LENGTH(name)) STORED)
                 """)
             try await execute("INSERT INTO puggledb_t_items (name) VALUES ('one'), ('two')")
             let items = workspace.openTable(RelationalObjectRef(database: database, schema: "", name: "puggledb_t_items"), in: connection)
@@ -93,12 +93,12 @@ extension SelfTest {
             items.grid.delete(rows: IndexSet(integer: 1))
             let preview = (try? items.previewSQL()) ?? ""
             let submitted = await items.submit()
-            let stored = try await session.query("SELECT name, kind, BIN(flags), doubled FROM puggledb_t_items ORDER BY id", in: database).rows
-            let doubledIndex = items.grid.columnIndex(named: "doubled")
-            let readBack = doubledIndex.flatMap { index in items.grid.rows.indices.compactMap { items.grid.value(row: $0, column: index) }.last }
+            let stored = try await session.query("SELECT name, kind, BIN(flags), name_length FROM puggledb_t_items ORDER BY id", in: database).rows
+            let lengthIndex = items.grid.columnIndex(named: "name_length")
+            let readBack = lengthIndex.flatMap { index in items.grid.rows.indices.compactMap { items.grid.value(row: $0, column: index) }.last }
             check("mysql table: a change, a new row and a deletion are submitted together, shown first as SQL, and read back as stored",
                   submitted && preview.contains("UPDATE") && preview.contains("INSERT") && preview.contains("DELETE")
-                      && stored == [["uno", "small", "0", "2"], ["three", "large", "101", "6"]] && readBack == "6" && added >= 0,
+                      && stored == [["uno", "small", "0", "3"], ["three", "large", "101", "5"]] && readBack == "5" && added >= 0,
                   "\(stored) · \(items.notice?.text ?? "") · \(preview.prefix(200))")
 
             try await execute("CREATE TABLE puggledb_t_keyless (a INT, b VARCHAR(5))")

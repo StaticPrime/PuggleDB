@@ -94,6 +94,7 @@ extension SelfTest {
 
         controller.explorer.select([.node(connection.id, customers)])
         controller.selectTopRows(nil)
+        _ = await waitFor(10) { workspace.tabs.contains { $0.console != nil } }
         let topConsole = workspace.tabs.compactMap(\.console).last
         if let topConsole { quietMySQLConsole(topConsole) }
         let ran = await waitFor(15) { topConsole.map { !$0.isBusy && !$0.results.isEmpty } ?? false }

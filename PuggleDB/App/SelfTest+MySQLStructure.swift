@@ -81,10 +81,16 @@ extension SelfTest {
         let structure = workspace.openStructure(customers, in: connection)
         let ddl = workspace.openDDL(.object(customers, .table), in: connection)
         let diagram = workspace.openDiagram(database: "pugshop", in: connection)
-        let shown = await waitFor(20) { structure.details != nil && structure.settings != nil && ddl.text != nil && diagram.layout != nil }
+        // Tabs read when they first show; these are read here, as only the front one shows.
+        structure.load()
+        ddl.load()
+        diagram.load()
+        let shown = await waitFor(25) { structure.details != nil && structure.settings != nil && ddl.text != nil && diagram.layout != nil }
         check("mysql structure: the structure, definition and diagram tabs open on a MySQL table and database",
               shown && ddl.text?.contains("CREATE TABLE") == true && structure.loadError == nil && diagram.error == nil,
-              structure.loadError ?? ddl.error ?? diagram.error ?? "still loading")
+              structure.loadError ?? ddl.error ?? diagram.error ?? "waiting for: " + [structure.details == nil ? "details" : nil,
+                  structure.settings == nil ? "settings" : nil, ddl.text == nil ? "DDL" : nil, diagram.layout == nil ? "diagram" : nil]
+                  .compactMap { $0 }.joined(separator: ", "))
         if let data = diagram.data {
             let byName = Dictionary(data.relationships.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
             let customerColumns = data.tables.first { $0.ref.name == "customers" }?.columns ?? []
