@@ -413,15 +413,21 @@ struct LiveMySQLServerAdminTests {
 
     // MARK: Replication
 
-    @Test("The binary log reads as on with its file and position, the files list, and no replica channels: catches 8.4 refusing SHOW MASTER STATUS", arguments: servers)
+    @Test("The binary log reads as the server has it: on with its file, position and files, or off with none (Aurora’s default), and no replica channels: catches 8.4 refusing SHOW MASTER STATUS", arguments: servers)
     func binaryLog(server: MySQLLive.Server) async throws {
         guard MySQLLive.isAvailable(server) else { return }
         let session = try await MySQLLive.session(for: server)
         do {
+            let logBin = try await session.query("SELECT @@log_bin", in: "").rows.first?.first ?? nil
             let status = try await MySQLReplication.binaryLogStatus(session: session)
-            #expect(status.isOn && status.currentFile != nil && status.currentPosition != nil && status.serverUUID != nil)
             let files = try await MySQLReplication.binaryLogs(session: session)
-            #expect(!files.isEmpty && files.contains { $0.name == status.currentFile })
+            if logBin == "1" {
+                #expect(status.isOn && status.currentFile != nil && status.currentPosition != nil && status.serverUUID != nil)
+                #expect(!files.isEmpty && files.contains { $0.name == status.currentFile })
+            } else {
+                #expect(!status.isOn && status.currentFile == nil)
+                #expect(files.isEmpty)
+            }
             #expect(try await MySQLReplication.replicaChannels(session: session).isEmpty)
         } catch {
             await session.disconnect()
