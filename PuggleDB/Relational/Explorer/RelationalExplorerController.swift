@@ -288,7 +288,9 @@ final class RelationalExplorerController: NSViewController, NSOutlineViewDataSou
             guard let connection = workspace.connection(id) else { return [] }
             switch connection.state {
             case .connecting:
-                return [make(RelationalExplorerItem.messageKey(under: parent.key, "connecting"), .message(id, "Connecting…", isError: false, retry: nil))]
+                // The kind's window may say what its connector is doing (an Aurora database waking up).
+                let message = windowController?.connectingMessage(for: connection) ?? "Connecting…"
+                return [make(RelationalExplorerItem.messageKey(under: parent.key, "connecting"), .message(id, message, isError: false, retry: nil))]
             case .failed(let message):
                 return [make(RelationalExplorerItem.messageKey(under: parent.key, "failed"),
                              .message(id, message, isError: true, retry: { [weak connection] in connection?.start() }))]

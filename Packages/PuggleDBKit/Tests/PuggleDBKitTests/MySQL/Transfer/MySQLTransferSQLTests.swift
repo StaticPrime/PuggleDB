@@ -162,19 +162,6 @@ struct MySQLTransferSQLTests {
         #expect(MySQLBulkLoader.refusal(for: [spatial])?.contains("INSERT statements") == true)
         #expect(MySQLDialect(server: nil).bulkLoadRefusal(for: [MySQLTransferTest.column("a", "int", .integer)]) == nil)
     }
-
-    @Test("The DELIMITER in force where a script is cut is written again before the rest: catches a routine split at its semicolons when a file is read a piece at a time")
-    func continuations() {
-        let script = "SELECT 1;\nDELIMITER ;;\nCREATE PROCEDURE p() BEGIN SELECT 2; END;;\nCREATE PROCEDURE q() BEGIN"
-        let batches = MySQLTestSplitter.split(script).map { RelationalBatch(text: $0.text, range: $0.range, startLine: $0.line) }
-        #expect(batches.count == 3)
-        #expect(MySQLDelimiters.continuation(before: 0, of: batches, in: script) == "")
-        #expect(MySQLDelimiters.continuation(before: 2, of: batches, in: script) == "DELIMITER ;;\n")
-        let back = "DELIMITER $$\nCREATE PROCEDURE p() BEGIN END$$\nDELIMITER ;\nSELECT 1;\nSELECT 2;"
-        let second = MySQLTestSplitter.split(back).map { RelationalBatch(text: $0.text, range: $0.range, startLine: $0.line) }
-        #expect(MySQLDelimiters.continuation(before: 2, of: second, in: back) == "")
-        #expect(MySQLDelimiters.command("delimiter //") == "//" && MySQLDelimiters.command("SELECT 1") == nil)
-    }
 }
 
 /// `SHOW CREATE TABLE`’s text read into its parts, and made again for a copy.

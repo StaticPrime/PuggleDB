@@ -6,7 +6,8 @@ import PuggleDBKit
 /// the rules carried out with real windows, MongoDB's and PostgreSQL's (against `SamplePostgres`, which runs no SQL):
 /// replacing an empty window, bringing an open connection forward, "Open in a new window", frames, closing a window,
 /// the PostgreSQL window's tabs and explorer, saved queries and which window answers which menu command; then the Redis
-/// window's (SelfTest+RedisShell.swift) and the SQL Server window's (SelfTest+SQLServerShell.swift).
+/// window's (SelfTest+RedisShell.swift), the SQL Server window's (SelfTest+SQLServerShell.swift) and the MySQL window's
+/// (SelfTest+MySQLWindow.swift).
 extension SelfTest {
     static func checkRouting() {
         typealias Window = WindowRouting.Window
@@ -69,6 +70,16 @@ extension SelfTest {
         check("routing: SQL Server gets a new window when none of its kind is open, and an empty one of another kind is replaced",
               route([mongo, postgres, redis], from: 1, azure) == .newWindow && route([emptyRedis], from: 0, .sqlServer) == .replaceThisWindow
                   && route([emptySQLServer, mongo], from: 0, .mongoDB) == .replaceThisWindow)
+        // Five kinds: Amazon Aurora MySQL connections go to MySQL windows (`DatabaseKind.windowKind`).
+        let mySQL = Window(kind: .mySQL, isEmpty: false)
+        let emptyMySQL = Window(kind: .mySQL, isEmpty: true)
+        let aurora = DatabaseKind.auroraMySQL.windowKind
+        check("routing: with five kinds of window, Amazon Aurora MySQL connections go to the frontmost MySQL window",
+              aurora == .mySQL && route([mongo, sqlServer, mySQL], from: 0, aurora) == .otherWindow(2) && route([mySQL, sqlServer], from: 1, aurora) == .otherWindow(0)
+                  && route([mySQL], from: 0, aurora) == .thisWindow && route([emptyMySQL], from: 0, aurora) == .thisWindow)
+        check("routing: Aurora gets a new MySQL window when none is open, an empty one of another kind is replaced, and SQL Server’s don’t go to it",
+              route([mongo, sqlServer], from: 1, aurora) == .newWindow && route([emptySQLServer], from: 0, aurora) == .replaceThisWindow
+                  && route([emptyMySQL, mongo], from: 0, .mongoDB) == .replaceThisWindow && route([mySQL], from: 0, .sqlServer) == .newWindow)
     }
 
     static func checkWindows(app: AppModel, launchWindow: MainWindowController) async {
@@ -280,7 +291,8 @@ extension SelfTest {
         await checkOtherKinds(app: app, from: mongoWindow)
     }
 
-    /// The windows of each kind after PostgreSQL’s, as far as `-DBSelfTestOnly` allows: Redis’s, then SQL Server’s.
+    /// The windows of each kind after PostgreSQL’s, as far as `-DBSelfTestOnly` allows: Redis’s, SQL Server’s, then
+    /// MySQL’s.
     private static func checkOtherKinds(app: AppModel, from mongoWindow: MainWindowController) async {
         // MARK: Redis windows
         if checks(.redis) {
@@ -301,6 +313,12 @@ extension SelfTest {
         if checks(.sqlServer) {
             mongoWindow.bringForward()
             await checkSQLServerShell(app: app, from: mongoWindow)
+        }
+
+        // MARK: MySQL windows
+        if checks(.mySQL) {
+            mongoWindow.bringForward()
+            await checkMySQLWindowOffline(app: app, from: mongoWindow)
         }
     }
 

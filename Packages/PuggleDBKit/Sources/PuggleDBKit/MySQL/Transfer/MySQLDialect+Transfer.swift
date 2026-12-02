@@ -37,42 +37,6 @@ extension MySQLDialect: RelationalBulkLoading, RelationalBulkLoadChecking {
     }
 }
 
-/// A script file read a piece at a time keeps the `DELIMITER` in force where it’s cut, so a routine’s body that a read
-/// ends in the middle of still splits whole.
-extension MySQLDialect: RelationalBatchContinuing {
-    func continuation(before index: Int, of batches: [RelationalBatch], in script: String) -> String {
-        MySQLDelimiters.continuation(before: index, of: batches, in: script)
-    }
-}
-
-/// MySQL’s client-side `DELIMITER` command, as it stands between a script’s statements.
-enum MySQLDelimiters {
-    /// `DELIMITER x` and a line break for the delimiter in force where `batches[index]` starts, or "" for `;`: the last
-    /// `DELIMITER` line in the text between the statements before it (a splitter leaves those lines out of statements).
-    static func continuation(before index: Int, of batches: [RelationalBatch], in script: String) -> String {
-        let text = script as NSString
-        var delimiter = ";"
-        var position = 0
-        for batch in batches.prefix(index + 1) {
-            let end = min(max(batch.range.location, position), text.length)
-            if end > position {
-                for line in text.substring(with: NSRange(location: position, length: end - position)).components(separatedBy: .newlines) {
-                    if let found = command(line) { delimiter = found }
-                }
-            }
-            position = min(max(NSMaxRange(batch.range), position), text.length)
-        }
-        return delimiter == ";" ? "" : "DELIMITER " + delimiter + "\n"
-    }
-
-    /// The delimiter a `DELIMITER x` line sets (the word after it, in any case); nil for any other line.
-    static func command(_ line: String) -> String? {
-        let words = line.split(whereSeparator: { $0.isWhitespace || $0.isNewline })
-        guard words.count >= 2, words[0].uppercased() == "DELIMITER" else { return nil }
-        return String(words[1])
-    }
-}
-
 /// MySQL’s own dump and table copy, which the shared jobs hand MySQL sessions to.
 extension MySQLDialect: RelationalKindDumping, RelationalKindCopying {
     func dump(_ job: RelationalDumpJob, session: any RelationalSession, stop: TransferStopSignal,

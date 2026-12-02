@@ -152,13 +152,11 @@ struct RelationalScriptRunning {
     }
 }
 
-/// A dialect whose batches carry a client command’s state from one to the next (MySQL’s `DELIMITER`). A script read a
-/// piece at a time is cut where a batch starts, and the text kept for the next split starts with these lines, so it
-/// splits as it would have whole.
-protocol RelationalBatchContinuing: Sendable {
-    /// The lines that put the splitter in the state it’s in where `batches[index]` starts (`DELIMITER ;;` and a line
-    /// break), or "" for the state a script starts in. `batches` are `script`’s, as the dialect split it.
-    func continuation(before index: Int, of batches: [RelationalBatch], in script: String) -> String
+/// A dialect whose scripts carry state from one batch to the next (MySQL’s `DELIMITER`), so text that starts at a batch
+/// splits the same way only when it starts in that state. A reader that splits a long script a piece at a time keeps it.
+protocol RelationalResumableBatches: Sendable {
+    /// The batches of `script`, which starts in `state` (nil at a script’s start), each with the state it starts in.
+    func batches(in script: String, startingIn state: String?) throws -> [(batch: RelationalBatch, state: String?)]
 }
 
 /// A script’s batches, as the dialect splits it: all at once for text, or read from a file a little at a time, so only
@@ -166,15 +164,12 @@ protocol RelationalBatchContinuing: Sendable {
 struct RelationalBatchReader {
     private let dialect: any RelationalDialect
     private let source: (any ChunkSource)?
-    /// Text not split yet; it starts where a batch starts, after the lines that carry the dialect’s state to it.
+    /// Text not split yet; it starts where a batch starts.
     private var pending = ""
     /// UTF-8 bytes of a character cut by a chunk’s end.
     private var carry: [UInt8] = []
     /// Lines of the script before `pending`.
     private var linesBefore = 0
-    /// Lines at the start of `pending` that carry the dialect’s state (`RelationalBatchContinuing`), which aren’t the
-    /// script’s own.
-    private var stateLines = 0
     /// Batches split and not handed out yet, their lines counted from the script’s start.
     private var ready: [RelationalBatch] = []
     private var isFinished = false
@@ -184,6 +179,8 @@ struct RelationalBatchReader {
     private let readSize: Int
     /// How many batch runs the script holds (a `GO 5` batch counts five), when it was split all at once.
     private(set) var knownRuns: Int?
+    /// The state `pending` starts in, for a dialect whose scripts carry one (`RelationalResumableBatches`).
+    private var state: String?
 
     /// The batches of text, split at once: throws the dialect’s sentence when it can’t be split.
     init(text: String, dialect: any RelationalDialect) throws {
@@ -224,31 +221,36 @@ struct RelationalBatchReader {
             pending += String(decoding: bytes[..<complete], as: UTF8.self)
             carry = Array(bytes[complete...])
             if reachedEnd {
-                ready = try dialect.batches(in: pending).map(shifted)
+                ready = try split(pending).map { shifted($0.batch) }
                 pending = ""
                 isFinished = true
                 continue
             }
             // A batch is whole once another starts after it; the last one waits for more text. A script that doesn’t
             // split yet (a client command cut in two) waits too.
-            guard let batches = try? dialect.batches(in: pending), batches.count >= 2, let last = batches.last else {
+            guard let batches = try? split(pending), batches.count >= 2, let last = batches.last else {
                 readAhead = max(readAhead, readSize) * 2
                 continue
             }
             readAhead = 0
-            ready = batches.dropLast().map(shifted)
-            let start = String.Index(utf16Offset: last.range.location, in: pending)
-            let state = (dialect as? any RelationalBatchContinuing)?.continuation(before: batches.count - 1, of: batches, in: pending) ?? ""
-            linesBefore += last.startLine - 1 - stateLines
-            pending = state + String(pending[start...])
-            stateLines = state.reduce(0) { $1 == "\n" ? $0 + 1 : $0 }
+            ready = batches.dropLast().map { shifted($0.batch) }
+            let start = String.Index(utf16Offset: last.batch.range.location, in: pending)
+            pending = String(pending[start...])
+            linesBefore += last.batch.startLine - 1
+            state = last.state
         }
         return ready.removeFirst()
     }
 
+    /// The batches of `text`, which starts where a batch starts (in `state`), each with the state it starts in.
+    private func split(_ text: String) throws -> [(batch: RelationalBatch, state: String?)] {
+        if let resumable = dialect as? any RelationalResumableBatches { return try resumable.batches(in: text, startingIn: state) }
+        return try dialect.batches(in: text).map { ($0, nil) }
+    }
+
     private func shifted(_ batch: RelationalBatch) -> RelationalBatch {
         var batch = batch
-        batch.startLine += linesBefore - stateLines
+        batch.startLine += linesBefore
         return batch
     }
 

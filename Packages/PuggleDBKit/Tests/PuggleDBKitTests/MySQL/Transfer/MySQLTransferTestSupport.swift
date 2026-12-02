@@ -3,115 +3,6 @@ import Foundation
 
 // Shared by the MySQL transfer suites; add to it rather than writing another.
 
-// MARK: Splitting
-
-/// A small DELIMITER-aware splitter for the transfer tests, so they don’t wait for MySQL’s own syntax layer: statements end
-/// at the delimiter in force (`;`, or what a `DELIMITER` line at a statement’s start sets) outside quotes and comments;
-/// `DELIMITER` lines aren’t statements.
-enum MySQLTestSplitter {
-    struct Piece {
-        var text: String
-        var range: NSRange
-        var line: Int
-    }
-
-    static func split(_ script: String) -> [Piece] {
-        let text = script as NSString
-        let length = text.length
-        var pieces: [Piece] = []
-        var delimiter = ";"
-        var index = 0
-        var line = 1
-        var start = 0
-        var startLine = 1
-        func character(_ at: Int) -> unichar { text.character(at: at) }
-        func isBlank(_ from: Int, _ to: Int) -> Bool {
-            to <= from || text.substring(with: NSRange(location: from, length: to - from)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        func close(at end: Int) {
-            guard !isBlank(start, end) else { return }
-            var first = start
-            var firstLine = startLine
-            while first < end, let scalar = UnicodeScalar(character(first)), CharacterSet.whitespacesAndNewlines.contains(scalar) {
-                if character(first) == 10 { firstLine += 1 }
-                first += 1
-            }
-            var last = end
-            while last > first, let scalar = UnicodeScalar(character(last - 1)), CharacterSet.whitespacesAndNewlines.contains(scalar) { last -= 1 }
-            let range = NSRange(location: first, length: last - first)
-            pieces.append(Piece(text: text.substring(with: range), range: range, line: firstLine))
-        }
-        while index < length {
-            // A DELIMITER line where a statement would start.
-            if isBlank(start, index) {
-                let lineRange = text.lineRange(for: NSRange(location: index, length: 0))
-                let content = text.substring(with: lineRange)
-                if let found = MySQLDelimiters.command(content) {
-                    delimiter = found
-                    index = NSMaxRange(lineRange)
-                    line += content.hasSuffix("\n") ? 1 : 0
-                    start = index
-                    startLine = line
-                    continue
-                }
-            }
-            let c = character(index)
-            if c == 10 {
-                line += 1
-                index += 1
-                continue
-            }
-            if c == 39 || c == 34 || c == 96 {
-                // A quoted string or name; backslashes escape inside strings.
-                let quote = c
-                index += 1
-                while index < length {
-                    let d = character(index)
-                    if d == 10 { line += 1 }
-                    if d == 92, quote != 96 {
-                        index += 2
-                        continue
-                    }
-                    if d == quote {
-                        if index + 1 < length, character(index + 1) == quote {
-                            index += 2
-                            continue
-                        }
-                        index += 1
-                        break
-                    }
-                    index += 1
-                }
-                continue
-            }
-            if c == 35 || (c == 45 && index + 2 < length && character(index + 1) == 45 && (character(index + 2) == 32 || character(index + 2) == 9)) {
-                while index < length, character(index) != 10 { index += 1 }
-                continue
-            }
-            if c == 47, index + 1 < length, character(index + 1) == 42 {
-                index += 2
-                while index + 1 < length, !(character(index) == 42 && character(index + 1) == 47) {
-                    if character(index) == 10 { line += 1 }
-                    index += 1
-                }
-                index = min(index + 2, length)
-                continue
-            }
-            let count = (delimiter as NSString).length
-            if index + count <= length, text.substring(with: NSRange(location: index, length: count)) == delimiter {
-                close(at: index)
-                index += count
-                start = index
-                startLine = line
-                continue
-            }
-            index += 1
-        }
-        close(at: length)
-        return pieces
-    }
-}
-
 // MARK: The dialect
 
 /// Scripts the test dialect returns for `script(.create, …)`, by the target’s name.
@@ -136,11 +27,11 @@ final class MySQLTestScripts: @unchecked Sendable {
     }
 }
 
-/// A small MySQL-flavored dialect for the transfer tests, so they don’t wait for MySQL’s syntax, query and catalog layers:
-/// backtick names, `'…'` literals, the DELIMITER-aware splitter above, multi-row INSERTs, plain DDL, a catalog the test
-/// fills in, scripts the test sets, and MySQL’s own transfer conformances forwarded as `MySQLDialect` has them.
+/// A small MySQL-flavored dialect for the transfer tests: backtick names, `'…'` literals, MySQL’s own DELIMITER-aware
+/// splitter (resuming its state across a file’s pieces), multi-row INSERTs, plain DDL, a catalog the test fills in,
+/// scripts the test sets, and MySQL’s own transfer conformances forwarded as `MySQLDialect` has them.
 struct MySQLTransferTestDialect: RelationalDialect, RelationalScripting, RelationalTransferDialect, RelationalBulkLoading, RelationalBulkLoadChecking,
-    RelationalKindDumping, RelationalKindCopying, RelationalBatchContinuing {
+    RelationalKindDumping, RelationalKindCopying, RelationalResumableBatches {
     var kind: DatabaseKind = .auroraMySQL
     var server: MySQLServerInfo? = MySQLServerInfo(versionString: "8.0.42", localInfile: true)
     var capabilities: RelationalCapabilities = [.bulkLoad, .autoIncrementColumns, .switchesDatabases, .crossDatabaseQueries]
@@ -175,13 +66,17 @@ struct MySQLTransferTestDialect: RelationalDialect, RelationalScripting, Relatio
     func tokens(in text: String) -> [RelationalToken] { [] }
 
     func statements(in script: String) -> [SQLStatement] {
-        MySQLTestSplitter.split(script).map { SQLStatement(range: $0.range, text: $0.text, line: $0.line) }
+        MySQLDialect(server: server).statements(in: script)
     }
 
     func statement(at location: Int, in script: String) -> SQLStatement? { nil }
 
     func batches(in script: String) throws -> [RelationalBatch] {
-        MySQLTestSplitter.split(script).map { RelationalBatch(text: $0.text, range: $0.range, startLine: $0.line) }
+        try MySQLDialect(server: server).batches(in: script)
+    }
+
+    func batches(in script: String, startingIn state: String?) throws -> [(batch: RelationalBatch, state: String?)] {
+        try MySQLDialect(server: server).batches(in: script, startingIn: state)
     }
 
     func batch(at location: Int, in script: String) -> RelationalBatch? { nil }
@@ -313,10 +208,6 @@ struct MySQLTransferTestDialect: RelationalDialect, RelationalScripting, Relatio
               progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> TransferReport {
         var runner = MySQLTableCopyRunner(copy: copy, source: source, target: target, stop: stop, progress: progress)
         return try await runner.run()
-    }
-
-    func continuation(before index: Int, of batches: [RelationalBatch], in script: String) -> String {
-        MySQLDelimiters.continuation(before: index, of: batches, in: script)
     }
 }
 

@@ -71,6 +71,12 @@ final class RelationalOpenConnection: Identifiable {
     /// The kind's SQL and server facts, once connected.
     var dialect: (any RelationalDialect)? { session?.dialect }
 
+    /// The explorer tree a session's nodes are read from: the window's own when it gives one
+    /// (`RelationalWorkspaceModel.explorerTreeOverride`), else the dialect's.
+    func explorerTree(for session: any RelationalSession) -> any RelationalExplorerTree {
+        workspace?.explorerTreeOverride?(session) ?? session.dialect.explorer
+    }
+
     /// The database a new console or table opens in: the profile's own, else (once connected) the login's default.
     var initialDatabase: String {
         let own = saved.relationalSettings.database
@@ -192,7 +198,7 @@ final class RelationalOpenConnection: Identifiable {
             treeChanged()
         }
         do {
-            explorerRoots = try await session.dialect.explorer.roots(session: session)
+            explorerRoots = try await explorerTree(for: session).roots(session: session)
             explorerErrors[""] = nil
         } catch is CancellationError {
             return
@@ -212,7 +218,7 @@ final class RelationalOpenConnection: Identifiable {
             treeChanged()
         }
         do {
-            explorerChildren[node.id] = try await session.dialect.explorer.children(of: node, session: session)
+            explorerChildren[node.id] = try await explorerTree(for: session).children(of: node, session: session)
             explorerErrors[node.id] = nil
         } catch is CancellationError {
             return

@@ -7,6 +7,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: ["NSFullScreenMenuItemEverywhere": false])
+        #if DEBUG
+        // The Aurora stand-in's endpoints (`-DBHostMap`, `-DBAWSEndpoint`, `-DBAuroraStandIn`), before anything connects.
+        DebugLaunchOptions.applyNetworkOverrides()
+        #endif
         app = makeAppModel()
         NSApp.mainMenu = MenuBuilder.makeMainMenu()
     }
@@ -58,6 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SelfTest.runPostgresIfRequested(self)
         SelfTest.runRedisIfRequested(self)
         SelfTest.runSQLServerIfRequested(self)
+        SelfTest.runMySQLIfRequested(self)
+        SelfTest.runAuroraIfRequested(self)
         if DebugLaunchOptions.isAutomated { return }
         #endif
         if app.settings.showsConnectionManagerAtLaunch {
@@ -108,6 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Consoles with transactions open lose them, table tabs their changes that haven't been submitted, and SQL
         // windows' structure tabs their changes that haven't been applied; Redis windows' Pub/Sub subscriptions and
         // Profilers stop, and SQL Server windows' Query Profilers; Extended Events sessions keep running on the server.
+        // MySQL windows' tools ask what they need to.
         if PostgresConsoleModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
         if PostgresTableModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
         if RedisWorkspaceModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
@@ -115,6 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if RelationalTableModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
         if RelationalStructureModel.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
         if SQLServerWindowController.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
+        if MySQLWindowController.confirmQuitting(app) == .terminateCancel { return .terminateCancel }
         let running = app.operations.running
         guard !running.isEmpty else { return .terminateNow }
         let alert = NSAlert()
