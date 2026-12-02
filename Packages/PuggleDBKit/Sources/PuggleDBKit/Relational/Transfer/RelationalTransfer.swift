@@ -114,7 +114,8 @@ public struct RelationalImportJob: Sendable {
     /// type can’t hold, a key the table already has) is reported with its line and the server’s message, and the rest
     /// go in. Stop ends it between batches, and what went in is committed. Throws when it can’t go on (the file can’t
     /// be read, the table isn’t there, the mapping doesn’t fit it, the connection is read-only or lost, or the server
-    /// ended the transaction), and then nothing is kept.
+    /// ended the transaction), and then nothing is kept (where structure changes aren’t transactional, as in MySQL,
+    /// widening a column commits the rows before it, and those stay).
     public func run(session: any RelationalSession, stop: TransferStopSignal = TransferStopSignal(),
                     progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }) async throws -> TransferReport {
         var runner = RelationalImportRunner(job: self, session: session, stop: stop, progress: progress, chunkSize: ChunkSize.standard)
