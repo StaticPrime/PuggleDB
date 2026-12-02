@@ -11,7 +11,7 @@ enum MySQLKitLayers {
 
     /// MySQL's connection strings (`MySQLConnectionString`): until they're in place, a pasted `mysql://` link isn't read
     /// (the editor opens blank, saying so), and the editor's Connection String… is off.
-    static let hasConnectionStrings = false
+    static let hasConnectionStrings = true
 }
 
 /// A MySQL window's explorer tree while the Kit's own (`MySQLExplorerTree`) isn't in place (`MySQLKitLayers.hasCatalog`):
