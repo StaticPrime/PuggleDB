@@ -246,12 +246,13 @@ enum MySQLValueEncoder {
         return (.longLong, magnitude > UInt64(Int64.max), Data(littleEndian(magnitude)))
     }
 
-    /// A decimal number, written out in full, as DECIMAL’s text.
+    /// A decimal number as DECIMAL’s text: as written, or written out in full when it has an exponent.
     private static func decimal(_ text: String) throws -> (type: MySQLFieldType, isUnsigned: Bool, data: Data?) {
         guard let number = RelationalDecimalText(text) else { throw notANumber(text) }
         guard number.kind == .finite else { throw MySQLValueError("MySQL’s DECIMAL can’t hold NaN or infinity.") }
         guard number.integerDigitCount <= 65 else { throw MySQLValueError("“\(text)” is out of range: MySQL’s DECIMAL holds at most 65 digits.") }
-        let written = number.exponent < -100 ? "0" : MySQLNumberText.plain(number)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let written = !trimmed.contains(where: { $0 == "e" || $0 == "E" }) ? trimmed : number.exponent < -100 ? "0" : MySQLNumberText.plain(number)
         return (.newDecimal, false, lengthEncoded(Array(written.utf8)))
     }
 

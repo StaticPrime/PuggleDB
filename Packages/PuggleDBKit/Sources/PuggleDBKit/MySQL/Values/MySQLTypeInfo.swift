@@ -155,10 +155,14 @@ struct MySQLTypeInfo: Hashable, Sendable {
 
     // MARK: From a shared column type
 
-    /// The type a shared column type describes: from its `nativeID` when PuggleDB wrote it (with the labels and spatial
-    /// type its name adds), else from its name, else from its category (a type another kind named).
+    /// The type a shared column type describes: another kind’s boolean as a boolean, else from its `nativeID` when
+    /// PuggleDB wrote it (with the labels and spatial type its name adds), else from its name, else from its category
+    /// (a type another kind named).
     init(columnType: RelationalColumnType) {
-        if let column = MySQLTypeInfo.column(fromNativeID: columnType.nativeID) {
+        if columnType.category == .boolean {
+            // No MySQL type has the category, so it’s another kind’s boolean (whose name may read as TINYINT(1)).
+            self.init(kind: .boolean)
+        } else if let column = MySQLTypeInfo.column(fromNativeID: columnType.nativeID) {
             self.init(column: column)
             if let named = MySQLTypeInfo(typeName: columnType.name) {
                 switch (kind, named.kind) {

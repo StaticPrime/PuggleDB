@@ -173,10 +173,9 @@ enum MySQLSpatial {
     /// the prefix has SRID 0.
     static func parts(of text: String) -> (srid: UInt32, wkt: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.prefix(5).lowercased() == "srid=", let separator = trimmed.firstIndex(of: ";"),
-              let srid = UInt32(trimmed[trimmed.index(trimmed.startIndex, offsetBy: 5)..<separator].trimmingCharacters(in: .whitespaces)) else {
-            return (0, trimmed)
-        }
+        guard trimmed.prefix(4).lowercased() == "srid", let separator = trimmed.firstIndex(of: ";") else { return (0, trimmed) }
+        let head = trimmed[trimmed.index(trimmed.startIndex, offsetBy: 4)..<separator].trimmingCharacters(in: .whitespaces)
+        guard head.hasPrefix("="), let srid = UInt32(head.dropFirst().trimmingCharacters(in: .whitespaces)) else { return (0, trimmed) }
         return (srid, trimmed[trimmed.index(after: separator)...].trimmingCharacters(in: .whitespacesAndNewlines))
     }
 

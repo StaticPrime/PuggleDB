@@ -174,9 +174,9 @@ enum MySQLValueOrder {
         return bits
     }
 
-    /// Text in its collation as far as its name tells: binary ones by code point, `_ci` ones ignoring case, `_ai` ones
-    /// (and the older `_ci` ones) ignoring accents, PAD SPACE ones ignoring trailing spaces; ties broken by code point,
-    /// so the order is total.
+    /// Text in its collation as far as its name tells: binary ones by code point; the others letter by letter first,
+    /// then (unless they ignore accents: `_ai`, and the older `_ci` ones) by accents, then (when they’re `_cs`) by case,
+    /// lower case first; PAD SPACE ones ignoring trailing spaces. Ties are broken by code point, so the order is total.
     static func compareText(_ lhs: String, _ rhs: String, info: MySQLTypeInfo) -> ComparisonResult {
         let collation = info.characterSet ?? MySQLCharacterSet.with(id: MySQLCharacterSet.utf8mb4DefaultID)
         var left = Substring(lhs)
@@ -190,12 +190,28 @@ enum MySQLValueOrder {
             return order == .orderedSame ? codePoints(lhs, rhs) : order
         }
         let name = collation?.collation ?? "utf8mb4_0900_ai_ci"
-        var options: String.CompareOptions = []
-        if name.hasSuffix("_ci") { options.insert(.caseInsensitive) }
-        if name.contains("_ai_") || (name.hasSuffix("_ci") && !name.contains("_as_")) { options.insert(.diacriticInsensitive) }
-        let order = options.isEmpty ? left.compare(right) : left.compare(right, options: options)
-        if order != .orderedSame { return order }
+        let caseSensitive = name.hasSuffix("_cs")
+        let accentSensitive = name.contains("_as_") || (caseSensitive && !name.contains("_ai_"))
+        let letters = left.compare(right, options: [.caseInsensitive, .diacriticInsensitive])
+        if letters != .orderedSame { return letters }
+        if accentSensitive {
+            let accents = left.compare(right, options: [.caseInsensitive])
+            if accents != .orderedSame { return accents }
+        }
+        if caseSensitive {
+            let cases = codePoints(swappingCase(left), swappingCase(right))
+            if cases != .orderedSame { return cases }
+        }
         return codePoints(lhs, rhs)
+    }
+
+    /// Text with its lower and upper case swapped, so that comparing by code point puts lower case first.
+    private static func swappingCase(_ text: Substring) -> String {
+        String(text.map { character -> String in
+            if character.isLowercase { return character.uppercased() }
+            if character.isUppercase { return character.lowercased() }
+            return String(character)
+        }.joined())
     }
 
     /// Orders by the parsed values; text that doesn’t parse goes after the values that do, in code point order.
