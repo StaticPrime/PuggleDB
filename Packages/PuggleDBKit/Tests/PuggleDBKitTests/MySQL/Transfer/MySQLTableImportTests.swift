@@ -5,7 +5,7 @@ import Testing
 /// The shared import on MySQL: MySQL’s types for a file’s columns, and a guessed column widened part way, which MySQL
 /// commits for.
 @Suite("MySQL imports", .timeLimit(.minutes(1)))
-struct MySQLImportTests {
+struct MySQLTableImportTests {
     @Test("An import’s preview names MySQL’s types for the file’s columns: catches T-SQL or standard names offered for a MySQL table")
     func previewTypes() throws {
         try RelationalTransferTest.withFolderSync { folder in
