@@ -4,6 +4,7 @@ import Foundation
 extension TaskExecution {
     func relationalScript(_ task: RelationalScriptTask) async throws -> TaskJobResult {
         let session = try await relationalSession(task.connectionID)
+        if session.kind.windowKind == .mySQL { return try await mySQLScript(task, session: session) }
         let options = RelationalScriptRunner.Options(stopsOnError: task.stopsOnError, singleTransaction: task.singleTransaction)
         let output = LockedValue(TaskOutput())
         let lastFailure = LockedValue<RelationalScriptRunner.BatchResult?>(nil)

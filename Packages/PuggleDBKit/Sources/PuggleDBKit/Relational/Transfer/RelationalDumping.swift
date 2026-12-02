@@ -1,5 +1,12 @@
 import Foundation
 
+/// A kind’s own dump, which a dump hands its whole job to: MySQL’s, with its consistent snapshot, settings header and
+/// DELIMITER blocks. Optional: without it, a dump is the kind’s Generate Scripts.
+protocol RelationalKindDumping: Sendable {
+    func dump(_ job: RelationalDumpJob, session: any RelationalSession, stop: TransferStopSignal,
+              progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> TransferReport
+}
+
 /// Writes one dump.
 struct RelationalDumpRunner {
     let job: RelationalDumpJob
@@ -11,6 +18,9 @@ struct RelationalDumpRunner {
     static let stopCheck = Duration.milliseconds(100)
 
     func run() async throws -> TransferReport {
+        if let kind = session.dialect as? any RelationalKindDumping {
+            return try await kind.dump(job, session: session, stop: stop, progress: progress)
+        }
         guard let scripting = session.dialect as? any RelationalScripting else {
             throw TransferError("PuggleDB can’t script \(session.kind.displayName) databases yet.")
         }

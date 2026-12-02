@@ -1,0 +1,179 @@
+import Foundation
+
+/// One database as a dump writes it: its tables (with the columns their INSERTs write and the key their rows are read
+/// in), views in the order they can be made, routines, triggers in the order they fire, and events.
+struct MySQLDumpDatabase: Sendable {
+    var name: String
+    /// `CREATE DATABASE IF NOT EXISTS …` with its character set and collation, when the dump makes databases.
+    var createStatement: String?
+    var tables: [MySQLDumpTable] = []
+    /// Views, each after the views it reads.
+    var views: [String] = []
+    /// Functions first (a view may call one), then procedures.
+    var routines: [MySQLDumpRoutine] = []
+    /// Each table’s triggers in the order they fire, so making them in this order keeps it.
+    var triggers: [MySQLDumpTrigger] = []
+    var events: [MySQLDumpRoutine] = []
+
+    /// How many objects the dump writes for it.
+    var objectCount: Int { tables.count + views.count + routines.count + triggers.count + events.count }
+}
+
+/// A base table and what its rows need.
+struct MySQLDumpTable: Sendable {
+    var name: String
+    /// Every column in order, generated ones included (their INSERTs leave those out).
+    var columns: [MySQLDumpColumn]
+    /// The primary key’s columns, which the rows are read in the order of; empty without one.
+    var primaryKey: [String]
+}
+
+/// A column as a dump reads and writes it.
+struct MySQLDumpColumn: Hashable, Sendable {
+    var name: String
+    /// `DATA_TYPE` in lower case: "int", "varbinary", "geometry".
+    var dataType: String
+    /// A VIRTUAL or STORED generated column, which takes no values.
+    var isGenerated: Bool
+}
+
+/// A routine, trigger or event with the session settings it was made with, which its CREATE runs under again.
+struct MySQLDumpRoutine: Hashable, Sendable {
+    var name: String
+    /// "FUNCTION", "PROCEDURE" or "EVENT".
+    var kind: String
+    var sqlMode: String
+    var collation: String
+    /// An event’s time zone, which its schedule’s times are in.
+    var timeZone: String?
+}
+
+/// A trigger with the table it’s on and its settings.
+struct MySQLDumpTrigger: Hashable, Sendable {
+    var table: String
+    var name: String
+    var sqlMode: String
+    var collation: String
+}
+
+/// Reads what a dump writes from `information_schema`, on the dump’s own connection.
+enum MySQLDumpCatalog {
+    /// What a database holds, as the options and the chosen objects (nil: everything) ask for. Throws when the database
+    /// isn’t there.
+    static func read(_ database: String, objects chosen: [String]?, options: MySQLDumpOptions, makesDatabase: Bool, server: MySQLServerInfo?,
+                     on connection: any RelationalConnection) async throws -> MySQLDumpDatabase {
+        let name = MySQLTransferSQL.literal(database)
+        let exists = try await connection.query("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = \(name)")
+        guard !exists.rows.isEmpty else { throw TransferError("The database \(TransferText.quoted(database)) isn’t there, so it can’t be dumped.") }
+        var result = MySQLDumpDatabase(name: database)
+        let definitions = options.data != .dataOnly
+        if makesDatabase, definitions {
+            let create = try await connection.query("SHOW CREATE DATABASE IF NOT EXISTS " + MySQLTransferSQL.quote(database))
+            result.createStatement = create.rows.first.flatMap { $0.count > 1 ? $0[1] : nil }
+        }
+        let wanted = chosen.map(Set.init)
+        let objects = try await connection.query("SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(name) ORDER BY TABLE_NAME")
+        var tableNames: [String] = []
+        var viewNames: [String] = []
+        for row in objects.rows {
+            guard let object = row.first ?? nil, wanted?.contains(object) ?? true else { continue }
+            let type = (row.count > 1 ? row[1] : nil)?.uppercased() ?? ""
+            if type == "BASE TABLE" { tableNames.append(object) } else if type == "VIEW", options.includesViews, definitions { viewNames.append(object) }
+        }
+        let found = Set(objects.rows.compactMap { value($0, 0) })
+        if let wanted, let missing = wanted.sorted().first(where: { !found.contains($0) }) {
+            throw TransferError("\(database).\(missing) isn’t there, so it can’t be dumped.")
+        }
+        result.tables = try await tables(tableNames, in: name, on: connection)
+        result.views = try await viewOrder(viewNames, in: name, server: server, on: connection)
+        guard definitions else { return result }
+        if chosen == nil, options.includesRoutines {
+            let rows = try await connection.query("SELECT ROUTINE_NAME, ROUTINE_TYPE, SQL_MODE, COLLATION_CONNECTION FROM information_schema.ROUTINES "
+                                                  + "WHERE ROUTINE_SCHEMA = \(name) ORDER BY ROUTINE_TYPE, ROUTINE_NAME").rows
+            result.routines = rows.compactMap { row in
+                guard let routine = value(row, 0) else { return nil }
+                return MySQLDumpRoutine(name: routine, kind: value(row, 1)?.uppercased() ?? "PROCEDURE", sqlMode: value(row, 2) ?? "", collation: value(row, 3) ?? "")
+            }
+        }
+        if options.includesTriggers, !tableNames.isEmpty {
+            let rows = try await connection.query("SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, SQL_MODE, COLLATION_CONNECTION FROM information_schema.TRIGGERS "
+                                                  + "WHERE TRIGGER_SCHEMA = \(name) ORDER BY EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTION_ORDER").rows
+            let tables = Set(tableNames)
+            result.triggers = rows.compactMap { row in
+                guard let trigger = value(row, 0), let table = value(row, 1), tables.contains(table) else { return nil }
+                return MySQLDumpTrigger(table: table, name: trigger, sqlMode: value(row, 2) ?? "", collation: value(row, 3) ?? "")
+            }
+        }
+        if chosen == nil, options.includesEvents {
+            let rows = try await connection.query("SELECT EVENT_NAME, SQL_MODE, COLLATION_CONNECTION, TIME_ZONE FROM information_schema.EVENTS "
+                                                  + "WHERE EVENT_SCHEMA = \(name) ORDER BY EVENT_NAME").rows
+            result.events = rows.compactMap { row in
+                guard let event = value(row, 0) else { return nil }
+                return MySQLDumpRoutine(name: event, kind: "EVENT", sqlMode: value(row, 1) ?? "", collation: value(row, 2) ?? "", timeZone: value(row, 3))
+            }
+        }
+        return result
+    }
+
+    /// The tables with their columns and primary keys, two queries for the whole database.
+    private static func tables(_ names: [String], in database: String, on connection: any RelationalConnection) async throws -> [MySQLDumpTable] {
+        guard !names.isEmpty else { return [] }
+        let wanted = Set(names)
+        var columns: [String: [MySQLDumpColumn]] = [:]
+        let columnRows = try await connection.query("SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, EXTRA FROM information_schema.COLUMNS "
+                                                    + "WHERE TABLE_SCHEMA = \(database) ORDER BY TABLE_NAME, ORDINAL_POSITION").rows
+        for row in columnRows {
+            guard let table = value(row, 0), wanted.contains(table), let column = value(row, 1) else { continue }
+            let extra = value(row, 3)?.uppercased() ?? ""
+            let generated = extra.contains("VIRTUAL GENERATED") || extra.contains("STORED GENERATED")
+            columns[table, default: []].append(MySQLDumpColumn(name: column, dataType: value(row, 2)?.lowercased() ?? "", isGenerated: generated))
+        }
+        var keys: [String: [String]] = [:]
+        let keyRows = try await connection.query("SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.STATISTICS "
+                                                 + "WHERE TABLE_SCHEMA = \(database) AND INDEX_NAME = 'PRIMARY' ORDER BY TABLE_NAME, SEQ_IN_INDEX").rows
+        for row in keyRows {
+            guard let table = value(row, 0), wanted.contains(table), let column = value(row, 1) else { continue }
+            keys[table, default: []].append(column)
+        }
+        return names.map { MySQLDumpTable(name: $0, columns: columns[$0] ?? [], primaryKey: keys[$0] ?? []) }
+    }
+
+    /// Views in an order they can be made in: each after the views it reads (`VIEW_TABLE_USAGE`, from 8.0.13), else by
+    /// name.
+    private static func viewOrder(_ names: [String], in database: String, server: MySQLServerInfo?, on connection: any RelationalConnection) async throws -> [String] {
+        guard names.count > 1, server?.isAtLeast(8, 0, 13) ?? true else { return names }
+        var uses: [String: Set<String>] = [:]
+        let views = Set(names)
+        do {
+            let rows = try await connection.query("SELECT VIEW_NAME, TABLE_NAME FROM information_schema.VIEW_TABLE_USAGE "
+                                                  + "WHERE VIEW_SCHEMA = \(database) AND TABLE_SCHEMA = \(database)").rows
+            for row in rows {
+                guard let view = value(row, 0), let used = value(row, 1), views.contains(view), views.contains(used), view != used else { continue }
+                uses[view, default: []].insert(used)
+            }
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            return names
+        }
+        return dependencyOrder(names, uses: uses)
+    }
+
+    /// Names in their order, each moved after the names it uses (a cycle keeps the order it has).
+    static func dependencyOrder(_ names: [String], uses: [String: Set<String>]) -> [String] {
+        var ordered: [String] = []
+        var placed = Set<String>()
+        var visiting = Set<String>()
+        func place(_ name: String) {
+            guard !placed.contains(name), visiting.insert(name).inserted else { return }
+            for used in names where uses[name]?.contains(used) == true { place(used) }
+            placed.insert(name)
+            ordered.append(name)
+        }
+        for name in names { place(name) }
+        return ordered
+    }
+
+    private static func value(_ row: RelationalRow, _ index: Int) -> String? {
+        index < row.count ? row[index] : nil
+    }
+}

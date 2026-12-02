@@ -1,0 +1,386 @@
+import Foundation
+
+/// What a MySQL dump holds and how it’s written.
+public struct MySQLDumpOptions: Hashable, Sendable {
+    /// What it holds of the tables’ rows: definitions only (`.none`), rows only, or both.
+    public var data: RelationalScriptOptions.DataScope
+    /// Writes `DROP … IF EXISTS` before each CREATE, so the dump restores over what’s there.
+    public var dropsExisting: Bool
+    /// Starts each database with `CREATE DATABASE IF NOT EXISTS` and `USE`, so the dump restores into a database of its
+    /// own name; otherwise it restores into the database it’s run in. A dump of several databases always does.
+    public var createsDatabase: Bool
+    public var includesViews: Bool
+    /// Functions and procedures (a whole database’s dump only).
+    public var includesRoutines: Bool
+    public var includesTriggers: Bool
+    /// Scheduled events (a whole database’s dump only).
+    public var includesEvents: Bool
+    /// Keeps the DEFINER of views, routines, triggers and events. Otherwise their DEFINER is left out, and whoever
+    /// restores the dump becomes it: naming another account needs SET_USER_ID (Aurora MySQL 3) or SET_ANY_DEFINER
+    /// (8.4), and the account may not be on the server the dump goes to.
+    public var keepsDefiners: Bool
+    /// Rows per INSERT statement.
+    public var rowsPerInsert: Int
+    /// About the most bytes of an INSERT statement; a bigger row gets a statement of its own. Keep it well under the
+    /// `max_allowed_packet` of the server the dump will be restored on.
+    public var maxStatementBytes: Int
+
+    public init(data: RelationalScriptOptions.DataScope = .schemaAndData, dropsExisting: Bool = false, createsDatabase: Bool = false,
+                includesViews: Bool = true, includesRoutines: Bool = true, includesTriggers: Bool = true, includesEvents: Bool = true,
+                keepsDefiners: Bool = false, rowsPerInsert: Int = 1000, maxStatementBytes: Int = 1 << 20) {
+        self.data = data
+        self.dropsExisting = dropsExisting
+        self.createsDatabase = createsDatabase
+        self.includesViews = includesViews
+        self.includesRoutines = includesRoutines
+        self.includesTriggers = includesTriggers
+        self.includesEvents = includesEvents
+        self.keepsDefiners = keepsDefiners
+        self.rowsPerInsert = rowsPerInsert
+        self.maxStatementBytes = maxStatementBytes
+    }
+
+    /// The options a shared dump (and its task) asks for: `checkExistence` drops what’s there first, `includeUse` makes
+    /// the database and uses it, `includeTriggers` keeps triggers, `includeOwner` keeps definers, and `data` and
+    /// `rowsPerInsert` as they are. Views, routines and events always come along.
+    public init(_ options: RelationalScriptOptions) {
+        self.init(data: options.data, dropsExisting: options.checkExistence, createsDatabase: options.includeUse, includesTriggers: options.includeTriggers,
+                  keepsDefiners: options.includeOwner, rowsPerInsert: options.rowsPerInsert)
+    }
+}
+
+/// A MySQL dump: a database (or several, or chosen tables) written as one SQL script that makes it again, read from
+/// one consistent snapshot (`START TRANSACTION WITH CONSISTENT SNAPSHOT` at REPEATABLE READ on a connection of its own),
+/// so every table’s rows are as they were at one moment.
+///
+/// The script starts by putting the session in the settings a restore needs (`SET NAMES utf8mb4`, time zone +00:00,
+/// FOREIGN_KEY_CHECKS and UNIQUE_CHECKS off, `sql_mode` NO_AUTO_VALUE_ON_ZERO) and ends by putting them back. Then, for
+/// each database: each table’s definition (from the kind’s scripting, `SHOW CREATE TABLE`) and its rows as multi-row
+/// INSERTs; functions and procedures; views, each after the views it reads; triggers, after every table’s rows so
+/// they don’t fire on them, in the order they fire; events. Routines, triggers and events go between `DELIMITER` lines,
+/// each made with the `sql_mode` and collation it was made with (and an event in its time zone). It streams to its
+/// file and never holds a table in memory; `MySQLScriptRestore` (Run SQL File) restores it.
+public struct MySQLDumpJob: Sendable {
+    public var scope: RelationalDumpScope
+    public var options: MySQLDumpOptions
+    public var file: URL
+
+    public init(scope: RelationalDumpScope, options: MySQLDumpOptions = MySQLDumpOptions(), file: URL) {
+        self.scope = scope
+        self.options = options
+        self.file = file
+    }
+
+    /// The MySQL dump a shared dump asks for.
+    public init(_ job: RelationalDumpJob) {
+        self.init(scope: job.scope, options: MySQLDumpOptions(job.options), file: job.file)
+    }
+
+    /// Writes the script (to a temporary file moved into place at the end; a stopped or failed dump leaves none).
+    /// `.database` dumps a database; `.schemas` dumps the databases it names (MySQL’s schemas are its databases), the
+    /// database alone when it names none; `.objects` dumps the tables and views chosen, with their triggers. Progress
+    /// counts objects written (`documents`) and names the current one (`item`); the report’s `documents` are objects,
+    /// and its parts each table’s rows. Throws when there’s nothing to dump, a database or table isn’t there, the
+    /// server refuses a read (a table changed while it was being read, say), the scripting fails, or the file can’t be
+    /// written.
+    public func run(session: any RelationalSession, stop: TransferStopSignal = TransferStopSignal(),
+                    progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }) async throws -> TransferReport {
+        try await run(session: session, definitions: MySQLScriptedDefinitions(), stop: stop, progress: progress)
+    }
+
+    func run(session: any RelationalSession, definitions: any MySQLDumpDefinitions, now: Date = Date(), stop: TransferStopSignal,
+             progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> TransferReport {
+        var runner = MySQLDumpRunner(job: self, session: session, definitions: definitions, now: now, stop: stop, progress: progress)
+        return try await runner.run()
+    }
+
+    /// The databases the scope covers, each with the objects chosen in it (nil: all of them), in order.
+    var databases: [(name: String, objects: [String]?)] {
+        switch scope {
+        case .database(let database):
+            return [(database, nil)]
+        case .schemas(let database, let schemas):
+            let names = schemas.isEmpty ? [database] : schemas
+            return names.reduce(into: [String]()) { list, name in if !name.isEmpty, !list.contains(name) { list.append(name) } }.map { ($0, nil) }
+        case .objects(let refs):
+            var order: [String] = []
+            var chosen: [String: [String]] = [:]
+            for ref in refs {
+                if chosen[ref.database] == nil { order.append(ref.database) }
+                if chosen[ref.database]?.contains(ref.name) != true { chosen[ref.database, default: []].append(ref.name) }
+            }
+            return order.map { ($0, chosen[$0]) }
+        }
+    }
+}
+
+/// Writes one MySQL dump.
+struct MySQLDumpRunner {
+    let job: MySQLDumpJob
+    let session: any RelationalSession
+    let definitions: any MySQLDumpDefinitions
+    let now: Date
+    let stop: TransferStopSignal
+    var reporter: ProgressReporter
+    var report = TransferReport()
+
+    init(job: MySQLDumpJob, session: any RelationalSession, definitions: any MySQLDumpDefinitions, now: Date, stop: TransferStopSignal,
+         progress: @escaping @Sendable (TransferProgress) -> Void) {
+        self.job = job
+        self.session = session
+        self.definitions = definitions
+        self.now = now
+        self.stop = stop
+        reporter = ProgressReporter(send: progress)
+    }
+
+    private var options: MySQLDumpOptions { job.options }
+
+    /// What the server said about itself, when the session is MySQL’s.
+    private var server: MySQLServerInfo? {
+        (session as? any MySQLSession)?.server ?? (session.dialect as? MySQLDialect)?.server
+    }
+
+    mutating func run() async throws -> TransferReport {
+        let clock = ContinuousClock()
+        let start = clock.now
+        reporter.reportNow()
+        let scope = job.databases
+        guard !scope.isEmpty else { throw TransferError("Choose a database or tables to dump.") }
+        let makesDatabases = options.createsDatabase || scope.count > 1
+        let connection = try await session.openConnection(to: scope.count == 1 ? scope[0].name : "")
+        do {
+            // One snapshot for every table’s rows, read at the same moment.
+            try await RelationalConnections.run(["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", "SET SESSION time_zone = '+00:00'",
+                                                 "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY"], on: connection)
+            var plans: [MySQLDumpDatabase] = []
+            for entry in scope {
+                plans.append(try await MySQLDumpCatalog.read(entry.name, objects: entry.objects, options: options, makesDatabase: makesDatabases,
+                                                             server: server, on: connection))
+            }
+            let total = plans.reduce(0) { $0 + $1.objectCount }
+            guard total > 0 || (makesDatabases && options.data != .dataOnly) else {
+                throw TransferError("There’s nothing to dump: \(TransferText.list(scope.map { TransferText.quoted($0.name) })) holds no tables"
+                                    + (options.data == .dataOnly ? "." : ", views, routines, triggers or events."))
+            }
+            reporter.progress.expectedDocuments = total
+            reporter.reportNow()
+            try await write(plans, makesDatabases: makesDatabases, on: connection)
+            _ = try? await connection.execute("COMMIT")
+            await connection.close()
+        } catch {
+            await connection.close()
+            throw error
+        }
+        report.duration = start.duration(to: clock.now)
+        if !report.wasStopped { report.output = job.file }
+        reporter.progress.item = nil
+        reporter.reportNow()
+        return report
+    }
+
+    /// Writes the script to its file; a stop or a failure leaves none.
+    private mutating func write(_ plans: [MySQLDumpDatabase], makesDatabases: Bool, on connection: any RelationalConnection) async throws {
+        let file = try RelationalDumpFile(job.file)
+        do {
+            try file.write(MySQLDumpText.header(databases: plans.map(\.name), server: server?.serverDescription ?? session.serverDescription, date: now,
+                                                data: options.data))
+            dumping: for plan in plans {
+                try file.write(MySQLDumpText.databaseHeading(plan.name))
+                if makesDatabases {
+                    if let create = plan.createStatement { try file.write(MySQLTransferSQL.scriptStatement(create)) }
+                    try file.write("USE " + MySQLTransferSQL.quote(plan.name) + ";\n")
+                }
+                for table in plan.tables {
+                    let ref = RelationalObjectRef(database: plan.name, schema: "", name: table.name)
+                    guard try await begin(.table(ref)) else { break dumping }
+                    if options.data != .dataOnly { try await define(.table(ref), into: file) }
+                    if options.data != .none {
+                        guard try await rows(of: table, in: plan.name, into: file, on: connection) else { break dumping }
+                    }
+                    finish()
+                }
+                for routine in plan.routines {
+                    let object = MySQLDumpObject.routine(database: plan.name, name: routine.name, kind: routine.kind)
+                    guard try await begin(object) else { break dumping }
+                    try await define(object, settings: routine, into: file)
+                    finish()
+                }
+                for view in plan.views {
+                    let object = MySQLDumpObject.view(RelationalObjectRef(database: plan.name, schema: "", name: view))
+                    guard try await begin(object) else { break dumping }
+                    try await define(object, into: file)
+                    finish()
+                }
+                for trigger in plan.triggers {
+                    let object = MySQLDumpObject.trigger(table: RelationalObjectRef(database: plan.name, schema: "", name: trigger.table), name: trigger.name)
+                    guard try await begin(object) else { break dumping }
+                    try await define(object, settings: MySQLDumpRoutine(name: trigger.name, kind: "TRIGGER", sqlMode: trigger.sqlMode, collation: trigger.collation),
+                                     into: file)
+                    finish()
+                }
+                for event in plan.events {
+                    let object = MySQLDumpObject.event(database: plan.name, name: event.name)
+                    guard try await begin(object) else { break dumping }
+                    try await define(object, settings: event, into: file)
+                    finish()
+                }
+            }
+            if report.wasStopped {
+                file.discard()
+                return
+            }
+            try file.write(MySQLDumpText.footer)
+            try file.finish()
+        } catch {
+            file.discard()
+            throw error
+        }
+    }
+
+    /// Starts an object, or says the dump was stopped.
+    private mutating func begin(_ object: MySQLDumpObject) async throws -> Bool {
+        try Task.checkCancellation()
+        if stop.isStopped {
+            report.wasStopped = true
+            return false
+        }
+        reporter.progress.item = object.displayName
+        reporter.report()
+        return true
+    }
+
+    /// Counts an object as written.
+    private mutating func finish() {
+        report.documents += 1
+        reporter.progress.documents = report.documents
+        reporter.report()
+    }
+
+    /// Writes an object’s definition: a DROP first when the options say, then its statements, a routine’s, trigger’s or
+    /// event’s between DELIMITER lines and under the settings it was made with.
+    private func define(_ object: MySQLDumpObject, settings: MySQLDumpRoutine? = nil, into file: RelationalDumpFile) async throws {
+        var statements = try await definitions.statements(for: object, keepsDefiner: options.keepsDefiners, session: session)
+        statements = statements.map { statement in
+            var text = statement
+            if case .trigger = object { text = MySQLTransferSQL.removingTriggerOrder(text) }
+            if !options.keepsDefiners, MySQLTransferSQL.firstWord(of: text) == "CREATE" { text = MySQLTransferSQL.removingDefiner(text) }
+            return text
+        }
+        var text = MySQLDumpText.heading(for: object)
+        if options.dropsExisting { text += "DROP " + object.keyword + " IF EXISTS " + object.dropName + ";\n" }
+        if let settings { text += MySQLDumpText.enter(settings) }
+        for statement in statements { text += MySQLTransferSQL.scriptStatement(statement, compound: object.isCompound) }
+        if let settings { text += MySQLDumpText.leave(settings) }
+        try file.write(text)
+    }
+
+    /// Writes a table’s rows as INSERT statements, streamed from the snapshot. False when the dump was stopped.
+    private mutating func rows(of table: MySQLDumpTable, in database: String, into file: RelationalDumpFile, on connection: any RelationalConnection) async throws -> Bool {
+        let data = MySQLDumpData(table: table, database: database)
+        guard data.hasColumns else { return true }
+        let batcher = RelationalTransferBox(MySQLInsertBatcher(prefix: data.insertPrefix, rowsPerStatement: options.rowsPerInsert, maxBytes: options.maxStatementBytes))
+        let count = RelationalTransferBox(0)
+        let stop = stop
+        let display = database + "." + table.name
+        do {
+            _ = try await connection.stream(data.selectSQL, parameters: [], batchSize: max(options.rowsPerInsert, 1), columns: { _ in }, rows: { rows in
+                try Task.checkCancellation()
+                if count.value == 0 { try file.write("\n-- Rows of " + MySQLTransferSQL.quote(table.name) + "\n") }
+                for row in rows {
+                    if let statement = batcher.value.add(data.values(row)) { try file.write(statement) }
+                }
+                count.value += rows.count
+                if stop.isStopped { throw RelationalTransferStopped() }
+            })
+        } catch is RelationalTransferStopped {
+            report.wasStopped = true
+            return false
+        } catch let error as any RelationalServerError where error.serverMessage.number == 1412 {
+            throw TransferError("\(display) changed while the dump was reading, so its rows can’t be read from the dump’s snapshot. "
+                                + "Dump again when no one is changing its structure.")
+        }
+        if let statement = batcher.value.flush() { try file.write(statement) }
+        report.parts.append(TransferReport.Part(name: display, documents: count.value))
+        return true
+    }
+}
+
+/// The comments and settings a dump writes around its statements.
+enum MySQLDumpText {
+    /// What the dump is, then the settings a restore runs in, each kept to be put back by `footer`.
+    static func header(databases: [String], server: String, date: Date, data: RelationalScriptOptions.DataScope) -> String {
+        let what = data == .none ? "definitions" : data == .dataOnly ? "rows" : "definitions and rows"
+        return """
+            -- PuggleDB dump of \(databases.map(MySQLTransferSQL.quote).joined(separator: ", ")): \(what)
+            -- From \(server), read from one consistent snapshot at \(timestamp(date)).
+            -- Restore it with Run SQL File, which runs it statement by statement and honors its DELIMITER lines.
+
+            SET @puggledb_dump_character_set_client = @@character_set_client, @puggledb_dump_character_set_results = @@character_set_results, \
+            @puggledb_dump_saved_collation_connection = @@collation_connection;
+            SET NAMES utf8mb4;
+            SET @puggledb_dump_collation_connection = @@collation_connection;
+            SET @puggledb_dump_time_zone = @@time_zone, time_zone = '+00:00';
+            SET @puggledb_dump_unique_checks = @@unique_checks, unique_checks = 0;
+            SET @puggledb_dump_foreign_key_checks = @@foreign_key_checks, foreign_key_checks = 0;
+            SET @puggledb_dump_sql_mode = @@sql_mode, sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
+            SET @puggledb_dump_sql_notes = @@sql_notes, sql_notes = 0;
+
+            """
+    }
+
+    /// "2026-12-01 18:00 UTC".
+    static func timestamp(_ date: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        func two(_ value: Int?) -> String { String(format: "%02d", value ?? 0) }
+        return "\(parts.year ?? 0)-\(two(parts.month))-\(two(parts.day)) \(two(parts.hour)):\(two(parts.minute)) UTC"
+    }
+
+    /// Puts back the settings `header` changed.
+    static let footer = """
+
+        SET sql_mode = @puggledb_dump_sql_mode;
+        SET foreign_key_checks = @puggledb_dump_foreign_key_checks;
+        SET unique_checks = @puggledb_dump_unique_checks;
+        SET time_zone = @puggledb_dump_time_zone;
+        SET character_set_client = @puggledb_dump_character_set_client, character_set_results = @puggledb_dump_character_set_results, \
+        collation_connection = @puggledb_dump_saved_collation_connection;
+        SET sql_notes = @puggledb_dump_sql_notes;
+
+        -- The dump ends here.
+        """
+
+    static func databaseHeading(_ name: String) -> String {
+        "\n--\n-- Database " + MySQLTransferSQL.quote(name) + "\n--\n"
+    }
+
+    /// "-- Table `orders`" before an object.
+    static func heading(for object: MySQLDumpObject) -> String {
+        let kind = switch object {
+        case .table: "Table"
+        case .view: "View"
+        case .routine(_, _, let kind): kind == "FUNCTION" ? "Function" : "Procedure"
+        case .trigger(let table, _): "Trigger on " + MySQLTransferSQL.quote(table.name) + ":"
+        case .event: "Event"
+        }
+        return "\n-- " + kind + " " + object.dropName + "\n"
+    }
+
+    /// The `sql_mode`, collation and (for an event) time zone an object was made with.
+    static func enter(_ settings: MySQLDumpRoutine) -> String {
+        var assignments = ["SESSION sql_mode = " + MySQLTransferSQL.literal(settings.sqlMode)]
+        if !settings.collation.isEmpty { assignments.append("collation_connection = " + MySQLTransferSQL.literal(settings.collation)) }
+        if let timeZone = settings.timeZone, !timeZone.isEmpty { assignments.append("time_zone = " + MySQLTransferSQL.literal(timeZone)) }
+        return "SET " + assignments.joined(separator: ", ") + ";\n"
+    }
+
+    /// Back to the dump’s own settings after an object.
+    static func leave(_ settings: MySQLDumpRoutine) -> String {
+        var assignments = ["SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO'"]
+        if !settings.collation.isEmpty { assignments.append("collation_connection = @puggledb_dump_collation_connection") }
+        if let timeZone = settings.timeZone, !timeZone.isEmpty { assignments.append("time_zone = '+00:00'") }
+        return "SET " + assignments.joined(separator: ", ") + ";\n"
+    }
+}

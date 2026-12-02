@@ -77,15 +77,15 @@ struct MySQLSeamTests {
 
     // MARK: Tasks
 
-    @Test("Tasks on Aurora MySQL connections fail with a sentence until they’re built, without sending anything: catches a scheduled MySQL task crashing the app")
-    func tasksRefuseMySQL() async throws {
+    @Test("Tasks on Aurora MySQL connections pass the check every relational session goes through, without sending anything: catches MySQL tasks refused once they’re built")
+    func tasksPassMySQL() async throws {
         let session = ScriptedRelationalSession(kind: .auroraMySQL, dialect: MySQLDialect(server: nil), serverDescription: "Amazon Aurora MySQL 3.10.2 (MySQL 8.0.42)",
                                                 serverVersion: "8.0.42", user: "admin", defaultDatabase: "", databases: [RelationalDatabase(name: "shop")]) { _, _, _ in [] }
-        let runner = TaskRunner(sessions: { throw TaskRunner.MissingConnection($0) }, relationalSessions: { _ in session }, calendar: TaskTest.newYork,
-                                now: { TaskTest.runTime })
-        let script = RelationalScriptTask(connectionID: TaskTest.id("aurora"), database: "shop", script: .text("SELECT 1"))
-        let run = await runner.run(TaskDefinition(name: "Nightly", job: .relationalScript(script)), scheduled: true)
-        #expect(run.failure == "Tasks for Amazon Aurora MySQL connections aren’t built yet.")
+        let execution = TaskExecution(sessions: { throw TaskRunner.MissingConnection($0) }, postgresSessions: { throw TaskRunner.MissingConnection($0) },
+                                      postgresServices: .standard, redisSessions: { throw TaskRunner.MissingConnection($0) }, relationalSessions: { _ in session },
+                                      calendar: TaskTest.newYork, started: TaskTest.runTime, stop: TransferStopSignal(), progress: { _ in })
+        #expect(throws: Never.self) { try execution.refuseUnbuiltMySQLTasks(session) }
+        #expect(try await execution.relationalSession(TaskTest.id("aurora")) === session)
         #expect(session.calls.isEmpty)
     }
 

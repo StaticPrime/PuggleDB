@@ -1,5 +1,13 @@
 import Foundation
 
+/// A kind’s own table copy, which a copy between two of its sessions hands its whole job to: MySQL’s, which makes each
+/// table from `SHOW CREATE TABLE` (an AUTO_INCREMENT column needs its key from the start). Optional: without it, the
+/// copy makes tables from the catalog’s details.
+protocol RelationalKindCopying: Sendable {
+    func copy(_ copy: RelationalTableCopy, from source: any RelationalSession, to target: any RelationalSession, stop: TransferStopSignal,
+              progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> TransferReport
+}
+
 /// Copies tables from one session to another (or the same one), a table at a time.
 struct RelationalCopyRunner {
     let copy: RelationalTableCopy
@@ -8,6 +16,8 @@ struct RelationalCopyRunner {
     let stop: TransferStopSignal
     var reporter: ProgressReporter
     var report = TransferReport()
+    /// Where progress goes, for a kind’s own copy.
+    private let progress: @Sendable (TransferProgress) -> Void
 
     init(copy: RelationalTableCopy, source: any RelationalSession, target: any RelationalSession, stop: TransferStopSignal,
          progress: @escaping @Sendable (TransferProgress) -> Void) {
@@ -15,6 +25,7 @@ struct RelationalCopyRunner {
         self.source = source
         self.target = target
         self.stop = stop
+        self.progress = progress
         reporter = ProgressReporter(send: progress)
     }
 
@@ -44,6 +55,9 @@ struct RelationalCopyRunner {
         if target.isReadOnly { throw DatabaseError.readOnly }
         guard source.kind.windowKind == target.kind.windowKind else {
             throw TransferError("Tables can be copied only between databases of the same kind, and these are \(source.kind.displayName) and \(target.kind.displayName).")
+        }
+        if let kind = targetDialect as? any RelationalKindCopying {
+            return try await kind.copy(copy, from: source, to: target, stop: stop, progress: progress)
         }
         let needsSchema = targetDialect.capabilities.contains(.schemas)
         guard !copy.targetDatabase.isEmpty, !needsSchema || !copy.targetSchema.isEmpty else {
