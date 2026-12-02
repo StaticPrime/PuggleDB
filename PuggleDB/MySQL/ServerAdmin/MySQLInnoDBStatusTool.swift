@@ -93,7 +93,7 @@ struct MySQLInnoDBStatusView: View {
                         }
                         Section("Sections") {
                             ForEach(status.sections) { section in
-                                Text(section.title.capitalized).lineLimit(1).tag(MySQLInnoDBStatusModel.Page.section(section.title))
+                                Text(MySQLServerText.titleCase(section.title)).lineLimit(1).tag(MySQLInnoDBStatusModel.Page.section(section.title))
                             }
                         }
                     }

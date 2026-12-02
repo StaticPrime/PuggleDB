@@ -248,7 +248,7 @@ struct MySQLVariableEditSheet: View {
             }
             .padding(18)
             Divider()
-            MySQLServerChangeButtons(change: change, runner: state.runner, connection: state.connection, actionTitle: "Apply", canApply: state.canApply,
+            MySQLServerChangeButtons(change: change, problems: state.problems, runner: state.runner, connection: state.connection, actionTitle: "Apply", canApply: state.canApply,
                                      cancel: { state.close() }, apply: { Task { await state.apply() } })
                 .padding(14)
         }

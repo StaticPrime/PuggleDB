@@ -195,7 +195,7 @@ struct MySQLDatabasePropertiesView: View {
                                         ForEach(model.characterSets, id: \.name) { set in Text("\(set.name) (\(set.description))").tag(set.name) }
                                     }
                                     .labelsHidden()
-                                    .frame(maxWidth: 360)
+                                    .fixedSize()
                                 }
                                 GridRow {
                                     Text("Collation").font(.db(12)).foregroundStyle(Theme.textSecondary).frame(width: 180, alignment: .trailing)
@@ -203,7 +203,7 @@ struct MySQLDatabasePropertiesView: View {
                                         ForEach(model.collationChoices, id: \.self) { name in Text(name).tag(name) }
                                     }
                                     .labelsHidden()
-                                    .frame(maxWidth: 360)
+                                    .fixedSize()
                                 }
                                 if model.offersReadOnly {
                                     GridRow {

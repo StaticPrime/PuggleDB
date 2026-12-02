@@ -161,9 +161,24 @@ nonisolated enum MySQLServerText {
         date?.formatted(date: .complete, time: .standard) ?? ""
     }
 
-    /// Bytes as people read them: "12 KB", "1.4 GB".
+    /// Bytes as people read them: "0 bytes", "12 KB", "1.4 GB".
     static func bytes(_ value: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: value, countStyle: .binary)
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .binary
+        formatter.allowsNonnumericFormatting = false
+        return formatter.string(fromByteCount: value)
+    }
+
+    /// InnoDB's shouting section titles in title case: "BUFFER POOL AND MEMORY" → "Buffer Pool and Memory", "FILE I/O"
+    /// → "File I/O".
+    static func titleCase(_ title: String) -> String {
+        let small: Set<String> = ["and", "or", "of", "the", "for", "in", "on", "a", "an", "to"]
+        return title.lowercased().split(separator: " ").enumerated().map { index, word in
+            let word = String(word)
+            if word == "i/o" { return "I/O" }
+            if index > 0 && small.contains(word) { return word }
+            return word.prefix(1).uppercased() + word.dropFirst()
+        }.joined(separator: " ")
     }
 
     /// A count with grouping: "12,480".

@@ -129,8 +129,8 @@ struct MySQLServerScriptPreview: View {
 }
 
 /// What stops a change from being applied, and what went wrong when it was: its problems (each blocks Apply), the
-/// server's refusal (which replaces Apply), the area's read-only sentence, and the last run's failure with the
-/// statements applied before it.
+/// server's refusal (which replaces Apply, unless it only repeats a problem still to fix), the area's read-only sentence,
+/// and the last run's failure with the statements applied before it.
 struct MySQLServerChangeStatus: View {
     let change: MySQLServerAdminChange
     let problems: [String]
@@ -139,12 +139,23 @@ struct MySQLServerChangeStatus: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(problems, id: \.self) { problem in
-                MySQLServerProblemBox(text: problem, symbol: "exclamationmark.circle.fill", color: Theme.warning)
+            if !problems.isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Theme.warning)
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(problems, id: \.self) { problem in
+                            Text(problem).font(.db(12)).foregroundStyle(Theme.textPrimary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.warning.opacity(0.08)))
+                .accessibilityElement(children: .combine)
             }
-            if let refusal = change.refusal {
+            if let refusal = change.refusal, !problems.contains(refusal) {
                 MySQLServerProblemBox(text: refusal, symbol: "hand.raised.fill", color: Theme.warning)
-            } else if let areaRefusal {
+            } else if change.refusal == nil, let areaRefusal {
                 MySQLServerProblemBox(text: areaRefusal, symbol: "lock.fill", color: Theme.warning)
             }
             if let problem = runner.problem {
@@ -158,9 +169,11 @@ struct MySQLServerChangeStatus: View {
 }
 
 /// A change sheet's buttons: Cancel and the action, or only Close when the server is known to refuse the change (its
-/// sentence shows above, in `MySQLServerChangeStatus`).
+/// sentence shows above, in `MySQLServerChangeStatus`); a refusal that repeats one of the form's problems keeps them,
+/// as fixing the problem lifts it.
 struct MySQLServerChangeButtons: View {
     let change: MySQLServerAdminChange
+    var problems: [String] = []
     let runner: MySQLServerChangeRunner
     let connection: RelationalOpenConnection
     let actionTitle: String
@@ -176,7 +189,7 @@ struct MySQLServerChangeButtons: View {
             if connection.isReadOnly {
                 Label("The connection is read-only.", systemImage: "lock.fill").font(.db(11)).foregroundStyle(Theme.textSecondary)
             }
-            if change.refusal != nil {
+            if let refusal = change.refusal, !problems.contains(refusal) {
                 Button("Close", action: cancel)
                     .keyboardShortcut(.cancelAction)
             } else {
@@ -330,7 +343,7 @@ struct MySQLServerChangeReviewSheet: View {
             }
             .padding(18)
             Divider()
-            MySQLServerChangeButtons(change: change, runner: review.runner, connection: review.connection, actionTitle: review.actionTitle,
+            MySQLServerChangeButtons(change: change, problems: review.problems, runner: review.runner, connection: review.connection, actionTitle: review.actionTitle,
                                      isDestructive: review.isDestructive, canApply: review.canApply,
                                      cancel: { review.close() }, apply: { Task { await review.run() } })
                 .padding(14)

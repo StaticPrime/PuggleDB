@@ -197,7 +197,7 @@ final class MySQLAccountsModel: MySQLServerTool {
 
     /// Lock… or Unlock…: the selected account, after showing ALTER USER … ACCOUNT LOCK or UNLOCK.
     func toggleLock() {
-        guard let account = selected, let server, selectedRefusal == nil else { return }
+        guard let account = selected, let server, selectedRefusal == nil, !account.isRole else { return }
         let locking = !account.isLocked
         let review = MySQLServerChangeReview(
             title: locking ? "Lock \(account.name)?" : "Unlock \(account.name)?",
@@ -342,8 +342,8 @@ struct MySQLAccountsView: View {
                 Button("Edit…") { model.selection = id; model.editSelected() }.disabled(refusal != nil)
                 Button("Privileges…") { model.selection = id; model.editPrivileges() }.disabled(refusal != nil)
                 Divider()
-                Button(account.isLocked ? "Unlock…" : "Lock…") { model.selection = id; model.toggleLock() }.disabled(refusal != nil)
                 if !account.isRole {
+                    Button(account.isLocked ? "Unlock…" : "Lock…") { model.selection = id; model.toggleLock() }.disabled(refusal != nil)
                     Button("Expire Password…") { model.selection = id; model.expirePassword() }.disabled(refusal != nil)
                 }
                 Divider()
@@ -372,7 +372,8 @@ struct MySQLAccountBadges: View {
                     .help(reservation.explanation(for: account.name))
             }
             if account.usesIAM { RelationalBadge(text: "IAM", color: Theme.accent).help("Signs in with an IAM token") }
-            if account.isLocked { RelationalBadge(text: "Locked", color: Theme.warning, symbol: "lock.fill") }
+            // A role is always locked (it can't sign in), so only a user's lock is worth a mark.
+            if account.isLocked && !account.isRole { RelationalBadge(text: "Locked", color: Theme.warning, symbol: "lock.fill") }
             if account.isPasswordExpired && !account.isRole { RelationalBadge(text: "Expired", color: Theme.danger) }
         }
     }
@@ -388,29 +389,32 @@ private struct MySQLAccountDetailView: View {
                 HStack(spacing: 8) {
                     Image(systemName: account.isRole ? "person.2.fill" : "person.fill").foregroundStyle(Theme.accent)
                     Text(account.name.description).font(.db(14, .semibold)).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                        .layoutPriority(1)
                     MySQLAccountBadges(account: account)
-                    Spacer()
-                    Picker("Pane", selection: $model.pane) {
-                        ForEach(MySQLAccountsModel.Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
-                    .accessibilityLabel("Account pane")
+                    Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.top, 8)
+                Picker("Pane", selection: $model.pane) {
+                    ForEach(MySQLAccountsModel.Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .accessibilityLabel("Account pane")
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
                 HStack(spacing: 4) {
                     let refusal = model.selectedRefusal
                     BarButton(title: "Edit…", symbol: "pencil", help: refusal ?? "Change the account", isDisabled: refusal != nil) { model.editSelected() }
                     BarButton(title: "Privileges…", symbol: "key", help: refusal ?? "Change what the account may do", isDisabled: refusal != nil) {
                         model.editPrivileges()
                     }
-                    BarButton(title: account.isLocked ? "Unlock…" : "Lock…", symbol: account.isLocked ? "lock.open" : "lock",
-                              help: refusal ?? (account.isLocked ? "Let the account sign in again" : "Stop the account signing in"), isDisabled: refusal != nil) {
-                        model.toggleLock()
-                    }
                     if !account.isRole {
+                        BarButton(title: account.isLocked ? "Unlock…" : "Lock…", symbol: account.isLocked ? "lock.open" : "lock",
+                                  help: refusal ?? (account.isLocked ? "Let the account sign in again" : "Stop the account signing in"),
+                                  isDisabled: refusal != nil) {
+                            model.toggleLock()
+                        }
                         BarButton(title: "Expire Password…", symbol: "clock.badge.exclamationmark", help: refusal ?? "Make the account set a new password",
                                   isDisabled: refusal != nil) { model.expirePassword() }
                     }

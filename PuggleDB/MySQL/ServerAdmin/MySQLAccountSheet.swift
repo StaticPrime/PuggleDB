@@ -311,202 +311,259 @@ private extension String {
 
 // MARK: The sheet
 
-/// The account sheet: the form's sections, then the SQL and Apply.
+/// The account sheet: its title, the form's sections (one at a time, in a scroll view), then the SQL and Apply.
 struct MySQLAccountSheet: View {
     @Bindable var state: MySQLAccountSheetState
 
     var body: some View {
         let change = state.change
+        let problems = state.problems
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: state.isRole ? "person.2.fill" : "person.fill").foregroundStyle(Theme.accent)
-                    Text(state.title).font(.db(15, .bold))
-                    Spacer()
-                    Picker("Section", selection: $state.section) {
-                        ForEach(state.sections) { section in Text(section.rawValue).tag(section) }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
-                    .accessibilityLabel("Account sheet section")
+                    Text(state.title).font(.db(15, .bold)).lineLimit(1).truncationMode(.middle)
                 }
-                Group {
-                    switch state.section {
-                    case .general: general
-                    case .password: passwordRules
-                    case .limits: limits
-                    case .tls: tls
-                    case .roles: roles
-                    }
+                Picker("Section", selection: $state.section) {
+                    ForEach(state.sections) { section in Text(section.rawValue).tag(section) }
                 }
-                .formStyle(.grouped)
-                .frame(height: 290)
-                MySQLServerScriptPreview(change: change, connection: state.connection, height: 96)
-                MySQLServerChangeStatus(change: change, problems: state.problems, runner: state.runner, areaRefusal: state.areaRefusal)
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .accessibilityLabel("Account sheet section")
+                ScrollView {
+                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 9) {
+                        switch state.section {
+                        case .general: general
+                        case .password: passwordRules
+                        case .limits: limits
+                        case .tls: tls
+                        case .roles: roles
+                        }
+                    }
+                    .font(.db(12))
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: 250)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bar))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.divider))
+                MySQLServerScriptPreview(change: change, connection: state.connection, height: 70)
+                MySQLServerChangeStatus(change: change, problems: problems, runner: state.runner, areaRefusal: state.areaRefusal)
             }
             .padding(18)
             Divider()
-            MySQLServerChangeButtons(change: change, runner: state.runner, connection: state.connection, actionTitle: state.isNew ? "Make" : "Apply",
-                                     canApply: state.canApply, cancel: { state.close() }, apply: { Task { await state.apply() } })
+            MySQLServerChangeButtons(change: change, problems: problems, runner: state.runner, connection: state.connection,
+                                     actionTitle: state.isNew ? "Make" : "Apply", canApply: state.canApply, cancel: { state.close() },
+                                     apply: { Task { await state.apply() } })
                 .padding(14)
         }
-        .frame(width: 660)
+        .frame(width: 640)
     }
 
-    private var general: some View {
-        Form {
-            Section {
-                TextField(state.isRole ? "Role name" : "User name", text: $state.draft.name.user)
-                    .font(.code(12))
-                TextField("Host", text: $state.draft.name.host, prompt: Text("% (any host)"))
-                    .font(.code(12))
-                    .help("Where it may connect from: % for anywhere, or a host name or address; _ and % match any characters")
-            }
-            if !state.isRole {
-                Section("Signing In") {
-                    Picker("Signs in with", selection: $state.plugin) {
-                        ForEach(state.pluginChoices, id: \.self) { plugin in Text(plugin.displayName).tag(plugin) }
-                    }
-                    if state.plugin == .awsIAM {
-                        Text("Amazon Aurora checks an IAM token instead of a password. The IAM identity that connects needs rds-db:connect for this account in its IAM policy.")
-                            .font(.db(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
-                    } else if state.usesPassword {
-                        LabeledContent(state.isNew ? "Password" : "New password") {
-                            HStack(spacing: 6) {
-                                if state.showsPassword {
-                                    TextField("", text: $state.password, prompt: Text(state.isNew ? "" : "Leave empty to keep it"))
-                                        .font(.code(12))
-                                        .accessibilityLabel(state.isNew ? "Password" : "New password")
-                                } else {
-                                    SecureField("", text: $state.password, prompt: Text(state.isNew ? "" : "Leave empty to keep it"))
-                                        .accessibilityLabel(state.isNew ? "Password" : "New password")
-                                }
-                                Button("Generate") { state.generatePassword() }
-                                    .help("Make up a strong password, and show it so you can copy it")
-                            }
-                        }
-                        if !state.showsPassword {
-                            SecureField("Confirm", text: $state.confirmation)
-                        }
-                        Toggle("Show the password", isOn: $state.showsPassword)
-                        if state.offersRetainedPassword, !state.password.isEmpty {
-                            Toggle("Keep the current password working too, until it’s discarded", isOn: $state.draft.retainsCurrentPassword)
-                                .help("RETAIN CURRENT PASSWORD: applications can move to the new password one by one")
-                        }
-                        if state.existing?.hasSecondaryPassword == true {
-                            Toggle("Stop the previous password working", isOn: $state.draft.discardsOldPassword).help("DISCARD OLD PASSWORD")
-                        }
-                        Toggle("Expire the password now: it must be changed at the next sign-in", isOn: $state.draft.expiresPasswordNow)
-                    }
-                    Toggle("Locked: it can’t sign in", isOn: $state.draft.isLocked)
-                }
-                Section {
-                    TextField("Comment", text: $state.comment)
-                }
-            }
+    /// A row of the form: its label on the right of the first column, its control after it.
+    private func row<Content: View>(_ label: String, @ViewBuilder _ content: () -> Content) -> some View {
+        GridRow {
+            Text(label).foregroundStyle(Theme.textSecondary).gridColumnAlignment(.trailing)
+            content()
         }
     }
 
+    /// A heading across both columns.
+    private func heading(_ title: String) -> some View {
+        GridRow {
+            Text(title).font(.db(11, .semibold)).foregroundStyle(Theme.textSecondary).padding(.top, 6).gridCellColumns(2)
+        }
+    }
+
+    @ViewBuilder
+    private var general: some View {
+        row(state.isRole ? "Role name" : "User name") {
+            TextField("", text: $state.draft.name.user, prompt: Text(state.isRole ? "app_reader" : "jane"))
+                .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 260)
+                .accessibilityLabel(state.isRole ? "Role name" : "User name")
+        }
+        row("Host") {
+            HStack(spacing: 8) {
+                TextField("", text: $state.draft.name.host, prompt: Text("%"))
+                    .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 160)
+                    .accessibilityLabel("Host")
+                Text("% for anywhere; _ and % match any characters").font(.db(11)).foregroundStyle(Theme.textTertiary)
+            }
+        }
+        if !state.isRole {
+            heading("Signing In")
+            row("Signs in with") {
+                Picker("Signs in with", selection: $state.plugin) {
+                    ForEach(state.pluginChoices, id: \.self) { plugin in Text(plugin.displayName).tag(plugin) }
+                }
+                .labelsHidden()
+                .frame(width: 260)
+            }
+            if state.plugin == .awsIAM {
+                row("") {
+                    Text("Amazon Aurora checks an IAM token instead of a password. The IAM identity that connects needs rds-db:connect for this account in its IAM policy.")
+                        .font(.db(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 420, alignment: .leading)
+                }
+            } else if state.usesPassword {
+                row(state.isNew ? "Password" : "New password") {
+                    HStack(spacing: 6) {
+                        Group {
+                            if state.showsPassword {
+                                TextField("", text: $state.password, prompt: Text(state.isNew ? "" : "Leave empty to keep it")).font(.code(12))
+                            } else {
+                                SecureField("", text: $state.password, prompt: Text(state.isNew ? "" : "Leave empty to keep it"))
+                            }
+                        }
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 260)
+                        .accessibilityLabel(state.isNew ? "Password" : "New password")
+                        Button("Generate") { state.generatePassword() }
+                            .help("Make up a strong password, and show it so you can copy it")
+                    }
+                }
+                if !state.showsPassword {
+                    row("Confirm") {
+                        SecureField("", text: $state.confirmation).textFieldStyle(.roundedBorder).frame(width: 260).accessibilityLabel("Confirm the password")
+                    }
+                }
+                row("") { Toggle("Show the password", isOn: $state.showsPassword).toggleStyle(.checkbox) }
+                if state.offersRetainedPassword, !state.password.isEmpty {
+                    row("") {
+                        Toggle("Keep the current password working too, until it’s discarded", isOn: $state.draft.retainsCurrentPassword).toggleStyle(.checkbox)
+                            .help("RETAIN CURRENT PASSWORD: applications can move to the new password one by one")
+                    }
+                }
+                if state.existing?.hasSecondaryPassword == true {
+                    row("") { Toggle("Stop the previous password working", isOn: $state.draft.discardsOldPassword).toggleStyle(.checkbox).help("DISCARD OLD PASSWORD") }
+                }
+                row("") {
+                    Toggle("Expire the password now: it must be changed at the next sign-in", isOn: $state.draft.expiresPasswordNow).toggleStyle(.checkbox)
+                }
+            }
+            row("") { Toggle("Locked: it can’t sign in", isOn: $state.draft.isLocked).toggleStyle(.checkbox) }
+            row("Comment") { TextField("", text: $state.comment).textFieldStyle(.roundedBorder).frame(width: 360).accessibilityLabel("Comment") }
+        }
+    }
+
+    @ViewBuilder
     private var passwordRules: some View {
-        Form {
-            Section("Expiry") {
+        heading("Expiry")
+        row("The password expires") {
+            HStack(spacing: 8) {
                 Picker("The password expires", selection: $state.lifetimeChoice) {
                     ForEach(MySQLAccountSheetState.LifetimeChoice.allCases) { choice in Text(choice.rawValue).tag(choice) }
                 }
+                .labelsHidden()
+                .frame(width: 190)
                 if state.lifetimeChoice == .days {
-                    Stepper(value: $state.lifetimeDays, in: 1...65_535) {
-                        LabeledContent("After") { Text(MySQLServerText.plural(state.lifetimeDays, "day")).monospacedDigit() }
-                    }
+                    Stepper(MySQLServerText.plural(state.lifetimeDays, "day"), value: $state.lifetimeDays, in: 1...65_535).monospacedDigit()
                 }
             }
-            Section("Reuse") {
-                Toggle("Follow the server’s password history", isOn: $state.followsHistoryDefault)
+        }
+        heading("Reuse")
+        row("Can’t reuse the last") {
+            HStack(spacing: 8) {
+                Toggle("The server’s default", isOn: $state.followsHistoryDefault).toggleStyle(.checkbox)
                 if !state.followsHistoryDefault {
-                    Stepper(value: $state.history, in: 0...4_294_967_295) {
-                        LabeledContent("Can’t reuse the last") { Text(MySQLServerText.plural(state.history, "password")).monospacedDigit() }
-                    }
+                    Stepper(MySQLServerText.plural(state.history, "password"), value: $state.history, in: 0...4_294_967_295).monospacedDigit()
                 }
-                Toggle("Follow the server’s reuse interval", isOn: $state.followsReuseDefault)
+            }
+        }
+        row("Can’t reuse for") {
+            HStack(spacing: 8) {
+                Toggle("The server’s default", isOn: $state.followsReuseDefault).toggleStyle(.checkbox)
                 if !state.followsReuseDefault {
-                    Stepper(value: $state.reuseDays, in: 0...4_294_967_295) {
-                        LabeledContent("Can’t reuse for") { Text(MySQLServerText.plural(state.reuseDays, "day")).monospacedDigit() }
-                    }
-                }
-                Picker("Changing it needs the current one", selection: $state.draft.passwordOptions.requiresCurrent) {
-                    Text("The server’s default").tag(MySQLPasswordRequireCurrent.serverDefault)
-                    Text("Yes").tag(MySQLPasswordRequireCurrent.required)
-                    Text("No").tag(MySQLPasswordRequireCurrent.optional)
+                    Stepper(MySQLServerText.plural(state.reuseDays, "day"), value: $state.reuseDays, in: 0...4_294_967_295).monospacedDigit()
                 }
             }
-            Section("Failed Sign-Ins") {
-                Stepper(value: $state.draft.passwordOptions.failedLoginAttempts, in: 0...32_767) {
-                    LabeledContent("Lock after") {
-                        Text(state.draft.passwordOptions.failedLoginAttempts == 0 ? "Never"
-                             : "\(MySQLServerText.plural(state.draft.passwordOptions.failedLoginAttempts, "failure")) in a row").monospacedDigit()
-                    }
-                }
-                if state.draft.passwordOptions.failedLoginAttempts > 0 {
-                    Toggle("Until it’s unlocked", isOn: $state.locksUntilUnlocked)
+        }
+        row("Changing it needs the current one") {
+            Picker("Changing it needs the current one", selection: $state.draft.passwordOptions.requiresCurrent) {
+                Text("The server’s default").tag(MySQLPasswordRequireCurrent.serverDefault)
+                Text("Yes").tag(MySQLPasswordRequireCurrent.required)
+                Text("No").tag(MySQLPasswordRequireCurrent.optional)
+            }
+            .labelsHidden()
+            .frame(width: 190)
+        }
+        heading("Failed Sign-Ins")
+        row("Lock after") {
+            Stepper(state.draft.passwordOptions.failedLoginAttempts == 0 ? "Never"
+                        : "\(MySQLServerText.plural(state.draft.passwordOptions.failedLoginAttempts, "failure")) in a row",
+                    value: $state.draft.passwordOptions.failedLoginAttempts, in: 0...32_767)
+                .monospacedDigit()
+        }
+        if state.draft.passwordOptions.failedLoginAttempts > 0 {
+            row("For") {
+                HStack(spacing: 8) {
+                    Toggle("Until it’s unlocked", isOn: $state.locksUntilUnlocked).toggleStyle(.checkbox)
                     if !state.locksUntilUnlocked {
-                        Stepper(value: $state.lockDays, in: 1...32_767) {
-                            LabeledContent("For") { Text(MySQLServerText.plural(state.lockDays, "day")).monospacedDigit() }
-                        }
+                        Stepper(MySQLServerText.plural(state.lockDays, "day"), value: $state.lockDays, in: 1...32_767).monospacedDigit()
                     }
                 }
             }
         }
     }
 
+    @ViewBuilder
     private var limits: some View {
-        Form {
-            Section(footer: Text("0 means no limit; connections at once then follow the server’s max_user_connections.").font(.db(11))) {
-                TextField("Queries an hour", value: $state.draft.limits.queriesPerHour, format: .number)
-                TextField("Updates an hour", value: $state.draft.limits.updatesPerHour, format: .number)
-                TextField("Connections an hour", value: $state.draft.limits.connectionsPerHour, format: .number)
-                TextField("Connections at once", value: $state.draft.limits.userConnections, format: .number)
-            }
+        row("Queries an hour") { limitField($state.draft.limits.queriesPerHour, "Queries an hour") }
+        row("Updates an hour") { limitField($state.draft.limits.updatesPerHour, "Updates an hour") }
+        row("Connections an hour") { limitField($state.draft.limits.connectionsPerHour, "Connections an hour") }
+        row("Connections at once") { limitField($state.draft.limits.userConnections, "Connections at once") }
+        row("") {
+            Text("0 means no limit; connections at once then follow the server’s max_user_connections.")
+                .font(.db(11)).foregroundStyle(Theme.textTertiary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
+    private func limitField(_ value: Binding<Int>, _ label: String) -> some View {
+        TextField("", value: value, format: .number).textFieldStyle(.roundedBorder).monospacedDigit().frame(width: 120).accessibilityLabel(label)
+    }
+
+    @ViewBuilder
     private var tls: some View {
-        Form {
-            Section {
-                Picker("TLS", selection: $state.tlsChoice) {
-                    ForEach(MySQLAccountSheetState.TLSChoice.allCases) { choice in Text(choice.rawValue).tag(choice) }
-                }
-                if state.tlsChoice == .specified {
-                    TextField("Issuer", text: $state.tlsIssuer, prompt: Text("/C=US/O=Example/CN=CA"))
-                    TextField("Subject", text: $state.tlsSubject, prompt: Text("/C=US/O=Example/CN=client"))
-                    TextField("Cipher", text: $state.tlsCipher, prompt: Text("ECDHE-RSA-AES256-GCM-SHA384"))
-                }
+        row("It must sign in with") {
+            Picker("TLS", selection: $state.tlsChoice) {
+                ForEach(MySQLAccountSheetState.TLSChoice.allCases) { choice in Text(choice.rawValue).tag(choice) }
             }
+            .labelsHidden()
+            .frame(width: 260)
+        }
+        if state.tlsChoice == .specified {
+            row("Issuer") { TextField("", text: $state.tlsIssuer, prompt: Text("/C=US/O=Example/CN=CA")).textFieldStyle(.roundedBorder).frame(width: 360) }
+            row("Subject") { TextField("", text: $state.tlsSubject, prompt: Text("/C=US/O=Example/CN=client")).textFieldStyle(.roundedBorder).frame(width: 360) }
+            row("Cipher") { TextField("", text: $state.tlsCipher, prompt: Text("ECDHE-RSA-AES256-GCM-SHA384")).textFieldStyle(.roundedBorder).frame(width: 360) }
         }
     }
 
+    @ViewBuilder
     private var roles: some View {
-        Form {
-            if state.availableRoles.isEmpty {
-                Text("The server has no roles to give. Make one with New Role… first.").font(.db(12)).foregroundStyle(Theme.textSecondary)
-            } else {
-                Section(footer: Text(state.isRole ? "A role can be given other roles; their privileges add up."
-                                     : "Default roles are on as soon as it signs in; the others need SET ROLE.").font(.db(11))) {
-                    ForEach(state.availableRoles) { role in
-                        HStack {
-                            Toggle(role.name.description, isOn: Binding(get: { state.hasRole(role.name) }, set: { state.setRole(role.name, $0) }))
-                                .font(.code(12))
-                            Spacer()
-                            Toggle("Can grant", isOn: Binding(get: { state.hasAdminOption(role.name) }, set: { state.setAdminOption(role.name, $0) }))
-                                .disabled(!state.hasRole(role.name))
-                                .help("WITH ADMIN OPTION: it may give the role to others")
-                            if !state.isRole {
-                                Toggle("On at sign-in", isOn: Binding(get: { state.isDefault(role.name) }, set: { state.setDefault(role.name, $0) }))
-                                    .help("A default role")
-                            }
+        if state.availableRoles.isEmpty {
+            GridRow {
+                Text("The server has no roles to give. Make one with New Role… first.").foregroundStyle(Theme.textSecondary).gridCellColumns(2)
+            }
+        } else {
+            GridRow {
+                Text(state.isRole ? "A role can be given other roles; their privileges add up."
+                     : "Default roles are on as soon as it signs in; the others need SET ROLE.")
+                    .font(.db(11)).foregroundStyle(Theme.textTertiary).gridCellColumns(2)
+            }
+            ForEach(state.availableRoles) { role in
+                GridRow {
+                    Toggle(role.name.description, isOn: Binding(get: { state.hasRole(role.name) }, set: { state.setRole(role.name, $0) }))
+                        .font(.code(12))
+                    HStack(spacing: 14) {
+                        Toggle("Can grant", isOn: Binding(get: { state.hasAdminOption(role.name) }, set: { state.setAdminOption(role.name, $0) }))
+                            .disabled(!state.hasRole(role.name))
+                            .help("WITH ADMIN OPTION: it may give the role to others")
+                        if !state.isRole {
+                            Toggle("On at sign-in", isOn: Binding(get: { state.isDefault(role.name) }, set: { state.setDefault(role.name, $0) }))
+                                .help("A default role")
                         }
-                        .toggleStyle(.checkbox)
                     }
                 }
+                .toggleStyle(.checkbox)
             }
         }
     }

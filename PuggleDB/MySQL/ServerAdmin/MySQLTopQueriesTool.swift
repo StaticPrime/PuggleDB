@@ -130,22 +130,23 @@ struct MySQLTopQueriesView: View {
             Picker("By", selection: $model.order) {
                 ForEach(MySQLDigestOrder.allCases, id: \.self) { order in Text(order.displayName).tag(order) }
             }
-            .fixedSize()
+            .frame(width: 190)
             .help("What the list is ordered by")
             Picker("In", selection: $model.database) {
                 Text("Every database").tag(String?.none)
                 Divider()
                 ForEach(model.databaseChoices, id: \.self) { name in Text(name).tag(String?.some(name)) }
             }
-            .fixedSize()
+            .frame(width: 190)
             .help("The database the statements ran in")
             Picker("Show", selection: $model.limit) {
                 ForEach(MySQLTopQueriesModel.limits, id: \.self) { limit in Text("Top \(limit)").tag(limit) }
             }
             .labelsHidden()
             .fixedSize()
-            Toggle("Administration", isOn: $model.includesAdministration).help("Include SHOW statements and queries of the system databases")
-            RelationalSearchField(text: $model.search, placeholder: "Search statements", width: 160)
+            Toggle("Administration", isOn: $model.includesAdministration).fixedSize()
+                .help("Include SHOW statements and queries of the system databases")
+            RelationalSearchField(text: $model.search, placeholder: "Search statements", width: 140)
             Spacer()
             BarButton(symbol: "arrow.clockwise", help: "Read the statistics again") { model.refresh() }
             BarDivider()
