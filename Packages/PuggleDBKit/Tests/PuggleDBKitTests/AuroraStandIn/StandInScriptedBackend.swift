@@ -95,7 +95,10 @@ final class StandInScriptedBackend: Sendable {
             let channel = StandInPacketChannel(connection)
             let answer = try await channel.read(timeout: 10)
             let usesTLS = answer.sequence == 2
-            let response = try StandInHandshakeResponse(payload: answer.payload)
+            // As MySQL does: after TLS, the client’s capabilities are the ones its SSLRequest named.
+            let sslRequest = context.takeSSLRequest(for: connection.endpoint)
+            let response = try usesTLS && sslRequest != nil ? StandInHandshakeResponse(payload: answer.payload, sslRequest: sslRequest ?? [])
+                : StandInHandshakeResponse(payload: answer.payload)
             var sequence = answer.sequence
             func send(_ payload: [UInt8]) async throws {
                 sequence &+= 1

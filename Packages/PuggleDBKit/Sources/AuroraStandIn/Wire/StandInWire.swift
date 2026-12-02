@@ -433,6 +433,13 @@ struct StandInHandshakeResponse: Sendable {
         self.attributes = attributes
     }
 
+    /// Reads an answer sent over TLS as MySQL reads it: the capabilities, largest packet and character set are the ones
+    /// the client’s SSLRequest named, and only the fields after them are read from the answer itself.
+    init(payload: [UInt8], sslRequest: [UInt8]) throws(StandInWireError) {
+        guard sslRequest.count >= 32, payload.count >= 32 else { throw StandInWireError("The client’s SSLRequest or answer is too short.") }
+        try self.init(payload: Array(sslRequest.prefix(32)) + Array(payload.dropFirst(32)))
+    }
+
     init(payload: [UInt8]) throws(StandInWireError) {
         var reader = StandInReader(payload)
         capabilities = StandInCapabilities(rawValue: try reader.uint32())

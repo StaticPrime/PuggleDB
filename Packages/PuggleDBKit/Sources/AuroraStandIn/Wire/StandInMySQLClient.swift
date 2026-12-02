@@ -12,56 +12,89 @@ final class StandInMySQLClient: Sendable {
     /// The server’s first packet: its greeting.
     let greetingPacket: StandInPacket
     let greeting: StandInGreeting
-    /// Whether TLS was started after the greeting.
-    let usesTLS: Bool
-    private let negotiated = OSAllocatedUnfairLock<StandInCapabilities>(initialState: [])
+    private let mailbox: StandInClientTLSMailbox
+    private let ready: StandInLatch<Void>
+    private let negotiated = OSAllocatedUnfairLock<StandInCapabilities?>(initialState: nil)
     private let trace = OSAllocatedUnfairLock<[[UInt8]]>(initialState: [])
 
-    private init(channel: StandInPacketChannel, greetingPacket: StandInPacket, greeting: StandInGreeting, usesTLS: Bool) {
+    private init(channel: StandInPacketChannel, greetingPacket: StandInPacket, greeting: StandInGreeting, mailbox: StandInClientTLSMailbox,
+                 ready: StandInLatch<Void>) {
         self.channel = channel
         self.greetingPacket = greetingPacket
         self.greeting = greeting
-        self.usesTLS = usesTLS
+        self.mailbox = mailbox
+        self.ready = ready
     }
 
-    /// Connects to `host:port`, reads the greeting and, when `tls` is given and the server offers it, starts TLS
-    /// checking the server as it says. Throws the server’s error when it sends one instead of a greeting.
-    static func open(host: String, port: Int, tls: StandInFraming.Verification?, sslRequestCapabilities: StandInCapabilities = .clientDefault,
-                     characterSet: UInt8 = 255, timeout: Double = 15) async throws -> StandInMySQLClient {
+    /// Connects to `host:port` and reads the greeting; the connection then waits for the sign-in, which starts TLS
+    /// (when `tls` is given and the server offers it) with an SSLRequest naming the sign-in’s own capabilities. Throws
+    /// the server’s error when it sends one instead of a greeting.
+    static func open(host: String, port: Int, tls: StandInFraming.Verification?, timeout: Double = 15) async throws -> StandInMySQLClient {
         let queue = DispatchQueue(label: "AuroraStandIn.client")
-        let mailbox = StandInClientTLSMailbox(tls: tls.map { StandInFraming.clientTLS($0, queue: queue) },
-                                              sslRequestCapabilities: sslRequestCapabilities, characterSet: characterSet)
+        let mailbox = StandInClientTLSMailbox(tls: tls.map { StandInFraming.clientTLS($0, queue: queue) })
         guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { throw StandInWireError("\(port) isn’t a port.") }
         let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: StandInFraming.clientParameters(mailbox: mailbox))
-        try await StandInNetwork.start(connection, queue: queue, timeout: timeout)
-        guard let packet = mailbox.greeting else {
-            connection.cancel()
-            throw StandInWireError("The server sent no greeting.")
+        let ready = StandInLatch<Void>()
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                ready.resolve(.success(()))
+            case .failed(let error):
+                mailbox.greeting.resolve(.failure(error))
+                ready.resolve(.failure(error))
+            case .waiting(let error):
+                mailbox.greeting.resolve(.failure(error))
+                ready.resolve(.failure(error))
+                connection.cancel()
+            case .cancelled:
+                mailbox.greeting.resolve(.failure(StandInConnectionClosed()))
+                ready.resolve(.failure(StandInConnectionClosed()))
+            default:
+                break
+            }
         }
+        connection.start(queue: queue)
+        let packet: StandInPacket
         do {
+            packet = try await StandInNetwork.withTimeout(timeout, cancelling: connection) { try await mailbox.greeting.value() }
             let greeting = try StandInGreeting(payload: packet.payload)
-            return StandInMySQLClient(channel: StandInPacketChannel(connection), greetingPacket: packet, greeting: greeting, usesTLS: mailbox.startedTLS)
+            return StandInMySQLClient(channel: StandInPacketChannel(connection), greetingPacket: packet, greeting: greeting, mailbox: mailbox, ready: ready)
         } catch {
             connection.cancel()
             throw error
         }
     }
 
+    /// Whether TLS was started after the greeting (known once the sign-in has begun).
+    var usesTLS: Bool { mailbox.startedTLS }
+
+    /// Whether the sign-in will start TLS: the client has it and the server offers it.
+    private var willUseTLS: Bool { mailbox.tls != nil && greeting.capabilities.contains(.ssl) }
+
     /// The sequence number of the client’s answer to the greeting: one past the SSLRequest with TLS, one past the
     /// greeting without.
     var answerSequence: UInt8 { greetingPacket.sequence &+ (usesTLS ? 2 : 1) }
 
+    /// Lets the held connection go on for `request`: sends the SSLRequest naming exactly the capabilities, character
+    /// set and largest packet the answer will (MySQL reads them there, not from the answer sent over TLS), starts TLS,
+    /// and waits until the connection is ready. Returns the capabilities; the second call returns the first’s.
+    @discardableResult
+    func prepare(for request: SignIn) async throws -> StandInCapabilities {
+        if let flags = negotiated.withLock({ $0 }) { return flags }
+        let flags = handshakeCapabilities(for: request)
+        negotiated.withLock { $0 = flags }
+        _ = mailbox.proceed(capabilities: flags, characterSet: request.characterSet, maxPacketSize: request.maxPacketSize)
+        try await StandInNetwork.withTimeout(15, cancelling: channel.connection) { try await self.ready.value() }
+        return flags
+    }
+
     /// The capabilities both sides agreed on when signing in.
-    var capabilities: StandInCapabilities { negotiated.withLock { $0 } }
+    var capabilities: StandInCapabilities { negotiated.withLock { $0 } ?? [] }
 
     /// The sign-in packets the server sent after the answer (plug-in switches, more data), as they came: what tests read
     /// to tell caching_sha2_password’s full sign-in from its fast one.
     var signInTrace: [[UInt8]] { trace.withLock { $0 } }
 
-    /// Records the capabilities of a sign-in sent without `signIn` (the stand-in passing a client’s through).
-    func setCapabilities(_ capabilities: StandInCapabilities) {
-        negotiated.withLock { $0 = capabilities }
-    }
 
     // MARK: Signing in
 
@@ -110,7 +143,7 @@ final class StandInMySQLClient: Sendable {
         var flags = request.capabilities.intersection(greeting.capabilities)
         flags.insert([.protocol41, .secureConnection])
         if greeting.capabilities.contains(.pluginAuth) { flags.insert(.pluginAuth) }
-        if usesTLS { flags.insert(.ssl) } else { flags.remove(.ssl) }
+        if willUseTLS { flags.insert(.ssl) } else { flags.remove(.ssl) }
         if request.database != nil, greeting.capabilities.contains(.connectWithDatabase) { flags.insert(.connectWithDatabase) } else { flags.remove(.connectWithDatabase) }
         flags.remove([.compress, .zstdCompression, .verifyServerCertificate])
         return flags
@@ -119,8 +152,7 @@ final class StandInMySQLClient: Sendable {
     /// Signs in and returns the server’s final packet. Throws for an exchange the client can’t finish (a plug-in it
     /// doesn’t know, a clear-text password without TLS, a broken packet).
     func signIn(_ request: SignIn) async throws -> SignInOutcome {
-        let flags = handshakeCapabilities(for: request)
-        negotiated.withLock { $0 = flags }
+        let flags = try await prepare(for: request)
         let plugin = request.plugin ?? greeting.authPlugin
         let response = StandInHandshakeResponse(capabilities: flags, maxPacketSize: request.maxPacketSize, characterSet: request.characterSet,
                                                 user: request.user, authResponse: try proof(plugin: plugin, request: request, data: greeting.scramble),

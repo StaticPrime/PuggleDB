@@ -32,9 +32,23 @@ final class StandInServerTLSContext: @unchecked Sendable {
         greetings.withLock { $0.removeValue(forKey: StandInNetwork.key(of: endpoint)) }
     }
 
-    /// Forgets a greeting that wasn’t handed out (the connection ended first).
+    /// Forgets a greeting that wasn’t handed out (the connection ended first), and the connection’s SSLRequest.
     func forget(_ endpoint: NWEndpoint) {
         greetings.withLock { _ = $0.removeValue(forKey: StandInNetwork.key(of: endpoint)) }
+        sslRequests.withLock { _ = $0.removeValue(forKey: StandInNetwork.key(of: endpoint)) }
+    }
+
+    private let sslRequests = OSAllocatedUnfairLock<[String: [UInt8]]>(initialState: [:])
+
+    /// Keeps the SSLRequest’s payload the client from `endpoint` sent before TLS: what MySQL takes the client’s
+    /// capabilities, character set and largest packet from.
+    func recordSSLRequest(_ payload: [UInt8], for endpoint: NWEndpoint?) {
+        sslRequests.withLock { $0[StandInNetwork.key(of: endpoint)] = payload }
+    }
+
+    /// The SSLRequest the client from `endpoint` sent, forgotten as it’s handed out; nil without TLS.
+    func takeSSLRequest(for endpoint: NWEndpoint) -> [UInt8]? {
+        sslRequests.withLock { $0.removeValue(forKey: StandInNetwork.key(of: endpoint)) }
     }
 }
 
@@ -77,6 +91,7 @@ final class StandInServerFramer: NWProtocolFramerImplementation {
         let context = framer.options[Self.contextKey] as? StandInServerTLSContext
         if flags & StandInCapabilities.ssl.rawValue != 0, let tls = context?.tls {
             _ = framer.parseInput(minimumIncompleteLength: 36, maximumLength: 36) { _, _ in 36 }
+            context?.recordSSLRequest(Array(first[4...]), for: framer.remote)
             do {
                 try framer.prependApplicationProtocol(options: tls)
             } catch {
@@ -106,53 +121,90 @@ final class StandInServerFramer: NWProtocolFramerImplementation {
 
 // MARK: The client side
 
-/// What the client-side framer and its connection share: the TLS to start when the server offers it, what the
-/// SSLRequest says, and the greeting the framer read.
+/// What the client-side framer and its connection share: the TLS to start when the server offers it, the greeting the
+/// framer read, and the framer itself, which holds the connection after the greeting until the client knows what its
+/// SSLRequest must say.
+///
+/// MySQL reads the client’s capabilities, character set and largest packet from the SSLRequest and doesn’t read them
+/// again from the answer sent over TLS, so the SSLRequest must name exactly what the sign-in will use. The stand-in
+/// learns that only from its own client’s answer, after its greeting went out, hence the wait.
 final class StandInClientTLSMailbox: @unchecked Sendable {
     /// The client’s TLS; nil never to ask for it. Set up once and only read afterwards.
     let tls: NWProtocolTLS.Options?
-    /// The capabilities the SSLRequest names (`ssl` is added).
-    let sslRequestCapabilities: StandInCapabilities
-    let characterSet: UInt8
-    private let state = OSAllocatedUnfairLock(initialState: Delivery())
+    private let state = OSAllocatedUnfairLock(initialState: Held())
+    /// The greeting, once the framer has read it (or the connection’s failure).
+    let greeting = StandInLatch<StandInPacket>()
 
-    /// What the framer found.
-    struct Delivery: Sendable {
-        var greeting: StandInPacket?
+    /// What the framer left for the client.
+    private struct Held: @unchecked Sendable {
+        var framer: NWProtocolFramer.Instance?
+        var packet: StandInPacket?
         var startedTLS = false
+        var proceeded = false
     }
 
-    init(tls: NWProtocolTLS.Options?, sslRequestCapabilities: StandInCapabilities = .clientDefault, characterSet: UInt8 = 255) {
+    init(tls: NWProtocolTLS.Options?) {
         self.tls = tls
-        self.sslRequestCapabilities = sslRequestCapabilities
-        self.characterSet = characterSet
     }
 
-    func deliver(greeting: StandInPacket, startedTLS: Bool) {
-        state.withLock { $0 = Delivery(greeting: greeting, startedTLS: startedTLS) }
+    /// The framer read the server’s first packet; the connection waits for `proceed`.
+    func deliver(greeting packet: StandInPacket, framer: NWProtocolFramer.Instance) {
+        state.withLock { held in
+            held.framer = framer
+            held.packet = packet
+        }
+        greeting.resolve(.success(packet))
     }
 
-    /// The server’s first packet (a greeting, or an error), once the connection is ready.
-    var greeting: StandInPacket? { state.withLock { $0.greeting } }
     /// Whether TLS was started after the greeting.
     var startedTLS: Bool { state.withLock { $0.startedTLS } }
+
+    /// Lets the connection go on: with TLS, when the mailbox has it and the greeting offers it, after an SSLRequest
+    /// naming `capabilities` (with `ssl`), `characterSet` and `maxPacketSize`; else in plain text. Returns whether TLS
+    /// starts; the second call does nothing and returns the first’s answer.
+    func proceed(capabilities: StandInCapabilities, characterSet: UInt8, maxPacketSize: UInt32) -> Bool {
+        let (framer, packet, already, started) = state.withLock { held in (held.framer, held.packet, held.proceeded, held.startedTLS) }
+        guard !already else { return started }
+        guard let framer, let packet else { return false }
+        let offersTLS = (try? StandInGreeting(payload: packet.payload))?.capabilities.contains(.ssl) ?? false
+        let startsTLS = tls != nil && offersTLS
+        state.withLock { held in
+            held.proceeded = true
+            held.startedTLS = startsTLS
+        }
+        let request = StandInPacket(sequence: packet.sequence &+ 1, payload: StandInSSLRequest(capabilities: capabilities, maxPacketSize: maxPacketSize,
+                                                                                              characterSet: characterSet).payload)
+        framer.async { [self] in
+            if startsTLS, let tls {
+                framer.writeOutput(data: Data(request.bytes))
+                do {
+                    try framer.prependApplicationProtocol(options: tls)
+                } catch {
+                    framer.markFailed(error: .posix(.EPROTO))
+                    return
+                }
+            }
+            StandInFraming.handOn(framer)
+        }
+        return startsTLS
+    }
 }
 
-/// The client side of MySQL’s start of TLS: reads the server’s greeting into the mailbox and, when the mailbox has TLS
-/// and the greeting offers it, sends the SSLRequest and adds TLS above. The connection reads everything after the
-/// greeting, so its next packet to send has sequence number 2 with TLS and 1 without.
+/// The client side of MySQL’s start of TLS: reads the server’s greeting into the mailbox and holds the connection until
+/// the client calls `proceed`, which sends the SSLRequest and adds TLS above (or goes on in plain text). The connection
+/// reads everything after the greeting, so its next packet to send has sequence number 2 with TLS and 1 without.
 final class StandInClientFramer: NWProtocolFramerImplementation {
     static let label = "Aurora stand-in MySQL client"
     static let definition = NWProtocolFramer.Definition(implementation: StandInClientFramer.self)
     static let mailboxKey = "mailbox"
-    private var isSettled = false
+    private var hasGreeting = false
 
     required init(framer: NWProtocolFramer.Instance) {}
 
     func start(framer: NWProtocolFramer.Instance) -> NWProtocolFramer.StartResult { .willMarkReady }
 
     func handleInput(framer: NWProtocolFramer.Instance) -> Int {
-        guard !isSettled else { return 0 }
+        guard !hasGreeting else { return 0 }
         guard let mailbox = framer.options[Self.mailboxKey] as? StandInClientTLSMailbox else {
             framer.markFailed(error: .posix(.EINVAL))
             return 0
@@ -171,23 +223,8 @@ final class StandInClientFramer: NWProtocolFramerImplementation {
             return total
         }
         guard whole.count == total else { return 1 }
-        let packet = StandInPacket(sequence: whole[3], payload: Array(whole[4...]))
-        var startedTLS = false
-        if let tls = mailbox.tls, let greeting = try? StandInGreeting(payload: packet.payload), greeting.capabilities.contains(.ssl) {
-            let request = StandInSSLRequest(capabilities: mailbox.sslRequestCapabilities, maxPacketSize: 16 * 1024 * 1024,
-                                            characterSet: mailbox.characterSet)
-            framer.writeOutput(data: Data(StandInPacket(sequence: packet.sequence &+ 1, payload: request.payload).bytes))
-            do {
-                try framer.prependApplicationProtocol(options: tls)
-                startedTLS = true
-            } catch {
-                framer.markFailed(error: .posix(.EPROTO))
-                return 0
-            }
-        }
-        mailbox.deliver(greeting: packet, startedTLS: startedTLS)
-        isSettled = true
-        StandInFraming.handOn(framer)
+        hasGreeting = true
+        mailbox.deliver(greeting: StandInPacket(sequence: whole[3], payload: Array(whole[4...])), framer: framer)
         return 0
     }
 

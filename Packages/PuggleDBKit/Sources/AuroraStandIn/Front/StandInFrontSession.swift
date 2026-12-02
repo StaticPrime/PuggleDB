@@ -112,9 +112,15 @@ final class StandInFrontSession: Sendable {
         let channel = StandInPacketChannel(client)
         let answer = try await channel.read(timeout: 30)
         let usesTLS = answer.sequence == 2
+        let sslRequest = context.serverTLS.takeSSLRequest(for: client.endpoint)
         let response: StandInHandshakeResponse
         do {
-            response = try StandInHandshakeResponse(payload: answer.payload)
+            // As MySQL does, the client’s capabilities, character set and largest packet are the SSLRequest’s.
+            if usesTLS, let sslRequest {
+                response = try StandInHandshakeResponse(payload: answer.payload, sslRequest: sslRequest)
+            } else {
+                response = try StandInHandshakeResponse(payload: answer.payload)
+            }
         } catch {
             try? await channel.write(StandInPacket(sequence: answer.sequence &+ 1, payload: StandInServerError(code: 1043, sqlState: "08S01",
                                                                                                                  message: "Bad handshake").payload))
@@ -265,10 +271,10 @@ final class StandInFrontSession: Sendable {
         var request = StandInMySQLClient.SignIn(user: response.user, password: "", database: response.database, capabilities: response.capabilities,
                                                 characterSet: response.characterSet, attributes: response.attributes)
         request.maxPacketSize = response.maxPacketSize
-        let handshake = StandInHandshakeResponse(capabilities: backend.handshakeCapabilities(for: request), maxPacketSize: response.maxPacketSize,
-                                                 characterSet: response.characterSet, user: response.user, authResponse: proof, database: response.database,
-                                                 authPlugin: plugin, attributes: response.attributes)
-        backend.setCapabilities(handshake.capabilities)
+        let flags = try await backend.prepare(for: request)
+        let handshake = StandInHandshakeResponse(capabilities: flags, maxPacketSize: response.maxPacketSize, characterSet: response.characterSet,
+                                                 user: response.user, authResponse: proof, database: response.database, authPlugin: plugin,
+                                                 attributes: response.attributes)
         var backendSequence = backend.answerSequence
         try await backend.channel.write(StandInPacket(sequence: backendSequence, payload: handshake.payload))
         while true {

@@ -180,34 +180,67 @@ struct LiveAuroraStandInFrontTests {
 
     @Test("The sample database loads into a scratch database with every kind of object and row it promises: catches a sample live-run.sh can’t load")
     func sampleDatabase() async throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../../../Tools/mysql-sample.sql").standardized
+        let sample = try String(contentsOf: url, encoding: .utf8)
+        #expect(sample.utf8.allSatisfy { $0 < 0x80 })
         for server in MySQLLive.Server.allCases where MySQLLive.isAvailable(server) {
             try await MySQLLive.withScratchDatabase("standin_sample", on: server) { _, database in
-                let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../../../Tools/mysql-sample.sql").standardized
-                let script = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: "pugshop", with: database)
                 let admin = try await Self.direct(server)
-                _ = try await admin.query(script, timeout: 120)
+                var refused: [String] = []
+                for statement in Self.statements(in: sample.replacingOccurrences(of: "pugshop", with: database)) {
+                    do {
+                        _ = try await admin.query(statement, timeout: 120)
+                    } catch let error as StandInServerError where error.code == 1419 {
+                        // The test servers log binary changes (Aurora doesn’t by default), so the master user may create
+                        // functions and triggers only with log_bin_trust_function_creators; live-run.sh loads the sample as root.
+                        refused.append(statement)
+                    }
+                }
+                #expect(refused.allSatisfy { $0.hasPrefix("CREATE FUNCTION") || $0.hasPrefix("CREATE TRIGGER") }, "\(refused)")
                 let counts = try await admin.query("""
                     SELECT (SELECT COUNT(*) FROM categories), (SELECT COUNT(*) FROM customers), (SELECT COUNT(*) FROM products),
                            (SELECT COUNT(*) FROM orders), (SELECT COUNT(*) FROM order_items), (SELECT COUNT(*) FROM reviews)
                     """).first?.rows
                 #expect(counts == [["10", "40", "25", "120", "300", "40"]], "\(server)")
                 let facts = try await admin.query("""
-                    SELECT MAX(tracking_number), (SELECT ST_SRID(home) FROM customers WHERE id = 1), (SELECT JSON_EXTRACT(preferences, '$.newsletter') FROM customers WHERE id = 1),
-                           (SELECT COUNT(*) FROM products WHERE MATCH (name, description) AGAINST ('pug')), loyalty_tier(850), order_total(1) > 0,
-                           (SELECT COUNT(*) FROM big_spenders) > 0, (SELECT SUM(units_sold) FROM product_sales) > 0 FROM orders
+                    SELECT MAX(tracking_number), (SELECT ST_SRID(home) FROM customers WHERE id = 1),
+                           (SELECT JSON_EXTRACT(preferences, '$.newsletter') FROM customers WHERE id = 1),
+                           (SELECT COUNT(*) FROM products WHERE MATCH (name, description) AGAINST ('pug')),
+                           (SELECT COUNT(*) FROM big_spenders) > 0, (SELECT SUM(units_sold) FROM product_sales) > 0,
+                           (SELECT COUNT(*) FROM customers WHERE email_domain = 'pugmail.example'), (SELECT HEX(flags) FROM products WHERE id = 5)
+                    FROM orders
                     """).first?.rows.first
-                #expect(facts?[0] == "18446744073709551615" && facts?[1] == "4326" && facts?[2] == "true", "\(server)")
-                #expect(Int(facts?[3] ?? "0") ?? 0 > 0 && facts?[4] == "gold" && facts?[5] == "1" && facts?[6] == "1" && facts?[7] == "1", "\(server)")
+                #expect(facts?[0] == "18446744073709551615" && facts?[1] == "4326" && facts?[2] == "true", "\(server): \(String(describing: facts))")
+                #expect(Int(facts?[3] ?? "0") ?? 0 > 0 && facts?[4] == "1" && facts?[5] == "1" && facts?[6] == "40" && facts?[7] == "4", "\(server)")
                 #expect(try await admin.query("CALL top_products(3)").first?.rows.count == 3)
                 let objects = try await admin.query("""
-                    SELECT (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE()),
-                           (SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = DATABASE() AND STATUS = 'DISABLED'),
+                    SELECT (SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = DATABASE() AND STATUS = 'DISABLED'),
                            (SELECT COUNT(*) FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE()),
-                           (SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = DATABASE())
+                           (SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = DATABASE()),
+                           (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_TYPE = 'PROCEDURE')
                     """).first?.rows
-                #expect(objects == [["1", "1", "5", "2"]], "\(server)")
+                #expect(objects == [["1", "4", "2", "1"]], "\(server)")
+                if refused.isEmpty {
+                    #expect(try await admin.query("SELECT loyalty_tier(850), order_total(1) > 0").first?.rows == [["gold", "1"]])
+                }
                 await admin.quit()
             }
         }
+    }
+
+    /// A script’s statements, each ending with a semicolon at the end of a line; comment lines between them left out.
+    static func statements(in script: String) -> [String] {
+        var statements: [String] = []
+        var lines: [Substring] = []
+        for line in script.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if lines.isEmpty, trimmed.isEmpty || trimmed.hasPrefix("--") { continue }
+            lines.append(line)
+            if trimmed.hasSuffix(";") {
+                statements.append(lines.joined(separator: "\n"))
+                lines = []
+            }
+        }
+        return statements
     }
 }

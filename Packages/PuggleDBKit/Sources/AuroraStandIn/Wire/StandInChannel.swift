@@ -134,6 +134,37 @@ final class StandInOnce<Value: Sendable>: Sendable {
     var isWaiting: Bool { continuation.withLock { $0 != nil } }
 }
 
+/// A value that arrives once, from a callback, for any number of waiters, whether they come before or after it.
+final class StandInLatch<Value: Sendable>: Sendable {
+    private let state = OSAllocatedUnfairLock<(result: Result<Value, any Error>?, waiters: [CheckedContinuation<Value, any Error>])>(
+        initialState: (nil, []))
+
+    init() {}
+
+    /// Settles the latch; only the first call counts.
+    func resolve(_ result: Result<Value, any Error>) {
+        let waiters = state.withLock { state -> [CheckedContinuation<Value, any Error>] in
+            guard state.result == nil else { return [] }
+            state.result = result
+            defer { state.waiters = [] }
+            return state.waiters
+        }
+        for waiter in waiters { waiter.resume(with: result) }
+    }
+
+    /// The value, once it has come.
+    func value() async throws -> Value {
+        try await withCheckedThrowingContinuation { continuation in
+            let settled = state.withLock { state -> Result<Value, any Error>? in
+                if let result = state.result { return result }
+                state.waiters.append(continuation)
+                return nil
+            }
+            if let settled { continuation.resume(with: settled) }
+        }
+    }
+}
+
 /// Starting connections and waiting with a time limit.
 enum StandInNetwork {
     /// Starts `connection` on `queue` and waits until it’s ready. Throws when it fails, is cancelled, is left waiting (a

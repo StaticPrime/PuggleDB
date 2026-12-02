@@ -48,13 +48,17 @@ struct AuroraStandInWireTests {
         defer { server.stop() }
         let client = try await StandInMySQLClient.open(host: "127.0.0.1", port: Int(server.port),
                                                        tls: .anchors(StandInCertificates(pem: identity.caPEM).certificates, serverName: Self.endpoint))
-        #expect(client.usesTLS && client.greeting.connectionID == 99)
-        let outcome = try await client.signIn(.init(user: "admin", password: "pw"))
+        #expect(client.greeting.connectionID == 99)
+        let outcome = try await client.signIn(.init(user: "admin", password: "pw", database: "pugshop", capabilities: StandInCapabilities.clientDefault.union(.deprecateEOF)))
         guard case .signedIn = outcome else {
             Issue.record("Signing in failed: \(String(describing: outcome.error))")
             return
         }
+        #expect(client.usesTLS && client.capabilities.contains(.deprecateEOF) && client.capabilities.contains(.connectWithDatabase))
         #expect(await server.answers.first?.sequence == 2)
+        // MySQL reads the client’s capabilities from the SSLRequest only, so it must name everything the answer does.
+        let request = try #require(await server.sslRequests.first)
+        #expect(request.prefix(4) == (await server.answers.first?.payload.prefix(4)) && request.count == 32)
         client.close()
     }
 }
@@ -63,27 +67,34 @@ struct AuroraStandInWireTests {
 final class GreetingServer: Sendable {
     let listener: StandInListener
     let recorded: StandInRecorder<StandInPacket>
+    let ssl: StandInRecorder<[UInt8]>
     var port: UInt16 { listener.port }
     var answers: [StandInPacket] { get async { recorded.values } }
+    /// The SSLRequests the clients sent before TLS.
+    var sslRequests: [[UInt8]] { get async { ssl.values } }
 
-    private init(listener: StandInListener, recorded: StandInRecorder<StandInPacket>) {
+    private init(listener: StandInListener, recorded: StandInRecorder<StandInPacket>, ssl: StandInRecorder<[UInt8]>) {
         self.listener = listener
         self.recorded = recorded
+        self.ssl = ssl
     }
 
     static func start(identity: StandInIdentity) async throws -> GreetingServer {
         let context = StandInServerTLSContext(tls: StandInFraming.serverTLS(identity: identity.identity))
         let recorded = StandInRecorder<StandInPacket>()
+        let ssl = StandInRecorder<[UInt8]>()
         let queue = DispatchQueue(label: "GreetingServer")
         let listener = try await StandInListener.start(parameters: StandInFraming.serverParameters(context: context), label: "GreetingServer") { connection in
             let greeting = StandInGreeting(serverVersion: "8.0.42", connectionID: 99, scramble: StandInScramble.random(),
-                                           capabilities: StandInCapabilities.clientDefault.union(.ssl), authPlugin: StandInAuthPlugin.nativePassword)
+                                           capabilities: StandInCapabilities.clientDefault.union([.ssl, .deprecateEOF, .connectWithDatabase]),
+                                           authPlugin: StandInAuthPlugin.nativePassword)
             context.register(StandInPacket(sequence: 0, payload: greeting.payload).bytes, for: connection.endpoint)
             Task {
                 do {
                     try await StandInNetwork.start(connection, queue: queue, timeout: 10)
                     let channel = StandInPacketChannel(connection)
                     let answer = try await channel.read(timeout: 10)
+                    if let request = context.takeSSLRequest(for: connection.endpoint) { ssl.append(request) }
                     recorded.append(answer)
                     try await channel.write(StandInPacket(sequence: answer.sequence &+ 1, payload: StandInOK().payload()))
                 } catch {
@@ -91,7 +102,7 @@ final class GreetingServer: Sendable {
                 }
             }
         }
-        return GreetingServer(listener: listener, recorded: recorded)
+        return GreetingServer(listener: listener, recorded: recorded, ssl: ssl)
     }
 
     func stop() {
