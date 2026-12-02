@@ -519,23 +519,6 @@ struct FixedDumpDefinitions: MySQLDumpDefinitions {
 
 // MARK: Live servers
 
-/// Definitions straight from the live server’s `SHOW CREATE`, run in the object’s database (so names in it aren’t
-/// qualified), for live dumps while the catalog layer’s scripting is still to come.
-struct LiveShowCreateDefinitions: MySQLDumpDefinitions {
-    func statements(for object: MySQLDumpObject, keepsDefiner: Bool, session: any RelationalSession) async throws -> [String] {
-        let (database, sql, column): (String, String, Int) = switch object {
-        case .table(let ref): (ref.database, "SHOW CREATE TABLE " + MySQLTransferSQL.quote(ref.name), 1)
-        case .view(let ref): (ref.database, "SHOW CREATE VIEW " + MySQLTransferSQL.quote(ref.name), 1)
-        case .routine(let database, let name, let kind): (database, "SHOW CREATE \(kind) " + MySQLTransferSQL.quote(name), 2)
-        case .trigger(let table, let name): (table.database, "SHOW CREATE TRIGGER " + MySQLTransferSQL.quote(name), 2)
-        case .event(let database, let name): (database, "SHOW CREATE EVENT " + MySQLTransferSQL.quote(name), 3)
-        }
-        let row = try await session.query(sql, in: database).rows.first ?? []
-        guard column < row.count, let text = row[column] else { throw TransferError("SHOW CREATE gave nothing for \(object.displayName).") }
-        return [text]
-    }
-}
-
 /// What the live transfer suites compare and set up.
 enum LiveMySQLTransfer {
     /// Every table’s rows as the server writes them exactly (the dump’s own SELECTs), by table.
@@ -566,6 +549,49 @@ enum LiveMySQLTransfer {
             result[name] = create.rows.first.flatMap { $0.count > 1 ? $0[1] : nil }
         }
         return result
+    }
+
+    /// What a database holds besides rows, as the server describes it, definers left out (they follow who restored it):
+    /// each table’s `SHOW CREATE TABLE`, each view’s query (its database taken out) and options, each routine with its
+    /// parameters and settings, each table’s triggers in the order they fire, and each event’s schedule and settings.
+    static func definitions(of database: String, session: any MySQLSession) async throws -> [String] {
+        let literal = MySQLTransferSQL.literal(database)
+        func lines(_ sql: String) async throws -> [String] {
+            try await query(sql, in: database, session: session).map { row in
+                row.map { ($0 ?? "NULL").replacingOccurrences(of: MySQLTransferSQL.quote(database) + ".", with: "") }.joined(separator: " | ")
+            }
+        }
+        var result = try await tableDefinitions(of: database, session: session).sorted { $0.key < $1.key }.map { $0.key + ": " + $0.value }
+        result += try await lines("SELECT TABLE_NAME, VIEW_DEFINITION, CHECK_OPTION, IS_UPDATABLE, SECURITY_TYPE FROM information_schema.VIEWS "
+                                  + "WHERE TABLE_SCHEMA = \(literal) ORDER BY TABLE_NAME")
+        result += try await lines("SELECT ROUTINE_NAME, ROUTINE_TYPE, DTD_IDENTIFIER, ROUTINE_DEFINITION, IS_DETERMINISTIC, SQL_DATA_ACCESS, SECURITY_TYPE, SQL_MODE, "
+                                  + "ROUTINE_COMMENT FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = \(literal) ORDER BY ROUTINE_TYPE, ROUTINE_NAME")
+        result += try await lines("SELECT SPECIFIC_NAME, ORDINAL_POSITION, PARAMETER_MODE, PARAMETER_NAME, DTD_IDENTIFIER FROM information_schema.PARAMETERS "
+                                  + "WHERE SPECIFIC_SCHEMA = \(literal) ORDER BY SPECIFIC_NAME, ORDINAL_POSITION")
+        result += try await lines("SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTION_ORDER, ACTION_STATEMENT, SQL_MODE "
+                                  + "FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = \(literal) ORDER BY EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTION_ORDER")
+        result += try await lines("SELECT EVENT_NAME, EVENT_DEFINITION, EVENT_TYPE, INTERVAL_VALUE, INTERVAL_FIELD, CONVERT(EXECUTE_AT, CHAR), CONVERT(STARTS, CHAR), "
+                                  + "CONVERT(ENDS, CHAR), STATUS, ON_COMPLETION, SQL_MODE, TIME_ZONE, EVENT_COMMENT FROM information_schema.EVENTS "
+                                  + "WHERE EVENT_SCHEMA = \(literal) ORDER BY EVENT_NAME")
+        return result
+    }
+
+    /// The repository’s sample script (`Tools/mysql-sample.sql`), made to load into `database` instead of `pugshop`,
+    /// which every live run loads for itself: its DROP and CREATE DATABASE left out and its USE pointed at `database`.
+    static func sampleScript(into database: String) throws -> String {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../../../../Tools/mysql-sample.sql").standardized
+        let text = try String(contentsOf: file, encoding: .utf8)
+        return text.components(separatedBy: "\n").compactMap { line -> String? in
+            let upper = line.uppercased()
+            if upper.hasPrefix("DROP DATABASE IF EXISTS PUGSHOP") || upper.hasPrefix("CREATE DATABASE PUGSHOP") { return nil }
+            if upper.hasPrefix("USE PUGSHOP") { return "USE " + MySQLTransferSQL.quote(database) + ";" }
+            return line
+        }.joined(separator: "\n")
+    }
+
+    /// Whether a database is there.
+    static func exists(_ database: String, session: any MySQLSession) async throws -> Bool {
+        try await !session.query("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = \(MySQLTransferSQL.literal(database))", in: "").rows.isEmpty
     }
 
     /// One query’s rows, run in `database`.
