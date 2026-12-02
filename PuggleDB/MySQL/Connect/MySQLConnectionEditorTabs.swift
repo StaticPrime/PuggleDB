@@ -96,6 +96,9 @@ struct MySQLClusterTab: View {
                      color: editor.environmentHasKeys ? Theme.textSecondary : Theme.warning)
             }
         }
+        if let problem = editor.awsKeyProblem {
+            Note(text: problem, color: Theme.warning)
+        }
         if !editor.draft.usesEnvironmentKeys {
             FormRow(label: "Access key ID:") {
                 TextField("AKIA…", text: $editor.draft.accessKeyID)

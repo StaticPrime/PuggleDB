@@ -37,6 +37,10 @@ final class RelationalWorkspaceModel {
     /// MySQL window lists its databases alone this way until MySQL's own tree can be used); nil, or nil for a session,
     /// reads the dialect's (`RelationalOpenConnection.explorerTree`).
     @ObservationIgnored var explorerTreeOverride: ((any RelationalSession) -> (any RelationalExplorerTree)?)?
+    /// A line about something that happened to a connection, by connection, which the window shows over its tabs while
+    /// it's in front (a kind's own news: Aurora's failover that PuggleDB followed, a paused database waking up). Set and
+    /// cleared by the kind's window; the person can dismiss the dismissible ones.
+    var notices: [ConnectionProfile.ID: RelationalConnectionNotice] = [:]
 
     init(app: AppModel, kind: DatabaseKind) {
         self.app = app
@@ -339,4 +343,24 @@ enum RelationalTreeSelection: Hashable {
 
     /// The node's kind ("database", "table", "login"…); "connection" for the connection.
     var kind: String { node?.kind ?? "connection" }
+}
+
+/// A line a SQL window shows over a connection's tabs (`RelationalWorkspaceModel.notices`): what happened to the
+/// connection, in a sentence or two.
+struct RelationalConnectionNotice: Equatable {
+    enum Style: Equatable {
+        /// Something worth knowing, now done (PuggleDB reconnected after a failover).
+        case info
+        /// Something to act on (a write that was refused, a transaction that was rolled back).
+        case warning
+        /// Something going on (a reconnect, a database waking up): a spinner, and no dismiss button.
+        case progress
+    }
+
+    var text: String
+    var style: Style = .info
+    /// When it was posted, so a later one replaces it and a view can say how long ago.
+    var date = Date()
+
+    var isDismissible: Bool { style != .progress }
 }

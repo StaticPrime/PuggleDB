@@ -22,9 +22,13 @@ final class MySQLWorkspaceModel {
     /// The connections whose instance is being read.
     @ObservationIgnored private var reading: Set<ConnectionProfile.ID> = []
 
+    /// Follows the window's Aurora connections through failovers and wake-ups (Aurora area).
+    let follower = AuroraFailoverFollower()
+
     /// Attaches the window's shared workspace (the window does, once both exist).
     func attach(to workspace: RelationalWorkspaceModel) {
         self.workspace = workspace
+        follower.attach(workspace: workspace, mySQL: self)
     }
 
     // MARK: Connecting
@@ -36,9 +40,18 @@ final class MySQLWorkspaceModel {
         return MySQLConnectActivity.shared.progress[connection.id]
     }
 
-    /// Whether a connection is waiting for a paused serverless Aurora instance to wake up.
+    /// Whether a connection is waiting for a paused serverless Aurora instance to wake up: as it connects, or once
+    /// connected, for one of its later connections (a console's first run).
     func isWakingUp(_ connection: RelationalOpenConnection) -> Bool {
-        if case .waitingForServer? = connectProgress(of: connection) { true } else { false }
+        if case .waitingForServer? = connectProgress(of: connection) { return true }
+        return connection.session != nil && follower.isWakingUp(connection)
+    }
+
+    /// How long a connection has waited for a paused serverless instance to wake up, in a sentence; nil when it isn't
+    /// waiting.
+    func wakingSentence(of connection: RelationalOpenConnection) -> String? {
+        if let progress = connectProgress(of: connection), case .waitingForServer = progress { return progress.sentence }
+        return connection.session != nil ? follower.wakingSentence(of: connection) : nil
     }
 
     // MARK: Aurora
@@ -52,6 +65,7 @@ final class MySQLWorkspaceModel {
     /// connected (again) has its instance read; what was read for connections that went is let go of.
     func connectionsChanged() {
         guard let workspace else { return }
+        follower.connectionsChanged()
         let present = Set(workspace.connections.map(\.id))
         for id in Array(auroraInstances.keys) + Array(auroraErrors.keys) where !present.contains(id) { forget(id) }
         for connection in workspace.connections {
@@ -82,6 +96,7 @@ final class MySQLWorkspaceModel {
             readSessions[id] = ObjectIdentifier(session)
             auroraInstances[id] = info
             auroraErrors[id] = nil
+            if let info { follower.noteInstance(info, of: connection) }
         } catch is CancellationError {
             return
         } catch {
@@ -90,6 +105,16 @@ final class MySQLWorkspaceModel {
             readSessions[id] = ObjectIdentifier(session)
             auroraErrors[id] = OpenConnection.message(error)
         }
+    }
+
+    /// An Aurora instance a connection's session read elsewhere (the cluster view's refresh, a failover followed),
+    /// for the badge.
+    func adopt(_ info: AuroraInstanceInfo, for connection: RelationalOpenConnection) {
+        guard let session = connection.mySQLSession else { return }
+        readSessions[connection.id] = ObjectIdentifier(session)
+        auroraInstances[connection.id] = info
+        auroraErrors[connection.id] = nil
+        follower.noteInstance(info, of: connection)
     }
 
     private func forget(_ id: ConnectionProfile.ID) {

@@ -21,6 +21,9 @@ final class MySQLConnectionEditorState {
     var tab: Tab = .cluster
     /// What's missing or wrong with the settings, in a sentence.
     var problem: String?
+    /// What AWS said when it refused the keys, when the editor was opened to fix them (the Aurora cluster view's Edit
+    /// AWS Keys…): shown by the key fields.
+    var awsKeyProblem: String?
     var isSaving = false
     /// Test Connection's steps while it runs (or how it went).
     var testSteps: [ConnectionTestStep] = []
