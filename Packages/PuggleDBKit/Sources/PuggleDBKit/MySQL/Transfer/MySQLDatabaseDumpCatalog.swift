@@ -2,34 +2,34 @@ import Foundation
 
 /// One database as a dump writes it: its tables (with the columns their INSERTs write and the key their rows are read
 /// in), views in the order they can be made, routines, triggers in the order they fire, and events.
-struct MySQLDumpDatabase: Sendable {
+struct MySQLDatabaseDumpPlan: Sendable {
     var name: String
     /// `CREATE DATABASE IF NOT EXISTS …` with its character set and collation, when the dump makes databases.
     var createStatement: String?
-    var tables: [MySQLDumpTable] = []
+    var tables: [MySQLDatabaseDumpTable] = []
     /// Views, each after the views it reads.
     var views: [String] = []
     /// Functions first (a view may call one), then procedures.
-    var routines: [MySQLDumpRoutine] = []
+    var routines: [MySQLDatabaseDumpRoutine] = []
     /// Each table’s triggers in the order they fire, so making them in this order keeps it.
-    var triggers: [MySQLDumpTrigger] = []
-    var events: [MySQLDumpRoutine] = []
+    var triggers: [MySQLDatabaseDumpTrigger] = []
+    var events: [MySQLDatabaseDumpRoutine] = []
 
     /// How many objects the dump writes for it.
     var objectCount: Int { tables.count + views.count + routines.count + triggers.count + events.count }
 }
 
 /// A base table and what its rows need.
-struct MySQLDumpTable: Sendable {
+struct MySQLDatabaseDumpTable: Sendable {
     var name: String
     /// Every column in order, generated ones included (their INSERTs leave those out).
-    var columns: [MySQLDumpColumn]
+    var columns: [MySQLDatabaseDumpColumn]
     /// The primary key’s columns, which the rows are read in the order of; empty without one.
     var primaryKey: [String]
 }
 
 /// A column as a dump reads and writes it.
-struct MySQLDumpColumn: Hashable, Sendable {
+struct MySQLDatabaseDumpColumn: Hashable, Sendable {
     var name: String
     /// `DATA_TYPE` in lower case: "int", "varbinary", "geometry".
     var dataType: String
@@ -38,7 +38,7 @@ struct MySQLDumpColumn: Hashable, Sendable {
 }
 
 /// A routine, trigger or event with the session settings it was made with, which its CREATE runs under again.
-struct MySQLDumpRoutine: Hashable, Sendable {
+struct MySQLDatabaseDumpRoutine: Hashable, Sendable {
     var name: String
     /// "FUNCTION", "PROCEDURE" or "EVENT".
     var kind: String
@@ -49,7 +49,7 @@ struct MySQLDumpRoutine: Hashable, Sendable {
 }
 
 /// A trigger with the table it’s on and its settings.
-struct MySQLDumpTrigger: Hashable, Sendable {
+struct MySQLDatabaseDumpTrigger: Hashable, Sendable {
     var table: String
     var name: String
     var sqlMode: String
@@ -57,15 +57,15 @@ struct MySQLDumpTrigger: Hashable, Sendable {
 }
 
 /// Reads what a dump writes from `information_schema`, on the dump’s own connection.
-enum MySQLDumpCatalog {
+enum MySQLDatabaseDumpCatalog {
     /// What a database holds, as the options and the chosen objects (nil: everything) ask for. Throws when the database
     /// isn’t there.
-    static func read(_ database: String, objects chosen: [String]?, options: MySQLDumpOptions, makesDatabase: Bool, server: MySQLServerInfo?,
-                     on connection: any RelationalConnection) async throws -> MySQLDumpDatabase {
+    static func read(_ database: String, objects chosen: [String]?, options: MySQLDatabaseDumpOptions, makesDatabase: Bool, server: MySQLServerInfo?,
+                     on connection: any RelationalConnection) async throws -> MySQLDatabaseDumpPlan {
         let name = MySQLTransferSQL.literal(database)
         let exists = try await connection.query("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = \(name)")
         guard !exists.rows.isEmpty else { throw TransferError("The database \(TransferText.quoted(database)) isn’t there, so it can’t be dumped.") }
-        var result = MySQLDumpDatabase(name: database)
+        var result = MySQLDatabaseDumpPlan(name: database)
         let definitions = options.data != .dataOnly
         if makesDatabase, definitions {
             let create = try await connection.query("SHOW CREATE DATABASE IF NOT EXISTS " + MySQLTransferSQL.quote(database))
@@ -92,7 +92,7 @@ enum MySQLDumpCatalog {
                                                   + "WHERE ROUTINE_SCHEMA = \(name) ORDER BY ROUTINE_TYPE, ROUTINE_NAME").rows
             result.routines = rows.compactMap { row in
                 guard let routine = value(row, 0) else { return nil }
-                return MySQLDumpRoutine(name: routine, kind: value(row, 1)?.uppercased() ?? "PROCEDURE", sqlMode: value(row, 2) ?? "", collation: value(row, 3) ?? "")
+                return MySQLDatabaseDumpRoutine(name: routine, kind: value(row, 1)?.uppercased() ?? "PROCEDURE", sqlMode: value(row, 2) ?? "", collation: value(row, 3) ?? "")
             }
         }
         if options.includesTriggers, !tableNames.isEmpty {
@@ -101,7 +101,7 @@ enum MySQLDumpCatalog {
             let tables = Set(tableNames)
             result.triggers = rows.compactMap { row in
                 guard let trigger = value(row, 0), let table = value(row, 1), tables.contains(table) else { return nil }
-                return MySQLDumpTrigger(table: table, name: trigger, sqlMode: value(row, 2) ?? "", collation: value(row, 3) ?? "")
+                return MySQLDatabaseDumpTrigger(table: table, name: trigger, sqlMode: value(row, 2) ?? "", collation: value(row, 3) ?? "")
             }
         }
         if chosen == nil, options.includesEvents {
@@ -109,24 +109,24 @@ enum MySQLDumpCatalog {
                                                   + "WHERE EVENT_SCHEMA = \(name) ORDER BY EVENT_NAME").rows
             result.events = rows.compactMap { row in
                 guard let event = value(row, 0) else { return nil }
-                return MySQLDumpRoutine(name: event, kind: "EVENT", sqlMode: value(row, 1) ?? "", collation: value(row, 2) ?? "", timeZone: value(row, 3))
+                return MySQLDatabaseDumpRoutine(name: event, kind: "EVENT", sqlMode: value(row, 1) ?? "", collation: value(row, 2) ?? "", timeZone: value(row, 3))
             }
         }
         return result
     }
 
     /// The tables with their columns and primary keys, two queries for the whole database.
-    private static func tables(_ names: [String], in database: String, on connection: any RelationalConnection) async throws -> [MySQLDumpTable] {
+    private static func tables(_ names: [String], in database: String, on connection: any RelationalConnection) async throws -> [MySQLDatabaseDumpTable] {
         guard !names.isEmpty else { return [] }
         let wanted = Set(names)
-        var columns: [String: [MySQLDumpColumn]] = [:]
+        var columns: [String: [MySQLDatabaseDumpColumn]] = [:]
         let columnRows = try await connection.query("SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, EXTRA FROM information_schema.COLUMNS "
                                                     + "WHERE TABLE_SCHEMA = \(database) ORDER BY TABLE_NAME, ORDINAL_POSITION").rows
         for row in columnRows {
             guard let table = value(row, 0), wanted.contains(table), let column = value(row, 1) else { continue }
             let extra = value(row, 3)?.uppercased() ?? ""
             let generated = extra.contains("VIRTUAL GENERATED") || extra.contains("STORED GENERATED")
-            columns[table, default: []].append(MySQLDumpColumn(name: column, dataType: value(row, 2)?.lowercased() ?? "", isGenerated: generated))
+            columns[table, default: []].append(MySQLDatabaseDumpColumn(name: column, dataType: value(row, 2)?.lowercased() ?? "", isGenerated: generated))
         }
         var keys: [String: [String]] = [:]
         let keyRows = try await connection.query("SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.STATISTICS "
@@ -135,7 +135,7 @@ enum MySQLDumpCatalog {
             guard let table = value(row, 0), wanted.contains(table), let column = value(row, 1) else { continue }
             keys[table, default: []].append(column)
         }
-        return names.map { MySQLDumpTable(name: $0, columns: columns[$0] ?? [], primaryKey: keys[$0] ?? []) }
+        return names.map { MySQLDatabaseDumpTable(name: $0, columns: columns[$0] ?? [], primaryKey: keys[$0] ?? []) }
     }
 
     /// Views in an order they can be made in: each after the views it reads (`VIEW_TABLE_USAGE`, from 8.0.13), else by

@@ -4,7 +4,7 @@ import Foundation
 /// 0 stays 0), MySQL’s types for an import’s guesses, no batch lines, and the identities that tell a table reached
 /// through two connections (an Aurora writer and a reader of one cluster share their tables). Every MySQL session also
 /// bulk-loads through its dialect (`MySQLBulkLoader`), and its dumps and table copies are MySQL’s own
-/// (`MySQLDumpJob`, and a copy that makes each table from `SHOW CREATE TABLE`).
+/// (`MySQLDatabaseDump`, and a copy that makes each table from `SHOW CREATE TABLE`).
 extension MySQLDialect: RelationalTransferDialect {
     func transferIdentityInsert(for table: RelationalObjectRef) -> (enable: [String], disable: [String]) {
         MySQLTransferSQL.keepingZeroIdentity(variable: "puggledb_identity_sql_mode")
@@ -41,7 +41,7 @@ extension MySQLDialect: RelationalBulkLoading, RelationalBulkLoadChecking {
 extension MySQLDialect: RelationalKindDumping, RelationalKindCopying {
     func dump(_ job: RelationalDumpJob, session: any RelationalSession, stop: TransferStopSignal,
               progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> TransferReport {
-        try await MySQLDumpJob(job).run(session: session, stop: stop, progress: progress)
+        try await MySQLDatabaseDump(job).run(session: session, stop: stop, progress: progress)
     }
 
     func copy(_ copy: RelationalTableCopy, from source: any RelationalSession, to target: any RelationalSession, stop: TransferStopSignal,

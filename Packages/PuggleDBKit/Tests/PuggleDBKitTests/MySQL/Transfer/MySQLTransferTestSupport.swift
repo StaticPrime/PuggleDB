@@ -201,7 +201,7 @@ struct MySQLTransferTestDialect: RelationalDialect, RelationalScripting, Relatio
 
     func dump(_ job: RelationalDumpJob, session: any RelationalSession, stop: TransferStopSignal,
               progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> TransferReport {
-        try await MySQLDumpJob(job).run(session: session, stop: stop, progress: progress)
+        try await MySQLDatabaseDump(job).run(session: session, stop: stop, progress: progress)
     }
 
     func copy(_ copy: RelationalTableCopy, from source: any RelationalSession, to target: any RelationalSession, stop: TransferStopSignal,
@@ -507,10 +507,10 @@ enum MySQLTransferTest {
 
 /// Definitions a dump test hands its dump, by the object’s name (`shop.orders`); an object of another database takes
 /// `shop`’s of its name.
-struct FixedDumpDefinitions: MySQLDumpDefinitions {
+struct FixedDumpDefinitions: MySQLDatabaseDumpDefinitions {
     var statements: [String: [String]]
 
-    func statements(for object: MySQLDumpObject, keepsDefiner: Bool, session: any RelationalSession) async throws -> [String] {
+    func statements(for object: MySQLDatabaseDumpObject, keepsDefiner: Bool, session: any RelationalSession) async throws -> [String] {
         let name = object.displayName.split(separator: ".", maxSplits: 1).last.map(String.init) ?? object.displayName
         guard let found = statements[object.displayName] ?? statements["shop." + name] else { throw TransferError("No definition for \(object.displayName).") }
         return found
@@ -525,11 +525,11 @@ enum LiveMySQLTransfer {
     static func rows(of database: String, session: any MySQLSession) async throws -> [String: [RelationalRow]] {
         let connection = try await session.openConnection(to: "")
         do {
-            let plan = try await MySQLDumpCatalog.read(database, objects: nil, options: MySQLDumpOptions(data: .dataOnly), makesDatabase: false, server: session.server,
+            let plan = try await MySQLDatabaseDumpCatalog.read(database, objects: nil, options: MySQLDatabaseDumpOptions(data: .dataOnly), makesDatabase: false, server: session.server,
                                                        on: connection)
             var result: [String: [RelationalRow]] = [:]
             for table in plan.tables {
-                result[table.name] = try await connection.query(MySQLDumpData(table: table, database: database).selectSQL).rows
+                result[table.name] = try await connection.query(MySQLDatabaseDumpData(table: table, database: database).selectSQL).rows
             }
             await connection.close()
             return result

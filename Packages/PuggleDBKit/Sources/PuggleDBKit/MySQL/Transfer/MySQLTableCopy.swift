@@ -465,7 +465,7 @@ struct MySQLTableCopyRunner {
     /// FLOAT values as the double they are, the rest as `CAST(… AS CHAR)`.
     static func readExpression(_ column: Column) -> String {
         let name = MySQLTransferSQL.quote(column.name)
-        if MySQLDumpData.binaryTypes.contains(column.dataType) || MySQLDumpData.spatialTypes.contains(column.dataType) { return "CONCAT('0x', HEX(\(name)))" }
+        if MySQLDatabaseDumpData.binaryTypes.contains(column.dataType) || MySQLDatabaseDumpData.spatialTypes.contains(column.dataType) { return "CONCAT('0x', HEX(\(name)))" }
         switch column.dataType {
         case "bit": return "BIN(CAST(\(name) AS UNSIGNED))"
         case "float": return "CAST(\(name) + 0e0 AS CHAR)"
@@ -477,14 +477,14 @@ struct MySQLTableCopyRunner {
     /// as bytes (`0x…`, or `UNHEX` in LOAD DATA), which the server takes as the geometry it is, SRID and axis order
     /// included; as WKT it would go through `ST_GeomFromText`.
     static func writtenType(_ written: Column, readFrom read: Column) -> RelationalColumnType {
-        if MySQLDumpData.spatialTypes.contains(read.dataType) { return RelationalColumnType(name: "longblob", category: .binary) }
+        if MySQLDatabaseDumpData.spatialTypes.contains(read.dataType) { return RelationalColumnType(name: "longblob", category: .binary) }
         return RelationalColumnType(name: written.columnType, category: category(read.dataType))
     }
 
     /// How a column’s values behave, from its type, for the bulk load: bytes (and spatial values, read as bytes), bit
     /// strings, numbers, dates and times, JSON, labels, text.
     static func category(_ dataType: String) -> RelationalValueCategory {
-        if MySQLDumpData.binaryTypes.contains(dataType) || MySQLDumpData.spatialTypes.contains(dataType) { return .binary }
+        if MySQLDatabaseDumpData.binaryTypes.contains(dataType) || MySQLDatabaseDumpData.spatialTypes.contains(dataType) { return .binary }
         switch dataType {
         case "bit": return .bitString
         case "tinyint", "smallint", "mediumint", "int", "integer", "bigint", "year": return .integer

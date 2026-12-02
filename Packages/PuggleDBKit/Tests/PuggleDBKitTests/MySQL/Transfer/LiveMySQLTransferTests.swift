@@ -98,7 +98,7 @@ enum LiveTransferFixture {
                     let file = folder.appendingPathComponent("dump.sql")
                     let report = shared
                         ? try await RelationalDumpJob(scope: .database(from), file: file).run(session: source)
-                        : try await MySQLDumpJob(scope: .database(from), options: MySQLDumpOptions(dropsExisting: true), file: file).run(session: source)
+                        : try await MySQLDatabaseDump(scope: .database(from), options: MySQLDatabaseDumpOptions(dropsExisting: true), file: file).run(session: source)
                     #expect(report.documents == objects && !report.wasStopped)
                     #expect(report.parts.map(\.documents) == [3, 2, 3])
                     let outcome = try await MySQLScriptRestore(script: .file(file), database: into).run(session: target)
@@ -135,7 +135,7 @@ enum LiveTransferFixture {
             try await MySQLLive.withScratchDatabase("transfer_sample_copy", on: server) { target, copy in
                 try await RelationalTransferTest.withFolder { folder in
                     let file = folder.appendingPathComponent("sample.sql")
-                    let report = try await MySQLDumpJob(scope: .database(database), file: file).run(session: session)
+                    let report = try await MySQLDatabaseDump(scope: .database(database), file: file).run(session: session)
                     #expect(report.documents == 13)
                     let outcome = try await MySQLScriptRestore(script: .file(file), database: copy).run(session: target)
                     #expect(outcome.failed == 0, "\(outcome.summary)")

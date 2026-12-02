@@ -4,7 +4,7 @@ import Foundation
 /// itself (bytes and spatial values as hex, BIT values as binary digits, FLOAT values with every digit they hold, the
 /// rest as `CAST(… AS CHAR)`), so the literals are exact whatever the client’s value decoding does; written as
 /// multi-row INSERT statements, each up to a number of rows and bytes.
-struct MySQLDumpData: Sendable {
+struct MySQLDatabaseDumpData: Sendable {
     /// How a column’s value is read and written.
     enum Literal: Hashable, Sendable {
         /// A number, without quotes (quoted if the server wrote something else).
@@ -17,12 +17,12 @@ struct MySQLDumpData: Sendable {
         case string
     }
 
-    let table: MySQLDumpTable
+    let table: MySQLDatabaseDumpTable
     let database: String
     /// The columns the INSERTs write, with how each is read and written.
-    let columns: [(column: MySQLDumpColumn, literal: Literal)]
+    let columns: [(column: MySQLDatabaseDumpColumn, literal: Literal)]
 
-    init(table: MySQLDumpTable, database: String) {
+    init(table: MySQLDatabaseDumpTable, database: String) {
         self.table = table
         self.database = database
         columns = table.columns.filter { !$0.isGenerated }.map { ($0, Self.literal(for: $0.dataType)) }

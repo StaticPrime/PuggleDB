@@ -5,7 +5,7 @@ import Testing
 /// MySQL’s dump: one consistent snapshot, the settings header and footer, definitions in an order they can be made in,
 /// rows as exact multi-row INSERTs, DELIMITER blocks under each object’s own settings, and the options.
 @Suite("MySQL dump", .timeLimit(.minutes(1)))
-struct MySQLDumpTests {
+struct MySQLDatabaseDumpTests {
     /// A database as `information_schema` and the data SELECTs describe it.
     struct Server: Sendable {
         var databases: Set<String> = ["shop"]
@@ -78,12 +78,12 @@ struct MySQLDumpTests {
     static let now = Date(timeIntervalSince1970: 1_796_000_000)
 
     /// Dumps with the test server, returning the script and the report.
-    static func dump(_ scope: RelationalDumpScope = .database("shop"), options: MySQLDumpOptions = MySQLDumpOptions(), server: Server = Server(),
+    static func dump(_ scope: RelationalDumpScope = .database("shop"), options: MySQLDatabaseDumpOptions = MySQLDatabaseDumpOptions(), server: Server = Server(),
                      stop: TransferStopSignal = TransferStopSignal(), session: ScriptedMySQLTransferSession? = nil) async throws -> (script: String?, report: TransferReport) {
         try await RelationalTransferTest.withFolder { folder in
             let file = folder.appendingPathComponent("shop.sql")
             let session = session ?? ScriptedMySQLTransferSession { sql, loaded, database in try server.respond(sql, loaded, database) }
-            let report = try await MySQLDumpJob(scope: scope, options: options, file: file).run(session: session, definitions: definitions, now: now, stop: stop,
+            let report = try await MySQLDatabaseDump(scope: scope, options: options, file: file).run(session: session, definitions: definitions, now: now, stop: stop,
                                                                                                 progress: { _ in })
             return (try? String(contentsOf: file, encoding: .utf8), report)
         }
@@ -157,34 +157,34 @@ struct MySQLDumpTests {
         #expect(text.contains("SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO', collation_connection = @puggledb_dump_collation_connection, time_zone = '+00:00';"))
         #expect(text.contains("CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `b_view` AS select `id` from `orders`;\n"))
         #expect(!text.contains("DEFINER=`admin`"))
-        let kept = try #require(try await Self.dump(options: MySQLDumpOptions(keepsDefiners: true)).script)
+        let kept = try #require(try await Self.dump(options: MySQLDatabaseDumpOptions(keepsDefiners: true)).script)
         #expect(kept.contains("CREATE DEFINER=`admin`@`%` FUNCTION `total_of`"))
     }
 
     @Test("The options drop what’s there first, make the database and use it, or write only definitions or only rows: catches a restore that fails over an existing table or lands in the wrong database")
     func options() async throws {
-        let dropping = try #require(try await Self.dump(options: MySQLDumpOptions(dropsExisting: true, createsDatabase: true)).script)
+        let dropping = try #require(try await Self.dump(options: MySQLDatabaseDumpOptions(dropsExisting: true, createsDatabase: true)).script)
         #expect(dropping.contains("CREATE DATABASE /*!32312 IF NOT EXISTS*/ `shop` /*!40100 DEFAULT CHARACTER SET utf8mb4 */;\nUSE `shop`;\n"))
         #expect(dropping.contains("DROP TABLE IF EXISTS `customers`;\nCREATE TABLE `customers`"))
         #expect(dropping.contains("DROP FUNCTION IF EXISTS `total_of`;\nSET SESSION") && dropping.contains("DROP VIEW IF EXISTS `a_view`;")
             && dropping.contains("DROP TRIGGER IF EXISTS `orders_bi`;") && dropping.contains("DROP EVENT IF EXISTS `nightly`;"))
-        let schema = try #require(try await Self.dump(options: MySQLDumpOptions(data: .none)).script)
+        let schema = try #require(try await Self.dump(options: MySQLDatabaseDumpOptions(data: .none)).script)
         #expect(!schema.contains("INSERT INTO") && schema.contains("CREATE TABLE `orders`"))
-        let (rowsOnly, report) = try await Self.dump(options: MySQLDumpOptions(data: .dataOnly))
+        let (rowsOnly, report) = try await Self.dump(options: MySQLDatabaseDumpOptions(data: .dataOnly))
         let text = try #require(rowsOnly)
         #expect(text.contains("INSERT INTO `orders`") && !text.contains("CREATE ") && !text.contains("DELIMITER ;;"))
         #expect(report.documents == 2)
-        let shared = MySQLDumpOptions(RelationalScriptOptions(includeUse: true, checkExistence: true, includeTriggers: false, includeOwner: true, data: .none, rowsPerInsert: 50))
-        #expect(shared == MySQLDumpOptions(data: .none, dropsExisting: true, createsDatabase: true, includesTriggers: false, keepsDefiners: true, rowsPerInsert: 50))
+        let shared = MySQLDatabaseDumpOptions(RelationalScriptOptions(includeUse: true, checkExistence: true, includeTriggers: false, includeOwner: true, data: .none, rowsPerInsert: 50))
+        #expect(shared == MySQLDatabaseDumpOptions(data: .none, dropsExisting: true, createsDatabase: true, includesTriggers: false, keepsDefiners: true, rowsPerInsert: 50))
     }
 
     @Test("INSERT statements hold at most rowsPerInsert rows and about maxStatementBytes, a bigger row a statement of its own: catches a statement bigger than max_allowed_packet")
     func statementSizes() async throws {
         var server = Server()
         server.rows["customers"] = (1...5).map { [String($0), String(repeating: "n", count: $0 == 3 ? 300 : 10)] }
-        let few = try #require(try await Self.dump(options: MySQLDumpOptions(rowsPerInsert: 2), server: server).script)
+        let few = try #require(try await Self.dump(options: MySQLDatabaseDumpOptions(rowsPerInsert: 2), server: server).script)
         #expect(few.components(separatedBy: "INSERT INTO `customers`").count - 1 == 3)
-        let small = try #require(try await Self.dump(options: MySQLDumpOptions(maxStatementBytes: 120), server: server).script)
+        let small = try #require(try await Self.dump(options: MySQLDatabaseDumpOptions(maxStatementBytes: 120), server: server).script)
         let inserts = small.components(separatedBy: "\n").filter { $0.hasPrefix("INSERT INTO `customers`") }
         #expect(inserts.count == 3 && inserts.contains { $0.utf8.count > 300 } && inserts.filter { $0.utf8.count <= 120 }.count == 2)
     }
@@ -264,7 +264,7 @@ struct MySQLDumpTests {
 
     @Test("Views are put after the views they read, and a cycle keeps the order it has: catches a view made before the one it selects from")
     func viewOrder() {
-        #expect(MySQLDumpCatalog.dependencyOrder(["a", "b", "c"], uses: ["a": ["c"], "c": ["b"]]) == ["b", "c", "a"])
-        #expect(MySQLDumpCatalog.dependencyOrder(["a", "b"], uses: ["a": ["b"], "b": ["a"]]) == ["b", "a"])
+        #expect(MySQLDatabaseDumpCatalog.dependencyOrder(["a", "b", "c"], uses: ["a": ["c"], "c": ["b"]]) == ["b", "c", "a"])
+        #expect(MySQLDatabaseDumpCatalog.dependencyOrder(["a", "b"], uses: ["a": ["b"], "b": ["a"]]) == ["b", "a"])
     }
 }

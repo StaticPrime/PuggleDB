@@ -22,7 +22,7 @@ struct MySQLTransferTaskTests {
         try await RelationalTransferTest.withFolder { folder in
             let dialect = MySQLTransferTestDialect()
             dialect.scripts.set("CREATE TABLE `orders` (`id` int);", for: "orders")
-            var server = MySQLDumpTests.Server()
+            var server = MySQLDatabaseDumpTests.Server()
             server.tables = [("orders", "BASE TABLE")]
             server.columns = [("orders", "id", "int", "")]
             server.rows = ["orders": [["1"], ["2"]]]

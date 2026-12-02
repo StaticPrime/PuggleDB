@@ -1,7 +1,7 @@
 import Foundation
 
 /// An object a dump makes again.
-enum MySQLDumpObject: Hashable, Sendable {
+enum MySQLDatabaseDumpObject: Hashable, Sendable {
     case table(RelationalObjectRef)
     case view(RelationalObjectRef)
     /// A function or procedure (`kind` "FUNCTION" or "PROCEDURE").
@@ -59,15 +59,15 @@ enum MySQLDumpObject: Hashable, Sendable {
 }
 
 /// Where a dump gets the statements that make an object.
-protocol MySQLDumpDefinitions: Sendable {
+protocol MySQLDatabaseDumpDefinitions: Sendable {
     /// The statements that make the object, each without its delimiter; DEFINER clauses kept only with `keepsDefiner`.
-    func statements(for object: MySQLDumpObject, keepsDefiner: Bool, session: any RelationalSession) async throws -> [String]
+    func statements(for object: MySQLDatabaseDumpObject, keepsDefiner: Bool, session: any RelationalSession) async throws -> [String]
 }
 
 /// The statements the kind’s scripting writes (`RelationalScripting.script(.create, …)`, from `SHOW CREATE`), split by
 /// the dialect: everything but `USE`, `DROP`, `SET` and `DELIMITER`, which the dump writes itself.
-struct MySQLScriptedDefinitions: MySQLDumpDefinitions {
-    func statements(for object: MySQLDumpObject, keepsDefiner: Bool, session: any RelationalSession) async throws -> [String] {
+struct MySQLScriptedDefinitions: MySQLDatabaseDumpDefinitions {
+    func statements(for object: MySQLDatabaseDumpObject, keepsDefiner: Bool, session: any RelationalSession) async throws -> [String] {
         guard let scripting = session.dialect as? any RelationalScripting else {
             throw TransferError("PuggleDB can’t script \(session.kind.displayName) objects yet.")
         }
