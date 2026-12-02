@@ -34,8 +34,9 @@ final class AuroraFailoverFollower {
     private(set) var following: [ConnectionProfile.ID: Date] = [:]
     /// What the last follow of each connection found, for the self-test and the cluster view: the writer it reached.
     private(set) var lastFollowed: [ConnectionProfile.ID: (writer: String, date: Date)] = [:]
-    /// The sessions whose events are heard, by connection.
-    @ObservationIgnored private var heard: [ConnectionProfile.ID: ObjectIdentifier] = [:]
+    /// The sessions whose events are heard, by connection (held weakly: a new session may take a gone one's address, so
+    /// identity is checked on the session itself).
+    @ObservationIgnored private var heard: [ConnectionProfile.ID: HeardSession] = [:]
     /// The writer each connection last knew, to say which instance took over.
     @ObservationIgnored private var knownWriters: [ConnectionProfile.ID: String] = [:]
     /// The causes of each follow in progress (a refused write may join a lost connection).
@@ -61,16 +62,17 @@ final class AuroraFailoverFollower {
             switch connection.state {
             case .connected(let session):
                 guard let session = session as? any MySQLSession, session.server.isAurora || connection.kind == .auroraMySQL else { continue }
-                if heard[connection.id] != ObjectIdentifier(session) { listen(to: session, of: connection) }
+                if heard[connection.id]?.session !== session { listen(to: session, of: connection) }
                 if knownWriters[connection.id] == nil, let instance = mySQL?.auroraInstance(of: connection) {
                     knownWriters[connection.id] = Self.writer(in: instance)
                 }
             case .failed:
+                heard[connection.id] = nil
                 openings[connection.id] = nil
                 // Lost (rather than disconnected or never connected): Aurora may be failing over.
                 if connection.wasLost, connection.isAurora, following[connection.id] == nil { follow(connection, cause: .lostConnection) }
             case .connecting:
-                break
+                heard[connection.id] = nil
             }
         }
     }
@@ -112,16 +114,19 @@ final class AuroraFailoverFollower {
 
     private func listen(to session: any MySQLSession, of connection: RelationalOpenConnection) {
         let id = connection.id
-        let sessionID = ObjectIdentifier(session)
-        heard[id] = sessionID
+        let heard = HeardSession(session)
+        self.heard[id] = heard
         openings[id] = nil
-        session.setEventHandler { [weak self] event in
-            Task { @MainActor in self?.hear(event, connection: id, session: sessionID) }
+        session.setEventHandler { [weak self, weak heard] event in
+            Task { @MainActor in
+                guard let self, let heard, self.heard[id] === heard else { return }
+                self.hear(event, connection: id)
+            }
         }
     }
 
-    private func hear(_ event: MySQLSessionEvent, connection id: ConnectionProfile.ID, session: ObjectIdentifier) {
-        guard heard[id] == session, let connection = workspace?.connection(id) else { return }
+    private func hear(_ event: MySQLSessionEvent, connection id: ConnectionProfile.ID) {
+        guard let connection = workspace?.connection(id) else { return }
         switch event {
         case .opening(let open, let step):
             openings[id, default: [:]][open] = step
@@ -350,6 +355,15 @@ final class AuroraFailoverFollower {
         followTasks[id] = nil
         following[id] = nil
         workspace?.notices[id] = nil
+    }
+}
+
+/// A session whose events a follower hears, held weakly.
+private final class HeardSession {
+    weak var session: (any MySQLSession)?
+
+    init(_ session: any MySQLSession) {
+        self.session = session
     }
 }
 
