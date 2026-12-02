@@ -9,7 +9,7 @@ enum MySQLQueryTypes {
     static let intUnsigned = RelationalColumnType(name: "int unsigned", category: .integer)
     static let bigint = RelationalColumnType(name: "bigint", category: .integer)
     static let bigintUnsigned = RelationalColumnType(name: "bigint unsigned", category: .integer)
-    static let tinyint1 = RelationalColumnType(name: "tinyint(1)", category: .boolean)
+    static let tinyint1 = RelationalColumnType(name: "tinyint(1)", category: .integer)
     static let varchar = RelationalColumnType(name: "varchar(40)", category: .text)
     static let text = RelationalColumnType(name: "text", category: .text)
     static let char = RelationalColumnType(name: "char(3)", category: .text)

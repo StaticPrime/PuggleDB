@@ -16,14 +16,11 @@ enum MySQLQueryText {
         isRegularName(name) ? name : backticked(name)
     }
 
-    /// Whether MySQL reads the name bare as itself: ASCII letters, digits, `_` and `$`, starting with a letter or `_`, at
-    /// most 64 characters, and not a reserved word.
+    /// Whether MySQL reads the name bare as itself, as the console’s quoting decides it (`MySQLSyntaxText`): ASCII
+    /// letters, digits, `_` and `$`, starting with a letter or `_`, not a reserved word of 8.0 or 8.4, and not a
+    /// character set’s introducer like `_utf8mb4`; and at most 64 characters.
     static func isRegularName(_ name: String) -> Bool {
-        guard let first = name.unicodeScalars.first, name.unicodeScalars.count <= 64,
-              first == "_" || (first.isASCII && first.properties.isAlphabetic) else { return false }
-        guard name.unicodeScalars.allSatisfy({ $0 == "_" || $0 == "$" || ($0.isASCII && ($0.properties.isAlphabetic || ("0"..."9").contains($0))) })
-        else { return false }
-        return !reservedWords.contains(name.lowercased())
+        name.unicodeScalars.count <= 64 && MySQLSyntaxText.isPlainIdentifier(name)
     }
 
     /// An object’s name with its database, always in backticks: `` `shop`.`orders` `` (`` `orders` `` without a database).
@@ -220,6 +217,9 @@ enum MySQLQueryText {
         case "float": return .float
         case "double", "real": return .double
         case "year": return .signedInteger
+        case "tinyint" where type.name.lowercased().hasPrefix("tinyint(1)"):
+            // MySQL’s BOOL: true and false read as 1 and 0, other numbers as they are.
+            return .boolean
         case "binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob": return .binary
         case "geometry", "point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon", "geometrycollection", "geomcollection":
             return .spatial
@@ -262,30 +262,7 @@ enum MySQLQueryText {
 
     // MARK: Reserved words
 
-    /// MySQL 8.0’s and 8.4’s reserved words, in lower case: a name that’s one of them needs backticks.
-    static let reservedWords: Set<String> = [
-        "accessible", "add", "all", "alter", "analyze", "and", "as", "asc", "asensitive", "before", "between", "bigint", "binary", "blob", "both",
-        "by", "call", "cascade", "case", "change", "char", "character", "check", "collate", "column", "condition", "constraint", "continue",
-        "convert", "create", "cross", "cube", "cume_dist", "current_date", "current_time", "current_timestamp", "current_user", "cursor",
-        "database", "databases", "day_hour", "day_microsecond", "day_minute", "day_second", "dec", "decimal", "declare", "default", "delayed",
-        "delete", "dense_rank", "desc", "describe", "deterministic", "distinct", "distinctrow", "div", "double", "drop", "dual", "each", "else",
-        "elseif", "empty", "enclosed", "escaped", "except", "exists", "exit", "explain", "false", "fetch", "first_value", "float", "float4",
-        "float8", "for", "force", "foreign", "from", "fulltext", "function", "generated", "get", "grant", "group", "grouping", "groups",
-        "having", "high_priority", "hour_microsecond", "hour_minute", "hour_second", "if", "ignore", "in", "index", "infile", "inner", "inout",
-        "insensitive", "insert", "int", "int1", "int2", "int3", "int4", "int8", "integer", "intersect", "interval", "into", "io_after_gtids",
-        "io_before_gtids", "is", "iterate", "join", "json_table", "key", "keys", "kill", "lag", "last_value", "lateral", "lead", "leading",
-        "leave", "left", "like", "limit", "linear", "lines", "load", "localtime", "localtimestamp", "lock", "long", "longblob", "longtext",
-        "loop", "low_priority", "manual", "master_bind", "master_ssl_verify_server_cert", "match", "maxvalue", "mediumblob", "mediumint",
-        "mediumtext", "middleint", "minute_microsecond", "minute_second", "mod", "modifies", "natural", "not", "no_write_to_binlog",
-        "nth_value", "ntile", "null", "numeric", "of", "on", "optimize", "optimizer_costs", "option", "optionally", "or", "order", "out",
-        "outer", "outfile", "over", "parallel", "partition", "percent_rank", "precision", "primary", "procedure", "purge", "qualify", "range",
-        "rank", "read", "reads", "read_write", "real", "recursive", "references", "regexp", "release", "rename", "repeat", "replace",
-        "require", "resignal", "restrict", "return", "revoke", "right", "rlike", "row", "rows", "row_number", "schema", "schemas",
-        "second_microsecond", "select", "sensitive", "separator", "set", "show", "signal", "smallint", "spatial", "specific", "sql",
-        "sqlexception", "sqlstate", "sqlwarning", "sql_big_result", "sql_calc_found_rows", "sql_small_result", "ssl", "starting", "stored",
-        "straight_join", "system", "table", "terminated", "then", "tinyblob", "tinyint", "tinytext", "to", "trailing", "trigger", "true",
-        "undo", "union", "unique", "unlock", "unsigned", "update", "usage", "use", "using", "utc_date", "utc_time", "utc_timestamp",
-        "values", "varbinary", "varchar", "varcharacter", "varying", "virtual", "when", "where", "while", "window", "with", "write", "xor",
-        "year_month", "zerofill",
-    ]
+    /// MySQL 8.0’s and 8.4’s reserved words, in lower case, as the console’s syntax knows them: a name that’s one of them
+    /// needs backticks.
+    static var reservedWords: Set<String> { MySQLVocabulary.reservedKeywords }
 }

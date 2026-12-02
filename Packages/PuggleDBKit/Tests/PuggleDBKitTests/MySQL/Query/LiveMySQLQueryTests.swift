@@ -37,7 +37,7 @@ struct LiveMySQLQueryTests {
             column("total", 3, "decimal(10,2)", .decimal, nullable: false), column("weight", 4, "float", .floatingPoint),
             column("created", 5, "datetime(6)", .timestamp), column("data", 6, "varbinary(16)", .binary), column("flags", 7, "bit(8)", .bitString),
             column("doc", 8, "json", .json), column("status", 9, "enum('new','paid','shipped')", .enumeration),
-            column("big", 10, "bigint unsigned", .integer), column("active", 11, "tinyint(1)", .boolean), column("doubled", 12, "decimal(11,2)", .decimal),
+            column("big", 10, "bigint unsigned", .integer), column("active", 11, "tinyint(1)", .integer), column("doubled", 12, "decimal(11,2)", .decimal),
             column("touched", 13, "timestamp(6)", .timestamp),
         ]
         columns[0].identity = .byDefault
@@ -246,6 +246,12 @@ struct LiveMySQLQueryTests {
                 let updated = try await Self.save(update, session: session, database: database)
                 #expect(updated.first?.first?.rowsAffected == 1)
                 #expect(try await session.query("SELECT n FROM logs WHERE msg = 'b'", in: database).rows.first?.first == "5")
+                // A FLOAT with more digits than the text protocol writes is found by the text the grid shows.
+                _ = try await session.execute("INSERT INTO logs VALUES ('f', 7, 1234567, NULL, 'p')", in: database)
+                let shown = try await session.query("SELECT w FROM logs WHERE msg = 'f'", in: database).rows.first?.first ?? nil
+                let float = RelationalRowChanges.RowKey(values: ["msg": "f", "n": "7", "w": shown, "doc": nil, "pad": "p"])
+                let floatDelete = try dialect.rowChangeStatements(RelationalRowChanges(deletes: [float]), table: details, literals: false)
+                #expect(try await Self.save(floatDelete, session: session, database: database).first?.first?.rowsAffected == 1, "\(server): \(shown ?? "NULL")")
                 // A row someone changed since it was read isn’t found, and nothing is saved.
                 let stale = RelationalRowChanges.RowKey(values: ["msg": "a", "n": "2", "w": "1.1", "doc": "{\"x\": 1, \"y\": 2}", "pad": "p "])
                 let changed = try dialect.rowChangeStatements(RelationalRowChanges(updates: [stale: ["n": "9"]]), table: details, literals: false)

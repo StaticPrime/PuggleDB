@@ -101,11 +101,11 @@ struct MySQLRowChangeTests {
         let note = "/* “orders” has no primary key or unique key: the row is found by every value it had, and LIMIT 1 changes only one of any rows that are "
             + "alike. */ "
         #expect(result.first?.sql == note + "UPDATE `shop`.`orders` SET `name` = ? WHERE `id` = CAST(? AS UNSIGNED) AND "
-            + "`name` = CONVERT(? USING utf8mb4) COLLATE utf8mb4_0900_bin AND `weight` = CAST(? AS FLOAT) AND `created` IS NULL AND `doc` = CAST(? AS JSON) LIMIT 1")
+            + "`name` = CONVERT(? USING utf8mb4) COLLATE utf8mb4_0900_bin AND CAST(`weight` AS CHAR) = ? AND `created` IS NULL AND `doc` = CAST(? AS JSON) LIMIT 1")
         #expect(result.first?.parameters.map(\.value) == ["Pig", "7", "Pug", "1.1", "{\"a\": 1}"])
         let delete = try statements(RelationalRowChanges(deletes: [key]), details, literals: true)
         #expect(delete.first?.sql == note + "DELETE FROM `shop`.`orders` WHERE `id` = 7 AND `name` = CONVERT('Pug' USING utf8mb4) COLLATE utf8mb4_0900_bin AND "
-            + "`weight` = CAST(1.1 AS FLOAT) AND `created` IS NULL AND `doc` = CAST('{\"a\": 1}' AS JSON) LIMIT 1")
+            + "CAST(`weight` AS CHAR) = '1.1' AND `created` IS NULL AND `doc` = CAST('{\"a\": 1}' AS JSON) LIMIT 1")
     }
 
     @Test("A table without a key and a changed row with nothing comparable throws a sentence; one with something comparable writes a statement: catches a DELETE with no WHERE")

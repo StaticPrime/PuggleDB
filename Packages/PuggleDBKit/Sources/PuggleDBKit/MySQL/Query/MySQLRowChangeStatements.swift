@@ -12,8 +12,9 @@ import Foundation
 /// someone changed in the meantime isn’t found, and nothing is saved.
 ///
 /// **Values.** Each parameter is text, which MySQL converts to its column’s type, except where that goes wrong: a
-/// comparison of a number column with text compares doubles, so integers, decimals and floating-point values are cast to
-/// the column’s own kind (`CAST(? AS SIGNED)`, `CAST(? AS DECIMAL(10,2))`, `CAST(? AS FLOAT)`); JSON compares as JSON
+/// comparison of a number column with text compares doubles, so integers, decimals and doubles are cast to the column’s
+/// own kind (`CAST(? AS SIGNED)`, `CAST(? AS DECIMAL(10,2))`, `CAST(? AS DOUBLE)`), and a FLOAT compares as its own text
+/// (`CAST(col AS CHAR) = ?`: the text protocol writes FLOATs with 6 significant digits, as the grid shows them); JSON compares as JSON
 /// (`CAST(? AS JSON)`); binary values go as their hex digits (`UNHEX(?)`), BIT values as their binary digits
 /// (`CAST(CONV(?, 2, 10) AS UNSIGNED)`), spatial values as WKT (`ST_GeomFromText(?, srid)`), and booleans as 1 or 0.
 ///
@@ -80,7 +81,7 @@ struct MySQLRowChangeStatements {
         let lookup = try finder.identity.map { name -> String in
             if let edited = edits.first(where: { $0.key == name }) ?? edits.first(where: { $0.key.lowercased() == name.lowercased() }) {
                 guard let value = edited.value else { return MySQLQueryText.backticked(name) + " IS NULL" }
-                return MySQLQueryText.backticked(name) + " = " + readBack.add(value, column: column(named: name), comparing: true)
+                return Self.compared(name, column: column(named: name)) + " = " + readBack.add(value, column: column(named: name), comparing: true)
             }
             return try finder.comparison(name, in: key, values: &readBack)
         }
@@ -129,7 +130,7 @@ struct MySQLRowChangeStatements {
         var lookup: [String] = []
         for name in identity {
             guard let value = given[name] ?? given.first(where: { $0.key.lowercased() == name.lowercased() })?.value else { return nil }
-            lookup.append(MySQLQueryText.backticked(name) + " = " + values.add(value, column: column(named: name), comparing: true))
+            lookup.append(Self.compared(name, column: column(named: name)) + " = " + values.add(value, column: column(named: name), comparing: true))
         }
         return ("SELECT * FROM \(objectName) WHERE \(lookup.joined(separator: " AND "))", values.parameters)
     }
@@ -139,6 +140,14 @@ struct MySQLRowChangeStatements {
     /// The column with this name, matched exactly or else without regard to case, as MySQL matches column names.
     private func column(named name: String) -> RelationalColumnInfo? {
         columns[name] ?? table.columns.first { $0.name.lowercased() == name.lowercased() }
+    }
+
+    /// The column as a comparison reads it: by name, except a FLOAT, which compares as its own text (the 6 significant
+    /// digits the text protocol writes, and so the grid shows), since a cast of that text back to FLOAT can miss the
+    /// stored value.
+    static func compared(_ name: String, column: RelationalColumnInfo?) -> String {
+        guard let type = column?.type, MySQLQueryText.valueKind(type) == .float else { return MySQLQueryText.backticked(name) }
+        return "CAST(" + MySQLQueryText.backticked(name) + " AS CHAR)"
     }
 
     /// Whether a change writes the column: not a generated column, which the server computes.
@@ -228,7 +237,7 @@ struct MySQLRowChangeStatements {
             }
             guard let value else { return MySQLQueryText.backticked(name) + " IS NULL" }
             let column = Self.column(name, in: columns)
-            return MySQLQueryText.backticked(name) + " = " + values.add(value, column: column, comparing: true, exactText: !isByKey)
+            return MySQLRowChangeStatements.compared(name, column: column) + " = " + values.add(value, column: column, comparing: true, exactText: !isByKey)
         }
 
         /// Keys in a steady order: by the values that find them.
@@ -273,7 +282,8 @@ struct MySQLRowChangeStatements {
             case .decimal(let precision, let scale):
                 return comparing ? "CAST(" + parameter(value) + " AS DECIMAL(\(precision),\(scale)))" : parameter(value)
             case .float:
-                return comparing ? "CAST(" + parameter(value) + " AS FLOAT)" : parameter(value)
+                // Compared, it meets the column’s own text (`compared(_:column:)`).
+                return parameter(value)
             case .double:
                 return comparing ? "CAST(" + parameter(value) + " AS DOUBLE)" : parameter(value)
             case .boolean:
@@ -307,8 +317,7 @@ struct MySQLRowChangeStatements {
             case .signedInteger, .unsignedInteger, .decimal, .double:
                 return MySQLQueryText.isNumber(value) ? value : MySQLQueryText.literal(value)
             case .float:
-                let number = MySQLQueryText.isNumber(value) ? value : MySQLQueryText.literal(value)
-                return comparing ? "CAST(" + number + " AS FLOAT)" : number
+                return comparing ? MySQLQueryText.literal(value) : (MySQLQueryText.isNumber(value) ? value : MySQLQueryText.literal(value))
             case .boolean:
                 return MySQLQueryText.booleanLiteral(value) ?? (MySQLQueryText.isNumber(value) ? value : MySQLQueryText.literal(value))
             case .bit:
