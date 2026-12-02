@@ -1,0 +1,193 @@
+import Foundation
+import Testing
+@testable import PuggleDBKit
+
+/// The SQL the structure tab and the create, alter and drop forms run on MySQL: column definitions with every
+/// attribute, tables, indexes, constraints, drops, renames, comments and databases, and refusals for what MySQL can’t
+/// do.
+@Suite("MySQL DDL", .timeLimit(.minutes(1)))
+struct MySQLDDLTests {
+    static let dialect = MySQLDialect(server: MySQLCatalogFake.mysql80)
+    static let orders = RelationalObjectRef(database: "shop", schema: "", name: "orders")
+
+    // MARK: Columns
+
+    @Test("A column definition writes its type, collation, nullability, default, ON UPDATE, visibility, AUTO_INCREMENT and comment in MySQL’s order: catches a MODIFY that drops ON UPDATE or INVISIBLE")
+    func columnDefinitions() {
+        func definition(_ draft: RelationalColumnDraft, invisible: Bool = false) -> String {
+            MySQLDDLStatements.columnDefinition(draft, isInvisible: invisible, server: MySQLCatalogFake.mysql80)
+        }
+        #expect(definition(RelationalColumnDraft(name: "id", type: "bigint unsigned", isNullable: false, identity: .init()))
+            == "`id` bigint unsigned NOT NULL AUTO_INCREMENT")
+        #expect(definition(RelationalColumnDraft(name: "name", type: "varchar(40)", defaultExpression: "'it''s'", collation: "latin1_swedish_ci", comment: "it's"))
+            == "`name` varchar(40) COLLATE latin1_swedish_ci NULL DEFAULT 'it''s' COMMENT 'it''s'")
+        #expect(definition(RelationalColumnDraft(name: "made", type: "datetime(3)", isNullable: false,
+                                                 defaultExpression: "CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)"), invisible: true)
+            == "`made` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) INVISIBLE")
+        #expect(definition(RelationalColumnDraft(name: "w", type: "timestamp", isNullable: false, defaultExpression: "ON UPDATE CURRENT_TIMESTAMP"))
+            == "`w` timestamp NOT NULL ON UPDATE CURRENT_TIMESTAMP")
+        #expect(definition(RelationalColumnDraft(name: "token", type: "char(36)", defaultExpression: "uuid()")) == "`token` char(36) NULL DEFAULT (uuid())")
+        #expect(definition(RelationalColumnDraft(name: "flags", type: "bit(4)", defaultExpression: "b'101'")) == "`flags` bit(4) NULL DEFAULT b'101'")
+        #expect(definition(RelationalColumnDraft(name: "g", type: "point SRID 4326", isNullable: false)) == "`g` point SRID 4326 NOT NULL")
+        #expect(definition(RelationalColumnDraft(name: "total", type: "decimal(12,2)", computedExpression: "price * 2", isPersisted: true))
+            == "`total` decimal(12,2) GENERATED ALWAYS AS (price * 2) STORED NULL")
+        #expect(definition(RelationalColumnDraft(name: "v", type: "int", isNullable: false, computedExpression: "(a + 1)"), invisible: true)
+            == "`v` int GENERATED ALWAYS AS (a + 1) VIRTUAL NOT NULL INVISIBLE")
+    }
+
+    @Test("Defaults are bare for literals and timestamp functions and in parentheses for other expressions, with ON UPDATE split off past quotes: catches DEFAULT uuid() failing to parse")
+    func defaults() {
+        #expect(MySQLDDLStatements.defaultClause("'a ON UPDATE b'") == "DEFAULT 'a ON UPDATE b'")
+        #expect(MySQLDDLStatements.defaultClause("NULL ON UPDATE CURRENT_TIMESTAMP") == "DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP")
+        #expect(MySQLDDLStatements.defaultClause("_utf8mb4'x'") == "DEFAULT _utf8mb4'x'")
+        #expect(MySQLDDLStatements.defaultClause("-1.5e3") == "DEFAULT -1.5e3")
+        #expect(MySQLDDLStatements.defaultClause("0x0A") == "DEFAULT 0x0A")
+        #expect(MySQLDDLStatements.defaultClause("now()") == "DEFAULT now()")
+        #expect(MySQLDDLStatements.defaultClause("'a' + 'b'") == "DEFAULT ('a' + 'b')")
+        #expect(MySQLDDLStatements.defaultClause("(rand() * 2)") == "DEFAULT (rand() * 2)")
+        #expect(MySQLDDLStatements.defaultClause("  ") == nil)
+    }
+
+    // MARK: Tables
+
+    @Test("CREATE TABLE makes its AUTO_INCREMENT column the primary key and keeps the comment; ADD COLUMN gives one a unique key: catches error 1075 on a new table")
+    func tables() {
+        let statements = Self.dialect.createTable(Self.orders, columns: [RelationalColumnDraft(name: "id", type: "int", isNullable: false, identity: .init()),
+                                                                         RelationalColumnDraft(name: "note", type: "text")], comment: "it's")
+        #expect(statements == ["CREATE TABLE `shop`.`orders` (\n  `id` int NOT NULL AUTO_INCREMENT,\n  `note` text NULL,\n  PRIMARY KEY (`id`)\n) COMMENT = 'it''s'"])
+        #expect(Self.dialect.addColumn(RelationalColumnDraft(name: "n", type: "int", identity: .init()), to: Self.orders)
+            == ["ALTER TABLE `shop`.`orders` ADD COLUMN `n` int NOT NULL AUTO_INCREMENT, ADD UNIQUE KEY `n` (`n`)"])
+        #expect(Self.dialect.dropColumn("n", from: Self.orders, cascade: true) == ["ALTER TABLE `shop`.`orders` DROP COLUMN `n`"])
+    }
+
+    @Test("A table draft writes the whole table in one CREATE TABLE, and says what MySQL would refuse: catches an AUTO_INCREMENT column that isn’t a key")
+    func tableDraft() {
+        var draft = MySQLTableDraft(
+            table: Self.orders,
+            columns: [RelationalColumnDraft(name: "id", type: "int", isNullable: false, identity: .init()), RelationalColumnDraft(name: "c", type: "int"),
+                      RelationalColumnDraft(name: "s", type: "int", defaultExpression: "7")],
+            invisibleColumns: ["s"], primaryKey: ["id"],
+            indexes: [RelationalIndexDraft(name: "ft", keys: [RelationalIndexKey(column: "c")], method: "FULLTEXT")],
+            constraints: [RelationalConstraintDraft(name: "uq", kind: .unique, columns: ["c"]),
+                          RelationalConstraintDraft(name: "fk", kind: .foreignKey, columns: ["c"],
+                                                    foreignKey: RelationalForeignKeyTarget(table: RelationalObjectRef(database: "shop", schema: "", name: "c"), columns: ["id"]),
+                                                    onDelete: .cascade),
+                          RelationalConstraintDraft(name: "chk", kind: .check, expression: "c > 0")],
+            options: MySQLTableOptions(engine: "InnoDB", characterSet: "utf8mb4", comment: "it's", autoIncrement: 100),
+            partitioning: "PARTITION BY HASH (id) PARTITIONS 4", ifNotExists: true)
+        #expect(draft.problem == nil)
+        #expect(draft.createStatement(server: MySQLCatalogFake.mysql80) == """
+            CREATE TABLE IF NOT EXISTS `shop`.`orders` (
+              `id` int NOT NULL AUTO_INCREMENT,
+              `c` int NULL,
+              `s` int NULL DEFAULT 7 INVISIBLE,
+              PRIMARY KEY (`id`),
+              UNIQUE KEY `uq` (`c`),
+              FULLTEXT KEY `ft` (`c`),
+              CONSTRAINT `fk` FOREIGN KEY (`c`) REFERENCES `c` (`id`) ON DELETE CASCADE,
+              CONSTRAINT `chk` CHECK (c > 0)
+            ) ENGINE=InnoDB AUTO_INCREMENT=100 DEFAULT CHARSET=utf8mb4 COMMENT='it''s'
+            PARTITION BY HASH (id) PARTITIONS 4
+            """)
+        draft.primaryKey = []
+        draft.constraints = []
+        #expect(draft.problem?.contains("must be the first column of a key") == true)
+        draft.columns.append(RelationalColumnDraft(name: "ID", type: "int"))
+        #expect(draft.problem == "Two columns have the same name.")
+    }
+
+    // MARK: Indexes
+
+    @Test("CREATE INDEX writes prefixes, expressions, DESC, kinds and options, building online without blocking where it can: catches a functional part without its parentheses")
+    func indexes() {
+        let keys = [RelationalIndexKey(column: "`name`(10)", isDescending: true, isExpression: true), RelationalIndexKey(column: "lower(`email`)", isExpression: true),
+                    RelationalIndexKey(column: "price")]
+        #expect(Self.dialect.createIndex(RelationalIndexDraft(name: "idx", keys: keys, isUnique: true, method: "BTREE", isOnline: true,
+                                                              options: ["INVISIBLE": ""], comment: "it's"), on: Self.orders)
+            == ["CREATE UNIQUE INDEX `idx` ON `shop`.`orders` (`name`(10) DESC, (lower(`email`)), `price`) USING BTREE COMMENT 'it''s' INVISIBLE ALGORITHM = INPLACE LOCK = NONE"])
+        #expect(Self.dialect.createIndex(RelationalIndexDraft(name: "ft", keys: [RelationalIndexKey(column: "body")], method: "FULLTEXT", isOnline: true,
+                                                              options: ["WITH PARSER": "ngram"]), on: Self.orders)
+            == ["CREATE FULLTEXT INDEX `ft` ON `shop`.`orders` (`body`) WITH PARSER ngram ALGORITHM = INPLACE LOCK = SHARED"])
+        #expect(MySQLDDLStatements.isPrefixPart("`a``b`(5)") && MySQLDDLStatements.isPrefixPart("body(100)") && !MySQLDDLStatements.isPrefixPart("abs(price)"))
+    }
+
+    @Test("What MySQL indexes can’t do fails with a SIGNAL that says so, cut to MySQL’s 128 characters: catches a filtered index made without its filter")
+    func indexRefusals() {
+        let filtered = Self.dialect.createIndex(RelationalIndexDraft(name: "f", keys: [RelationalIndexKey(column: "a")], predicate: "a > 0"), on: Self.orders)
+        #expect(filtered == ["SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'MySQL indexes can’t have a WHERE condition, so the index “f” wasn’t made.'"])
+        let included = Self.dialect.createIndex(RelationalIndexDraft(name: "i", keys: [RelationalIndexKey(column: "a")], includedColumns: ["b"]), on: Self.orders)
+        #expect(included.first?.contains("can’t include columns that aren’t keys") == true)
+        let long = MySQLDDLStatements.refusal(String(repeating: "x", count: 200))
+        #expect(long.hasSuffix(String(repeating: "x", count: 127) + "…'"))
+    }
+
+    // MARK: Constraints
+
+    @Test("Constraints are added with ALTER TABLE: keys, foreign keys with their actions across databases, checks, defaults, and an unchecked foreign key with checks off: catches a default added as a named constraint MySQL doesn’t have")
+    func constraints() {
+        let other = RelationalObjectRef(database: "crm", schema: "", name: "customers")
+        #expect(Self.dialect.addConstraint(RelationalConstraintDraft(kind: .primaryKey, columns: ["id"]), to: Self.orders)
+            == ["ALTER TABLE `shop`.`orders` ADD PRIMARY KEY (`id`)"])
+        #expect(Self.dialect.addConstraint(RelationalConstraintDraft(name: "uq", kind: .unique, columns: ["a", "b"]), to: Self.orders)
+            == ["ALTER TABLE `shop`.`orders` ADD CONSTRAINT `uq` UNIQUE KEY `uq` (`a`, `b`)"])
+        #expect(Self.dialect.addConstraint(RelationalConstraintDraft(name: "fk", kind: .foreignKey, columns: ["customer_id"],
+                                                                     foreignKey: RelationalForeignKeyTarget(table: other, columns: ["id"]), onUpdate: .cascade,
+                                                                     onDelete: .setNull), to: Self.orders)
+            == ["ALTER TABLE `shop`.`orders` ADD CONSTRAINT `fk` FOREIGN KEY (`customer_id`) REFERENCES `crm`.`customers` (`id`) ON DELETE SET NULL ON UPDATE CASCADE"])
+        #expect(Self.dialect.addConstraint(RelationalConstraintDraft(name: "chk", kind: .check, expression: "price >= 0"), to: Self.orders)
+            == ["ALTER TABLE `shop`.`orders` ADD CONSTRAINT `chk` CHECK (price >= 0)"])
+        #expect(Self.dialect.addConstraint(RelationalConstraintDraft(kind: .default, columns: ["a"], expression: "uuid()"), to: Self.orders)
+            == ["ALTER TABLE `shop`.`orders` ALTER COLUMN `a` SET DEFAULT (uuid())"])
+        let unchecked = Self.dialect.addConstraint(RelationalConstraintDraft(name: "fk", kind: .foreignKey, columns: ["a"],
+                                                                             foreignKey: RelationalForeignKeyTarget(table: other, columns: ["id"]),
+                                                                             checksExistingRows: false), to: Self.orders)
+        #expect(unchecked.first == "SET FOREIGN_KEY_CHECKS = 0" && unchecked.last == "SET FOREIGN_KEY_CHECKS = 1" && unchecked.count == 3)
+        #expect(Self.dialect.addConstraint(RelationalConstraintDraft(kind: .exclusion, columns: ["a"]), to: Self.orders).first?.hasPrefix("SIGNAL") == true)
+        #expect(Self.dialect.addConstraint(RelationalConstraintDraft(kind: .unique, columns: ["a"], isDeferrable: true), to: Self.orders).first?
+            .contains("can’t be deferred") == true)
+    }
+
+    // MARK: Drops, renames, truncation, comments and databases
+
+    @Test("Drops name each kind as MySQL does, and what it lacks fails with a sentence: catches DROP INDEX PRIMARY, or a drop that ignores the constraint’s kind")
+    func drops() {
+        let routine = RelationalRoutine(database: "shop", schema: "", name: "f", routineID: "FUNCTION", kind: .function)
+        #expect(Self.dialect.drop(.object(Self.orders, .table), cascade: true) == ["DROP TABLE `shop`.`orders`"])
+        #expect(Self.dialect.drop(.object(Self.orders, .view), cascade: false) == ["DROP VIEW `shop`.`orders`"])
+        #expect(Self.dialect.drop(.routine(routine), cascade: false) == ["DROP FUNCTION `shop`.`f`"])
+        #expect(Self.dialect.drop(.index(Self.orders, "PRIMARY"), cascade: false) == ["ALTER TABLE `shop`.`orders` DROP PRIMARY KEY"])
+        #expect(Self.dialect.drop(.index(Self.orders, "idx"), cascade: false) == ["DROP INDEX `idx` ON `shop`.`orders`"])
+        #expect(Self.dialect.drop(.constraint(Self.orders, "fk"), cascade: false) == ["ALTER TABLE `shop`.`orders` DROP CONSTRAINT `fk`"])
+        #expect(MySQLDialect(server: MySQLCatalogFake.server("8.0.18")).drop(.constraint(Self.orders, "fk"), cascade: false)
+            == ["ALTER TABLE `shop`.`orders` DROP FOREIGN KEY `fk`"])
+        #expect(Self.dialect.drop(.trigger(Self.orders, "trg"), cascade: false) == ["DROP TRIGGER `shop`.`trg`"])
+        #expect(Self.dialect.drop(.database("shop"), cascade: false) == ["DROP DATABASE `shop`"])
+        #expect(Self.dialect.drop(.other(kind: "event", database: "shop", schema: nil, name: "e", parent: nil), cascade: false) == ["DROP EVENT `shop`.`e`"])
+        #expect(Self.dialect.drop(.other(kind: "foreignKey", database: "shop", schema: nil, name: "fk", parent: Self.orders), cascade: false)
+            == ["ALTER TABLE `shop`.`orders` DROP FOREIGN KEY `fk`"])
+        #expect(Self.dialect.drop(.other(kind: "checkConstraint", database: "shop", schema: nil, name: "c", parent: Self.orders), cascade: false)
+            == ["ALTER TABLE `shop`.`orders` DROP CHECK `c`"])
+        #expect(Self.dialect.drop(.other(kind: "role", database: nil, schema: nil, name: "`r`@`%`", parent: nil), cascade: false) == ["DROP ROLE `r`@`%`"])
+        #expect(Self.dialect.drop(.schema(database: "shop", name: "dbo"), cascade: false).first?.hasPrefix("SIGNAL") == true)
+        #expect(Self.dialect.drop(.object(Self.orders, .sequence), cascade: false).first?.hasPrefix("SIGNAL") == true)
+    }
+
+    @Test("Renames, truncation, comments and databases use MySQL’s statements, and a column comment points to the structure tab: catches COMMENT ON, which MySQL doesn’t have")
+    func others() {
+        #expect(Self.dialect.rename(Self.orders, kind: .view, to: "v2") == ["RENAME TABLE `shop`.`orders` TO `shop`.`v2`"])
+        #expect(Self.dialect.rename(Self.orders, kind: .sequence, to: "s").first?.hasPrefix("SIGNAL") == true)
+        #expect(Self.dialect.truncate([Self.orders], options: ["CASCADE"]) == ["TRUNCATE TABLE `shop`.`orders`"])
+        #expect(Self.dialect.setComment("it's", on: .object(Self.orders, .table)) == ["ALTER TABLE `shop`.`orders` COMMENT = 'it''s'"])
+        let routine = RelationalRoutine(database: "shop", schema: "", name: "p", routineID: "PROCEDURE", kind: .procedure)
+        #expect(Self.dialect.setComment("", on: .routine(routine)) == ["ALTER PROCEDURE `shop`.`p` COMMENT ''"])
+        #expect(Self.dialect.setComment("x", on: .other(kind: "event", database: "shop", schema: nil, name: "e", parent: nil))
+            == ["ALTER EVENT `shop`.`e` COMMENT 'x'"])
+        #expect(Self.dialect.setComment("x", on: .other(kind: "column", database: "shop", schema: nil, name: "c", parent: Self.orders)).first?
+            .contains("change it in the table’s structure") == true)
+        #expect(Self.dialect.createDatabase("shop", options: ["CHARSET": "utf8mb4", "COLLATE": "utf8mb4_bin", "ENCRYPTION": "n"])
+            == ["CREATE DATABASE `shop` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin ENCRYPTION 'N'"])
+        #expect(Self.dialect.createSchema("crm", owner: "jane") == ["CREATE DATABASE `crm`"])
+        let options = Self.dialect.ddlOptions
+        #expect(options.maxIdentifierLength == 64 && !options.dropsCascade && options.indexMethods.first == "BTREE" && options.columnTypes.contains("json"))
+    }
+}
