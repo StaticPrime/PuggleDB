@@ -1,0 +1,215 @@
+import Foundation
+import Security
+
+/// Accounts: users and roles with their sign-in, password rules, limits and roles; the server’s account-wide settings;
+/// privileges at every level, as grants and as SHOW GRANTS writes them; and the statements that create, change, lock and
+/// drop accounts and grant and revoke privileges and roles. Reads run on the session’s pooled connections and need
+/// SELECT on the `mysql` system schema, which Amazon Aurora’s master user has; every change comes back as a
+/// `MySQLAdminChange` to show and then apply.
+///
+/// On Amazon Aurora the platform’s own accounts and roles (`rdsadmin`, `rds_superuser_role`…) are flagged
+/// (`MySQLAccount.reservation`) and offered no changes, and the master user can grant only the privileges
+/// `rds_superuser_role` has (`grantProblems` says which it can’t). IAM users are made with
+/// `IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'`.
+public enum MySQLAccounts {
+    typealias Admin = MySQLAdmin
+    typealias Statements = MySQLAccountStatements
+
+    // MARK: Accounts
+
+    /// Every user and role, in name order, with how it signs in, its password rules and status, limits, TLS
+    /// requirement, comment, roles, default roles and (for roles) members. Never reads a password or its hash.
+    public static func accounts(session: any MySQLSession) async throws -> [MySQLAccount] {
+        let server = session.server
+        let refusal = Admin.refusal("Reading accounts", needs: "SELECT on the mysql system schema")
+        let rows = try await Admin.rows(Statements.accountsQuery(server: server), session: session, refusal: refusal)
+        let edges = try await Admin.rows(Statements.roleEdgesQuery, session: session, refusal: refusal)
+        let defaults = try await Admin.rows(Statements.defaultRolesQuery, session: session, refusal: refusal)
+        return Statements.assemble(rows.map { Statements.account(from: $0, server: server) }, edges: edges, defaults: defaults)
+    }
+
+    /// The users (accounts that aren’t roles), for the explorer’s Users folder.
+    public static func users(session: any MySQLSession) async throws -> [MySQLAccount] {
+        try await accounts(session: session).filter { !$0.isRole }
+    }
+
+    /// The roles, for the explorer’s Roles folder.
+    public static func roles(session: any MySQLSession) async throws -> [MySQLAccount] {
+        try await accounts(session: session).filter(\.isRole)
+    }
+
+    /// The server’s account-wide settings: password expiry, history and reuse, mandatory roles, the default plug-in,
+    /// `partial_revokes`, and the password validation component’s minimum length when it’s installed.
+    public static func settings(session: any MySQLSession) async throws -> MySQLAccountSettings {
+        let row = try await Admin.rows(Statements.settingsQuery(server: session.server), session: session).first
+        let validation = (try? await Admin.rows(Statements.passwordValidationQuery, session: session)) ?? []
+        return Statements.settings(from: row, validation: validation)
+    }
+
+    /// Whether an account belongs to MySQL or (on Amazon Aurora) to Aurora; nil for accounts people made.
+    public static func reservation(of name: MySQLAccountName, server: MySQLServerInfo) -> MySQLAccountReservation? {
+        MySQLPrivileges.reservation(of: name, server: server)
+    }
+
+    /// The plug-ins a new user can sign in with on this server, the server’s default first: caching_sha2_password and
+    /// mysql_native_password, and on Amazon Aurora IAM database authentication.
+    public static func authenticationChoices(server: MySQLServerInfo, settings: MySQLAccountSettings? = nil) -> [MySQLAuthenticationPlugin] {
+        let preferred = settings?.defaultPlugin ?? (server.isAurora && server.auroraMajorVersion == 3 ? .native : .cachingSHA2)
+        var choices: [MySQLAuthenticationPlugin] = [.cachingSHA2, .native]
+        if let index = choices.firstIndex(of: preferred), index > 0 { choices.swapAt(0, index) }
+        if server.isAurora { choices.append(.awsIAM) }
+        return choices
+    }
+
+    /// What’s wrong with an account draft, each in a sentence (empty when nothing is): a missing name or password,
+    /// values out of range, options the server’s version doesn’t have, IAM sign-in off Aurora, default roles that
+    /// aren’t granted, and accounts that belong to MySQL or Aurora. `existing` is the account being changed, nil for a
+    /// new one.
+    public static func problems(_ draft: MySQLAccountDraft, existing: MySQLAccount? = nil, server: MySQLServerInfo) -> [String] {
+        Statements.problems(draft, existing: existing, server: server)
+    }
+
+    /// CREATE USER with every option the draft sets (or CREATE ROLE), then GRANT for its roles, SET DEFAULT ROLE, and
+    /// PASSWORD EXPIRE when asked. The password is one of the change’s secrets.
+    public static func create(_ draft: MySQLAccountDraft, server: MySQLServerInfo) -> MySQLAdminChange {
+        Statements.create(draft, server: server)
+    }
+
+    /// The statements that take an account to the draft: RENAME USER, one ALTER USER with each changed option, DISCARD
+    /// OLD PASSWORD, role grants and revokes, SET DEFAULT ROLE, and PASSWORD EXPIRE. Empty when nothing changed.
+    public static func alter(_ account: MySQLAccount, to draft: MySQLAccountDraft, server: MySQLServerInfo) -> MySQLAdminChange {
+        Statements.alter(account, to: draft, server: server)
+    }
+
+    /// DROP USER (DROP ROLE for a role). Its privileges go with it; objects it made stay, and the note says what happens
+    /// to those it’s the DEFINER of.
+    public static func drop(_ account: MySQLAccount) -> MySQLAdminChange {
+        Statements.drop(account)
+    }
+
+    /// `ALTER USER … ACCOUNT LOCK`: no one can sign in as the account until it’s unlocked.
+    public static func lock(_ name: MySQLAccountName, server: MySQLServerInfo) -> MySQLAdminChange {
+        Statements.lock(name, locked: true, server: server)
+    }
+
+    /// `ALTER USER … ACCOUNT UNLOCK`, which also ends a lock that failed sign-ins started.
+    public static func unlock(_ name: MySQLAccountName, server: MySQLServerInfo) -> MySQLAdminChange {
+        Statements.lock(name, locked: false, server: server)
+    }
+
+    /// `ALTER USER … PASSWORD EXPIRE`: the next sign-in must change the password.
+    public static func expirePassword(_ name: MySQLAccountName, server: MySQLServerInfo) -> MySQLAdminChange {
+        Statements.expirePassword(name, server: server)
+    }
+
+    /// A strong random password made on this Mac (never by the server, so it isn’t in any log): letters, digits and
+    /// a few punctuation marks that need no quoting anywhere, `length` characters (at least 12).
+    public static func generatePassword(length: Int = 24) -> String {
+        let alphabet = Array("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_.!@#%^*+=")
+        let count = max(length, 12)
+        var bytes = [UInt8](repeating: 0, count: count * 2)
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
+            for index in bytes.indices { bytes[index] = UInt8.random(in: 0...255) }
+        }
+        // Rejection sampling keeps every character equally likely.
+        let limit = 256 - 256 % alphabet.count
+        var password = ""
+        var index = 0
+        while password.count < count {
+            if index >= bytes.count {
+                bytes = (0..<count).map { _ in UInt8.random(in: 0...255) }
+                index = 0
+            }
+            let byte = Int(bytes[index])
+            index += 1
+            if byte < limit { password.append(alphabet[byte % alphabet.count]) }
+        }
+        return password
+    }
+
+    // MARK: Privileges
+
+    /// An account’s own privileges at every level, from the privilege tables (`mysql.user`, `global_grants`, `db`,
+    /// `tables_priv`, `columns_priv`, `procs_priv`), without those its roles bring: server, then databases, tables,
+    /// columns and routines. `effectiveGrants` folds roles in.
+    public static func grants(for account: MySQLAccountName, session: any MySQLSession) async throws -> [MySQLGrant] {
+        try await readGrants(.account(account), session: session)
+    }
+
+    /// Who has privileges exactly at one level: a database’s grants (not its tables’), a table’s with its columns’, a
+    /// column’s, or a routine’s.
+    public static func grants(on level: MySQLPrivilegeLevel, session: any MySQLSession) async throws -> [MySQLGrant] {
+        try await readGrants(.level(level), session: session)
+    }
+
+    /// Every account’s privileges at every level.
+    public static func allGrants(session: any MySQLSession) async throws -> [MySQLGrant] {
+        try await readGrants(.all, session: session)
+    }
+
+    /// The statements SHOW GRANTS writes for an account, with `roles` folded in (`USING`), exactly as the server writes
+    /// them: what an account can do, for reading or copying.
+    public static func showGrants(for account: MySQLAccountName, using roles: [MySQLAccountName] = [], session: any MySQLSession) async throws -> [String] {
+        let rows = try await Admin.results(Statements.showGrantsStatement(for: account, using: roles), session: session,
+                                           refusal: Admin.refusal("Reading another account’s grants", needs: "SELECT on the mysql system schema"))
+        return rows.last(where: \.hasResultSet)?.rows.compactMap { $0.first ?? nil } ?? []
+    }
+
+    /// What an account can do with its roles turned on: SHOW GRANTS … USING its roles (all of them unless `roles`
+    /// says), read into grants.
+    public static func effectiveGrants(for account: MySQLAccount, roles: [MySQLAccountName]? = nil, session: any MySQLSession) async throws -> MySQLParsedGrants {
+        parseGrants(try await showGrants(for: account.name, using: roles ?? account.roles.map(\.role), session: session))
+    }
+
+    /// Reads SHOW GRANTS’ statements into grants (as the privilege tables give them), role grants, PROXY grants and
+    /// partial revokes; statements it can’t read are kept in `unread`. `ALL PRIVILEGES` is spelled out as the level’s
+    /// privileges.
+    public static func parseGrants(_ statements: [String]) -> MySQLParsedGrants {
+        Statements.parse(statements)
+    }
+
+    /// The dynamic privileges this server has (`SHOW PRIVILEGES`), with what each allows, in name order. Pass their
+    /// names to `MySQLPrivileges.privileges(for:dynamic:)` for the server level’s list.
+    public static func dynamicPrivileges(session: any MySQLSession) async throws -> [MySQLDynamicPrivilege] {
+        let rows = try await Admin.rows("SHOW PRIVILEGES", session: session)
+        return rows.compactMap { row -> MySQLDynamicPrivilege? in
+            let name = row.string("Privilege").uppercased()
+            guard MySQLPrivileges.isDynamic(name), name.contains("_") else { return nil }
+            return MySQLDynamicPrivilege(name: name, summary: row.string("Comment"))
+        }.sorted { $0.name < $1.name }
+    }
+
+    /// What’s wrong with a change of an account’s grants, each in a sentence: privileges at a level they don’t apply to
+    /// (`PROCESS` on a database), and on Amazon Aurora, privileges the master user can’t grant.
+    public static func grantProblems(for grantee: MySQLAccountName, from old: [MySQLGrant], to new: [MySQLGrant], server: MySQLServerInfo) -> [String] {
+        Statements.grantProblems(for: grantee, from: old, to: new, server: server)
+    }
+
+    /// GRANT and REVOKE statements that take an account’s privileges from `old` to `new`: REVOKEs first (privileges,
+    /// then grant options), then GRANTs, level by level, with a column’s privileges together per table. Privileges the
+    /// account keeps aren’t touched. Both lists may hold other accounts’ grants, which are ignored.
+    public static func grantChanges(for grantee: MySQLAccountName, from old: [MySQLGrant], to new: [MySQLGrant], server: MySQLServerInfo) -> MySQLAdminChange {
+        Statements.grantChanges(for: grantee, from: old, to: new, server: server)
+    }
+
+    /// GRANT and REVOKE statements for roles alone: those taken away (or losing the admin option), those added, and
+    /// SET DEFAULT ROLE when the defaults changed.
+    public static func roleChanges(for account: MySQLAccountName, from old: [MySQLRoleGrant], to new: [MySQLRoleGrant],
+                                   defaultRoles oldDefaults: [MySQLAccountName] = [], to newDefaults: [MySQLAccountName] = [], isRole: Bool = false,
+                                   server: MySQLServerInfo) -> MySQLAdminChange {
+        MySQLAdminChange(statements: Statements.roleStatements(for: account, from: old, to: new, defaults: oldDefaults, to: newDefaults, isRole: isRole),
+                         privilegeAdvice: Statements.accountAdvice(server))
+    }
+
+    // MARK: Reading
+
+    private static func readGrants(_ filter: Statements.GrantFilter, session: any MySQLSession) async throws -> [MySQLGrant] {
+        let refusal = Admin.refusal("Reading privileges", needs: "SELECT on the mysql system schema")
+        var grants: [MySQLGrant] = []
+        for (source, sql) in Statements.grantQueries(filter, server: session.server) {
+            let rows = try await Admin.rows(sql, session: session, refusal: refusal)
+            grants += Statements.grants(from: rows, source: source)
+        }
+        return grants
+    }
+}
