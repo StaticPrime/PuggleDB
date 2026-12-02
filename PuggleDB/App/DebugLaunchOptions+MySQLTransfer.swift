@@ -45,9 +45,9 @@ extension DebugLaunchOptions {
             RelationalPasteTablesSheet.show(RelationalTableClipboard(connection: connection, tables: [object, orders]), into: connection, database: database,
                                             schema: nil, over: window)
         case "dump":
-            MySQLDumpSheet.show(scope: .database(database), connection: connection, over: window)
+            MySQLDatabaseDumpSheet.show(scope: .database(database), connection: connection, over: window)
         case "dump-tables":
-            MySQLDumpSheet.show(scope: .objects([object, orders]), connection: connection, over: window)
+            MySQLDatabaseDumpSheet.show(scope: .objects([object, orders]), connection: connection, over: window)
         case "run", "run-results":
             let file = folder.appendingPathComponent("nightly-checks.sql")
             try? Data("SELECT COUNT(*) FROM \(object.name);\nDELIMITER //\nSELECT 1 //\nDELIMITER ;\nSELECT * FROM puggledb_t_missing;\nSELECT 2;\n".utf8)
@@ -85,7 +85,7 @@ extension DebugLaunchOptions {
         case "task-copy": .relationalCopy(RelationalCopyTask(sourceConnectionID: id, targetConnectionID: id, sources: [object],
                                                              targetDatabase: "analytics", targetSchema: ""))
         default: .relationalDump(RelationalDumpTask(connectionID: id, scope: .schemas(database: object.database, [object.database, "analytics"]),
-                                                    options: MySQLDumpState.taskOptions(MySQLDatabaseDumpOptions(dropsExisting: true)), destination: output,
+                                                    options: MySQLDatabaseDumpState.taskOptions(MySQLDatabaseDumpOptions(dropsExisting: true)), destination: output,
                                                     datesFileNames: true))
         }
         guard let state = RelationalTaskEditorState(task: TaskDefinition(name: "Nightly \(object.name)", job: job), model: app.tasks) else { return }

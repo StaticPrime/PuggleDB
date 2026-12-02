@@ -40,7 +40,7 @@ extension SelfTest {
 
         var dumpOptions = MySQLDatabaseDumpOptions(data: .none, dropsExisting: true, createsDatabase: true, includesTriggers: false, keepsDefiners: true,
                                                    rowsPerInsert: 500)
-        let kept = MySQLDatabaseDumpOptions(MySQLDumpState.taskOptions(dumpOptions))
+        let kept = MySQLDatabaseDumpOptions(MySQLDatabaseDumpState.taskOptions(dumpOptions))
         dumpOptions.maxStatementBytes = kept.maxStatementBytes
         check("mysql transfer: a MySQL dump saved as a task keeps its rows and definitions, drops, CREATE DATABASE and USE, triggers, definers and rows per INSERT",
               kept == dumpOptions, "\(kept)")
@@ -203,7 +203,7 @@ private struct MySQLTransferLiveChecks {
               "\(String(describing: controller.importPlace)) \(String(describing: controller.dumpPlace?.items))")
         controller.dumpToSQLFile(nil)
         let opened = await SelfTest.transferSheetTitle(on: window) == "Dump to SQL File"
-        let isMySQLs = window.attachedSheet?.contentViewController.map { String(describing: type(of: $0)) }?.contains("MySQLDumpView") == true
+        let isMySQLs = window.attachedSheet?.contentViewController.map { String(describing: type(of: $0)) }?.contains("MySQLDatabaseDumpView") == true
         check("Dump to SQL File… opens MySQL's own dump sheet", opened && isMySQLs,
               window.attachedSheet?.contentViewController.map { String(describing: type(of: $0)) } ?? "no sheet")
         await SelfTest.endTransferSheets(on: window)
@@ -294,7 +294,7 @@ private struct MySQLTransferLiveChecks {
     /// Dumps the scratch database with MySQL's sheet; returns the file.
     private func checkDump(window: NSWindow, folder: URL, pets: RelationalObjectRef) async -> URL {
         let file = folder.appendingPathComponent("dump.sql")
-        guard let dump = MySQLDumpSheet.show(scope: .database(database), connection: connection, over: window) else {
+        guard let dump = MySQLDatabaseDumpSheet.show(scope: .database(database), connection: connection, over: window) else {
             check("MySQL's dump sheet opens", false)
             return file
         }
@@ -318,7 +318,7 @@ private struct MySQLTransferLiveChecks {
                   && !script.contains("DEFINER="), "\(report?.documents ?? -1) objects: \(String(script.prefix(160)))")
         await SelfTest.endTransferSheets(on: window)
 
-        if let tables = MySQLDumpSheet.show(scope: .objects([pets]), connection: connection, over: window) {
+        if let tables = MySQLDatabaseDumpSheet.show(scope: .objects([pets]), connection: connection, over: window) {
             tables.includesRows = false
             let only = folder.appendingPathComponent("pets definitions.sql")
             let tableReport = await SelfTest.finishTransfer(tables.start(to: only), seconds: 60)

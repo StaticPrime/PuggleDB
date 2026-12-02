@@ -14,7 +14,7 @@ extension RelationalTransferChoices {
         transactionNote: "MySQL commits each structure change (CREATE, ALTER, DROP) as it runs, with what came before it, so only rows changed after the last one are taken back. The transaction starts again after each.",
         copyNote: "Each table is made from its own definition (SHOW CREATE TABLE), with its keys, AUTO_INCREMENT and indexes; foreign keys are added after every table’s rows, between the tables pasted. A view is pasted as a table of its rows, and triggers aren’t copied.",
         identityName: "AUTO_INCREMENT",
-        dumpTaskOptions: { options in AnyView(MySQLDumpTaskOptions(options: options)) })
+        dumpTaskOptions: { options in AnyView(MySQLDatabaseDumpTaskOptions(options: options)) })
 }
 
 /// MySQL's own lists for Generate Scripts: every object its scripting can include from a database (tables, functions,
@@ -52,7 +52,7 @@ struct MySQLGenerateScriptsSource: RelationalGenerateScriptsSource {
 
 /// The Tasks window's options for a MySQL dump task: what the shared dump task keeps of MySQL's dump (drops, CREATE
 /// DATABASE and USE, triggers, definers). Views, functions, procedures and events always come along.
-struct MySQLDumpTaskOptions: View {
+struct MySQLDatabaseDumpTaskOptions: View {
     @Binding var options: RelationalScriptOptions
 
     var body: some View {

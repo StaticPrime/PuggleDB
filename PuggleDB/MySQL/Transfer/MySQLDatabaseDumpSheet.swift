@@ -11,13 +11,13 @@ import UniformTypeIdentifiers
 /// server. Saved as a task it runs as the shared dump task, which keeps every option but leaving out views, functions,
 /// procedures or events.
 @MainActor
-enum MySQLDumpSheet {
+enum MySQLDatabaseDumpSheet {
     @discardableResult
-    static func show(scope: RelationalDumpScope, connection: RelationalOpenConnection, over window: NSWindow?) -> MySQLDumpState? {
+    static func show(scope: RelationalDumpScope, connection: RelationalOpenConnection, over window: NSWindow?) -> MySQLDatabaseDumpState? {
         guard let session = connection.session, let app = connection.workspace?.app else { return nil }
         let closer = SheetCloser()
-        let state = MySQLDumpState(scope: scope, connection: connection, session: session, app: app, closer: closer)
-        RelationalTransferSheet.present("Dump to SQL File", size: nil, over: window, closer: closer, content: MySQLDumpView(state: state))
+        let state = MySQLDatabaseDumpState(scope: scope, connection: connection, session: session, app: app, closer: closer)
+        RelationalTransferSheet.present("Dump to SQL File", size: nil, over: window, closer: closer, content: MySQLDatabaseDumpView(state: state))
         return state
     }
 }
@@ -25,7 +25,7 @@ enum MySQLDumpSheet {
 /// What the MySQL dump sheet is set to.
 @MainActor
 @Observable
-final class MySQLDumpState {
+final class MySQLDatabaseDumpState {
     enum ScopeKind: Hashable {
         case database, databases, tables
     }
@@ -221,8 +221,8 @@ final class MySQLDumpState {
     }
 }
 
-private struct MySQLDumpView: View {
-    @Bindable var state: MySQLDumpState
+private struct MySQLDatabaseDumpView: View {
+    @Bindable var state: MySQLDatabaseDumpState
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -257,11 +257,11 @@ private struct MySQLDumpView: View {
         VStack(alignment: .leading, spacing: 8) {
             SectionTitle("What")
             Picker("What", selection: $state.scopeKind) {
-                Text("A database").tag(MySQLDumpState.ScopeKind.database)
-                Text("Several databases").tag(MySQLDumpState.ScopeKind.databases)
+                Text("A database").tag(MySQLDatabaseDumpState.ScopeKind.database)
+                Text("Several databases").tag(MySQLDatabaseDumpState.ScopeKind.databases)
                 if !state.tables.isEmpty {
                     Text(state.tables.count == 1 ? "The table “\(state.tables[0].name)”" : "These \(state.tables.count.formatted()) tables")
-                        .tag(MySQLDumpState.ScopeKind.tables)
+                        .tag(MySQLDatabaseDumpState.ScopeKind.tables)
                 }
             }
             .labelsHidden()
