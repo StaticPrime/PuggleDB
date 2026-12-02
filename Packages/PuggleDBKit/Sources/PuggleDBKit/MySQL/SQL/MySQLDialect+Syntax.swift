@@ -136,3 +136,17 @@ extension MySQLDialect {
         MySQLCompleter(script: text, cursor: cursor, catalog: catalog, mode: syntaxMode, isAurora: server?.isAurora == true).completions()
     }
 }
+
+// MARK: Long scripts
+
+/// A long script read a piece at a time (Run SQL File, a restore) splits as it does whole: each piece starts with the
+/// delimiter in effect where it starts, so a `DELIMITER //` region cut between two reads keeps its delimiter.
+extension MySQLDialect: RelationalResumableBatches {
+    /// The statements of `script`, which starts with `state` as its delimiter (nil for `;`), each with the delimiter in
+    /// effect where it starts.
+    func batches(in script: String, startingIn state: String?) throws -> [(batch: RelationalBatch, state: String?)] {
+        var options = scriptOptions
+        if let state { options.delimiter = state }
+        return try MySQLScript(script, options: options).statements.map { ($0.relational, $0.delimiter) }
+    }
+}
