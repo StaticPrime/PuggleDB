@@ -228,7 +228,7 @@ enum MySQLSyntaxText {
     /// what PuggleDB adds after the filter), a client command, or a word that would start a statement of its own or
     /// bring in another query.
     static func clauseProblem(in text: String, mode: MySQLSyntaxMode) -> (message: String, range: NSRange)? {
-        let split = MySQLSplit(text, mode: mode)
+        let split = MySQLSplit(text, mode: mode, clientCommands: false)
         let source = split.source
         var problems: [(String, NSRange)] = []
         for token in source.tokens {

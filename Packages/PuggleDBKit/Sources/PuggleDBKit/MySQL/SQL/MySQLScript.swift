@@ -19,9 +19,8 @@ import Foundation
 ///   the statements after it; what follows `x` on its line is ignored, except a comment. A missing delimiter, or one
 ///   that holds a backslash, is a mistake.
 /// - `\G` and `\g` end the statement they follow.
-/// - The other backslash commands (`\.`, `\!`, `\c`, `\q`…), and `source`, `system`, `connect`, `quit`, `exit` and
-///   the client’s other named commands first on their line at the start of a statement, are refused: PuggleDB doesn’t
-///   run them.
+/// - The other backslash commands (`\.`, `\!`, `\c`, `\q`…), and `source file`, `system command`, `connect`, `quit`
+///   and `exit` first on their line at the start of a statement, are refused: PuggleDB doesn’t run them.
 ///
 /// Statements that hold only white space and comments are left out. A statement’s text never holds its delimiter.
 public struct MySQLScript: Hashable, Sendable {
@@ -193,14 +192,15 @@ struct MySQLSplit: Sendable {
     /// The delimiter in effect at the end.
     let finalDelimiter: String
 
-    /// Splits `text`, which starts with `delimiter` in effect.
-    init(_ text: String, mode: MySQLSyntaxMode = MySQLSyntaxMode(), delimiter: String = ";") {
-        self.init(units: Array(text.utf16), mode: mode, delimiter: delimiter)
+    /// Splits `text`, which starts with `delimiter` in effect. Without `clientCommands` (for a fragment of a statement,
+    /// such as a filter) `DELIMITER` and the client’s named commands are read as SQL.
+    init(_ text: String, mode: MySQLSyntaxMode = MySQLSyntaxMode(), delimiter: String = ";", clientCommands: Bool = true) {
+        self.init(units: Array(text.utf16), mode: mode, delimiter: delimiter, clientCommands: clientCommands)
     }
 
     /// Splits UTF-16 text, which starts with `delimiter` in effect.
-    init(units: [UInt16], mode: MySQLSyntaxMode = MySQLSyntaxMode(), delimiter: String = ";") {
-        var splitter = MySQLSplitter(units: units, mode: mode, delimiter: delimiter)
+    init(units: [UInt16], mode: MySQLSyntaxMode = MySQLSyntaxMode(), delimiter: String = ";", clientCommands: Bool = true) {
+        var splitter = MySQLSplitter(units: units, mode: mode, delimiter: delimiter, clientCommands: clientCommands)
         splitter.run()
         source = MySQLSource(units: units, tokens: splitter.tokens, mode: mode)
         statements = splitter.statements
@@ -287,8 +287,8 @@ struct MySQLSplitter {
 
     private var pending: Pending?
 
-    init(units: [UInt16], mode: MySQLSyntaxMode, delimiter: String) {
-        lexer = MySQLLexer(units, mode: mode, delimiter: delimiter)
+    init(units: [UInt16], mode: MySQLSyntaxMode, delimiter: String, clientCommands: Bool = true) {
+        lexer = MySQLLexer(units, mode: mode, delimiter: delimiter, clientCommands: clientCommands)
         tokens.reserveCapacity(units.count / 4)
     }
 
@@ -304,7 +304,8 @@ struct MySQLSplitter {
                 if command.name == "delimiter" {
                     setDelimiter(command.argument, range: command.token.range)
                 } else {
-                    problems.append(Self.unrunCommand(command.name, range: command.token.range))
+                    let line = String(decoding: lexer.units[command.token.range.location..<command.token.end], as: UTF16.self)
+                    problems.append(Self.unrunCommand(String(line.prefix { !$0.isWhitespace && $0 != ";" }), range: command.token.range))
                 }
                 continue
             }

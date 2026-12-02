@@ -389,7 +389,8 @@ struct MySQLSafetyChecker {
                 continue
             }
             guard let word = list.word(position), MySQLVocabulary.keywords.contains(word), !list.isMark(position + 1, "."),
-                  !["on", "to", "from", "for", "as", "with", "where", "into", "set", "local", "low_priority", "concurrent"].contains(word) else { break }
+                  !["on", "to", "from", "for", "as", "with", "where", "into", "set", "local", "low_priority", "concurrent", "before", "after", "like",
+                    "using", "values", "select"].contains(word) else { break }
             words.append(word.uppercased())
             position += 1
         }

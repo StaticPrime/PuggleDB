@@ -230,11 +230,15 @@ struct MySQLLexer {
     private var previous: MySQLToken?
     /// The last such token’s word, in lower case.
     private var previousWord: String?
+    /// Whether to look for `DELIMITER` and the client’s named commands where a statement starts (in a script), or not (in a
+    /// fragment of a statement, such as a filter).
+    let clientCommands: Bool
 
     /// A lexer for `units`, starting with `delimiter` in effect.
-    init(_ units: [UInt16], mode: MySQLSyntaxMode, delimiter: String = ";") {
+    init(_ units: [UInt16], mode: MySQLSyntaxMode, delimiter: String = ";", clientCommands: Bool = true) {
         self.units = units
         self.mode = mode
+        self.clientCommands = clientCommands
         setDelimiter(delimiter)
     }
 
@@ -278,24 +282,31 @@ struct MySQLLexer {
     // MARK: Client commands
 
     /// The client command a line holds at `index`, the start of a statement: `DELIMITER x` (anywhere a statement may
-    /// start), or one of the commands PuggleDB doesn’t run (`source`, `system`, `connect`, `quit`, `exit`, `ego`, `go`,
-    /// `charset`, `warnings`, `nowarning`, `tee`, `notee`, `pager`, `nopager`, `prompt`, `rehash`, `status`, `print`,
-    /// `clear`, `edit`, `resetconnection`, `query_attributes`), only first on its line. Returns its directive token, the
-    /// command’s name in lower case and its argument (for DELIMITER, the new delimiter, or nil when it’s missing), and
-    /// moves past it; nil (nothing read) when there’s no command here. What follows a command on its line is the
-    /// command’s, except a comment.
+    /// start), or, first on its line, one of the commands PuggleDB doesn’t run: `source file` and `system command` (with
+    /// an argument that doesn’t read as SQL), `connect`, and `quit` or `exit` alone on their line. Returns its directive
+    /// token, the command’s name in lower case and its argument (for DELIMITER, the new delimiter, or nil when it’s
+    /// missing), and moves past it; nil (nothing read) when there’s no command here, or when the lexer doesn’t look for
+    /// client commands. What follows a command on its line is the command’s, except a comment.
+    ///
+    /// A word that only looks like a command stays SQL: `delimiter = ','` and `source IS NULL` aren’t commands, since a
+    /// delimiter never starts with `=`, `(`, `,` or `.` and no argument is a reserved word.
     mutating func clientCommandLine() -> (token: MySQLToken, name: String, argument: String?)? {
-        guard index < units.count, Self.isASCIILetter(units[index]) else { return nil }
+        guard clientCommands, index < units.count, Self.isASCIILetter(units[index]) else { return nil }
         let start = index
         var end = index
         while end < units.count, Self.isIdentifierCharacter(units[end]) { end += 1 }
         let name = Self.folded(units[start..<end])
-        // A command’s name is followed by white space, the end of the line or the text, or (for some) a semicolon.
+        guard name == "delimiter" || Self.unrunCommands.contains(name) else { return nil }
+        // A command’s name is followed by white space, the end of the line or the text, or (but DELIMITER) a semicolon.
         guard end == units.count || Self.isSpace(units[end]) || Self.isLineBreak(units[end]) || (name != "delimiter" && units[end] == 0x3B) else { return nil }
+        var position = end
+        while position < units.count, Self.isSpace(units[position]) { position += 1 }
+        let argument = argumentWord(from: position)
         if name == "delimiter" {
-            var position = end
-            while position < units.count, Self.isSpace(units[position]) { position += 1 }
-            let argument = argumentWord(from: position)
+            if let argument, let first = argument.text.unicodeScalars.first,
+               "=(,.".unicodeScalars.contains(first) || MySQLVocabulary.reservedKeywords.contains(argument.text.lowercased()) {
+                return nil
+            }
             var commandEnd = argument?.end ?? end
             index = commandEnd
             // The rest of the line is the command’s, except a comment, which is lexed as one.
@@ -306,12 +317,24 @@ struct MySQLLexer {
                 while commandEnd > rest, Self.isSpace(units[commandEnd - 1]) { commandEnd -= 1 }
                 index = commandEnd
             }
-            let token = MySQLToken(kind: .directive, range: NSRange(location: start, length: commandEnd - start))
             previous = nil
             previousWord = nil
-            return (token, name, argument?.text)
+            return (MySQLToken(kind: .directive, range: NSRange(location: start, length: commandEnd - start)), name, argument?.text)
         }
-        guard Self.unrunCommands.contains(name), isFirstOnLine else { return nil }
+        guard isFirstOnLine else { return nil }
+        switch name {
+        case "quit", "exit":
+            // Alone on its line, perhaps with a semicolon and a comment.
+            var rest = end
+            while rest < units.count, Self.isSpace(units[rest]) { rest += 1 }
+            if rest < units.count, units[rest] == 0x3B { rest += 1 }
+            while rest < units.count, Self.isSpace(units[rest]) { rest += 1 }
+            guard rest == units.count || Self.isLineBreak(units[rest]) || startsComment(at: rest) else { return nil }
+        case "connect":
+            if let argument, !Self.isCommandArgument(argument.text) { return nil }
+        default:
+            guard let argument, Self.isCommandArgument(argument.text) else { return nil }
+        }
         var commandEnd = lineEnd(from: end)
         while commandEnd > end, Self.isSpace(units[commandEnd - 1]) { commandEnd -= 1 }
         index = commandEnd
@@ -321,10 +344,16 @@ struct MySQLLexer {
     }
 
     /// The client commands PuggleDB recognizes by name, first on their line at the start of a statement, and doesn’t run.
-    static let unrunCommands: Set<String> = [
-        "source", "system", "connect", "quit", "exit", "ego", "go", "charset", "warnings", "nowarning", "tee", "notee", "pager", "nopager", "prompt",
-        "rehash", "status", "print", "clear", "edit", "resetconnection", "query_attributes",
-    ]
+    static let unrunCommands: Set<String> = ["source", "system", "connect", "quit", "exit"]
+
+    /// Whether a word can be a client command’s argument (a file’s path, a command, a database): it doesn’t start with an
+    /// operator or punctuation other than a path’s `/`, `.`, `~` or `-`, isn’t one of those alone, and isn’t a reserved
+    /// word, as the rest of an expression would.
+    private static func isCommandArgument(_ text: String) -> Bool {
+        guard let first = text.unicodeScalars.first, !"=<>!(),;:+*%&|^@?".unicodeScalars.contains(first) else { return false }
+        if text.unicodeScalars.count == 1, "/.~-".unicodeScalars.contains(first) { return false }
+        return !MySQLVocabulary.reservedKeywords.contains(text.lowercased())
+    }
 
     /// A client command’s argument from `position`: a quoted text up to its closing quote (without the quotes), or the
     /// characters up to white space or the line’s end; nil when there’s none there.
