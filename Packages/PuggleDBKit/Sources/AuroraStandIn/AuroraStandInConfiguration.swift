@@ -104,10 +104,14 @@ public struct AuroraStandInConfiguration: Codable, Sendable, Hashable {
         public var serverless: AuroraServerlessScaling?
         /// The cluster’s own backend; nil for the configuration’s.
         public var backend: Backend?
+        /// Whether every connection must use TLS (`require_secure_transport`); nil for the line’s default: on for the 8.4
+        /// line, off for version 3.
+        public var requiresSecureTransport: Bool?
 
         public init(identifier: String, resourceID: String, engineVersion: String, auroraVersion: String, instances: [Instance],
                     customEndpoints: [CustomEndpoint] = [], masterUsername: String = "admin", managedSecretARN: String? = nil, iamUsers: [String] = [],
-                    iamAuthenticationEnabled: Bool = true, serverless: AuroraServerlessScaling? = nil, backend: Backend? = nil) {
+                    iamAuthenticationEnabled: Bool = true, serverless: AuroraServerlessScaling? = nil, backend: Backend? = nil,
+                    requiresSecureTransport: Bool? = nil) {
             self.identifier = identifier
             self.resourceID = resourceID
             self.engineVersion = engineVersion
@@ -120,7 +124,24 @@ public struct AuroraStandInConfiguration: Codable, Sendable, Hashable {
             self.iamAuthenticationEnabled = iamAuthenticationEnabled
             self.serverless = serverless
             self.backend = backend
+            self.requiresSecureTransport = requiresSecureTransport
         }
+
+        /// Aurora’s major line: 3 (MySQL 8.0-compatible) or 8 (the 8.4 line), from the Aurora version.
+        public var majorLine: Int { Int(auroraVersion.prefix { $0.isNumber }) ?? 3 }
+
+        /// Whether connections must use TLS, as `requiresSecureTransport` or the line says.
+        public var needsSecureTransport: Bool { requiresSecureTransport ?? (majorLine >= 8) }
+
+        /// The sign-in plug-in of the master user: `caching_sha2_password` on the 8.4 line, `mysql_native_password` on
+        /// version 3 (where the master user always has it).
+        public var masterUserPlugin: String { majorLine >= 8 ? "caching_sha2_password" : "mysql_native_password" }
+
+        /// Whether its instances pause when idle (serverless with a minimum of 0 ACUs).
+        public var pausesWhenIdle: Bool { serverless?.pausesWhenIdle ?? false }
+
+        /// The writer when the stand-in starts: the instance marked so, else the first.
+        public var initialWriter: String { (instances.first(where: \.isWriter) ?? instances.first)?.identifier ?? identifier }
 
         /// The Aurora MySQL 3 test cluster, whose names the test certificate carries: two instances (the writer, and a
         /// tier-15 reader), the custom endpoint `puggledb-analytics`, a managed secret, the IAM user `jane_iam`, and
@@ -161,10 +182,22 @@ public struct AuroraStandInConfiguration: Codable, Sendable, Hashable {
     public var endpointSuffix: String
     /// How long a paused serverless instance takes to wake for a connection, in seconds (Aurora takes about 15).
     public var wakeUpDelaySeconds: Double
+    /// How long a failover (or an instance’s reboot) refuses new connections, in seconds.
+    public var failoverRefusalSeconds: Double
+    /// How long, in seconds, a cluster’s writer endpoint still reaches the old writer, now a reader, once a failover’s
+    /// refusals end, as stale DNS sends connections there (Aurora’s DNS takes about 5 seconds to catch up).
+    public var staleWriterSeconds: Double
+    /// The most records a page of the fake RDS API holds, whatever `MaxRecords` asks for, so tests can see `Marker`
+    /// pages with few clusters (AWS’s own pages hold 20 to 100).
+    public var rdsPageSize: Int
+    /// Whether the fake RDS API also lists an Aurora PostgreSQL and a Neptune cluster, as AWS does without an engine
+    /// filter.
+    public var listsOtherEngines: Bool
 
     public init(backend: Backend, identity: Identity, region: String = "us-east-1", accountID: String = "123456789012",
                 accessKeyID: String = "AKIAPUGGLEDBTEST0001", secretAccessKey: String = "PuggleDBTestSecretAccessKey0000000000001",
-                clusters: [Cluster] = [.puggleDBTest], endpointSuffix: String = "c0ffee123abc.us-east-1.rds.amazonaws.com", wakeUpDelaySeconds: Double = 2) {
+                clusters: [Cluster] = [.puggleDBTest], endpointSuffix: String = "c0ffee123abc.us-east-1.rds.amazonaws.com", wakeUpDelaySeconds: Double = 2,
+                failoverRefusalSeconds: Double = 2, staleWriterSeconds: Double = 2, rdsPageSize: Int = 100, listsOtherEngines: Bool = true) {
         self.backend = backend
         self.identity = identity
         self.region = region
@@ -174,10 +207,40 @@ public struct AuroraStandInConfiguration: Codable, Sendable, Hashable {
         self.clusters = clusters
         self.endpointSuffix = endpointSuffix
         self.wakeUpDelaySeconds = wakeUpDelaySeconds
+        self.failoverRefusalSeconds = failoverRefusalSeconds
+        self.staleWriterSeconds = staleWriterSeconds
+        self.rdsPageSize = rdsPageSize
+        self.listsOtherEngines = listsOtherEngines
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case backend, identity, region, accountID, accessKeyID, secretAccessKey, clusters, endpointSuffix, wakeUpDelaySeconds, failoverRefusalSeconds
+        case staleWriterSeconds, rdsPageSize, listsOtherEngines
+    }
+
+    /// Reads a configuration; fields added after the first ones may be left out, and take their defaults.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        backend = try container.decode(Backend.self, forKey: .backend)
+        identity = try container.decode(Identity.self, forKey: .identity)
+        region = try container.decodeIfPresent(String.self, forKey: .region) ?? "us-east-1"
+        accountID = try container.decodeIfPresent(String.self, forKey: .accountID) ?? "123456789012"
+        accessKeyID = try container.decodeIfPresent(String.self, forKey: .accessKeyID) ?? "AKIAPUGGLEDBTEST0001"
+        secretAccessKey = try container.decodeIfPresent(String.self, forKey: .secretAccessKey) ?? "PuggleDBTestSecretAccessKey0000000000001"
+        clusters = try container.decodeIfPresent([Cluster].self, forKey: .clusters) ?? [.puggleDBTest]
+        endpointSuffix = try container.decodeIfPresent(String.self, forKey: .endpointSuffix) ?? "c0ffee123abc.us-east-1.rds.amazonaws.com"
+        wakeUpDelaySeconds = try container.decodeIfPresent(Double.self, forKey: .wakeUpDelaySeconds) ?? 2
+        failoverRefusalSeconds = try container.decodeIfPresent(Double.self, forKey: .failoverRefusalSeconds) ?? 2
+        staleWriterSeconds = try container.decodeIfPresent(Double.self, forKey: .staleWriterSeconds) ?? 2
+        rdsPageSize = try container.decodeIfPresent(Int.self, forKey: .rdsPageSize) ?? 100
+        listsOtherEngines = try container.decodeIfPresent(Bool.self, forKey: .listsOtherEngines) ?? true
     }
 
     /// The test keys, as the client signs with them.
     public var credentials: AWSCredentials { AWSCredentials(accessKeyID: accessKeyID, secretAccessKey: secretAccessKey) }
+
+    /// The MySQL server a cluster’s connections go to: its own backend, else the configuration’s.
+    public func backend(for cluster: Cluster) -> Backend { cluster.backend ?? backend }
 
     // MARK: Endpoint names
 
