@@ -158,7 +158,7 @@ extension SelfTest {
         // MARK: The menu bar, pasted strings and the editor
         checkMenusForFiveKinds()
         checkMySQLShortcuts()
-        checkMySQLLinks()
+        checkMySQLLinks(app: app)
         await checkMySQLEditor(app: app, over: nsWindow)
 
         // MARK: Cleaning up
@@ -319,7 +319,7 @@ extension SelfTest {
     /// Pasted `mysql://` links and Amazon RDS endpoints go to Amazon Aurora MySQL's editor (MySQL's own tile is still to
     /// come), once Aurora can be chosen; until then the clipboard never offers to make one. The other kinds' strings
     /// still go to theirs.
-    private static func checkMySQLLinks() {
+    private static func checkMySQLLinks(app: AppModel) {
         let auroraStrings = ["mysql://admin@puggledb-test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com:3306/pugshop",
                              "jdbc:mysql://db.pugshop.example:3306/pugshop", "puggledb-test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com",
                              "puggledb-test-instance-1.c0ffee123abc.eu-west-1.rds.amazonaws.com:3306"]
@@ -340,6 +340,10 @@ extension SelfTest {
             .filter { ConnectionManagerState.kind(ofConnectionString: $0) == .auroraMySQL }
         check("mysql window: the clipboard offers Aurora’s strings only once Aurora can be chosen, and tells them from the other kinds’",
               wrong.isEmpty && claimed.isEmpty, (wrong + claimed).joined(separator: " | "))
+        let jdbc = try? MySQLConnectionDraft(parsing: "jdbc:mysql://db.pugshop.example:3307/pugshop?user=pug", library: app.library)
+        check("mysql window: a pasted jdbc:mysql:// link fills Aurora’s editor as its mysql:// link would",
+              jdbc?.profile.host == "db.pugshop.example" && jdbc?.port == "3307" && jdbc?.profile.database == "pugshop" && jdbc?.user == "pug",
+              jdbc.map { "\($0.profile.host):\($0.port)/\($0.profile.database)" } ?? "not read")
         let parts = MySQLConnectionDraft.hostAndPort("puggledb.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com:3307")
         check("mysql window: an endpoint with its port splits in two, and an IPv6 address keeps its colons",
               parts.host == "puggledb.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com" && parts.port == "3307"

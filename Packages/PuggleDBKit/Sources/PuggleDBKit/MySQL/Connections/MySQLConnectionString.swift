@@ -1,12 +1,14 @@
 import Foundation
 
-/// MySQL’s connection strings: `mysql://user@host:3306/shop?ssl-mode=VERIFY_IDENTITY` URIs, and the common `key=value`
-/// form (`Server=db.example.com;Port=3306;Database=shop;Uid=admin`).
+/// MySQL’s connection strings: `mysql://user@host:3306/shop?ssl-mode=VERIFY_IDENTITY` URIs (also with `jdbc:` before
+/// them, as Java programs write them), and the common `key=value` form
+/// (`Server=db.example.com;Port=3306;Database=shop;Uid=admin`).
 public enum MySQLConnectionString {
     /// Reads either form into settings (everything PuggleDB has a field for, the rest kept in `extraParameters`) and
-    /// the password, if the string holds one. The profile is a MySQL one; the caller makes it Amazon Aurora MySQL, with
-    /// AWS settings for the host, when that’s the kind being made. Throws `ConnectionStringError` with a sentence that
-    /// never quotes the password, for a string that isn’t one.
+    /// the password, if the string holds one; a `jdbc:mysql://` URI reads as the `mysql://` one after `jdbc:`. The
+    /// profile is a MySQL one; the caller makes it Amazon Aurora MySQL, with AWS settings for the host, when that’s the
+    /// kind being made. Throws `ConnectionStringError` with a sentence that never quotes the password, for a string that
+    /// isn’t one.
     public static func parse(_ text: String) throws -> (profile: MySQLProfile, password: String?) {
         try MySQLConnectionStringParser.parse(text)
     }
@@ -18,8 +20,8 @@ public enum MySQLConnectionString {
         MySQLConnectionStringParser.format(profile, password: password)
     }
 
-    /// Whether `text` looks like a MySQL connection string, for pasting: a `mysql://` URI, or `Server=` settings with
-    /// MySQL’s keywords.
+    /// Whether `text` looks like a MySQL connection string, for pasting: a `mysql://` or `jdbc:mysql://` URI, or
+    /// `Server=` settings with MySQL’s keywords.
     public static func looksLikeConnectionString(_ text: String) -> Bool {
         MySQLConnectionStringParser.looksLikeConnectionString(text)
     }
@@ -30,8 +32,15 @@ public enum MySQLConnectionString {
 enum MySQLConnectionStringParser {
     static let scheme = "mysql://"
 
-    static func parse(_ text: String) throws(ConnectionStringError) -> (profile: MySQLProfile, password: String?) {
+    /// The text without spaces around it, and without the `jdbc:` Java programs write before `mysql://`.
+    static func trimmed(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let rest = trimmed.droppingPrefix(caseInsensitive: "jdbc:"), String(rest).droppingPrefix(caseInsensitive: scheme) != nil else { return trimmed }
+        return String(rest)
+    }
+
+    static func parse(_ text: String) throws(ConnectionStringError) -> (profile: MySQLProfile, password: String?) {
+        let trimmed = Self.trimmed(text)
         guard !trimmed.isEmpty else { throw .emptyMySQL }
         let settings: [(key: String, value: String)]
         if let rest = trimmed.droppingPrefix(caseInsensitive: scheme) {
@@ -48,7 +57,7 @@ enum MySQLConnectionStringParser {
     }
 
     static func looksLikeConnectionString(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = Self.trimmed(text)
         if trimmed.droppingPrefix(caseInsensitive: scheme) != nil { return true }
         guard trimmed.contains("="), !trimmed.contains("://"), let settings = try? keywordSettings(trimmed) else { return false }
         let keys = Set(settings.map(\.key))
