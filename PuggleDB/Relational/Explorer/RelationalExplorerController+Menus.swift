@@ -183,8 +183,9 @@ extension RelationalExplorerController: NSMenuDelegate, NSMenuItemValidation {
         menu.command("Run SQL File…", #selector(Q.restoreSQLFile(_:)), symbol: "doc.text", in: .transfer)
     }
 
-    /// Script As ▸, filled as it opens with what the node can be scripted as (`RelationalScripting.scriptKinds`): each
-    /// item is Structure's Script As command, its kind's index in `scriptKinds` as its tag.
+    /// Script As ▸, filled as it opens with what the node can be scripted as (`RelationalScripting.scriptKinds`), in the
+    /// words the menu bar uses for the kind (`MenuBuilder.title`): each item is Structure's Script As command, its kind's
+    /// index in `scriptKinds` as its tag.
     private func scriptAsSubmenu(_ node: RelationalExplorerNode, to menu: RelationalExplorerMenu) {
         guard node.target != nil else { return }
         let item = RelationalExplorerMenu.item("Script As", nil, "doc.plaintext")
@@ -203,7 +204,7 @@ extension RelationalExplorerController: NSMenuDelegate, NSMenuItemValidation {
               let scripting = connection.dialect as? any RelationalScripting else { return }
         for kind in scripting.scriptKinds(for: target) {
             guard let index = RelationalWindowController.scriptKinds.firstIndex(of: kind) else { continue }
-            let item = NSMenuItem(title: kind.displayName, action: #selector(Q.scriptAs(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: MenuBuilder.title(kind.displayName, in: connection.kind), action: #selector(Q.scriptAs(_:)), keyEquivalent: "")
             item.tag = index
             item.target = windowController
             menu.addItem(item)

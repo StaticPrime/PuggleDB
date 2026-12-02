@@ -650,7 +650,8 @@ extension MenuBuilder {
     /// Menus and commands named for MongoDB (their titles as built), and what the other kinds' windows call them: a
     /// PostgreSQL window as its explorer does (the Table and Row menus), a Redis window in its words (the Key and Value
     /// menus, New Workbench, Add Element…), a SQL Server window as SQL Server does (Show Estimated Plan, Server
-    /// Properties, Run SQL File…), a MySQL window as MySQL does (Processes, Server Variables, Accounts and Roles).
+    /// Properties, Run SQL File…), a MySQL window as MySQL does (Processes, Server Variables, Accounts and Roles, Script As
+    /// ▸ CREATE OR REPLACE and CALL).
     private static let names: [DatabaseKind: [String: String]] = [
         .postgreSQL: [
             "Collection": "Table", "Document": "Row", "Add Database…": "New Database…", "Add View…": "New View…",
@@ -673,8 +674,15 @@ extension MenuBuilder {
             "Open Collection in New Tab": "Open Table in New Tab", "Insert Document…": "Add Row", "Count Documents": "Count Rows",
             "Clear Query": "Clear Filter", "Run Query": "Run Statement", "Run Entire Script": "Run All", "Restore from SQL File…": "Run SQL File…",
             "Server Settings": "Server Variables", "Server Activity": "Processes", "Security": "Accounts and Roles", "Error Logs": "Server Logs",
+            "CREATE OR ALTER": "CREATE OR REPLACE", "EXECUTE": "CALL",
         ],
     ]
+
+    /// What a kind's windows call a command whose title as built is `title`, as the menu bar names it in them: Script As
+    /// ▸ EXECUTE is CALL in a MySQL window.
+    static func title(_ title: String, in kind: DatabaseKind) -> String {
+        names[kind.windowKind]?[title] ?? title
+    }
 
     /// Each kind of window, and the window controller class that answers its commands.
     private static let windowClasses: [(kind: DatabaseKind, controller: AnyClass)] = [

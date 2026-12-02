@@ -279,7 +279,10 @@ final class RelationalDDLModel: RelationalTabModel {
     var tabArea: RelationalTabArea { .structure }
 
     /// The object’s name (with the kind of script, unless it’s CREATE).
-    var tabTitle: String { kind == .create ? target.name : "\(target.name) (\(kind.displayName))" }
+    var tabTitle: String { kind == .create ? target.name : "\(target.name) (\(kindTitle))" }
+
+    /// The kind of script in the connection’s words, as Script As ▸ names it (CALL for MySQL’s EXECUTE).
+    var kindTitle: String { MenuBuilder.title(kind.displayName, in: connection.kind) }
 
     var tabSymbol: String { "doc.plaintext" }
 

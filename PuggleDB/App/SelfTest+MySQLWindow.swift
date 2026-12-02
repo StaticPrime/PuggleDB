@@ -163,6 +163,10 @@ extension SelfTest {
         let otherScript = RelationalScriptTask(connectionID: ConnectionProfile.ID(UUID()), database: "shop", script: .text("SELECT 1"))
         check("mysql window: a MySQL script task counts statements in Tasks and Operations, another kind’s batches",
               app.tasks.unit(of: .relationalScript(mySQLScript)) == .statements && app.tasks.unit(of: .relationalScript(otherScript)) == .batches)
+        let scriptAs = [RelationalScriptKind.createOrAlter, .execute].map(\.displayName)
+        check("mysql window: Script As says CREATE OR REPLACE and CALL in MySQL windows, as MySQL writes them, and SQL Server’s words in SQL Server’s",
+              scriptAs.map { MenuBuilder.title($0, in: .auroraMySQL) } == ["CREATE OR REPLACE", "CALL"]
+                  && scriptAs.map { MenuBuilder.title($0, in: .sqlServer) } == ["CREATE OR ALTER", "EXECUTE"])
         await checkMySQLEditor(app: app, over: nsWindow)
 
         // MARK: Cleaning up
@@ -394,6 +398,13 @@ extension SelfTest {
         check("mysql window: a pasted Aurora endpoint fills in the host, the port and the region",
               pasted?.draft.profile.host == "puggledb-test.cluster-c0ffee123abc.us-west-2.rds.amazonaws.com" && pasted?.draft.port == "3307"
                   && pasted?.draft.profile.aws?.region == "us-west-2" && pasted?.draft.profile.name.isEmpty == false)
+        if let pasted {
+            let host = pasted.draft.profile.host
+            pasted.draft.profile.host = "mysql://admin@db.pugshop.example"
+            let refusal = pasted.validate() ?? ""
+            pasted.draft.profile.host = host
+            check("mysql window: a connection string typed as the host points to the Cluster tab’s Paste or Copy… button", refusal.contains("use Paste or Copy… on the Cluster tab"), refusal)
+        }
         state?.choosePasteOrManual(.auroraMySQL)
         state?.pastedString = "mysql://admin@db.pugshop.example:3307/pugshop"
         state?.continueFromPaste(.auroraMySQL)
