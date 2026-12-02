@@ -1,0 +1,304 @@
+import Foundation
+import Testing
+@testable import PuggleDBKit
+
+/// The database the live transfer suites dump, restore and copy: every common type with awkward values, a generated and
+/// an invisible column, a foreign key and a check, an AUTO_INCREMENT row numbered 0, zero dates, views on views, a
+/// procedure whose body holds semicolons, an event, and (where the server lets the master user make them) a function
+/// and two triggers in a set order.
+enum LiveTransferFixture {
+    static let tables = [
+        "CREATE TABLE customers (id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, name VARCHAR(60) NULL, region CHAR(2) CHARACTER SET latin1 NULL)",
+        """
+        CREATE TABLE orders (
+          id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, customer_id INT NULL, total DECIMAL(30,10) NOT NULL DEFAULT 0, ratio FLOAT NULL,
+          precise DOUBLE NULL, big BIGINT UNSIGNED NULL, flags BIT(10) NULL, photo BLOB NULL, code BINARY(4) NULL, placed DATETIME(6) NULL,
+          stamped TIMESTAMP(3) NULL, day DATE NULL, span TIME(6) NULL, yr YEAR NULL, kind ENUM('small','large') NULL, tags SET('a','b','c') NULL,
+          doc JSON NULL, place POINT SRID 4326 NULL, shape GEOMETRY NULL, note TEXT NULL, doubled DECIMAL(31,10) AS (total * 2) VIRTUAL,
+          secret VARCHAR(10) NULL INVISIBLE,
+          KEY customer_id (customer_id),
+          CONSTRAINT orders_customer FOREIGN KEY (customer_id) REFERENCES customers (id),
+          CONSTRAINT orders_total CHECK (total >= 0)
+        )
+        """,
+        "CREATE TABLE legacy (id INT PRIMARY KEY, d DATE NULL, dt DATETIME NULL)",
+    ]
+
+    static let customers = #"INSERT INTO customers (id, name, region) VALUES (0, 'Zero', 'NL'), (1, 'O''Brien\\Sons\nLtd\ttab', 'FR'), (2, 'héllo 🐶', NULL)"#
+
+    static let orders = #"""
+        INSERT INTO orders (id, customer_id, total, ratio, precise, big, flags, photo, code, placed, stamped, day, span, yr, kind, tags, doc, place,
+          shape, note, secret) VALUES
+          (1, 0, 12345678901234567890.0123456789, 1.2345678, 0.1, 18446744073709551615, b'1010101010', 0x00FF0A5C270D, 0x01020304,
+           '2026-12-01 10:20:30.123456', '2026-12-01 10:20:30.125', '2026-12-01', '-837:12:34.000001', 2026, 'large', 'a,c',
+           '{"a": [1, 2.5], "b": null, "c": "x\\"y"}', ST_GeomFromText('POINT(52.37 4.89)', 4326), ST_GeomFromText('POLYGON((0 0,0 1,1 1,0 0))'),
+           'line1\nline2 \\ end', 's1'),
+          (2, 1, 0, -0.5, -1e-300, 0, b'0', '', 0x00000000, NULL, NULL, NULL, NULL, 0, 'small', '', '[]', NULL, NULL, '', NULL),
+          (3, NULL, 99.5, 3.4028235e38, 1.7976931348623157e308, NULL, NULL, NULL, NULL, '1000-01-01 00:00:00', '1970-01-01 00:00:01', '9999-12-31',
+           '838:59:59', 2155, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
+        """#
+
+    static let legacy = "INSERT INTO legacy VALUES (1, '0000-00-00', '0000-00-00 00:00:00'), (2, '2026-02-28', NULL)"
+
+    static let views = [
+        "CREATE VIEW z_base AS SELECT id, total FROM orders WHERE total > 0",
+        "CREATE VIEW a_summary AS SELECT COUNT(*) AS n, SUM(total) AS s FROM z_base",
+    ]
+
+    static let procedure = """
+        CREATE PROCEDURE archive_orders(IN cutoff DECIMAL(30,10))
+        BEGIN
+          DELETE FROM orders WHERE total < cutoff;
+          SELECT 'done; really' AS outcome;
+        END
+        """
+
+    static let function = "CREATE FUNCTION doubled_total(n DECIMAL(30,10)) RETURNS DECIMAL(31,10) DETERMINISTIC RETURN n * 2"
+
+    static let triggers = [
+        "CREATE TRIGGER orders_bi BEFORE INSERT ON orders FOR EACH ROW SET NEW.note = CONCAT(IFNULL(NEW.note, ''), 'a')",
+        "CREATE TRIGGER orders_bi2 BEFORE INSERT ON orders FOR EACH ROW FOLLOWS orders_bi BEGIN SET NEW.note = CONCAT(NEW.note, 'b'); END",
+    ]
+
+    static let event = "CREATE EVENT nightly ON SCHEDULE EVERY 1 DAY STARTS '2030-01-01 03:00:00' ON COMPLETION PRESERVE DISABLE DO DELETE FROM orders WHERE total < 0"
+
+    /// Makes the database’s objects and rows in `database`; returns how many objects a dump of it writes.
+    static func make(in database: String, session: any MySQLSession) async throws -> Int {
+        try await LiveMySQLTransfer.run(tables, in: database, session: session)
+        try await LiveMySQLTransfer.run([customers], in: database, sqlMode: "NO_AUTO_VALUE_ON_ZERO", session: session)
+        try await LiveMySQLTransfer.run([orders], in: database, session: session)
+        try await LiveMySQLTransfer.run([legacy], in: database, sqlMode: "", session: session)
+        try await LiveMySQLTransfer.run(views + [procedure, event], in: database, session: session)
+        var objects = tables.count + views.count + 2
+        if try await LiveMySQLTransfer.makes(function, in: database, session: session) { objects += 1 }
+        for trigger in triggers where try await LiveMySQLTransfer.makes(trigger, in: database, session: session) { objects += 1 }
+        return objects
+    }
+
+    /// What a database holds besides rows, as the server describes it: tables’ definitions, views’ and the procedure’s,
+    /// triggers in their order with their bodies, and events.
+    static func definitions(of database: String, session: any MySQLSession) async throws -> [String] {
+        var result = try await LiveMySQLTransfer.tableDefinitions(of: database, session: session).sorted { $0.key < $1.key }.map { $0.key + ": " + $0.value }
+        for view in ["a_summary", "z_base"] {
+            result += try await LiveMySQLTransfer.query("SHOW CREATE VIEW " + view, in: database, session: session).map { ($0.count > 1 ? $0[1] : nil) ?? "" }
+        }
+        result += try await LiveMySQLTransfer.query("SHOW CREATE PROCEDURE archive_orders", in: database, session: session).map { "\($0[1] ?? "") \($0[2] ?? "")" }
+        let literal = MySQLTransferSQL.literal(database)
+        result += try await LiveMySQLTransfer.query("SELECT ROUTINE_NAME, ROUTINE_DEFINITION, SQL_MODE FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = \(literal) "
+                                                    + "ORDER BY ROUTINE_NAME", in: database, session: session).map { $0.map { $0 ?? "" }.joined(separator: " | ") }
+        result += try await LiveMySQLTransfer.query("SELECT TRIGGER_NAME, ACTION_ORDER, ACTION_STATEMENT, SQL_MODE FROM information_schema.TRIGGERS "
+                                                    + "WHERE TRIGGER_SCHEMA = \(literal) ORDER BY TRIGGER_NAME", in: database, session: session)
+            .map { $0.map { $0 ?? "" }.joined(separator: " | ") }
+        result += try await LiveMySQLTransfer.query("SELECT EVENT_NAME, EVENT_DEFINITION, INTERVAL_VALUE, INTERVAL_FIELD, CONVERT(STARTS, CHAR), STATUS, ON_COMPLETION, "
+                                                    + "SQL_MODE, TIME_ZONE FROM information_schema.EVENTS WHERE EVENT_SCHEMA = \(literal)", in: database, session: session)
+            .map { $0.map { $0 ?? "" }.joined(separator: " | ") }
+        return result
+    }
+
+    /// Values the server computes from rows, compared too: the generated column, the views, the spatial values as text.
+    static func computed(of database: String, session: any MySQLSession) async throws -> [RelationalRow] {
+        try await LiveMySQLTransfer.query("SELECT id, CAST(doubled AS CHAR), ST_AsText(place), ST_SRID(place), ST_AsText(shape) FROM orders ORDER BY id", in: database,
+                                          session: session)
+            + LiveMySQLTransfer.query("SELECT CAST(n AS CHAR), CAST(s AS CHAR) FROM a_summary", in: database, session: session)
+    }
+
+    /// Dumps `from` and restores the dump into `into` through Run SQL File, checking the restore ran whole and that both
+    /// databases hold the same rows, definitions and computed values.
+    static func roundTrip(on server: MySQLLive.Server) async throws {
+        try await MySQLLive.withScratchDatabase("transfer_dump_from", on: server) { source, from in
+            let objects = try await make(in: from, session: source)
+            try await MySQLLive.withScratchDatabase("transfer_dump_into", on: server) { target, into in
+                try await RelationalTransferTest.withFolder { folder in
+                    let file = folder.appendingPathComponent("dump.sql")
+                    let report = try await MySQLDumpJob(scope: .database(from), file: file).run(session: source, definitions: LiveShowCreateDefinitions(),
+                                                                                                stop: TransferStopSignal(), progress: { _ in })
+                    #expect(report.documents == objects && !report.wasStopped)
+                    #expect(report.parts.map(\.documents) == [3, 2, 3])
+                    let outcome = try await MySQLScriptRestore(script: .file(file), database: into).run(session: target)
+                    #expect(outcome.failed == 0, "\(outcome.summary)")
+                    #expect(try await LiveMySQLTransfer.rows(of: into, session: target) == LiveMySQLTransfer.rows(of: from, session: source))
+                    #expect(try await definitions(of: into, session: target) == definitions(of: from, session: source))
+                    #expect(try await computed(of: into, session: target) == computed(of: from, session: source))
+                }
+            }
+        }
+    }
+}
+
+/// MySQL’s transfers against MySQL 8.0, set up like Aurora MySQL 3 (local_infile on): LOAD DATA with every awkward value
+/// and its warnings, INSERTs under the packet limit, spatial values through their own bytes, a dump restored into
+/// another database and compared exactly, a table copy, and the identity that tells two tables apart.
+@Suite("Live: MySQL transfer 8.0", .enabled(if: MySQLLive.isAvailable), .timeLimit(.minutes(5)))
+struct LiveMySQLTransferTests {
+    static let loadColumns = [
+        MySQLTransferTest.column("id", "int", .integer, identity: true), MySQLTransferTest.column("txt", "text", .text, position: 2),
+        MySQLTransferTest.column("bin", "varbinary(10)", .binary, position: 3), MySQLTransferTest.column("bits", "bit(10)", .bitString, position: 4),
+        MySQLTransferTest.column("flag", "tinyint(1)", .integer, position: 5), MySQLTransferTest.column("amount", "decimal(30,10)", .decimal, position: 6),
+        MySQLTransferTest.column("at", "datetime(6)", .timestamp, position: 7), MySQLTransferTest.column("doc", "json", .json, position: 8),
+    ]
+    static let loadTable = "CREATE TABLE loaded (id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, txt TEXT NULL, bin VARBINARY(10) NULL, bits BIT(10) NULL, "
+        + "flag TINYINT(1) NULL, amount DECIMAL(30,10) NULL, at DATETIME(6) NULL, doc JSON NULL)"
+    static let loadRows: [RelationalRow] = [
+        ["0", "tab\there\nline\\back \\N NULL ' \"", "0x00FF0A5C", "1010101010", "1", "12345678901234567890.0123456789", "2026-12-01 10:20:30.123456", #"{"a": "x\"y"}"#],
+        ["5", "", "0x", "0", "0", "0.0000000000", nil, "[]"],
+        ["6", nil, nil, nil, nil, "-1.5000000000", nil, nil],
+    ]
+    static let readBack = "SELECT CAST(id AS CHAR), txt, CONCAT('0x', HEX(bin)), BIN(CAST(bits AS UNSIGNED)), CAST(flag AS CHAR), CAST(amount AS CHAR), "
+        + "CAST(at AS CHAR), CAST(doc AS CHAR) FROM loaded ORDER BY id"
+
+    @Test("LOAD DATA LOCAL INFILE loads every awkward value exactly, an AUTO_INCREMENT 0 kept as 0: catches the file’s escapes or terminators misread by the server")
+    func loadsEveryValue() async throws {
+        try await MySQLLive.withScratchDatabase("transfer_load", on: .mysql80) { session, database in
+            _ = try await session.execute(Self.loadTable, in: database)
+            let connection = try await session.openConnection(database: database)
+            let result = try await MySQLBulkLoader(dialect: MySQLDialect(server: session.server), options: MySQLBulkLoader.Options(method: .loadData))
+                .run(MySQLTransferTest.stream(Self.loadRows), into: RelationalObjectRef(database: database, schema: "", name: "loaded"), columns: Self.loadColumns, on: connection)
+            await connection.close()
+            #expect(result.rows == 3 && result.method == .loadData)
+            let rows = try await LiveMySQLTransfer.query(Self.readBack, in: database, session: session)
+            #expect(rows == [["0", "tab\there\nline\\back \\N NULL ' \"", "0x00FF0A5C", "1010101010", "1", "12345678901234567890.0123456789", "2026-12-01 10:20:30.123456",
+                              #"{"a": "x\"y"}"#],
+                             ["5", "", "0x", "0", "0", "0.0000000000", nil, "[]"], ["6", nil, nil, nil, nil, "-1.5000000000", nil, nil]])
+        }
+    }
+
+    @Test("A duplicate key or a bad value, which LOAD DATA LOCAL turns into warnings, undoes the load and fails it with the server’s words; a note doesn’t: catches rows dropped or changed without a word")
+    func loadWarnings() async throws {
+        try await MySQLLive.withScratchDatabase("transfer_warnings", on: .mysql80) { session, database in
+            _ = try await session.execute("CREATE TABLE w (id INT PRIMARY KEY, n INT NULL, d DECIMAL(10,2) NULL)", in: database)
+            let table = RelationalObjectRef(database: database, schema: "", name: "w")
+            let columns = [MySQLTransferTest.column("id", "int", .integer), MySQLTransferTest.column("n", "int", .integer, position: 2),
+                           MySQLTransferTest.column("d", "decimal(10,2)", .decimal, position: 3)]
+            let loader = MySQLBulkLoader(dialect: MySQLDialect(server: session.server), options: MySQLBulkLoader.Options(method: .loadData))
+            let connection = try await session.openConnection(database: database)
+            _ = try await loader.run(MySQLTransferTest.stream([["1", "10", "1.00"]]), into: table, columns: columns, on: connection)
+            let duplicate = await #expect(throws: MySQLBulkLoadError.self) {
+                _ = try await loader.run(MySQLTransferTest.stream([["2", "20", nil], ["1", "30", nil]]), into: table, columns: columns, on: connection)
+            }
+            #expect(duplicate?.messages.first?.number == 1062 && duplicate?.errorDescription?.contains("Duplicate entry '1'") == true)
+            let bad = await #expect(throws: MySQLBulkLoadError.self) {
+                _ = try await loader.run(MySQLTransferTest.stream([["3", "abc", nil]]), into: table, columns: columns, on: connection)
+            }
+            #expect(bad?.messages.first?.number == 1366)
+            let noted = try await loader.run(MySQLTransferTest.stream([["4", "40", "1.005"]]), into: table, columns: columns, on: connection)
+            #expect(noted.rows == 1 && noted.notes.first?.number == 1265)
+            await connection.close()
+            #expect(try await LiveMySQLTransfer.query("SELECT id, n, CAST(d AS CHAR) FROM w ORDER BY id", in: database, session: session) == [["1", "10", "1.00"], ["4", "40", "1.01"]])
+        }
+    }
+
+    @Test("INSERT statements stay under the size asked for and every row goes in, through MySQL’s own INSERT writer: catches rows lost between statements")
+    func insertsInPieces() async throws {
+        try await MySQLLive.withScratchDatabase("transfer_inserts", on: .mysql80) { session, database in
+            _ = try await session.execute(Self.loadTable, in: database)
+            let rows: [RelationalRow] = (1...60).map { [String($0), String(repeating: "é", count: 90), "0x0A", "1", "1", "1.5", nil, "{}"] }
+            let connection = try await session.openConnection(database: database)
+            let result = try await MySQLBulkLoader(dialect: MySQLDialect(server: session.server), options: MySQLBulkLoader.Options(method: .inserts, maxStatementBytes: 4000))
+                .run(MySQLTransferTest.stream(rows, batchSize: 7), into: RelationalObjectRef(database: database, schema: "", name: "loaded"), columns: Self.loadColumns, on: connection)
+            await connection.close()
+            #expect(result.rows == 60 && result.method == .inserts)
+            #expect(try await LiveMySQLTransfer.query("SELECT COUNT(*), SUM(CHAR_LENGTH(txt)) FROM loaded", in: database, session: session) == [["60", "5400"]])
+        }
+    }
+
+    @Test("Spatial values copied as their own bytes, through LOAD DATA and as a dump’s 0x literal, come back as the same shapes in the same axis order: catches latitude and longitude swapped")
+    func spatialBytes() async throws {
+        try await MySQLLive.withScratchDatabase("transfer_spatial", on: .mysql80) { session, database in
+            try await LiveMySQLTransfer.run(["CREATE TABLE s (id INT PRIMARY KEY, p POINT SRID 4326 NULL, g GEOMETRY NULL)",
+                                             "CREATE TABLE t LIKE s", "CREATE TABLE u LIKE s",
+                                             "INSERT INTO s VALUES (1, ST_GeomFromText('POINT(52.37 4.89)', 4326), ST_GeomFromText('POLYGON((0 0,0 1,1 1,0 0))'))"],
+                                            in: database, session: session)
+            let bytes = try await LiveMySQLTransfer.query("SELECT CONCAT('0x', HEX(p)), CONCAT('0x', HEX(g)) FROM s", in: database, session: session)
+            let columns = [MySQLTransferTest.column("id", "int", .integer), MySQLTransferTest.column("p", "point", .binary, position: 2),
+                           MySQLTransferTest.column("g", "geometry", .binary, position: 3)]
+            let connection = try await session.openConnection(database: database)
+            _ = try await MySQLBulkLoader(dialect: MySQLDialect(server: session.server), options: MySQLBulkLoader.Options(method: .loadData))
+                .run(MySQLTransferTest.stream([["1"] + bytes[0]]), into: RelationalObjectRef(database: database, schema: "", name: "t"), columns: columns, on: connection)
+            await connection.close()
+            try await LiveMySQLTransfer.run(["INSERT INTO u VALUES (1, \(bytes[0][0] ?? "NULL"), \(bytes[0][1] ?? "NULL"))"], in: database, session: session)
+            let shapes = "SELECT ST_AsText(p), ST_SRID(p), ST_Latitude(p), ST_AsText(g) FROM "
+            let original = try await LiveMySQLTransfer.query(shapes + "s", in: database, session: session)
+            #expect(original == [["POINT(52.37 4.89)", "4326", "52.37", "POLYGON((0 0,0 1,1 1,0 0))"]])
+            #expect(try await LiveMySQLTransfer.query(shapes + "t", in: database, session: session) == original)
+            #expect(try await LiveMySQLTransfer.query(shapes + "u", in: database, session: session) == original)
+        }
+    }
+
+    @Test("A dump of a database restores into another with the same rows, definitions, routines, triggers in their order, events and computed values: catches anything a dump loses or changes")
+    func dumpRestoresExactly() async throws {
+        try await LiveTransferFixture.roundTrip(on: .mysql80)
+    }
+
+    @Test("Tables copy into another database from their own definitions, with their rows, keys and foreign keys: catches a copy MySQL refuses or one that isn’t the same table")
+    func copiesTables() async throws {
+        try await MySQLLive.withScratchDatabase("transfer_copy_from", on: .mysql80) { source, from in
+            _ = try await LiveTransferFixture.make(in: from, session: source)
+            try await MySQLLive.withScratchDatabase("transfer_copy_into", on: .mysql80) { target, into in
+                let refs = ["orders", "customers", "legacy"].map { RelationalObjectRef(database: from, schema: "", name: $0) }
+                let report = try await RelationalTableCopy(sources: refs, targetDatabase: into, targetSchema: "").run(from: source, to: target)
+                #expect(report.issues.isEmpty && report.failed == 0 && report.documents == 8)
+                #expect(try await LiveMySQLTransfer.rows(of: into, session: target) == LiveMySQLTransfer.rows(of: from, session: source))
+                #expect(try await LiveMySQLTransfer.tableDefinitions(of: into, session: target) == LiveMySQLTransfer.tableDefinitions(of: from, session: source))
+                let again = try await RelationalTableCopy(sources: [refs[2]], targetDatabase: into, targetSchema: "", existing: .truncate).run(from: source, to: target)
+                #expect(again.issues.isEmpty && again.documents == 2)
+            }
+        }
+    }
+
+    @Test("A table reached through two sessions gives the same identity and another table a different one: catches a copy onto its own source through another connection")
+    func identities() async throws {
+        try await MySQLLive.withScratchDatabase("transfer_identity", on: .mysql80) { session, database in
+            try await LiveMySQLTransfer.run(["CREATE TABLE a (id INT PRIMARY KEY)", "CREATE TABLE b (id INT PRIMARY KEY)"], in: database, session: session)
+            let other = try await MySQLLive.session(for: .mysql80, database: database)
+            let a = RelationalObjectRef(database: database, schema: "", name: "a")
+            let first = try await session.query(MySQLTransferTypes.identitySQL(for: a, server: session.server), in: database).rows
+            let second = try await other.query(MySQLTransferTypes.identitySQL(for: a, server: other.server), in: database).rows
+            let b = try await other.query(MySQLTransferTypes.identitySQL(for: RelationalObjectRef(database: database, schema: "", name: "b"), server: other.server), in: database).rows
+            await other.disconnect()
+            #expect(first.count == 1 && first.first?.contains(nil) == false && first == second && first != b)
+        }
+    }
+}
+
+/// MySQL’s transfers against MySQL 8.4, set up like Aurora MySQL 8.4 (TLS required, local_infile off): the bulk load
+/// falls back to INSERTs, a table copy goes through them, and a dump restores exactly.
+@Suite("Live: MySQL transfer 8.4", .enabled(if: MySQLLive.is84Available), .timeLimit(.minutes(5)))
+struct LiveMySQLTransfer84Tests {
+    @Test("With local_infile off the bulk load writes INSERTs and loads every value; asking for LOAD DATA alone says why it can’t: catches a load refused by Aurora MySQL 8.4’s default")
+    func localFilesOff() async throws {
+        try await MySQLLive.withScratchDatabase("transfer_load84", on: .mysql84) { session, database in
+            _ = try await session.execute(LiveMySQLTransferTests.loadTable, in: database)
+            let table = RelationalObjectRef(database: database, schema: "", name: "loaded")
+            let connection = try await session.openConnection(database: database)
+            let result = try await MySQLBulkLoader(dialect: MySQLDialect(server: session.server))
+                .run(MySQLTransferTest.stream(LiveMySQLTransferTests.loadRows), into: table, columns: LiveMySQLTransferTests.loadColumns, on: connection)
+            #expect(result.rows == 3 && result.method == .inserts)
+            await #expect(throws: TransferError(MySQLLoadFacts.localFilesOffSentence)) {
+                _ = try await MySQLBulkLoader(dialect: MySQLDialect(server: session.server), options: MySQLBulkLoader.Options(method: .loadData))
+                    .run(MySQLTransferTest.stream(LiveMySQLTransferTests.loadRows), into: table, columns: LiveMySQLTransferTests.loadColumns, on: connection)
+            }
+            await connection.close()
+            let rows = try await LiveMySQLTransfer.query(LiveMySQLTransferTests.readBack, in: database, session: session)
+            #expect(rows.count == 3 && rows[0][1] == LiveMySQLTransferTests.loadRows[0][1] && rows[0][2] == "0x00FF0A5C" && rows[0][0] == "0" && rows[1][2] == "0x")
+        }
+    }
+
+    @Test("A dump of a database on 8.4 restores into another with the same rows, definitions and computed values: catches what 8.4 writes differently")
+    func dumpRestoresExactly() async throws {
+        try await LiveTransferFixture.roundTrip(on: .mysql84)
+    }
+
+    @Test("Tables copy on 8.4 through INSERT statements, with their rows and foreign keys: catches a copy that needs LOAD DATA")
+    func copiesTables() async throws {
+        try await MySQLLive.withScratchDatabase("transfer_copy84_from", on: .mysql84) { source, from in
+            _ = try await LiveTransferFixture.make(in: from, session: source)
+            try await MySQLLive.withScratchDatabase("transfer_copy84_into", on: .mysql84) { target, into in
+                let refs = ["orders", "customers", "legacy"].map { RelationalObjectRef(database: from, schema: "", name: $0) }
+                let report = try await RelationalTableCopy(sources: refs, targetDatabase: into, targetSchema: "").run(from: source, to: target)
+                #expect(report.issues.isEmpty && report.failed == 0 && report.documents == 8)
+                #expect(try await LiveMySQLTransfer.rows(of: into, session: target) == LiveMySQLTransfer.rows(of: from, session: source))
+                #expect(try await LiveMySQLTransfer.tableDefinitions(of: into, session: target) == LiveMySQLTransfer.tableDefinitions(of: from, session: source))
+            }
+        }
+    }
+}
