@@ -456,7 +456,7 @@ final class MySQLRunOperation: @unchecked Sendable {
         switch error.code {
         case 1148, 3948:
             message.hint = allowsLocalFiles
-                ? "The server doesn’t take LOAD DATA LOCAL INFILE: its local_infile setting is off. On Aurora it’s a setting of the cluster’s parameter group."
+                ? "The server doesn’t take LOAD DATA LOCAL INFILE: its local_infile setting is off. On Amazon Aurora, turn it on in the instance’s DB parameter group."
                 : "The connection’s settings don’t allow local files. Allow them in the connection’s settings, or load the file another way."
         case 1227:
             message.hint = "The account lacks the privilege. On Amazon Aurora even the master user has no SUPER: global settings change in the cluster’s parameter group, and sessions end with CALL mysql.rds_kill(id)."
