@@ -23,6 +23,7 @@ public struct AuroraClusterDirectory: Sendable {
     /// instances (`DescribeDBInstances`) and custom endpoints (`DescribeDBClusterEndpoints`), every page of each.
     /// Throws `AWSServiceError` with a sentence for keys AWS refuses or permissions they lack.
     public func clusters(region: String, credentials: AWSCredentials) async throws -> [AuroraCluster] {
+        let region = AWSRegion.named(region).code
         let listed = try await describeAll("DescribeDBClusters", list: "DBClusters",
                                            parameters: RDSQuery.filters([("engine", [RDSQuery.auroraMySQLEngine])]), region: region,
                                            credentials: credentials)
@@ -40,12 +41,10 @@ public struct AuroraClusterDirectory: Sendable {
 
     /// One cluster, by identifier or ARN (an ARN is asked for in its own region, whatever `region` says), with its
     /// members, custom endpoints and instances. Throws `AWSServiceError` with a sentence when there’s no such cluster
-    /// (`DBClusterNotFoundFault`) or it isn’t Aurora MySQL (`PuggleDB.NotAuroraMySQL`).
+    /// (`DBClusterNotFoundFault`) or it isn’t Aurora MySQL (`PuggleDB.NotAuroraMySQL`), and before asking AWS when the
+    /// identifier is empty.
     public func cluster(_ identifier: String, region: String, credentials: AWSCredentials) async throws -> AuroraCluster {
-        let identifier = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
-        let arn = AWSARN(identifier)
-        let region = arn.map { $0.region.isEmpty ? region : $0.region } ?? region
-        let name = arn?.resourceName ?? identifier
+        let (identifier, name, region) = try Self.target(identifier, region: region, missing: "Enter the cluster’s identifier.")
         let listed: [AWSXMLElement]
         do {
             listed = try await describeAll("DescribeDBClusters", list: "DBClusters", parameters: [("DBClusterIdentifier", identifier)], region: region,
@@ -78,9 +77,7 @@ public struct AuroraClusterDirectory: Sendable {
     /// instances and custom endpoints, which this reply doesn’t describe: keep the ones you have. The failover itself
     /// takes up to a minute. It’s tried again only when AWS throttled it, so it’s never started twice.
     public func failover(cluster identifier: String, to instance: String?, region: String, credentials: AWSCredentials) async throws -> AuroraCluster {
-        let identifier = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
-        let arn = AWSARN(identifier)
-        let region = arn.map { $0.region.isEmpty ? region : $0.region } ?? region
+        let (identifier, name, region) = try Self.target(identifier, region: region, missing: "Enter the cluster’s identifier.")
         var parameters: [(name: String, value: String)] = [("DBClusterIdentifier", identifier)]
         let target = instance?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !target.isEmpty { parameters.append(("TargetDBInstanceIdentifier", target)) }
@@ -88,7 +85,7 @@ public struct AuroraClusterDirectory: Sendable {
         do {
             result = try await call("FailoverDBCluster", parameters, region: region, credentials: credentials, changes: true)
         } catch var error as AWSServiceError where error.isNotFound {
-            error.resourceName = error.code == "DBInstanceNotFoundFault" && !target.isEmpty ? target : (arn?.resourceName ?? identifier)
+            error.resourceName = error.code == "DBInstanceNotFoundFault" && !target.isEmpty ? target : name
             throw error
         }
         guard let element = result.child("DBCluster") else {
@@ -100,14 +97,12 @@ public struct AuroraClusterDirectory: Sendable {
     /// Reboots an instance (`RebootDBInstance`) and returns it as AWS describes it then (usually "rebooting"). It’s
     /// tried again only when AWS throttled it, so it’s never rebooted twice.
     public func rebootInstance(_ identifier: String, region: String, credentials: AWSCredentials) async throws -> AuroraInstance {
-        let identifier = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
-        let arn = AWSARN(identifier)
-        let region = arn.map { $0.region.isEmpty ? region : $0.region } ?? region
+        let (identifier, name, region) = try Self.target(identifier, region: region, missing: "Enter the instance’s identifier.")
         let result: AWSXMLElement
         do {
             result = try await call("RebootDBInstance", [("DBInstanceIdentifier", identifier)], region: region, credentials: credentials, changes: true)
         } catch var error as AWSServiceError where error.isNotFound {
-            error.resourceName = arn?.resourceName ?? identifier
+            error.resourceName = name
             throw error
         }
         guard let element = result.child("DBInstance") else {
@@ -209,6 +204,19 @@ public struct AuroraClusterDirectory: Sendable {
     }
 
     // MARK: Calls
+
+    /// An identifier as typed (trimmed), its name for sentences (an ARN’s resource name), and the region to ask in: an
+    /// ARN’s own, else `region`, as its code. Throws `missing` as a sentence for an empty identifier, which
+    /// `DescribeDBClusters` would take as “every cluster”.
+    private static func target(_ identifier: String, region: String, missing: String) throws -> (identifier: String, name: String, region: String) {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        let arn = AWSARN(trimmed)
+        let code = AWSRegion.named(arn.map { $0.region.isEmpty ? region : $0.region } ?? region).code
+        guard !trimmed.isEmpty else {
+            throw AWSServiceError(code: AWSServiceError.ownPrefix + "NoIdentifier", message: missing, status: 0, region: code)
+        }
+        return (trimmed, arn?.resourceName ?? trimmed, code)
+    }
 
     /// Every item of a `Describe…` action’s list, page by page (`MaxRecords`, then `Marker` until there’s none).
     private func describeAll(_ action: String, list: String, parameters: [(name: String, value: String)], region: String,

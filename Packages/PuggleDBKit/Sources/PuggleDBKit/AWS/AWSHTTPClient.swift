@@ -32,6 +32,7 @@ struct AWSHTTPClient: Sendable {
     func send(service: String, region: String, credentials: AWSCredentials, method: String = "POST", path: String = "/",
               query: [(name: String, value: String)] = [], headers: [(name: String, value: String)] = [], body: Data = Data(),
               action: String? = nil, retriesServerErrors: Bool = true) async throws -> (status: Int, headers: [String: String], body: Data) {
+        let regionCode = AWSRegion.named(region).code
         var tries = 0
         while true {
             try Task.checkCancellation()
@@ -41,7 +42,7 @@ struct AWSHTTPClient: Sendable {
             do {
                 let reply = try await Self.transfer(request)
                 if (200..<300).contains(reply.status) { return reply }
-                let error = AWSServiceError(status: reply.status, headers: reply.headers, body: reply.body, action: action, region: region)
+                let error = AWSServiceError(status: reply.status, headers: reply.headers, body: reply.body, action: action, region: regionCode)
                 guard error.isThrottled || (retriesServerErrors && error.isServerFault) else { throw error }
                 failure = error
             } catch let unreachable as Unreachable {
@@ -311,8 +312,7 @@ public struct AWSServiceError: LocalizedError, Sendable, Hashable {
     static let ownPrefix = "PuggleDB."
     private static let clockSkewCodes: Set<String> = ["RequestExpired", "RequestTimeTooSkewed", "RequestInTheFuture"]
     private static let expiredCodes: Set<String> = ["ExpiredToken", "ExpiredTokenException", "TokenRefreshRequired"]
-    private static let unknownKeyCodes: Set<String> = ["InvalidClientTokenId", "UnrecognizedClientException", "InvalidAccessKeyId", "AuthFailure",
-                                                       "MissingAuthenticationToken"]
+    private static let unknownKeyCodes: Set<String> = ["InvalidClientTokenId", "UnrecognizedClientException", "InvalidAccessKeyId", "AuthFailure"]
     private static let wrongSignatureCodes: Set<String> = ["SignatureDoesNotMatch", "InvalidSignatureException", "IncompleteSignature"]
     private static let accessDeniedCodes: Set<String> = ["AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "NotAuthorized",
                                                          "AuthorizationError", "UnauthorizedException"]

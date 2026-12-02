@@ -222,6 +222,28 @@ struct AuroraClusterDirectoryTests {
         #expect(errors.1?.code == "PuggleDB.NotAuroraMySQL" && errors.1?.errorDescription == "“pg” isn’t an Aurora MySQL cluster.")
     }
 
+    @Test("An empty identifier is refused before anything is sent, and sentences name the region as its code: catches every cluster described to find “”")
+    func emptyIdentifier() async throws {
+        let (errors, calls) = try await AuroraTestSupport.withStub({ _ in
+            AuroraFixtures.xmlError("DBClusterNotFoundFault", "DBCluster nope not found.", status: 404)
+        }) { stub in
+            let empty = await #expect(throws: AWSServiceError.self) {
+                try await AuroraTestSupport.directory.cluster("  ", region: "us-east-1", credentials: AuroraTestSupport.credentials)
+            }
+            let reboot = await #expect(throws: AWSServiceError.self) {
+                try await AuroraTestSupport.directory.rebootInstance("", region: "us-east-1", credentials: AuroraTestSupport.credentials)
+            }
+            #expect(stub.calls.isEmpty)
+            let typed = await #expect(throws: AWSServiceError.self) {
+                try await AuroraTestSupport.directory.cluster("nope", region: " US-East-1 ", credentials: AuroraTestSupport.credentials)
+            }
+            return ([empty, reboot, typed], stub.calls)
+        }
+        #expect(errors.map { $0?.errorDescription } == ["Enter the cluster’s identifier.", "Enter the instance’s identifier.",
+                                                         "There’s no Aurora cluster “nope” in us-east-1. Check the cluster’s identifier and the region."])
+        #expect(calls.count == 1 && calls[0].region == "us-east-1")
+    }
+
     // MARK: Actions
 
     @Test("A failover names the cluster and the target, returns the cluster failing over, and is never sent twice after a server error: catches two failovers")

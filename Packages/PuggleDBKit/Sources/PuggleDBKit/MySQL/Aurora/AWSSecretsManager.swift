@@ -16,7 +16,7 @@ public struct AWSSecretsManager: Sendable {
     public func secret(_ id: String, region: String, credentials: AWSCredentials) async throws -> RDSSecret {
         let id = id.trimmingCharacters(in: .whitespacesAndNewlines)
         let arn = AWSARN(id).flatMap { $0.service == "secretsmanager" ? $0 : nil }
-        let region = arn.map { $0.region.isEmpty ? region : $0.region } ?? region
+        let region = AWSRegion.named(arn.map { $0.region.isEmpty ? region : $0.region } ?? region).code
         let name = arn?.resourceName ?? id
         guard !id.isEmpty else {
             throw AWSServiceError(code: AWSServiceError.ownPrefix + "NoSecret", message: "Enter the name or ARN of the secret in AWS Secrets Manager.",
