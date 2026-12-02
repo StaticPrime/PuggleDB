@@ -39,12 +39,13 @@ struct LiveAuroraTopologyTests {
 /// The Aurora workflow against the Aurora stand-in in front of the MySQL 8.0 server: listing clusters through the fake
 /// RDS API, reading the managed master secret through the fake Secrets Manager, and signing in with an IAM token and
 /// with the secret, then reading the instance and topology the stand-in plays. Run through `live-run.sh mysql80`.
-@Suite("Live: MySQL Aurora stand-in", .enabled(if: MySQLLive.isStandInAvailable), .disabled("Waits for the Aurora stand-in to be built and merged"),
-       .timeLimit(.minutes(5)))
+@Suite("Live: MySQL Aurora stand-in", .enabled(if: MySQLLive.isStandInAvailable), .timeLimit(.minutes(5)))
 struct LiveAuroraStandInTests {
-    /// Runs `body` with the stand-in started in this process and the test hooks pointing at it; stops it afterwards.
-    static func withStandIn(_ body: (AuroraStandInConfiguration, AuroraStandInEndpoints) async throws -> Void) async throws {
-        let configuration = try #require(MySQLLive.standInConfiguration())
+    /// Runs `body` with the stand-in started in this process, playing `clusters`, and the test hooks pointing at it;
+    /// stops it afterwards.
+    static func withStandIn(clusters: [AuroraStandInConfiguration.Cluster] = [.puggleDBTest],
+                            _ body: (AuroraStandInConfiguration, AuroraStandInEndpoints) async throws -> Void) async throws {
+        let configuration = try #require(MySQLLive.standInConfiguration(clusters: clusters))
         let standIn = AuroraStandIn(configuration: configuration)
         let endpoints = try await standIn.start()
         do {
@@ -58,9 +59,10 @@ struct LiveAuroraStandInTests {
         await standIn.stop()
     }
 
-    @Test("Choose Cluster lists the stand-in’s cluster with its instances, custom endpoint, secret and serverless range: catches a real reply misread")
+    @Test("Choose Cluster lists the stand-in’s clusters (the 8.4 one too, with MySQL 8.4 running) with their instances, custom endpoint, secret and serverless range: catches a real reply misread")
     func listsClusters() async throws {
-        try await Self.withStandIn { configuration, endpoints in
+        let clusters: [AuroraStandInConfiguration.Cluster] = MySQLLive.is84Available ? [.puggleDBTest, .puggleDBTest84] : [.puggleDBTest]
+        try await Self.withStandIn(clusters: clusters) { configuration, endpoints in
             let clusters = try await AuroraClusterDirectory().clusters(region: configuration.region, credentials: endpoints.credentials)
             let cluster = try #require(clusters.first { $0.identifier == AuroraStandInConfiguration.Cluster.puggleDBTest.identifier })
             let expected = AuroraStandInConfiguration.Cluster.puggleDBTest
@@ -73,6 +75,12 @@ struct LiveAuroraStandInTests {
             #expect(cluster.customEndpoints.map(\.name) == ["puggledb-analytics"] && cluster.customEndpoints.first?.isReaderOnly == true)
             let one = try await AuroraClusterDirectory().cluster(cluster.identifier, region: configuration.region, credentials: endpoints.credentials)
             #expect(one == cluster)
+            guard MySQLLive.is84Available else { return }
+            let expected84 = AuroraStandInConfiguration.Cluster.puggleDBTest84
+            let cluster84 = try #require(clusters.first { $0.identifier == expected84.identifier })
+            #expect(cluster84.endpoint == configuration.writerEndpoint(of: expected84) && cluster84.engineVersion == expected84.engineVersion)
+            #expect(cluster84.writerInstanceID == "puggledb-test-84-instance-1" && cluster84.instances.map(\.id) == ["puggledb-test-84-instance-1", "puggledb-test-84-instance-2"])
+            #expect(cluster84.serverless == nil && cluster84.iamAuthenticationEnabled)
         }
     }
 
