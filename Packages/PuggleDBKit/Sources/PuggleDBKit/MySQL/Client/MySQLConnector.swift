@@ -175,9 +175,11 @@ extension MySQLConnector {
                 throw error
             }
             steps.succeeded(.serverVersion, server.serverDescription + ".")
+            // Aurora’s instance and topology, read once; a failure here leaves them to be read when they’re first asked for.
+            let aurora = server.isAurora ? try? await AuroraTopologyReader().info(on: first) : nil
             let user = try await signIn.credentials().user
             let session = MySQLClientSession(
-                profile: profile, server: server, user: user, first: first, factory: factory, tunnel: tunnel, aurora: nil, poolSize: poolSize,
+                profile: profile, server: server, user: user, first: first, factory: factory, tunnel: tunnel, aurora: aurora, poolSize: poolSize,
                 idleLimit: idleLimit, sweepInterval: sweepInterval
             )
             await session.adopt(first)
@@ -216,7 +218,10 @@ extension MySQLConnector {
             steps.skipped(.awsSecret, "Not needed: the connection signs in with an IAM token.")
             steps.running(.iamToken, "Making an IAM sign-in token…")
             progress?(.makingToken)
-            let signIn = MySQLSignIn(method: .iam(user: name, host: host, port: profile.effectivePort, region: region, credentials: credentials))
+            // Signed for the endpoint’s name in lower case, as AWS writes it, and the profile’s port: never the address a
+            // tunnel or a test map sends the connection to.
+            let signIn = MySQLSignIn(method: .iam(user: name, host: host.lowercased(), port: profile.effectivePort, region: region,
+                                                  credentials: credentials))
             _ = try await signIn.credentials()
             steps.succeeded(.iamToken, "Made a token for \(name) at \(HostAddress(host: host, port: profile.effectivePort).displayString), good for 15 minutes.")
             return signIn

@@ -60,16 +60,17 @@ final class MySQLSignIn: Sendable {
         }
     }
 
-    /// The account and password for the next connection. `refreshingSecret` reads the secret again.
-    func credentials(refreshingSecret: Bool = false) async throws -> MySQLCredentials {
+    /// The account and password for the next connection. `refreshing` reads the secret again, or makes a new IAM
+    /// token rather than reuse one.
+    func credentials(refreshing: Bool = false) async throws -> MySQLCredentials {
         switch method {
         case .password(let user, let password):
             return MySQLCredentials(user: user, password: password)
         case .iam(let user, let host, let port, let region, let credentials):
-            let token = MySQLIAMTokenCache.shared.token(host: host, port: port, user: user, region: region, credentials: credentials)
+            let token = MySQLIAMTokenCache.shared.token(host: host, port: port, user: user, region: region, credentials: credentials, fresh: refreshing)
             return MySQLCredentials(user: user, password: token, isIAMToken: true)
         case .secret(let id, let region, let credentials):
-            if !refreshingSecret, let known = secret.withLock({ $0 }) {
+            if !refreshing, let known = secret.withLock({ $0 }) {
                 return MySQLCredentials(user: known.username, password: known.password)
             }
             let read = try await readSecret(id, region, credentials)
@@ -98,11 +99,12 @@ final class MySQLIAMTokenCache: Sendable {
 
     private let tokens = OSAllocatedUnfairLock<[Key: (token: String, madeAt: Date)]>(initialState: [:])
 
-    /// A token for signing in to `host:port` as `user`: the one made in the last ten minutes, or a new one.
-    func token(host: String, port: Int, user: String, region: String, credentials: AWSCredentials, now: Date = Date()) -> String {
+    /// A token for signing in to `host:port` as `user`: the one made in the last ten minutes, or a new one (always a
+    /// new one when `fresh`, after a refused sign-in).
+    func token(host: String, port: Int, user: String, region: String, credentials: AWSCredentials, now: Date = Date(), fresh: Bool = false) -> String {
         let key = Key(host: host.lowercased(), port: port, user: user, region: region, accessKeyID: credentials.accessKeyID,
                       sessionToken: credentials.sessionToken)
-        if let known = tokens.withLock({ $0[key] }), now.timeIntervalSince(known.madeAt) < Self.reuseLimit, now >= known.madeAt {
+        if !fresh, let known = tokens.withLock({ $0[key] }), now.timeIntervalSince(known.madeAt) < Self.reuseLimit, now >= known.madeAt {
             return known.token
         }
         let token = RDSAuthToken.make(host: host, port: port, user: user, region: region, credentials: credentials, date: now)

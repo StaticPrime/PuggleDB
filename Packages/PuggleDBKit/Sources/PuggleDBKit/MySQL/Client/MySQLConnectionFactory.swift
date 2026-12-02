@@ -42,6 +42,10 @@ struct MySQLConnectionFactory: Sendable {
         watch = LockedValue(MySQLFailoverWatch())
     }
 
+    /// How long a sign-in with a secret waits before its last try when the secret read again still holds the refused
+    /// password: a rotation finishing.
+    static let rotationPause = Duration.milliseconds(2_500)
+
     /// "db.example.com:3306", for steps and errors.
     var place: String { HostAddress(host: host, port: port).displayString }
 
@@ -76,7 +80,7 @@ struct MySQLConnectionFactory: Sendable {
               isSide: Bool = false) async throws -> MySQLClientConnection {
         let database = database.flatMap { $0.isEmpty ? nil : $0 }
         var credentials = try await signIn.credentials()
-        var refreshedSecret = false
+        var refreshed = false
         while true {
             progress?(.connecting(host: host, port: port))
             steps?.running(.connecting, "Connecting to \(place)…")
@@ -106,10 +110,13 @@ struct MySQLConnectionFactory: Sendable {
                 ok = try await MySQLAuthenticator.signIn(packets, credentials: credentials, database: database, attributes: attributes)
             } catch let error as MySQLServerError {
                 stream.close()
-                if error.code == 1045, signIn.usesSecret, !refreshedSecret {
-                    // The secret may have been rotated since it was read.
-                    refreshedSecret = true
-                    credentials = try await signIn.credentials(refreshingSecret: true)
+                if AuroraFailover.shouldRefetchSecret(after: error), signIn.usesSecret || signIn.usesIAM, !refreshed {
+                    // A secret may have been rotated since it was read; a token may have been refused for a moment.
+                    // Either is tried once more with a fresh one, after a pause when a rotation is still finishing.
+                    refreshed = true
+                    let fresh = try await signIn.credentials(refreshing: true)
+                    if signIn.usesSecret, fresh.password == credentials.password { try await Task.sleep(for: Self.rotationPause) }
+                    credentials = fresh
                     continue
                 }
                 throw MySQLSignInWords.refusal(error, user: credentials.user, database: database, place: place, signIn: signIn)
