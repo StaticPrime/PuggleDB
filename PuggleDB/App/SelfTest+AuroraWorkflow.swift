@@ -53,18 +53,18 @@ extension SelfTest {
         _ = await waitFor(60) { chooser.state != .loading }
         var listFailure = ""
         if case .failed(let message) = chooser.state { listFailure = message }
+        let clusterID = DebugLaunchOptions.auroraTestCluster
         check("aurora workflow: Choose Cluster… lists the stand-in’s clusters from its AWS endpoint",
-              chooser.state == .loaded && chooser.clusters.contains { $0.identifier == "puggledb-test" },
+              chooser.state == .loaded && chooser.clusters.contains { $0.identifier == clusterID },
               listFailure.isEmpty ? chooser.clusters.map(\.identifier).joined(separator: ", ") : listFailure)
-        guard let cluster = chooser.clusters.first(where: { $0.identifier == "puggledb-test" }) else {
+        guard let cluster = chooser.clusters.first(where: { $0.identifier == clusterID }) else {
             editor.finishChoosingCluster(nil)
             ConnectionManager.closeIfOpen()
             return
         }
-        check("aurora workflow: the cluster is described as AWS describes it: its version, serverless capacity, IAM sign-in, writer and endpoints",
-              cluster.auroraVersion != nil && cluster.serverless?.pausesWhenIdle == true && cluster.iamAuthenticationEnabled
-                  && cluster.writerInstanceID != nil && cluster.readerEndpoint != nil && !cluster.customEndpoints.isEmpty
-                  && AuroraClusterChooserModel.endpoints(of: cluster).count >= 4,
+        check("aurora workflow: the cluster is described as AWS describes it: its version, IAM sign-in, writer, reader endpoint and instances",
+              cluster.auroraVersion != nil && cluster.iamAuthenticationEnabled && cluster.writerInstanceID != nil && cluster.readerEndpoint != nil
+                  && AuroraClusterChooserModel.endpoints(of: cluster).count >= 3 + cluster.customEndpoints.count,
               "\(cluster.engineVersion), \(AuroraClusterChooserModel.capacity(of: cluster))")
         chooser.selectedClusterID = cluster.identifier
         chooser.endpoint = .writer

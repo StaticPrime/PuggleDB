@@ -17,7 +17,8 @@ import PuggleDBKit
 /// - The Aurora stand-in's endpoints, in debug builds only: `-DBHostMap name=127.0.0.1:port,…` (`NetworkHostOverrides`),
 ///   `-DBAWSEndpoint http://127.0.0.1:port` (`AWSServiceEndpoints.override`), `-DBAuroraAccessKey`,
 ///   `-DBAuroraSecretKey`, `-DBAuroraCA <base64 PEM>`; or all of them at once as `-DBAuroraStandIn <base64 JSON>`, the
-///   line the stand-in prints (`auroraStandIn`).
+///   line the stand-in prints (`auroraStandIn`). `-DBAuroraCluster <identifier>` picks the cluster the Aurora workflow
+///   connects to (the stand-in's first unless given).
 extension DebugLaunchOptions {
     // MARK: The sample connection
 
@@ -130,6 +131,12 @@ extension DebugLaunchOptions {
     static var auroraTestCA: CACertificate? {
         let pem = auroraStandIn.map(\.caPEM).flatMap { $0.isEmpty ? nil : $0 } ?? decodedPEM(rawArgument("DBAuroraCA"))
         return pem.map { CACertificate(fileName: "Aurora Stand-In CA.pem", pem: $0) }
+    }
+
+    /// The cluster the Aurora workflow self-test connects to: `-DBAuroraCluster`, else the stand-in's first,
+    /// else "puggledb-test".
+    static var auroraTestCluster: String {
+        rawArgument("DBAuroraCluster") ?? auroraStandIn?.clusterIdentifiers.first ?? "puggledb-test"
     }
 
     /// Sends the stand-in's endpoint names to its local ports and AWS's requests to its fake endpoint, when launch
