@@ -171,6 +171,9 @@ struct MySQLPlanTests {
         #expect(MySQLExplain.isPlanText(MySQLPlanFixtures.joinJSONV2) && !MySQLExplain.isPlanText("{\"a\": 1}") && !MySQLExplain.isPlanText("hello"))
         #expect(MySQLExplain.isPlanColumns([RelationalColumn(name: "EXPLAIN", type: RelationalTestTypes.nvarchar)]))
         #expect(!MySQLExplain.isPlanColumns([RelationalColumn(name: "name", type: RelationalTestTypes.nvarchar)]))
+        // A version-2 plan of a long statement starts with that statement, rewritten.
+        let long = MySQLPlanFixtures.joinJSONV2.replacingOccurrences(of: "\"query\": \"", with: "\"query\": \"" + String(repeating: "x", count: 20_000))
+        #expect(MySQLExplain.isPlanText(long))
         #expect(throws: MySQLPlanError.self) { try MySQLExplain.plan(fromText: "{\"a\": 1}") }
         #expect(throws: MySQLPlanError.self) { try MySQLExplain.plan(fromText: "{ broken") }
     }

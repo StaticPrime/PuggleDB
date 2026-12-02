@@ -29,7 +29,8 @@ public enum MySQLExplain {
     /// Whether text is a MySQL plan: EXPLAIN’s JSON in either version (or a saved plan file), or the tree EXPLAIN ANALYZE
     /// and FORMAT=TREE print.
     public static func isPlanText(_ text: String) -> Bool {
-        let head = text.prefix(4096).trimmingCharacters(in: .whitespacesAndNewlines)
+        // A version-2 plan starts with the rewritten query, which can be long, so the markers are looked for further in.
+        let head = text.prefix(65_536).trimmingCharacters(in: .whitespacesAndNewlines)
         if MySQLPlanTree.isTree(head) { return true }
         guard head.hasPrefix("{") else { return false }
         if head.contains("\"query_block\""), head.contains("\"select_id\"") || head.contains("\"union_result\"") { return true }
