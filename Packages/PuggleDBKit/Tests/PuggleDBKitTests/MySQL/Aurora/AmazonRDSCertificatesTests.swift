@@ -5,12 +5,13 @@ import Testing
 @testable import PuggleDBKit
 
 /// The Amazon RDS root certificate authorities built into PuggleDB, checked one by one against what was read from AWS’s
-/// global bundle with OpenSSL when they were built in: each root’s subject, expiry date and SHA-256 fingerprint, its key,
-/// and that it’s a valid self-signed trust anchor today.
+/// global bundle when they were built in: each root’s subject, expiry date and SHA-256 fingerprint, its key, and that
+/// it’s a valid self-signed trust anchor today.
 @Suite("Aurora certificates", .timeLimit(.minutes(1)))
 struct AmazonRDSCertificatesTests {
-    /// Each root’s common name, its notAfter (UTC) and the SHA-256 of its DER, as OpenSSL 3 read them from
-    /// https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem on 2026-12-01 (and verified each self-signed).
+    /// Each root’s common name, its notAfter (UTC) and the SHA-256 of its DER, as read from
+    /// https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem on 2026-12-01, when each was also verified as
+    /// self-signed.
     static let expected: [(name: String, notAfter: String, sha256: String)] = [
         ("Amazon RDS af-south-1 Root CA RSA2048 G1", "2061-05-19T20:24:16Z", "93e1ba1b78cc87bd5418456a356dab93868592d2676591be88dfdddce9f0e7a1"),
         ("Amazon RDS af-south-1 Root CA RSA4096 G1", "2121-05-19T20:28:43Z", "3c82c0d1b0fab07a7a30abccc30725f0426f2a7c011f369896b86427bf983a1b"),
