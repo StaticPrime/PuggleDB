@@ -44,6 +44,23 @@ extension MySQLDialect: RelationalKindDumping, RelationalKindCopying {
         try await MySQLDatabaseDump(job).run(session: session, stop: stop, progress: progress)
     }
 
+    /// What Generate Scripts lists for a database: every object MySQL’s scripting can include (tables, views,
+    /// functions, procedures, triggers and events: `MySQLScripting.scriptableObjects`), for each database of several (a
+    /// MySQL database is its own schema); the catalog’s kinds for chosen tables.
+    func generateScriptsTargets(for scope: RelationalDumpScope, session: any RelationalSession) async throws -> [RelationalDefinitionTarget]? {
+        let databases: [String]
+        switch scope {
+        case .database(let database): databases = [database]
+        case .schemas(_, let names): databases = names
+        case .objects: return nil
+        }
+        var targets: [RelationalDefinitionTarget] = []
+        for database in databases {
+            targets += try await MySQLScripting.scriptableObjects(in: database, session: session).map(\.target)
+        }
+        return targets
+    }
+
     func copy(_ copy: RelationalTableCopy, from source: any RelationalSession, to target: any RelationalSession, stop: TransferStopSignal,
               progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> TransferReport {
         var runner = MySQLTableCopyRunner(copy: copy, source: source, target: target, stop: stop, progress: progress)

@@ -667,11 +667,14 @@ final class RelationalGenerateScriptsState {
         RelationalTransferSheet.run(panel, over: closer.window) { [weak self] folder in self?.saveAsTask(in: folder) }
     }
 
-    /// The task's job for scripts written in `folder`.
+    /// The task's job for scripts written in `folder`: the same script the sheet writes, even for a kind with a dump of
+    /// its own (MySQL's).
     func taskJob(in folder: URL) throws -> TaskDefinition.Job? {
         guard let taskScope else { return nil }
         let location = try TaskLocation(url: folder.appendingPathComponent(fileName + ".sql"), isFolder: false, bookmarksFolder: true)
-        return .relationalDump(RelationalDumpTask(connectionID: connection.id, scope: taskScope, options: options, destination: location))
+        var task = RelationalDumpTask(connectionID: connection.id, scope: taskScope, options: options, destination: location)
+        task.usesGenerateScripts = true
+        return .relationalDump(task)
     }
 
     /// Saves the scripts as a task writing in `folder`: named `taskName`, or asked for a name.

@@ -83,7 +83,9 @@ extension TaskExecution {
         let report = try await task.destination.withAccess { url in
             let session = try await relationalSession(task.connectionID)
             let file = task.datesFileNames ? TaskPostgres.datedFile(url, stamp: TaskExports.stamp(started, calendar: calendar), defaultExtension: "sql") : url
-            return try await RelationalDumpJob(scope: task.scope, options: task.options, file: file).run(session: session, stop: stop, progress: progress)
+            var job = RelationalDumpJob(scope: task.scope, options: task.options, file: file)
+            job.usesGenerateScripts = task.usesGenerateScripts
+            return try await job.run(session: session, stop: stop, progress: progress)
         }
         return TaskJobResult(report)
     }

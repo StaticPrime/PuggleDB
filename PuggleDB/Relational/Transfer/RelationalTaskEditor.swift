@@ -108,6 +108,8 @@ final class RelationalTaskEditorState: Identifiable {
     var dumpSchemas = ""
     var dumpObjects: [RelationalObjectRef] = []
     var options = RelationalScriptOptions(data: .schemaAndData)
+    /// The dump is a Generate Scripts task's (`RelationalDumpTask.usesGenerateScripts`), kept as it's edited.
+    private(set) var usesGenerateScripts = false
     private(set) var problem: String?
     @ObservationIgnored weak var window: NSWindow?
 
@@ -222,6 +224,7 @@ final class RelationalTaskEditorState: Identifiable {
             options = dump.options
             location = dump.destination
             datesFileNames = dump.datesFileNames
+            usesGenerateScripts = dump.usesGenerateScripts
         default:
             return nil
         }
@@ -435,7 +438,9 @@ final class RelationalTaskEditorState: Identifiable {
                 return fail(dumpScopeKind == .schemas ? schemas : dumpScopeKind == .objects ? "Keep at least one table to dump." : "Name the database to dump.")
             }
             guard let location else { return fail("Choose the file the dump writes.") }
-            return .relationalDump(RelationalDumpTask(connectionID: connectionID, scope: scope, options: options, destination: location, datesFileNames: datesFileNames))
+            var dump = RelationalDumpTask(connectionID: connectionID, scope: scope, options: options, destination: location, datesFileNames: datesFileNames)
+            dump.usesGenerateScripts = usesGenerateScripts
+            return .relationalDump(dump)
         }
     }
 
@@ -838,7 +843,8 @@ private struct RelationalDumpTaskFields: View {
             }
             .labelsHidden()
             .pickerStyle(.radioGroup)
-            if let options = state.choices(of: state.connectionID).dumpTaskOptions {
+            // A Generate Scripts task keeps the sheet's options, not a kind's own dump's.
+            if !state.usesGenerateScripts, let options = state.choices(of: state.connectionID).dumpTaskOptions {
                 options($state.options)
             } else {
                 Toggle("Make each object only when it isn’t there, so the script runs again", isOn: $state.options.checkExistence)

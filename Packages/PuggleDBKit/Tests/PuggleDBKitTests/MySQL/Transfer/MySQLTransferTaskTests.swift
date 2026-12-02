@@ -43,6 +43,46 @@ struct MySQLTransferTaskTests {
         }
     }
 
+    @Test("A Generate Scripts task on an Aurora MySQL connection writes what Generate Scripts writes, not MySQL’s dump: catches a saved Generate Scripts task that runs the dump instead")
+    func generateScriptsTask() async throws {
+        try await RelationalTransferTest.withFolder { folder in
+            let dialect = MySQLTransferTestDialect()
+            dialect.scripts.set("CREATE TABLE `orders` (`id` int);", for: "orders")
+            var server = MySQLDatabaseDumpTests.Server()
+            server.tables = [("orders", "BASE TABLE")]
+            server.columns = [("orders", "id", "int", "")]
+            server.rows = ["orders": [["1"], ["2"]]]
+            server.triggers = []
+            server.routines = []
+            server.events = []
+            let answering = server
+            let session = ScriptedMySQLTransferSession(dialect: dialect) { sql, loaded, database in try answering.respond(sql, loaded, database) }
+            let orders = RelationalObjectRef(database: "shop", schema: "", name: "orders")
+            var task = RelationalDumpTask(connectionID: Self.local, scope: .objects([orders]),
+                                          destination: try TaskTest.location(folder.appendingPathComponent("orders.sql"), bookmarksFolder: true))
+            task.usesGenerateScripts = true
+            let run = await Self.run(.relationalDump(task), sessions: [Self.local: session])
+            #expect(run.outcome == .succeeded && run.documents == 1)
+            let text = try String(contentsOf: URL(fileURLWithPath: run.outputPath ?? ""), encoding: .utf8)
+            #expect(text == "CREATE TABLE `orders` (`id` int);\n")
+            #expect(dialect.scripts.targets == [.object(orders, .table)])
+            #expect(!session.sentSQL.contains { $0.contains("CONSISTENT SNAPSHOT") })
+        }
+    }
+
+    @Test("A Generate Scripts task reads back as one, and a dump task saves as it always did: catches a saved Generate Scripts task that turns into a dump")
+    func generateScriptsTaskCoding() throws {
+        let file = try TaskTest.storedLocation("/Users/pug/Exports/shop.sql", isFolder: false)
+        let dump = RelationalDumpTask(connectionID: Self.local, scope: .database("shop"), destination: file)
+        var scripts = dump
+        scripts.usesGenerateScripts = true
+        let encodedDump = try JSONEncoder().encode(dump)
+        let encodedScripts = try JSONEncoder().encode(scripts)
+        #expect(try JSONDecoder().decode(RelationalDumpTask.self, from: encodedScripts).usesGenerateScripts)
+        #expect(try JSONDecoder().decode(RelationalDumpTask.self, from: encodedDump) == dump)
+        #expect(String(decoding: encodedDump, as: UTF8.self).contains("usesGenerateScripts") == false)
+    }
+
     @Test("A copy task between two Aurora MySQL connections makes each table from its own definition and loads its rows: catches a MySQL copy refused as another kind, or made from the catalog’s drafts")
     func copyTask() async throws {
         var target = MySQLTableCopyTests.Server()
