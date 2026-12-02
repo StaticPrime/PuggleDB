@@ -15,12 +15,18 @@ struct RelationalWorkspaceView: View {
                 UpdateBannerView(banner: UpdateController.shared.banner)
                     .padding(.top, 8)
                 if workspace.tabs.isEmpty {
+                    if let connection = workspace.frontConnection, let notice = workspace.notices[connection.id] {
+                        RelationalConnectionNoticeBar(workspace: workspace, connection: connection, notice: notice)
+                    }
                     RelationalWelcomeView(workspace: workspace, window: window)
                 } else {
                     TabStrip(workspace: workspace)
                     Divider()
                     if let connection = workspace.selectedTab?.connection {
                         RelationalConnectionStateBar(connection: connection)
+                        if let notice = workspace.notices[connection.id] {
+                            RelationalConnectionNoticeBar(workspace: workspace, connection: connection, notice: notice)
+                        }
                     }
                     ZStack {
                         ForEach(workspace.tabs) { tab in
@@ -76,6 +82,50 @@ private struct RelationalConnectionStateBar: View {
             .background(Theme.bar)
         default:
             EmptyView()
+        }
+    }
+}
+
+/// Over a connection's tabs: what the kind's window says happened to it (`RelationalWorkspaceModel.notices`), with a
+/// spinner while it's still going on, and a way to dismiss it once it's done.
+private struct RelationalConnectionNoticeBar: View {
+    let workspace: RelationalWorkspaceModel
+    let connection: RelationalOpenConnection
+    let notice: RelationalConnectionNotice
+
+    var body: some View {
+        HStack(spacing: 8) {
+            switch notice.style {
+            case .progress:
+                ProgressView().controlSize(.small)
+            case .info:
+                Image(systemName: "info.circle.fill").foregroundStyle(Theme.accent).accessibilityHidden(true)
+            case .warning:
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning).accessibilityHidden(true)
+            }
+            Text(notice.text)
+                .font(.db(12))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Spacer(minLength: 8)
+            if notice.isDismissible {
+                IconButton(symbol: "xmark", help: "Dismiss", size: 20, iconSize: 9) {
+                    if workspace.notices[connection.id] == notice { workspace.notices[connection.id] = nil }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(tint.opacity(0.09))
+    }
+
+    private var tint: Color {
+        switch notice.style {
+        case .info: Theme.accent
+        case .warning: Theme.warning
+        case .progress: Theme.textSecondary
         }
     }
 }

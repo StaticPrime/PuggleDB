@@ -56,10 +56,11 @@ public struct MySQLConnector: RelationalConnecting {
     var sshStreamOpener: SSHTunnel.StreamOpener = SSHTunnel.networkStreams
     /// The SSH algorithms offered; tests narrow them.
     var sshAlgorithms = SSHAlgorithmPreferences()
-    /// Pooled connections per database, and how long an idle one is kept; tests shorten them.
+    /// Pooled connections per database, and how long an idle one is kept (and how often they’re looked at); tests and
+    /// the app’s self-tests shorten them (a serverless instance pauses only once every connection has closed).
     var poolSize = MySQLClientSession.poolSize
-    var idleLimit = MySQLClientSession.idleLimit
-    var sweepInterval = MySQLClientSession.sweepInterval
+    public var idleLimit = MySQLClientSession.idleLimit
+    public var sweepInterval = MySQLClientSession.sweepInterval
     /// How long an Aurora connection waits for a paused serverless instance’s greeting; tests shorten it.
     var wakeUpLimit = MySQLConnector.defaultWakeUpLimit
     /// Reads AWS Secrets Manager’s secrets; tests replace it.
@@ -85,7 +86,10 @@ public struct MySQLConnector: RelationalConnecting {
     public func test(_ profile: MySQLProfile, secrets: ConnectionSecrets, progress: @escaping @Sendable (ConnectionTestStep) -> Void) async throws
         -> RelationalTestResult {
         let steps = StepReporter(progress)
-        let session = try await establish(profile, secrets: secrets, steps: steps, progress: nil)
+        // A paused serverless instance waking up: the connecting step says how long it has waited, every second.
+        let session = try await establish(profile, secrets: secrets, steps: steps, progress: { step in
+            if case .waitingForServer = step { steps.running(.connecting, step.sentence) }
+        })
         do {
             steps.running(.listingDatabases, "Listing the databases…")
             let databases = try await session.databases()

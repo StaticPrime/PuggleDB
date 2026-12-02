@@ -94,13 +94,17 @@ public struct AuroraClusterDirectory: Sendable {
         return RDSQuery.cluster(from: element)
     }
 
-    /// Reboots an instance (`RebootDBInstance`) and returns it as AWS describes it then (usually "rebooting"). It’s
-    /// tried again only when AWS throttled it, so it’s never rebooted twice.
-    public func rebootInstance(_ identifier: String, region: String, credentials: AWSCredentials) async throws -> AuroraInstance {
+    /// Reboots an instance (`RebootDBInstance`) and returns it as AWS describes it then (usually "rebooting"). With
+    /// `forcingFailover`, a writer hands its role to a reader first (`ForceFailover`). It’s tried again only when AWS
+    /// throttled it, so it’s never rebooted twice.
+    public func rebootInstance(_ identifier: String, forcingFailover: Bool = false, region: String,
+                               credentials: AWSCredentials) async throws -> AuroraInstance {
         let (identifier, name, region) = try Self.target(identifier, region: region, missing: "Enter the instance’s identifier.")
+        var parameters: [(name: String, value: String)] = [("DBInstanceIdentifier", identifier)]
+        if forcingFailover { parameters.append(("ForceFailover", "true")) }
         let result: AWSXMLElement
         do {
-            result = try await call("RebootDBInstance", [("DBInstanceIdentifier", identifier)], region: region, credentials: credentials, changes: true)
+            result = try await call("RebootDBInstance", parameters, region: region, credentials: credentials, changes: true)
         } catch var error as AWSServiceError where error.isNotFound {
             error.resourceName = name
             throw error

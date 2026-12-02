@@ -213,7 +213,7 @@ struct MySQLAuroraBadge: View {
         if let connection = workspace.frontConnection {
             if mySQL.isWakingUp(connection) {
                 badge(text: "Waking Up", symbol: nil, color: Theme.warning, filled: false,
-                      help: mySQL.connectProgress(of: connection)?.sentence ?? "Waking the database up…",
+                      help: mySQL.wakingSentence(of: connection) ?? "Waking the database up…",
                       label: "Aurora is waking the database up")
             } else if connection.isAurora, connection.session != nil, let instance = mySQL.auroraInstance(of: connection) {
                 let role = instance.isWriter ? "Writer" : "Reader"

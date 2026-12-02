@@ -91,7 +91,16 @@ final class AppModel {
 
     /// Amazon Aurora MySQL and MySQL over the network, with the app's known SSH hosts.
     static func liveMySQLConnector() -> MySQLConnector {
-        MySQLConnector(appVersion: AboutView.shortVersion, sshHostKeys: KnownHosts.shared)
+        var connector = MySQLConnector(appVersion: AboutView.shortVersion, sshHostKeys: KnownHosts.shared)
+        #if DEBUG
+        // The Aurora workflow self-test lets a serverless instance pause while a window stays connected: pooled
+        // connections close after a moment idle rather than two minutes.
+        if let seconds = Int(DebugLaunchOptions.rawArgument("DBMySQLPoolIdleSeconds") ?? ""), seconds > 0 {
+            connector.idleLimit = .seconds(seconds)
+            connector.sweepInterval = .seconds(1)
+        }
+        #endif
+        return connector
     }
 
     /// SQL Server over the network, with the app's known SSH hosts, and Microsoft Entra ID sign-in that asks before

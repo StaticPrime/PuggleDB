@@ -52,7 +52,7 @@ struct MySQLSeamTests {
         #expect(saved.mySQL?.color == .purple && saved.mySQL?.lastConnectedAt != nil && saved.id == saved.mySQL?.id)
         let copy = saved.duplicate(id: ConnectionProfile.ID(UUID()))
         #expect(copy.id != saved.id && copy.mySQL?.lastConnectedAt == nil && copy.kind == .auroraMySQL)
-        #expect(!DatabaseKind.auroraMySQL.isSupported && !DatabaseKind.mySQL.isSupported)
+        #expect(DatabaseKind.auroraMySQL.isSupported && !DatabaseKind.mySQL.isSupported)
     }
 
     // MARK: Queries and the connector
