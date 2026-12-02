@@ -4,60 +4,115 @@ import Foundation
 /// written and read back, row changes by key (or by the whole row with LIMIT 1), and `EXPLAIN FORMAT=JSON` and
 /// `EXPLAIN ANALYZE` read into plans.
 extension MySQLDialect {
+    /// How the session reads quotes and backslashes in the filter bar’s text, from the server’s `sql_mode`
+    /// (`ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`); MySQL’s defaults before connecting.
+    var builderMode: MySQLBuilderTokens.Mode { MySQLBuilderTokens.Mode(sqlMode: server?.sqlMode) }
+
+    // MARK: The builder
+
+    /// What MySQL can compare, in menu order: the comparisons, LIKE and its contains, starts with and ends with, regular
+    /// expressions (`REGEXP`, as the column’s collation compares, and `REGEXP_LIKE(…, 'i')`, ignoring case), IN and
+    /// BETWEEN, IS NULL, IS TRUE and IS FALSE, contains for JSON (`JSON_CONTAINS`) and has key (`JSON_CONTAINS_PATH`), and
+    /// custom SQL. MySQL has no ILIKE: a column’s collation decides about case.
     public var conditionOperators: [RelationalConditionOperator] {
-        fatalError("MySQLDialect.conditionOperators isn't built yet")
+        [.equals, .notEquals, .less, .lessOrEqual, .greater, .greaterOrEqual, .like, .notLike, .contains, .startsWith, .endsWith,
+         .matchesRegex, .matchesRegexIgnoringCase, .isIn, .notIn, .between, .notBetween, .isNull, .isNotNull, .isTrue, .isFalse,
+         .containsValue, .hasKey, .custom]
     }
 
+    /// A page of rows: `SELECT … FROM `db`.`t` WHERE … ORDER BY … LIMIT n OFFSET m`, ordered by the filter bar’s ORDER BY,
+    /// then the identity columns it doesn’t name, so pages don’t overlap (with neither, in the server’s order).
+    /// `identity` is selected too when `columns` leaves it out.
     public func pageSQL(_ query: RelationalTableQuery, offset: Int, limit: Int, identity: [String]) -> String {
-        fatalError("MySQLDialect.pageSQL isn't built yet")
+        MySQLTableQuerySQL.page(query, offset: offset, limit: limit, identity: identity, mode: builderMode)
     }
 
+    /// `SELECT COUNT(*) AS `count` FROM … WHERE …`.
     public func countSQL(_ query: RelationalTableQuery) -> String {
-        fatalError("MySQLDialect.countSQL isn't built yet")
+        MySQLTableQuerySQL.count(query, mode: builderMode)
     }
 
+    /// The whole SELECT without paging, with the filter bar’s WHERE and ORDER BY.
     public func selectSQL(_ query: RelationalTableQuery) -> String {
-        fatalError("MySQLDialect.selectSQL isn't built yet")
+        MySQLTableQuerySQL.select(query, mode: builderMode)
     }
 
+    /// The builder’s WHERE condition in MySQL: see `MySQLConditionWriter` for how each operator and value is written.
     public func whereClause(_ root: RelationalConditionGroup, types: [String: RelationalColumnType]) -> String {
-        fatalError("MySQLDialect.whereClause isn't built yet")
+        MySQLConditionWriter(types: types, mode: builderMode).whereClause(root)
     }
 
+    /// The ORDER BY list: names quoted as needed, DESC, and NULLs placed with a `column IS NULL` key where MySQL wouldn’t
+    /// put them.
     public func orderByClause(_ sort: [RelationalSortColumn]) -> String {
-        fatalError("MySQLDialect.orderByClause isn't built yet")
+        MySQLConditionWriter(types: [:], mode: builderMode).orderBy(sort)
     }
 
+    /// The columns to show, each once, quoted as needed.
     public func selectList(_ columns: [RelationalSelectColumn]) -> [String] {
-        fatalError("MySQLDialect.selectList isn't built yet")
+        MySQLConditionWriter.selectList(columns)
     }
 
+    /// The builder rows a WHERE clause reads as; what it can’t read becomes custom rows, as written.
     public func readConditions(_ whereClause: String) -> RelationalConditionGroup {
-        fatalError("MySQLDialect.readConditions isn't built yet")
+        MySQLConditionReader.root(from: whereClause, mode: builderMode)
     }
 
+    /// The sort columns an ORDER BY list reads as; what it can’t read becomes expressions, as written.
     public func readSort(_ orderBy: String) -> [RelationalSortColumn] {
-        fatalError("MySQLDialect.readSort isn't built yet")
+        MySQLConditionReader.sort(from: orderBy, mode: builderMode)
     }
 
+    /// The builder for WHERE and ORDER BY text typed in the filter bar, keeping `builder`’s rows where the text still
+    /// says the same thing: their IDs, their own way of saying it, and the rows that write nothing (switched off,
+    /// incomplete) among their neighbors. A section that’s switched off stays as it is. Writing, then reading, gives the
+    /// same builder.
+    public func reading(_ builder: RelationalQueryBuilder, whereClause: String, orderBy: String) -> RelationalQueryBuilder {
+        MySQLBuilderReading.reading(builder, whereClause: whereClause, orderBy: orderBy, mode: builderMode)
+    }
+
+    // MARK: Row changes
+
+    /// The statements that make a tab’s changes, in order (deletes, updates, inserts), each with its `?` parameters (or
+    /// literals in their place, for a preview). Rows are found by the row identity; a table without one is changed
+    /// optimistically, finding each row by every comparable value its row key holds (give the row key every column’s value
+    /// as read) and changing at most one row (`LIMIT 1`). INSERT and UPDATE are each followed by a SELECT that reads the
+    /// row back as stored, when it can be found again. Run them inside one transaction (`transactionVerbs`) and roll it
+    /// back when one fails or an UPDATE or DELETE didn’t touch exactly one row. See `MySQLRowChangeStatements`. Throws when
+    /// a changed row can’t be found by anything.
     public func rowChangeStatements(_ changes: RelationalRowChanges, table: RelationalTableDetails, literals: Bool) throws
         -> [(sql: String, parameters: [RelationalParameter])] {
-        fatalError("MySQLDialect.rowChangeStatements isn't built yet")
+        try MySQLRowChangeStatements(changes: changes, table: table, literals: literals).statements()
     }
 
+    /// INSERTs of at most `rowsPerStatement` rows each, with literals of the columns’ types that read the same in every
+    /// `sql_mode`.
     public func insertStatements(into table: RelationalObjectRef, columns: [RelationalColumn], rows: [RelationalRow], rowsPerStatement: Int) -> [String] {
-        fatalError("MySQLDialect.insertStatements isn't built yet")
+        MySQLInsertStatements.statements(into: table, columns: columns, rows: rows, rowsPerStatement: rowsPerStatement)
     }
 
+    /// `START TRANSACTION`, `COMMIT` and `ROLLBACK`. In MySQL, START TRANSACTION commits a transaction that’s already open.
     public var transactionVerbs: (begin: String, commit: String, rollback: String) {
-        fatalError("MySQLDialect.transactionVerbs isn't built yet")
+        ("START TRANSACTION", "COMMIT", "ROLLBACK")
     }
 
+    // MARK: Plans
+
+    /// The statements that get a plan of one statement, each sent on its own, in order, on one connection with no
+    /// transaction open. Estimated: `EXPLAIN FORMAT=JSON` (in the version-2 format on MySQL 8.3 and later, set for the
+    /// session around it and put back after), then `SHOW WARNINGS` for the query as the optimizer rewrote it. Actual:
+    /// `EXPLAIN ANALYZE` (MySQL 8.0.18 and later), which runs the statement, inside a transaction that’s rolled back so it
+    /// changes nothing. The last statements put the connection back, so run them even when an earlier one fails;
+    /// `MySQLExplain.explain` does all of this, uses a savepoint when a transaction is already open, and refuses what
+    /// can’t be explained safely.
     public func explainScript(for sql: String, analyze: Bool) -> [String] {
-        fatalError("MySQLDialect.explainScript isn't built yet")
+        MySQLExplain.script(for: sql, analyze: analyze, server: server, inTransaction: false)
     }
 
+    /// The plan in the results of running `explainScript`: the EXPLAIN result read into a plan (JSON in either version,
+    /// the tree EXPLAIN ANALYZE and FORMAT=TREE give, or the traditional table), with the rewritten query and warnings that
+    /// `SHOW WARNINGS` gave. Throws a sentence when there’s none.
     public func plan(from results: [RelationalResult], analyze: Bool) throws -> RelationalPlan {
-        fatalError("MySQLDialect.plan isn't built yet")
+        try MySQLExplain.plan(fromResults: results, isActual: analyze)
     }
 }

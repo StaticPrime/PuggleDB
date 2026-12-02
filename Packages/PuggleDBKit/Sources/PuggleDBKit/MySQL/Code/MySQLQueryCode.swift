@@ -1,0 +1,173 @@
+import Foundation
+
+// MARK: Query Code
+
+/// A MySQL statement as a program in another language, with the connection’s settings and none of its secrets: a
+/// password is read from an environment variable, an IAM sign-in token is made with the language’s AWS library (where
+/// that’s short), and an AWS Secrets Manager secret is read with it at run time.
+public enum MySQLQueryCode {
+    /// The languages, each with the library its program uses.
+    public enum Language: String, Hashable, Sendable, CaseIterable, Identifiable {
+        case python, javascript, go, java, csharp, php, ruby, swift
+
+        /// The language itself, so the languages fill a picker.
+        public var id: Self { self }
+
+        /// The language’s name as menus show it: "JavaScript (Node.js)".
+        public var displayName: String {
+            switch self {
+            case .python: "Python"
+            case .javascript: "JavaScript (Node.js)"
+            case .go: "Go"
+            case .java: "Java"
+            case .csharp: "C#"
+            case .php: "PHP"
+            case .ruby: "Ruby"
+            case .swift: "Swift"
+            }
+        }
+
+        /// The extension a file of this code takes, without the dot.
+        public var fileExtension: String {
+            switch self {
+            case .python: "py"
+            case .javascript: "js"
+            case .go: "go"
+            case .java: "java"
+            case .csharp: "cs"
+            case .php: "php"
+            case .ruby: "rb"
+            case .swift: "swift"
+            }
+        }
+
+        /// The library the program uses: "PyMySQL", "mysql2"…
+        public var libraryName: String {
+            switch self {
+            case .python: "PyMySQL"
+            case .javascript: "mysql2"
+            case .go: "Go MySQL Driver"
+            case .java: "MySQL Connector/J"
+            case .csharp: "MySqlConnector"
+            case .php: "PDO_MYSQL"
+            case .ruby: "mysql2"
+            case .swift: "MySQLNIO"
+            }
+        }
+    }
+
+    /// The environment variable a program reads the password from.
+    public static let passwordVariable = "MYSQL_PASSWORD"
+
+    /// The file name programs give Amazon RDS’s certificate bundle, and where AWS publishes it.
+    public static let amazonRDSBundleFile = "global-bundle.pem"
+    public static let amazonRDSBundleURL = "https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem"
+
+    /// A complete program that connects with the profile’s settings to `database` (the profile’s when empty, none when
+    /// both are), runs `sql` (one statement, its `?` parameters given in order and sent as text, which MySQL converts as
+    /// each use needs), and prints each result set’s rows, or how many rows the statement changed. What the library
+    /// can’t do the connection’s way is said in a comment at the top, with what the program does instead.
+    public static func generate(sql: String, parameters: [RelationalParameter], profile: MySQLProfile, database: String, language: Language) -> String {
+        MySQLQueryCodePrograms.program(MySQLQueryCodeInput(sql: sql, parameters: parameters, profile: profile, database: database), language: language)
+    }
+}
+
+/// What every program states: the statement, its parameters, and where and how it connects.
+struct MySQLQueryCodeInput {
+    /// How a program checks the server’s certificate.
+    enum Verification {
+        /// No TLS.
+        case none
+        /// TLS without checking the certificate (MySQL’s REQUIRED, and PREFERRED where a library has nothing like it).
+        case encrypt
+        /// The certificate must chain to a trusted CA, whatever name it holds (VERIFY_CA).
+        case authority
+        /// The certificate must chain to a trusted CA and name the host (VERIFY_IDENTITY).
+        case identity
+    }
+
+    /// The statement, without the white space around it or a semicolon at its end.
+    var sql: String
+    /// A value for each `?` of the statement, in order (nil for NULL).
+    var values: [String?]
+    var host: String
+    var port: Int
+    /// Empty for none.
+    var database: String
+    var authentication: MySQLAuthentication
+    var tlsMode: MySQLTLSMode
+    /// The CA certificate file a program names: Amazon RDS’s bundle, or the custom CA’s file; nil for the system’s CAs.
+    var caFile: String?
+    /// The CA file is Amazon RDS’s bundle.
+    var usesAmazonRDSBundle: Bool
+    /// The AWS region tokens are made and secrets read in.
+    var region: String
+    /// The session settings the profile sets on every connection, as `SET SESSION` would: time zone and sql_mode.
+    var sessionSettings: [(name: String, value: String)]
+    var hasInitStatements: Bool
+    var usesSSH: Bool
+    var usesClientCertificate: Bool
+
+    /// The input for a statement and its parameters on a profile, in `database` (the profile’s when empty).
+    init(sql: String, parameters: [RelationalParameter], profile: MySQLProfile, database: String) {
+        var text = sql.trimmingCharacters(in: .whitespacesAndNewlines)
+        while text.hasSuffix(";") { text = String(text.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) }
+        self.sql = text
+        let count = MySQLQueryCodeSQL.placeholderCount(text)
+        let given = parameters.map(\.value)
+        values = (0..<count).map { $0 < given.count ? given[$0] : nil }
+        host = profile.host.isEmpty ? "localhost" : profile.host
+        port = profile.effectivePort
+        self.database = database.isEmpty ? profile.database : database
+        authentication = profile.authentication
+        tlsMode = profile.tlsMode
+        switch profile.certificateAuthorities {
+        case .amazonRDS:
+            caFile = MySQLQueryCode.amazonRDSBundleFile
+            usesAmazonRDSBundle = true
+        case .system:
+            caFile = nil
+            usesAmazonRDSBundle = false
+        case .custom(let certificate):
+            caFile = certificate.fileName.isEmpty ? "ca.pem" : certificate.fileName
+            usesAmazonRDSBundle = false
+        }
+        region = profile.aws?.region ?? RDSAuthToken.region(fromHost: profile.host) ?? MySQLAWSSettings.defaultRegion
+        var settings: [(name: String, value: String)] = []
+        if let zone = profile.sessionTimeZone, !zone.isEmpty { settings.append(("time_zone", zone)) }
+        if let mode = profile.sqlMode, !mode.isEmpty { settings.append(("sql_mode", mode)) }
+        sessionSettings = settings
+        hasInitStatements = !profile.initStatements.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        usesSSH = profile.usesSSH
+        usesClientCertificate = profile.tls.usesClientCertificate
+    }
+
+    /// How the program checks the server’s certificate.
+    var verification: Verification {
+        switch tlsMode {
+        case .disabled: .none
+        case .preferred, .required: .encrypt
+        case .verifyCA: .authority
+        case .verifyIdentity: .identity
+        }
+    }
+
+    /// The user the program signs in as, when the profile names one (not for a Secrets Manager secret, which holds it).
+    var user: String? { authentication.userName }
+
+    /// `SET SESSION time_zone = '+00:00', sql_mode = '…'`: the profile’s session settings in one statement; nil without
+    /// any.
+    var sessionStatement: String? {
+        guard !sessionSettings.isEmpty else { return nil }
+        return "SET SESSION " + sessionSettings.map { $0.name + " = " + MySQLQueryText.literal($0.value) }.joined(separator: ", ")
+    }
+
+    /// The statement returns rows (SELECT, SHOW, a CALL…), so the program reads them rather than a count.
+    var returnsRows: Bool { MySQLQueryCodeSQL.returnsRows(sql) }
+
+    /// The SQL with each `?` placeholder replaced by `marker(position)` (from 0), and, with `escapingPercent`, every
+    /// `%` doubled, as libraries that format the statement with `%` need.
+    func sql(marking marker: (Int) -> String, escapingPercent: Bool = false) -> String {
+        MySQLQueryCodeSQL.rewritten(sql, marker: marker, escapingPercent: escapingPercent)
+    }
+}
