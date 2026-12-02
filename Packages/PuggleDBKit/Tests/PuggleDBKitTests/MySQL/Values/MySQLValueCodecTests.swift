@@ -95,8 +95,8 @@ struct MySQLValueCodecTests {
     }
 
     @Test("Binary FLOATs keep every digit, where the server’s text rows round to six: catches a FLOAT read as the double it widens to",
-          arguments: [(Float(0.1), "0.1"), (1_234_567, "1234567"), (123_456_789, "123456790"), (Float.greatestFiniteMagnitude, "3.4028235e38"),
-                      (Float.leastNormalMagnitude, "1.1754944e-38"), (Float.leastNonzeroMagnitude, "1e-45"), (16_777_217, "16777216"),
+          arguments: [(Float(0.1), "0.1"), (1_234_567, "1234567"), (Float(Double(123_456_789)), "123456790"), (Float.greatestFiniteMagnitude, "3.4028235e38"),
+                      (Float.leastNormalMagnitude, "1.1754944e-38"), (Float.leastNonzeroMagnitude, "1e-45"), (Float(Double(16_777_217)), "16777216"),
                       (3.14159265, "3.1415927"), (0.33333334, "0.33333334"), (100, "100"), (-2.5, "-2.5"), (1e20, "1e20"), (1e15, "1e15"),
                       (123_456, "123456"), (1e-5, "0.00001"), (1e-14, "0.00000000000001"), (1e-16, "1e-16"), (0.0025, "0.0025"), (7e22, "7e22"),
                       (-1.7e38, "-1.7e38"), (0, "0"), (-0.0, "-0")])
