@@ -460,11 +460,14 @@ extension SelfTest {
                   && editor.draft.profile.aws?.clusterIdentifier == "puggledb-test" && editor.draft.profile.aws?.endpoint == .reader
                   && editor.draft.profile.aws?.region == "us-east-1" && editor.draft.managedSecretARN?.hasPrefix("arn:aws:secretsmanager:") == true
                   && editor.draft.user == "admin" && editor.draft.port.isEmpty, editor.draft.profile.host)
-        editor.useManagedSecret()
-        check("mysql window: Use the Cluster’s Secret signs in with the cluster’s managed secret, with the AWS keys to read it",
+        editor.draft.chooseSignIn(.secretsManager)
+        check("mysql window: choosing AWS Secrets Manager starts with the cluster’s managed secret, and the AWS keys read it",
               editor.draft.signIn == .secretsManager && editor.draft.secretID == editor.draft.managedSecretARN && editor.validation(connecting: true) == nil,
               editor.validation(connecting: true)?.message ?? "")
-        editor.draft.signIn = .password
+        editor.draft.secretID = "pugshop/admin"
+        editor.useManagedSecret()
+        check("mysql window: Use the Cluster’s Secret puts the managed secret back", editor.draft.secretID == editor.draft.managedSecretARN)
+        editor.draft.chooseSignIn(.password)
         editor.draft.typeHost("puggledb-test-instance-2.c0ffee123abc.us-east-1.rds.amazonaws.com")
         check("mysql window: typing another of the chosen cluster’s endpoints makes it the endpoint, and a host of its own is the host as typed",
               editor.draft.profile.aws?.endpoint == .instance(id: "puggledb-test-instance-2")
@@ -527,12 +530,45 @@ extension SelfTest {
         controller.chooseDatabase("mysql")
         check("mysql window: choosing a database selects it, and the window’s commands act on it",
               controller.selectedDatabase == "mysql" && workspace.frontDatabase == "mysql", controller.selectedDatabase ?? "none")
+        await checkMySQLExplorerLists(connection)
         connection.noteFailure(DatabaseError.connection(message: "The self-test dropped the connection."))
         check("mysql window: a lost connection says so", connection.session == nil && connection.wasLost)
         connection.start()
         let reconnected = await waitFor(60) { connection.session != nil && connection.databases != nil }
         check("mysql window: Reconnect connects again", reconnected && !connection.wasLost, "\(connection.state)")
         workspace.treeSelection = .connection(connection.id)
+    }
+}
+
+extension SelfTest {
+    /// The explorer lists the server's databases: a scratch database (`puggledb_t_appshell_…`, dated as the live tests
+    /// date theirs) shows under its Databases folder once made, and goes once dropped.
+    private static func checkMySQLExplorerLists(_ connection: RelationalOpenConnection) async {
+        guard let session = connection.session else { return }
+        await connection.loadExplorerRoots()
+        let roots = connection.explorerRoots ?? []
+        check("mysql window: the explorer reads its top rows from the server", !roots.isEmpty && connection.explorerErrors[""] == nil,
+              connection.explorerErrors[""] ?? roots.map(\.title).joined(separator: ", "))
+        guard let folder = roots.first(where: { $0.kind == "databases" }) else { return }
+        let scratch = "puggledb_t_appshell_" + String(format: "%08x", UInt32(truncatingIfNeeded: Int(Date().timeIntervalSince1970)))
+        func listed() async -> [String] {
+            connection.forgetChildren(of: folder.id)
+            await connection.loadChildren(of: folder)
+            return (connection.explorerChildren[folder.id] ?? []).compactMap { $0.kind == RelationalExplorerKinds.database ? $0.database : nil }
+        }
+        do {
+            _ = try await session.execute("CREATE DATABASE `\(scratch)`", in: "")
+            let afterMaking = await listed()
+            _ = try await session.execute("DROP DATABASE `\(scratch)`", in: "")
+            let afterDropping = await listed()
+            check("mysql window: the explorer lists the server’s databases: one made shows, and goes once dropped",
+                  afterMaking.contains(scratch) && !afterDropping.contains(scratch) && connection.explorerErrors[folder.id] == nil,
+                  afterMaking.joined(separator: ", "))
+        } catch {
+            _ = try? await session.execute("DROP DATABASE IF EXISTS `\(scratch)`", in: "")
+            check("mysql window: the explorer lists the server’s databases: one made shows, and goes once dropped", false, OpenConnection.message(error))
+        }
+        await connection.refreshDatabases()
     }
 }
 

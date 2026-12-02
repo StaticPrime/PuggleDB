@@ -160,7 +160,7 @@ struct MySQLAuthenticationTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             FormRow(label: "Sign in with:") {
-                Picker("Sign in with", selection: $editor.draft.signIn) {
+                Picker("Sign in with", selection: Binding(get: { editor.draft.signIn }, set: { editor.draft.chooseSignIn($0) })) {
                     ForEach(MySQLSignInMethod.allCases) { method in Text(method.title).tag(method) }
                 }
                 .labelsHidden()

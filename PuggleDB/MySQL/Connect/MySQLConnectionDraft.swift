@@ -223,6 +223,13 @@ struct MySQLConnectionDraft: Equatable {
     /// The cluster's managed master secret, as the chosen cluster or the saved settings know it.
     var managedSecretARN: String? { chosenCluster?.masterUserSecretARN ?? profile.aws?.managedSecretARN }
 
+    /// Chooses how the connection signs in (the Sign In menu): AWS Secrets Manager starts with the cluster's managed
+    /// secret when no secret is typed yet.
+    mutating func chooseSignIn(_ method: MySQLSignInMethod) {
+        signIn = method
+        if method == .secretsManager, secretID.trimmingCharacters(in: .whitespaces).isEmpty, let secret = managedSecretARN { secretID = secret }
+    }
+
     // MARK: Saving
 
     /// The sign-in as the settings keep it, from the chosen way's fields.
