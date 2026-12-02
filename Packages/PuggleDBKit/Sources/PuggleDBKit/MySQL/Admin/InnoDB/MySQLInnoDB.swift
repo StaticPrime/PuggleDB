@@ -5,7 +5,7 @@ import Foundation
 /// open transactions. Everything works on MySQL 8.0 and 8.4 and on Amazon Aurora MySQL 3 and 8.4; the status needs
 /// PROCESS (Aurora’s master user has it), and the lock tables need the Performance Schema.
 public enum MySQLInnoDB {
-    typealias Admin = MySQLAdmin
+    typealias Admin = MySQLServerAdmin
 
     // MARK: Status
 

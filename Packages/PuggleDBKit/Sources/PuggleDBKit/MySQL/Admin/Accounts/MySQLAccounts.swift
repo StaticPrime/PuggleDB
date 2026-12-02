@@ -5,14 +5,14 @@ import Security
 /// privileges at every level, as grants and as SHOW GRANTS writes them; and the statements that create, change, lock and
 /// drop accounts and grant and revoke privileges and roles. Reads run on the session’s pooled connections and need
 /// SELECT on the `mysql` system schema, which Amazon Aurora’s master user has; every change comes back as a
-/// `MySQLAdminChange` to show and then apply.
+/// `MySQLServerAdminChange` to show and then apply.
 ///
 /// On Amazon Aurora the platform’s own accounts and roles (`rdsadmin`, `rds_superuser_role`…) are flagged
 /// (`MySQLAccount.reservation`) and offered no changes, and the master user can grant only the privileges
 /// `rds_superuser_role` has (`grantProblems` says which it can’t). IAM users are made with
 /// `IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'`.
 public enum MySQLAccounts {
-    typealias Admin = MySQLAdmin
+    typealias Admin = MySQLServerAdmin
     typealias Statements = MySQLAccountStatements
 
     // MARK: Accounts
@@ -71,34 +71,34 @@ public enum MySQLAccounts {
 
     /// CREATE USER with every option the draft sets (or CREATE ROLE), then GRANT for its roles, SET DEFAULT ROLE, and
     /// PASSWORD EXPIRE when asked. The password is one of the change’s secrets.
-    public static func create(_ draft: MySQLAccountDraft, server: MySQLServerInfo) -> MySQLAdminChange {
+    public static func create(_ draft: MySQLAccountDraft, server: MySQLServerInfo) -> MySQLServerAdminChange {
         Statements.create(draft, server: server)
     }
 
     /// The statements that take an account to the draft: RENAME USER, one ALTER USER with each changed option, DISCARD
     /// OLD PASSWORD, role grants and revokes, SET DEFAULT ROLE, and PASSWORD EXPIRE. Empty when nothing changed.
-    public static func alter(_ account: MySQLAccount, to draft: MySQLAccountDraft, server: MySQLServerInfo) -> MySQLAdminChange {
+    public static func alter(_ account: MySQLAccount, to draft: MySQLAccountDraft, server: MySQLServerInfo) -> MySQLServerAdminChange {
         Statements.alter(account, to: draft, server: server)
     }
 
     /// DROP USER (DROP ROLE for a role). Its privileges go with it; objects it made stay, and the note says what happens
     /// to those it’s the DEFINER of.
-    public static func drop(_ account: MySQLAccount) -> MySQLAdminChange {
+    public static func drop(_ account: MySQLAccount) -> MySQLServerAdminChange {
         Statements.drop(account)
     }
 
     /// `ALTER USER … ACCOUNT LOCK`: no one can sign in as the account until it’s unlocked.
-    public static func lock(_ name: MySQLAccountName, server: MySQLServerInfo) -> MySQLAdminChange {
+    public static func lock(_ name: MySQLAccountName, server: MySQLServerInfo) -> MySQLServerAdminChange {
         Statements.lock(name, locked: true, server: server)
     }
 
     /// `ALTER USER … ACCOUNT UNLOCK`, which also ends a lock that failed sign-ins started.
-    public static func unlock(_ name: MySQLAccountName, server: MySQLServerInfo) -> MySQLAdminChange {
+    public static func unlock(_ name: MySQLAccountName, server: MySQLServerInfo) -> MySQLServerAdminChange {
         Statements.lock(name, locked: false, server: server)
     }
 
     /// `ALTER USER … PASSWORD EXPIRE`: the next sign-in must change the password.
-    public static func expirePassword(_ name: MySQLAccountName, server: MySQLServerInfo) -> MySQLAdminChange {
+    public static func expirePassword(_ name: MySQLAccountName, server: MySQLServerInfo) -> MySQLServerAdminChange {
         Statements.expirePassword(name, server: server)
     }
 
@@ -188,7 +188,7 @@ public enum MySQLAccounts {
     /// GRANT and REVOKE statements that take an account’s privileges from `old` to `new`: REVOKEs first (privileges,
     /// then grant options), then GRANTs, level by level, with a column’s privileges together per table. Privileges the
     /// account keeps aren’t touched. Both lists may hold other accounts’ grants, which are ignored.
-    public static func grantChanges(for grantee: MySQLAccountName, from old: [MySQLGrant], to new: [MySQLGrant], server: MySQLServerInfo) -> MySQLAdminChange {
+    public static func grantChanges(for grantee: MySQLAccountName, from old: [MySQLGrant], to new: [MySQLGrant], server: MySQLServerInfo) -> MySQLServerAdminChange {
         Statements.grantChanges(for: grantee, from: old, to: new, server: server)
     }
 
@@ -196,8 +196,8 @@ public enum MySQLAccounts {
     /// SET DEFAULT ROLE when the defaults changed.
     public static func roleChanges(for account: MySQLAccountName, from old: [MySQLRoleGrant], to new: [MySQLRoleGrant],
                                    defaultRoles oldDefaults: [MySQLAccountName] = [], to newDefaults: [MySQLAccountName] = [], isRole: Bool = false,
-                                   server: MySQLServerInfo) -> MySQLAdminChange {
-        MySQLAdminChange(statements: Statements.roleStatements(for: account, from: old, to: new, defaults: oldDefaults, to: newDefaults, isRole: isRole),
+                                   server: MySQLServerInfo) -> MySQLServerAdminChange {
+        MySQLServerAdminChange(statements: Statements.roleStatements(for: account, from: old, to: new, defaults: oldDefaults, to: newDefaults, isRole: isRole),
                          privilegeAdvice: Statements.accountAdvice(server))
     }
 

@@ -136,7 +136,7 @@ public struct MySQLStatementDigest: Hashable, Sendable, Identifiable {
 /// clearing the counts. Needs the Performance Schema with its statement digests (MySQL 8’s default, and Amazon Aurora’s
 /// when performance_schema is on).
 public enum MySQLTopQueries {
-    typealias Admin = MySQLAdmin
+    typealias Admin = MySQLServerAdmin
 
     /// Why top queries can’t be read on this server (the Performance Schema is off), or nil when they can.
     public static func unavailableReason(server: MySQLServerInfo) -> String? {
@@ -195,8 +195,8 @@ public enum MySQLTopQueries {
     /// Clears the counts so the list starts again from now (`TRUNCATE TABLE
     /// performance_schema.events_statements_summary_by_digest`). Needs DROP on the Performance Schema’s tables, which a
     /// global DROP gives (Amazon Aurora’s master user has it).
-    public static func reset(server: MySQLServerInfo) -> MySQLAdminChange {
-        MySQLAdminChange(statements: ["TRUNCATE TABLE performance_schema.events_statements_summary_by_digest"],
+    public static func reset(server: MySQLServerInfo) -> MySQLServerAdminChange {
+        MySQLServerAdminChange(statements: ["TRUNCATE TABLE performance_schema.events_statements_summary_by_digest"],
                          notes: ["Every statement’s counts start again from zero, for every account; the server’s other statistics stay."],
                          refusal: unavailableReason(server: server),
                          privilegeAdvice: "Clearing top queries needs DROP on performance_schema’s tables, which this account doesn’t have.")

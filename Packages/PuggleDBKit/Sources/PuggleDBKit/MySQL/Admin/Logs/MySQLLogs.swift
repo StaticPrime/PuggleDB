@@ -128,7 +128,7 @@ public struct MySQLErrorLogEntry: Hashable, Sendable, Identifiable {
 /// instance’s DB parameter group (`slow_query_log`, `general_log`, `log_output`), and rotated with
 /// `mysql.rds_rotate_slow_log` and `mysql.rds_rotate_general_log`; log files are read through Amazon RDS instead.
 public enum MySQLLogs {
-    typealias Admin = MySQLAdmin
+    typealias Admin = MySQLServerAdmin
 
     /// Where the logs go and what the slow query log catches.
     public static func settings(session: any MySQLSession) async throws -> MySQLLogSettings {
@@ -238,23 +238,23 @@ public enum MySQLLogs {
     /// Starts the slow query log afresh: on Amazon Aurora `CALL mysql.rds_rotate_slow_log` (the rows move to
     /// `mysql.slow_log_backup`, replacing what it held), elsewhere `TRUNCATE TABLE mysql.slow_log` (the rows are
     /// gone).
-    public static func rotateSlowLog(server: MySQLServerInfo) -> MySQLAdminChange {
+    public static func rotateSlowLog(server: MySQLServerInfo) -> MySQLServerAdminChange {
         rotate("slow", server: server)
     }
 
     /// Starts the general query log afresh: on Amazon Aurora `CALL mysql.rds_rotate_general_log`, elsewhere `TRUNCATE
     /// TABLE mysql.general_log`.
-    public static func rotateGeneralLog(server: MySQLServerInfo) -> MySQLAdminChange {
+    public static func rotateGeneralLog(server: MySQLServerInfo) -> MySQLServerAdminChange {
         rotate("general", server: server)
     }
 
-    private static func rotate(_ log: String, server: MySQLServerInfo) -> MySQLAdminChange {
+    private static func rotate(_ log: String, server: MySQLServerInfo) -> MySQLServerAdminChange {
         if server.isAurora {
-            return MySQLAdminChange(statements: ["CALL mysql.rds_rotate_\(log)_log"],
+            return MySQLServerAdminChange(statements: ["CALL mysql.rds_rotate_\(log)_log"],
                                     notes: ["Amazon Aurora moves the log’s rows to mysql.\(log)_log_backup, replacing what it held; rotating twice frees their space."],
                                     privilegeAdvice: "Rotating the log needs EXECUTE on Amazon Aurora’s mysql.rds_rotate_\(log)_log, which this account doesn’t have.")
         }
-        return MySQLAdminChange(statements: ["TRUNCATE TABLE mysql.\(log)_log"],
+        return MySQLServerAdminChange(statements: ["TRUNCATE TABLE mysql.\(log)_log"],
                                 notes: ["Every row of mysql.\(log)_log is deleted; the log keeps being written."],
                                 privilegeAdvice: "Emptying the log needs DROP on mysql.\(log)_log, which this account doesn’t have.")
     }
