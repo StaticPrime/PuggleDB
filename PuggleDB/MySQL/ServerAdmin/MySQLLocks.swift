@@ -51,6 +51,11 @@ final class MySQLLocksModel: MySQLServerTool {
         polling.start { [weak self] in await self?.tick() }
     }
 
+    /// The tab is hidden (another tab in front): the server isn't asked again until it shows.
+    func disappeared() {
+        polling.suspend()
+    }
+
     func close() {
         polling.stop()
     }
@@ -209,6 +214,7 @@ struct MySQLLocksView: View {
         }
         .background(Theme.surface)
         .onAppear { model.start() }
+        .onDisappear { model.disappeared() }
     }
 
     private var summary: String {
