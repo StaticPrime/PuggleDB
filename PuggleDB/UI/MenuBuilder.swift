@@ -4,12 +4,14 @@ import PuggleDBKit
 /// Builds the menu bar: PuggleDB, File, Edit, View, Connection, Collection, Document, Query, Tools, Window and Help.
 /// Commands travel the responder chain: the results views answer the editing ones (Copy Value, Delete…), and the key
 /// window answers the rest, acting on the selected tab or what its sidebar has selected. A MongoDB window
-/// (`MainWindowController`), a PostgreSQL one (`PostgresWindowController`), a Redis one (`RedisWindowController`) and
-/// a SQL Server one (`SQLServerWindowController`, a `RelationalWindowController`) answer the commands they share under
-/// the same selectors (`DatabaseWindowController` has the ones every window has), so one item serves every kind; the
-/// menu bar follows the window in front (`follow`), hiding the other kinds' commands and naming the rest in its words
-/// (a Redis window's Collection and Document menus are its Key and Value menus, a SQL window's its Table and Row menus).
-/// A SQL window's areas can add items of their own at the end of a menu (`RelationalWindowController.areaMenuItems`).
+/// (`MainWindowController`), a PostgreSQL one (`PostgresWindowController`), a Redis one (`RedisWindowController`), a SQL
+/// Server one (`SQLServerWindowController`) and a MySQL one (`MySQLWindowController`; both `RelationalWindowController`s)
+/// answer the commands they share under the same selectors (`DatabaseWindowController` has the ones every window has),
+/// so one item serves every kind; the menu bar follows the window in front (`follow`), hiding the other kinds' commands
+/// and naming the rest in its words (a Redis window's Collection and Document menus are its Key and Value menus, a SQL
+/// window's its Table and Row menus). A SQL window's areas can add items of their own at the end of a menu
+/// (`RelationalWindowController.areaMenuItems`), and a SQL kind can hide the shared commands it has no use for
+/// (`RelationalWindowController.unusedSharedCommands`).
 ///
 /// Every key equivalent is the menu bar's only one: a hidden item still answers its key equivalent, so two items may
 /// never share one, even when they never show together.
@@ -21,6 +23,8 @@ enum MenuBuilder {
     typealias Q = RelationalWindowController
     /// SQL Server's own commands.
     typealias S = SQLServerWindowController
+    /// MySQL's (and Amazon Aurora's) own commands.
+    typealias M = MySQLWindowController
 
     static func item(_ title: String, _ action: Selector?, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command,
                      symbol: String? = nil) -> NSMenuItem {
@@ -46,7 +50,7 @@ enum MenuBuilder {
     /// The items the SQL windows' areas add to a menu, after a separator (nothing when they add none): the shared areas'
     /// once, then each kind's own areas'.
     private static func areaItems(_ menu: TopMenu) -> [NSMenuItem] {
-        let items = (Q.sharedAreaMenuItems + S.kindMenuItems).filter { $0.menu == menu }.map(\.item)
+        let items = (Q.sharedAreaMenuItems + S.kindMenuItems + M.kindMenuItems).filter { $0.menu == menu }.map(\.item)
         return items.isEmpty ? [] : [.separator()] + items
     }
 
@@ -225,6 +229,7 @@ enum MenuBuilder {
             item("Disconnect", #selector(W.disconnectSelected(_:)), "d", [.control, .option]),
             item("Refresh Connection", #selector(W.refreshTree(_:))),
             switchDatabaseItem(),
+            useDatabaseItem(),
             // Redis's tabs (New Workbench is File ▸ New Console's place).
             .separator(),
             item("Open Browser", #selector(R.openBrowser(_:)), "b", [.command, .option], symbol: RedisTab.Category.browser.symbol),
@@ -250,6 +255,9 @@ enum MenuBuilder {
             item("Locks", #selector(P.showServerLocks(_:))),
             item("Server Settings", #selector(P.showServerSettings(_:))),
             item("Database Properties", #selector(S.showDatabaseProperties(_:))),
+            // MySQL's own tools.
+            item("InnoDB Status", #selector(M.showInnoDBStatus(_:))),
+            item("Top Queries", #selector(M.showTopQueries(_:))),
             .separator(),
             item("Manage Users", #selector(W.manageUsers(_:))),
             item("Manage Roles", #selector(W.manageRoles(_:))),
@@ -277,6 +285,11 @@ enum MenuBuilder {
             item("Always On", #selector(S.showAlwaysOn(_:))),
             item("Linked Servers", #selector(S.showLinkedServers(_:))),
             item("Azure Settings", #selector(S.showAzureSettings(_:))),
+            // Amazon Aurora's cluster (a MySQL window's, when the server is Aurora).
+            .separator(),
+            item("Aurora Cluster", #selector(M.showAuroraCluster(_:)), symbol: MySQLToolKind.auroraCluster.symbol),
+            item("Fail Over…", #selector(M.failOverAuroraCluster(_:))),
+            item("Reboot Instance…", #selector(M.rebootAuroraInstance(_:))),
             .separator(),
             item("Add GridFS Bucket…", #selector(W.addGridFSBucket(_:))),
             item("Open GridFS Bucket", #selector(W.openGridFSBucket(_:))),
@@ -351,6 +364,10 @@ enum MenuBuilder {
             .separator(),
             item("Rebuild Indexes…", #selector(S.rebuildIndexes(_:))),
             item("Update Statistics…", #selector(S.updateStatistics(_:))),
+            // MySQL's table maintenance.
+            item("Analyze Table…", #selector(M.analyzeTables(_:))),
+            item("Optimize Table…", #selector(M.optimizeTables(_:))),
+            item("Check Table…", #selector(M.checkTables(_:))),
         ]
     }
 
@@ -474,6 +491,14 @@ enum MenuBuilder {
         let switchItem = NSMenuItem(title: "Switch Database", action: #selector(R.switchDatabase(_:)), keyEquivalent: "")
         switchItem.submenu = RedisDatabaseMenu.makeMenu()
         return switchItem
+    }
+
+    /// Connection ▸ Use Database ▸ (a MySQL window's): its submenu lists the databases of the connection in front as it
+    /// opens, as the toolbar's database picker does. Its own action only makes it a MySQL window's item.
+    private static func useDatabaseItem() -> NSMenuItem {
+        let useItem = NSMenuItem(title: "Use Database", action: #selector(M.useDatabase(_:)), keyEquivalent: "")
+        useItem.submenu = MySQLDatabaseMenu.makeMenu()
+        return useItem
     }
 
     /// View ▸ Overview Updates ▸ Every Second…Every 30 Seconds (a Redis window's): how often the toolbar's overview
@@ -619,12 +644,13 @@ extension MenuBuilder {
         .postgreSQL: [#selector(ResultActions.copyValue(_:))],
         .redis: [],
         .sqlServer: [#selector(ResultActions.copyValue(_:))],
+        .mySQL: [#selector(ResultActions.copyValue(_:))],
     ]
 
     /// Menus and commands named for MongoDB (their titles as built), and what the other kinds' windows call them: a
     /// PostgreSQL window as its explorer does (the Table and Row menus), a Redis window in its words (the Key and Value
     /// menus, New Workbench, Add Element…), a SQL Server window as SQL Server does (Show Estimated Plan, Server
-    /// Properties, Run SQL File…).
+    /// Properties, Run SQL File…), a MySQL window as MySQL does (Processes, Server Variables, Accounts and Roles).
     private static let names: [DatabaseKind: [String: String]] = [
         .postgreSQL: [
             "Collection": "Table", "Document": "Row", "Add Database…": "New Database…", "Add View…": "New View…",
@@ -642,11 +668,17 @@ extension MenuBuilder {
             "Clear Query": "Clear Filter", "Run Query": "Run Statement", "Run Entire Script": "Run All", "Explain": "Show Estimated Plan",
             "Explain Analyze": "Show Actual Plan", "Restore from SQL File…": "Run SQL File…", "Server Settings": "Server Properties",
         ],
+        .mySQL: [
+            "Collection": "Table", "Document": "Row", "Add Database…": "New Database…", "Add View…": "New View…",
+            "Open Collection in New Tab": "Open Table in New Tab", "Insert Document…": "Add Row", "Count Documents": "Count Rows",
+            "Clear Query": "Clear Filter", "Run Query": "Run Statement", "Run Entire Script": "Run All", "Restore from SQL File…": "Run SQL File…",
+            "Server Settings": "Server Variables", "Server Activity": "Processes", "Security": "Accounts and Roles", "Error Logs": "Server Logs",
+        ],
     ]
 
     /// Each kind of window, and the window controller class that answers its commands.
     private static let windowClasses: [(kind: DatabaseKind, controller: AnyClass)] = [
-        (.mongoDB, W.self), (.postgreSQL, P.self), (.redis, R.self), (.sqlServer, S.self),
+        (.mongoDB, W.self), (.postgreSQL, P.self), (.redis, R.self), (.sqlServer, S.self), (.mySQL, M.self),
     ]
 
     /// The window kinds the menu bar can follow.
@@ -672,9 +704,13 @@ extension MenuBuilder {
     }
 
     /// The kinds of database whose windows answer a command: those whose window controllers have it, or whose views
-    /// answer it. Empty for the app's own commands and the text views'.
+    /// answer it, unless the kind has no use for it (a SQL kind's `unusedSharedCommands`). Empty for the app's own
+    /// commands and the text views'.
     static func owners(of action: Selector) -> Set<DatabaseKind> {
-        Set(windowClasses.filter { $0.controller.instancesRespond(to: action) || viewActions[$0.kind]?.contains(action) == true }.map(\.kind))
+        Set(windowClasses.filter { entry in
+            if (entry.controller as? RelationalWindowController.Type)?.unusedSharedCommands.contains(action) == true { return false }
+            return entry.controller.instancesRespond(to: action) || viewActions[entry.kind]?.contains(action) == true
+        }.map(\.kind))
     }
 
     /// Whether an item shows in a kind's windows: a command only some kinds answer is hidden in the others'. An item

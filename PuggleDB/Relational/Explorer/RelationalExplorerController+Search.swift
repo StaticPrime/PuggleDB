@@ -38,7 +38,7 @@ final class RelationalExplorerSearch {
             revision &+= 1
             return
         }
-        let targets = connections.compactMap { connection in connection.session.map { (connection.id, $0) } }
+        let targets = connections.compactMap { connection in connection.session.map { (connection.id, $0, connection.explorerTree(for: $0)) } }
         states = Dictionary(uniqueKeysWithValues: targets.map { ($0.0, State.searching) })
         revision &+= 1
         let limit = Self.limit
@@ -46,10 +46,10 @@ final class RelationalExplorerSearch {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             await withTaskGroup(of: (ConnectionProfile.ID, Result<[RelationalExplorerNode], any Error>).self) { group in
-                for (id, session) in targets {
+                for (id, session, tree) in targets {
                     group.addTask {
                         do {
-                            return (id, .success(try await session.dialect.explorer.search(trimmed, session: session, limit: limit)))
+                            return (id, .success(try await tree.search(trimmed, session: session, limit: limit)))
                         } catch {
                             return (id, .failure(error))
                         }

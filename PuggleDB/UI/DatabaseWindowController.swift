@@ -4,8 +4,9 @@ import PuggleDBKit
 /// A window for one kind of database: its connections in the sidebar, their tabs beside it, under a unified toolbar.
 /// Each window has connections and tabs of its own; `AppModel` keeps the open ones (`AppModel.windows`) and decides
 /// which one a new connection goes to (see `WindowRouting`). MongoDB's is `MainWindowController`, PostgreSQL's
-/// `PostgresWindowController`, Redis's `RedisWindowController`, and SQL Server's (Azure SQL Database's too)
-/// `SQLServerWindowController`, a `RelationalWindowController`.
+/// `PostgresWindowController`, Redis's `RedisWindowController`, SQL Server's (Azure SQL Database's too)
+/// `SQLServerWindowController` and MySQL's (Amazon Aurora MySQL's too) `MySQLWindowController`, both
+/// `RelationalWindowController`s.
 ///
 /// Menu commands reach the key window's controller through the responder chain: the ones every kind has (the
 /// Connection Manager, New Connection, Operations, Tasks, Saved Queries…) are here, the rest in each kind's controller,
@@ -80,14 +81,16 @@ class DatabaseWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// The name the first window of each kind keeps its frame under: "PuggleDBMainWindow" for MongoDB, as it always
-    /// was, "PuggleDBPostgresWindow" for PostgreSQL, "PuggleDBRedisWindow" for Redis and "PuggleDBSQLServerWindow" for
-    /// SQL Server (and Azure SQL Database). The others cascade from the window they came from.
+    /// was, "PuggleDBPostgresWindow" for PostgreSQL, "PuggleDBRedisWindow" for Redis, "PuggleDBSQLServerWindow" for
+    /// SQL Server (and Azure SQL Database) and "PuggleDBMySQLWindow" for MySQL (and Amazon Aurora MySQL). The others
+    /// cascade from the window they came from.
     static func frameAutosaveName(for kind: DatabaseKind) -> String {
         switch kind {
         case .postgreSQL: "PuggleDBPostgresWindow"
         case .redis: "PuggleDBRedisWindow"
         case .sqlServer, .azureSQL: "PuggleDBSQLServerWindow"
-        case .mongoDB, .mySQL, .sqlite, .auroraMySQL: "PuggleDBMainWindow"
+        case .mySQL, .auroraMySQL: "PuggleDBMySQLWindow"
+        case .mongoDB, .sqlite: "PuggleDBMainWindow"
         }
     }
 

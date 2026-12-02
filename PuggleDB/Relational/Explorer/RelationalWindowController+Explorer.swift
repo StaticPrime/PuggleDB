@@ -263,7 +263,7 @@ extension RelationalWindowController {
     @discardableResult
     func revealObject(_ object: RelationalObjectRef, in connection: RelationalOpenConnection) async -> Bool {
         guard let session = connection.session else { return false }
-        let found = (try? await session.dialect.explorer.search(object.name, session: session, limit: 200)) ?? []
+        let found = (try? await connection.explorerTree(for: session).search(object.name, session: session, limit: 200)) ?? []
         guard let node = found.first(where: { $0.target?.objectRef == object })
             ?? found.first(where: { $0.object == object && ($0.kind == RelationalExplorerKinds.table || $0.kind == RelationalExplorerKinds.view) })
         else { return false }
@@ -274,7 +274,7 @@ extension RelationalWindowController {
     @discardableResult
     func revealTarget(_ target: RelationalDefinitionTarget, in connection: RelationalOpenConnection) async -> Bool {
         guard let session = connection.session else { return false }
-        let found = (try? await session.dialect.explorer.search(target.name, session: session, limit: 200)) ?? []
+        let found = (try? await connection.explorerTree(for: session).search(target.name, session: session, limit: 200)) ?? []
         guard let node = found.first(where: { $0.target == target })
             ?? found.first(where: { $0.target?.name == target.name && $0.target?.database == target.database && $0.target.map(Self.sameKind(target)) == true })
         else { return false }
