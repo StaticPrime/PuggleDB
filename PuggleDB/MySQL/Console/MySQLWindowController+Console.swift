@@ -15,9 +15,10 @@ extension MySQLWindowController {
     /// (`MenuBuilder.followedTitle`).
     func updateMySQLConsoleItem(_ menuItem: NSMenuItem) {}
 
-    /// The shared console commands a MySQL window has no use for, hidden from its menu bar: SQL Server's batches (Run
-    /// Batch, `GO`: MySQL sends every statement on its own), its script commands (`:setvar`: `DELIMITER` always works),
-    /// its client statistics, and Check Syntax (MySQL can't check a statement without running it).
+    /// The shared console commands a MySQL window has no use for, hidden from its menu bar and its consoles' “…” menus
+    /// (`RelationalConsoleModel.offers`): SQL Server's batches (Run Batch, `GO`: MySQL sends every statement on its own),
+    /// its script commands (`:setvar`: `DELIMITER` always works), its client statistics, and Check Syntax (MySQL can't
+    /// check a statement without running it, so a console refuses it too: `syntaxCheckRefusal`).
     static var mySQLConsoleUnusedCommands: Set<Selector> {
         [#selector(runBatch(_:)), #selector(toggleScriptCommands(_:)), #selector(toggleClientStatistics(_:)), #selector(resetClientStatistics(_:)),
          #selector(checkSyntax(_:))]

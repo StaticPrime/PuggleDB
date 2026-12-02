@@ -239,23 +239,33 @@ private struct RelationalConsoleHeader: View {
     }
 
     private var moreMenu: some View {
-        Menu {
+        // The commands the window's menu bar hides (a MySQL window's batches, Check Syntax, script commands and client
+        // statistics) stay out of this menu too.
+        let runsBatches = model.offers(#selector(RelationalWindowController.runBatch(_:)))
+        let checksSyntax = model.offers(#selector(RelationalWindowController.checkSyntax(_:)))
+        return Menu {
             Button("Save Query…") { save() }
             Button("Save as Task…") { model.saveAsTask() }
                 .disabled(model.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Save Script As…") { model.saveScriptAs() }
-            Divider()
-            Button("Run Batch") { model.runBatchAtCursor() }.disabled(model.isBusy)
-            Button("Check Syntax") { model.checkSyntax() }.disabled(model.isBusy)
+            if runsBatches || checksSyntax {
+                Divider()
+                if runsBatches { Button("Run Batch") { model.runBatchAtCursor() }.disabled(model.isBusy) }
+                if checksSyntax { Button("Check Syntax") { model.checkSyntax() }.disabled(model.isBusy) }
+            }
             Divider()
             Button("Format SQL") { model.formatSQL() }
             Button("Comment or Uncomment Lines") { model.toggleComment() }
             Button("Specify Values…") { model.specifyTemplateValues() }
             Button("Insert Snippet…") { model.chooseSnippet() }
             Divider()
-            Toggle("Script Commands", isOn: Binding(get: { model.usesScriptCommands }, set: { model.usesScriptCommands = $0 }))
+            if model.offers(#selector(RelationalWindowController.toggleScriptCommands(_:))) {
+                Toggle("Script Commands", isOn: Binding(get: { model.usesScriptCommands }, set: { model.usesScriptCommands = $0 }))
+            }
             Toggle("Keep Going After Errors", isOn: Binding(get: { model.keepsGoingAfterErrors }, set: { model.keepsGoingAfterErrors = $0 }))
-            Toggle("Include Client Statistics", isOn: Binding(get: { model.includesClientStatistics }, set: { _ in model.toggleClientStatistics() }))
+            if model.offers(#selector(RelationalWindowController.toggleClientStatistics(_:))) {
+                Toggle("Include Client Statistics", isOn: Binding(get: { model.includesClientStatistics }, set: { _ in model.toggleClientStatistics() }))
+            }
             Button("Session Options…") { model.showSessionOptions() }.disabled(model.isBusy)
             Divider()
             Button("Show Results as Grid") { model.setLayout(.grid) }
@@ -271,7 +281,9 @@ private struct RelationalConsoleHeader: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help("Save the query, the script or a task; run a batch or check the syntax; templates, snippets and session options; how results show")
+        .help(runsBatches || checksSyntax
+              ? "Save the query, the script or a task; run a batch or check the syntax; templates, snippets and session options; how results show"
+              : "Save the query, the script or a task; templates, snippets and session options; how results show")
         .accessibilityLabel("More")
     }
 
