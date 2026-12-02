@@ -228,7 +228,7 @@ struct RelationalStructureView: View {
                     .help(row.draft.defaultConstraintName.map { "Kept as the default constraint “\($0)”" } ?? "")
             }
             .width(min: 70, ideal: 130)
-            TableColumn(usesAutoIncrementWords ? "AUTO_INCREMENT or Generated" : "Identity or Computed") { row in
+            TableColumn(usesAutoIncrementWords ? "Generated" : "Identity or Computed") { row in
                 let text = row.draft.computedExpression ?? (usesAutoIncrementWords && row.draft.identity != nil ? "AUTO_INCREMENT" : row.generation)
                 Text(text).font(.code(11.5)).foregroundStyle(Theme.textSecondary).lineLimit(1)
                     .help(text)
