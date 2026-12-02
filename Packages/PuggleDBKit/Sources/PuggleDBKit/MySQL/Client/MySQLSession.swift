@@ -321,23 +321,29 @@ public struct MySQLSessionOptions: Hashable, Sendable, Codable {
 
     /// The statements that put a session in these settings, in order, one per setting (a client may join them into one
     /// `SET`); the ones left nil aren’t sent. Every variable here is a session variable any account may set, Aurora’s
-    /// master user included.
-    public var setStatements: [String] {
+    /// master user included. Literals are written for a session that reads backslashes as escapes (MySQL’s default);
+    /// `setStatements(backslashEscapes:)` writes them for the session’s own `sql_mode`.
+    public var setStatements: [String] { setStatements(backslashEscapes: true) }
+
+    /// The same statements, with literals written for how the session reads backslashes: as escapes, or (with
+    /// `NO_BACKSLASH_ESCAPES` in its `sql_mode`, which the server’s status flags report) as ordinary characters.
+    public func setStatements(backslashEscapes: Bool) -> [String] {
         var statements = ["SET autocommit = \(autocommit ? 1 : 0)"]
         if let isolationLevel { statements.append("SET SESSION TRANSACTION ISOLATION LEVEL " + isolationLevel.rawValue) }
         statements.append("SET sql_safe_updates = \(sqlSafeUpdates ? 1 : 0)")
         if let maxExecutionTimeMs { statements.append("SET max_execution_time = \(max(maxExecutionTimeMs, 0))") }
         statements.append("SET foreign_key_checks = \(foreignKeyChecks ? 1 : 0)")
         statements.append("SET unique_checks = \(uniqueChecks ? 1 : 0)")
-        if let sqlMode { statements.append("SET sql_mode = " + Self.literal(sqlMode)) }
-        if let timeZone { statements.append("SET time_zone = " + Self.literal(timeZone)) }
+        if let sqlMode { statements.append("SET sql_mode = " + Self.literal(sqlMode, backslashEscapes: backslashEscapes)) }
+        if let timeZone { statements.append("SET time_zone = " + Self.literal(timeZone, backslashEscapes: backslashEscapes)) }
         return statements
     }
 
-    /// A string literal that stays one whether or not backslashes are escapes (`NO_BACKSLASH_ESCAPES`): quotes and
-    /// backslashes doubled.
-    private static func literal(_ text: String) -> String {
-        "'" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "''") + "'"
+    /// A string literal: quotes doubled, and backslashes too when the session reads them as escapes (under
+    /// `NO_BACKSLASH_ESCAPES` a doubled backslash would be two).
+    private static func literal(_ text: String, backslashEscapes: Bool) -> String {
+        let escaped = backslashEscapes ? text.replacingOccurrences(of: "\\", with: "\\\\") : text
+        return "'" + escaped.replacingOccurrences(of: "'", with: "''") + "'"
     }
 
     private enum CodingKeys: String, CodingKey {

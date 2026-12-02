@@ -120,7 +120,7 @@ public struct MySQLVariable: Hashable, Sendable, Identifiable {
 /// (SET GLOBAL and SET PERSIST fail with 1227), so on Aurora the writers carry a refusal that names the parameter group
 /// the setting lives in, and `editRefusal` says so before anything is offered.
 public enum MySQLVariables {
-    typealias Admin = MySQLAdmin
+    typealias Admin = MySQLServerAdmin
 
     // MARK: Reading
 
@@ -263,20 +263,20 @@ public enum MySQLVariables {
 
     /// `SET GLOBAL name = value`, which lasts until the server restarts. Refused before sending on Amazon Aurora, with
     /// the parameter group to change instead; elsewhere it needs SYSTEM_VARIABLES_ADMIN (or SUPER).
-    public static func setGlobal(_ name: String, to value: String, server: MySQLServerInfo) -> MySQLAdminChange {
+    public static func setGlobal(_ name: String, to value: String, server: MySQLServerInfo) -> MySQLServerAdminChange {
         change("SET GLOBAL \(identifier(name)) = \(valueLiteral(value, server: server))", name: name, value: value, server: server,
                notes: ["The new value lasts until the server restarts; SET PERSIST also keeps it for the next start."])
     }
 
     /// `SET PERSIST name = value`: changed now and kept for the next start (in `mysqld-auto.cnf`).
-    public static func setPersist(_ name: String, to value: String, server: MySQLServerInfo) -> MySQLAdminChange {
+    public static func setPersist(_ name: String, to value: String, server: MySQLServerInfo) -> MySQLServerAdminChange {
         change("SET PERSIST \(identifier(name)) = \(valueLiteral(value, server: server))", name: name, value: value, server: server,
                notes: ["The new value applies now and after the server restarts."])
     }
 
     /// `SET PERSIST_ONLY name = value`: kept for the next start without changing it now, for settings that can’t change
     /// while the server runs. Needs PERSIST_RO_VARIABLES_ADMIN too.
-    public static func setPersistOnly(_ name: String, to value: String, server: MySQLServerInfo) -> MySQLAdminChange {
+    public static func setPersistOnly(_ name: String, to value: String, server: MySQLServerInfo) -> MySQLServerAdminChange {
         var change = change("SET PERSIST_ONLY \(identifier(name)) = \(valueLiteral(value, server: server))", name: name, value: value, server: server,
                             notes: ["The new value applies after the server restarts."])
         if !server.isAurora {
@@ -287,9 +287,9 @@ public enum MySQLVariables {
 
     /// `RESET PERSIST IF EXISTS name` (or `RESET PERSIST` for every saved setting when `name` is nil): the saved value
     /// is forgotten, and the setting keeps its current value until the server restarts.
-    public static func resetPersist(_ name: String?, server: MySQLServerInfo) -> MySQLAdminChange {
+    public static func resetPersist(_ name: String?, server: MySQLServerInfo) -> MySQLServerAdminChange {
         let statement = name.map { "RESET PERSIST IF EXISTS \(identifier($0))" } ?? "RESET PERSIST"
-        var change = MySQLAdminChange(statements: [statement],
+        var change = MySQLServerAdminChange(statements: [statement],
                                       notes: ["The setting keeps its current value until the server restarts, then starts from its option file or default."],
                                       privilegeAdvice: privilegeAdvice(name ?? "settings", server: server))
         if server.isAurora { change.refusal = name.map(auroraRefusal(for:)) ?? auroraRefusal(for: "the setting") }
@@ -297,8 +297,8 @@ public enum MySQLVariables {
     }
 
     /// A SET for one variable, with Aurora’s refusal and the sentences for the errors a SET can meet.
-    private static func change(_ statement: String, name: String, value: String, server: MySQLServerInfo, notes: [String]) -> MySQLAdminChange {
-        var change = MySQLAdminChange(statements: [statement], notes: notes, privilegeAdvice: privilegeAdvice(name, server: server),
+    private static func change(_ statement: String, name: String, value: String, server: MySQLServerInfo, notes: [String]) -> MySQLServerAdminChange {
+        var change = MySQLServerAdminChange(statements: [statement], notes: notes, privilegeAdvice: privilegeAdvice(name, server: server),
                                       errorAdvice: [
                                           1193: "The server has no setting called \(name).",
                                           1228: "\(name) is a session setting; it can’t be set for the whole server.",
@@ -321,7 +321,7 @@ public enum MySQLVariables {
     static func identifier(_ name: String) -> String {
         let plain = !name.isEmpty && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".") }
         if plain { return name }
-        return MySQLAdmin.quote(name)
+        return MySQLServerAdmin.quote(name)
     }
 
     /// A value for SET: numbers and DEFAULT as they are, anything else as a string literal (MySQL takes ON, OFF and

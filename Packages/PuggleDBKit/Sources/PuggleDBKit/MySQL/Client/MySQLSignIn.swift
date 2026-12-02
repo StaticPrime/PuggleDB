@@ -60,16 +60,17 @@ final class MySQLSignIn: Sendable {
         }
     }
 
-    /// The account and password for the next connection. `refreshingSecret` reads the secret again.
-    func credentials(refreshingSecret: Bool = false) async throws -> MySQLCredentials {
+    /// The account and password for the next connection. `refreshing` reads the secret again, or makes a new IAM
+    /// token rather than reuse one.
+    func credentials(refreshing: Bool = false) async throws -> MySQLCredentials {
         switch method {
         case .password(let user, let password):
             return MySQLCredentials(user: user, password: password)
         case .iam(let user, let host, let port, let region, let credentials):
-            let token = MySQLIAMTokenCache.shared.token(host: host, port: port, user: user, region: region, credentials: credentials)
+            let token = MySQLIAMTokenCache.shared.token(host: host, port: port, user: user, region: region, credentials: credentials, fresh: refreshing)
             return MySQLCredentials(user: user, password: token, isIAMToken: true)
         case .secret(let id, let region, let credentials):
-            if !refreshingSecret, let known = secret.withLock({ $0 }) {
+            if !refreshing, let known = secret.withLock({ $0 }) {
                 return MySQLCredentials(user: known.username, password: known.password)
             }
             let read = try await readSecret(id, region, credentials)
@@ -98,11 +99,12 @@ final class MySQLIAMTokenCache: Sendable {
 
     private let tokens = OSAllocatedUnfairLock<[Key: (token: String, madeAt: Date)]>(initialState: [:])
 
-    /// A token for signing in to `host:port` as `user`: the one made in the last ten minutes, or a new one.
-    func token(host: String, port: Int, user: String, region: String, credentials: AWSCredentials, now: Date = Date()) -> String {
+    /// A token for signing in to `host:port` as `user`: the one made in the last ten minutes, or a new one (always a
+    /// new one when `fresh`, after a refused sign-in).
+    func token(host: String, port: Int, user: String, region: String, credentials: AWSCredentials, now: Date = Date(), fresh: Bool = false) -> String {
         let key = Key(host: host.lowercased(), port: port, user: user, region: region, accessKeyID: credentials.accessKeyID,
                       sessionToken: credentials.sessionToken)
-        if let known = tokens.withLock({ $0[key] }), now.timeIntervalSince(known.madeAt) < Self.reuseLimit, now >= known.madeAt {
+        if !fresh, let known = tokens.withLock({ $0[key] }), now.timeIntervalSince(known.madeAt) < Self.reuseLimit, now >= known.madeAt {
             return known.token
         }
         let token = RDSAuthToken.make(host: host, port: port, user: user, region: region, credentials: credentials, date: now)
@@ -280,25 +282,28 @@ enum MySQLSignInWords {
     }
 }
 
-/// Splits init statements into single statements at semicolons outside quotes, backticks and comments; empty
-/// statements are dropped.
+/// Splits init statements into single statements at semicolons outside quotes, backticks and comments; empty pieces,
+/// and pieces that are only comments (which the server would refuse as an empty query), are dropped.
 enum MySQLInitStatements {
     static func split(_ text: String) -> [String] {
         var statements: [String] = []
         var current = ""
+        var hasCode = false
         var quote: Character?
         var lineComment = false
         var blockComment = false
-        var previous: Character?
         let characters = Array(text)
         var index = 0
+        func end() {
+            let statement = current.trimmingCharacters(in: .whitespacesAndNewlines)
+            if hasCode, !statement.isEmpty { statements.append(statement) }
+            current = ""
+            hasCode = false
+        }
         while index < characters.count {
             let character = characters[index]
             let next = index + 1 < characters.count ? characters[index + 1] : nil
-            defer {
-                previous = character
-                index += 1
-            }
+            index += 1
             if lineComment {
                 current.append(character)
                 if character == "\n" { lineComment = false }
@@ -306,7 +311,11 @@ enum MySQLInitStatements {
             }
             if blockComment {
                 current.append(character)
-                if character == "/", previous == "*" { blockComment = false }
+                if character == "*", next == "/" {
+                    current.append("/")
+                    index += 1
+                    blockComment = false
+                }
                 continue
             }
             if let open = quote {
@@ -322,11 +331,12 @@ enum MySQLInitStatements {
             switch character {
             case "'", "\"", "`":
                 quote = character
+                hasCode = true
                 current.append(character)
             case "#":
                 lineComment = true
                 current.append(character)
-            case "-" where next == "-" && (index + 2 >= characters.count || characters[index + 2].isWhitespace):
+            case "-" where next == "-" && (index + 1 >= characters.count || characters[index + 1].isWhitespace):
                 lineComment = true
                 current.append(character)
             case "/" where next == "*":
@@ -335,15 +345,13 @@ enum MySQLInitStatements {
                 current.append("*")
                 index += 1
             case ";":
-                let statement = current.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !statement.isEmpty { statements.append(statement) }
-                current = ""
+                end()
             default:
+                if !character.isWhitespace { hasCode = true }
                 current.append(character)
             }
         }
-        let statement = current.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !statement.isEmpty { statements.append(statement) }
+        end()
         return statements
     }
 }

@@ -8,7 +8,7 @@ import Foundation
 /// Seeing other accounts’ connections needs PROCESS (without it, the list has only the account’s own). Stopping them
 /// takes `KILL` on MySQL and `CALL mysql.rds_kill(…)` on Amazon Aurora, which restricts KILL.
 public enum MySQLServerActivity {
-    typealias Admin = MySQLAdmin
+    typealias Admin = MySQLServerAdmin
 
     // MARK: Status
 
@@ -198,20 +198,20 @@ public enum MySQLServerActivity {
 
     /// Ends a connection, as a change to show before it runs: `KILL <id>` on MySQL, `CALL mysql.rds_kill(<id>)` on
     /// Amazon Aurora. Its open transaction is rolled back, which can take as long as the work it undoes.
-    public static func kill(_ processID: UInt64, server: MySQLServerInfo) -> MySQLAdminChange {
+    public static func kill(_ processID: UInt64, server: MySQLServerInfo) -> MySQLServerAdminChange {
         let statement = server.isAurora ? "CALL mysql.rds_kill(\(processID))" : "KILL \(processID)"
         var notes = ["Connection \(processID) closes, and any transaction it has open is rolled back, which can take as long as the work it undoes."]
         if server.isAurora { notes.append("Amazon Aurora ends connections with mysql.rds_kill, since it restricts KILL.") }
-        return MySQLAdminChange(statements: [statement], notes: notes, privilegeAdvice: killAdvice(server))
+        return MySQLServerAdminChange(statements: [statement], notes: notes, privilegeAdvice: killAdvice(server))
     }
 
     /// Stops a connection’s statement but keeps the connection: `KILL QUERY <id>` on MySQL, `CALL
     /// mysql.rds_kill_query(<id>)` on Amazon Aurora.
-    public static func killQuery(_ processID: UInt64, server: MySQLServerInfo) -> MySQLAdminChange {
+    public static func killQuery(_ processID: UInt64, server: MySQLServerInfo) -> MySQLServerAdminChange {
         let statement = server.isAurora ? "CALL mysql.rds_kill_query(\(processID))" : "KILL QUERY \(processID)"
         var notes = ["Connection \(processID)’s statement stops, and what it changed is rolled back; the connection stays open."]
         if server.isAurora { notes.append("Amazon Aurora stops statements with mysql.rds_kill_query, since it restricts KILL.") }
-        return MySQLAdminChange(statements: [statement], notes: notes, privilegeAdvice: killAdvice(server))
+        return MySQLServerAdminChange(statements: [statement], notes: notes, privilegeAdvice: killAdvice(server))
     }
 
     /// Ends a connection (`kill`), after `killRefusal` and the read-only check. A connection that has already gone, or
@@ -228,10 +228,10 @@ public enum MySQLServerActivity {
     }
 
     /// Applies a kill, turning “unknown thread” (1094) and “not owner” (1095) into sentences.
-    private static func run(_ change: MySQLAdminChange, processID: UInt64, session: any MySQLSession) async throws {
+    private static func run(_ change: MySQLServerAdminChange, processID: UInt64, session: any MySQLSession) async throws {
         do {
             try await change.apply(session: session)
-        } catch let error as MySQLAdminChangeError {
+        } catch let error as MySQLServerAdminChangeError {
             switch error.serverMessage.number {
             case 1094?: throw DatabaseError.configuration(message: "Connection \(processID) has already ended.")
             case 1095?: throw DatabaseError.configuration(message: change.privilegeAdvice ?? error.serverMessage.message)

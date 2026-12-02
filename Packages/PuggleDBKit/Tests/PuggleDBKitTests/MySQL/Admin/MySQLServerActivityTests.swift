@@ -18,11 +18,11 @@ struct MySQLServerActivityTests {
 
     @Test("A reading keeps every counter by its name and the settings rates need: catches Aurora’s counters dropped or names looked up in the wrong case")
     func reading() async throws {
-        let session = MySQLAdminTestSession(server: MySQLAdminTest.aurora3, replies: [
-            ("SHOW GLOBAL STATUS", MySQLAdminTest.rows(["Variable_name", "Value"], [["Uptime", "3600"], ["Threads_connected", "12"], ["Threads_running", "3"],
+        let session = MySQLServerAdminTestSession(server: MySQLServerAdminTest.aurora3, replies: [
+            ("SHOW GLOBAL STATUS", MySQLServerAdminTest.rows(["Variable_name", "Value"], [["Uptime", "3600"], ["Threads_connected", "12"], ["Threads_running", "3"],
                                                                                     ["AuroraDb_commits", "500"], ["aurora_oom_status", "NORMAL"],
                                                                                     ["Aurora_external_connection_count", "4"]])),
-            ("@@max_connections", MySQLAdminTest.rows(["max_connections", "buffer_pool"], [["1000", "134217728"]])),
+            ("@@max_connections", MySQLServerAdminTest.rows(["max_connections", "buffer_pool"], [["1000", "134217728"]])),
         ])
         let sample = try await MySQLServerActivity.sample(session: session)
         #expect(sample.uptime == 3600 && sample.threadsConnected == 12 && sample.threadsRunning == 3)
@@ -70,11 +70,11 @@ struct MySQLServerActivityTests {
 
     @Test("The process list comes from performance_schema.processlist from 8.0.22, and information_schema before: catches 8.0.19 failing on a table it doesn’t have")
     func processListByVersion() async throws {
-        #expect(MySQLServerActivity.processesQuery(server: MySQLAdminTest.mysql80).contains("FROM performance_schema.processlist"))
-        #expect(MySQLServerActivity.processesQuery(server: MySQLAdminTest.mysql8019).contains("FROM information_schema.PROCESSLIST"))
-        #expect(MySQLServerActivity.processesQuery(server: MySQLAdminTest.noPerformanceSchema).contains("FROM information_schema.PROCESSLIST"))
-        #expect(MySQLServerActivity.processesQuery(server: MySQLAdminTest.mysql80).contains("LEFT(p.INFO, 10000) AS info"))
-        let session = MySQLAdminTestSession(replies: [("processlist", MySQLAdminTest.rows(Self.processColumns, [
+        #expect(MySQLServerActivity.processesQuery(server: MySQLServerAdminTest.mysql80).contains("FROM performance_schema.processlist"))
+        #expect(MySQLServerActivity.processesQuery(server: MySQLServerAdminTest.mysql8019).contains("FROM information_schema.PROCESSLIST"))
+        #expect(MySQLServerActivity.processesQuery(server: MySQLServerAdminTest.noPerformanceSchema).contains("FROM information_schema.PROCESSLIST"))
+        #expect(MySQLServerActivity.processesQuery(server: MySQLServerAdminTest.mysql80).contains("LEFT(p.INFO, 10000) AS info"))
+        let session = MySQLServerAdminTestSession(replies: [("processlist", MySQLServerAdminTest.rows(Self.processColumns, [
             ["5", "event_scheduler", "localhost", nil, "Daemon", "3600", "Waiting on empty queue", nil, "43", nil, nil, nil, nil, nil, nil, "0"],
             ["8", "admin", "10.0.1.5:51234", "shop", "Query", "12", "updating", "UPDATE t SET v = 1", "48", "SSL/TLS", "PuggleDB", "LOCK WAIT", "1764590400",
              "2", "0", "0"],
@@ -94,19 +94,19 @@ struct MySQLServerActivityTests {
     func details() async throws {
         let statementColumns = ["sql_text", "db", "seconds", "lock_seconds", "rows_examined", "rows_sent", "rows_affected", "no_index", "no_good_index",
                                 "tmp_disk_tables", "errors", "warnings", "running"]
-        let session = MySQLAdminTestSession(replies: [
-            ("INNODB_TRX", MySQLAdminTest.rows(["trx_id", "trx_mysql_thread_id", "trx_state", "started", "wait_started", "trx_isolation_level", "trx_rows_locked",
+        let session = MySQLServerAdminTestSession(replies: [
+            ("INNODB_TRX", MySQLServerAdminTest.rows(["trx_id", "trx_mysql_thread_id", "trx_state", "started", "wait_started", "trx_isolation_level", "trx_rows_locked",
                                                  "trx_rows_modified", "trx_tables_locked", "trx_query"],
                                                 [["4321", "8", "LOCK WAIT", "1764590400", "1764590410", "REPEATABLE READ", "2", "1", "1", "UPDATE t SET v = 1"]])),
-            ("FROM performance_schema.threads WHERE PROCESSLIST_ID = 8", MySQLAdminTest.rows(["THREAD_ID"], [["48"]])),
-            ("session_connect_attrs", MySQLAdminTest.rows(["ATTR_NAME", "ATTR_VALUE"], [["program_name", "PuggleDB"], ["_os", "macOS"]])),
-            ("events_statements_current WHERE THREAD_ID = 48", MySQLAdminTest.rows(statementColumns,
+            ("FROM performance_schema.threads WHERE PROCESSLIST_ID = 8", MySQLServerAdminTest.rows(["THREAD_ID"], [["48"]])),
+            ("session_connect_attrs", MySQLServerAdminTest.rows(["ATTR_NAME", "ATTR_VALUE"], [["program_name", "PuggleDB"], ["_os", "macOS"]])),
+            ("events_statements_current WHERE THREAD_ID = 48", MySQLServerAdminTest.rows(statementColumns,
                                                                                    [["UPDATE t SET v = 1", "shop", "12.5", "0", "1", "0", "0", "0", "0", "0", "0", "0", "1"]])),
-            ("events_statements_history WHERE THREAD_ID = 48", MySQLAdminTest.rows(statementColumns, [
+            ("events_statements_history WHERE THREAD_ID = 48", MySQLServerAdminTest.rows(statementColumns, [
                 ["SELECT * FROM t", "shop", "0.002", "0.0001", "2000", "2", "0", "1", "0", "0", "0", "1", "0"],
                 ["START TRANSACTION", "shop", "0.0001", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"],
             ])),
-            ("data_locks l WHERE l.THREAD_ID = 48", MySQLAdminTest.rows(["lock_id", "trx_id", "process_id", "thread_id", "db", "table_name", "partition_name",
+            ("data_locks l WHERE l.THREAD_ID = 48", MySQLServerAdminTest.rows(["lock_id", "trx_id", "process_id", "thread_id", "db", "table_name", "partition_name",
                                                                          "index_name", "lock_type", "lock_mode", "lock_status", "lock_data"],
                                                                         [["1:2:4:3", "4321", "8", "48", "shop", "t", nil, "PRIMARY", "RECORD", "X,REC_NOT_GAP",
                                                                           "WAITING", "2"]])),
@@ -125,27 +125,27 @@ struct MySQLServerActivityTests {
 
     @Test("Stopping a connection writes KILL on MySQL and mysql.rds_kill on Aurora, and the same for a statement: catches Aurora’s restricted KILL used")
     func killStatements() {
-        #expect(MySQLServerActivity.kill(42, server: MySQLAdminTest.mysql80).statements == ["KILL 42"])
-        #expect(MySQLServerActivity.killQuery(42, server: MySQLAdminTest.mysql84).statements == ["KILL QUERY 42"])
-        let aurora = MySQLServerActivity.kill(42, server: MySQLAdminTest.aurora3)
+        #expect(MySQLServerActivity.kill(42, server: MySQLServerAdminTest.mysql80).statements == ["KILL 42"])
+        #expect(MySQLServerActivity.killQuery(42, server: MySQLServerAdminTest.mysql84).statements == ["KILL QUERY 42"])
+        let aurora = MySQLServerActivity.kill(42, server: MySQLServerAdminTest.aurora3)
         #expect(aurora.statements == ["CALL mysql.rds_kill(42)"] && aurora.notes.contains { $0.contains("mysql.rds_kill") })
-        #expect(MySQLServerActivity.killQuery(42, server: MySQLAdminTest.aurora84).statements == ["CALL mysql.rds_kill_query(42)"])
+        #expect(MySQLServerActivity.killQuery(42, server: MySQLServerAdminTest.aurora84).statements == ["CALL mysql.rds_kill_query(42)"])
         #expect(aurora.privilegeAdvice?.contains("CONNECTION_ADMIN") == true)
     }
 
     @Test("Stopping refuses PuggleDB’s own connection, and says when the connection has gone or isn’t this account’s to stop: catches “Unknown thread id” shown raw")
     func stopping() async throws {
-        let session = MySQLAdminTestSession { sql, _ in
+        let session = MySQLServerAdminTestSession { sql, _ in
             switch sql {
-            case "KILL 7": MySQLAdminTest.refused("Unknown thread id: 7", number: 1094)
-            case "KILL 8": MySQLAdminTest.refused("You are not owner of thread 8", number: 1095)
-            default: MySQLAdminTest.ok
+            case "KILL 7": MySQLServerAdminTest.refused("Unknown thread id: 7", number: 1094)
+            case "KILL 8": MySQLServerAdminTest.refused("You are not owner of thread 8", number: 1095)
+            default: MySQLServerAdminTest.ok
             }
         }
         await #expect(throws: DatabaseError.configuration(message: "Connection 7 has already ended.")) {
             try await MySQLServerActivity.stop(MySQLProcess(id: 7, user: "app", host: "h:1"), session: session)
         }
-        await #expect(throws: DatabaseError.configuration(message: MySQLServerActivity.killAdvice(MySQLAdminTest.mysql80))) {
+        await #expect(throws: DatabaseError.configuration(message: MySQLServerActivity.killAdvice(MySQLServerAdminTest.mysql80))) {
             try await MySQLServerActivity.stop(MySQLProcess(id: 8, user: "app", host: "h:1"), session: session)
         }
         try await MySQLServerActivity.stopQuery(MySQLProcess(id: 9, user: "app", host: "h:1"), session: session)
@@ -318,13 +318,13 @@ struct MySQLInnoDBStatusTests {
 
     @Test("A status without deadlocks or a LOG section (as Aurora writes it) leaves those nil: catches a crash on Aurora’s shorter report")
     func shortReport() async throws {
-        let session = MySQLAdminTestSession(server: MySQLAdminTest.aurora3, replies: [("SHOW ENGINE INNODB STATUS", MySQLAdminTest.rows(["Type", "Name", "Status"], [[
+        let session = MySQLServerAdminTestSession(server: MySQLServerAdminTest.aurora3, replies: [("SHOW ENGINE INNODB STATUS", MySQLServerAdminTest.rows(["Type", "Name", "Status"], [[
             "InnoDB", "", "\n=====\n2026-12-01 INNODB MONITOR OUTPUT\n=====\n------------\nTRANSACTIONS\n------------\nHistory list length 0\n",
         ]]))])
         let status = try await MySQLInnoDB.status(session: session)
         #expect(status.sections.map(\.title) == ["TRANSACTIONS"] && status.historyListLength == 0)
         #expect(status.latestDeadlock == nil && status.logSequenceNumber == nil && status.bufferPoolHitRate == nil)
-        let refused = MySQLAdminTestSession(replies: [("SHOW ENGINE", MySQLAdminTest.refused("Access denied; you need (at least one of) the PROCESS privilege(s)",
+        let refused = MySQLServerAdminTestSession(replies: [("SHOW ENGINE", MySQLServerAdminTest.refused("Access denied; you need (at least one of) the PROCESS privilege(s)",
                                                                                             number: 1227, sqlState: "42000"))])
         await #expect(throws: DatabaseError.configuration(message: "Reading InnoDB’s status needs the PROCESS privilege, which this account doesn’t have.")) {
             _ = try await MySQLInnoDB.status(session: refused)
@@ -333,12 +333,12 @@ struct MySQLInnoDBStatusTests {
 
     @Test("Locks, lock waits and metadata locks read their rows, and need the Performance Schema: catches a lock wait’s two sides swapped")
     func locksAndWaits() async throws {
-        let session = MySQLAdminTestSession(replies: [
-            ("data_lock_waits", MySQLAdminTest.rows(["waiting_trx", "blocking_trx", "waiting_pid", "blocking_pid", "db", "table_name", "index_name", "lock_type",
+        let session = MySQLServerAdminTestSession(replies: [
+            ("data_lock_waits", MySQLServerAdminTest.rows(["waiting_trx", "blocking_trx", "waiting_pid", "blocking_pid", "db", "table_name", "index_name", "lock_type",
                                                       "waiting_mode", "blocking_mode", "lock_data", "waiting_query", "blocking_query", "wait_started"],
                                                      [["1849", "1850", "21", "22", "shop", "t", "PRIMARY", "RECORD", "X,REC_NOT_GAP", "X,REC_NOT_GAP", "2",
                                                        "UPDATE t SET v = 1 WHERE id = 2", nil, "1764590400"]])),
-            ("metadata_locks", MySQLAdminTest.rows(["object_type", "db", "name", "lock_type", "duration", "lock_status", "process_id", "thread_id"],
+            ("metadata_locks", MySQLServerAdminTest.rows(["object_type", "db", "name", "lock_type", "duration", "lock_status", "process_id", "thread_id"],
                                                     [["TABLE", "shop", "t", "EXCLUSIVE", "TRANSACTION", "PENDING", "23", "50"]])),
         ])
         let wait = try #require(try await MySQLInnoDB.lockWaits(session: session).first)
@@ -349,7 +349,7 @@ struct MySQLInnoDBStatusTests {
         #expect(metadata == [MySQLMetadataLock(objectType: "TABLE", database: "shop", name: "t", lockType: "EXCLUSIVE", duration: "TRANSACTION", isGranted: false,
                                                processID: 23, threadID: 50)])
         #expect(session.sentSQL.last?.contains("PS_CURRENT_THREAD_ID()") == true)
-        let off = MySQLAdminTestSession(server: MySQLAdminTest.noPerformanceSchema, replies: [])
+        let off = MySQLServerAdminTestSession(server: MySQLServerAdminTest.noPerformanceSchema, replies: [])
         await #expect(throws: DatabaseError.self) { _ = try await MySQLInnoDB.locks(session: off) }
         #expect(off.sentSQL.isEmpty)
     }

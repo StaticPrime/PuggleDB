@@ -17,7 +17,7 @@ public struct MySQLAccountName: Hashable, Sendable, Codable, Comparable, Identif
 
     /// The name as statements write it, each part in backticks: `` `jane`@`%` ``. Backticks quote account names
     /// whatever `sql_mode` says.
-    public var sqlName: String { MySQLAdmin.quote(user) + "@" + MySQLAdmin.quote(host) }
+    public var sqlName: String { MySQLServerAdmin.quote(user) + "@" + MySQLServerAdmin.quote(host) }
 
     /// `jane@%`: how lists show it.
     public var description: String { user + "@" + host }
@@ -518,10 +518,10 @@ public enum MySQLPrivilegeLevel: Hashable, Sendable, Codable {
     var onTarget: String {
         switch self {
         case .global: "*.*"
-        case .database(let pattern): MySQLAdmin.quote(pattern) + ".*"
-        case .table(let database, let table), .column(let database, let table, _): MySQLAdmin.quote(database: database, name: table)
-        case .procedure(let database, let name): "PROCEDURE " + MySQLAdmin.quote(database: database, name: name)
-        case .function(let database, let name): "FUNCTION " + MySQLAdmin.quote(database: database, name: name)
+        case .database(let pattern): MySQLServerAdmin.quote(pattern) + ".*"
+        case .table(let database, let table), .column(let database, let table, _): MySQLServerAdmin.quote(database: database, name: table)
+        case .procedure(let database, let name): "PROCEDURE " + MySQLServerAdmin.quote(database: database, name: name)
+        case .function(let database, let name): "FUNCTION " + MySQLServerAdmin.quote(database: database, name: name)
         }
     }
 
