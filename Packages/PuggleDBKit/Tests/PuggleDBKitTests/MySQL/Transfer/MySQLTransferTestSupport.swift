@@ -619,3 +619,84 @@ struct FixedDumpDefinitions: MySQLDumpDefinitions {
         return found
     }
 }
+
+// MARK: Live servers
+
+/// Definitions straight from the live server’s `SHOW CREATE`, run in the object’s database (so names in it aren’t
+/// qualified), for live dumps while the catalog layer’s scripting is still to come.
+struct LiveShowCreateDefinitions: MySQLDumpDefinitions {
+    func statements(for object: MySQLDumpObject, keepsDefiner: Bool, session: any RelationalSession) async throws -> [String] {
+        let (database, sql, column): (String, String, Int) = switch object {
+        case .table(let ref): (ref.database, "SHOW CREATE TABLE " + MySQLTransferSQL.quote(ref.name), 1)
+        case .view(let ref): (ref.database, "SHOW CREATE VIEW " + MySQLTransferSQL.quote(ref.name), 1)
+        case .routine(let database, let name, let kind): (database, "SHOW CREATE \(kind) " + MySQLTransferSQL.quote(name), 2)
+        case .trigger(let table, let name): (table.database, "SHOW CREATE TRIGGER " + MySQLTransferSQL.quote(name), 2)
+        case .event(let database, let name): (database, "SHOW CREATE EVENT " + MySQLTransferSQL.quote(name), 3)
+        }
+        let row = try await session.query(sql, in: database).rows.first ?? []
+        guard column < row.count, let text = row[column] else { throw TransferError("SHOW CREATE gave nothing for \(object.displayName).") }
+        return [text]
+    }
+}
+
+/// What the live transfer suites compare and set up.
+enum LiveMySQLTransfer {
+    /// Every table’s rows as the server writes them exactly (the dump’s own SELECTs), by table.
+    static func rows(of database: String, session: any MySQLSession) async throws -> [String: [RelationalRow]] {
+        let connection = try await session.openConnection(to: "")
+        do {
+            let plan = try await MySQLDumpCatalog.read(database, objects: nil, options: MySQLDumpOptions(data: .dataOnly), makesDatabase: false, server: session.server,
+                                                       on: connection)
+            var result: [String: [RelationalRow]] = [:]
+            for table in plan.tables {
+                result[table.name] = try await connection.query(MySQLDumpData(table: table, database: database).selectSQL).rows
+            }
+            await connection.close()
+            return result
+        } catch {
+            await connection.close()
+            throw error
+        }
+    }
+
+    /// Each table’s `SHOW CREATE TABLE`, by table.
+    static func tableDefinitions(of database: String, session: any MySQLSession) async throws -> [String: String] {
+        let tables = try await session.query("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = '\(database)' AND TABLE_TYPE = 'BASE TABLE'", in: "")
+        var result: [String: String] = [:]
+        for row in tables.rows {
+            guard let name = row.first ?? nil else { continue }
+            let create = try await session.query("SHOW CREATE TABLE " + MySQLTransferSQL.quote(name), in: database)
+            result[name] = create.rows.first.flatMap { $0.count > 1 ? $0[1] : nil }
+        }
+        return result
+    }
+
+    /// One query’s rows, run in `database`.
+    static func query(_ sql: String, in database: String, session: any MySQLSession) async throws -> [RelationalRow] {
+        try await session.query(sql, in: database).rows
+    }
+
+    /// Runs statements in `database` on a connection of their own with `sql_mode` set as given (empty: the server’s).
+    static func run(_ statements: [String], in database: String, sqlMode: String? = nil, session: any MySQLSession) async throws {
+        let connection = try await session.openConnection(to: database)
+        do {
+            if let sqlMode { _ = try await connection.execute("SET SESSION sql_mode = '\(sqlMode)'") }
+            for statement in statements { _ = try await connection.execute(statement) }
+            await connection.close()
+        } catch {
+            await connection.close()
+            throw error
+        }
+    }
+
+    /// Whether the account may make stored functions and triggers here: a server that logs binary changes refuses them
+    /// to an account without SUPER (1419), as Aurora’s master user is when binary logging is on.
+    static func makes(_ statement: String, in database: String, session: any MySQLSession) async throws -> Bool {
+        do {
+            try await run([statement], in: database, session: session)
+            return true
+        } catch let error as any RelationalServerError where error.serverMessage.number == 1419 {
+            return false
+        }
+    }
+}
