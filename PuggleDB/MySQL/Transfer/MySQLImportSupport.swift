@@ -44,7 +44,7 @@ nonisolated struct MySQLImportSupport: RelationalImportSupport {
         let loaded = results.filter { $0.method == .loadData }.reduce(0) { $0 + $1.rows }
         let inserted = results.filter { $0.method != .loadData }.reduce(0) { $0 + $1.rows }
         if method == .insert {
-            if report.documents > 0 { notes.append("\(rows(report.documents)) went in as INSERT statements, as chosen.") }
+            if report.documents > 0 { notes.append("\(rows(report.documents)) went in as INSERT statements.") }
         } else if results.isEmpty {
             if report.documents > 0 {
                 notes.append("\(rows(report.documents)) went in as INSERT statements: a bulk load can’t write one of the table’s columns (a generated or spatial one).")

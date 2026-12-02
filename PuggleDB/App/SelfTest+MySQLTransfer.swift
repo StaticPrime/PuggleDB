@@ -248,7 +248,8 @@ private struct MySQLTransferLiveChecks {
     // MARK: Import
 
     private func checkImport(window: NSWindow, csv: URL, folder: URL, localInfile: Bool) async {
-        let method = localInfile ? "with LOAD DATA LOCAL INFILE" : "as multi-row INSERT statements"
+        // A server without local files offers no bulk load (the dialect's capabilities), so the rows go in as INSERTs.
+        let method = localInfile ? "with LOAD DATA LOCAL INFILE" : "as INSERT statements"
         if let importing = RelationalImportSheet.show(connection: connection, database: database, schema: "", table: "puggledb_t_pets_csv", file: csv, over: window) {
             _ = await SelfTest.waitFor(20) { !importing.isReading && importing.columns.count == 7 && importing.tableNames.contains("puggledb_t_pets") }
             _ = await SelfTest.waitFor(10) { importing.bulkLoadNote != nil }
@@ -256,8 +257,10 @@ private struct MySQLTransferLiveChecks {
             check("the file's types are guessed in MySQL's words, for a new table", importing.isNewTable && guessed["id"] == "int" && guessed["born"] == "date"
                   && guessed["seen"] == "datetime(3)" && guessed["weight"]?.hasPrefix("decimal") == true,
                   guessed.map { "\($0.key) \($0.value)" }.sorted().joined(separator: ", "))
-            check("Import says beforehand how the bulk load sends the rows on this server", importing.method == .bulkLoad
-                  && importing.bulkLoadNote?.contains(localInfile ? "go in with LOAD DATA LOCAL INFILE" : "local_infile is OFF") == true, importing.bulkLoadNote ?? "none")
+            check("Import says beforehand how the rows go in on this server: LOAD DATA LOCAL INFILE, or INSERTs and what to turn on",
+                  importing.method == (localInfile ? .bulkLoad : .insert) && importing.hasBulkLoad == localInfile
+                      && importing.bulkLoadNote?.contains(localInfile ? "go in with LOAD DATA LOCAL INFILE" : "local_infile is OFF") == true,
+                  "\(importing.method): \(importing.bulkLoadNote ?? "none")")
             let report = await SelfTest.finishTransfer(await importing.start())
             let count = await value("SELECT COUNT(*) FROM puggledb_t_pets_csv")
             let name = await value("SELECT name FROM puggledb_t_pets_csv WHERE id = 3")

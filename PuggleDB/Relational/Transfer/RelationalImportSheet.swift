@@ -919,7 +919,7 @@ private struct RelationalImportView: View {
             }
             .labelsHidden()
             .pickerStyle(.radioGroup)
-            if state.method == .bulkLoad, let note = state.bulkLoadNote {
+            if state.method == .bulkLoad || !state.hasBulkLoad, let note = state.bulkLoadNote {
                 RelationalTransferNote(note).padding(.leading, 20)
             }
             Toggle("Empty the table first, in the same transaction", isOn: $state.truncatesFirst)
