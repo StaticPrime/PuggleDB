@@ -267,6 +267,7 @@ final class AuroraClusterModel: RelationalToolTabModel {
 
     /// Why Fail Over… and Reboot Instance… can't start now; nil when they can.
     var actionUnavailableReason: String? {
+        if connection.isReadOnly { return "“\(connection.name)” is read-only, so PuggleDB doesn’t fail over or reboot the cluster through it." }
         if action != nil { return "Wait until the \(actionName) under way has finished." }
         if missingKeys != nil { return "Failing over and rebooting go through Amazon RDS, which needs the connection’s AWS keys. Add them in Edit Connection." }
         if clusterID == nil { return "PuggleDB doesn’t know the connection’s cluster yet. Choose it in the connection’s settings (Choose Cluster…)." }

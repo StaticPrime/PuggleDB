@@ -19,7 +19,7 @@ extension MySQLWindowController {
         case #selector(showAuroraCluster(_:)), #selector(setUpAuroraIAMSignIn(_:)):
             return auroraConnection != nil
         case #selector(failOverAuroraCluster(_:)), #selector(rebootAuroraInstance(_:)):
-            guard let connection = auroraConnection else { return false }
+            guard let connection = auroraConnection, !connection.isReadOnly else { return false }
             return auroraClusterModel(of: connection)?.action == nil
         default:
             return nil
@@ -32,7 +32,10 @@ extension MySQLWindowController {
         guard let action = menuItem.action else { return }
         switch action {
         case #selector(failOverAuroraCluster(_:)), #selector(rebootAuroraInstance(_:)):
-            menuItem.toolTip = auroraConnection.flatMap { auroraClusterModel(of: $0)?.actionUnavailableReason }
+            menuItem.toolTip = auroraConnection.flatMap { connection in
+                connection.isReadOnly ? "“\(connection.name)” is read-only, so PuggleDB doesn’t fail over or reboot the cluster through it."
+                    : auroraClusterModel(of: connection)?.actionUnavailableReason
+            }
         default:
             break
         }
