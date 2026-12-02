@@ -29,9 +29,9 @@ struct StandInClusterState: Sendable {
     private(set) var writer: String
     /// Until when the cluster refuses connections because it’s failing over.
     private(set) var failingOverUntil: Date?
-    /// The old writer, which still gets the writer endpoint’s next connections after a failover, and how many.
+    /// The old writer, which still gets the writer endpoint’s connections for a while after a failover, and until when.
     private(set) var staleWriter: String?
-    private(set) var staleConnectionsLeft = 0
+    private(set) var staleUntil: Date?
     /// Instances rebooting, and until when.
     private(set) var rebootingUntil: [String: Date] = [:]
     /// The pause, from running to paused to waking and back.
@@ -78,17 +78,15 @@ struct StandInClusterState: Sendable {
 
     // MARK: Routing
 
-    /// Where a new connection to one of the cluster’s endpoints goes at `now`. The writer endpoint’s first connections
-    /// after a failover reach the old writer, which answers as a reader now; the reader endpoint takes the readers in
-    /// turn (the writer when there’s none); a custom endpoint takes its members in turn (only readers for a READER
-    /// endpoint, while there are some).
+    /// Where a new connection to one of the cluster’s endpoints goes at `now`. For a while after a failover’s refusals,
+    /// the writer endpoint’s connections reach the old writer, which answers as a reader now, as stale DNS sends them
+    /// there; the reader endpoint takes the readers in turn (the writer when there’s none); a custom endpoint takes its
+    /// members in turn (only readers for a READER endpoint, while there are some).
     mutating func route(_ role: StandInEndpointRole, now: Date) -> StandInRoute {
         if isFailingOver(at: now) { return .refused("the cluster is failing over") }
         switch role {
         case .writer:
-            if let stale = staleWriter, staleConnectionsLeft > 0 {
-                staleConnectionsLeft -= 1
-                if staleConnectionsLeft == 0 { staleWriter = nil }
+            if let stale = staleWriter, let until = staleUntil, now < until {
                 return .instance(stale, isWriter: false)
             }
             return isRebooting(writer, at: now) ? .refused("the writer instance \(writer) is rebooting") : .instance(writer, isWriter: true)
@@ -128,20 +126,20 @@ struct StandInClusterState: Sendable {
     }
 
     /// Fails over to `target` (or `failoverTarget`): the roles swap, connections are refused for `refusalSeconds`, the
-    /// old writer still gets the writer endpoint’s next `staleConnections` connections, and paused instances wake.
+    /// old writer still gets the writer endpoint’s connections for `staleSeconds` after that, and paused instances wake.
     /// Returns the new writer.
     @discardableResult
-    mutating func failover(to target: String?, now: Date, refusalSeconds: Double, staleConnections: Int) -> String {
+    mutating func failover(to target: String?, now: Date, refusalSeconds: Double, staleSeconds: Double) -> String {
         let newWriter = target ?? failoverTarget
         let oldWriter = writer
         writer = newWriter
         failingOverUntil = now.addingTimeInterval(refusalSeconds)
-        if newWriter != oldWriter, staleConnections > 0 {
+        if newWriter != oldWriter, staleSeconds > 0 {
             staleWriter = oldWriter
-            staleConnectionsLeft = staleConnections
+            staleUntil = now.addingTimeInterval(refusalSeconds + staleSeconds)
         } else {
             staleWriter = nil
-            staleConnectionsLeft = 0
+            staleUntil = nil
         }
         if pause != .running { pause = .running }
         return newWriter

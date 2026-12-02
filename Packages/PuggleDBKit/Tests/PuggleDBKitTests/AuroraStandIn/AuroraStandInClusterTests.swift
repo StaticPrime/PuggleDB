@@ -48,10 +48,10 @@ struct AuroraStandInClusterTests {
         #expect(lone == .instance("puggledb-test-instance-1", isWriter: true))
     }
 
-    @Test("A failover swaps roles, refuses connections for its window and sends the writer endpoint’s next connection to the old writer: catches failovers clients never see")
+    @Test("A failover swaps roles, refuses connections for its window, then sends the writer endpoint’s connections to the old writer for a while: catches failovers clients never see")
     func failover() {
         var state = StandInClusterState(cluster: .puggleDBTest, now: start)
-        let newWriter = state.failover(to: nil, now: start, refusalSeconds: 2, staleConnections: 1)
+        let newWriter = state.failover(to: nil, now: start, refusalSeconds: 2, staleSeconds: 1)
         #expect(newWriter == "puggledb-test-instance-2" && state.writer == newWriter && state.isWriter(newWriter))
         #expect(state.status(at: start.addingTimeInterval(1)) == "failing-over" && state.status(at: start.addingTimeInterval(2)) == "available")
         for role in [StandInEndpointRole.writer, .reader, .instance("puggledb-test-instance-1")] {
@@ -61,14 +61,15 @@ struct AuroraStandInClusterTests {
             }
             #expect(reason.contains("failing over"))
         }
-        let after = start.addingTimeInterval(2.1)
-        let stale = state.route(.writer, now: after)
-        #expect(stale == .instance("puggledb-test-instance-1", isWriter: false))
-        let fresh = state.route(.writer, now: after)
+        let stale = state.route(.writer, now: start.addingTimeInterval(2.1))
+        let staleAgain = state.route(.writer, now: start.addingTimeInterval(2.9))
+        #expect(stale == .instance("puggledb-test-instance-1", isWriter: false) && staleAgain == stale)
+        let fresh = state.route(.writer, now: start.addingTimeInterval(3))
         #expect(fresh == .instance("puggledb-test-instance-2", isWriter: true))
-        let toOldWriter = state.route(.reader, now: after)
+        let toOldWriter = state.route(.reader, now: start.addingTimeInterval(2.1))
         #expect(toOldWriter == .instance("puggledb-test-instance-1", isWriter: false))
-        let back = state.failover(to: "puggledb-test-instance-1", now: after, refusalSeconds: 2, staleConnections: 0)
+        let after = start.addingTimeInterval(3)
+        let back = state.failover(to: "puggledb-test-instance-1", now: after, refusalSeconds: 2, staleSeconds: 0)
         let afterBack = state.route(.writer, now: after.addingTimeInterval(2))
         #expect(back == "puggledb-test-instance-1" && afterBack == .instance(back, isWriter: true))
     }
@@ -82,7 +83,7 @@ struct AuroraStandInClusterTests {
         var alone = Self.three
         alone.instances = [alone.instances[0]]
         var single = StandInClusterState(cluster: alone, now: start)
-        let recovered = single.failover(to: nil, now: start, refusalSeconds: 1, staleConnections: 1)
+        let recovered = single.failover(to: nil, now: start, refusalSeconds: 1, staleSeconds: 1)
         #expect(recovered == "w" && single.staleWriter == nil)
     }
 
@@ -130,7 +131,7 @@ struct AuroraStandInClusterTests {
         let now = state.pauseIfIdle(now: start.addingTimeInterval(15))
         #expect(!notYet && now)
         // A failover wakes a paused cluster.
-        state.failover(to: nil, now: start.addingTimeInterval(16), refusalSeconds: 1, staleConnections: 0)
+        state.failover(to: nil, now: start.addingTimeInterval(16), refusalSeconds: 1, staleSeconds: 0)
         #expect(!state.isPaused(at: start.addingTimeInterval(16)))
         let forced = state.forcePause()
         let forcedAgain = state.forcePause()
@@ -150,7 +151,7 @@ struct AuroraStandInClusterTests {
     func olderConfigurationsRead() throws {
         let json = #"{"backend": {"host": "127.0.0.1", "port": 13380, "adminUser": "admin", "adminPassword": "pw", "iamUser": "puggledb_iam", "iamPassword": "pw"}, "identity": {"pkcs12Path": "/tmp/standin.p12", "password": "puggledb"}}"#
         let configuration = try JSONDecoder().decode(AuroraStandInConfiguration.self, from: Data(json.utf8))
-        #expect(configuration.clusters == [.puggleDBTest] && configuration.failoverRefusalSeconds == 2 && configuration.staleWriterConnections == 1)
+        #expect(configuration.clusters == [.puggleDBTest] && configuration.failoverRefusalSeconds == 2 && configuration.staleWriterSeconds == 2)
         #expect(configuration.rdsPageSize == 100 && configuration.listsOtherEngines && configuration.wakeUpDelaySeconds == 2)
         #expect(AuroraStandInConfiguration.Cluster.puggleDBTest84.needsSecureTransport && !AuroraStandInConfiguration.Cluster.puggleDBTest.needsSecureTransport)
         #expect(AuroraStandInConfiguration.Cluster.puggleDBTest84.masterUserPlugin == "caching_sha2_password")

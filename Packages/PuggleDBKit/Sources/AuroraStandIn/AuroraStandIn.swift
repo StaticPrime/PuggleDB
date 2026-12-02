@@ -67,8 +67,8 @@ public enum AuroraStandInEvent: Hashable, Sendable {
 ///   backend’s admin password (`caching_sha2_password` on the 8.4 line, full sign-in first, fast after); anyone else
 ///   as themselves on the backend.
 /// - Readers are read-only, and writes there fail with Aurora’s 1290.
-/// - A failover drops every connection of the cluster, refuses new ones for `failoverRefusalSeconds`, and sends the
-///   writer endpoint’s next `staleWriterConnections` connections to the old writer, now a reader, as stale DNS would.
+/// - A failover drops every connection of the cluster, refuses new ones for `failoverRefusalSeconds`, and then for
+///   `staleWriterSeconds` sends the writer endpoint’s connections to the old writer, now a reader, as stale DNS would.
 /// - A serverless cluster with a minimum of 0 ACUs pauses after `secondsUntilAutoPause` without connections; the next
 ///   connection waits `wakeUpDelaySeconds` before its greeting.
 public final class AuroraStandIn: Sendable {
@@ -93,9 +93,10 @@ public final class AuroraStandIn: Sendable {
         try await core.start()
     }
 
-    /// Fails `cluster` over to `instance` (nil: the reader with the best promotion tier): its connections drop, and the
-    /// cluster endpoint reaches the new writer once the old one has answered as a reader for a moment, as stale DNS
-    /// would make it. Does nothing for a cluster or instance the stand-in doesn’t play.
+    /// Fails `cluster` over to `instance` (nil: the reader with the best promotion tier): its connections drop, new ones
+    /// are refused for `failoverRefusalSeconds`, and the cluster endpoint reaches the new writer once the old one has
+    /// answered as a reader for `staleWriterSeconds`, as stale DNS would make it. Does nothing for a cluster or instance
+    /// the stand-in doesn’t play.
     public func failover(cluster: String, to instance: String?) async {
         await core.failover(cluster: cluster, to: instance)
     }

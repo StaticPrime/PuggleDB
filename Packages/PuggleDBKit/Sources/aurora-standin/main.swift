@@ -32,6 +32,7 @@ let usage = """
       --seconds-until-auto-pause <n>
                                     how long a serverless cluster waits without connections before it pauses (300)
       --failover-refusal <seconds>  how long a failover or a reboot refuses connections (2)
+      --stale-writer <seconds>      how long the writer endpoint still reaches the old writer after that (2)
       --rds-page-size <n>           the most records in a page of the fake RDS API (100)
       --help                        shows this
     """
@@ -105,6 +106,8 @@ func configuration(from arguments: [String]) throws(FlagError) -> AuroraStandInC
             autoPause = seconds
         case "--failover-refusal":
             configuration.failoverRefusalSeconds = try seconds(for: flag)
+        case "--stale-writer":
+            configuration.staleWriterSeconds = try seconds(for: flag)
         case "--rds-page-size":
             guard let size = Int(try value(for: flag)), size >= 1 else { throw FlagError(message: "--rds-page-size takes a number of records.") }
             configuration.rdsPageSize = size

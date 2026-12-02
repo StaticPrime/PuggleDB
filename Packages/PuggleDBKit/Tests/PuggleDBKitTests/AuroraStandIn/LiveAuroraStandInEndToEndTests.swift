@@ -113,15 +113,16 @@ struct LiveAuroraStandInEndToEndTests {
         }
     }
 
-    @Test("After a failover the client’s connection is lost, the next one may reach the old writer as a reader, and the one after reaches the new writer: catches failover handling")
+    @Test("After a failover the client’s connection is lost, connections reach the old writer as a reader for a while, then the new writer: catches failover handling")
     func failoverAndReconnect() async throws {
         try await MySQLLive.withScratchDatabase("standin_e2e_failover") { direct, database in
             _ = try await direct.execute("CREATE TABLE pugs (id INT PRIMARY KEY)", in: database)
-            try await Self.withStandIn { harness in
+            try await Self.withStandIn({ $0.staleWriterSeconds = 3 }) { harness in
                 let writer = harness.configuration.writerEndpoint(of: Self.test)
                 let session = try await Self.connect(harness, host: writer, authentication: .password(user: MySQLLive.user))
                 let connection = try await session.openConnection(database: database)
                 _ = try await connection.execute("INSERT INTO pugs VALUES (1)", parameters: [], options: RelationalExecuteOptions())
+                let failedOver = Date()
                 _ = try await AuroraClusterDirectory().failover(cluster: Self.test.identifier, to: nil, region: harness.configuration.region,
                                                                 credentials: harness.endpoints.credentials)
                 do {
@@ -134,15 +135,14 @@ struct LiveAuroraStandInEndToEndTests {
                 await connection.close()
                 await session.disconnect()
                 try await Task.sleep(for: .seconds(1.2))
-                // Only the writer endpoint's first connection after the failover is stale, so the write goes on that one (the
-                // session's first, back in its pool once the topology was read).
+                // Within the stale writer’s seconds, every connection to the writer endpoint reaches the old writer.
                 let stale = try await Self.connect(harness, host: writer, authentication: .password(user: MySQLLive.user))
                 #expect(await stale.aurora?.serverID == "puggledb-test-instance-1" && stale.server.innoDBReadOnly)
-                let first = try await stale.openConnection(database: "")
-                await #expect { try await first.execute("INSERT INTO `\(database)`.pugs VALUES (3)", parameters: [], options: RelationalExecuteOptions()) }
-                    throws: { error in Self.isReadOnly(error) && AuroraFailover.shouldReconnect(after: error, expectingWriter: true) }
-                await first.close()
+                await #expect { try await stale.execute("INSERT INTO pugs VALUES (3)", in: database) } throws: { error in
+                    Self.isReadOnly(error) && AuroraFailover.shouldReconnect(after: error, expectingWriter: true)
+                }
                 await stale.disconnect()
+                try await Task.sleep(for: .seconds(max(0, 4.2 - Date().timeIntervalSince(failedOver))))
                 let fresh = try await Self.connect(harness, host: writer, authentication: .password(user: MySQLLive.user))
                 #expect(await fresh.aurora?.serverID == "puggledb-test-instance-2" && !fresh.server.innoDBReadOnly)
                 _ = try await fresh.execute("INSERT INTO pugs VALUES (4)", in: database)

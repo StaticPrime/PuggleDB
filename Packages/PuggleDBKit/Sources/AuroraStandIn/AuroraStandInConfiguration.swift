@@ -184,9 +184,9 @@ public struct AuroraStandInConfiguration: Codable, Sendable, Hashable {
     public var wakeUpDelaySeconds: Double
     /// How long a failover (or an instance’s reboot) refuses new connections, in seconds.
     public var failoverRefusalSeconds: Double
-    /// How many connections to a cluster’s writer endpoint still reach the old writer, now a reader, once a failover’s
-    /// refusals end, as stale DNS sends them there.
-    public var staleWriterConnections: Int
+    /// How long, in seconds, a cluster’s writer endpoint still reaches the old writer, now a reader, once a failover’s
+    /// refusals end, as stale DNS sends connections there (Aurora’s DNS takes about 5 seconds to catch up).
+    public var staleWriterSeconds: Double
     /// The most records a page of the fake RDS API holds, whatever `MaxRecords` asks for, so tests can see `Marker`
     /// pages with few clusters (AWS’s own pages hold 20 to 100).
     public var rdsPageSize: Int
@@ -197,7 +197,7 @@ public struct AuroraStandInConfiguration: Codable, Sendable, Hashable {
     public init(backend: Backend, identity: Identity, region: String = "us-east-1", accountID: String = "123456789012",
                 accessKeyID: String = "AKIAPUGGLEDBTEST0001", secretAccessKey: String = "PuggleDBTestSecretAccessKey0000000000001",
                 clusters: [Cluster] = [.puggleDBTest], endpointSuffix: String = "c0ffee123abc.us-east-1.rds.amazonaws.com", wakeUpDelaySeconds: Double = 2,
-                failoverRefusalSeconds: Double = 2, staleWriterConnections: Int = 1, rdsPageSize: Int = 100, listsOtherEngines: Bool = true) {
+                failoverRefusalSeconds: Double = 2, staleWriterSeconds: Double = 2, rdsPageSize: Int = 100, listsOtherEngines: Bool = true) {
         self.backend = backend
         self.identity = identity
         self.region = region
@@ -208,14 +208,14 @@ public struct AuroraStandInConfiguration: Codable, Sendable, Hashable {
         self.endpointSuffix = endpointSuffix
         self.wakeUpDelaySeconds = wakeUpDelaySeconds
         self.failoverRefusalSeconds = failoverRefusalSeconds
-        self.staleWriterConnections = staleWriterConnections
+        self.staleWriterSeconds = staleWriterSeconds
         self.rdsPageSize = rdsPageSize
         self.listsOtherEngines = listsOtherEngines
     }
 
     private enum CodingKeys: String, CodingKey {
         case backend, identity, region, accountID, accessKeyID, secretAccessKey, clusters, endpointSuffix, wakeUpDelaySeconds, failoverRefusalSeconds
-        case staleWriterConnections, rdsPageSize, listsOtherEngines
+        case staleWriterSeconds, rdsPageSize, listsOtherEngines
     }
 
     /// Reads a configuration; fields added after the first ones may be left out, and take their defaults.
@@ -231,7 +231,7 @@ public struct AuroraStandInConfiguration: Codable, Sendable, Hashable {
         endpointSuffix = try container.decodeIfPresent(String.self, forKey: .endpointSuffix) ?? "c0ffee123abc.us-east-1.rds.amazonaws.com"
         wakeUpDelaySeconds = try container.decodeIfPresent(Double.self, forKey: .wakeUpDelaySeconds) ?? 2
         failoverRefusalSeconds = try container.decodeIfPresent(Double.self, forKey: .failoverRefusalSeconds) ?? 2
-        staleWriterConnections = try container.decodeIfPresent(Int.self, forKey: .staleWriterConnections) ?? 1
+        staleWriterSeconds = try container.decodeIfPresent(Double.self, forKey: .staleWriterSeconds) ?? 2
         rdsPageSize = try container.decodeIfPresent(Int.self, forKey: .rdsPageSize) ?? 100
         listsOtherEngines = try container.decodeIfPresent(Bool.self, forKey: .listsOtherEngines) ?? true
     }

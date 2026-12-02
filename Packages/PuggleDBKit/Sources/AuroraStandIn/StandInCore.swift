@@ -245,7 +245,7 @@ final class StandInCore: Sendable {
         let (newWriter, wasPaused, sessions) = state.withLock { state in
             let wasPaused = state.clusters[index].isPaused(at: moment)
             let newWriter = state.clusters[index].failover(to: target, now: moment, refusalSeconds: configuration.failoverRefusalSeconds,
-                                                           staleConnections: configuration.staleWriterConnections)
+                                                           staleSeconds: configuration.staleWriterSeconds)
             return (newWriter, wasPaused, state.sessions.values.filter { $0.context.endpoint.clusterIndex == index })
         }
         for session in sessions { session.close() }

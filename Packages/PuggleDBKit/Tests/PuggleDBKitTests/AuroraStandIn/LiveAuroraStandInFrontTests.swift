@@ -136,15 +136,17 @@ struct LiveAuroraStandInFrontTests {
         }
     }
 
-    @Test("A failover updates the topology table, sends the writer endpoint’s first connection to the old writer, then the new one: catches a failover the server doesn’t show")
+    @Test("A failover updates the topology table, sends the writer endpoint to the old writer for a while, then to the new one: catches a failover the server doesn’t show")
     func failover() async throws {
-        try await Self.withStandIn { harness in
+        try await Self.withStandIn({ $0.staleWriterSeconds = 2 }) { harness in
             let writer = harness.configuration.writerEndpoint(of: Self.test)
+            let failedOver = Date()
             await harness.standIn.failover(cluster: "puggledb-test", to: nil)
             try await Task.sleep(for: .seconds(1.2))
             let stale = try await harness.signedIn(writer, password: MySQLLive.password)
             #expect(try await stale.query("SELECT @@aurora_server_id, @@innodb_read_only").first?.rows == [["puggledb-test-instance-1", "1"]])
             await stale.quit()
+            try await Task.sleep(for: .seconds(max(0, 3.1 - Date().timeIntervalSince(failedOver))))
             let fresh = try await harness.signedIn(writer, password: MySQLLive.password)
             #expect(try await fresh.query("SELECT @@aurora_server_id, @@innodb_read_only").first?.rows == [["puggledb-test-instance-2", "0"]])
             let topology = try await fresh.query("SELECT SERVER_ID FROM information_schema.replica_host_status WHERE SESSION_ID = 'MASTER_SESSION_ID'")
