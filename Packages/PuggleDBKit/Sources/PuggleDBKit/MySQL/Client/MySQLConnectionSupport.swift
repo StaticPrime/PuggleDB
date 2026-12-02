@@ -1,0 +1,230 @@
+import Foundation
+import os
+
+/// The packets a connection’s reader has received and its current operation hasn’t taken yet. When they add up to
+/// more than `capacity` bytes (a slow consumer of a large result), the reader waits, so the server waits too instead
+/// of filling the Mac’s memory. A single packet larger than the capacity still goes in when the inbox is empty.
+final class MySQLInbox: Sendable {
+    static let capacity = 8 << 20
+
+    private struct State: Sendable {
+        var queue: [MySQLPacket] = []
+        var head = 0
+        var weight = 0
+        var failure: DatabaseError?
+        var receiver: CheckedContinuation<MySQLPacket, any Error>?
+        var pusher: CheckedContinuation<Void, Never>?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    /// Adds a packet, waiting while the inbox is over its capacity.
+    func push(_ packet: MySQLPacket) async {
+        let (receiver, mustWait) = state.withLock { state -> (CheckedContinuation<MySQLPacket, any Error>?, Bool) in
+            if let receiver = state.receiver {
+                state.receiver = nil
+                return (receiver, false)
+            }
+            state.queue.append(packet)
+            state.weight += packet.payload.count + 4
+            return (nil, state.weight > Self.capacity)
+        }
+        if let receiver {
+            receiver.resume(returning: packet)
+            return
+        }
+        guard mustWait else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let ready = state.withLock { state -> Bool in
+                if state.weight <= Self.capacity || state.failure != nil { return true }
+                state.pusher = continuation
+                return false
+            }
+            if ready { continuation.resume() }
+        }
+    }
+
+    /// The next packet, waiting for one. Not cancellable: a stopped operation reads on until its response has ended.
+    /// Throws the connection’s failure once the packets before it are taken.
+    func next() async throws -> MySQLPacket {
+        let ready = state.withLock { state -> Result<MySQLPacket, DatabaseError>? in
+            if state.head < state.queue.count { return .success(Self.popFirst(&state)) }
+            if let failure = state.failure { return .failure(failure) }
+            return nil
+        }
+        resumePusherIfRoom()
+        if let ready { return try ready.get() }
+        return try await withCheckedThrowingContinuation { continuation in
+            let outcome = state.withLock { state -> Result<MySQLPacket, DatabaseError>? in
+                if state.head < state.queue.count { return .success(Self.popFirst(&state)) }
+                if let failure = state.failure { return .failure(failure) }
+                state.receiver = continuation
+                return nil
+            }
+            switch outcome {
+            case .success(let packet)?: continuation.resume(returning: packet)
+            case .failure(let error)?: continuation.resume(throwing: error)
+            case nil: break
+            }
+            resumePusherIfRoom()
+        }
+    }
+
+    /// Whether a packet is waiting to be taken.
+    var hasPacket: Bool { state.withLock { $0.head < $0.queue.count } }
+
+    /// Ends the inbox: the packets already in it can still be taken, then `next()` throws `error`.
+    func fail(_ error: DatabaseError) {
+        let (receiver, pusher) = state.withLock { state -> (CheckedContinuation<MySQLPacket, any Error>?, CheckedContinuation<Void, Never>?) in
+            if state.failure == nil { state.failure = error }
+            defer {
+                state.receiver = nil
+                state.pusher = nil
+            }
+            return (state.head < state.queue.count ? nil : state.receiver, state.pusher)
+        }
+        receiver?.resume(throwing: error)
+        pusher?.resume()
+    }
+
+    private func resumePusherIfRoom() {
+        let pusher = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            guard state.weight <= Self.capacity / 2, let pusher = state.pusher else { return nil }
+            state.pusher = nil
+            return pusher
+        }
+        pusher?.resume()
+    }
+
+    private static func popFirst(_ state: inout State) -> MySQLPacket {
+        let packet = state.queue[state.head]
+        state.head += 1
+        state.weight -= packet.payload.count + 4
+        if state.head == state.queue.count {
+            state.queue.removeAll(keepingCapacity: true)
+            state.head = 0
+        } else if state.head > 1_024, state.head * 2 > state.queue.count {
+            state.queue.removeFirst(state.head)
+            state.head = 0
+        }
+        return packet
+    }
+}
+
+/// Lets one operation at a time use a connection, in the order they asked. A task cancelled while it waits leaves the
+/// line with `CancellationError`.
+final class MySQLOperationLock: Sendable {
+    private struct State: Sendable {
+        var isLocked = false
+        var waiters: [(id: Int, continuation: CheckedContinuation<Void, any Error>)] = []
+        var nextID = 0
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func acquire() async throws {
+        try Task.checkCancellation()
+        let id = state.withLock { state -> Int in
+            state.nextID += 1
+            return state.nextID
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                let acquired = state.withLock { state -> Bool in
+                    if !state.isLocked {
+                        state.isLocked = true
+                        return true
+                    }
+                    state.waiters.append((id, continuation))
+                    return false
+                }
+                if acquired {
+                    continuation.resume()
+                } else if Task.isCancelled {
+                    leave(id)
+                }
+            }
+        } onCancel: {
+            leave(id)
+        }
+    }
+
+    func release() {
+        let next = state.withLock { state -> CheckedContinuation<Void, any Error>? in
+            guard !state.waiters.isEmpty else {
+                state.isLocked = false
+                return nil
+            }
+            return state.waiters.removeFirst().continuation
+        }
+        next?.resume()
+    }
+
+    /// Whether an operation holds the lock.
+    var isLocked: Bool { state.withLock { $0.isLocked } }
+
+    private func leave(_ id: Int) {
+        let waiter = state.withLock { state -> CheckedContinuation<Void, any Error>? in
+            guard let index = state.waiters.firstIndex(where: { $0.id == id }) else { return nil }
+            return state.waiters.remove(at: index).continuation
+        }
+        waiter?.resume(throwing: CancellationError())
+    }
+}
+
+/// Reads packets straight from a stream while a connection signs in, before its reader takes over.
+///
+/// `@unchecked Sendable`: one task at a time uses it, while a connection signs in.
+final class MySQLDirectPackets: @unchecked Sendable {
+    let stream: any MySQLByteStream
+    private var assembler = MySQLPacketAssembler()
+
+    init(stream: any MySQLByteStream) {
+        self.stream = stream
+    }
+
+    /// Whatever arrived after the last packet read, for the connection’s reader to start from.
+    func takeRemaining() -> [UInt8] {
+        assembler.takeRemaining()
+    }
+
+    func next() async throws -> MySQLPacket {
+        while true {
+            if let packet = try assembler.next() { return packet }
+            assembler.append(try await stream.receive())
+        }
+    }
+
+    /// Sends one logical packet numbered from `sequenceID`; returns the next number.
+    @discardableResult
+    func send(_ payload: [UInt8], sequenceID: UInt8) async throws -> UInt8 {
+        let (bytes, next) = MySQLPackets.frame(payload, sequenceID: sequenceID)
+        try await stream.send(bytes)
+        return next
+    }
+}
+
+/// Text the client writes in summaries and messages.
+enum MySQLWireText {
+    /// "1 row affected", "3 rows affected".
+    static func affected(_ count: UInt64) -> String {
+        count == 1 ? "1 row affected" : "\(count) rows affected"
+    }
+
+    /// "1 row in set", "3 rows in set".
+    static func inSet(_ count: Int) -> String {
+        count == 1 ? "1 row in set" : "\(count) rows in set"
+    }
+
+    /// Bytes as `0x…` in upper-case hex digits, as binary values are written.
+    static func hex(_ bytes: some Collection<UInt8>) -> String {
+        let digits: [UInt8] = Array("0123456789ABCDEF".utf8)
+        var text = [UInt8]("0x".utf8)
+        text.reserveCapacity(2 + bytes.count * 2)
+        for byte in bytes {
+            text.append(digits[Int(byte >> 4)])
+            text.append(digits[Int(byte & 0x0F)])
+        }
+        return String(decoding: text, as: UTF8.self)
+    }
+}
