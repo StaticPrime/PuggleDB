@@ -15,6 +15,7 @@ final class StandInMySQLClient: Sendable {
     /// Whether TLS was started after the greeting.
     let usesTLS: Bool
     private let negotiated = OSAllocatedUnfairLock<StandInCapabilities>(initialState: [])
+    private let trace = OSAllocatedUnfairLock<[[UInt8]]>(initialState: [])
 
     private init(channel: StandInPacketChannel, greetingPacket: StandInPacket, greeting: StandInGreeting, usesTLS: Bool) {
         self.channel = channel
@@ -52,6 +53,10 @@ final class StandInMySQLClient: Sendable {
 
     /// The capabilities both sides agreed on when signing in.
     var capabilities: StandInCapabilities { negotiated.withLock { $0 } }
+
+    /// The sign-in packets the server sent after the answer (plug-in switches, more data), as they came: what tests read
+    /// to tell caching_sha2_password’s full sign-in from its fast one.
+    var signInTrace: [[UInt8]] { trace.withLock { $0 } }
 
     /// Records the capabilities of a sign-in sent without `signIn` (the stand-in passing a client’s through).
     func setCapabilities(_ capabilities: StandInCapabilities) {
@@ -126,6 +131,7 @@ final class StandInMySQLClient: Sendable {
         while true {
             let packet = try await channel.read(timeout: 30)
             sequence = packet.sequence &+ 1
+            if packet.payload.first == 0xFE || packet.payload.first == 0x01 { trace.withLock { $0.append(packet.payload) } }
             switch packet.payload.first {
             case 0x00:
                 return .signedIn(packet)

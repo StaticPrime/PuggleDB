@@ -124,7 +124,8 @@ final class StandInCore: Sendable {
         let ticker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
-                self?.tick()
+                guard let self else { return }
+                self.tick()
             }
         }
         let endpoints = AuroraStandInEndpoints(hostMap: hostMap, awsEndpoint: URL(string: "http://127.0.0.1:\(aws.port)") ?? URL(fileURLWithPath: "/"),
