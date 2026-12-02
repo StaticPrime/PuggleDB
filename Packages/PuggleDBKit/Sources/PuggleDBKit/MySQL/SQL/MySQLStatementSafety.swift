@@ -207,7 +207,7 @@ struct MySQLSafetyChecker {
         }
         guard analyze else { return nil }
         while position < end, list.isMark(position, "(") { position += 1 }
-        switch list.word(position) {
+        switch position < end ? list.word(position) : nil {
         case "select", "table", "values":
             return queryRefusal(position..<end)
         case "with":
