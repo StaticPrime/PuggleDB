@@ -34,10 +34,10 @@ public enum MySQLInnoDB {
             if isRule(line), index + 2 < lines.count, isRule(lines[index + 2]), !lines[index + 1].isEmpty, !isRule(lines[index + 1]) {
                 let heading = lines[index + 1].trimmingCharacters(in: .whitespaces)
                 if let title { sections.append(MySQLInnoDBStatusSection(title: title, body: body.joined(separator: "\n").trimmingCharacters(in: .newlines))) }
-                if heading.contains("INNODB MONITOR OUTPUT") {
-                    status.header = heading
+                if heading.hasPrefix("END OF INNODB MONITOR OUTPUT") {
                     title = nil
-                } else if heading.hasPrefix("END OF INNODB MONITOR OUTPUT") {
+                } else if heading.contains("INNODB MONITOR OUTPUT") {
+                    status.header = heading
                     title = nil
                 } else {
                     title = heading
