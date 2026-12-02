@@ -158,10 +158,12 @@ struct AWSLayerTests {
 
     // MARK: Errors
 
-    @Test("An AWS error says AWS’s message, or its code when the message is empty: catches an empty alert")
+    @Test("An AWS error is a sentence: PuggleDB’s own for the common codes, else AWS’s message, else its code: catches an empty alert")
     func serviceError() {
-        #expect(AWSServiceError(code: "ExpiredToken", message: "The security token included in the request is expired", status: 400).errorDescription
-            == "The security token included in the request is expired")
-        #expect(AWSServiceError(code: "Throttling", message: "", requestID: "abc", status: 400).errorDescription == "AWS refused the request (Throttling).")
+        #expect(AWSServiceError(code: "ExpiredToken", message: "The security token included in the request is expired", status: 400).errorDescription?
+            .hasPrefix("The temporary AWS credentials have expired") == true)
+        #expect(AWSServiceError(code: "SomethingNew", message: "The thing went sideways", status: 400).errorDescription
+            == "AWS refused the request: The thing went sideways.")
+        #expect(AWSServiceError(code: "SomethingNew", message: "", requestID: "abc", status: 400).errorDescription == "AWS refused the request (SomethingNew).")
     }
 }
