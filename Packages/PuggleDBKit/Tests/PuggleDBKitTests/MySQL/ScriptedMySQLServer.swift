@@ -32,12 +32,28 @@ final class ScriptedMySQLServer: Sendable {
         /// caching_sha2_password only: the server has the account in its cache, so the first sign-in is a fast one.
         /// After a full authentication it’s cached anyway.
         var isCached: Bool
+        /// mysql_clear_password only: checks the password sent in place of comparing it with `password`, as Aurora
+        /// checks an IAM token.
+        var verify: (@Sendable (String) -> Bool)?
 
-        init(user: String, password: String, plugin: MySQLAuthPlugin = .cachingSHA2Password, isCached: Bool = false) {
+        init(user: String, password: String, plugin: MySQLAuthPlugin = .cachingSHA2Password, isCached: Bool = false,
+             verify: (@Sendable (String) -> Bool)? = nil) {
             self.user = user
             self.password = password
             self.plugin = plugin
             self.isCached = isCached
+            self.verify = verify
+        }
+
+        /// An IAM account as Aurora has it (`IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'`): the server asks for
+        /// mysql_clear_password, and the token must be one the test keys signed for `host:port` and this user, made in
+        /// the last 15 minutes.
+        static func iam(user: String, host: String, port: Int, region: String = "us-east-1", credentials: AWSCredentials,
+                        tokens: OSAllocatedUnfairLock<[String]>? = nil) -> Account {
+            Account(user: user, password: "", plugin: .clearPassword, verify: { token in
+                tokens?.withLock { $0.append(token) }
+                return ScriptedMySQLServer.checkIAMToken(token, host: host, port: port, user: user, region: region, credentials: credentials)
+            })
         }
     }
 
@@ -254,6 +270,17 @@ final class ScriptedMySQLServer: Sendable {
         let record = ScriptedMySQLGreetingRecord(greeting: greeting)
         state.withLock { $0.greetings[key] = record }
         return record
+    }
+
+    /// Whether `token` is an IAM token the keys signed for `host:port` and `user` in `region`, made in the last 15
+    /// minutes: the token is made again for its own `X-Amz-Date` and compared.
+    static func checkIAMToken(_ token: String, host: String, port: Int, user: String, region: String, credentials: AWSCredentials,
+                              now: Date = Date()) -> Bool {
+        guard let query = token.split(separator: "?", maxSplits: 1).last,
+              let stamp = query.split(separator: "&").first(where: { $0.hasPrefix("X-Amz-Date=") })?.dropFirst("X-Amz-Date=".count),
+              let date = AWSRequestSignature.date(fromAMZDate: String(stamp)) else { return false }
+        guard now.timeIntervalSince(date) < TimeInterval(RDSAuthToken.lifetimeSeconds), date.timeIntervalSince(now) < 300 else { return false }
+        return token == RDSAuthToken.make(host: host, port: port, user: user, region: region, credentials: credentials, date: date)
     }
 
     /// A new 20-byte scramble of printable characters, as MySQL makes them.
@@ -747,7 +774,11 @@ final class ScriptedMySQLSession: @unchecked Sendable {
         case .nativePassword:
             passed = answer == MySQLAuthPlugin.nativeScramble(password: account.password, scramble: scramble)
         case .clearPassword:
-            passed = answer == MySQLAuthPlugin.clearText(account.password)
+            if let verify = account.verify {
+                passed = answer.last == 0 && verify(String(decoding: answer.dropLast(), as: UTF8.self))
+            } else {
+                passed = answer == MySQLAuthPlugin.clearText(account.password)
+            }
         case .cachingSHA2Password:
             let expected = MySQLAuthPlugin.cachingSHA2Scramble(password: account.password, scramble: scramble)
             if answer == expected, server.isCached(account.user) || account.password.isEmpty {

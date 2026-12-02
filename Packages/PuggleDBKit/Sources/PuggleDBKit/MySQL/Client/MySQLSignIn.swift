@@ -282,25 +282,28 @@ enum MySQLSignInWords {
     }
 }
 
-/// Splits init statements into single statements at semicolons outside quotes, backticks and comments; empty
-/// statements are dropped.
+/// Splits init statements into single statements at semicolons outside quotes, backticks and comments; empty pieces,
+/// and pieces that are only comments (which the server would refuse as an empty query), are dropped.
 enum MySQLInitStatements {
     static func split(_ text: String) -> [String] {
         var statements: [String] = []
         var current = ""
+        var hasCode = false
         var quote: Character?
         var lineComment = false
         var blockComment = false
-        var previous: Character?
         let characters = Array(text)
         var index = 0
+        func end() {
+            let statement = current.trimmingCharacters(in: .whitespacesAndNewlines)
+            if hasCode, !statement.isEmpty { statements.append(statement) }
+            current = ""
+            hasCode = false
+        }
         while index < characters.count {
             let character = characters[index]
             let next = index + 1 < characters.count ? characters[index + 1] : nil
-            defer {
-                previous = character
-                index += 1
-            }
+            index += 1
             if lineComment {
                 current.append(character)
                 if character == "\n" { lineComment = false }
@@ -308,7 +311,11 @@ enum MySQLInitStatements {
             }
             if blockComment {
                 current.append(character)
-                if character == "/", previous == "*" { blockComment = false }
+                if character == "*", next == "/" {
+                    current.append("/")
+                    index += 1
+                    blockComment = false
+                }
                 continue
             }
             if let open = quote {
@@ -324,11 +331,12 @@ enum MySQLInitStatements {
             switch character {
             case "'", "\"", "`":
                 quote = character
+                hasCode = true
                 current.append(character)
             case "#":
                 lineComment = true
                 current.append(character)
-            case "-" where next == "-" && (index + 2 >= characters.count || characters[index + 2].isWhitespace):
+            case "-" where next == "-" && (index + 1 >= characters.count || characters[index + 1].isWhitespace):
                 lineComment = true
                 current.append(character)
             case "/" where next == "*":
@@ -337,15 +345,13 @@ enum MySQLInitStatements {
                 current.append("*")
                 index += 1
             case ";":
-                let statement = current.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !statement.isEmpty { statements.append(statement) }
-                current = ""
+                end()
             default:
+                if !character.isWhitespace { hasCode = true }
                 current.append(character)
             }
         }
-        let statement = current.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !statement.isEmpty { statements.append(statement) }
+        end()
         return statements
     }
 }

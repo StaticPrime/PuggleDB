@@ -18,8 +18,11 @@ enum MySQLClientValues {
             return hex(bytes, limit: limit)
         case .bits:
             return (bits(bytes, width: Int(column.columnLength)), false)
-        case .text, .number, .temporal:
+        case .text:
             return cut(String(decoding: bytes, as: UTF8.self), limit: limit)
+        case .number, .temporal:
+            // Short by nature, and useless cut.
+            return (String(decoding: bytes, as: UTF8.self), false)
         }
     }
 
