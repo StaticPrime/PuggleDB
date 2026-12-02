@@ -159,6 +159,10 @@ extension SelfTest {
         checkMenusForFiveKinds()
         checkMySQLShortcuts()
         checkMySQLLinks(app: app)
+        let mySQLScript = RelationalScriptTask(connectionID: aurora.id, database: "pugshop", script: .text("SELECT 1;"))
+        let otherScript = RelationalScriptTask(connectionID: ConnectionProfile.ID(UUID()), database: "shop", script: .text("SELECT 1"))
+        check("mysql window: a MySQL script task counts statements in Tasks and Operations, another kind’s batches",
+              app.tasks.unit(of: .relationalScript(mySQLScript)) == .statements && app.tasks.unit(of: .relationalScript(otherScript)) == .batches)
         await checkMySQLEditor(app: app, over: nsWindow)
 
         // MARK: Cleaning up

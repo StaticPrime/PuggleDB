@@ -375,7 +375,7 @@ private struct RunsList: View {
 
     var body: some View {
         let runs = state.selected.map { state.model.library.runs(of: $0.id) } ?? []
-        let unit = state.selected?.job.unit ?? .documents
+        let unit = state.selected.map { state.model.unit(of: $0.job) } ?? .documents
         VStack(alignment: .leading, spacing: 0) {
             Text(state.selected.map { "Runs of “\($0.name)”" } ?? "Select a task to see its runs")
                 .font(.db(12, .semibold)).foregroundStyle(Theme.textSecondary).padding(10)

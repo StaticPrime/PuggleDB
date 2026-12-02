@@ -59,6 +59,15 @@ final class TaskLibraryModel {
 
     func isRunning(_ id: UUID) -> Bool { running.contains(id) }
 
+    /// What a run of a job counts, as its connection's kind runs it: a MySQL script task's statements (MySQL sends each
+    /// statement on its own), else the job's own unit (a SQL Server script task's batches).
+    func unit(of job: TaskDefinition.Job) -> OperationUnit {
+        if case .relationalScript(let script) = job, app?.library.connections.first(where: { $0.id == script.connectionID })?.kind.windowKind == .mySQL {
+            return .statements
+        }
+        return job.unit
+    }
+
     /// Runs a task now (or because its schedule says so), in Operations. A task already running isn't started again.
     func run(_ task: TaskDefinition, scheduled: Bool = false) {
         guard !running.contains(task.id), let app else { return }
@@ -69,7 +78,7 @@ final class TaskLibraryModel {
                                 relationalSessions: { id in try await lender.relationalSession(for: id) })
         let result = TaskRunHolder()
         let operation = app.operations.start(task.name, detail: scheduled ? "Scheduled task" : task.summary, symbol: "checklist",
-                                             connections: task.connectionIDs, unit: task.job.unit) { stop, progress in
+                                             connections: task.connectionIDs, unit: unit(of: task.job)) { stop, progress in
             let run = await runner.run(task, scheduled: scheduled, stop: stop, progress: progress)
             await lender.closeOpened()
             result.run = run
