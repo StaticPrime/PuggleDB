@@ -73,7 +73,7 @@ struct MySQLDiagnosticsTests {
         #expect(entries == [MySQLSlowLogEntry(start: Date(timeIntervalSince1970: 1_764_590_400.123456), userHost: "admin[admin] @  [10.0.1.5]", queryTime: 1.502,
                                               lockTime: 0.0001, rowsSent: 1, rowsExamined: 2_000_000, database: "shop", sql: "SELECT SLEEP(1.5)", processID: 21)])
         let sql = session.sentSQL[0]
-        #expect(sql.contains("start_time >= FROM_UNIXTIME(1764590000.000)") && sql.contains("CONVERT(sql_text USING utf8mb4)") && sql.contains("LIMIT 10"))
+        #expect(sql.contains("start_time >= FROM_UNIXTIME(1764590000.000)") && sql.contains("LEFT(CONVERT(sql_text USING utf8mb4), 65535)") && sql.contains("LIMIT 10"))
         #expect(sql.contains("MICROSECOND(query_time) / 1000000"))
         await #expect(throws: DatabaseError.self) { _ = try await MySQLLogs.slowLog(fromBackup: true, session: session) }
         let aurora = MySQLAdminTestSession(server: MySQLAdminTest.aurora3, replies: [("mysql.slow_log_backup", MySQLAdminTest.rows(["sql_text"], []))])

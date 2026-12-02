@@ -603,13 +603,14 @@ enum MySQLAccountStatements {
                     change.secrets.append(secret)
                     clauses.append("IDENTIFIED WITH \(plugin.pluginName) BY \(secret)")
                 } else {
-                    clauses.append("IDENTIFIED WITH \(plugin.pluginName)")
+                    // Without BY, MySQL would make the account with an empty password.
+                    change.refusal = "Enter a password for the new account."
                 }
             case .awsIAM:
                 clauses.append("IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'")
                 change.notes.append(iamNote)
             case .none:
-                break
+                change.refusal = "Choose how the new account signs in: a password, or IAM database authentication on Amazon Aurora."
             }
             if draft.tls != .none { clauses.append(tlsClause(draft.tls, server: server)) }
             let limits = limitsClause(draft.limits, from: MySQLResourceLimits())
@@ -645,6 +646,8 @@ enum MySQLAccountStatements {
                         let secret = Admin.literal(newPassword, server: server)
                         change.secrets.append(secret)
                         clauses.append("IDENTIFIED WITH \(plugin.pluginName) BY \(secret)")
+                    } else {
+                        change.refusal = "Changing how the account signs in needs a new password."
                     }
                 } else if let newPassword {
                     let secret = Admin.literal(newPassword, server: server)

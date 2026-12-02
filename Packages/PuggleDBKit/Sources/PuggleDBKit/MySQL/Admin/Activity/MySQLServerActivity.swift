@@ -98,11 +98,15 @@ public enum MySQLServerActivity {
         return rows.map(process(from:))
     }
 
+    /// How much of each running statement the process list reads: enough to recognize it, without fetching a
+    /// multi-megabyte INSERT on every refresh.
+    public static let statementLength = 10_000
+
     /// The process list with everything `MySQLProcess` holds that the server has.
     static func processesQuery(server: MySQLServerInfo) -> String {
         if server.isAtLeast(8, 0, 22), server.performanceSchema {
             return """
-                SELECT p.ID AS id, p.USER AS user, p.HOST AS host, p.DB AS db, p.COMMAND AS command, p.TIME AS seconds, p.STATE AS state, p.INFO AS info,
+                SELECT p.ID AS id, p.USER AS user, p.HOST AS host, p.DB AS db, p.COMMAND AS command, p.TIME AS seconds, p.STATE AS state, LEFT(p.INFO, \(statementLength)) AS info,
                 t.THREAD_ID AS thread_id, t.CONNECTION_TYPE AS connection_type,
                 (SELECT a.ATTR_VALUE FROM performance_schema.session_connect_attrs a WHERE a.PROCESSLIST_ID = p.ID AND a.ATTR_NAME = 'program_name' LIMIT 1) AS program,
                 x.trx_state AS trx_state, UNIX_TIMESTAMP(x.trx_started) AS trx_started, x.trx_rows_locked AS rows_locked, x.trx_rows_modified AS rows_modified,
@@ -114,7 +118,7 @@ public enum MySQLServerActivity {
                 """
         }
         return """
-            SELECT p.ID AS id, p.USER AS user, p.HOST AS host, p.DB AS db, p.COMMAND AS command, p.TIME AS seconds, p.STATE AS state, p.INFO AS info,
+            SELECT p.ID AS id, p.USER AS user, p.HOST AS host, p.DB AS db, p.COMMAND AS command, p.TIME AS seconds, p.STATE AS state, LEFT(p.INFO, \(statementLength)) AS info,
             NULL AS thread_id, NULL AS connection_type, NULL AS program,
             x.trx_state AS trx_state, UNIX_TIMESTAMP(x.trx_started) AS trx_started, x.trx_rows_locked AS rows_locked, x.trx_rows_modified AS rows_modified,
             p.ID = CONNECTION_ID() AS is_own

@@ -148,7 +148,7 @@ public struct MySQLProcess: Hashable, Sendable, Identifiable {
     public var seconds: Int
     /// What the statement is doing (“executing”, “Waiting for table metadata lock”); nil when idle.
     public var state: String?
-    /// The statement it’s running; nil when idle.
+    /// The statement it’s running (its first `MySQLServerActivity.statementLength` characters); nil when idle.
     public var statement: String?
     /// The Performance Schema’s thread ID (MySQL 8.0.22 and later, or with the Performance Schema), for its
     /// statements and locks.

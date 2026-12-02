@@ -73,6 +73,7 @@ struct MySQLServerActivityTests {
         #expect(MySQLServerActivity.processesQuery(server: MySQLAdminTest.mysql80).contains("FROM performance_schema.processlist"))
         #expect(MySQLServerActivity.processesQuery(server: MySQLAdminTest.mysql8019).contains("FROM information_schema.PROCESSLIST"))
         #expect(MySQLServerActivity.processesQuery(server: MySQLAdminTest.noPerformanceSchema).contains("FROM information_schema.PROCESSLIST"))
+        #expect(MySQLServerActivity.processesQuery(server: MySQLAdminTest.mysql80).contains("LEFT(p.INFO, 10000) AS info"))
         let session = MySQLAdminTestSession(replies: [("processlist", MySQLAdminTest.rows(Self.processColumns, [
             ["5", "event_scheduler", "localhost", nil, "Daemon", "3600", "Waiting on empty queue", nil, "43", nil, nil, nil, nil, nil, nil, "0"],
             ["8", "admin", "10.0.1.5:51234", "shop", "Query", "12", "updating", "UPDATE t SET v = 1", "48", "SSL/TLS", "PuggleDB", "LOCK WAIT", "1764590400",

@@ -185,12 +185,12 @@ public enum MySQLLogs {
     }
 
     /// The slow log’s columns: times as seconds since 1970, durations as seconds with their fractions, the statement as
-    /// text.
+    /// text (its first 65,535 characters).
     static func slowLogQuery(limit: Int, since: Date?, table: String) -> String {
         """
         SELECT UNIX_TIMESTAMP(start_time) AS start_time, user_host, \(duration("query_time")) AS query_seconds, \(duration("lock_time")) AS lock_seconds,
         rows_sent, rows_examined, db,
-        CONVERT(sql_text USING utf8mb4) AS sql_text, thread_id
+        LEFT(CONVERT(sql_text USING utf8mb4), 65535) AS sql_text, thread_id
         FROM \(table)\(since.map { " WHERE start_time >= FROM_UNIXTIME(\(seconds($0)))" } ?? "") ORDER BY start_time DESC LIMIT \(max(limit, 1))
         """
     }

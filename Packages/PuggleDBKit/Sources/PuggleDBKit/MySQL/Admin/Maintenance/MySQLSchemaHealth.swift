@@ -293,7 +293,7 @@ public enum MySQLSchemaHealth {
     /// Rows read on a connection of its own with `information_schema_stats_expiry` at 0, so sizes and AUTO_INCREMENT
     /// values are read anew; the connection is closed afterwards.
     private static func freshRows(_ sql: String, session: any MySQLSession) async throws -> [Admin.Row] {
-        let connection = try await session.openConnection(database: nil)
+        let connection = try await session.openConnection(database: "")
         do {
             _ = try await connection.execute("SET SESSION information_schema_stats_expiry = 0")
             let result = try await connection.query(sql)

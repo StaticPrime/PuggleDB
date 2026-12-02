@@ -202,6 +202,7 @@ struct MySQLAccountTests {
         var draft = MySQLAccountDraft(account)
         draft.authentication = .password(.cachingSHA2)
         #expect(MySQLAccounts.problems(draft, existing: account, server: MySQLAdminTest.mysql84) == ["Changing how the account signs in needs a new password."])
+        #expect(MySQLAccounts.alter(account, to: draft, server: MySQLAdminTest.mysql84).refusal == "Changing how the account signs in needs a new password.")
         draft.password = "Fresh-1"
         #expect(MySQLAccounts.alter(account, to: draft, server: MySQLAdminTest.mysql84).statements
             == ["ALTER USER `old`@`%` IDENTIFIED WITH caching_sha2_password BY 'Fresh-1'"])
@@ -228,6 +229,7 @@ struct MySQLAccountTests {
         draft.defaultRoles = [MySQLAccountName(user: "ghost")]
         draft.retainsCurrentPassword = true
         let problems = MySQLAccounts.problems(draft, server: MySQLAdminTest.mysql80)
+        #expect(MySQLAccounts.create(draft, server: MySQLAdminTest.mysql80).refusal == "Enter a password for the new account.")
         #expect(problems.contains("Enter the account’s user name."))
         #expect(problems.contains("Enter the host the account connects from, or % for anywhere."))
         #expect(problems.contains("Enter a password for the new account."))
