@@ -7,7 +7,7 @@ import PuggleDBKit
 enum MySQLKitLayers {
     /// The catalog: `MySQLExplorerTree`, `MySQLCatalogReader`, structure changes and scripts. Until it's in place, the
     /// explorer lists the databases alone (`MySQLDatabaseListTree`), and nothing reads their objects.
-    static let hasCatalog = false
+    static let hasCatalog = true
 
     /// MySQL's connection strings (`MySQLConnectionString`): until they're in place, a pasted `mysql://` link isn't read
     /// (the editor opens blank, saying so), and the editor's Connection String… is off.
