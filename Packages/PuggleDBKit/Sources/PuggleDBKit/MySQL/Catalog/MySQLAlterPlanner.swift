@@ -245,6 +245,11 @@ enum MySQLAlterPlanner {
         // when it’s new and comes before one of them.
         let naturalOrder = table.columns.map { $0.name.lowercased() }.filter { name in !dropped.contains { $0.lowercased() == name } }
         let orderChanged = states.compactMap { $0.original?.lowercased() } != naturalOrder
+        // From 8.0.29 an ALTER that adds or drops a stored column instantly can reorder columns instantly too (moving a
+        // column by itself still rebuilds the table).
+        let addsStoredColumn = states.contains { $0.original == nil && ($0.draft.computedExpression?.isEmpty ?? true) && $0.draft.identity == nil }
+        let dropsStoredColumn = dropped.contains { name in table.column(name).map { $0.computedExpression == nil && !table.isIndexed(name) } ?? false }
+        let movesInstantly = context.instantAnywhere && context.allowsInstantColumns && (addsStoredColumn || dropsStoredColumn)
         var autoIncrementKeys: [String] = []
         for (position, state) in states.enumerated() {
             let place = position == 0 ? " FIRST" : " AFTER " + Text.quote(states[position - 1].draft.name)
@@ -273,7 +278,7 @@ enum MySQLAlterPlanner {
                 : "CHANGE COLUMN \(Text.quote(original)) " + definition
             if needsPlace { sql += place }
             var cost = context.alterColumnCost(column, to: state.draft)
-            if needsPlace { cost = max(cost, context.rebuildCost) }
+            if needsPlace { cost = max(cost, movesInstantly ? .instant : context.rebuildCost) }
             clauses.append(Clause(sql: sql, cost: cost))
         }
         for name in autoIncrementKeys {

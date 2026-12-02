@@ -104,7 +104,8 @@ enum MySQLScriptSubject: Hashable, Sendable {
     }
 }
 
-/// Script As: one kind of script for one target, read from the server as it is now.
+/// Script As: one kind of script for one target, read from the server as it is now. Scripts name objects without their
+/// database, as `SHOW CREATE` does, so they run in the database they’re run in (`includeUse` puts `USE` first).
 enum MySQLScriptingBuilder {
     typealias Text = MySQLCatalogText
 
@@ -207,21 +208,24 @@ enum MySQLScriptingBuilder {
         return MySQLCreateStatement.scripted(text)
     }
 
-    /// The DROP statement for a subject, with IF EXISTS where MySQL takes it (not for indexes and constraints).
+    /// The DROP statement for a subject, with IF EXISTS where MySQL takes it (not for indexes and constraints). Like
+    /// `SHOW CREATE`’s statements, it names the object without its database, so a script runs in the database it’s run
+    /// in.
     static func dropScript(_ subject: MySQLScriptSubject, ifExists: Bool, server: MySQLServerInfo?) -> String {
         let guardWords = ifExists ? "IF EXISTS " : ""
         switch subject {
-        case .table(let ref): return "DROP TABLE \(guardWords)\(Text.qualified(ref));"
-        case .view(let ref): return "DROP VIEW \(guardWords)\(Text.qualified(ref));"
-        case .procedure(let database, let name): return "DROP PROCEDURE \(guardWords)\(Text.qualified(database, name));"
-        case .function(let database, let name): return "DROP FUNCTION \(guardWords)\(Text.qualified(database, name));"
-        case .trigger(let database, let name, _): return "DROP TRIGGER \(guardWords)\(Text.qualified(database, name));"
-        case .event(let database, let name): return "DROP EVENT \(guardWords)\(Text.qualified(database, name));"
+        case .table(let ref): return "DROP TABLE \(guardWords)\(Text.quote(ref.name));"
+        case .view(let ref): return "DROP VIEW \(guardWords)\(Text.quote(ref.name));"
+        case .procedure(_, let name): return "DROP PROCEDURE \(guardWords)\(Text.quote(name));"
+        case .function(_, let name): return "DROP FUNCTION \(guardWords)\(Text.quote(name));"
+        case .trigger(_, let name, _): return "DROP TRIGGER \(guardWords)\(Text.quote(name));"
+        case .event(_, let name): return "DROP EVENT \(guardWords)\(Text.quote(name));"
         case .database(let name): return "DROP DATABASE \(guardWords)\(Text.quote(name));"
         case .account(let name, let isRole): return (isRole ? "DROP ROLE " : "DROP USER ") + guardWords + name + ";"
-        case .index(let ref, let name): return MySQLDDLStatements.dropIndex(name, on: ref) + ";"
+        case .index(let ref, let name):
+            return name == "PRIMARY" ? "ALTER TABLE \(Text.quote(ref.name)) DROP PRIMARY KEY;" : "DROP INDEX \(Text.quote(name)) ON \(Text.quote(ref.name));"
         case .constraint(let ref, let name):
-            return "ALTER TABLE \(Text.qualified(ref)) " + MySQLDDLStatements.dropConstraintClause(name, kind: nil, server: server) + ";"
+            return "ALTER TABLE \(Text.quote(ref.name)) " + MySQLDDLStatements.dropConstraintClause(name, kind: nil, server: server) + ";"
         }
     }
 
@@ -235,12 +239,12 @@ enum MySQLScriptingBuilder {
         case .table(let ref), .view(let ref):
             let columns = try await reader.columnsWithFacts(of: ref, session: session).filter { !$0.facts.isInvisible }
             let list = columns.isEmpty ? " *" : "\n  " + columns.map { Text.quote($0.column.name) }.joined(separator: ",\n  ")
-            return "SELECT\(list)\nFROM \(Text.qualified(ref));"
+            return "SELECT\(list)\nFROM \(Text.quote(ref.name));"
         case .function(let database, let name):
             let routine = RelationalRoutine(database: database, schema: "", name: name, routineID: "FUNCTION", kind: .function)
             let info = try await reader.routineInfo(routine, session: session)
             let arguments = info.parameters.map { templateParameter($0.name ?? "value", type: $0.type) }.joined(separator: ", ")
-            return "SELECT \(Text.qualified(database, name))(\(arguments));"
+            return "SELECT \(Text.quote(name))(\(arguments));"
         default:
             throw MySQLCatalogError("Only tables, views and functions take SELECT scripts.")
         }
@@ -250,7 +254,7 @@ enum MySQLScriptingBuilder {
     /// value a `<name, type,>` parameter for Specify Values, and a `<Search Conditions,,>` WHERE.
     static func dmlScript(_ kind: RelationalScriptKind, table: RelationalObjectRef, columns: [(column: RelationalColumnInfo, facts: MySQLColumnFacts)]) -> String {
         let writable = columns.filter { $0.facts.generation == nil && !$0.facts.isAutoIncrement }
-        let name = Text.qualified(table)
+        let name = Text.quote(table.name)
         switch kind {
         case .insert:
             guard !writable.isEmpty else { return "INSERT INTO \(name) () VALUES ();" }
@@ -288,7 +292,7 @@ enum MySQLScriptingBuilder {
                 arguments.append(templateParameter(name, type: parameter.type))
             }
         }
-        lines.append("CALL \(Text.qualified(info.routine.database, info.routine.name))(" + arguments.joined(separator: ", ") + ");")
+        lines.append("CALL \(Text.quote(info.routine.name))(" + arguments.joined(separator: ", ") + ");")
         if !outputs.isEmpty { lines.append("SELECT " + outputs.joined(separator: ", ") + ";") }
         return lines.joined(separator: "\n")
     }

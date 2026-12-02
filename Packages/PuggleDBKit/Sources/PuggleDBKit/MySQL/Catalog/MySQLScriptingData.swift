@@ -3,7 +3,8 @@ import Foundation
 /// A table’s rows as multi-row INSERT statements, read as they’re written: binary, spatial and BIT values come from
 /// the server as hexadecimal or numbers (`HEX()`, `+ 0`), so they’re written exactly whatever the client’s own text
 /// for them is; text is quoted for the server’s `sql_mode`; generated columns are left out; invisible columns are
-/// named; rows come in primary key order when there is one.
+/// named; rows come in primary key order when there is one. The INSERTs name the table without its database, so the
+/// script loads into the database it’s run in.
 enum MySQLScriptingData {
     typealias Text = MySQLCatalogText
 
@@ -31,7 +32,7 @@ enum MySQLScriptingData {
         let key = columns.filter(\.column.isPrimaryKey).map { Text.quote($0.column.name) }
         let select = "SELECT " + zip(columns, forms).map { column, form in selectItem(column.column.name, form: form) }.joined(separator: ", ")
             + " FROM " + Text.qualified(table) + (key.isEmpty ? "" : " ORDER BY " + key.joined(separator: ", "))
-        let head = "INSERT INTO \(Text.qualified(table)) (" + columns.map { Text.quote($0.column.name) }.joined(separator: ", ") + ") VALUES\n"
+        let head = "INSERT INTO \(Text.quote(table.name)) (" + columns.map { Text.quote($0.column.name) }.joined(separator: ", ") + ") VALUES\n"
         let noBackslashEscapes = Text.noBackslashEscapes(server)
         let batch = MySQLInsertBatch(head: head, rowsPerInsert: max(rowsPerInsert, 1))
         _ = try await session.withConnection(to: table.database) { connection in

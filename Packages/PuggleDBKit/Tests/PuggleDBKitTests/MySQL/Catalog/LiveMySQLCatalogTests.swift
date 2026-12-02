@@ -206,7 +206,8 @@ struct LiveMySQLCatalogTests {
             let found = try await tree.search("kid", session: session, limit: 50)
             let table = try #require(found.first { $0.kind == "table" && $0.title == "kid" && $0.database == database })
             #expect(table.id == kidNode.id)
-            let column = try #require(found.first { $0.kind == "column" && $0.title == "parent_id" && $0.database == database })
+            let columnMatches = try await tree.search("parent_id", session: session, limit: 500)
+            let column = try #require(columnMatches.first { $0.kind == "column" && $0.title == "parent_id" && $0.database == database })
             #expect(MySQLExplorerTree.ancestorIDs(of: column.id).contains(kidNode.id))
         }
     }
@@ -297,7 +298,7 @@ struct LiveMySQLCatalogTests {
             _ = try await session.execute(view.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: ";")), in: database)
             let routine = RelationalRoutine(database: database, schema: "", name: "p_kids", routineID: "PROCEDURE", kind: .procedure)
             let call = try await dialect.script(.execute, for: .routine(routine), options: RelationalScriptOptions(), session: session)
-            #expect(call == "SET @s = <s, varchar(20),>;\nCALL `\(database)`.`p_kids`(<pid, int,>, @n, @s);\nSELECT @n AS `n`, @s AS `s`;\n")
+            #expect(call == "SET @s = <s, varchar(20),>;\nCALL `p_kids`(<pid, int,>, @n, @s);\nSELECT @n AS `n`, @s AS `s`;\n")
             let insert = try await dialect.script(.insert, for: .object(kid, .table), options: RelationalScriptOptions(), session: session)
             #expect(!insert.contains("`total`") && !insert.contains("`full_name`") && insert.contains("`secret`"))
 
@@ -399,8 +400,10 @@ struct LiveMySQLCatalogTests {
         Change(name: "add, rename and comment at once", create: base,
                edits: [.addColumn(draft("x", "int")), .renameColumn(name: "a", to: "a2"), .setComment(column: "b", text: "bee")], algorithm: .instant),
         Change(name: "add a column and move another after it", create: base,
-               edits: [.addColumn(draft("x", "int")), .moveColumn(name: "x", to: 1), .moveColumn(name: "c", to: 2)], algorithm: .inplace, lock: MySQLAlterLock.none,
+               edits: [.addColumn(draft("x", "int")), .moveColumn(name: "x", to: 1), .moveColumn(name: "c", to: 2)], algorithm: .instant,
                check: { $0.details.columns.map(\.name).prefix(3) == ["id", "x", "c"] }),
+        Change(name: "drop a column and move another", create: base, edits: [.dropColumn(name: "d"), .moveColumn(name: "e", to: 1)], algorithm: .instant,
+               check: { $0.details.columns.map(\.name).prefix(2) == ["id", "e"] }),
         Change(name: "add a column to a MyISAM table", create: "CREATE TABLE t (id INT NOT NULL PRIMARY KEY, a INT) ENGINE=MyISAM",
                edits: [.addColumn(draft("x", "int"))], algorithm: .copy),
         Change(name: "rename a MyISAM column", create: "CREATE TABLE t (id INT NOT NULL PRIMARY KEY, a INT) ENGINE=MyISAM",
@@ -485,7 +488,7 @@ struct LiveMySQLCatalogTests {
                           RelationalColumnDraft(name: "touched", type: "timestamp", defaultExpression: "NULL ON UPDATE CURRENT_TIMESTAMP"),
                           RelationalColumnDraft(name: "token", type: "char(36)", defaultExpression: "uuid()"),
                           RelationalColumnDraft(name: "g", type: "point SRID 4326", isNullable: false),
-                          RelationalColumnDraft(name: "twice", type: "bigint", computedExpression: "id * 2", isPersisted: true),
+                          RelationalColumnDraft(name: "twice", type: "bigint", computedExpression: "parent_id * 2", isPersisted: true),
                           RelationalColumnDraft(name: "secret", type: "int", defaultExpression: "7")],
                 invisibleColumns: ["secret"], primaryKey: ["id"],
                 indexes: [RelationalIndexDraft(name: "idx_name", keys: [RelationalIndexKey(column: "`name`(10)", isDescending: true, isExpression: true)]),
