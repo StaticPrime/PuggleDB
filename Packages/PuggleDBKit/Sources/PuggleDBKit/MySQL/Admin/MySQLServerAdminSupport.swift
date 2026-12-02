@@ -7,7 +7,7 @@ import Foundation
 /// The administration’s queries write every value in a form no session setting changes: numbers as numbers, flags as
 /// 0 or 1, times as seconds since 1970 (`UNIX_TIMESTAMP`, which reads the session’s time zone back out), and binary
 /// columns (`mysql.slow_log.sql_text`, `mysql.user.x509_issuer`) converted to text with `CONVERT(… USING utf8mb4)`.
-enum MySQLAdmin {
+enum MySQLServerAdmin {
     // MARK: Writing SQL
 
     /// A name in backticks with backticks doubled, as MySQL quotes any identifier whatever `sql_mode` says:
@@ -151,12 +151,12 @@ enum MySQLAdmin {
         /// A flag written as 1 or 0, Y or N, ON or OFF, YES or NO, or true or false; `otherwise` for NULL and anything
         /// else.
         func flag(_ column: String, otherwise: Bool = false) -> Bool {
-            MySQLAdmin.flag(text(column)) ?? otherwise
+            MySQLServerAdmin.flag(text(column)) ?? otherwise
         }
 
         /// A flag, or nil for NULL.
         func optionalFlag(_ column: String) -> Bool? {
-            MySQLAdmin.flag(text(column))
+            MySQLServerAdmin.flag(text(column))
         }
 
         /// A time written as seconds since 1970 (`UNIX_TIMESTAMP(…)`), nil for NULL and for 0, which MySQL writes for a

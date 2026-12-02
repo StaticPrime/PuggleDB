@@ -6,7 +6,7 @@ import Foundation
 /// read, or `script` to copy), `apply` runs it, and the sheet reads the server’s values back afterwards. Every function
 /// that changes something on the server (accounts, privileges, settings, killing a session, rotating a log…) returns
 /// one of these rather than changing anything itself.
-public struct MySQLAdminChange: Hashable, Sendable {
+public struct MySQLServerAdminChange: Hashable, Sendable {
     /// What runs, in order, each statement sent on its own (MySQL’s administration statements can’t be rolled back
     /// together, so each one that ran stays applied).
     public var statements: [String]
@@ -56,9 +56,9 @@ public struct MySQLAdminChange: Hashable, Sendable {
 
     /// This change followed by another’s statements, notes and secrets (repeated notes once), run in this change’s
     /// database. The first refusal and privilege advice win.
-    public func appending(_ other: MySQLAdminChange) -> MySQLAdminChange {
-        MySQLAdminChange(statements: statements + other.statements, database: database ?? other.database,
-                         notes: MySQLAdmin.unique(notes + other.notes), secrets: MySQLAdmin.unique(secrets + other.secrets),
+    public func appending(_ other: MySQLServerAdminChange) -> MySQLServerAdminChange {
+        MySQLServerAdminChange(statements: statements + other.statements, database: database ?? other.database,
+                         notes: MySQLServerAdmin.unique(notes + other.notes), secrets: MySQLServerAdmin.unique(secrets + other.secrets),
                          refusal: refusal ?? other.refusal, privilegeAdvice: privilegeAdvice ?? other.privilegeAdvice,
                          errorAdvice: errorAdvice.merging(other.errorAdvice) { mine, _ in mine })
     }
@@ -66,7 +66,7 @@ public struct MySQLAdminChange: Hashable, Sendable {
 
 /// A change that stopped partway: the statement the server refused, why, and how many statements ran before it (those
 /// stay applied).
-public struct MySQLAdminChangeError: LocalizedError, Hashable, Sendable {
+public struct MySQLServerAdminChangeError: LocalizedError, Hashable, Sendable {
     /// What the server said about the statement it refused; its `number` is MySQL’s error number.
     public var serverMessage: RelationalMessage
     /// The refused statement’s place, from 0.
@@ -86,7 +86,7 @@ public struct MySQLAdminChangeError: LocalizedError, Hashable, Sendable {
 
     /// Whether the server refused it because the account lacks a privilege.
     public var isPrivilegeError: Bool {
-        serverMessage.number.map(MySQLAdmin.privilegeErrors.contains) ?? false
+        serverMessage.number.map(MySQLServerAdmin.privilegeErrors.contains) ?? false
     }
 
     /// The advice (or the server’s message), then what was applied before it: “… The first 2 of 3 steps were applied
@@ -102,10 +102,10 @@ public struct MySQLAdminChangeError: LocalizedError, Hashable, Sendable {
     }
 }
 
-extension MySQLAdminChange {
+extension MySQLServerAdminChange {
     /// Runs the statements in order on one pooled connection (to `database`, or with none), and returns the messages
     /// the server sent along the way (warnings and notes). Stops at the first statement the server refuses and throws
-    /// `MySQLAdminChangeError`, which says what was applied before it and gives `privilegeAdvice` when the server said a
+    /// `MySQLServerAdminChangeError`, which says what was applied before it and gives `privilegeAdvice` when the server said a
     /// privilege was missing (or the `errorAdvice` for the error’s number). Throws `refusal` as a sentence, and refuses on a read-only connection, before anything is
     /// sent.
     @discardableResult
@@ -119,15 +119,15 @@ extension MySQLAdminChange {
         return try await session.withConnection(to: database ?? "") { connection in
             var messages: [RelationalMessage] = []
             for (index, statement) in statements.enumerated() {
-                func failure(_ message: RelationalMessage) -> MySQLAdminChangeError {
+                func failure(_ message: RelationalMessage) -> MySQLServerAdminChangeError {
                     var advice: String?
                     if let number = message.number {
-                        advice = MySQLAdmin.privilegeErrors.contains(number) ? privilegeAdvice ?? errorAdvice[number] : errorAdvice[number]
+                        advice = MySQLServerAdmin.privilegeErrors.contains(number) ? privilegeAdvice ?? errorAdvice[number] : errorAdvice[number]
                     }
-                    return MySQLAdminChangeError(serverMessage: message, failedStatement: index, statementCount: statements.count, advice: advice)
+                    return MySQLServerAdminChangeError(serverMessage: message, failedStatement: index, statementCount: statements.count, advice: advice)
                 }
                 do {
-                    for try await event in connection.run(statement, parameters: [], options: RelationalExecuteOptions(timeout: MySQLAdminChange.timeout)) {
+                    for try await event in connection.run(statement, parameters: [], options: RelationalExecuteOptions(timeout: MySQLServerAdminChange.timeout)) {
                         guard case .message(let message) = event else { continue }
                         if message.isError { throw failure(message) }
                         messages.append(message)

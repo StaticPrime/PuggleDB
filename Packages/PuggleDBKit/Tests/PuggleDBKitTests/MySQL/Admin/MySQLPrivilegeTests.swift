@@ -47,17 +47,17 @@ struct MySQLPrivilegeTests {
         }
         let databaseColumns = ["User", "Host", "Db"] + MySQLAccountStatements.databaseColumns.map(\.column) + ["Grant_priv"]
         let databaseRow: RelationalRow = ["app", "%", "shop\\_1"] + MySQLAccountStatements.databaseColumns.map { $0.column == "Select_priv" || $0.column == "Event_priv" ? "Y" : "N" } + ["Y"]
-        let session = MySQLAdminTestSession(replies: [
-            ("FROM mysql.user", MySQLAdminTest.rows(userColumns, [userRow("app", yes: ["Process_priv", "Show_db_priv"], grant: false),
+        let session = MySQLServerAdminTestSession(replies: [
+            ("FROM mysql.user", MySQLServerAdminTest.rows(userColumns, [userRow("app", yes: ["Process_priv", "Show_db_priv"], grant: false),
                                                                     userRow("nobody", yes: [], grant: false), userRow("granter", yes: [], grant: true)])),
-            ("FROM mysql.global_grants", MySQLAdminTest.rows(["USER", "HOST", "PRIV", "WITH_GRANT_OPTION"],
+            ("FROM mysql.global_grants", MySQLServerAdminTest.rows(["USER", "HOST", "PRIV", "WITH_GRANT_OPTION"],
                                                             [["app", "%", "ROLE_ADMIN", "Y"], ["app", "%", "BACKUP_ADMIN", "N"], ["app", "%", "XA_RECOVER_ADMIN", "N"]])),
-            ("FROM mysql.db", MySQLAdminTest.rows(databaseColumns, [databaseRow])),
-            ("FROM mysql.tables_priv", MySQLAdminTest.rows(["User", "Host", "Db", "Table_name", "Grantor", "Table_priv"],
+            ("FROM mysql.db", MySQLServerAdminTest.rows(databaseColumns, [databaseRow])),
+            ("FROM mysql.tables_priv", MySQLServerAdminTest.rows(["User", "Host", "Db", "Table_name", "Grantor", "Table_priv"],
                                                           [["app", "%", "shop", "orders", "admin@%", "Select,Show view,Grant"], ["app", "%", "shop", "items", "admin@%", "Grant"]])),
-            ("FROM mysql.columns_priv", MySQLAdminTest.rows(["User", "Host", "Db", "Table_name", "Column_name", "Column_priv"],
+            ("FROM mysql.columns_priv", MySQLServerAdminTest.rows(["User", "Host", "Db", "Table_name", "Column_name", "Column_priv"],
                                                            [["app", "%", "shop", "items", "price", "Select,Update"]])),
-            ("FROM mysql.procs_priv", MySQLAdminTest.rows(["User", "Host", "Db", "Routine_name", "Routine_type", "Grantor", "Proc_priv"],
+            ("FROM mysql.procs_priv", MySQLServerAdminTest.rows(["User", "Host", "Db", "Routine_name", "Routine_type", "Grantor", "Proc_priv"],
                                                          [["app", "%", "shop", "total", "FUNCTION", "admin@%", "Execute,Alter Routine"]])),
         ])
         let grants = try await MySQLAccounts.allGrants(session: session)
@@ -79,16 +79,16 @@ struct MySQLPrivilegeTests {
 
     @Test("Reading one account’s or one level’s grants asks only for them: catches every account’s privileges read to show one table’s")
     func filteredReads() {
-        let account = MySQLAccountStatements.grantQueries(.account(Self.app), server: MySQLAdminTest.mysql80)
+        let account = MySQLAccountStatements.grantQueries(.account(Self.app), server: MySQLServerAdminTest.mysql80)
         #expect(account.count == 6 && account.allSatisfy { $0.sql.contains("= 'app'") && $0.sql.contains("= '%'") })
-        let table = MySQLAccountStatements.grantQueries(.level(.table(database: "shop", table: "o'k")), server: MySQLAdminTest.mysql80)
+        let table = MySQLAccountStatements.grantQueries(.level(.table(database: "shop", table: "o'k")), server: MySQLServerAdminTest.mysql80)
         #expect(table.map(\.source) == [.table, .column])
         #expect(table[0].sql.contains("Db = 'shop' AND Table_name = 'o''k'"))
-        let database = MySQLAccountStatements.grantQueries(.level(.database("shop")), server: MySQLAdminTest.mysql80)
+        let database = MySQLAccountStatements.grantQueries(.level(.database("shop")), server: MySQLServerAdminTest.mysql80)
         #expect(database.map(\.source) == [.database] && database[0].sql.contains("Db = 'shop'"))
-        let routine = MySQLAccountStatements.grantQueries(.level(.procedure(database: "shop", name: "p")), server: MySQLAdminTest.mysql80)
+        let routine = MySQLAccountStatements.grantQueries(.level(.procedure(database: "shop", name: "p")), server: MySQLServerAdminTest.mysql80)
         #expect(routine.map(\.source) == [.routine] && routine[0].sql.contains("Routine_type = 'PROCEDURE'"))
-        #expect(MySQLAccountStatements.grantQueries(.level(.global), server: MySQLAdminTest.mysql80).map(\.source) == [.user, .globalGrants])
+        #expect(MySQLAccountStatements.grantQueries(.level(.global), server: MySQLServerAdminTest.mysql80).map(\.source) == [.user, .globalGrants])
     }
 
     // MARK: SHOW GRANTS
@@ -142,7 +142,7 @@ struct MySQLPrivilegeTests {
             MySQLGrant(grantee: Self.app, level: .column(database: "shop", table: "items", column: "qty"), privileges: ["SELECT", "INSERT"]),
             MySQLGrant(grantee: Self.app, level: .procedure(database: "shop", name: "p"), privileges: ["EXECUTE"], withGrantOption: true),
         ]
-        let change = MySQLAccounts.grantChanges(for: Self.app, from: old, to: new, server: MySQLAdminTest.mysql80)
+        let change = MySQLAccounts.grantChanges(for: Self.app, from: old, to: new, server: MySQLServerAdminTest.mysql80)
         #expect(change.statements == [
             "REVOKE INSERT ON `shop`.* FROM `app`@`%`",
             "REVOKE UPDATE (`price`) ON `shop`.`items` FROM `app`@`%`",
@@ -151,7 +151,7 @@ struct MySQLPrivilegeTests {
             "GRANT EXECUTE ON PROCEDURE `shop`.`p` TO `app`@`%` WITH GRANT OPTION",
             "GRANT SELECT (`qty`), INSERT (`qty`) ON `shop`.`items` TO `app`@`%`",
         ])
-        #expect(MySQLAccounts.grantChanges(for: Self.app, from: old, to: old, server: MySQLAdminTest.mysql80).isEmpty)
+        #expect(MySQLAccounts.grantChanges(for: Self.app, from: old, to: old, server: MySQLServerAdminTest.mysql80).isEmpty)
     }
 
     @Test("A dynamic privilege losing its grant option is revoked and granted again, and gaining it is granted with it: catches the option left on")
@@ -160,7 +160,7 @@ struct MySQLPrivilegeTests {
                    MySQLGrant(grantee: Self.app, level: .global, privileges: ["XA_RECOVER_ADMIN"])]
         let new = [MySQLGrant(grantee: Self.app, level: .global, privileges: ["BACKUP_ADMIN"]),
                    MySQLGrant(grantee: Self.app, level: .global, privileges: ["XA_RECOVER_ADMIN", "ROLE_ADMIN"], withGrantOption: true)]
-        let change = MySQLAccounts.grantChanges(for: Self.app, from: old, to: new, server: MySQLAdminTest.mysql80)
+        let change = MySQLAccounts.grantChanges(for: Self.app, from: old, to: new, server: MySQLServerAdminTest.mysql80)
         #expect(change.statements == [
             "REVOKE BACKUP_ADMIN ON *.* FROM `app`@`%`",
             "GRANT BACKUP_ADMIN ON *.* TO `app`@`%`",
@@ -175,7 +175,7 @@ struct MySQLPrivilegeTests {
         let new = [MySQLGrant(grantee: Self.app, level: .global, privileges: ["SELECT"]),
                    MySQLGrant(grantee: Self.app, level: .global, privileges: ["ROLE_ADMIN"], withGrantOption: true),
                    MySQLGrant(grantee: Self.app, level: .table(database: "shop", table: "t"), privileges: [], withGrantOption: true)]
-        let change = MySQLAccounts.grantChanges(for: Self.app, from: old, to: new, server: MySQLAdminTest.mysql80)
+        let change = MySQLAccounts.grantChanges(for: Self.app, from: old, to: new, server: MySQLServerAdminTest.mysql80)
         #expect(change.statements == [
             "REVOKE GRANT OPTION ON *.* FROM `app`@`%`",
             "GRANT GRANT OPTION ON `shop`.`t` TO `app`@`%`",
@@ -186,12 +186,12 @@ struct MySQLPrivilegeTests {
     @Test("Grant problems name privileges at the wrong level, and on Aurora those the master user can’t grant: catches a GRANT SUPER sent to Aurora")
     func grantProblems() {
         let misplaced = [MySQLGrant(grantee: Self.app, level: .database("shop"), privileges: ["SELECT", "PROCESS"])]
-        #expect(MySQLAccounts.grantProblems(for: Self.app, from: [], to: misplaced, server: MySQLAdminTest.mysql80) == ["PROCESS can’t be granted on a database."])
+        #expect(MySQLAccounts.grantProblems(for: Self.app, from: [], to: misplaced, server: MySQLServerAdminTest.mysql80) == ["PROCESS can’t be granted on a database."])
         let aurora = [MySQLGrant(grantee: Self.app, level: .global, privileges: ["SELECT", "SUPER", "FILE", "SYSTEM_VARIABLES_ADMIN"])]
-        #expect(MySQLAccounts.grantProblems(for: Self.app, from: [], to: aurora, server: MySQLAdminTest.aurora3)
+        #expect(MySQLAccounts.grantProblems(for: Self.app, from: [], to: aurora, server: MySQLServerAdminTest.aurora3)
             == ["Amazon Aurora doesn’t let its master user grant FILE, SUPER or SYSTEM_VARIABLES_ADMIN: it can grant only the privileges rds_superuser_role has."])
-        #expect(MySQLAccounts.grantProblems(for: Self.app, from: aurora, to: aurora, server: MySQLAdminTest.aurora3).isEmpty)
-        #expect(MySQLAccounts.grantChanges(for: Self.app, from: [], to: aurora, server: MySQLAdminTest.aurora3).privilegeAdvice?.contains("rds_superuser_role") == true)
+        #expect(MySQLAccounts.grantProblems(for: Self.app, from: aurora, to: aurora, server: MySQLServerAdminTest.aurora3).isEmpty)
+        #expect(MySQLAccounts.grantChanges(for: Self.app, from: [], to: aurora, server: MySQLServerAdminTest.aurora3).privilegeAdvice?.contains("rds_superuser_role") == true)
     }
 
     @Test("Role changes revoke a role losing its admin option and grant it again, and set default roles only when they change: catches an admin option that can’t be taken away")
@@ -200,12 +200,12 @@ struct MySQLPrivilegeTests {
         let ops = MySQLAccountName(user: "ops")
         let change = MySQLAccounts.roleChanges(for: Self.app, from: [MySQLRoleGrant(role: reader, withAdminOption: true)],
                                                to: [MySQLRoleGrant(role: reader), MySQLRoleGrant(role: ops, withAdminOption: true)],
-                                               defaultRoles: [reader], to: [reader], server: MySQLAdminTest.mysql80)
+                                               defaultRoles: [reader], to: [reader], server: MySQLServerAdminTest.mysql80)
         #expect(change.statements == ["REVOKE `reader`@`%` FROM `app`@`%`", "GRANT `reader`@`%` TO `app`@`%`", "GRANT `ops`@`%` TO `app`@`%` WITH ADMIN OPTION"])
         let defaults = MySQLAccounts.roleChanges(for: Self.app, from: [MySQLRoleGrant(role: reader)], to: [MySQLRoleGrant(role: reader)], defaultRoles: [],
-                                                 to: [reader], server: MySQLAdminTest.mysql80)
+                                                 to: [reader], server: MySQLServerAdminTest.mysql80)
         #expect(defaults.statements == ["SET DEFAULT ROLE `reader`@`%` TO `app`@`%`"])
-        let roles = MySQLAccounts.roleChanges(for: reader, from: [], to: [], defaultRoles: [], to: [ops], isRole: true, server: MySQLAdminTest.mysql80)
+        let roles = MySQLAccounts.roleChanges(for: reader, from: [], to: [], defaultRoles: [], to: [ops], isRole: true, server: MySQLServerAdminTest.mysql80)
         #expect(roles.isEmpty)
     }
 }

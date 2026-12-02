@@ -7,7 +7,7 @@ import Testing
 /// SET GLOBAL, a real deadlock and its locks, top queries, the slow log, table maintenance, schema health and the binary
 /// log. Every account is named `puggledb_t_adm…` and dropped; tables live in scratch databases.
 @Suite("Live: MySQL administration", .enabled(if: MySQLLive.isAvailable || MySQLLive.is84Available), .serialized, .timeLimit(.minutes(5)))
-struct LiveMySQLAdminTests {
+struct LiveMySQLServerAdminTests {
     static let servers: [MySQLLive.Server] = [.mysql80, .mysql84]
 
     /// A random suffix for account names.
@@ -238,7 +238,7 @@ struct LiveMySQLAdminTests {
                 do {
                     try await change.apply(session: session)
                     Issue.record("admin shouldn’t be able to change global settings.")
-                } catch let error as MySQLAdminChangeError {
+                } catch let error as MySQLServerAdminChangeError {
                     #expect(error.serverMessage.number == 1227 && error.isPrivilegeError)
                     #expect(error.errorDescription?.contains("SYSTEM_VARIABLES_ADMIN") == true)
                     #expect(error.errorDescription?.contains("DB parameter group") == true)
@@ -301,12 +301,12 @@ struct LiveMySQLAdminTests {
                 var deadlocks = 0
                 do {
                     _ = try await b.execute("UPDATE t SET v = 2 WHERE id = 1")
-                } catch where MySQLAdmin.number(of: error) == 1213 {
+                } catch where MySQLServerAdmin.number(of: error) == 1213 {
                     deadlocks += 1
                 }
                 do {
                     _ = try await blocked.value
-                } catch where MySQLAdmin.number(of: error) == 1213 {
+                } catch where MySQLServerAdmin.number(of: error) == 1213 {
                     deadlocks += 1
                 }
                 #expect(deadlocks == 1)
@@ -407,7 +407,7 @@ struct LiveMySQLAdminTests {
             let counter = try #require(usage.first { $0.table == "counter" })
             #expect(counter.maximum == 255 && counter.nextValue == 4 && counter.isUnsigned && counter.dataType == "tinyint")
             let everything = try await MySQLSchemaHealth.tableSizes(session: session)
-            #expect(!everything.contains { MySQLAdmin.systemDatabases.contains($0.database) })
+            #expect(!everything.contains { MySQLServerAdmin.systemDatabases.contains($0.database) })
         }
     }
 

@@ -319,7 +319,8 @@ final class MySQLRunOperation: @unchecked Sendable {
             var encoded: [(type: MySQLFieldType, isUnsigned: Bool, data: [UInt8]?)] = []
             for (index, parameter) in parameters.enumerated() {
                 do {
-                    encoded.append(try MySQLClientValues.parameter(parameter.value, type: parameter.type))
+                    let sent = try MySQLValueCodec.encodeParameter(parameter.value, type: parameter.type)
+                    encoded.append((sent.type, sent.isUnsigned, sent.data.map { [UInt8]($0) }))
                 } catch {
                     let name = parameter.name ?? "value \(index + 1)"
                     report(RelationalMessage(severity: .error, code: "HY000", number: 2036, message: "\(name): \(error.localizedDescription)"))
@@ -431,7 +432,7 @@ final class MySQLRunOperation: @unchecked Sendable {
         warnedUnreadable = false
         guard !stopping else { return }
         events.append(.columns(columns.map { column in
-            RelationalColumn(name: column.name, type: MySQLClientValues.columnType(for: column), origin: Self.origin(of: column))
+            RelationalColumn(name: column.name, type: MySQLValueCodec.columnType(for: column), origin: Self.origin(of: column))
         }))
     }
 
@@ -491,15 +492,21 @@ final class MySQLRunOperation: @unchecked Sendable {
                 } else {
                     let bytes = try Self.binaryValue(&reader, layout: column.type.binaryLayout)
                     do {
-                        value = try MySQLClientValues.text(fromBinaryProtocol: bytes, column: column, limit: options.maxValueLength)
+                        value = try bytes.withUnsafeBytes { try MySQLValueDecoder.binaryProtocol($0, column: column, limit: options.maxValueLength) }
                     } catch {
                         value = (MySQLWireText.hex(bytes), false)
                         warnUnreadable(column, error)
                     }
                 }
+            } else if let bytes = try reader.readLengthEncodedBytes() {
+                do {
+                    value = try bytes.withUnsafeBytes { try MySQLValueDecoder.textProtocol($0, column: column, limit: options.maxValueLength) }
+                } catch {
+                    value = (MySQLWireText.hex(bytes), false)
+                    warnUnreadable(column, error)
+                }
             } else {
-                let bytes = try reader.readLengthEncodedBytes()
-                value = MySQLClientValues.text(fromTextProtocol: bytes, column: column, limit: options.maxValueLength)
+                value = (nil, false)
             }
             if value.isTruncated { truncated.insert(RelationalCellIndex(row: rowIndex, column: index)) }
             weight += value.text?.utf8.count ?? 1

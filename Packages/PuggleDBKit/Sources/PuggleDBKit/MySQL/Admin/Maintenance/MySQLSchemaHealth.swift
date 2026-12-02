@@ -175,7 +175,7 @@ public struct MySQLAutoIncrementUsage: Hashable, Sendable, Identifiable {
 /// at every database but the system ones. Index use is counted since the server started (or the Performance Schema’s
 /// counters were cleared), so a short uptime can make an index look unused.
 public enum MySQLSchemaHealth {
-    typealias Admin = MySQLAdmin
+    typealias Admin = MySQLServerAdmin
 
     /// Indexes nothing has read since the server started, primary keys aside, by database and table. Needs the sys
     /// schema and the Performance Schema.
@@ -273,8 +273,8 @@ public enum MySQLSchemaHealth {
     }
 
     /// `ALTER TABLE … DROP INDEX …`, as a change to show before it runs.
-    public static func dropIndex(_ index: String, table: String, database: String, server: MySQLServerInfo) -> MySQLAdminChange {
-        MySQLAdminChange(statements: ["ALTER TABLE \(Admin.quote(database: database, name: table)) DROP INDEX \(Admin.quote(index))"],
+    public static func dropIndex(_ index: String, table: String, database: String, server: MySQLServerInfo) -> MySQLServerAdminChange {
+        MySQLServerAdminChange(statements: ["ALTER TABLE \(Admin.quote(database: database, name: table)) DROP INDEX \(Admin.quote(index))"],
                          notes: ["Queries that used the index read the table another way; if it was unique, its values may repeat from now on."],
                          privilegeAdvice: "Dropping an index needs INDEX (or ALTER) on the table, which this account doesn’t have.")
     }

@@ -6,7 +6,7 @@ import Testing
 
 /// A MySQL session with no server behind it: every run is answered by a responder from the SQL as sent and the database
 /// it runs in (empty for none), and every call is recorded, pooled or on a connection of its own.
-final class MySQLAdminTestSession: MySQLSession, @unchecked Sendable {
+final class MySQLServerAdminTestSession: MySQLSession, @unchecked Sendable {
     // Unchecked: `log` and `opened` are only touched under `lock`.
 
     /// One run, as it was sent.
@@ -27,9 +27,9 @@ final class MySQLAdminTestSession: MySQLSession, @unchecked Sendable {
     private let respond: Responder
     private let lock = NSLock()
     private var log: [Call] = []
-    private var opened: [MySQLAdminTestConnection] = []
+    private var opened: [MySQLServerAdminTestConnection] = []
 
-    init(server: MySQLServerInfo = MySQLAdminTest.mysql80, isReadOnly: Bool = false, aurora: AuroraInstanceInfo? = nil, respond: @escaping Responder) {
+    init(server: MySQLServerInfo = MySQLServerAdminTest.mysql80, isReadOnly: Bool = false, aurora: AuroraInstanceInfo? = nil, respond: @escaping Responder) {
         var profile = MySQLProfile(name: "Test", kind: server.isAurora ? .auroraMySQL : .mySQL, host: "db.example.com", authentication: .password(user: "admin"))
         profile.isReadOnly = isReadOnly
         self.profile = profile
@@ -40,9 +40,9 @@ final class MySQLAdminTestSession: MySQLSession, @unchecked Sendable {
 
     /// A session that answers from a list of markers: the first whose text the SQL holds gives the events; anything else
     /// gets MySQL’s syntax error, as a server refusing it would.
-    convenience init(server: MySQLServerInfo = MySQLAdminTest.mysql80, isReadOnly: Bool = false, replies: [(String, [RelationalEvent])]) {
+    convenience init(server: MySQLServerInfo = MySQLServerAdminTest.mysql80, isReadOnly: Bool = false, replies: [(String, [RelationalEvent])]) {
         self.init(server: server, isReadOnly: isReadOnly) { sql, _ in
-            replies.first { sql.contains($0.0) }?.1 ?? [.message(MySQLAdminTest.error("Not scripted: \(sql)", number: 1064, sqlState: "42000"))]
+            replies.first { sql.contains($0.0) }?.1 ?? [.message(MySQLServerAdminTest.error("Not scripted: \(sql)", number: 1064, sqlState: "42000"))]
         }
     }
 
@@ -65,7 +65,7 @@ final class MySQLAdminTestSession: MySQLSession, @unchecked Sendable {
     /// The SQL of every run, in order.
     var sentSQL: [String] { calls.map(\.sql) }
     /// Every connection opened or lent, in order.
-    var connections: [MySQLAdminTestConnection] { lock.withLock { opened } }
+    var connections: [MySQLServerAdminTestConnection] { lock.withLock { opened } }
 
     func databases() async throws -> [RelationalDatabase] {
         [RelationalDatabase(name: "mysql", isSystem: true), RelationalDatabase(name: "shop")]
@@ -87,9 +87,9 @@ final class MySQLAdminTestSession: MySQLSession, @unchecked Sendable {
         for connection in connections { await connection.close() }
     }
 
-    private func connection(to database: String, isDedicated: Bool) -> MySQLAdminTestConnection {
+    private func connection(to database: String, isDedicated: Bool) -> MySQLServerAdminTestConnection {
         let number = lock.withLock { opened.count + 1 }
-        let connection = MySQLAdminTestConnection(database: database, connectionID: UInt32(100 + number)) { [weak self] sql, options in
+        let connection = MySQLServerAdminTestConnection(database: database, connectionID: UInt32(100 + number)) { [weak self] sql, options in
             guard let self else { throw DatabaseError.connection(message: "The session is closed.") }
             self.lock.withLock { self.log.append(Call(sql: sql, database: database, isDedicated: isDedicated, options: options)) }
             return try self.respond(sql, database)
@@ -99,9 +99,9 @@ final class MySQLAdminTestSession: MySQLSession, @unchecked Sendable {
     }
 }
 
-/// A connection from a `MySQLAdminTestSession`: runs go to the responder, with the options applied as a client applies
+/// A connection from a `MySQLServerAdminTestSession`: runs go to the responder, with the options applied as a client applies
 /// them.
-final class MySQLAdminTestConnection: MySQLConnection, @unchecked Sendable {
+final class MySQLServerAdminTestConnection: MySQLConnection, @unchecked Sendable {
     // Unchecked: mutable state is only touched under `lock`.
     typealias Responder = @Sendable (_ sql: String, _ options: RelationalExecuteOptions) throws -> [RelationalEvent]
 
@@ -175,7 +175,7 @@ final class MySQLAdminTestConnection: MySQLConnection, @unchecked Sendable {
 }
 
 /// Servers and replies for MySQL’s administration suites.
-enum MySQLAdminTest {
+enum MySQLServerAdminTest {
     /// MySQL 8.0, like Aurora MySQL 3 without Aurora.
     static let mysql80 = MySQLServerInfo(versionString: "8.0.42", connectionID: 7, defaultAuthPlugin: "mysql_native_password", hostName: "box",
                                          sqlMode: "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",

@@ -3,8 +3,8 @@ import Foundation
 /// Accounts and their privileges: the queries that read `mysql.user`, the role tables and the privilege tables, how
 /// their rows read, and the statements that change them.
 enum MySQLAccountStatements {
-    typealias Admin = MySQLAdmin
-    typealias Row = MySQLAdmin.Row
+    typealias Admin = MySQLServerAdmin
+    typealias Row = MySQLServerAdmin.Row
 
     // MARK: Reading accounts
 
@@ -586,9 +586,9 @@ enum MySQLAccountStatements {
 
     /// CREATE USER with every option the draft sets (or CREATE ROLE), then its roles and default roles, then `PASSWORD
     /// EXPIRE` when asked. The password is one of the change’s secrets.
-    static func create(_ draft: MySQLAccountDraft, server: MySQLServerInfo) -> MySQLAdminChange {
+    static func create(_ draft: MySQLAccountDraft, server: MySQLServerInfo) -> MySQLServerAdminChange {
         let account = draft.name.sqlName
-        var change = MySQLAdminChange(privilegeAdvice: accountAdvice(server))
+        var change = MySQLServerAdminChange(privilegeAdvice: accountAdvice(server))
         if draft.kind == .role {
             change.statements.append("CREATE ROLE " + account)
             if let comment = draft.comment, !comment.isEmpty, server.isAtLeast(8, 0, 21) {
@@ -629,8 +629,8 @@ enum MySQLAccountStatements {
     /// (how it signs in or a new password, with REPLACE and RETAIN CURRENT PASSWORD as asked, TLS, limits, password
     /// rules, the lock, the comment), DISCARD OLD PASSWORD, the roles and default roles, and PASSWORD EXPIRE last. Empty
     /// when nothing changed.
-    static func alter(_ account: MySQLAccount, to draft: MySQLAccountDraft, server: MySQLServerInfo) -> MySQLAdminChange {
-        var change = MySQLAdminChange(privilegeAdvice: accountAdvice(server))
+    static func alter(_ account: MySQLAccount, to draft: MySQLAccountDraft, server: MySQLServerInfo) -> MySQLServerAdminChange {
+        var change = MySQLServerAdminChange(privilegeAdvice: accountAdvice(server))
         if draft.name != account.name {
             change.statements.append("RENAME USER \(account.name.sqlName) TO \(draft.name.sqlName)")
             change.notes.append("Views, routines, triggers and events whose DEFINER is \(account.name.description) keep that name, so they stop working until their DEFINER is changed.")
@@ -687,8 +687,8 @@ enum MySQLAccountStatements {
     }
 
     /// DROP USER, or DROP ROLE for a role.
-    static func drop(_ account: MySQLAccount) -> MySQLAdminChange {
-        var change = MySQLAdminChange(statements: [(account.isRole ? "DROP ROLE " : "DROP USER ") + account.name.sqlName])
+    static func drop(_ account: MySQLAccount) -> MySQLServerAdminChange {
+        var change = MySQLServerAdminChange(statements: [(account.isRole ? "DROP ROLE " : "DROP USER ") + account.name.sqlName])
         if account.isRole {
             if !account.members.isEmpty {
                 change.notes.append("The role is taken from the \(account.members.count == 1 ? "account" : "\(account.members.count) accounts") it’s granted to.")
@@ -700,13 +700,13 @@ enum MySQLAccountStatements {
     }
 
     /// `ALTER USER … ACCOUNT LOCK` or `ACCOUNT UNLOCK`.
-    static func lock(_ name: MySQLAccountName, locked: Bool, server: MySQLServerInfo) -> MySQLAdminChange {
-        MySQLAdminChange(statements: ["ALTER USER \(name.sqlName) ACCOUNT \(locked ? "LOCK" : "UNLOCK")"], privilegeAdvice: accountAdvice(server))
+    static func lock(_ name: MySQLAccountName, locked: Bool, server: MySQLServerInfo) -> MySQLServerAdminChange {
+        MySQLServerAdminChange(statements: ["ALTER USER \(name.sqlName) ACCOUNT \(locked ? "LOCK" : "UNLOCK")"], privilegeAdvice: accountAdvice(server))
     }
 
     /// `ALTER USER … PASSWORD EXPIRE`.
-    static func expirePassword(_ name: MySQLAccountName, server: MySQLServerInfo) -> MySQLAdminChange {
-        MySQLAdminChange(statements: ["ALTER USER \(name.sqlName) PASSWORD EXPIRE"],
+    static func expirePassword(_ name: MySQLAccountName, server: MySQLServerInfo) -> MySQLServerAdminChange {
+        MySQLServerAdminChange(statements: ["ALTER USER \(name.sqlName) PASSWORD EXPIRE"],
                          notes: ["The account can sign in only to change its password until it does."], privilegeAdvice: accountAdvice(server))
     }
 
@@ -845,7 +845,7 @@ enum MySQLAccountStatements {
     /// grants, which are ignored): REVOKEs first (privileges taken away, then grant options), then GRANTs, level by
     /// level, column privileges together per table. A dynamic privilege losing its grant option is revoked and granted
     /// again without it, since MySQL keeps that option per privilege. A privilege an account keeps isn’t touched.
-    static func grantChanges(for grantee: MySQLAccountName, from old: [MySQLGrant], to new: [MySQLGrant], server: MySQLServerInfo) -> MySQLAdminChange {
+    static func grantChanges(for grantee: MySQLAccountName, from old: [MySQLGrant], to new: [MySQLGrant], server: MySQLServerInfo) -> MySQLServerAdminChange {
         let before = FlatGrants(old, grantee: grantee)
         let after = FlatGrants(new, grantee: grantee)
         let account = grantee.sqlName
@@ -869,7 +869,7 @@ enum MySQLAccountStatements {
             }
         }
         for key in columnRevokes.keys.sorted() {
-            statements.append("REVOKE " + columnList(columnRevokes[key] ?? [:]) + " ON " + MySQLAdmin.quote(database: key.database, name: key.table) + " FROM " + account)
+            statements.append("REVOKE " + columnList(columnRevokes[key] ?? [:]) + " ON " + MySQLServerAdmin.quote(database: key.database, name: key.table) + " FROM " + account)
         }
         // Grant options taken away.
         for level in MySQLAccountStatements.orderedLevels(before.grantOption.subtracting(after.grantOption)) {
@@ -899,7 +899,7 @@ enum MySQLAccountStatements {
             statements.append("GRANT GRANT OPTION ON \(level.onTarget) TO \(account)")
         }
         for key in columnGrants.keys.sorted() {
-            statements.append("GRANT " + columnList(columnGrants[key] ?? [:]) + " ON " + MySQLAdmin.quote(database: key.database, name: key.table) + " TO " + account)
+            statements.append("GRANT " + columnList(columnGrants[key] ?? [:]) + " ON " + MySQLServerAdmin.quote(database: key.database, name: key.table) + " TO " + account)
         }
         // Dynamic privileges added, gaining the option, revoked above to drop it, or (after the server’s grant option was
         // taken away) keeping theirs.
@@ -915,13 +915,13 @@ enum MySQLAccountStatements {
         if !plain.isEmpty { statements.append("GRANT " + plain.sorted().joined(separator: ", ") + " ON *.* TO \(account)") }
         if !grantable.isEmpty { statements.append("GRANT " + grantable.sorted().joined(separator: ", ") + " ON *.* TO \(account) WITH GRANT OPTION") }
 
-        return MySQLAdminChange(statements: statements, privilegeAdvice: grantAdvice(server))
+        return MySQLServerAdminChange(statements: statements, privilegeAdvice: grantAdvice(server))
     }
 
     /// `SELECT (a, b), UPDATE (a)`: each privilege with the columns it applies to, in MySQL’s order.
     private static func columnList(_ columnsByPrivilege: [String: [String]]) -> String {
         MySQLPrivileges.ordered(columnsByPrivilege.keys).map { privilege in
-            privilege + " (" + (columnsByPrivilege[privilege] ?? []).sorted().map(MySQLAdmin.quote).joined(separator: ", ") + ")"
+            privilege + " (" + (columnsByPrivilege[privilege] ?? []).sorted().map(MySQLServerAdmin.quote).joined(separator: ", ") + ")"
         }.joined(separator: ", ")
     }
 

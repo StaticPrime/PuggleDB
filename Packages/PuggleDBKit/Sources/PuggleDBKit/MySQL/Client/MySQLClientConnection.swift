@@ -491,7 +491,8 @@ final class MySQLClientConnection: MySQLConnection {
     }
 
     func apply(_ options: MySQLSessionOptions) async throws {
-        for statement in Self.combined(options.setStatements) {
+        let backslashEscapes = !state.withLock { $0.serverStatus.contains(.noBackslashEscapes) }
+        for statement in Self.combined(options.setStatements(backslashEscapes: backslashEscapes)) {
             _ = try await runInternal(statement)
         }
     }

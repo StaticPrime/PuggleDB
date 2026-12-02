@@ -161,7 +161,7 @@ public struct AuroraConfigurationSetting: Hashable, Sendable, Identifiable {
 /// 8.0.22 and later (Aurora MySQL 3 and 8.4) say REPLICA and SOURCE, and 8.4 refuses the old words. Aurora’s own
 /// readers aren’t replicas in this sense; the cluster’s topology lists them. Binary logs live only on Aurora’s writer.
 public enum MySQLReplication {
-    typealias Admin = MySQLAdmin
+    typealias Admin = MySQLServerAdmin
 
     // MARK: Replicas
 
@@ -265,8 +265,8 @@ public enum MySQLReplication {
     /// `CALL mysql.rds_set_configuration('binlog retention hours', n)`: how long Amazon Aurora keeps binary logs, from 1
     /// to 2,160 hours (90 days); nil goes back to Aurora’s default (NULL), which cleans them up lazily. Refused on
     /// other servers.
-    public static func setBinlogRetention(hours: Int?, server: MySQLServerInfo) -> MySQLAdminChange {
-        var change = MySQLAdminChange(statements: ["CALL mysql.rds_set_configuration('\(AuroraConfigurationSetting.binlogRetentionHours)', \(hours.map(String.init) ?? "NULL"))"],
+    public static func setBinlogRetention(hours: Int?, server: MySQLServerInfo) -> MySQLServerAdminChange {
+        var change = MySQLServerAdminChange(statements: ["CALL mysql.rds_set_configuration('\(AuroraConfigurationSetting.binlogRetentionHours)', \(hours.map(String.init) ?? "NULL"))"],
                                       notes: [hours.map { "Amazon Aurora keeps binary logs for \($0) hours; they use the cluster’s storage meanwhile." }
                                           ?? "Amazon Aurora goes back to cleaning binary logs up when it can, usually within a day."],
                                       privilegeAdvice: "Setting the retention needs EXECUTE on Amazon Aurora’s mysql.rds_set_configuration, which this account doesn’t have.")

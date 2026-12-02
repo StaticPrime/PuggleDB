@@ -101,7 +101,7 @@ public struct MySQLMaintenanceMessage: Hashable, Sendable, Identifiable {
 /// number of tables, with each table’s messages back. On Amazon Aurora they all work on the writer; a reader can only
 /// check and checksum.
 public enum MySQLTableMaintenance {
-    typealias Admin = MySQLAdmin
+    typealias Admin = MySQLServerAdmin
 
     /// The statement for tables: `ANALYZE [NO_WRITE_TO_BINLOG] TABLE a, b`, `ANALYZE TABLE a UPDATE HISTOGRAM ON c WITH 64
     /// BUCKETS`, `OPTIMIZE …`, `CHECK TABLE a, b EXTENDED`, `CHECKSUM TABLE a EXTENDED`. `local` keeps ANALYZE and
@@ -163,7 +163,7 @@ public enum MySQLTableMaintenance {
         }
         let sql = statement(operation, tables: tables, local: local)
         let results = try await Admin.results(sql, session: session, refusal: refusal(for: operation),
-                                              options: RelationalExecuteOptions(timeout: MySQLAdminChange.timeout))
+                                              options: RelationalExecuteOptions(timeout: MySQLServerAdminChange.timeout))
         let rows = results.last(where: \.hasResultSet).map { Admin.Rows($0).all } ?? []
         if case .checksum = operation {
             return rows.map { row in
