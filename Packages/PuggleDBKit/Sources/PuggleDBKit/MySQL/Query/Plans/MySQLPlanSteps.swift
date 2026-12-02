@@ -199,7 +199,11 @@ enum MySQLPlanSteps {
         if name.contains("index range scan") || name.contains("skip scan") || name.contains("index merge") { return "indexRangeScan" }
         if name.contains("lookup") { return "indexLookup" }
         if name.contains("index scan") { return "indexScan" }
-        if name.hasPrefix("table scan") { return object == "<temporary>" ? "temporaryTableScan" : "tableScan" }
+        if name.hasPrefix("table scan") {
+            // `<temporary>`, `<union temporary>`: a table an earlier step filled.
+            let isTemporary = object.map { $0.hasPrefix("<") && $0.contains("temporary") } ?? false
+            return isTemporary ? "temporaryTableScan" : "tableScan"
+        }
         if name.hasPrefix("filter") { return "filter" }
         if name.hasPrefix("sort") || name.hasPrefix("order") { return "sort" }
         if name.hasPrefix("limit") { return "limit" }

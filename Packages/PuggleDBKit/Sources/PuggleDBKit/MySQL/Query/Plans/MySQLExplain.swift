@@ -32,8 +32,10 @@ public enum MySQLExplain {
         let head = text.prefix(4096).trimmingCharacters(in: .whitespacesAndNewlines)
         if MySQLPlanTree.isTree(head) { return true }
         guard head.hasPrefix("{") else { return false }
-        return head.contains("\"query_block\"") || (head.contains("\"operation\"") && head.contains("\"inputs\"")) || head.contains("\"operation\"")
-            || head.hasPrefix("{\"EXPLAIN\"") || head.hasPrefix("{ \"EXPLAIN\"")
+        if head.contains("\"query_block\""), head.contains("\"select_id\"") || head.contains("\"union_result\"") { return true }
+        if head.contains("\"operation\""), head.contains("\"access_type\"") || head.contains("\"estimated_total_cost\"") { return true }
+        let wrapper = head.dropFirst().drop { $0 == " " || $0 == "\n" || $0 == "\r" || $0 == "\t" }
+        return wrapper.hasPrefix("\"" + resultColumnName + "\"")
     }
 
     /// Whether a result set with these columns is a plan rather than rows: one column named EXPLAIN (JSON and tree
@@ -55,8 +57,9 @@ public enum MySQLExplain {
     public static func plan(fromText text: String, statement: String = "") throws -> RelationalPlan {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.contains("<not executable by iterator executor>") {
-            throw MySQLPlanError("MySQL can’t make an actual plan of this statement: EXPLAIN ANALYZE runs only statements its iterator executor runs, "
-                + "which on this server leaves out an UPDATE or DELETE of one table. Show the estimated plan instead.")
+            let kind = kind(of: statement)
+            throw MySQLPlanError("MySQL can’t make an actual plan of this \(kind.isEmpty ? "statement" : kind): EXPLAIN ANALYZE runs only what its "
+                + "iterator executor runs, and on this server that leaves it out. Show the estimated plan instead.")
         }
         if MySQLPlanTree.isTree(trimmed) { return try MySQLPlanTree.plan(fromText: trimmed, statement: statement, kind: kind(of: statement)) }
         if trimmed.hasPrefix("{") {
