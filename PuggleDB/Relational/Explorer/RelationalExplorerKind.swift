@@ -191,7 +191,10 @@ final class RelationalExplorerMenu {
         add(item, in: group)
     }
 
+    /// Adds an item to a group, unless it sends a shared command the window's kind has no use for
+    /// (`RelationalWindowController.unusedSharedCommands`: New Schema… in a MySQL window).
     func add(_ item: NSMenuItem, in group: RelationalExplorerMenuGroup) {
+        if let action = item.action, let window, type(of: window).unusedSharedCommands.contains(action) { return }
         groups[group, default: []].append(item)
     }
 

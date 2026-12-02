@@ -1,0 +1,209 @@
+import Foundation
+import PuggleDBKit
+
+/// MySQL's own plans for the explorer (`RelationalExplorerPlanning`), from its catalog and scripting layers: renames as
+/// MySQL makes them (RENAME TABLE, RENAME COLUMN, RENAME INDEX, ALTER EVENT … RENAME TO) and a sentence for what it
+/// can't rename; drops in a safe order, with what uses what's dropped and the foreign keys in other tables that would
+/// stop a table's drop; Select Top Rows with every column named.
+///
+/// MySQL commits around every structure change by itself, so changes never run in a transaction of PuggleDB's (rows
+/// changed together do): each statement runs in turn on a connection of its own (so `SET FOREIGN_KEY_CHECKS` pairs work),
+/// stopping at the first that fails, and the review says what was applied before it. Statements about the whole server
+/// run with no default database.
+nonisolated extension MySQLDialect: RelationalExplorerPlanning {
+    var explorerServerDatabase: String { "" }
+
+    func explorerRenamePlan(_ target: RelationalDefinitionTarget, to name: String, session: any RelationalSession) async throws -> RelationalChangePlan {
+        let laterUses = "Views, procedures, functions, triggers and events that name it by its old name stop working until they’re changed."
+        switch target {
+        case .object(let ref, let kind) where kind == .table || kind == .view || kind == .partitionedTable:
+            var notes = [laterUses]
+            if kind != .view { notes.insert("Its rows, indexes, triggers and foreign keys move with it, at once.", at: 0) }
+            return RelationalChangePlan(statements: rename(ref, kind: kind, to: name), notes: notes, runsInTransaction: false)
+        case .index(let table, let index):
+            guard index != "PRIMARY" else { throw MySQLExplorerProblem("A primary key is always named PRIMARY in MySQL, so it can’t be renamed.") }
+            return RelationalChangePlan(statements: ["ALTER TABLE \(MySQLNames.qualified(table)) RENAME INDEX \(MySQLNames.quote(index)) TO \(MySQLNames.quote(name))"],
+                                        notes: ["Index hints that name it by its old name stop working until they’re changed."], runsInTransaction: false)
+        case .other(let kind, let database, _, let old, let parent):
+            switch MySQLExplorerKind(rawValue: kind) {
+            case .column?:
+                guard let parent else { break }
+                return RelationalChangePlan(statements: ["ALTER TABLE \(MySQLNames.qualified(parent)) RENAME COLUMN \(MySQLNames.quote(old)) TO \(MySQLNames.quote(name))"],
+                                            notes: ["Its indexes and foreign keys follow the new name. " + laterUses], runsInTransaction: false)
+            case .event?:
+                let place = database ?? parent?.database ?? ""
+                let from = MySQLNames.qualified(RelationalObjectRef(database: place, schema: "", name: old))
+                let to = MySQLNames.qualified(RelationalObjectRef(database: place, schema: "", name: name))
+                return RelationalChangePlan(statements: ["ALTER EVENT \(from) RENAME TO \(to)"], runsInTransaction: false)
+            case .database?:
+                throw MySQLExplorerProblem("MySQL can’t rename a database. Make a database with the new name and move each table into it with Rename "
+                    + "(RENAME TABLE takes a table to another database), or dump the database and run the dump in the new one.")
+            case .user?, .role?:
+                throw MySQLExplorerProblem("Rename accounts and roles in Accounts and Roles, which keeps their host and privileges as they are.")
+            case .foreignKey?, .checkConstraint?:
+                throw MySQLExplorerProblem("MySQL can’t rename a constraint: drop it and add it again under the new name in the table’s structure.")
+            case .partition?, .subpartition?:
+                throw MySQLExplorerProblem("MySQL can’t rename a partition by itself: reorganize the table’s partitions in a console instead.")
+            default:
+                break
+            }
+        case .routine(let routine):
+            let what = routine.kind == .procedure ? "procedure" : "function"
+            throw MySQLExplorerProblem("MySQL can’t rename a \(what). Script it with Script As ▸ Drop and Create, change its name in the script, and run it.")
+        case .trigger:
+            throw MySQLExplorerProblem("MySQL can’t rename a trigger. Script it with Script As ▸ Drop and Create, change its name in the script, and run it.")
+        default:
+            break
+        }
+        throw MySQLExplorerProblem("PuggleDB can’t rename that on MySQL.")
+    }
+
+    func explorerDropPlan(_ targets: [RelationalDefinitionTarget], options: RelationalExplorerDropOptions, session: any RelationalSession) async throws
+        -> RelationalExplorerDropPlan {
+        // Tables that others depend on go after them: the order things would be made in, backwards.
+        var dropping = targets
+        if targets.count > 1, let ordered = try? await MySQLScripting.order(targets, session: session).targets, ordered.count == targets.count {
+            dropping = ordered.reversed()
+        }
+        var plan = RelationalExplorerDropPlan(statements: [], runsInTransaction: false)
+        let tables = Set(dropping.compactMap(\.objectRef))
+        // Foreign keys in other tables that point at a table being dropped.
+        var references: [RelationalConstraintReference] = []
+        for table in tables.sorted(by: { $0.displayName < $1.displayName }) {
+            references += try await MySQLExplorerReading.foreignKeys(referencing: table, session: session).filter { !tables.contains($0.table) }
+        }
+        plan.referencingForeignKeys = references
+        if options.dropsReferencingForeignKeys {
+            plan.statements += references.map { "ALTER TABLE \(MySQLNames.qualified($0.table)) DROP FOREIGN KEY \(MySQLNames.quote($0.constraint))" }
+        } else if !references.isEmpty {
+            plan.notes.append("Foreign keys in other tables point at it, so MySQL won’t drop it until they’re dropped too: choose to drop them with it.")
+        }
+        for target in dropping {
+            plan.statements += drop(Self.mySQLDropTarget(target), cascade: false)
+        }
+        // What else uses them (views, and tables' foreign keys), for the review.
+        var dependents: [RelationalDefinitionTarget] = []
+        for target in dropping where target.objectRef != nil {
+            let found = (try? await dependencies(of: target, session: session).usedBy) ?? []
+            dependents += found.filter { candidate in !dropping.contains(candidate) && !dependents.contains(candidate) }
+        }
+        plan.dependents = dependents
+        if dropping.contains(where: { if case .other(let kind, _, _, _, _) = $0 { kind == "database" } else { false } }) {
+            plan.notes.append("Everything in it goes too: its tables and their rows, views, procedures, functions, triggers and events.")
+        } else if !tables.isEmpty {
+            plan.notes.append("Its rows, indexes and triggers go with it. MySQL commits a drop at once: it can’t be rolled back.")
+        }
+        if dropping.contains(where: { if case .other(let kind, _, _, _, _) = $0 { kind == "partition" } else { false } }) {
+            plan.notes.append("Dropping a partition deletes the rows in it.")
+        }
+        return plan
+    }
+
+    /// The drop target MySQL writes exactly: a foreign key's or check's own clause (DROP FOREIGN KEY, DROP CHECK) rather
+    /// than the generic DROP CONSTRAINT.
+    private static func mySQLDropTarget(_ target: RelationalDefinitionTarget) -> RelationalDropTarget {
+        if case .other(let kind, let database, let schema, let name, let parent) = target, kind == "foreignKey" || kind == "checkConstraint" {
+            return .other(kind: kind, database: database, schema: schema, name: name, parent: parent)
+        }
+        return target.dropTarget
+    }
+
+    /// The explorer doesn't check MySQL's databases for changes made elsewhere: it reads them again when asked.
+    func explorerStamps(of databases: [String], session: any RelationalSession) async throws -> [String: String] { [:] }
+
+    /// MySQL takes rows with their AUTO_INCREMENT values as they are.
+    func explorerIdentityInsert(for table: RelationalObjectRef) -> (enable: [String], disable: [String]) { ([], []) }
+
+    func explorerSelectTopSQL(_ object: RelationalObjectRef, isView: Bool, rows: Int?, session: any RelationalSession) async throws -> String {
+        try await MySQLScripting.selectTopSQL(object, rows: rows, session: session)
+    }
+
+    /// Runs a change's statements in turn on a connection of its own, stopping at the first that fails. Rows changed
+    /// together (INSERT, UPDATE, DELETE and REPLACE alone) run in one transaction; anything else MySQL would commit at
+    /// once, so it runs as it comes.
+    func explorerRun(_ change: RelationalChange, session: any RelationalSession) async throws {
+        try await MySQLChangeRunning.run(change, session: session)
+    }
+}
+
+/// Runs MySQL changes the way MySQL takes them (the explorer's and the structure area's).
+nonisolated enum MySQLChangeRunning {
+    /// Whether a statement only changes rows, so it can run in a transaction that's rolled back when another fails.
+    static func changesRowsOnly(_ statement: String) -> Bool {
+        let word = statement.trimmingCharacters(in: .whitespacesAndNewlines).prefix { $0.isLetter }.uppercased()
+        return ["INSERT", "UPDATE", "DELETE", "REPLACE"].contains(word)
+    }
+
+    static func run(_ change: RelationalChange, session: any RelationalSession) async throws {
+        let connection = try await session.openConnection(to: change.database)
+        let count = change.statements.count
+        let together = change.mode == .together && count > 1 && change.statements.allSatisfy(changesRowsOnly)
+        do {
+            if together { _ = try await connection.execute("START TRANSACTION") }
+            for (index, statement) in change.statements.enumerated() {
+                do {
+                    _ = try await connection.execute(statement)
+                } catch {
+                    if together { _ = try? await connection.execute("ROLLBACK") }
+                    throw RelationalExplorerChangeFailure(error, statement: index, of: count, together: together)
+                }
+            }
+            if together { _ = try await connection.execute("COMMIT") }
+        } catch {
+            await connection.close()
+            throw error
+        }
+        await connection.close()
+    }
+}
+
+/// What the explorer reads from MySQL's catalog for its plans.
+nonisolated enum MySQLExplorerReading {
+    /// The foreign keys (in any database) that point at a table, with their columns in order.
+    static func foreignKeys(referencing table: RelationalObjectRef, session: any RelationalSession) async throws -> [RelationalConstraintReference] {
+        let dialect = MySQLDialect(server: (session as? any MySQLSession)?.server)
+        let sql = """
+            SELECT k.TABLE_SCHEMA AS db, k.TABLE_NAME AS tbl, k.CONSTRAINT_NAME AS name, k.COLUMN_NAME AS col, k.REFERENCED_COLUMN_NAME AS ref
+            FROM information_schema.KEY_COLUMN_USAGE AS k
+            WHERE k.REFERENCED_TABLE_SCHEMA = \(dialect.stringLiteral(table.database)) AND k.REFERENCED_TABLE_NAME = \(dialect.stringLiteral(table.name))
+            ORDER BY k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION
+            """
+        let result = try await session.query(sql, in: "")
+        var found: [RelationalConstraintReference] = []
+        for row in result.rows {
+            guard row.count >= 5, let database = row[0], let name = row[1], let constraint = row[2], let column = row[3] else { continue }
+            let ref = RelationalObjectRef(database: database, schema: "", name: name)
+            if let last = found.last, last.table == ref, last.constraint == constraint {
+                found[found.count - 1].columns.append(column)
+                found[found.count - 1].referencedColumns.append(row[4] ?? "")
+            } else {
+                found.append(RelationalConstraintReference(table: ref, constraint: constraint, columns: [column], referencedColumns: [row[4] ?? ""]))
+            }
+        }
+        return found
+    }
+}
+
+/// Names as MySQL's structure statements write them (the catalog's DDL does the same): always in backticks, a backtick
+/// inside doubled, so every review reads alike.
+nonisolated enum MySQLNames {
+    static func quote(_ name: String) -> String {
+        "`" + name.replacingOccurrences(of: "`", with: "``") + "`"
+    }
+
+    /// `` `database`.`name` ``, or the name alone when there's no database.
+    static func qualified(_ ref: RelationalObjectRef) -> String {
+        ref.database.isEmpty ? quote(ref.name) : quote(ref.database) + "." + quote(ref.name)
+    }
+}
+
+/// Why the explorer can't do something on MySQL, in a sentence that says what to do instead.
+nonisolated struct MySQLExplorerProblem: LocalizedError, Hashable, Sendable {
+    let message: String
+
+    init(_ message: String) {
+        self.message = message
+    }
+
+    var errorDescription: String? { message }
+}

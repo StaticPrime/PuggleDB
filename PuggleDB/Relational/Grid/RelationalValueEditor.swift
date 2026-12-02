@@ -93,6 +93,32 @@ final class RelationalValueEditorState {
     var isReadOnly: Bool { commitHandler == nil }
     var isJSON: Bool { column.type.category == .json }
     var isBinary: Bool { column.type.category == .binary }
+    /// The labels the value is picked from: an ENUM's, or a SET's members (several may be picked); nil for other types.
+    var choices: [String]? { column.type.choiceLabels }
+    /// Several labels may be picked at once (a SET).
+    var choosesSeveral: Bool { column.type.setMembers != nil }
+
+    /// The SET members the value holds, as the server writes them (separated by commas).
+    var pickedMembers: Set<String> {
+        Set(text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+    }
+
+    /// Picks a label: an ENUM's value becomes it; a SET's member is added or taken away, the members kept in the type's
+    /// order.
+    func pick(_ label: String, on: Bool = true) {
+        guard let choices else { return }
+        if choosesSeveral {
+            var picked = pickedMembers
+            if on { picked.insert(label) } else { picked.remove(label) }
+            text = choices.filter(picked.contains).joined(separator: ",")
+            isNull = false
+            isDefault = false
+        } else {
+            text = label
+            isNull = false
+            isDefault = false
+        }
+    }
     var canEditText: Bool { !isReadOnly }
 
     /// Why the value can’t be set as it is (the server checks the rest).
@@ -195,6 +221,10 @@ private struct RelationalValueEditorView: View {
             .frame(height: 34)
             .background(Theme.bar)
             Divider()
+            if let choices = state.choices, !state.isReadOnly {
+                RelationalValueChoices(state: state, choices: choices)
+                Divider()
+            }
             ZStack {
                 CodeEditor(text: $state.text, isEditable: state.canEditText, wraps: state.wraps, highlights: state.isJSON)
                     .opacity(state.isNull || state.isDefault ? 0.35 : 1)
@@ -275,5 +305,81 @@ private struct RelationalValueEditorView: View {
             .background(Theme.bar)
         }
         .frame(minWidth: 460, minHeight: 300)
+    }
+}
+
+/// The labels an ENUM or SET value is picked from, over its text: a menu of an ENUM's labels, or a box for each of a
+/// SET's members.
+private struct RelationalValueChoices: View {
+    @Bindable var state: RelationalValueEditorState
+    let choices: [String]
+
+    var body: some View {
+        Group {
+            if state.choosesSeveral {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Members").font(.db(12)).foregroundStyle(Theme.textSecondary)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3), alignment: .leading, spacing: 4) {
+                        ForEach(choices, id: \.self) { member in
+                            Toggle(member, isOn: Binding(get: { !state.isNull && state.pickedMembers.contains(member) }, set: { state.pick(member, on: $0) }))
+                                .toggleStyle(.checkbox)
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Text("Value").font(.db(12)).foregroundStyle(Theme.textSecondary)
+                    Picker("Value", selection: Binding(get: { state.isNull || !choices.contains(state.text) ? "" : state.text }, set: { state.pick($0) })) {
+                        if state.isNull || !choices.contains(state.text) { Text("Choose…").tag("") }
+                        ForEach(choices, id: \.self) { label in Text(label).tag(label) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    Spacer()
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+}
+
+extension RelationalColumnType {
+    /// The labels a value is picked from: an ENUM's (`enumLabels`), or a SET's members; nil for other types.
+    var choiceLabels: [String]? {
+        if category == .enumeration, let labels = enumLabels, !labels.isEmpty { return labels }
+        return setMembers
+    }
+
+    /// A SET type's members, as its name lists them (`set('toys','treats')`, a quote inside doubled); nil for other types.
+    var setMembers: [String]? {
+        let text = name.trimmingCharacters(in: .whitespaces)
+        guard text.lowercased().hasPrefix("set("), text.hasSuffix(")") else { return nil }
+        var members: [String] = []
+        var current = ""
+        var inQuote = false
+        var characters = Array(text.dropFirst(4).dropLast())[...]
+        while let character = characters.popFirst() {
+            if inQuote {
+                if character == "'" {
+                    if characters.first == "'" {
+                        current.append("'")
+                        characters.removeFirst()
+                    } else {
+                        inQuote = false
+                        members.append(current)
+                        current = ""
+                    }
+                } else if character == "\\", let next = characters.popFirst() {
+                    current.append(next)
+                } else {
+                    current.append(character)
+                }
+            } else if character == "'" {
+                inQuote = true
+            }
+        }
+        return members.isEmpty ? nil : members
     }
 }
