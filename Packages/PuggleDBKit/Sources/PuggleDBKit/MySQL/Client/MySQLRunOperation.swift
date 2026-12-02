@@ -459,7 +459,7 @@ final class MySQLRunOperation: @unchecked Sendable {
                 ? "The server doesn’t take LOAD DATA LOCAL INFILE: its local_infile setting is off. On Amazon Aurora, turn it on in the instance’s DB parameter group."
                 : "The connection’s settings don’t allow local files. Allow them in the connection’s settings, or load the file another way."
         case 1227:
-            message.hint = "The account lacks the privilege. On Amazon Aurora even the master user has no SUPER: global settings change in the cluster’s parameter group, and sessions end with CALL mysql.rds_kill(id)."
+            message.hint = "The account lacks the privilege. On Amazon Aurora even the master user has no SUPER: global settings change in its DB cluster or instance parameter group, and sessions end with CALL mysql.rds_kill(id)."
         case 3159:
             message.hint = "The server takes only TLS connections. Choose a TLS mode other than Disabled."
         case 1290 where error.message.localizedCaseInsensitiveContains("read-only") || error.message.localizedCaseInsensitiveContains("read_only"),
