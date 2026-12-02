@@ -205,6 +205,10 @@ final class MySQLClientSession: MySQLSession {
         var aurora: AuroraInstanceInfo?
         var auroraRead = false
         var failovers = 0
+        /// Who hears the session’s events (`setEventHandler`).
+        var events: (@Sendable (MySQLSessionEvent) -> Void)?
+        /// The later connections opened so far, numbering their events.
+        var openings = 0
     }
 
     private struct WeakConnection: @unchecked Sendable {
@@ -290,14 +294,16 @@ final class MySQLClientSession: MySQLSession {
         }
     }
 
-    /// Drops the pools after a failover’s sign; new connections then go through the endpoint again.
+    /// Drops the pools after a failover’s sign, and tells the event handler; new connections then go through the
+    /// endpoint again.
     private func noteFailover(_ sign: MySQLFailoverSign) {
-        let pools = state.withLock { state -> [MySQLPool] in
-            guard !state.isDisconnected else { return [] }
+        let (pools, events) = state.withLock { state -> ([MySQLPool], (@Sendable (MySQLSessionEvent) -> Void)?) in
+            guard !state.isDisconnected else { return ([], nil) }
             state.failovers += 1
             state.auroraRead = false
-            return Array(state.pools.values)
+            return (Array(state.pools.values), state.events)
         }
+        events?(.failoverSign(readOnly: sign == .readOnlyWriter))
         guard !pools.isEmpty else { return }
         Task {
             for pool in pools { await pool.drop() }
@@ -315,11 +321,30 @@ final class MySQLClientSession: MySQLSession {
         await pool.adopt(connection)
     }
 
+    // MARK: Events
+
+    func setEventHandler(_ handler: (@Sendable (MySQLSessionEvent) -> Void)?) {
+        state.withLock { $0.events = handler }
+    }
+
+    /// Opens one of the session’s later connections, telling the event handler (when there is one) how it goes.
+    private static func openTelling(_ factory: MySQLConnectionFactory, database: String?,
+                                    state: OSAllocatedUnfairLock<State>) async throws -> MySQLClientConnection {
+        let (id, events) = state.withLock { state -> (Int, (@Sendable (MySQLSessionEvent) -> Void)?) in
+            state.openings += 1
+            return (state.openings, state.events)
+        }
+        guard let events else { return try await factory.open(database: database) }
+        defer { events(.opened(id: id)) }
+        return try await factory.open(database: database, progress: { events(.opening(id: id, $0)) })
+    }
+
     /// The pool for `database` ("" for none), made on first use.
     private func pool(for database: String) throws -> MySQLPool {
         let factory = factory
+        let state = state
         let made = MySQLPool(database: database, maxSize: poolSize) {
-            try await factory.open(database: database)
+            try await Self.openTelling(factory, database: database, state: state)
         }
         let pool = state.withLock { state -> MySQLPool? in
             guard !state.isDisconnected else { return nil }
@@ -355,7 +380,7 @@ final class MySQLClientSession: MySQLSession {
     func openConnection(database: String?) async throws -> any MySQLConnection {
         guard !state.withLock({ $0.isDisconnected }) else { throw CancellationError() }
         let name = (database ?? defaultDatabase).trimmingCharacters(in: .whitespaces)
-        let connection = try await factory.open(database: name)
+        let connection = try await Self.openTelling(factory, database: name, state: state)
         let kept = state.withLock { state -> Bool in
             guard !state.isDisconnected else { return false }
             state.dedicated = state.dedicated.filter { $0.value.connection != nil }

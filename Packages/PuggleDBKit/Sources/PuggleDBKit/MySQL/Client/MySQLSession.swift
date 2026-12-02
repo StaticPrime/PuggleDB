@@ -20,6 +20,29 @@ public protocol MySQLSession: RelationalSession {
     /// caller to keep and close: a console, an import. `openConnection(to:)` gives the same connection as a
     /// `RelationalConnection`.
     func openConnection(database: String?) async throws -> any MySQLConnection
+
+    /// Sets who hears what the session’s connections do beyond each statement’s own events (`MySQLSessionEvent`): later
+    /// connections opening (a paused serverless instance waking up for a console’s), and the signs of a failover. Nil
+    /// stops them. The handler is called on any thread.
+    func setEventHandler(_ handler: (@Sendable (MySQLSessionEvent) -> Void)?)
+}
+
+extension MySQLSession {
+    /// Sessions that have no events to tell (test doubles) ignore the handler.
+    public func setEventHandler(_ handler: (@Sendable (MySQLSessionEvent) -> Void)?) {}
+}
+
+/// What a session’s connections tell a window as they go (`MySQLSession.setEventHandler`).
+public enum MySQLSessionEvent: Sendable {
+    /// One of the session’s later connections (a console’s, an import’s, a pool’s) is opening: its latest step, such as
+    /// `.waitingForServer` while a paused serverless Aurora instance wakes up for it. `id` tells opens apart.
+    case opening(id: Int, MySQLConnectProgress)
+    /// That connection is open, or couldn’t be opened.
+    case opened(id: Int)
+    /// A connection was lost (`readOnly` false), or a write was refused as read-only on a connection meant for the
+    /// writer (`readOnly` true): Aurora may have failed over. The session has let go of its pooled connections, so its
+    /// next ones go through the endpoint again. Only Aurora sessions tell it.
+    case failoverSign(readOnly: Bool)
 }
 
 /// One connection to MySQL, with what MySQL adds to a `RelationalConnection`: its thread ID, the server’s status flags,
@@ -413,6 +436,12 @@ public struct MySQLServerError: RelationalServerError, Hashable {
     static let lostConnectionCodes: Set<Int> = [1053, 1152, 1184, 1927, 2006, 2013, 2055, 3169, 4031]
     static let readOnlyCodes: Set<Int> = [1290, 1792, 1836]
     static let accessDeniedCodes: Set<Int> = [1044, 1045, 1142, 1143, 1227, 1370, 1698, 1873, 3118]
+
+    /// What a write refused as read-only (1290 for the read-only option, 1792, 1836) means and what to do: the hint the
+    /// client puts on those errors.
+    public static let readOnlyAdvice = "The server takes only reads, so it refused the change. An Amazon Aurora reader is read-only (through the "
+        + "cluster’s reader endpoint, a custom endpoint or the reader’s own), and so is the old writer for a few seconds after a failover: "
+        + "connect through the cluster’s writer endpoint to change data."
 }
 
 // MARK: Coding
