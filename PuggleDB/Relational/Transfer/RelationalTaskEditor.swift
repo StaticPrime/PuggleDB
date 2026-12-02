@@ -253,6 +253,16 @@ final class RelationalTaskEditorState: Identifiable {
         return RelationalTransferDatabases.names(on: open)
     }
 
+    /// What a connection's kind offers in the transfers (its words, its dump's options); the shared ones without one.
+    func choices(of id: ConnectionProfile.ID?) -> RelationalTransferChoices {
+        id.flatMap(connection).map { RelationalTransferChoices.choices(for: $0.kind) } ?? .standard
+    }
+
+    /// Whether a connection's kind keeps tables in schemas (a MySQL database is its own schema); true when it's unknown.
+    func usesSchemas(of id: ConnectionProfile.ID?) -> Bool {
+        id.flatMap(connection).map { Self.usesSchemas($0.kind) } ?? true
+    }
+
     /// The connections a copy's target can be: those of the source's kind.
     var targetChoices: [RelationalTaskConnectionChoice] {
         guard let source = connection(connectionID) else { return connections }
@@ -338,6 +348,8 @@ final class RelationalTaskEditorState: Identifiable {
         case .database: return database.isEmpty ? nil : .database(database)
         case .schemas:
             let schemas = dumpSchemas.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            // A kind without schemas dumps the databases listed (MySQL's schemas are its databases).
+            let database = database.isEmpty && !usesSchemas(of: connectionID) ? schemas.first ?? "" : database
             return database.isEmpty || schemas.isEmpty ? nil : .schemas(database: database, schemas)
         case .objects: return dumpObjects.isEmpty ? nil : .objects(dumpObjects)
         }
@@ -419,8 +431,8 @@ final class RelationalTaskEditorState: Identifiable {
                                                       keepsIdentity: keepsIdentity, usesBulkLoad: usesBulkLoad, batchSize: batchSize))
         case .dump:
             guard let scope = dumpScope else {
-                return fail(dumpScopeKind == .schemas ? "Name the database and at least one schema." : dumpScopeKind == .objects ? "Keep at least one table to dump."
-                            : "Name the database to dump.")
+                let schemas = usesSchemas(of: connectionID) ? "Name the database and at least one schema." : "Name at least one database."
+                return fail(dumpScopeKind == .schemas ? schemas : dumpScopeKind == .objects ? "Keep at least one table to dump." : "Name the database to dump.")
             }
             guard let location else { return fail("Choose the file the dump writes.") }
             return .relationalDump(RelationalDumpTask(connectionID: connectionID, scope: scope, options: options, destination: location, datesFileNames: datesFileNames))
@@ -701,8 +713,10 @@ private struct RelationalImportTaskFields: View {
             FieldRow("Database", width: 70) {
                 ComboField(text: $state.targetDatabase, choices: state.databases(of: state.connectionID), placeholder: "Database").frame(width: 220)
             }
-            FieldRow("Schema", width: 70) {
-                TextField("Schema", text: $state.targetSchema).textFieldStyle(.roundedBorder).frame(width: 220).accessibilityLabel("Schema")
+            if state.usesSchemas(of: state.connectionID) {
+                FieldRow("Schema", width: 70) {
+                    TextField("Schema", text: $state.targetSchema).textFieldStyle(.roundedBorder).frame(width: 220).accessibilityLabel("Schema")
+                }
             }
             FieldRow("Table", width: 70) {
                 TextField("Table", text: $state.targetTable).textFieldStyle(.roundedBorder).frame(width: 220).accessibilityLabel("Table")
@@ -742,8 +756,10 @@ private struct RelationalCopyTaskFields: View {
             FieldRow("Database", width: 70) {
                 ComboField(text: $state.targetDatabase, choices: state.databases(of: state.targetID), placeholder: "Database").frame(width: 220)
             }
-            FieldRow("Schema", width: 70) {
-                TextField("Schema", text: $state.targetSchema).textFieldStyle(.roundedBorder).frame(width: 220).accessibilityLabel("Target schema")
+            if state.usesSchemas(of: state.targetID) {
+                FieldRow("Schema", width: 70) {
+                    TextField("Schema", text: $state.targetSchema).textFieldStyle(.roundedBorder).frame(width: 220).accessibilityLabel("Target schema")
+                }
             }
         }
         VStack(alignment: .leading, spacing: 6) {
@@ -760,7 +776,7 @@ private struct RelationalCopyTaskFields: View {
             Toggle("Make missing tables, with their keys and checks", isOn: $state.createsTables)
             Toggle("Their indexes too", isOn: $state.copiesIndexes).padding(.leading, 20).disabled(!state.createsTables)
             Toggle("Copy the rows", isOn: $state.copiesRows)
-            Toggle("Keep identity values", isOn: $state.keepsIdentity).padding(.leading, 20).disabled(!state.copiesRows)
+            Toggle("Keep \(state.choices(of: state.targetID).identityName) values", isOn: $state.keepsIdentity).padding(.leading, 20).disabled(!state.copiesRows)
             Toggle("Copy foreign keys between the tables", isOn: $state.copiesForeignKeys)
             HStack(spacing: 8) {
                 Toggle("Bulk load the rows", isOn: $state.usesBulkLoad)
@@ -780,13 +796,16 @@ private struct RelationalCopyTaskFields: View {
 private struct RelationalDumpTaskFields: View {
     @Bindable var state: RelationalTaskEditorState
 
+    /// Whether the connection's kind has schemas; without them, a dump of several takes databases.
+    private var usesSchemas: Bool { state.usesSchemas(of: state.connectionID) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionTitle("What")
             RelationalTaskConnectionPicker(selection: $state.connectionID, choices: state.connections, label: "Connection")
             Picker("What", selection: $state.dumpScopeKind) {
                 Text("A whole database").tag(RelationalTaskEditorState.DumpScopeKind.database)
-                Text("Some of its schemas").tag(RelationalTaskEditorState.DumpScopeKind.schemas)
+                Text(usesSchemas ? "Some of its schemas" : "Several databases").tag(RelationalTaskEditorState.DumpScopeKind.schemas)
                 if !state.dumpObjects.isEmpty {
                     Text("These tables").tag(RelationalTaskEditorState.DumpScopeKind.objects)
                 }
@@ -795,6 +814,10 @@ private struct RelationalDumpTaskFields: View {
             .pickerStyle(.radioGroup)
             if state.dumpScopeKind == .objects {
                 RelationalTaskTablesList(tables: $state.dumpObjects, title: "Tables")
+            } else if state.dumpScopeKind == .schemas, !usesSchemas {
+                FieldRow("Databases", width: 70) {
+                    TextField("pugshop, analytics", text: $state.dumpSchemas).textFieldStyle(.roundedBorder).accessibilityLabel("Databases, between commas")
+                }
             } else {
                 FieldRow("Database", width: 70) {
                     ComboField(text: $state.database, choices: state.databases(of: state.connectionID), placeholder: "Database").frame(width: 220)
@@ -815,12 +838,16 @@ private struct RelationalDumpTaskFields: View {
             }
             .labelsHidden()
             .pickerStyle(.radioGroup)
-            Toggle("Make each object only when it isn’t there, so the script runs again", isOn: $state.options.checkExistence)
-            Toggle("Indexes", isOn: $state.options.includeIndexes)
-            Toggle("Triggers", isOn: $state.options.includeTriggers)
-            Toggle("Comments (extended properties)", isOn: $state.options.includeExtendedProperties)
-            Toggle("Permissions", isOn: $state.options.includePermissions)
-            Toggle("Start with USE, naming the database", isOn: $state.options.includeUse)
+            if let options = state.choices(of: state.connectionID).dumpTaskOptions {
+                options($state.options)
+            } else {
+                Toggle("Make each object only when it isn’t there, so the script runs again", isOn: $state.options.checkExistence)
+                Toggle("Indexes", isOn: $state.options.includeIndexes)
+                Toggle("Triggers", isOn: $state.options.includeTriggers)
+                Toggle("Comments (extended properties)", isOn: $state.options.includeExtendedProperties)
+                Toggle("Permissions", isOn: $state.options.includePermissions)
+                Toggle("Start with USE, naming the database", isOn: $state.options.includeUse)
+            }
         }
         RelationalTaskLocationRow(state: state, title: "Dump To")
         Toggle("Each run writes its own file, with the date in its name", isOn: $state.datesFileNames)

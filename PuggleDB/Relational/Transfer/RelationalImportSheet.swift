@@ -1,4 +1,5 @@
 import AppKit
+import os
 import PuggleDBKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -21,6 +22,7 @@ enum RelationalImportSheet {
         let state = RelationalImportState(connection: connection, session: session, database: database, schema: schema, table: table, app: app, closer: closer)
         RelationalTransferSheet.present("Import", size: NSSize(width: 960, height: 660), over: window, closer: closer, content: RelationalImportView(state: state))
         state.loadTargets()
+        state.loadBulkLoadNote()
         if !files.isEmpty {
             state.open(files)
         } else if let file {
@@ -109,6 +111,11 @@ final class RelationalImportState {
     private(set) var tableColumns: [RelationalColumnInfo] = []
     private(set) var isReading = false
     private(set) var problem: String?
+    /// What the kind says about how its bulk load sends rows on this connection (MySQL's: LOAD DATA LOCAL INFILE or INSERT
+    /// statements, and why), once it's read.
+    private(set) var bulkLoadNote: String?
+    /// What the kind said about how the last import went (MySQL's: which load method ran, the server's notes).
+    private(set) var outcomeNotes: [String] = []
     /// A table given when the sheet opened stays the target whatever file is chosen.
     @ObservationIgnored private let givenTable: String?
     private var tableGiven: Bool { givenTable != nil }
@@ -135,6 +142,13 @@ final class RelationalImportState {
     }
 
     var dialect: any RelationalDialect { session.dialect }
+
+    /// Reads what the kind says about its bulk load on this connection, for the How section.
+    func loadBulkLoadNote() {
+        guard let support = choices.importSupport else { return }
+        let connection = connection
+        Task { bulkLoadNote = await support.bulkLoadNote(on: connection) }
+    }
 
     /// Whether objects live in schemas.
     var usesSchemas: Bool { dialect.capabilities.contains(.schemas) }
@@ -555,6 +569,9 @@ final class RelationalImportState {
         let connection = connection
         let dialect = dialect
         let title = "Import \(plan.count) files"
+        let support = choices.importSupport
+        let method = method
+        let notes = OSAllocatedUnfairLock(initialState: [String]())
         let operation = app.operations.start(title, detail: "into \(database)", symbol: "square.and.arrow.down", connections: [connection.id], unit: .rows,
                                              partsTitle: "Files") { stop, progress in
             let jobs = plan.map { item -> (name: String, job: RelationalImportJob) in
@@ -566,11 +583,16 @@ final class RelationalImportState {
                 job.mapping = ImportFollowerMapping.mapping(columns.map(\.name), first: first)
                 return (item.name, job)
             }
-            return try await RelationalImportJob.run(jobs, session: session, stop: stop, progress: progress)
-        } finished: { report in
+            guard let support else { return try await RelationalImportJob.run(jobs, session: session, stop: stop, progress: progress) }
+            let watched = try await support.watch(method: method) { try await RelationalImportJob.run(jobs, session: session, stop: stop, progress: progress) }
+            notes.withLock { $0 = watched.notes }
+            return watched.report
+        } finished: { [weak self] report in
             RelationalTransferRefresh.objectsChanged(in: database, on: connection)
-            if report.failed > 0 || report.parts.contains(where: { $0.problem != nil }) {
-                TransferReportSheet.show(report, title: title, unit: .rows, partsTitle: "Files")
+            let said = notes.withLock { $0 }
+            self?.outcomeNotes = said
+            if report.failed > 0 || report.parts.contains(where: { $0.problem != nil }) || !said.isEmpty {
+                TransferReportSheet.show(report, title: title, unit: .rows, partsTitle: "Files", notes: said)
             }
         }
         closer.close()
@@ -670,12 +692,19 @@ final class RelationalImportState {
         let connection = connection
         let title = "Import \(fileName)"
         let target = job.target
+        let support = choices.importSupport
+        let notes = OSAllocatedUnfairLock(initialState: [String]())
         let operation = app.operations.start(title, detail: "into \(RelationalTransferText.fullName(target))", symbol: "square.and.arrow.down",
                                              connections: [connection.id], unit: .rows) { stop, progress in
-            try await job.run(session: session, stop: stop, progress: progress)
-        } finished: { report in
+            guard let support else { return try await job.run(session: session, stop: stop, progress: progress) }
+            let watched = try await support.watch(method: job.method) { try await job.run(session: session, stop: stop, progress: progress) }
+            notes.withLock { $0 = watched.notes }
+            return watched.report
+        } finished: { [weak self] report in
             RelationalTransferRefresh.objectsChanged(in: target.database, on: connection)
-            if report.failed > 0 { TransferReportSheet.show(report, title: title, unit: .rows) }
+            let said = notes.withLock { $0 }
+            self?.outcomeNotes = said
+            if report.failed > 0 || !said.isEmpty { TransferReportSheet.show(report, title: title, unit: .rows, notes: said) }
         }
         closer.close()
         return operation
@@ -890,6 +919,9 @@ private struct RelationalImportView: View {
             }
             .labelsHidden()
             .pickerStyle(.radioGroup)
+            if state.method == .bulkLoad, let note = state.bulkLoadNote {
+                RelationalTransferNote(note).padding(.leading, 20)
+            }
             Toggle("Empty the table first, in the same transaction", isOn: $state.truncatesFirst)
                 .toggleStyle(.checkbox)
                 .disabled(state.isNewTable)

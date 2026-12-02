@@ -1,4 +1,5 @@
 import AppKit
+import os
 import PuggleDBKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -76,6 +77,9 @@ final class RelationalRunScriptState {
     private(set) var ran = 0
     private(set) var failed = 0
     private(set) var report: TransferReport?
+    /// What the kind's own runner said when the script ended (MySQL's: "All 345 statements ran.", or where it stopped and
+    /// what was applied before it); nil for the shared runner.
+    private(set) var summary: String?
     private(set) var operation: OperationsModel.Operation?
     private(set) var problem: String?
 
@@ -160,14 +164,18 @@ final class RelationalRunScriptState {
         ran = 0
         failed = 0
         report = nil
+        summary = nil
         phase = .running
         let target = targetDatabase
         let creates = createsDatabase
         let session = session
         let createStatements = creates ? session.dialect.createDatabase(target, options: [:]) : []
-        let serverDatabase = RelationalTransferChoices.choices(for: connection.kind).serverDatabase
-        let runner = RelationalScriptRunner(script: .file(file), database: target,
-                                            options: RelationalScriptRunner.Options(stopsOnError: stopsOnError, singleTransaction: singleTransaction))
+        let choices = RelationalTransferChoices.choices(for: connection.kind)
+        let serverDatabase = choices.serverDatabase
+        let fileRunner = choices.scriptFileRunner
+        let options = RelationalScriptRunner.Options(stopsOnError: stopsOnError, singleTransaction: singleTransaction)
+        let runner = RelationalScriptRunner(script: .file(file), database: target, options: options)
+        let said = OSAllocatedUnfairLock<String?>(initialState: nil)
         let (results, continuation) = AsyncStream<RelationalScriptRunner.BatchResult>.makeStream()
         let operation = app.operations.start("Run \(file.lastPathComponent)", detail: "on \(target)", symbol: "play.rectangle", connections: [connection.id],
                                              unit: .batches) { stop, progress in
@@ -178,7 +186,11 @@ final class RelationalRunScriptState {
                     for statement in createStatements { _ = try await connection.execute(statement) }
                 }
             }
-            return try await runner.run(session: session, stop: stop, batch: { continuation.yield($0) }, progress: progress)
+            guard let fileRunner else { return try await runner.run(session: session, stop: stop, batch: { continuation.yield($0) }, progress: progress) }
+            let ran = try await fileRunner.run(file: file, database: target, options: options, session: session, stop: stop, batch: { continuation.yield($0) },
+                                               progress: progress)
+            said.withLock { $0 = ran.summary }
+            return ran.report
         }
         self.operation = operation
         let connection = connection
@@ -193,6 +205,7 @@ final class RelationalRunScriptState {
             switch operation.state {
             case .finished(let report):
                 self.report = report
+                summary = said.withLock { $0 }
                 phase = .finished
             case .failed(let message):
                 phase = .failed(message)
@@ -335,7 +348,8 @@ private struct RelationalRunScriptView: View {
                     SectionTitle(state.runsBatches ? "When a Batch Fails" : "When a Statement Fails")
                     Toggle("Stop at the first failure", isOn: $state.stopsOnError)
                     Toggle("Run everything in one transaction, taken back when it stops at a failure", isOn: $state.singleTransaction)
-                    RelationalTransferNote("Without one transaction, each batch is kept as it runs. Statements that can’t run in a transaction (CREATE DATABASE, BACKUP, most ALTER DATABASE) need it off.")
+                    RelationalTransferNote(RelationalTransferChoices.choices(for: state.connection.kind).transactionNote
+                        ?? "Without one transaction, each batch is kept as it runs. Statements that can’t run in a transaction (CREATE DATABASE, BACKUP, most ALTER DATABASE) need it off.")
                         .padding(.leading, 20)
                 }
                 .toggleStyle(.checkbox)
@@ -353,8 +367,8 @@ private struct RelationalRunScriptView: View {
     private var results: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(headline).font(.db(13, .semibold)).foregroundStyle(headlineColor)
+                HStack(alignment: .firstTextBaseline) {
+                    Text(headline).font(.db(13, .semibold)).foregroundStyle(headlineColor).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Toggle("Only failures", isOn: $state.showsOnlyProblems).toggleStyle(.checkbox).font(.db(12))
                 }
@@ -390,6 +404,7 @@ private struct RelationalRunScriptView: View {
         case .setup: return ""
         case .running: return state.operation?.isStopping == true ? "Stopping…" : "Running \(state.file?.lastPathComponent ?? "the script")…"
         case .finished:
+            if let summary = state.summary { return summary }
             let report = state.report
             let took = report.map { " in " + OperationsModel.Operation.duration($0.duration) } ?? ""
             if report?.wasStopped == true { return "Stopped: what ran was kept." }
