@@ -64,9 +64,7 @@ struct MySQLClusterTab: View {
             Divider().padding(.vertical, 4)
             FormRow(label: "Connection string:") {
                 Button("Paste or Copy…") { editor.showsConnectionString = true }
-                    .disabled(!MySQLKitLayers.hasConnectionStrings)
-                    .help(MySQLKitLayers.hasConnectionStrings ? "Fill in the settings from a connection string, or copy the one they make"
-                          : "This version of PuggleDB can’t read or write mysql:// links")
+                    .help("Fill in the settings from a connection string, or copy the one they make")
             }
         }
         .padding(.top, 4)

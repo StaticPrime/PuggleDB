@@ -410,9 +410,8 @@ extension SelfTest {
         state?.continueFromPaste(.auroraMySQL)
         var linked: MySQLConnectionEditorState?
         if case .mySQLEditor(let editor)? = state?.page { linked = editor }
-        check("mysql window: a pasted mysql:// link opens the Aurora editor, read when PuggleDB can read MySQL connection strings",
-              MySQLKitLayers.hasConnectionStrings ? linked?.draft.profile.host == "db.pugshop.example" && linked?.draft.port == "3307"
-                  : linked?.problem?.contains("can’t read mysql:// links") == true && linked?.draft.profile.host.isEmpty == true,
+        check("mysql window: a pasted mysql:// link opens the Aurora editor, read",
+              linked?.draft.profile.host == "db.pugshop.example" && linked?.draft.port == "3307",
               linked?.problem ?? linked?.draft.profile.host ?? "no editor")
         state?.choosePasteOrManual(.auroraMySQL)
         state?.pastedString = "redis://cache.pugshop.example:6379/0"

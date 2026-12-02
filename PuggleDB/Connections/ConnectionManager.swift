@@ -196,11 +196,6 @@ final class ConnectionManagerState {
         if MySQLConnectionDraft.isRDSHost(trimmed) {
             return .mySQLEditor(MySQLConnectionEditorState(app: app, draft: MySQLConnectionDraft(host: trimmed, library: library), isNew: true))
         }
-        guard MySQLKitLayers.hasConnectionStrings else {
-            let editor = MySQLConnectionEditorState(app: app, draft: MySQLConnectionDraft(), isNew: true)
-            editor.problem = "This version of PuggleDB can’t read mysql:// links. Type the settings, or paste the endpoint’s host name in the Host field."
-            return .mySQLEditor(editor)
-        }
         do {
             let draft = try MySQLConnectionDraft(parsing: trimmed, library: library)
             return .mySQLEditor(MySQLConnectionEditorState(app: app, draft: draft, isNew: true))
