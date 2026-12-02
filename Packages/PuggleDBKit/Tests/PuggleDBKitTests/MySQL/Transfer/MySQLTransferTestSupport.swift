@@ -1,0 +1,619 @@
+import Foundation
+@testable import PuggleDBKit
+
+// Shared by the MySQL transfer suites; add to it rather than writing another.
+
+// MARK: Splitting
+
+/// A small DELIMITER-aware splitter for the transfer tests, so they don’t wait for MySQL’s own syntax layer: statements end
+/// at the delimiter in force (`;`, or what a `DELIMITER` line at a statement’s start sets) outside quotes and comments;
+/// `DELIMITER` lines aren’t statements.
+enum MySQLTestSplitter {
+    struct Piece {
+        var text: String
+        var range: NSRange
+        var line: Int
+    }
+
+    static func split(_ script: String) -> [Piece] {
+        let text = script as NSString
+        let length = text.length
+        var pieces: [Piece] = []
+        var delimiter = ";"
+        var index = 0
+        var line = 1
+        var start = 0
+        var startLine = 1
+        func character(_ at: Int) -> unichar { text.character(at: at) }
+        func isBlank(_ from: Int, _ to: Int) -> Bool {
+            to <= from || text.substring(with: NSRange(location: from, length: to - from)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        func close(at end: Int) {
+            guard !isBlank(start, end) else { return }
+            var first = start
+            var firstLine = startLine
+            while first < end, let scalar = UnicodeScalar(character(first)), CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                if character(first) == 10 { firstLine += 1 }
+                first += 1
+            }
+            var last = end
+            while last > first, let scalar = UnicodeScalar(character(last - 1)), CharacterSet.whitespacesAndNewlines.contains(scalar) { last -= 1 }
+            let range = NSRange(location: first, length: last - first)
+            pieces.append(Piece(text: text.substring(with: range), range: range, line: firstLine))
+        }
+        while index < length {
+            // A DELIMITER line where a statement would start.
+            if isBlank(start, index) {
+                let lineRange = text.lineRange(for: NSRange(location: index, length: 0))
+                let content = text.substring(with: lineRange)
+                if let found = MySQLDelimiters.command(content) {
+                    delimiter = found
+                    index = NSMaxRange(lineRange)
+                    line += content.hasSuffix("\n") ? 1 : 0
+                    start = index
+                    startLine = line
+                    continue
+                }
+            }
+            let c = character(index)
+            if c == 10 {
+                line += 1
+                index += 1
+                continue
+            }
+            if c == 39 || c == 34 || c == 96 {
+                // A quoted string or name; backslashes escape inside strings.
+                let quote = c
+                index += 1
+                while index < length {
+                    let d = character(index)
+                    if d == 10 { line += 1 }
+                    if d == 92, quote != 96 {
+                        index += 2
+                        continue
+                    }
+                    if d == quote {
+                        if index + 1 < length, character(index + 1) == quote {
+                            index += 2
+                            continue
+                        }
+                        index += 1
+                        break
+                    }
+                    index += 1
+                }
+                continue
+            }
+            if c == 35 || (c == 45 && index + 2 < length && character(index + 1) == 45 && (character(index + 2) == 32 || character(index + 2) == 9)) {
+                while index < length, character(index) != 10 { index += 1 }
+                continue
+            }
+            if c == 47, index + 1 < length, character(index + 1) == 42 {
+                index += 2
+                while index + 1 < length, !(character(index) == 42 && character(index + 1) == 47) {
+                    if character(index) == 10 { line += 1 }
+                    index += 1
+                }
+                index = min(index + 2, length)
+                continue
+            }
+            let count = (delimiter as NSString).length
+            if index + count <= length, text.substring(with: NSRange(location: index, length: count)) == delimiter {
+                close(at: index)
+                index += count
+                start = index
+                startLine = line
+                continue
+            }
+            index += 1
+        }
+        close(at: length)
+        return pieces
+    }
+}
+
+// MARK: The dialect
+
+/// Scripts the test dialect returns for `script(.create, …)`, by the target’s name.
+final class MySQLTestScripts: @unchecked Sendable {
+    // Unchecked: everything is only touched under `lock`.
+    private let lock = NSLock()
+    private var scripts: [String: String] = [:]
+    private var asked: [RelationalDefinitionTarget] = []
+
+    func set(_ script: String, for name: String) {
+        lock.withLock { scripts[name] = script }
+    }
+
+    /// The targets scripted, in order.
+    var targets: [RelationalDefinitionTarget] { lock.withLock { asked } }
+
+    func script(for target: RelationalDefinitionTarget) -> String {
+        lock.withLock {
+            asked.append(target)
+            return scripts[target.name] ?? ""
+        }
+    }
+}
+
+/// A small MySQL-flavored dialect for the transfer tests, so they don’t wait for MySQL’s syntax, query and catalog layers:
+/// backtick names, `'…'` literals, the DELIMITER-aware splitter above, multi-row INSERTs, plain DDL, a catalog the test
+/// fills in, scripts the test sets, and MySQL’s own transfer conformances forwarded as `MySQLDialect` has them.
+struct MySQLTransferTestDialect: RelationalDialect, RelationalScripting, RelationalTransferDialect, RelationalBulkLoading, RelationalBulkLoadChecking,
+    RelationalKindDumping, RelationalKindCopying, RelationalBatchContinuing {
+    var kind: DatabaseKind = .auroraMySQL
+    var server: MySQLServerInfo? = MySQLServerInfo(versionString: "8.0.42", localInfile: true)
+    var capabilities: RelationalCapabilities = [.bulkLoad, .autoIncrementColumns, .switchesDatabases, .crossDatabaseQueries]
+    var tables = TransferTestCatalog()
+    var scripts = MySQLTestScripts()
+
+    var values: any RelationalValueSemantics { TransferTestValues() }
+    var catalog: any RelationalCatalogReader { tables }
+    var explorer: any RelationalExplorerTree { TransferTestExplorer() }
+
+    // MARK: Syntax
+
+    func quoteIdentifier(_ name: String) -> String { MySQLTransferSQL.quote(name) }
+
+    func qualifiedName(_ object: RelationalObjectRef) -> String { MySQLTransferSQL.qualifiedName(object) }
+
+    func stringLiteral(_ text: String) -> String {
+        "'" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "''") + "'"
+    }
+
+    func typedLiteral(_ text: String?, type: RelationalColumnType) -> String {
+        guard let text else { return "NULL" }
+        switch type.category {
+        case .integer, .decimal, .floatingPoint: return MySQLTransferSQL.isNumber(text) ? text : stringLiteral(text)
+        case .boolean: return MySQLLoadDataPlan.booleanDigit(text) ?? stringLiteral(text)
+        case .binary: return text.count > 2 && text.lowercased().hasPrefix("0x") ? text : "X''"
+        case .bitString: return "b'" + MySQLLoadDataPlan.binaryDigits(of: text) + "'"
+        default: return stringLiteral(text)
+        }
+    }
+
+    func tokens(in text: String) -> [RelationalToken] { [] }
+
+    func statements(in script: String) -> [SQLStatement] {
+        MySQLTestSplitter.split(script).map { SQLStatement(range: $0.range, text: $0.text, line: $0.line) }
+    }
+
+    func statement(at location: Int, in script: String) -> SQLStatement? { nil }
+
+    func batches(in script: String) throws -> [RelationalBatch] {
+        MySQLTestSplitter.split(script).map { RelationalBatch(text: $0.text, range: $0.range, startLine: $0.line) }
+    }
+
+    func batch(at location: Int, in script: String) -> RelationalBatch? { nil }
+    func parameterNames(in sql: String) -> [String] { [] }
+    func prepare(_ sql: String, values: [String: String?]) -> (sql: String, parameters: [RelationalParameter]) { (sql, []) }
+    func changesData(_ sql: String) -> Bool { readOnlyRefusal(sql) != nil }
+
+    func readOnlyRefusal(_ sql: String) -> String? {
+        let verb = MySQLTransferSQL.firstWord(of: sql)
+        guard ["INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER", "TRUNCATE", "REPLACE", "LOAD"].contains(verb) else { return nil }
+        return "This connection is read-only, so it can’t run \(verb)."
+    }
+
+    func format(_ sql: String) -> String { sql }
+    func clauseProblem(in text: String) -> (message: String, range: NSRange)? { nil }
+
+    func completions(in text: String, cursor: Int, catalog: RelationalCompletionCatalog) -> (completions: ShellCompletions, missingColumns: [RelationalObjectRef]) {
+        (ShellCompletions(range: NSRange(location: cursor, length: 0), items: []), [])
+    }
+
+    // MARK: Query writing
+
+    var conditionOperators: [RelationalConditionOperator] { [] }
+
+    func pageSQL(_ query: RelationalTableQuery, offset: Int, limit: Int, identity: [String]) -> String { selectSQL(query) + " LIMIT \(limit) OFFSET \(offset)" }
+
+    func countSQL(_ query: RelationalTableQuery) -> String {
+        "SELECT COUNT(*) FROM " + qualifiedName(query.object) + (query.whereClause.isEmpty ? "" : " WHERE " + query.whereClause)
+    }
+
+    func selectSQL(_ query: RelationalTableQuery) -> String {
+        "SELECT " + (query.columns.isEmpty ? "*" : query.columns.joined(separator: ", ")) + " FROM " + qualifiedName(query.object)
+            + (query.whereClause.isEmpty ? "" : " WHERE " + query.whereClause) + (query.orderBy.isEmpty ? "" : " ORDER BY " + query.orderBy)
+    }
+
+    func whereClause(_ root: RelationalConditionGroup, types: [String: RelationalColumnType]) -> String { "" }
+    func orderByClause(_ sort: [RelationalSortColumn]) -> String { "" }
+    func selectList(_ columns: [RelationalSelectColumn]) -> [String] { [] }
+    func readConditions(_ whereClause: String) -> RelationalConditionGroup { RelationalConditionGroup() }
+    func readSort(_ orderBy: String) -> [RelationalSortColumn] { [] }
+
+    func rowChangeStatements(_ changes: RelationalRowChanges, table: RelationalTableDetails, literals: Bool) throws -> [(sql: String, parameters: [RelationalParameter])] { [] }
+
+    /// `INSERT INTO `db`.`t` (`a`, `b`) VALUES (…), (…)`, `rowsPerStatement` rows each.
+    func insertStatements(into table: RelationalObjectRef, columns: [RelationalColumn], rows: [RelationalRow], rowsPerStatement: Int) -> [String] {
+        let size = max(rowsPerStatement, 1)
+        let prefix = "INSERT INTO " + qualifiedName(table) + " (" + columns.map { quoteIdentifier($0.name) }.joined(separator: ", ") + ") VALUES "
+        return stride(from: 0, to: rows.count, by: size).map { start in
+            prefix + rows[start..<min(start + size, rows.count)].map { row in
+                "(" + columns.indices.map { typedLiteral($0 < row.count ? row[$0] : nil, type: columns[$0].type) }.joined(separator: ", ") + ")"
+            }.joined(separator: ", ")
+        }
+    }
+
+    var transactionVerbs: (begin: String, commit: String, rollback: String) { ("START TRANSACTION", "COMMIT", "ROLLBACK") }
+
+    // MARK: Plans
+
+    func explainScript(for sql: String, analyze: Bool) -> [String] { [] }
+    func plan(from results: [RelationalResult], analyze: Bool) throws -> RelationalPlan { RelationalPlan(statements: []) }
+
+    // MARK: Structure
+
+    var ddlOptions: RelationalDDLOptions { RelationalDDLOptions(maxIdentifierLength: 64) }
+
+    func createTable(_ object: RelationalObjectRef, columns: [RelationalColumnDraft], comment: String) -> [String] {
+        ["CREATE TABLE " + qualifiedName(object) + " (" + columns.map { quoteIdentifier($0.name) + " " + $0.type + ($0.isNullable ? "" : " NOT NULL") }.joined(separator: ", ") + ")"]
+    }
+
+    func addColumn(_ column: RelationalColumnDraft, to object: RelationalObjectRef) -> [String] { [] }
+
+    func alterColumn(_ column: RelationalColumnInfo, to edit: RelationalColumnDraft, in details: RelationalTableDetails) -> [String] {
+        ["ALTER TABLE " + qualifiedName(details.object.ref) + " MODIFY " + quoteIdentifier(edit.name) + " " + edit.type]
+    }
+
+    func dropColumn(_ name: String, from object: RelationalObjectRef, cascade: Bool) -> [String] { [] }
+    func createIndex(_ index: RelationalIndexDraft, on object: RelationalObjectRef) -> [String] { [] }
+    func addConstraint(_ constraint: RelationalConstraintDraft, to object: RelationalObjectRef) -> [String] { [] }
+
+    func drop(_ item: RelationalDropTarget, cascade: Bool) -> [String] {
+        if case .object(let ref, _) = item { return ["DROP TABLE " + qualifiedName(ref)] }
+        return []
+    }
+
+    func rename(_ object: RelationalObjectRef, kind: RelationalObjectKind, to name: String) -> [String] { [] }
+    func truncate(_ objects: [RelationalObjectRef], options: Set<String>) -> [String] { objects.map { "TRUNCATE TABLE " + qualifiedName($0) } }
+    func setComment(_ text: String, on target: RelationalDefinitionTarget) -> [String] { [] }
+    func createSchema(_ name: String, owner: String) -> [String] { [] }
+    func createDatabase(_ name: String, options: [String: String]) -> [String] { ["CREATE DATABASE " + quoteIdentifier(name)] }
+    func plan(_ edits: [RelationalTableEdit], for table: RelationalTableDetails) -> RelationalChangePlan { RelationalChangePlan() }
+
+    // MARK: Scripting
+
+    func scriptKinds(for target: RelationalDefinitionTarget) -> [RelationalScriptKind] { [.create] }
+
+    func script(_ kind: RelationalScriptKind, for target: RelationalDefinitionTarget, options: RelationalScriptOptions, session: any RelationalSession) async throws -> String {
+        scripts.script(for: target)
+    }
+
+    func scriptObjects(_ targets: [RelationalDefinitionTarget], options: RelationalScriptOptions, session: any RelationalSession,
+                       progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> String { "" }
+
+    func dependencies(of target: RelationalDefinitionTarget, session: any RelationalSession) async throws -> RelationalDependencies { RelationalDependencies() }
+
+    // MARK: MySQL’s transfers, as MySQLDialect has them
+
+    func transferIdentityInsert(for table: RelationalObjectRef) -> (enable: [String], disable: [String]) {
+        MySQLDialect(server: server).transferIdentityInsert(for: table)
+    }
+
+    func transferTypeName(for guess: RelationalImportGuess) -> String { MySQLTransferTypes.name(for: guess) }
+    var transferFractionDigits: Int { 6 }
+    var transferBatchSeparator: String? { nil }
+    func transferIdentitySQL(for object: RelationalObjectRef) -> String? { MySQLTransferTypes.identitySQL(for: object, server: server) }
+
+    func load(_ rows: AsyncThrowingStream<[RelationalRow], any Error>, into table: RelationalObjectRef, columns: [RelationalColumnInfo],
+              on connection: any RelationalConnection) async throws -> Int {
+        try await MySQLBulkLoader(anyDialect: self).load(rows, into: table, columns: columns, on: connection)
+    }
+
+    func bulkLoadRefusal(for columns: [RelationalColumnInfo]) -> String? { MySQLBulkLoader.refusal(for: columns) }
+
+    func dump(_ job: RelationalDumpJob, session: any RelationalSession, stop: TransferStopSignal,
+              progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> TransferReport {
+        try await MySQLDumpJob(job).run(session: session, stop: stop, progress: progress)
+    }
+
+    func copy(_ copy: RelationalTableCopy, from source: any RelationalSession, to target: any RelationalSession, stop: TransferStopSignal,
+              progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> TransferReport {
+        var runner = MySQLTableCopyRunner(copy: copy, source: source, target: target, stop: stop, progress: progress)
+        return try await runner.run()
+    }
+
+    func continuation(before index: Int, of batches: [RelationalBatch], in script: String) -> String {
+        MySQLDelimiters.continuation(before: index, of: batches, in: script)
+    }
+}
+
+// MARK: Sessions and connections
+
+/// A MySQL connection with no server behind it: every run is answered by the session’s responder, transaction verbs
+/// change `transactionStatus` as a server’s would, warnings and notes reach the stream only while `fetchesWarnings` is
+/// on, and `LOAD DATA LOCAL INFILE '…'` asks the local file provider for its file (or for `requestedName` when a test
+/// sets one), keeping the bytes it sent before the responder answers.
+final class ScriptedMySQLTransferConnection: MySQLConnection, @unchecked Sendable {
+    // Unchecked: mutable state is only touched under `lock`.
+
+    /// Answers a run: the events the server sends. `loaded` is the file a LOAD DATA statement sent.
+    typealias Responder = @Sendable (_ sql: String, _ loaded: [UInt8]?, _ database: String) throws -> [RelationalEvent]
+
+    /// A LOAD DATA statement and the file sent for it.
+    struct Load: Hashable {
+        var statement: String
+        var name: String
+        var bytes: [UInt8]
+    }
+
+    let database: String
+    let connectionID: UInt32
+    private let respond: Responder
+    private let lock = NSLock()
+    private var status = RelationalTransactionStatus.idle
+    private var log: [String] = []
+    private var loads: [Load] = []
+    private var warnings = false
+    private var provider: (@Sendable (String) async throws -> AsyncThrowingStream<Data, any Error>)?
+    private var closed = false
+    /// The name the "server" asks for, instead of the statement’s.
+    var requestedName: String?
+    /// Refuses local files as a server with local_infile off does (3948), instead of asking for the file.
+    var refusesLocalFiles = false
+
+    init(database: String, connectionID: UInt32 = 7, respond: @escaping Responder) {
+        self.database = database
+        self.connectionID = connectionID
+        self.respond = respond
+    }
+
+    /// Every statement run, in order.
+    var sentSQL: [String] { lock.withLock { log } }
+    var sentLoads: [Load] { lock.withLock { loads } }
+    var isClosed: Bool { lock.withLock { closed } }
+
+    var transactionStatus: RelationalTransactionStatus { get async { lock.withLock { status } } }
+    var currentDatabase: String { get async { database } }
+    var serverStatus: MySQLServerStatus { get async { lock.withLock { status == .inTransaction ? [.inTransaction] : [.autocommit] } } }
+    var fetchesWarnings: Bool { get async { lock.withLock { warnings } } }
+    var hasLocalFileProvider: Bool { lock.withLock { provider != nil } }
+
+    func setFetchesWarnings(_ fetches: Bool) async {
+        lock.withLock { warnings = fetches }
+    }
+
+    func setLocalFileProvider(_ provider: (@Sendable (String) async throws -> AsyncThrowingStream<Data, any Error>)?) async {
+        lock.withLock { self.provider = provider }
+    }
+
+    func apply(_ options: MySQLSessionOptions) async throws {
+        lock.withLock { log += options.setStatements }
+    }
+
+    func reset() async throws {}
+    func ping() async throws {}
+
+    func run(_ sql: String, parameters: [RelationalParameter], options: RelationalExecuteOptions) -> AsyncThrowingStream<RelationalEvent, any Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    for event in try await self.answer(sql) { continuation.yield(event) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func answer(_ sql: String) async throws -> [RelationalEvent] {
+        let isClosed = lock.withLock { () -> Bool in
+            log.append(sql)
+            return closed
+        }
+        if isClosed { throw DatabaseError.connection(message: "The connection is closed.") }
+        let upper = sql.uppercased()
+        if upper == "BEGIN" || upper.hasPrefix("START TRANSACTION") {
+            lock.withLock { status = .inTransaction }
+            return [.transactionStatus(.inTransaction), .rowsAffected(0, summary: "0 rows affected")]
+        }
+        if upper == "COMMIT" || upper == "ROLLBACK" {
+            lock.withLock { status = .idle }
+            return [.transactionStatus(.idle), .rowsAffected(0, summary: "0 rows affected")]
+        }
+        if upper.hasPrefix("SAVEPOINT ") || upper.hasPrefix("RELEASE SAVEPOINT ") || upper.hasPrefix("ROLLBACK TO SAVEPOINT ") {
+            return [.rowsAffected(0, summary: "0 rows affected")]
+        }
+        var loaded: [UInt8]?
+        if upper.hasPrefix("LOAD DATA LOCAL INFILE '") {
+            if lock.withLock({ refusesLocalFiles }) {
+                return [.message(RelationalMessage(severity: .error, code: "42000", number: 3948,
+                                                   message: "Loading local data is disabled; this must be enabled on both the client and server sides"))]
+            }
+            let name = String(sql.dropFirst("LOAD DATA LOCAL INFILE '".count).prefix { $0 != "'" })
+            let asked = lock.withLock { requestedName } ?? name
+            guard let provider = lock.withLock({ provider }) else {
+                return [.message(RelationalMessage(severity: .error, code: "HY000", number: 2068, message: "No file for \(asked)."))]
+            }
+            var bytes: [UInt8] = []
+            do {
+                for try await chunk in try await provider(asked) { bytes += chunk }
+            } catch {
+                return [.message(RelationalMessage(severity: .error, code: "HY000", number: 2068,
+                                                   message: "PuggleDB didn’t send the file “\(asked)”: " + ((error as? LocalizedError)?.errorDescription ?? "")))]
+            }
+            lock.withLock { loads.append(Load(statement: sql, name: asked, bytes: bytes)) }
+            loaded = bytes
+        }
+        let events = try respond(sql, loaded, database)
+        let fetching = lock.withLock { warnings }
+        return events.compactMap { event in
+            if case .message(let message) = event, !message.isError, !fetching { return nil }
+            if case .transactionStatus(let newStatus) = event { lock.withLock { status = newStatus } }
+            return event
+        }
+    }
+
+    func cancel() async {}
+    func setMessageHandler(_ handler: (@Sendable (RelationalMessage) -> Void)?) async {}
+
+    func close() async {
+        lock.withLock { closed = true }
+    }
+}
+
+/// A MySQL session with no server behind it: every connection, pooled or dedicated, answers through one responder, and
+/// every run is recorded with the connection it went to.
+final class ScriptedMySQLTransferSession: MySQLSession, @unchecked Sendable {
+    // Unchecked: `made` is only touched under `lock`.
+    let kind: DatabaseKind
+    let dialect: any RelationalDialect
+    let profile: MySQLProfile
+    let server: MySQLServerInfo
+    let serverDescription: String
+    let serverVersion: String
+    let user = "admin"
+    let isReadOnly: Bool
+    let defaultDatabase: String
+    private let respond: ScriptedMySQLTransferConnection.Responder
+    private let lock = NSLock()
+    private var made: [(connection: ScriptedMySQLTransferConnection, isDedicated: Bool)] = []
+    /// What each new connection is set up with.
+    var prepare: @Sendable (ScriptedMySQLTransferConnection) -> Void = { _ in }
+
+    init(dialect: MySQLTransferTestDialect = MySQLTransferTestDialect(), isReadOnly: Bool = false, defaultDatabase: String = "shop",
+         respond: @escaping ScriptedMySQLTransferConnection.Responder) {
+        kind = dialect.kind
+        self.dialect = dialect
+        server = dialect.server ?? MySQLServerInfo(versionString: "8.0.42")
+        profile = MySQLProfile(name: "Test", kind: .auroraMySQL, host: "test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com")
+        serverDescription = server.serverDescription
+        serverVersion = server.versionString
+        self.isReadOnly = isReadOnly
+        self.defaultDatabase = defaultDatabase
+        self.respond = respond
+    }
+
+    var aurora: AuroraInstanceInfo? { get async { nil } }
+    func refreshAurora() async throws {}
+
+    /// The connections made, in order, with whether each was dedicated.
+    var connections: [(connection: ScriptedMySQLTransferConnection, isDedicated: Bool)] { lock.withLock { made } }
+    /// Every statement any connection ran, in the order the connections were made.
+    var sentSQL: [String] { connections.flatMap(\.connection.sentSQL) }
+    /// The dedicated connections’ statements.
+    var dedicatedSQL: [String] { connections.filter(\.isDedicated).flatMap(\.connection.sentSQL) }
+
+    func databases() async throws -> [RelationalDatabase] { [RelationalDatabase(name: "shop")] }
+
+    func withConnection<T: Sendable>(to database: String, _ body: @Sendable (any RelationalConnection) async throws -> T) async throws -> T {
+        try await body(make(database, isDedicated: false))
+    }
+
+    func openConnection(to database: String) async throws -> any RelationalConnection {
+        make(database, isDedicated: true)
+    }
+
+    func openConnection(database: String?) async throws -> any MySQLConnection {
+        make(database ?? defaultDatabase, isDedicated: true)
+    }
+
+    func disconnect() async {}
+
+    private func make(_ database: String, isDedicated: Bool) -> ScriptedMySQLTransferConnection {
+        let connection = ScriptedMySQLTransferConnection(database: database, respond: respond)
+        prepare(connection)
+        lock.withLock { made.append((connection, isDedicated)) }
+        return connection
+    }
+}
+
+// MARK: Building blocks
+
+/// Rows, results and files for the MySQL transfer tests.
+enum MySQLTransferTest {
+    static let orders = RelationalObjectRef(database: "shop", schema: "", name: "orders")
+
+    /// A column for the bulk load.
+    static func column(_ name: String, _ type: String, _ category: RelationalValueCategory, position: Int = 1, identity: Bool = false,
+                       computed: String? = nil) -> RelationalColumnInfo {
+        RelationalColumnInfo(name: name, position: position, type: RelationalColumnType(name: type, category: category), identity: identity ? .byDefault : .none,
+                             computedExpression: computed)
+    }
+
+    /// The answer to the bulk load’s question about the server.
+    static func facts(localInfile: Bool = true, maxPacket: Int = 64 << 20, sqlMode: String = "STRICT_TRANS_TABLES") -> [RelationalEvent] {
+        Scripted.resultSet(["@@GLOBAL.local_infile", "@@max_allowed_packet", "@@SESSION.sql_mode"], [[localInfile ? "1" : "0", String(maxPacket), sqlMode]])
+    }
+
+    /// An OK for a LOAD DATA that kept `rows`, with the server’s info.
+    static func loaded(_ rows: Int, warnings: [RelationalMessage] = []) -> [RelationalEvent] {
+        [.rowsAffected(rows, summary: "\(rows) rows affected (Records: \(rows), Deleted: 0, Skipped: 0, Warnings: \(warnings.count))")] + warnings.map { .message($0) }
+    }
+
+    static func warning(_ text: String, number: Int = 1265) -> RelationalMessage {
+        RelationalMessage(severity: .warning, code: String(number), number: number, message: text)
+    }
+
+    static func note(_ text: String, number: Int = 1265) -> RelationalMessage {
+        RelationalMessage(severity: .notice, code: String(number), number: number, message: text)
+    }
+
+    static func error(_ text: String, number: Int = 1062, state: String = "23000") -> RelationalMessage {
+        RelationalMessage(severity: .error, code: state, number: number, message: text)
+    }
+
+    /// Rows as a stream, a batch at a time.
+    static func stream(_ rows: [RelationalRow], batchSize: Int = 1000) -> AsyncThrowingStream<[RelationalRow], any Error> {
+        RelationalRowChannel.stream(of: rows, batchSize: batchSize)
+    }
+
+    /// The rows of a LOAD DATA file in the loader’s format: fields at tabs, rows at line feeds, escapes undone, `\N` as
+    /// NULL.
+    static func rows(ofLoadFile bytes: [UInt8]) -> [[String?]] {
+        var rows: [[String?]] = []
+        var row: [String?] = []
+        var field: [UInt8] = []
+        var raw: [UInt8] = []
+        var index = 0
+        func endField() {
+            row.append(raw == [UInt8(ascii: "\\"), UInt8(ascii: "N")] ? nil : String(decoding: field, as: UTF8.self))
+            field = []
+            raw = []
+        }
+        while index < bytes.count {
+            let byte = bytes[index]
+            if byte == UInt8(ascii: "\\"), index + 1 < bytes.count {
+                let next = bytes[index + 1]
+                raw += [byte, next]
+                switch next {
+                case UInt8(ascii: "t"): field.append(0x09)
+                case UInt8(ascii: "n"): field.append(0x0A)
+                case UInt8(ascii: "r"): field.append(0x0D)
+                case UInt8(ascii: "0"): field.append(0x00)
+                case UInt8(ascii: "Z"): field.append(0x1A)
+                case UInt8(ascii: "b"): field.append(0x08)
+                default: field.append(next)
+                }
+                index += 2
+                continue
+            }
+            if byte == 0x09 {
+                endField()
+            } else if byte == 0x0A {
+                endField()
+                rows.append(row)
+                row = []
+            } else {
+                field.append(byte)
+                raw.append(byte)
+            }
+            index += 1
+        }
+        return rows
+    }
+}
+
+/// Definitions a dump test hands its dump, by the object’s name (`shop.orders`).
+struct FixedDumpDefinitions: MySQLDumpDefinitions {
+    var statements: [String: [String]]
+
+    func statements(for object: MySQLDumpObject, keepsDefiner: Bool, session: any RelationalSession) async throws -> [String] {
+        guard let found = statements[object.displayName] else { throw TransferError("No definition for \(object.displayName).") }
+        return found
+    }
+}
