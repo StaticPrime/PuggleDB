@@ -1,0 +1,356 @@
+import Foundation
+import PuggleDBKit
+
+/// What MySQL adds to the shared console: scripts read one statement at a time with `DELIMITER` (`MySQLScript`), the
+/// server's errors, warnings and notes in MySQL's own words ("Error 1146 (42S02), Line 3"), read-only refusals
+/// (`MySQLStatementSafety`), `USE` for the database chooser, the session settings a console runs with (isolation level,
+/// safe updates, time limits, checks, `sql_mode`, time zone, and whether warnings are fetched after each statement),
+/// templates and snippets, Execute Procedure (`CALL` with user variables for OUT parameters) and Query Code
+/// (`MySQLQueryCode`).
+///
+/// MySQL has no script commands (`DELIMITER` always works), no batches (every statement is sent on its own), no syntax
+/// check without running, and no client statistics: those shared commands are hidden in MySQL windows
+/// (`mySQLConsoleUnusedCommands`).
+nonisolated extension MySQLDialect: RelationalConsoleSupport {
+    // MARK: Scripts
+
+    func readScript(_ script: String, range: NSRange?, options: RelationalConsoleScriptOptions) throws -> RelationalConsoleScript {
+        do {
+            let read = try MySQLScript(script, range: range, options: scriptOptions)
+            return RelationalConsoleScript(batches: read.statements.map(MySQLConsoleScripts.batch), notes: [])
+        } catch {
+            throw MySQLConsoleScripts.consoleError(error)
+        }
+    }
+
+    func readBatch(at location: Int, in script: String, options: RelationalConsoleScriptOptions) throws -> RelationalConsoleScript? {
+        let read: MySQLScript
+        do {
+            read = try MySQLScript(script, options: scriptOptions)
+        } catch {
+            throw MySQLConsoleScripts.consoleError(error)
+        }
+        guard let statement = read.statement(at: location, in: script) else { return nil }
+        return RelationalConsoleScript(batches: [MySQLConsoleScripts.batch(statement)], notes: [])
+    }
+
+    /// `DELIMITER` always works, so there's nothing to turn on.
+    var scriptCommandsName: String? { nil }
+
+    func batchesAroundRun(options: [RelationalSessionOption], checkingSyntax: Bool) -> (before: [String], after: [String]) { ([], []) }
+
+    func mustRunOutsideTransaction(_ batch: String) -> Bool {
+        MySQLConsoleScripts.mustRunOutsideTransaction(batch, dialect: self)
+    }
+
+    func readOnlyRefusal(forBatch batch: String) -> (message: String, range: NSRange)? {
+        MySQLStatementSafety.check(batch, sqlMode: server?.sqlMode ?? "").map { ($0.message, $0.range) }
+    }
+
+    // MARK: Messages
+
+    func describe(_ message: RelationalMessage, place: RelationalConsoleMessagePlace) -> (header: String?, text: String)? {
+        MySQLConsoleMessages.describe(message, place: place)
+    }
+
+    // MARK: The connection
+
+    func processID(of connection: any RelationalConnection) -> Int? {
+        (connection as? any MySQLConnection).map { Int($0.connectionID) }
+    }
+
+    func useDatabaseStatement(_ database: String, server: (any RelationalSession)?) -> String? {
+        "USE " + quoteIdentifier(database)
+    }
+
+    /// MySQL has no schemas inside a database: names are looked for in the database itself (the catalog's one schema,
+    /// named "").
+    func defaultSchemas(on connection: any RelationalConnection) async -> [String] { [""] }
+
+    func clientCounters(of connection: any RelationalConnection) async -> RelationalClientCounters? { nil }
+
+    /// MySQL's result columns say where they come from themselves (`RelationalColumn.origin`), so there's nothing more
+    /// to ask.
+    func columnOrigins(ofFirstResultOf batch: String, on connection: any RelationalConnection) async -> [RelationalColumnOrigin?]? { nil }
+
+    // MARK: Session options
+
+    func applySessionOptions(_ options: [RelationalSessionOption], on connection: any RelationalConnection) async throws {
+        let session = MySQLConsoleOptions.sessionOptions(from: options)
+        if let connection = connection as? any MySQLConnection {
+            try await connection.apply(session)
+            await connection.setFetchesWarnings(MySQLConsoleOptions.fetchesWarnings(in: options))
+        } else {
+            for statement in session.setStatements { _ = try await connection.execute(statement) }
+        }
+    }
+
+    func sessionOptionsInEffect(on connection: any RelationalConnection) async throws -> [String: RelationalSessionOption.Value] {
+        let result = try await connection.query(MySQLConsoleOptions.inEffectSQL)
+        var found = result.rows.first.map { MySQLConsoleOptions.inEffect(columns: result.columns.map(\.name), row: $0) } ?? [:]
+        if let connection = connection as? any MySQLConnection {
+            found[MySQLConsoleOptions.warnings] = .flag(await connection.fetchesWarnings)
+        }
+        return found
+    }
+
+    // MARK: Editing help
+
+    /// MySQL's functions aren't described one by one, so there's no Parameter Info.
+    func signatureHelp(in text: String, cursor: Int, catalog: RelationalCompletionCatalog) -> RelationalSignatureHelp? { nil }
+
+    /// Template parameters are written `<name, type, default>`, as the catalog's scripts and every SQL kind's templates
+    /// write them (the syntax is read by the same reader as SQL Server's).
+    func templateParameters(in text: String) -> [RelationalTemplateParameter] {
+        SQLServerTemplates.parameters(in: text).map {
+            RelationalTemplateParameter(name: $0.name, type: $0.type, defaultValue: $0.defaultValue, count: $0.ranges.count)
+        }
+    }
+
+    func fillingTemplate(_ text: String, values: [String: String]) -> String {
+        SQLServerTemplates.replacingParameters(in: text, values: values)
+    }
+
+    func templates(for session: (any RelationalSession)?) -> [RelationalConsoleTemplate] {
+        let server = (session as? any MySQLSession)?.server ?? self.server
+        return MySQLConsoleTemplates.builtIn(server: server).map {
+            RelationalConsoleTemplate(id: $0.id, title: $0.title, folder: $0.folder, summary: $0.summary, text: $0.text)
+        }
+    }
+
+    var snippets: [RelationalConsoleSnippet] {
+        MySQLConsoleSnippets.builtIn.map {
+            RelationalConsoleSnippet(id: $0.id, title: $0.title, folder: $0.folder, shortcut: $0.shortcut, summary: $0.summary,
+                                     surroundsSelection: $0.surroundsSelection)
+        }
+    }
+
+    func expand(_ snippet: RelationalConsoleSnippet, selection: String, indentation: String) -> RelationalSnippetExpansion {
+        guard let found = MySQLConsoleSnippets.builtIn.first(where: { $0.id == snippet.id }) else {
+            return RelationalSnippetExpansion(text: "", placeholders: [], finalRange: NSRange(location: 0, length: 0))
+        }
+        return MySQLConsoleSnippets.expand(found.body, selection: selection, indentation: indentation)
+    }
+
+    // MARK: Procedures
+
+    func procedureParameters(of routine: RelationalRoutine, session: any RelationalSession) async throws -> [RelationalProcedureParameter] {
+        try await MySQLCatalogReader(server: server).parameters(of: routine, session: session).filter { !$0.isReturnValue }.map { parameter in
+            RelationalProcedureParameter(name: parameter.name ?? "p\(parameter.position)", typeName: parameter.type, isOutput: parameter.isOutput,
+                                         acceptsEmptyValue: MySQLConsoleScripts.acceptsEmptyValue(parameter.type))
+        }
+    }
+
+    /// `CALL` with the values written for their types; OUT and INOUT parameters go through user variables, set first
+    /// and selected after the call (MySQL ignores what an OUT parameter is given).
+    func executeScript(for routine: RelationalRoutine, parameters: [RelationalProcedureParameter], arguments: [String: RelationalProcedureArgument]) -> String {
+        let kitParameters = parameters.enumerated().map { index, parameter in
+            MySQLRoutineParameter(position: index + 1, mode: parameter.isOutput ? "INOUT" : "IN", name: parameter.name, type: parameter.typeName)
+        }
+        var values: [String: String?] = [:]
+        for parameter in parameters {
+            if case .value(let text) = arguments[parameter.name] { values[parameter.name] = .some(text) } else { values[parameter.name] = .some(nil) }
+        }
+        let info = MySQLRoutineInfo(routine: routine, parameters: kitParameters)
+        return MySQLScripting.callStatements(info, values: values, server: server).map { $0 + ";" }.joined(separator: "\n")
+    }
+
+    // MARK: The library and Query Code
+
+    func queryBody(_ text: String) -> QueryBody { .mySQL(text) }
+
+    var queryBodyKind: QueryBody.Kind { .mySQL }
+
+    func scriptText(of body: QueryBody) -> String? {
+        if case .mySQL(let sql) = body { sql } else { nil }
+    }
+
+    var queryCodeLanguages: [RelationalCodeLanguage] {
+        MySQLQueryCode.Language.allCases.map { RelationalCodeLanguage(id: $0.rawValue, title: $0.displayName) }
+    }
+
+    func queryCode(sql: String, parameters: [RelationalParameter], connection: SavedConnection, database: String, language: String) -> String? {
+        guard let profile = connection.mySQL, let language = MySQLQueryCode.Language(rawValue: language) else { return nil }
+        return MySQLQueryCode.generate(sql: sql, parameters: parameters, profile: profile, database: database, language: language)
+    }
+}
+
+// MARK: - Scripts
+
+/// Reads console scripts with `MySQLScript`: one batch per statement, its delimiter left off, and its errors as the
+/// console's.
+nonisolated enum MySQLConsoleScripts {
+    /// A statement as the console's batch: sent once, its lines the script's own.
+    static func batch(_ statement: MySQLScriptStatement) -> RelationalConsoleBatch {
+        let lineCount = statement.text.reduce(1) { $1 == "\n" || $1 == "\r\n" ? $0 + 1 : $0 }
+        let lines = (0..<lineCount).map { RelationalConsoleLineOrigin(file: nil, line: statement.startLine + $0, scriptLine: statement.startLine + $0) }
+        return RelationalConsoleBatch(text: statement.text, range: statement.range, startLine: statement.startLine, repeatCount: 1, stopsOnError: false,
+                                      lines: lines)
+    }
+
+    /// The Kit's error (a client command PuggleDB doesn't run, a DELIMITER without a delimiter) as the console's.
+    static func consoleError(_ error: any Error) -> RelationalConsoleScriptError {
+        guard let error = error as? MySQLScriptError else {
+            return RelationalConsoleScriptError(message: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription,
+                                                range: NSRange(location: 0, length: 0), line: 1)
+        }
+        return RelationalConsoleScriptError(message: error.message, range: error.range, line: error.line)
+    }
+
+    /// Statements MySQL commits around by itself (structure changes, accounts, locking tables, the maintenance
+    /// statements) and those that begin or end a transaction: a manual commit's START TRANSACTION doesn't go before
+    /// them, since it would be committed at once. Temporary tables don't commit.
+    static func mustRunOutsideTransaction(_ batch: String, dialect: MySQLDialect) -> Bool {
+        let text = batch as NSString
+        let leading = Array(dialect.tokens(in: batch).lazy.filter { $0.kind != .comment }.prefix(3).map { text.substring(with: $0.range).uppercased() })
+        guard let first = leading.first else { return false }
+        let second = leading.count > 1 ? leading[1] : ""
+        switch first {
+        case "CREATE", "DROP":
+            return second != "TEMPORARY"
+        case "ALTER", "RENAME", "TRUNCATE", "GRANT", "REVOKE", "LOCK", "UNLOCK", "START", "BEGIN", "COMMIT", "ANALYZE", "OPTIMIZE", "REPAIR", "FLUSH",
+             "RESET", "INSTALL", "UNINSTALL", "XA", "CACHE":
+            return true
+        case "ROLLBACK":
+            return !leading.contains("TO")
+        case "CHECK":
+            return second == "TABLE"
+        case "LOAD":
+            return second == "INDEX"
+        case "SET":
+            return second == "PASSWORD" || second == "AUTOCOMMIT" || second == "DEFAULT"
+        default:
+            return false
+        }
+    }
+
+    /// Types whose empty value isn't one: MySQL would refuse '' for a number or a date in strict mode, or store 0.
+    private static let typesNeedingValues: Set<String> = [
+        "tinyint", "smallint", "mediumint", "int", "integer", "bigint", "decimal", "numeric", "float", "double", "real", "bit", "bool", "boolean",
+        "date", "datetime", "timestamp", "time", "year", "json", "geometry", "point", "linestring", "polygon", "multipoint", "multilinestring",
+        "multipolygon", "geometrycollection", "geomcollection",
+    ]
+
+    /// Whether an empty value is a value of the type: true for text and binary, false for numbers, dates, JSON and
+    /// spatial values.
+    static func acceptsEmptyValue(_ typeName: String) -> Bool {
+        let base = typeName.lowercased().prefix { $0.isLetter }
+        return !typesNeedingValues.contains(String(base))
+    }
+}
+
+// MARK: - Messages
+
+/// MySQL's messages as the console shows them: errors, warnings and notes with their number (and an error's SQLSTATE)
+/// and the script's line of the statement; the client's own notes as their text.
+nonisolated enum MySQLConsoleMessages {
+    static func describe(_ message: RelationalMessage, place: RelationalConsoleMessagePlace) -> (header: String?, text: String)? {
+        guard let number = message.number else { return (nil, message.message) }
+        let kind = switch message.severity {
+        case .error: "Error"
+        case .warning: "Warning"
+        default: "Note"
+        }
+        var header = "\(kind) \(number)"
+        if message.isError, !message.code.isEmpty, message.code != String(number) { header += " (\(message.code))" }
+        let line = statementLine(of: message).map { place.batchStartLine + $0 - 1 } ?? place.scriptLine ?? place.batchStartLine
+        header += ", Line \(line)"
+        return (header, message.message)
+    }
+
+    /// The line a syntax error points at in its statement ("… near 'FRM t' at line 2"), from 1.
+    static func statementLine(of message: RelationalMessage) -> Int? {
+        guard message.number == 1064, let range = message.message.range(of: " at line ", options: .backwards) else { return nil }
+        let digits = message.message[range.upperBound...].prefix { $0.isNumber }
+        return Int(digits).flatMap { $0 > 0 ? $0 : nil }
+    }
+}
+
+// MARK: - Session options
+
+/// MySQL's session settings as the shared console keeps them, both ways, and what's in effect on a session. A setting
+/// left to the server (no isolation level, no time limit, no `sql_mode` or time zone of the console's own) isn't in the
+/// list, so it's never sent.
+nonisolated enum MySQLConsoleOptions {
+    static let warnings = "SHOW WARNINGS"
+    static let isolationLevel = "TRANSACTION ISOLATION LEVEL"
+    static let safeUpdates = "sql_safe_updates"
+    static let maxExecutionTime = "max_execution_time"
+    static let foreignKeyChecks = "foreign_key_checks"
+    static let uniqueChecks = "unique_checks"
+    static let sqlMode = "sql_mode"
+    static let timeZone = "time_zone"
+
+    /// What a console's own connection reads to show the settings in effect.
+    static let inEffectSQL = """
+        SELECT @@SESSION.transaction_isolation AS transaction_isolation, @@SESSION.sql_safe_updates AS sql_safe_updates, \
+        @@SESSION.max_execution_time AS max_execution_time, @@SESSION.foreign_key_checks AS foreign_key_checks, \
+        @@SESSION.unique_checks AS unique_checks, @@SESSION.sql_mode AS sql_mode, @@SESSION.time_zone AS time_zone
+        """
+
+    /// The settings as the console keeps them.
+    static func options(from session: MySQLSessionOptions, fetchesWarnings: Bool) -> [RelationalSessionOption] {
+        var options = [RelationalSessionOption(id: warnings, value: .flag(fetchesWarnings))]
+        if let level = session.isolationLevel { options.append(RelationalSessionOption(id: isolationLevel, value: .choice(level.rawValue))) }
+        options.append(RelationalSessionOption(id: safeUpdates, value: .flag(session.sqlSafeUpdates)))
+        if let limit = session.maxExecutionTimeMs { options.append(RelationalSessionOption(id: maxExecutionTime, value: .number(limit))) }
+        options.append(RelationalSessionOption(id: foreignKeyChecks, value: .flag(session.foreignKeyChecks)))
+        options.append(RelationalSessionOption(id: uniqueChecks, value: .flag(session.uniqueChecks)))
+        if let mode = session.sqlMode { options.append(RelationalSessionOption(id: sqlMode, value: .choice(mode))) }
+        if let zone = session.timeZone { options.append(RelationalSessionOption(id: timeZone, value: .choice(zone))) }
+        return options
+    }
+
+    static func sessionOptions(from options: [RelationalSessionOption]) -> MySQLSessionOptions {
+        var session = MySQLSessionOptions()
+        for option in options {
+            switch (option.id, option.value) {
+            case (isolationLevel, .choice(let name)): session.isolationLevel = MySQLIsolationLevel(rawValue: name)
+            case (safeUpdates, .flag(let on)): session.sqlSafeUpdates = on
+            case (maxExecutionTime, .number(let limit)): session.maxExecutionTimeMs = limit
+            case (foreignKeyChecks, .flag(let on)): session.foreignKeyChecks = on
+            case (uniqueChecks, .flag(let on)): session.uniqueChecks = on
+            case (sqlMode, .choice(let mode)): session.sqlMode = mode
+            case (timeZone, .choice(let zone)): session.timeZone = zone
+            default: break
+            }
+        }
+        return session
+    }
+
+    /// Whether the console fetches the server's warnings after each statement (on unless the options say otherwise).
+    static func fetchesWarnings(in options: [RelationalSessionOption]) -> Bool {
+        guard let option = options.first(where: { $0.id == warnings }), case .flag(let on) = option.value else { return true }
+        return on
+    }
+
+    /// A console's settings with what its session has in effect wherever the server says (a script's own SET statements
+    /// included).
+    static func merged(_ options: [RelationalSessionOption], inEffect: [String: RelationalSessionOption.Value]) -> (MySQLSessionOptions, Bool) {
+        var byID = Dictionary(options.map { ($0.id, $0.value) }, uniquingKeysWith: { _, last in last })
+        for (id, value) in inEffect { byID[id] = value }
+        let merged = byID.map { RelationalSessionOption(id: $0.key, value: $0.value) }
+        return (sessionOptions(from: merged), fetchesWarnings(in: merged))
+    }
+
+    /// The settings in effect from `inEffectSQL`'s row.
+    static func inEffect(columns: [String], row: RelationalRow) -> [String: RelationalSessionOption.Value] {
+        func value(_ name: String) -> String? {
+            columns.firstIndex(of: name).flatMap { row.indices.contains($0) ? row[$0] : nil }
+        }
+        func flag(_ name: String) -> RelationalSessionOption.Value? {
+            value(name).map { .flag($0 == "1" || $0.uppercased() == "ON") }
+        }
+        var found: [String: RelationalSessionOption.Value] = [:]
+        if let level = value("transaction_isolation") {
+            found[isolationLevel] = .choice(level.replacingOccurrences(of: "-", with: " ").uppercased())
+        }
+        found[safeUpdates] = flag("sql_safe_updates")
+        if let limit = value("max_execution_time").flatMap({ Int($0) }) { found[maxExecutionTime] = .number(limit) }
+        found[foreignKeyChecks] = flag("foreign_key_checks")
+        found[uniqueChecks] = flag("unique_checks")
+        if let mode = value("sql_mode") { found[sqlMode] = .choice(mode) }
+        if let zone = value("time_zone") { found[timeZone] = .choice(zone) }
+        return found
+    }
+}
