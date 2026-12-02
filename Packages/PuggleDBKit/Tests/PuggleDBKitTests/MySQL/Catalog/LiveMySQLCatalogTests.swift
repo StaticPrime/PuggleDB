@@ -201,7 +201,8 @@ struct LiveMySQLCatalogTests {
             let users = try await tree.children(of: roots[1], session: session)
             #expect(users.contains { $0.title == "admin@%" })
             let roles = try await tree.children(of: roots[2], session: session)
-            #expect(roles.first { $0.title == "rds_superuser_role@%" }?.badges.contains(RelationalExplorerBadge("Reserved")) == true)
+            #expect(roles.contains { $0.title == "rds_superuser_role@%" && $0.target == .other(kind: "role", database: nil, schema: nil,
+                                                                                            name: "`rds_superuser_role`@`%`", parent: nil) })
 
             let found = try await tree.search("kid", session: session, limit: 50)
             let table = try #require(found.first { $0.kind == "table" && $0.title == "kid" && $0.database == database })
@@ -313,7 +314,7 @@ struct LiveMySQLCatalogTests {
                 #expect(usedBy == [.object(RelationalObjectRef(database: database, schema: "", name: "v_fn"), .view)])
             }
             let account = try await MySQLCatalogReader(server: session.server).definition(
-                of: .other(kind: "user", database: nil, schema: nil, name: "'admin'@'%'", parent: nil), session: session)
+                of: .other(kind: "user", database: nil, schema: nil, name: "`admin`@`%`", parent: nil), session: session)
             #expect(account.hasPrefix("CREATE USER `admin`@`%` IDENTIFIED WITH ") && account.contains("BY '<password, text,>'"))
         }
     }

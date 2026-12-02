@@ -34,14 +34,13 @@ enum MySQLCatalogTypeNames {
         }
     }
 
-    /// A column’s type as PuggleDB shares it: its name as MySQL writes it (with ` SRID n` after a spatial type that has
-    /// one), its category, and an ENUM’s labels.
-    static func columnType(_ columnType: String, srid: UInt32? = nil) -> RelationalColumnType {
-        let base = baseType(columnType)
-        let category = category(ofBase: base)
-        var name = columnType
-        if let srid, category == .spatial, !columnType.lowercased().contains(" srid ") { name += " SRID \(srid)" }
-        return RelationalColumnType(name: name, category: category, enumLabels: base == "enum" ? labels(in: columnType) : nil)
+    /// A column’s type as PuggleDB shares it, read by the values layer so a table’s columns and a result’s agree (the
+    /// same names, categories and `nativeID`, with an ENUM’s labels), and with ` SRID n` after a spatial type that has
+    /// one, so the column’s whole definition travels with it.
+    static func columnType(_ columnType: String, collation: String? = nil, srid: UInt32? = nil) -> RelationalColumnType {
+        var type = MySQLValueCodec.columnType(forTypeName: columnType, collation: collation)
+        if let srid, type.category == .spatial, !type.name.lowercased().contains(" srid ") { type.name += " SRID \(srid)" }
+        return type
     }
 
     /// The labels an ENUM or SET type lists: `enum('new','it''s done')` → ["new", "it's done"].
@@ -105,7 +104,7 @@ enum MySQLCatalogColumns {
         let extra = row.optional("extra") ?? ""
         let lowerExtra = extra.lowercased()
         let srid = row.optional("srs_id").flatMap { UInt32($0) }
-        let type = MySQLCatalogTypeNames.columnType(columnType, srid: srid)
+        let type = MySQLCatalogTypeNames.columnType(columnType, collation: row.optional("collation", emptyIsNil: true), srid: srid)
         let isNullable = row.bool("is_nullable")
         let generation: MySQLColumnFacts.Generation? = lowerExtra.contains("stored generated") ? .stored
             : lowerExtra.contains("virtual generated") ? .virtual : nil

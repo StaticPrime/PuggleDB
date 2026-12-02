@@ -28,10 +28,32 @@ extension MySQLExplorerTree {
 
     // MARK: Accounts
 
-    /// The server’s users or roles from the `mysql` system schema (a role is a locked account with an expired, empty
-    /// password, or one granted to someone), each named `'user'@'host'` in its target. MySQL’s own accounts
-    /// (`mysql.sys`…) show only with system databases; Aurora’s reserved ones are badged.
+    /// The server’s users or roles, from the admin layer’s `MySQLAccounts` (each named `` `user`@`host` `` in its
+    /// target, as the admin screens name it): MySQL’s own accounts show only with system databases, reserved ones are
+    /// badged, locked users dimmed. A session that isn’t a MySQL session reads the `mysql` system schema itself.
     func accounts(under node: RelationalExplorerNode, roles: Bool, _ context: MySQLExplorerContext) async throws -> [RelationalExplorerNode] {
+        guard let mySQL = context.session as? any MySQLSession else { return try await accountRows(under: node, roles: roles, context) }
+        let accounts = try await listing(roles ? "the roles" : "the users") {
+            try await roles ? MySQLAccounts.roles(session: mySQL) : MySQLAccounts.users(session: mySQL)
+        }
+        return accounts.compactMap { account in
+            if account.reservation == .mysql, !context.showsSystem { return nil }
+            var badges: [RelationalExplorerBadge] = []
+            if account.isReserved { badges.append(RelationalExplorerBadge("Reserved")) }
+            if account.usesIAM { badges.append(RelationalExplorerBadge("IAM", style: .info)) }
+            if account.isLocked, !account.isRole { badges.append(RelationalExplorerBadge("Locked", style: .warning)) }
+            let kind: MySQLExplorerKind = account.isRole ? .role : .user
+            let name = account.name
+            return MySQLExplorerNodes.item(kind, [name.user, name.host], under: node, title: name.description,
+                                           detail: account.isRole ? nil : account.plugin.displayName, badges: badges,
+                                           isDimmed: account.isLocked && !account.isRole, database: nil,
+                                           target: .other(kind: kind.rawValue, database: nil, schema: nil, name: name.sqlName, parent: nil),
+                                           values: ["user": name.user, "host": name.host, "account": name.sqlName])
+        }
+    }
+
+    /// The users or roles read from the `mysql` system schema, for a session that isn’t a MySQL session.
+    func accountRows(under node: RelationalExplorerNode, roles: Bool, _ context: MySQLExplorerContext) async throws -> [RelationalExplorerNode] {
         let rows = try await listing(roles ? "the roles" : "the users") {
             try await context.session.query(MySQLCatalogSQL.accounts, in: "").mySQLCatalogRows
         }
@@ -40,16 +62,14 @@ extension MySQLExplorerTree {
             let isRole = Self.isRole(row)
             guard isRole == roles else { return nil }
             if Self.isMySQLAccount(user), !context.showsSystem { return nil }
-            var badges: [RelationalExplorerBadge] = []
-            if Self.isAuroraReserved(user) { badges.append(RelationalExplorerBadge("Reserved")) }
             let isLocked = (row.optional("account_locked") ?? "N").uppercased() == "Y"
-            if isLocked, !isRole { badges.append(RelationalExplorerBadge("Locked", style: .warning)) }
-            let account = MySQLCatalogText.account(user: user, host: host)
+            let account = MySQLCatalogText.quote(user) + "@" + MySQLCatalogText.quote(host)
             let kind: MySQLExplorerKind = isRole ? .role : .user
-            return MySQLExplorerNodes.item(kind, [user, host], under: node, title: user + "@" + host,
-                                           detail: isRole ? nil : row.optional("plugin"), badges: badges, isDimmed: isLocked && !isRole, database: nil,
+            return MySQLExplorerNodes.item(kind, [user, host], under: node, title: user + "@" + host, detail: isRole ? nil : row.optional("plugin"),
+                                           badges: isLocked && !isRole ? [RelationalExplorerBadge("Locked", style: .warning)] : [],
+                                           isDimmed: isLocked && !isRole, database: nil,
                                            target: .other(kind: kind.rawValue, database: nil, schema: nil, name: account, parent: nil),
-                                           values: ["user": user, "host": host, "account": account, "plugin": row.optional("plugin") ?? ""])
+                                           values: ["user": user, "host": host, "account": account])
         }
     }
 
@@ -65,15 +85,6 @@ extension MySQLExplorerTree {
     /// MySQL’s own accounts: `mysql.sys`, `mysql.session`, `mysql.infoschema`.
     static func isMySQLAccount(_ user: String) -> Bool {
         user.hasPrefix("mysql.")
-    }
-
-    /// The accounts and roles Aurora keeps for itself, which can’t be changed.
-    static let auroraReserved: Set<String> = ["rdsadmin", "rdsproxyadmin", "rdsrepladmin", "rdsrepladmin_priv_checks_user", "rds_superuser_role",
-                                              "AWS_COMPREHEND_ACCESS", "AWS_LAMBDA_ACCESS", "AWS_LOAD_S3_ACCESS", "AWS_SAGEMAKER_ACCESS",
-                                              "AWS_SELECT_S3_ACCESS", "AWS_BEDROCK_ACCESS"]
-
-    static func isAuroraReserved(_ user: String) -> Bool {
-        auroraReserved.contains(user)
     }
 
     // MARK: The Aurora cluster
