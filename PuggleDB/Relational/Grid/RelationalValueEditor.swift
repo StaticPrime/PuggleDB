@@ -346,9 +346,11 @@ private struct RelationalValueChoices: View {
 }
 
 extension RelationalColumnType {
-    /// The labels a value is picked from: an ENUM's (`enumLabels`), or a SET's members; nil for other types.
+    /// The labels a value is picked from: a MySQL ENUM's (`enumLabels`), or a SET's members; nil for other types. Only
+    /// MySQL's, whose type names spell their labels out (`enum('toys','treats')`): other kinds' enum types keep editing in
+    /// their cells as before.
     var choiceLabels: [String]? {
-        if category == .enumeration, let labels = enumLabels, !labels.isEmpty { return labels }
+        if category == .enumeration, name.lowercased().hasPrefix("enum("), let labels = enumLabels, !labels.isEmpty { return labels }
         return setMembers
     }
 

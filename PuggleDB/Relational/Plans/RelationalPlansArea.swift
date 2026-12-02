@@ -162,11 +162,13 @@ final class RelationalPlansArea: RelationalAreaState {
     }
 
     /// Whether a result set (by its columns, as they arrive) is a plan rather than rows: the console leaves it out of
-    /// its results and hands it over in `runFinished`. Only while the console includes its actual plan or watches live
-    /// statistics, which `runFinished` shows: a plan a statement returns otherwise (MySQL's own EXPLAIN, a SHOWPLAN the
-    /// script turned on itself) stays in the results, where its cell's Open Plan opens it.
+    /// its results and hands it over in `runFinished`. In a MySQL window only while the console includes its actual plan
+    /// or watches live statistics, which `runFinished` shows: a plan an EXPLAIN returns otherwise stays in the results,
+    /// where its cell's Open Plan opens it. Other kinds take every plan result, as before.
     func isPlanResult(_ columns: [RelationalColumn], for console: RelationalConsoleModel) -> Bool {
-        guard includesActualPlan(console) || includesLiveStatistics(console) else { return false }
+        if console.connection.dialect?.kind.windowKind == .mySQL, !(includesActualPlan(console) || includesLiveStatistics(console)) {
+            return false
+        }
         return console.connection.planSupport?.isPlanColumns(columns) ?? false
     }
 
