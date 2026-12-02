@@ -317,13 +317,18 @@ extension SelfTest {
     }
 
     /// Pasted `mysql://` links and Amazon RDS endpoints go to Amazon Aurora MySQL's editor (MySQL's own tile is still to
-    /// come), and the other kinds' strings still go to theirs.
+    /// come), once Aurora can be chosen; until then the clipboard never offers to make one. The other kinds' strings
+    /// still go to theirs.
     private static func checkMySQLLinks() {
-        let strings: [(String, DatabaseKind?)] = [
-            ("mysql://admin@puggledb-test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com:3306/pugshop", .auroraMySQL),
-            ("jdbc:mysql://db.pugshop.example:3306/pugshop", .auroraMySQL),
-            ("puggledb-test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com", .auroraMySQL),
-            ("puggledb-test-instance-1.c0ffee123abc.eu-west-1.rds.amazonaws.com:3306", .auroraMySQL),
+        let auroraStrings = ["mysql://admin@puggledb-test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com:3306/pugshop",
+                             "jdbc:mysql://db.pugshop.example:3306/pugshop", "puggledb-test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com",
+                             "puggledb-test-instance-1.c0ffee123abc.eu-west-1.rds.amazonaws.com:3306"]
+        check("mysql window: mysql:// links and Amazon RDS endpoints are Aurora’s to paste",
+              auroraStrings.allSatisfy(MySQLConnectionDraft.looksLikeConnectionString)
+                  && !["redis://cache.pugshop.example:6379/0", "Server=db.pugshop.example;Database=pugshop", "db.pugshop.example"]
+                    .contains(where: MySQLConnectionDraft.looksLikeConnectionString))
+        let aurora: DatabaseKind? = DatabaseKind.auroraMySQL.isSupported ? .auroraMySQL : nil
+        let strings: [(String, DatabaseKind?)] = auroraStrings.map { ($0, aurora) } + [
             ("sqlserver://pug@db.pugshop.example:1433/pugshop", .sqlServer),
             ("Server=tcp:db.pugshop.example,1433;Database=pugshop;User Id=pug;Encrypt=True", .sqlServer),
             ("host=db.pugshop.example dbname=pugshop", .postgreSQL), ("redis://cache.pugshop.example:6379/0", .redis),
@@ -333,8 +338,8 @@ extension SelfTest {
         // Another kind's RDS instance, by its port, isn't Aurora MySQL's.
         let claimed = ["pugshop.c0ffee123abc.us-east-1.rds.amazonaws.com:5432", "pugshop.c0ffee123abc.us-east-1.rds.amazonaws.com:1433", "db.pugshop.example"]
             .filter { ConnectionManagerState.kind(ofConnectionString: $0) == .auroraMySQL }
-        check("mysql window: mysql:// links and Amazon RDS endpoints are told from the other kinds’ strings", wrong.isEmpty && claimed.isEmpty,
-              (wrong + claimed).joined(separator: " | "))
+        check("mysql window: the clipboard offers Aurora’s strings only once Aurora can be chosen, and tells them from the other kinds’",
+              wrong.isEmpty && claimed.isEmpty, (wrong + claimed).joined(separator: " | "))
         let parts = MySQLConnectionDraft.hostAndPort("puggledb.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com:3307")
         check("mysql window: an endpoint with its port splits in two, and an IPv6 address keeps its colons",
               parts.host == "puggledb.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com" && parts.port == "3307"
@@ -366,6 +371,15 @@ extension SelfTest {
         check("mysql window: a pasted Aurora endpoint fills in the host, the port and the region",
               pasted?.draft.profile.host == "puggledb-test.cluster-c0ffee123abc.us-west-2.rds.amazonaws.com" && pasted?.draft.port == "3307"
                   && pasted?.draft.profile.aws?.region == "us-west-2" && pasted?.draft.profile.name.isEmpty == false)
+        state?.choosePasteOrManual(.auroraMySQL)
+        state?.pastedString = "mysql://admin@db.pugshop.example:3307/pugshop"
+        state?.continueFromPaste(.auroraMySQL)
+        var linked: MySQLConnectionEditorState?
+        if case .mySQLEditor(let editor)? = state?.page { linked = editor }
+        check("mysql window: a pasted mysql:// link opens the Aurora editor, read when PuggleDB can read MySQL connection strings",
+              MySQLKitLayers.hasConnectionStrings ? linked?.draft.profile.host == "db.pugshop.example" && linked?.draft.port == "3307"
+                  : linked?.problem?.contains("can’t read mysql:// links") == true && linked?.draft.profile.host.isEmpty == true,
+              linked?.problem ?? linked?.draft.profile.host ?? "no editor")
         state?.choosePasteOrManual(.auroraMySQL)
         state?.pastedString = "redis://cache.pugshop.example:6379/0"
         state?.continueFromPaste(.auroraMySQL)

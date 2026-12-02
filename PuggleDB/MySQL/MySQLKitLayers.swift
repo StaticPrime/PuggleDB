@@ -8,6 +8,10 @@ enum MySQLKitLayers {
     /// The catalog: `MySQLExplorerTree`, `MySQLCatalogReader`, structure changes and scripts. Until it's in place, the
     /// explorer lists the databases alone (`MySQLDatabaseListTree`), and nothing reads their objects.
     static let hasCatalog = false
+
+    /// MySQL's connection strings (`MySQLConnectionString`): until they're in place, a pasted `mysql://` link isn't read
+    /// (the editor opens blank, saying so), and the editor's Connection String… is off.
+    static let hasConnectionStrings = false
 }
 
 /// A MySQL window's explorer tree while the Kit's own (`MySQLExplorerTree`) isn't in place (`MySQLKitLayers.hasCatalog`):

@@ -196,6 +196,11 @@ final class ConnectionManagerState {
         if MySQLConnectionDraft.isRDSHost(trimmed) {
             return .mySQLEditor(MySQLConnectionEditorState(app: app, draft: MySQLConnectionDraft(host: trimmed, library: library), isNew: true))
         }
+        guard MySQLKitLayers.hasConnectionStrings else {
+            let editor = MySQLConnectionEditorState(app: app, draft: MySQLConnectionDraft(), isNew: true)
+            editor.problem = "This version of PuggleDB can’t read mysql:// links. Type the settings, or paste the endpoint’s host name in the Host field."
+            return .mySQLEditor(editor)
+        }
         do {
             let draft = try MySQLConnectionDraft(parsing: trimmed, library: library)
             return .mySQLEditor(MySQLConnectionEditorState(app: app, draft: draft, isNew: true))
@@ -387,14 +392,15 @@ final class ConnectionManagerState {
 
     /// The kind of database a connection string is for, or nil when it isn't one: MongoDB's (`mongodb://`,
     /// `mongodb+srv://`), Redis's (`redis://`, `rediss://`), Amazon Aurora MySQL's (`mysql://`, `jdbc:mysql://`, or an
-    /// Amazon RDS endpoint's host name; MySQL's own tile is still to come, so they go to Aurora), SQL Server's
-    /// (`Server=…;…` settings, `jdbc:sqlserver://`, `sqlserver://`, `mssql://`) or PostgreSQL's (a URI or key=value
-    /// pairs). Redis's, Aurora's and SQL Server's are recognized before PostgreSQL's, whose key=value form they could
-    /// look like.
+    /// Amazon RDS endpoint's host name; MySQL's own tile is still to come, so they go to Aurora, once it can be chosen),
+    /// SQL Server's (`Server=…;…` settings, `jdbc:sqlserver://`, `sqlserver://`, `mssql://`) or PostgreSQL's (a URI or
+    /// key=value pairs). Redis's, Aurora's and SQL Server's are recognized before PostgreSQL's, whose key=value form they
+    /// could look like.
     static func kind(ofConnectionString text: String) -> DatabaseKind? {
         if text.hasPrefix("mongodb://") || text.hasPrefix("mongodb+srv://") { return .mongoDB }
         if RedisConnectionString.looksLikeConnectionString(text) { return .redis }
-        if MySQLConnectionDraft.looksLikeConnectionString(text) { return .auroraMySQL }
+        // While Amazon Aurora MySQL is still to come, a paste or the clipboard never makes one of its connections.
+        if DatabaseKind.auroraMySQL.isSupported, MySQLConnectionDraft.looksLikeConnectionString(text) { return .auroraMySQL }
         if SQLServerConnectionDraft.looksLikeConnectionString(text) { return .sqlServer }
         if !text.isEmpty, PostgresConnectionString.looksLikeConnectionString(text) { return .postgreSQL }
         return nil
@@ -477,7 +483,7 @@ final class ConnectionManagerState {
                 page = .mySQLEditor(MySQLConnectionEditorState(app: app, draft: MySQLConnectionDraft(kind: kind), isNew: true))
                 return
             }
-            guard pastedKind == .auroraMySQL else {
+            guard MySQLConnectionDraft.looksLikeConnectionString(text) else {
                 pasteProblem = pastedKind.map { "That’s a \($0.displayName) connection string. To use it, go Back and choose \($0.displayName)." }
                     ?? "That isn’t an Amazon Aurora MySQL connection string: it’s a mysql:// link, or an endpoint’s host name ending in .rds.amazonaws.com."
                 return
