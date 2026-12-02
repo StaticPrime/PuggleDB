@@ -50,7 +50,7 @@ final class MySQLGrantEditorState {
     var selection: MySQLPrivilegeLevel?
     let runner = MySQLServerChangeRunner()
     // The Add row.
-    var newKind: NewLevelKind = .database { didSet { loadNames() } }
+    var newKind: NewLevelKind = .database { didSet { loadNames(); if newKind == .column { loadColumns() } } }
     var newDatabase = "" { didSet { if newDatabase != oldValue { newName = ""; newColumn = ""; loadNames() } } }
     var newIsPattern = false
     var newPattern = ""
