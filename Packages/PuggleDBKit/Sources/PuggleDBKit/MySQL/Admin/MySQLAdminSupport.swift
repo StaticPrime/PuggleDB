@@ -62,6 +62,7 @@ enum MySQLAdmin {
 
     /// A result’s rows, read by column name (exactly, else without regard to case).
     struct Rows {
+        private let names: [String]
         private let indexes: [String: Int]
         private let rows: [RelationalRow]
 
@@ -72,20 +73,32 @@ enum MySQLAdmin {
                 let folded = column.name.lowercased()
                 if indexes[folded] == nil { indexes[folded] = index }
             }
+            names = result.columns.map(\.name)
             self.indexes = indexes
             rows = result.rows
         }
 
         /// Every row.
-        var all: [Row] { rows.map { Row(indexes: indexes, values: $0) } }
+        var all: [Row] { rows.map { Row(names: names, indexes: indexes, values: $0) } }
         /// The first row, if there is one.
-        var first: Row? { rows.first.map { Row(indexes: indexes, values: $0) } }
+        var first: Row? { rows.first.map { Row(names: names, indexes: indexes, values: $0) } }
     }
 
     /// One row of a `Rows`.
     struct Row {
+        /// The result’s column names, as the server wrote them, in order.
+        let names: [String]
         let indexes: [String: Int]
         let values: RelationalRow
+
+        /// Every column that isn’t NULL, by the name the server wrote (the first of repeated names).
+        var dictionary: [String: String] {
+            var result: [String: String] = [:]
+            for (index, name) in names.enumerated() where result[name] == nil && values.indices.contains(index) {
+                if let value = values[index] { result[name] = value }
+            }
+            return result
+        }
 
         /// The column’s text: nil for NULL, and for a column the result doesn’t have.
         func text(_ column: String) -> String? {
