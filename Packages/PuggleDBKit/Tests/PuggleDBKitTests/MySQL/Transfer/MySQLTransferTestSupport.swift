@@ -608,12 +608,14 @@ enum MySQLTransferTest {
     }
 }
 
-/// Definitions a dump test hands its dump, by the object’s name (`shop.orders`).
+/// Definitions a dump test hands its dump, by the object’s name (`shop.orders`); an object of another database takes
+/// `shop`’s of its name.
 struct FixedDumpDefinitions: MySQLDumpDefinitions {
     var statements: [String: [String]]
 
     func statements(for object: MySQLDumpObject, keepsDefiner: Bool, session: any RelationalSession) async throws -> [String] {
-        guard let found = statements[object.displayName] else { throw TransferError("No definition for \(object.displayName).") }
+        let name = object.displayName.split(separator: ".", maxSplits: 1).last.map(String.init) ?? object.displayName
+        guard let found = statements[object.displayName] ?? statements["shop." + name] else { throw TransferError("No definition for \(object.displayName).") }
         return found
     }
 }
