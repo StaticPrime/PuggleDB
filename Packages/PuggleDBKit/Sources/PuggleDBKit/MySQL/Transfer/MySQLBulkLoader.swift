@@ -74,6 +74,25 @@ public struct MySQLBulkLoader: RelationalBulkLoading, Sendable {
     /// The savepoint a load runs in, inside a transaction that’s open.
     static let savepoint = "puggledb_load"
 
+    /// Hears what each load that succeeds while it’s set did (`MySQLBulkLoader.$recorder.withValue(…)` around an import
+    /// or a copy, and every load inside it, in any of its child tasks), so whoever started it can say how the rows went
+    /// in: through `LOAD DATA LOCAL INFILE` or as INSERT statements, and what the server noted.
+    @TaskLocal public static var recorder: Recorder?
+
+    /// What the loads did while it was set (`MySQLBulkLoader.recorder`).
+    public final class Recorder: Sendable {
+        private let kept = LockedValue<[Result]>([])
+
+        public init() {}
+
+        /// Each load’s result, in the order they ended.
+        public var results: [Result] { kept.value }
+
+        func record(_ result: Result) {
+            kept.withLock { $0.append(result) }
+        }
+    }
+
     /// Loads rows (canonical text in `columns`’ order) into a table on a MySQL connection, and returns how many went in.
     /// Throws, before anything is sent, for a connection that isn’t MySQL’s or columns it can’t load (`refusal(for:)`);
     /// then `MySQLBulkLoadError` (or the server’s error) for rows the server refuses, and nothing of the load is kept.
@@ -114,8 +133,10 @@ public struct MySQLBulkLoader: RelationalBulkLoading, Sendable {
                 throw MySQLBulkLoadError(messages: Array(problems.prefix(Self.maxMessages)), rowsSent: source.rowsRead, rowsSkipped: finished.unexplained)
             }
             try await scope.commit()
-            return Result(rows: finished.rows, method: finished.method,
-                          notes: Array(finished.messages.filter { $0.severity == .notice || $0.severity == .info }.prefix(Self.maxMessages)))
+            let result = Result(rows: finished.rows, method: finished.method,
+                                notes: Array(finished.messages.filter { $0.severity == .notice || $0.severity == .info }.prefix(Self.maxMessages)))
+            Self.recorder?.record(result)
+            return result
         } catch {
             await scope.rollBack()
             throw error

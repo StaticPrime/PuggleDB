@@ -185,4 +185,24 @@ struct MySQLBulkLoaderTests {
             #expect(kept.contains([["1", "Ann"]]) || kept.contains([["1", "Ann"], ["2", "Bob"]]))
         }
     }
+
+    @Test("A recorder set around an import hears how each load went in, LOAD DATA or INSERTs, with the server’s notes; failed loads aren’t heard: catches an Import report that can’t say which load method ran")
+    func recorderHearsTheMethod() async throws {
+        let loading = Self.connection { rows in MySQLTransferTest.loaded(rows.count, warnings: [MySQLTransferTest.note("Data truncated for column 'name' at row 1")]) }
+        let recorder = MySQLBulkLoader.Recorder()
+        try await MySQLBulkLoader.$recorder.withValue(recorder) {
+            _ = try await Self.loader().load(MySQLTransferTest.stream(Self.rows), into: MySQLTransferTest.orders, columns: Self.columns, on: loading)
+            _ = try await Self.loader().load(MySQLTransferTest.stream(Self.rows), into: MySQLTransferTest.orders, columns: Self.columns,
+                                             on: Self.connection(localInfile: false))
+            let refusing = Self.connection { rows in
+                MySQLTransferTest.loaded(rows.count - 1, warnings: [MySQLTransferTest.warning("Duplicate entry '1' for key 'orders.PRIMARY'", number: 1062)])
+            }
+            _ = try? await Self.loader().load(MySQLTransferTest.stream(Self.rows), into: MySQLTransferTest.orders, columns: Self.columns, on: refusing)
+        }
+        #expect(recorder.results.map(\.method) == [.loadData, .inserts])
+        #expect(recorder.results.map(\.rows) == [3, 3])
+        #expect(recorder.results.first?.notes.map(\.number) == [1265])
+        #expect(MySQLBulkLoader.recorder == nil)
+    }
 }
+
