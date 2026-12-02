@@ -23,15 +23,19 @@ public struct MySQLAdminChange: Hashable, Sendable {
     /// The sentence `apply` gives when the server answers that the account lacks a privilege (1227 and its kin), in
     /// place of the server’s own message: what’s needed, and on Amazon Aurora what to do instead.
     public var privilegeAdvice: String?
+    /// Sentences `apply` gives for other errors, by MySQL error number, in place of the server’s own message: 1238 (a
+    /// setting that can’t change while the server runs) for a SET GLOBAL, say.
+    public var errorAdvice: [Int: String]
 
     public init(statements: [String] = [], database: String? = nil, notes: [String] = [], secrets: [String] = [], refusal: String? = nil,
-                privilegeAdvice: String? = nil) {
+                privilegeAdvice: String? = nil, errorAdvice: [Int: String] = [:]) {
         self.statements = statements
         self.database = database
         self.notes = notes
         self.secrets = secrets
         self.refusal = refusal
         self.privilegeAdvice = privilegeAdvice
+        self.errorAdvice = errorAdvice
     }
 
     /// Nothing to run: the edit changed nothing.
@@ -55,7 +59,8 @@ public struct MySQLAdminChange: Hashable, Sendable {
     public func appending(_ other: MySQLAdminChange) -> MySQLAdminChange {
         MySQLAdminChange(statements: statements + other.statements, database: database ?? other.database,
                          notes: MySQLAdmin.unique(notes + other.notes), secrets: MySQLAdmin.unique(secrets + other.secrets),
-                         refusal: refusal ?? other.refusal, privilegeAdvice: privilegeAdvice ?? other.privilegeAdvice)
+                         refusal: refusal ?? other.refusal, privilegeAdvice: privilegeAdvice ?? other.privilegeAdvice,
+                         errorAdvice: errorAdvice.merging(other.errorAdvice) { mine, _ in mine })
     }
 }
 
@@ -68,7 +73,8 @@ public struct MySQLAdminChangeError: LocalizedError, Hashable, Sendable {
     public var failedStatement: Int
     /// How many statements the change had.
     public var statementCount: Int
-    /// The change’s sentence for a missing privilege, when the server said one was missing; nil otherwise.
+    /// The change’s sentence for what the server said (a missing privilege, or an error the change has advice for);
+    /// nil when it has none.
     public var advice: String?
 
     public init(serverMessage: RelationalMessage, failedStatement: Int, statementCount: Int, advice: String? = nil) {
@@ -100,7 +106,7 @@ extension MySQLAdminChange {
     /// Runs the statements in order on one pooled connection (to `database`, or with none), and returns the messages
     /// the server sent along the way (warnings and notes). Stops at the first statement the server refuses and throws
     /// `MySQLAdminChangeError`, which says what was applied before it and gives `privilegeAdvice` when the server said a
-    /// privilege was missing. Throws `refusal` as a sentence, and refuses on a read-only connection, before anything is
+    /// privilege was missing (or the `errorAdvice` for the error’s number). Throws `refusal` as a sentence, and refuses on a read-only connection, before anything is
     /// sent.
     @discardableResult
     public func apply(session: any MySQLSession) async throws -> [RelationalMessage] {
@@ -108,14 +114,17 @@ extension MySQLAdminChange {
         if session.isReadOnly { throw DatabaseError.readOnly }
         guard !statements.isEmpty else { return [] }
         let statements = statements
-        let advice = privilegeAdvice
+        let privilegeAdvice = privilegeAdvice
+        let errorAdvice = errorAdvice
         return try await session.withConnection(to: database ?? "") { connection in
             var messages: [RelationalMessage] = []
             for (index, statement) in statements.enumerated() {
                 func failure(_ message: RelationalMessage) -> MySQLAdminChangeError {
-                    let isPrivilege = message.number.map(MySQLAdmin.privilegeErrors.contains) ?? false
-                    return MySQLAdminChangeError(serverMessage: message, failedStatement: index, statementCount: statements.count,
-                                                 advice: isPrivilege ? advice : nil)
+                    var advice: String?
+                    if let number = message.number {
+                        advice = MySQLAdmin.privilegeErrors.contains(number) ? privilegeAdvice ?? errorAdvice[number] : errorAdvice[number]
+                    }
+                    return MySQLAdminChangeError(serverMessage: message, failedStatement: index, statementCount: statements.count, advice: advice)
                 }
                 do {
                     for try await event in connection.run(statement, parameters: [], options: RelationalExecuteOptions(timeout: MySQLAdminChange.timeout)) {
