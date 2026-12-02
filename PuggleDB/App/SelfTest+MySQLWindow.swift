@@ -356,6 +356,21 @@ extension SelfTest {
         // The tile's pages: a string or by hand.
         ConnectionManager.show(app: app, over: window, startingWith: .newConnection)
         _ = await waitFor { window.attachedSheet != nil }
+
+        // Copy URI and Copy Connection String: the saved Aurora connection's mysql:// link, never its password ("pug").
+        if let saved = app.library.connections.first(where: { $0.kind == .auroraMySQL && $0.displayName == "Self-Test Aurora" }), let manager = ConnectionManager.shownState {
+            NSPasteboard.general.clearContents()
+            manager.selection = [saved.id]
+            manager.copyConnectionStrings()
+            manager.selection = []
+            let copied = NSPasteboard.general.string(forType: .string) ?? ""
+            let read = try? MySQLConnectionString.parse(copied)
+            check("mysql window: Copy Connection String writes an Aurora connection’s mysql:// link, never its password",
+                  copied.hasPrefix("mysql://admin@puggledb-test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com") && read?.password == nil
+                      && read?.profile.host == "puggledb-test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com", copied)
+        } else {
+            check("mysql window: Copy Connection String writes an Aurora connection’s mysql:// link, never its password", false, "no saved Aurora connection")
+        }
         let state = ConnectionManager.shownState
         state?.choosePasteOrManual(.auroraMySQL)
         var asksForString = false

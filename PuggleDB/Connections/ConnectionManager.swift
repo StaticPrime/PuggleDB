@@ -381,8 +381,8 @@ final class ConnectionManagerState {
             case .postgreSQL(let profile): PostgresConnectionString.format(profile)
             case .redis(let profile): RedisConnectionString.format(profile)
             case .sqlServer(let profile): SQLServerConnectionString.format(profile)
-            // MySQL connection strings aren't written until PuggleDB's MySQL client has its connection strings.
-            case .mySQL: nil
+            // Amazon Aurora MySQL's `mysql://` link: its settings, never its password or other secrets.
+            case .mySQL(let profile): MySQLConnectionString.format(profile)
             }
         }
         guard !strings.isEmpty else { return }
