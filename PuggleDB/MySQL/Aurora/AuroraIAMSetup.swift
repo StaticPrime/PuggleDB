@@ -140,14 +140,12 @@ final class AuroraIAMSetupModel {
         """
         {
           "Version": "2012-10-17",
-          "Statement": [
-            {
-              "Sid": "PuggleDBSignIn",
-              "Effect": "Allow",
-              "Action": "rds-db:connect",
-              "Resource": "\(resourceARN)"
-            }
-          ]
+          "Statement": [{
+            "Sid": "PuggleDBSignIn",
+            "Effect": "Allow",
+            "Action": "rds-db:connect",
+            "Resource": "\(resourceARN)"
+          }]
         }
         """
     }
@@ -247,7 +245,7 @@ struct AuroraIAMSetupSheet: View {
                     Text("Database:").foregroundStyle(Theme.textSecondary)
                     Picker("Database", selection: $model.database) {
                         Text("Every database").tag("")
-                        ForEach(model.databases, id: \.self) { Text($0).tag($0) }
+                        ForEach(databaseChoices, id: \.self) { Text($0).tag($0) }
                     }
                     .labelsHidden().fixedSize()
                 }
@@ -264,7 +262,7 @@ struct AuroraIAMSetupSheet: View {
                 }
             }
             .font(.db(12))
-            codeBox(model.sql.isEmpty ? "-- Type the user’s name." : model.sql, copyTitle: "Copy SQL", label: "the SQL")
+            codeBox(model.sql.isEmpty ? "-- Type the user’s name." : model.sql, copyTitle: "Copy SQL", label: "the SQL", height: 76)
             ForEach(model.problems, id: \.self) { problem in
                 Text(problem).font(.db(11.5)).foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true)
             }
@@ -278,7 +276,7 @@ struct AuroraIAMSetupSheet: View {
             Divider()
             Text("2. The IAM policy").font(.db(13, .semibold))
             Text("Add it in IAM to the user or role whose AWS keys will sign in.").font(.db(12)).foregroundStyle(Theme.textSecondary)
-            codeBox(model.policyJSON, copyTitle: "Copy Policy", label: "the IAM policy")
+            codeBox(model.policyJSON, copyTitle: "Copy Policy", label: "the IAM policy", height: 150)
             if let note = model.policyNote {
                 Text(note).font(.db(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -318,7 +316,12 @@ struct AuroraIAMSetupSheet: View {
         }
     }
 
-    private func codeBox(_ text: String, copyTitle: String, label: String) -> some View {
+    /// The databases to choose from, with the one chosen even when the connection doesn't list it.
+    private var databaseChoices: [String] {
+        model.database.isEmpty || model.databases.contains(model.database) ? model.databases : [model.database] + model.databases
+    }
+
+    private func codeBox(_ text: String, copyTitle: String, label: String, height: CGFloat) -> some View {
         VStack(alignment: .trailing, spacing: 6) {
             ScrollView {
                 Text(text)
@@ -327,7 +330,7 @@ struct AuroraIAMSetupSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
             }
-            .frame(minHeight: 60, maxHeight: 150)
+            .frame(height: height)
             .background(RoundedRectangle(cornerRadius: 6).fill(Theme.field))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.fieldBorder))
             Button(copyTitle) {

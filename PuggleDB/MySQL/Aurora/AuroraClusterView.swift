@@ -17,7 +17,7 @@ struct AuroraClusterView: View {
                           isDisabled: model.actionUnavailableReason != nil || model.failoverTargets.isEmpty) {
                     model.window?.failOverAuroraCluster(nil)
                 }
-                BarButton(title: "Reboot Instance…", symbol: "restart",
+                BarButton(title: "Reboot Instance…", symbol: "arrow.counterclockwise.circle",
                           help: model.actionUnavailableReason ?? "Reboot one of the cluster’s instances (Connection ▸ Reboot Instance…)",
                           isDisabled: model.actionUnavailableReason != nil || model.rebootTargets.isEmpty) {
                     model.window?.rebootAuroraInstance(nil)
@@ -110,11 +110,20 @@ struct AuroraClusterView: View {
     }
 
     private func endpointKind(_ profile: MySQLProfile) -> String {
-        let choice = profile.aws?.endpoint ?? .manual
-        let reaches = model.connection.auroraExpectsWriter
-            ? "always reaches the writer; after a failover PuggleDB reconnects to the new one"
-            : "any instance it lists may answer"
-        return (choice == .manual ? "Typed in" : choice.displayName) + ": " + reaches + "."
+        switch profile.aws?.endpoint ?? .manual {
+        case .writer:
+            return "The writer endpoint: it always reaches the writer, and after a failover PuggleDB reconnects to the new one."
+        case .reader:
+            return "The reader endpoint: it reaches one of the readers, or the writer when there are none."
+        case .custom(let name):
+            return "The custom endpoint \(name): it reaches one of the instances it lists."
+        case .instance(let id):
+            return "\(id)’s own endpoint: it always reaches that instance, writer or reader."
+        case .manual:
+            return model.connection.auroraExpectsWriter
+                ? "Typed in, and it’s the writer endpoint: after a failover PuggleDB reconnects to the new writer."
+                : "Typed in: the instance it names answers, writer or reader."
+        }
     }
 
     private var topologySection: some View {
