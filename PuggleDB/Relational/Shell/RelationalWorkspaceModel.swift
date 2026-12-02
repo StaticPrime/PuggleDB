@@ -33,6 +33,10 @@ final class RelationalWorkspaceModel {
     let drawer: RelationalDrawerModel
     /// What areas keep per window (`areaState(_:make:)`).
     @ObservationIgnored private var areaStates: [String: AnyObject] = [:]
+    /// The explorer tree the window's connections read, when the kind's window gives one in place of its dialect's (a
+    /// MySQL window lists its databases alone this way until MySQL's own tree can be used); nil, or nil for a session,
+    /// reads the dialect's (`RelationalOpenConnection.explorerTree`).
+    @ObservationIgnored var explorerTreeOverride: ((any RelationalSession) -> (any RelationalExplorerTree)?)?
 
     init(app: AppModel, kind: DatabaseKind) {
         self.app = app

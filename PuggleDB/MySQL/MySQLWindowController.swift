@@ -20,6 +20,8 @@ final class MySQLWindowController: RelationalWindowController {
     init(app: AppModel) {
         super.init(app: app, kind: .mySQL, name: "MySQL")
         mySQL.attach(to: workspace)
+        // Until the Kit's MySQL explorer tree is in place, the explorer lists the databases alone.
+        workspace.explorerTreeOverride = { _ in MySQLKitLayers.hasCatalog ? nil : MySQLDatabaseListTree() }
         followConnections()
         followConnectActivity()
     }
