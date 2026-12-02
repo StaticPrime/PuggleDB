@@ -184,8 +184,8 @@ public struct MySQLBulkLoader: RelationalBulkLoading, Sendable {
             if statements.contains(where: { $0.utf8.count > limit }) {
                 guard rows.count > 1 else {
                     let size = statements.map(\.utf8.count).max() ?? 0
-                    throw TransferError("A row needs a statement of \(TransferText.megabytes(size)), more than the server takes in one (max_allowed_packet is "
-                                        + "\(TransferText.megabytes(maxPacket))). Raise max_allowed_packet on the server (on Amazon Aurora, in its parameter group).")
+                    throw TransferError("A row needs a statement of \(MySQLTransferSQL.size(size)), more than the server takes in one (max_allowed_packet is "
+                                        + "\(MySQLTransferSQL.size(maxPacket))). Raise max_allowed_packet on the server (on Amazon Aurora, in its parameter group).")
                 }
                 try await send(Array(rows[..<(rows.count / 2)]))
                 try await send(Array(rows[(rows.count / 2)...]))

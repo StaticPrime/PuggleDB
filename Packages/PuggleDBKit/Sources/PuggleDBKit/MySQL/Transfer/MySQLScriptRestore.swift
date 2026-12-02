@@ -176,8 +176,8 @@ final class MySQLStatementSizeGuard: RelationalConnection {
     func run(_ sql: String, parameters: [RelationalParameter], options: RelationalExecuteOptions) -> AsyncThrowingStream<RelationalEvent, any Error> {
         // The command byte counts too.
         if let limit, sql.utf8.count + 1 > limit {
-            let message = "This statement is \(TransferText.megabytes(sql.utf8.count)), more than the server takes in one (max_allowed_packet is "
-                + "\(TransferText.megabytes(limit))), so it wasn’t sent. Raise max_allowed_packet on the server (on Amazon Aurora, in its parameter group), "
+            let message = "This statement is \(MySQLTransferSQL.size(sql.utf8.count)), more than the server takes in one (max_allowed_packet is "
+                + "\(MySQLTransferSQL.size(limit))), so it wasn’t sent. Raise max_allowed_packet on the server (on Amazon Aurora, in its parameter group), "
                 + "or split the statement."
             return AsyncThrowingStream { continuation in
                 continuation.yield(.message(RelationalMessage(severity: .error, code: "08S01", number: 1153, message: message)))

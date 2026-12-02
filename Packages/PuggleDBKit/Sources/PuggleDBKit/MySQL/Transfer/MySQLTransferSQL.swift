@@ -80,6 +80,13 @@ enum MySQLTransferSQL {
         return bytes.isEmpty
     }
 
+    /// A size in words: "1.5 KB" under a megabyte, "17.2 MB" from one.
+    static func size(_ bytes: Int) -> String {
+        guard bytes < 1 << 20 else { return TransferText.megabytes(bytes) }
+        let kilobytes = Double(bytes) / 1024
+        return kilobytes.formatted(.number.precision(.fractionLength(0...1)).locale(Locale(identifier: "en_US"))) + " KB"
+    }
+
     /// Bytes as upper-case hex digits.
     static func hex(_ bytes: some Sequence<UInt8>) -> String {
         let digits = Array("0123456789ABCDEF".utf8)
