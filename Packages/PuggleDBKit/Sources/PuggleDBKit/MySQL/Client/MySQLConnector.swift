@@ -50,8 +50,8 @@ public struct MySQLConnector: RelationalConnecting {
     public let appVersion: String
     /// Checks SSH servers' host keys (the app’s known hosts); without one, SSH connections are refused.
     public let sshHostKeys: (any SSHHostKeyVerifier)?
-    /// A read-only profile’s check of each statement before it’s sent; tests replace it.
-    var readOnlyRefusal: @Sendable (String) -> String? = { MySQLStatementSafety.refusal(forStatement: $0) }
+    /// A read-only profile’s check of each statement before it’s sent, given the session’s `sql_mode`; tests replace it.
+    var readOnlyRefusal: @Sendable (_ sql: String, _ sqlMode: String) -> String? = { MySQLStatementSafety.refusal(forStatement: $0, sqlMode: $1) }
     /// Opens the byte stream to an SSH server: TCP through Network.framework, or an in-process server in tests.
     var sshStreamOpener: SSHTunnel.StreamOpener = SSHTunnel.networkStreams
     /// The SSH algorithms offered; tests narrow them.
@@ -175,6 +175,7 @@ extension MySQLConnector {
                 throw error
             }
             steps.succeeded(.serverVersion, server.serverDescription + ".")
+            factory.sqlMode.set(server.sqlMode)
             // Aurora’s instance and topology, read once; a failure here leaves them to be read when they’re first asked for.
             let aurora = server.isAurora ? try? await AuroraTopologyReader().info(on: first) : nil
             let user = try await signIn.credentials().user

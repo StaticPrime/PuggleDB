@@ -221,13 +221,14 @@ struct MySQLClientRunTests {
         let server = try await ScriptedMySQLServer.start { $0.respond = { _ in .text(["v"], [["1"]]) } }
         defer { server.stop() }
         var connector = MySQLConnector(appVersion: "9.9.9")
-        connector.readOnlyRefusal = { sql in sql.uppercased().hasPrefix("UPDATE") ? "This connection is read-only, so it can’t run UPDATE." : nil }
+        connector.readOnlyRefusal = { sql, _ in sql.uppercased().hasPrefix("UPDATE") ? "This connection is read-only, so it can’t run UPDATE." : nil }
         let session = try await server.session(connector: connector) { $0.isReadOnly = true }
         #expect(session.isReadOnly)
         await #expect(throws: DatabaseError.invalidWrite(message: "This connection is read-only, so it can’t run UPDATE.")) {
             _ = try await session.execute("UPDATE t SET a = 1", in: "")
         }
         #expect(!server.queries.contains("UPDATE t SET a = 1"))
+        #expect(server.queries.contains("SET transaction_read_only = ON"), "the server refuses writes too, stored functions’ included")
         #expect(try await session.query("SELECT 1", in: "").rows == [["1"]])
         await session.disconnect()
     }

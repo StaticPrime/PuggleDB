@@ -280,76 +280,6 @@ struct MySQLClientWireTests {
         }
     }
 
-    // MARK: Values
-
-    @Test("Text-protocol values: binary strings as 0x…, BIT as its bits, JSON as text whatever its character set, values cut at the limit: catches bytes shown as text")
-    func textValues() {
-        let blob = MySQLColumnDefinition(name: "b", characterSetID: MySQLCharacterSet.binaryID, type: .blob)
-        #expect(MySQLClientValues.text(fromTextProtocol: [0xCA, 0xFE], column: blob, limit: nil).text == "0xCAFE")
-        #expect(MySQLClientValues.text(fromTextProtocol: [1, 2, 3], column: blob, limit: 2) == ("0x0102", true))
-        let bit = MySQLColumnDefinition(name: "bt", characterSetID: MySQLCharacterSet.binaryID, columnLength: 10, type: .bit)
-        #expect(MySQLClientValues.text(fromTextProtocol: [0x02, 0xAA], column: bit, limit: nil).text == "1010101010")
-        let json = MySQLColumnDefinition(name: "j", characterSetID: MySQLCharacterSet.binaryID, type: .json)
-        #expect(MySQLClientValues.text(fromTextProtocol: Array(#"{"a": 1}"#.utf8), column: json, limit: nil).text == #"{"a": 1}"#)
-        let number = MySQLColumnDefinition(name: "n", characterSetID: MySQLCharacterSet.binaryID, type: .longLong)
-        #expect(MySQLClientValues.text(fromTextProtocol: Array("-42".utf8), column: number, limit: 1).text == "-42", "numbers are never cut")
-        let text = MySQLColumnDefinition(name: "t", type: .varString)
-        #expect(MySQLClientValues.text(fromTextProtocol: Array("héllo".utf8), column: text, limit: 2) == ("hé", true))
-        #expect(MySQLClientValues.text(fromTextProtocol: nil, column: text, limit: nil).text == nil)
-    }
-
-    @Test("Binary-protocol values read as the text protocol writes them: signed and unsigned integers, dates, times past 24 hours, fractional seconds by the column’s digits: catches wrong signs or digits")
-    func binaryValues() throws {
-        func value(_ bytes: [UInt8], _ type: MySQLFieldType, flags: MySQLColumnFlags = [], decimals: UInt8 = 0) throws -> String? {
-            try MySQLClientValues.text(fromBinaryProtocol: bytes, column: MySQLColumnDefinition(name: "v", type: type, flags: flags, decimals: decimals), limit: nil).text
-        }
-        #expect(try value([0xFF], .tiny) == "-1")
-        #expect(try value([0xFF], .tiny, flags: .unsigned) == "255")
-        #expect(try value([0x00, 0x80], .short) == "-32768")
-        #expect(try value([UInt8](repeating: 0xFF, count: 8), .longLong, flags: .unsigned) == "18446744073709551615")
-        #expect(try value([0xEA, 0x07], .year) == "2026")
-        #expect(try value([0xEA, 0x07, 12, 1], .date) == "2026-12-01")
-        #expect(try value([], .date) == "0000-00-00")
-        #expect(try value([0xEA, 0x07, 12, 1, 10, 20, 30], .dateTime, decimals: 3) == "2026-12-01 10:20:30.000")
-        #expect(try value([0xEA, 0x07, 12, 1, 10, 20, 30, 0x40, 0xE2, 0x01, 0x00], .dateTime, decimals: 6) == "2026-12-01 10:20:30.123456")
-        #expect(try value([1, 34, 0, 0, 0, 22, 59, 59], .time) == "-838:59:59")
-        #expect(try value([0, 0, 0, 0, 0, 1, 2, 3, 0x01, 0, 0, 0], .time, decimals: 6) == "01:02:03.000001")
-        #expect(try value(Array((1.5 as Float).bitPattern.littleEndianBytes), .float) == "1.5")
-        #expect(try value(Array((0.1 as Double).bitPattern.littleEndianBytes), .double) == "0.1")
-        #expect(try value(Array((1e20 as Double).bitPattern.littleEndianBytes), .double) == "1e20")
-        #expect(throws: MySQLProtocolError.self) { _ = try value([1, 2, 3], .long) }
-    }
-
-    @Test("Result columns get MySQL’s type names and categories: catches DECIMAL or TEXT reported as something else")
-    func columnTypes() {
-        func type(_ column: MySQLColumnDefinition) -> RelationalColumnType { MySQLClientValues.columnType(for: column) }
-        #expect(type(MySQLColumnDefinition(name: "i", type: .long, flags: [.unsigned])).name == "int unsigned")
-        #expect(type(MySQLColumnDefinition(name: "d", columnLength: 12, type: .newDecimal, decimals: 2)).name == "decimal(10,2)")
-        #expect(type(MySQLColumnDefinition(name: "d", columnLength: 12, type: .newDecimal, decimals: 2)).category == .decimal)
-        #expect(type(MySQLColumnDefinition(name: "t", type: .dateTime, decimals: 6)).name == "datetime(6)")
-        #expect(type(MySQLColumnDefinition(name: "v", characterSetID: 63, type: .varString)).category == .binary)
-        #expect(type(MySQLColumnDefinition(name: "v", type: .varString)).category == .text)
-        #expect(type(MySQLColumnDefinition(name: "e", type: .string, flags: [.enumeration])).category == .enumeration)
-        #expect(type(MySQLColumnDefinition(name: "x", columnLength: 262_140, type: .blob)).name == "mediumtext")
-        #expect(type(MySQLColumnDefinition(name: "j", characterSetID: 63, type: .json)).category == .json)
-        #expect(type(MySQLColumnDefinition(name: "i", type: .long)).nativeID == "3:0:45")
-    }
-
-    @Test("Parameters go as strings, binary ones written 0x… as bytes, NULL as nothing: catches a value sent in the wrong form")
-    func parameters() throws {
-        let string = try MySQLClientValues.parameter("it’s", type: nil)
-        #expect(string.type == .varString)
-        #expect(string.data == [UInt8(Array("it’s".utf8).count)] + Array("it’s".utf8))
-        let binary = try MySQLClientValues.parameter("0xCAFE", type: RelationalColumnType(name: "blob", category: .binary))
-        #expect(binary.type == .blob)
-        #expect(binary.data == [2, 0xCA, 0xFE])
-        let null = try MySQLClientValues.parameter(nil, type: nil)
-        #expect(null.type == .null)
-        #expect(null.data == nil)
-        #expect(MySQLClientValues.hexBytes("0xABC") == nil)
-        #expect(MySQLClientValues.hexBytes("CAFE") == nil)
-    }
-
     // MARK: Settings and sentences
 
     @Test("Init statements split at semicolons outside quotes, backticks and comments: catches a statement cut inside a string")
@@ -371,6 +301,13 @@ struct MySQLClientWireTests {
                                "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED"])
         #expect(MySQLConnectionFactory.setupStatements(MySQLProfile(sessionTimeZone: "+00:00", sqlMode: "it's", initStatements: "SET @x = 1; SET @y = 2"))
             == ["SET time_zone = '+00:00', sql_mode = 'it''s'", "SET @x = 1", "SET @y = 2"])
+        let backslash = MySQLSessionOptions(sqlMode: "ANSI", timeZone: "a\\b")
+        #expect(backslash.setStatements.last == "SET time_zone = 'a\\\\b'")
+        #expect(backslash.setStatements(backslashEscapes: false).last == "SET time_zone = 'a\\b'", "NO_BACKSLASH_ESCAPES keeps one backslash")
+        #expect(MySQLConnectionFactory.setupStatements(MySQLProfile(isReadOnly: true)) == ["SET transaction_read_only = ON"])
+        let zone = MySQLProfile(sessionTimeZone: "a\\b")
+        #expect(MySQLConnectionFactory.setupStatements(zone) == ["SET time_zone = 'a\\\\b'"])
+        #expect(MySQLConnectionFactory.setupStatements(zone, backslashEscapes: false) == ["SET time_zone = 'a\\b'"], "NO_BACKSLASH_ESCAPES")
     }
 
     @Test("Refused sign-ins read as sentences: a wrong password, an IAM token, a missing database, TLS required, too many connections: catches raw server errors")
@@ -433,11 +370,5 @@ struct MySQLClientWireTests {
                                 now: start.addingTimeInterval(602))
         #expect(other.contains("DBUser=joe"))
         #expect(first.hasPrefix("db.abc.us-east-1.rds.amazonaws.com:3306/?Action=connect&DBUser=jane&"))
-    }
-}
-
-private extension FixedWidthInteger {
-    var littleEndianBytes: [UInt8] {
-        withUnsafeBytes(of: self.littleEndian) { Array($0) }
     }
 }

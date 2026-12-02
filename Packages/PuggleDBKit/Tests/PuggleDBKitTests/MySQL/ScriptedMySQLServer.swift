@@ -1216,11 +1216,25 @@ final class ScriptedMySQLSession: @unchecked Sendable {
     // MARK: Rows
 
     private static func valueBytes(_ text: String, column: ScriptedMySQLColumn) -> [UInt8] {
-        if column.definition.isBinary, column.definition.type != .json, let bytes = MySQLClientValues.hexBytes(text),
+        if column.definition.isBinary, column.definition.type != .json, let bytes = hexBytes(text),
            [.varString, .string, .blob, .tinyBlob, .mediumBlob, .longBlob, .geometry, .bit, .varchar].contains(column.definition.type) {
             return bytes
         }
         return Array(text.utf8)
+    }
+
+    /// The bytes `0x…` text holds; nil for text that isn’t hex.
+    static func hexBytes(_ text: String) -> [UInt8]? {
+        guard text.hasPrefix("0x") || text.hasPrefix("0X") else { return nil }
+        let digits = Array(text.utf8.dropFirst(2))
+        guard digits.count.isMultiple(of: 2) else { return nil }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(digits.count / 2)
+        for index in stride(from: 0, to: digits.count, by: 2) {
+            guard let byte = UInt8(String(decoding: digits[index..<index + 2], as: UTF8.self), radix: 16) else { return nil }
+            bytes.append(byte)
+        }
+        return bytes
     }
 
     static func textRow(_ row: [String?], columns: [ScriptedMySQLColumn]) -> [UInt8] {
