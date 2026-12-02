@@ -92,7 +92,7 @@ public struct MySQLScriptRestore: Sendable {
                     stop: TransferStopSignal = TransferStopSignal(), statement: @escaping @Sendable (RelationalScriptRunner.BatchResult) -> Void = { _ in },
                     progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }) async throws -> Outcome {
         let limit = await Self.packetLimit(on: connection)
-        let guarded = MySQLStatementSizeGuard(base: connection, limit: limit)
+        let guarded = MySQLStatementSizeGuard(base: connection, limit: limit, keepsTransaction: options.singleTransaction, verbs: dialect.transactionVerbs)
         let first = LockedValue<Failure?>(nil)
         let runner = RelationalScriptRunner(script: script, database: database,
                                             options: RelationalScriptRunner.Options(stopsOnError: options.stopsOnError, singleTransaction: options.singleTransaction))
@@ -119,7 +119,7 @@ public struct MySQLScriptRestore: Sendable {
         if let firstFailure, options.stopsOnError {
             let place = "Stopped at line \(TransferText.number(firstFailure.line)): " + sentence(firstFailure.message)
             if options.singleTransaction {
-                return place + " The script’s transaction was rolled back: only structure changes that ran before it stay, as MySQL commits them as they run."
+                return place + " The script’s transaction was rolled back; what MySQL committed before it stays (each structure change commits what came before it)."
             }
             let before = applied == 0 ? "Nothing before it ran" : applied == 1 ? "The statement before it was applied" : "The \(statements(applied)) before it were applied"
             return place + " " + before + ", and the rest of the script wasn’t run."
@@ -154,17 +154,27 @@ public struct MySQLScriptRestore: Sendable {
     }
 }
 
-/// A connection that refuses, with a sentence, to send a statement bigger than the server takes in one packet
-/// (`max_allowed_packet`): the server would drop the connection instead. Everything else goes to the connection it
-/// wraps.
+/// The connection a restore runs on: it refuses, with a sentence, to send a statement bigger than the server takes in one
+/// packet (`max_allowed_packet`), which would make the server drop the connection; and in a script run in one
+/// transaction, it starts the transaction again after a statement MySQL committed it for (a structure change commits what
+/// came before it), so the statements after it still go together. Everything else goes to the connection it wraps.
 final class MySQLStatementSizeGuard: RelationalConnection {
     let base: any RelationalConnection
     /// The server’s `max_allowed_packet`; nil sends everything.
     let limit: Int?
+    /// Starts the transaction again after a statement that ended it.
+    let keepsTransaction: Bool
+    /// The statements that begin, commit and roll back a transaction, after which nothing starts again.
+    let verbs: Set<String>
+    private let begin: String
 
-    init(base: any RelationalConnection, limit: Int?) {
+    init(base: any RelationalConnection, limit: Int?, keepsTransaction: Bool = false,
+         verbs: (begin: String, commit: String, rollback: String) = ("START TRANSACTION", "COMMIT", "ROLLBACK")) {
         self.base = base
         self.limit = limit
+        self.keepsTransaction = keepsTransaction
+        self.verbs = Set([verbs.begin, verbs.commit, verbs.rollback, "BEGIN"].map { $0.uppercased() })
+        begin = verbs.begin
     }
 
     var database: String { base.database }
@@ -184,7 +194,22 @@ final class MySQLStatementSizeGuard: RelationalConnection {
                 continuation.finish()
             }
         }
-        return base.run(sql, parameters: parameters, options: options)
+        let events = base.run(sql, parameters: parameters, options: options)
+        guard keepsTransaction, !verbs.contains(MySQLTransferSQL.trimmedStatement(sql).uppercased()) else { return events }
+        let base = base
+        let begin = begin
+        let (stream, continuation) = AsyncThrowingStream<RelationalEvent, any Error>.makeStream()
+        let task = Task {
+            do {
+                for try await event in events { continuation.yield(event) }
+                if await base.transactionStatus == .idle { _ = try await base.execute(begin) }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+        continuation.onTermination = { _ in task.cancel() }
+        return stream
     }
 
     func cancel() async {

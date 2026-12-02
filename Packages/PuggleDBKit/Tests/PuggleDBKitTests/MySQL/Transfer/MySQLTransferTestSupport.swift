@@ -309,6 +309,12 @@ final class ScriptedMySQLTransferConnection: MySQLConnection, @unchecked Sendabl
         if upper.hasPrefix("SAVEPOINT ") || upper.hasPrefix("RELEASE SAVEPOINT ") || upper.hasPrefix("ROLLBACK TO SAVEPOINT ") {
             return [.rowsAffected(0, summary: "0 rows affected")]
         }
+        // A structure change commits what came before it, as MySQL’s do, whether or not it then succeeds.
+        var committed: [RelationalEvent] = []
+        if ["CREATE ", "ALTER ", "DROP ", "TRUNCATE ", "RENAME "].contains(where: { upper.hasPrefix($0) }), lock.withLock({ status }) == .inTransaction {
+            lock.withLock { status = .idle }
+            committed = [.transactionStatus(.idle)]
+        }
         var loaded: [UInt8]?
         if upper.hasPrefix("LOAD DATA LOCAL INFILE '") {
             if lock.withLock({ refusesLocalFiles }) {
@@ -332,7 +338,7 @@ final class ScriptedMySQLTransferConnection: MySQLConnection, @unchecked Sendabl
         }
         let events = try respond(sql, loaded, database)
         let fetching = lock.withLock { warnings }
-        return events.compactMap { event in
+        return committed + events.compactMap { event in
             if case .message(let message) = event, !message.isError, !fetching { return nil }
             if case .transactionStatus(let newStatus) = event { lock.withLock { status = newStatus } }
             return event

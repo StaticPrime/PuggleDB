@@ -58,8 +58,21 @@ struct MySQLScriptRestoreTests {
         #expect(outcome.report.issues == [TransferIssue(location: "line 3", message: "Table 'shop.fail' doesn't exist")])
         let first = try await MySQLScriptRestore(script: .text("INSERT INTO fail VALUES (1);"), database: "shop").run(session: Self.session())
         #expect(first.summary == "Stopped at line 1: Table 'shop.fail' doesn't exist. Nothing before it ran, and the rest of the script wasn’t run.")
-        let single = try await MySQLScriptRestore(script: .text(text), database: "shop", options: MySQLScriptRestore.Options(singleTransaction: true)).run(session: Self.session())
-        #expect(single.summary.hasSuffix("The script’s transaction was rolled back: only structure changes that ran before it stay, as MySQL commits them as they run."))
+    }
+
+    @Test("A script in one transaction starts it again after a structure change commits it, so a later failure rolls back only what came after, and says so: catches statements run one by one after a CREATE, or a failure said to keep nothing")
+    func singleTransaction() async throws {
+        let session = Self.session()
+        let text = "CREATE TABLE a (x int);\nINSERT INTO a VALUES (1);\nINSERT INTO fail VALUES (1);\n"
+        let outcome = try await MySQLScriptRestore(script: .text(text), database: "shop", options: MySQLScriptRestore.Options(singleTransaction: true)).run(session: session)
+        #expect(Self.sent(session) == ["START TRANSACTION", "CREATE TABLE a (x int)", "START TRANSACTION", "INSERT INTO a VALUES (1)", "INSERT INTO fail VALUES (1)", "ROLLBACK"])
+        #expect(outcome.report.issues == [TransferIssue(location: "line 3", message: "Table 'shop.fail' doesn't exist")])
+        #expect(outcome.summary == "Stopped at line 3: Table 'shop.fail' doesn't exist. The script’s transaction was rolled back; what MySQL committed before it stays "
+            + "(each structure change commits what came before it).")
+        let fine = Self.session()
+        _ = try await MySQLScriptRestore(script: .text("CREATE TABLE a (x int);\nINSERT INTO a VALUES (1);\n"), database: "shop",
+                                         options: MySQLScriptRestore.Options(singleTransaction: true)).run(session: fine)
+        #expect(Self.sent(fine).suffix(2) == ["INSERT INTO a VALUES (1)", "COMMIT"])
     }
 
     @Test("Going on after failures runs the rest and counts them, naming the first: catches failures hidden by the statements after them")

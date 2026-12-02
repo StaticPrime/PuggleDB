@@ -548,7 +548,9 @@ struct RelationalImportRunner {
         return problems.isEmpty ? nil : problems.joined(separator: " ")
     }
 
-    /// Widens guessed columns before the rows that need it are sent.
+    /// Widens guessed columns before the rows that need it are sent. Where structure changes aren’t transactional (MySQL
+    /// commits what came before an ALTER TABLE), the import’s transaction starts again after them, so the rows after it
+    /// still go in together.
     private func widen(_ changed: [Int: (old: RelationalColumnInfo, typeName: String, category: RelationalValueCategory)], plan: inout RelationalImportPlan,
                        on connection: any RelationalConnection) async throws {
         let details = RelationalTableDetails(object: RelationalObject(ref: job.target, kind: .table), columns: plan.infos)
@@ -556,6 +558,9 @@ struct RelationalImportRunner {
             let draft = RelationalColumnDraft(name: change.old.name, type: change.typeName, isNullable: true)
             try await RelationalConnections.run(dialect.alterColumn(change.old, to: draft, in: details), on: connection)
             plan.columns[index].info.type = RelationalColumnType(name: change.typeName, category: change.category)
+        }
+        if !dialect.capabilities.contains(.transactionalDDL), await connection.transactionStatus == .idle {
+            _ = try await connection.execute(dialect.transactionVerbs.begin)
         }
     }
 
