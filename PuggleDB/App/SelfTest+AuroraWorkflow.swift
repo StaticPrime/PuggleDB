@@ -126,16 +126,12 @@ extension SelfTest {
         check("aurora workflow: nothing is left of connecting", MySQLConnectActivity.shared.progress[connection.id] == nil
               && controller.connectingMessage(for: connection) == "Connecting…")
 
-        // The workflow's later steps go here (SelfTest+AuroraWorkflow is the e2e area's to extend).
-        await checkAuroraWorkflowConnected(app: app, controller: controller, connection: connection)
+        // The workflow's later steps, once connected.
+        await checkAuroraWorkflowConnected(app: app, controller: controller, connection: connection, cluster: cluster)
 
         // MARK: Cleaning up
         controller.window?.close()
         await app.library.delete([saved.id])
     }
-
-    /// The workflow's steps once the Aurora connection is open in its MySQL window: the explorer, a console, a table,
-    /// failover and serverless wake-ups, as the e2e area adds them. None yet.
-    static func checkAuroraWorkflowConnected(app: AppModel, controller: MySQLWindowController, connection: RelationalOpenConnection) async {}
 }
 #endif
