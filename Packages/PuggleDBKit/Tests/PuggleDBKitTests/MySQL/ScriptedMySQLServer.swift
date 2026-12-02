@@ -1,0 +1,1222 @@
+import CryptoKit
+import Foundation
+import Network
+import Security
+import os
+@testable import PuggleDBKit
+
+/// A MySQL server in the test’s process, listening on a free port of 127.0.0.1 and speaking the wire protocol: the
+/// greeting (after a delay, or as an error, when asked), the SSLRequest and TLS (with the PostgreSQL fixture’s
+/// certificate for `localhost`), every sign-in plug-in PuggleDB answers (with auth switches, caching_sha2_password’s
+/// fast and full authentication, and RSA key requests), COM_QUERY with text rows, prepared statements with binary
+/// rows, several results, `LOCAL INFILE`, warnings, session tracking, COM_PING, COM_INIT_DB, COM_RESET_CONNECTION and
+/// `KILL QUERY`.
+///
+/// Each test scripts the replies to its own statements with `Settings.respond`; the client’s own queries (the server’s
+/// facts, `@@aurora_version`, `SHOW WARNINGS`, `KILL QUERY`, `USE`, BEGIN/COMMIT/ROLLBACK) are answered here from the
+/// settings. Everything the client sends is recorded in `events` and `requests`.
+///
+///     let server = try await ScriptedMySQLServer.start { settings in
+///         settings.respond = { request in
+///             request.sql == "SELECT name FROM t" ? .text(["name"], [["a"], [nil]]) : .ok()
+///         }
+///     }
+///     defer { server.stop() }
+///     let session = try await server.session()
+final class ScriptedMySQLServer: Sendable {
+    /// An account the server knows.
+    struct Account: Sendable {
+        var user: String
+        var password: String
+        var plugin: MySQLAuthPlugin
+        /// caching_sha2_password only: the server has the account in its cache, so the first sign-in is a fast one.
+        /// After a full authentication it’s cached anyway.
+        var isCached: Bool
+
+        init(user: String, password: String, plugin: MySQLAuthPlugin = .cachingSHA2Password, isCached: Bool = false) {
+            self.user = user
+            self.password = password
+            self.plugin = plugin
+            self.isCached = isCached
+        }
+    }
+
+    struct Settings: Sendable {
+        /// `@@version`, also in the greeting.
+        var version = "8.0.42"
+        /// The plug-in the greeting names.
+        var authPlugin = MySQLAuthPlugin.cachingSHA2Password
+        var accounts = [Account(user: "admin", password: ScriptedMySQLServer.password)]
+        /// Offers TLS (`CLIENT_SSL`), with the fixture’s certificate for `localhost`.
+        var offersTLS = false
+        /// `require_secure_transport`: a sign-in without TLS is refused with 3159.
+        var requiresTLS = false
+        /// Answers `@@aurora_version` (otherwise it’s an unknown variable, 1193).
+        var auroraVersion: String?
+        var innoDBReadOnly = false
+        var readOnly = false
+        var localInfile = true
+        /// The databases besides the system ones; signing in to (or `USE` of) another is refused with 1049.
+        var databases = ["pugshop"]
+        /// How long the greeting waits once TCP is connected, as a paused serverless instance holds it.
+        var greetingDelay = Duration.zero
+        /// Sent instead of the greeting (1040 too many connections, 1130 host not allowed).
+        var greetingError: ScriptedMySQLError?
+        /// Offers `CLIENT_DEPRECATE_EOF`; without it results have EOF packets, as old servers send.
+        var deprecatesEOF = true
+        /// `SHOW WARNINGS`’s rows.
+        var warnings: [ScriptedMySQLWarning] = []
+        /// Replacements for the client’s facts query (`sql_mode`, `time_zone`, `hostname`…, by variable name).
+        var variables: [String: String] = [:]
+        /// Answers every statement the server doesn’t answer itself.
+        var respond: @Sendable (ScriptedMySQLRequest) async -> ScriptedMySQLReply = { _ in .ok() }
+    }
+
+    /// The password the default account signs in with.
+    static let password = "Pug-Test-Pass-1"
+
+    let port: UInt16
+    let settings: Settings
+    private let listener: NWListener
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    private struct State: Sendable {
+        var events: [ScriptedMySQLEvent] = []
+        var requests: [ScriptedMySQLRequest] = []
+        var sessions: [UInt32: ScriptedMySQLSession] = [:]
+        var greetings: [String: ScriptedMySQLGreetingRecord] = [:]
+        var cached: Set<String> = []
+        var nextConnectionID: UInt32 = 100
+        var accepted = 0
+        var isStopped = false
+    }
+
+    private init(listener: NWListener, port: UInt16, settings: Settings) {
+        self.listener = listener
+        self.port = port
+        self.settings = settings
+        for account in settings.accounts where account.isCached {
+            state.withLock { _ = $0.cached.insert(account.user) }
+        }
+    }
+
+    /// A server listening on a free port of 127.0.0.1.
+    static func start(_ configure: (inout Settings) -> Void = { _ in }) async throws -> ScriptedMySQLServer {
+        var settings = Settings()
+        configure(&settings)
+        let parameters = NWParameters(tls: nil, tcp: NWProtocolTCP.Options())
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        let box = ScriptedMySQLFramerBox()
+        if settings.offersTLS {
+            let identity = try PGTestTLS.identity("server")
+            let tls = NWProtocolTLS.Options()
+            let security = tls.securityProtocolOptions
+            sec_protocol_options_set_min_tls_protocol_version(security, .TLSv12)
+            if let secIdentity = sec_identity_create(identity) { sec_protocol_options_set_local_identity(security, secIdentity) }
+            box.tlsOptions = tls
+        }
+        let framer = NWProtocolFramer.Options(definition: ScriptedMySQLGreetingFramer.definition)
+        framer[ScriptedMySQLGreetingFramer.boxKey] = box
+        parameters.defaultProtocolStack.applicationProtocols.insert(framer, at: 0)
+        let listener = try NWListener(using: parameters)
+        let ready = OSAllocatedUnfairLock<CheckedContinuation<UInt16, any Error>?>(initialState: nil)
+        let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
+            ready.withLock { $0 = continuation }
+            listener.stateUpdateHandler = { state in
+                let waiting = ready.withLock { value -> CheckedContinuation<UInt16, any Error>? in
+                    defer { value = nil }
+                    return value
+                }
+                switch state {
+                case .ready: waiting?.resume(returning: listener.port?.rawValue ?? 0)
+                case .failed(let error): waiting?.resume(throwing: error)
+                default: if let waiting { ready.withLock { $0 = waiting } }
+                }
+            }
+            listener.newConnectionHandler = { $0.cancel() }
+            listener.start(queue: DispatchQueue(label: "ScriptedMySQLServer.listener"))
+        }
+        let server = ScriptedMySQLServer(listener: listener, port: port, settings: settings)
+        box.server = server
+        listener.newConnectionHandler = { [weak server] connection in
+            guard let server else { return connection.cancel() }
+            server.accept(connection)
+        }
+        return server
+    }
+
+    // MARK: Profiles and sessions
+
+    /// The fixture certificate the server presents, as a CA certificate a profile trusts (it signs itself).
+    static func certificateAuthority() throws -> CACertificate {
+        let identity = try PGTestTLS.identity("server")
+        var reference: SecCertificate?
+        SecIdentityCopyCertificate(identity, &reference)
+        guard let reference else { throw CocoaError(.fileReadCorruptFile) }
+        let der = SecCertificateCopyData(reference) as Data
+        let pem = "-----BEGIN CERTIFICATE-----\n" + der.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+            + "\n-----END CERTIFICATE-----\n"
+        return CACertificate(fileName: "scripted.pem", pem: pem)
+    }
+
+    /// A MySQL profile for this server, signing in as `user` (TLS when the server offers it, without checking the
+    /// certificate). `host` may be "localhost", the name on the fixture’s certificate.
+    func profile(user: String = "admin", database: String = "", host: String = "127.0.0.1", tlsMode: MySQLTLSMode? = nil,
+                 _ configure: (inout MySQLProfile) -> Void = { _ in }) -> MySQLProfile {
+        var profile = MySQLProfile(name: "Scripted", host: host, port: Int(port), database: database, authentication: .password(user: user),
+                                   tlsMode: tlsMode ?? .preferred, certificateAuthorities: .system)
+        // Long enough for a busy Mac while every suite runs at once; tests of timing out set their own.
+        profile.connectTimeoutSeconds = 30
+        configure(&profile)
+        return profile
+    }
+
+    /// The secrets the default account needs.
+    var secrets: ConnectionSecrets { ConnectionSecrets(password: Self.password) }
+
+    /// A session to this server through the real client.
+    func session(user: String = "admin", database: String = "", connector: MySQLConnector = MySQLConnector(appVersion: "9.9.9"),
+                 _ configure: (inout MySQLProfile) -> Void = { _ in }) async throws -> any MySQLSession {
+        try await connector.connect(profile(user: user, database: database, configure), secrets: secrets)
+    }
+
+    func stop() {
+        let sessions = state.withLock { state -> [ScriptedMySQLSession] in
+            state.isStopped = true
+            return Array(state.sessions.values)
+        }
+        listener.cancel()
+        for session in sessions { session.close() }
+    }
+
+    // MARK: What it received
+
+    /// Everything received, in order.
+    var events: [ScriptedMySQLEvent] { state.withLock { $0.events } }
+    /// The statements received (queries and prepared executions), in order, the client’s own included.
+    var requests: [ScriptedMySQLRequest] { state.withLock { $0.requests } }
+    /// The statements received that the script answered (the client’s own queries left out).
+    var scriptedRequests: [ScriptedMySQLRequest] { requests.filter { !$0.isClientsOwn } }
+    /// The SQL of every query and prepared statement received.
+    var queries: [String] { requests.map(\.sql) }
+    /// The sign-ins that reached the server.
+    var signIns: [ScriptedMySQLEvent] { events.filter { if case .signIn = $0 { true } else { false } } }
+    /// Connections accepted, signed in or not.
+    var acceptedConnections: Int { state.withLock { $0.accepted } }
+    /// Connections open now.
+    var openSessions: Int { state.withLock { $0.sessions.count } }
+
+    func record(_ event: ScriptedMySQLEvent) {
+        state.withLock { $0.events.append(event) }
+    }
+
+    func record(_ request: ScriptedMySQLRequest) {
+        state.withLock { $0.requests.append(request) }
+    }
+
+    // MARK: Server-side events
+
+    /// Ends every connection at once, as a failover or a crash does.
+    func dropConnections() {
+        let sessions = state.withLock { Array($0.sessions.values) }
+        for session in sessions { session.close() }
+    }
+
+    /// Ends one connection with an error first, as the server does to an idle connection (4031) or on shutdown (1053).
+    func end(connectionID: UInt32, with error: ScriptedMySQLError) {
+        state.withLock { $0.sessions[connectionID] }?.end(with: error)
+    }
+
+    /// `KILL QUERY id`: interrupts the statement that connection is waiting in.
+    func kill(_ connectionID: UInt32) {
+        record(.kill(connectionID))
+        state.withLock { $0.sessions[connectionID] }?.interrupt()
+    }
+
+    // MARK: Connections
+
+    /// The greeting for a new connection, made by the framer and kept for the session by the client’s address.
+    func makeGreeting(for key: String) -> ScriptedMySQLGreetingRecord {
+        var capabilities: MySQLCapabilities = [
+            .longPassword, .foundRows, .longFlag, .connectWithDB, .noSchema, .odbc, .localFiles, .ignoreSpace, .protocol41, .interactive,
+            .ignoreSigpipe, .transactions, .reserved, .secureConnection, .multiStatements, .multiResults, .psMultiResults, .pluginAuth,
+            .connectAttributes, .pluginAuthLengthEncodedData, .canHandleExpiredPasswords, .sessionTrack, .queryAttributes,
+        ]
+        if settings.deprecatesEOF { capabilities.insert(.deprecateEOF) }
+        if settings.offersTLS { capabilities.insert(.ssl) }
+        let id = state.withLock { state -> UInt32 in
+            state.nextConnectionID += 1
+            return state.nextConnectionID
+        }
+        let scramble = Self.scramble()
+        let greeting = MySQLGreeting(serverVersion: settings.version, connectionID: id, scramble: scramble, capabilities: capabilities,
+                                     authPlugin: settings.authPlugin.rawValue)
+        let record = ScriptedMySQLGreetingRecord(greeting: greeting)
+        state.withLock { $0.greetings[key] = record }
+        return record
+    }
+
+    /// A new 20-byte scramble of printable characters, as MySQL makes them.
+    static func scramble() -> [UInt8] {
+        (0..<20).map { _ in UInt8.random(in: 0x21...0x7E) }
+    }
+
+    private func accept(_ connection: NWConnection) {
+        state.withLock { $0.accepted += 1 }
+        let session = ScriptedMySQLSession(server: self, connection: connection)
+        session.start()
+    }
+
+    /// The greeting the framer sent to the client at `key`.
+    func greeting(for key: String) -> ScriptedMySQLGreetingRecord? {
+        state.withLock { $0.greetings.removeValue(forKey: key) }
+    }
+
+    func register(_ session: ScriptedMySQLSession, id: UInt32) -> Bool {
+        state.withLock { state in
+            guard !state.isStopped else { return false }
+            state.sessions[id] = session
+            return true
+        }
+    }
+
+    func ended(_ id: UInt32) {
+        state.withLock { _ = $0.sessions.removeValue(forKey: id) }
+    }
+
+    func isCached(_ user: String) -> Bool { state.withLock { $0.cached.contains(user) } }
+
+    func cache(_ user: String) {
+        state.withLock { _ = $0.cached.insert(user) }
+    }
+
+    /// The RSA key pair caching_sha2_password and sha256_password encrypt with, made once per test process.
+    static var rsaKey: SecKey { ScriptedMySQLRSAKey.shared.key }
+
+    /// The public key as a server sends it: PEM, X.509 SubjectPublicKeyInfo.
+    static let publicKeyPEM: [UInt8] = {
+        guard let publicKey = SecKeyCopyPublicKey(rsaKey), let pkcs1 = SecKeyCopyExternalRepresentation(publicKey, nil) as Data? else {
+            fatalError("The scripted server couldn’t read its RSA public key.")
+        }
+        func length(_ count: Int) -> [UInt8] {
+            if count < 0x80 { return [UInt8(count)] }
+            if count < 0x100 { return [0x81, UInt8(count)] }
+            return [0x82, UInt8(count >> 8), UInt8(count & 0xFF)]
+        }
+        let algorithm: [UInt8] = [0x30, 0x0D, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01, 0x05, 0x00]
+        let bitString: [UInt8] = [0x03] + length(pkcs1.count + 1) + [0x00] + [UInt8](pkcs1)
+        let body = algorithm + bitString
+        let der = [0x30] + length(body.count) + body
+        let base64 = Data(der).base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+        return Array("-----BEGIN PUBLIC KEY-----\n\(base64)\n-----END PUBLIC KEY-----\n".utf8)
+    }()
+}
+
+/// The scripted server’s RSA key pair.
+///
+/// `@unchecked Sendable`: it holds one `SecKey` in a `let`; the Security framework allows using a key from any thread.
+final class ScriptedMySQLRSAKey: @unchecked Sendable {
+    static let shared = ScriptedMySQLRSAKey()
+    let key: SecKey
+
+    private init() {
+        let attributes: [String: Any] = [kSecAttrKeyType as String: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits as String: 2048]
+        var error: Unmanaged<CFError>?
+        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
+            fatalError("The scripted server couldn’t make its RSA key.")
+        }
+        self.key = key
+    }
+}
+
+/// The greeting a connection got, and what the framer saw before handing the connection over.
+final class ScriptedMySQLGreetingRecord: @unchecked Sendable {
+    let greeting: MySQLGreeting
+    private let lock = NSLock()
+    private var usedTLSValue = false
+
+    init(greeting: MySQLGreeting) {
+        self.greeting = greeting
+    }
+
+    /// The client sent an SSLRequest and TLS started.
+    var usedTLS: Bool {
+        get { lock.withLock { usedTLSValue } }
+        set { lock.withLock { usedTLSValue = newValue } }
+    }
+}
+
+/// An error the server sends.
+struct ScriptedMySQLError: Hashable, Sendable {
+    var code: Int
+    var sqlState: String
+    var message: String
+
+    init(code: Int, sqlState: String = "HY000", message: String) {
+        self.code = code
+        self.sqlState = sqlState
+        self.message = message
+    }
+
+    var packet: [UInt8] {
+        var writer = MySQLWriter()
+        writer.write(0xFF)
+        writer.writeUInt16(UInt16(code))
+        writer.write(UInt8(ascii: "#"))
+        writer.write(Array(sqlState.utf8.prefix(5)))
+        writer.write(Array(message.utf8))
+        return writer.bytes
+    }
+}
+
+/// A row of `SHOW WARNINGS`.
+struct ScriptedMySQLWarning: Hashable, Sendable {
+    var level: String
+    var code: Int
+    var message: String
+}
+
+/// A statement the server received.
+struct ScriptedMySQLRequest: Hashable, Sendable {
+    var sql: String
+    /// A prepared execution’s values as text: numbers in decimal, binary values `0x…`, NULL as nil.
+    var parameters: [String?]
+    /// The wire types the values came as.
+    var parameterTypes: [MySQLFieldType]
+    var isPrepared: Bool
+    var connectionID: UInt32
+    /// The connection’s database when it ran.
+    var database: String
+    /// One of the client’s own queries, which the server answered itself.
+    var isClientsOwn: Bool
+}
+
+/// One thing the server received.
+enum ScriptedMySQLEvent: Hashable, Sendable {
+    case sslRequest
+    case signIn(user: String, database: String?, plugin: String, attributes: [String: String], usedTLS: Bool, connectionID: UInt32)
+    case authSwitch(plugin: String)
+    case fullAuthentication
+    case publicKeyRequest
+    case signedIn(user: String)
+    case refused(code: Int)
+    case query(String)
+    case prepare(String)
+    case execute(String)
+    case closeStatement(UInt32)
+    case command(UInt8)
+    case localFile(name: String, bytes: [UInt8])
+    case kill(UInt32)
+}
+
+/// A column of a scripted result.
+struct ScriptedMySQLColumn: Hashable, Sendable {
+    var definition: MySQLColumnDefinition
+
+    init(_ name: String, type: MySQLFieldType, flags: MySQLColumnFlags = [], characterSetID: UInt16 = MySQLCharacterSet.utf8mb4DefaultID,
+         columnLength: UInt32 = 0, decimals: UInt8 = 0) {
+        definition = MySQLColumnDefinition(schema: "pugshop", table: "t", orgTable: "t", name: name, orgName: name, characterSetID: characterSetID,
+                                           columnLength: columnLength, type: type, flags: flags, decimals: decimals)
+    }
+
+    static func varchar(_ name: String) -> ScriptedMySQLColumn { ScriptedMySQLColumn(name, type: .varString, columnLength: 160) }
+    static func int(_ name: String, unsigned: Bool = false) -> ScriptedMySQLColumn {
+        ScriptedMySQLColumn(name, type: .long, flags: unsigned ? [.unsigned, .number] : [.number], characterSetID: MySQLCharacterSet.binaryID, columnLength: 11)
+    }
+    static func bigint(_ name: String, unsigned: Bool = false) -> ScriptedMySQLColumn {
+        ScriptedMySQLColumn(name, type: .longLong, flags: unsigned ? [.unsigned, .number] : [.number], characterSetID: MySQLCharacterSet.binaryID, columnLength: 20)
+    }
+    static func decimal(_ name: String, precision: UInt32 = 10, scale: UInt8 = 2) -> ScriptedMySQLColumn {
+        ScriptedMySQLColumn(name, type: .newDecimal, flags: [.number], characterSetID: MySQLCharacterSet.binaryID, columnLength: precision + 2, decimals: scale)
+    }
+    static func double(_ name: String) -> ScriptedMySQLColumn {
+        ScriptedMySQLColumn(name, type: .double, flags: [.number], characterSetID: MySQLCharacterSet.binaryID, columnLength: 22, decimals: 31)
+    }
+    static func datetime(_ name: String, fractionalDigits: UInt8 = 0) -> ScriptedMySQLColumn {
+        ScriptedMySQLColumn(name, type: .dateTime, flags: [.binary], characterSetID: MySQLCharacterSet.binaryID, columnLength: 26, decimals: fractionalDigits)
+    }
+    static func date(_ name: String) -> ScriptedMySQLColumn {
+        ScriptedMySQLColumn(name, type: .date, flags: [.binary], characterSetID: MySQLCharacterSet.binaryID, columnLength: 10)
+    }
+    static func time(_ name: String, fractionalDigits: UInt8 = 0) -> ScriptedMySQLColumn {
+        ScriptedMySQLColumn(name, type: .time, flags: [.binary], characterSetID: MySQLCharacterSet.binaryID, columnLength: 17, decimals: fractionalDigits)
+    }
+    static func blob(_ name: String) -> ScriptedMySQLColumn {
+        ScriptedMySQLColumn(name, type: .blob, flags: [.blob, .binary], characterSetID: MySQLCharacterSet.binaryID, columnLength: 65_535)
+    }
+    static func text(_ name: String) -> ScriptedMySQLColumn { ScriptedMySQLColumn(name, type: .blob, flags: [.blob], columnLength: 262_140) }
+    static func json(_ name: String) -> ScriptedMySQLColumn {
+        ScriptedMySQLColumn(name, type: .json, flags: [.blob, .binary], characterSetID: MySQLCharacterSet.binaryID, columnLength: 4_294_967_295)
+    }
+}
+
+/// What a statement returns.
+indirect enum ScriptedMySQLReply: Sendable {
+    case ok(affectedRows: UInt64 = 0, lastInsertID: UInt64 = 0, warnings: UInt16 = 0, info: String = "")
+    case error(ScriptedMySQLError)
+    /// A result set; values are text (binary-charset columns take `0x…`), sent in the text or binary protocol as the
+    /// statement came.
+    case rows(columns: [ScriptedMySQLColumn], rows: [[String?]], warnings: UInt16 = 0)
+    /// Several results, as a CALL returns them: each but the last says more follow.
+    case results([ScriptedMySQLReply])
+    /// Asks for a local file, then answers OK with one row for each line received.
+    case localFile(name: String)
+    /// Waits before answering; `KILL QUERY` interrupts it with 1317.
+    case delay(Duration, then: ScriptedMySQLReply)
+    /// Ends the connection without a word, as a lost network does.
+    case dropConnection
+
+    /// A result of VARCHAR columns.
+    static func text(_ names: [String], _ rows: [[String?]]) -> ScriptedMySQLReply {
+        .rows(columns: names.map { .varchar($0) }, rows: rows)
+    }
+
+    static func error(_ code: Int, _ message: String, sqlState: String = "HY000") -> ScriptedMySQLReply {
+        .error(ScriptedMySQLError(code: code, sqlState: sqlState, message: message))
+    }
+}
+
+// MARK: The greeting framer
+
+/// The framer’s per-listener settings.
+final class ScriptedMySQLFramerBox: @unchecked Sendable {
+    weak var server: ScriptedMySQLServer?
+    var tlsOptions: NWProtocolTLS.Options?
+}
+
+/// Writes the greeting when a connection starts (after the settings’ delay), then reads the client’s first packet: an
+/// SSLRequest starts TLS above the framer; anything else is handed up to the session. Afterwards it passes bytes
+/// through.
+final class ScriptedMySQLGreetingFramer: NWProtocolFramerImplementation {
+    static let label = "Scripted MySQL greeting"
+    static let definition = NWProtocolFramer.Definition(implementation: ScriptedMySQLGreetingFramer.self)
+    static let boxKey = "PuggleDBTests.mysqlBox"
+
+    private var box: ScriptedMySQLFramerBox?
+    private var record: ScriptedMySQLGreetingRecord?
+    private var greeted = false
+    private var settled = false
+
+    required init(framer: NWProtocolFramer.Instance) {}
+
+    static func key(_ endpoint: NWEndpoint?) -> String {
+        endpoint.map { "\($0)" } ?? "?"
+    }
+
+    func start(framer: NWProtocolFramer.Instance) -> NWProtocolFramer.StartResult {
+        box = framer.options[Self.boxKey] as? ScriptedMySQLFramerBox
+        guard let server = box?.server else { return .ready }
+        let delay = server.settings.greetingDelay
+        if delay > .zero {
+            framer.scheduleWakeup(wakeupTime: .milliseconds(UInt64(delay.inSeconds * 1000)))
+        } else {
+            greet(framer)
+        }
+        return .willMarkReady
+    }
+
+    private func greet(_ framer: NWProtocolFramer.Instance) {
+        guard !greeted, let server = box?.server else { return }
+        greeted = true
+        if let error = server.settings.greetingError {
+            framer.writeOutput(data: Data(MySQLPackets.frame(error.packet, sequenceID: 0).bytes))
+            return
+        }
+        let record = server.makeGreeting(for: Self.key(framer.remote))
+        self.record = record
+        framer.writeOutput(data: Data(MySQLPackets.frame(record.greeting.packet, sequenceID: 0).bytes))
+    }
+
+    func wakeup(framer: NWProtocolFramer.Instance) {
+        greet(framer)
+    }
+
+    func handleInput(framer: NWProtocolFramer.Instance) -> Int {
+        guard !settled else { return 0 }
+        guard greeted, record != nil else {
+            // Nothing is read before the greeting (or after a refusal).
+            return 0
+        }
+        var header: [UInt8] = []
+        _ = framer.parseInput(minimumIncompleteLength: 4, maximumLength: 4) { buffer, _ in
+            if let buffer, buffer.count >= 4 { header = Array(buffer.prefix(4)) }
+            return 0
+        }
+        guard header.count == 4 else { return 4 }
+        let length = Int(header[0]) | Int(header[1]) << 8 | Int(header[2]) << 16
+        if length == 32, let tls = box?.tlsOptions {
+            var consumed = false
+            _ = framer.parseInput(minimumIncompleteLength: 36, maximumLength: 36) { buffer, _ in
+                guard let buffer, buffer.count >= 36 else { return 0 }
+                consumed = true
+                return 36
+            }
+            guard consumed else { return 36 }
+            box?.server?.record(.sslRequest)
+            record?.usedTLS = true
+            try? framer.prependApplicationProtocol(options: tls)
+        }
+        settled = true
+        if record?.usedTLS != true {
+            var pending = Data()
+            _ = framer.parseInput(minimumIncompleteLength: 1, maximumLength: 1 << 20) { buffer, _ in
+                guard let buffer else { return 0 }
+                pending = Data(buffer)
+                return buffer.count
+            }
+            if !pending.isEmpty {
+                framer.deliverInput(data: pending, message: NWProtocolFramer.Message(instance: framer), isComplete: false)
+            }
+        }
+        framer.passThroughInput()
+        framer.passThroughOutput()
+        framer.markReady()
+        return 0
+    }
+
+    func handleOutput(framer: NWProtocolFramer.Instance, message: NWProtocolFramer.Message, messageLength: Int, isComplete: Bool) {
+        try? framer.writeOutputNoCopy(length: messageLength)
+    }
+
+    func stop(framer: NWProtocolFramer.Instance) -> Bool { true }
+
+    func cleanup(framer: NWProtocolFramer.Instance) {}
+}
+
+// MARK: One connection
+
+/// One client connection to the scripted server.
+final class ScriptedMySQLSession: @unchecked Sendable {
+    private weak var server: ScriptedMySQLServer?
+    private let connection: NWConnection
+    private let lock = NSLock()
+    private var assembler = MySQLPacketAssembler()
+    private var interruption: CheckedContinuation<Bool, Never>?
+    private var interrupted = false
+    private var id: UInt32 = 0
+    private var capabilities: MySQLCapabilities = []
+    private var database = ""
+    private var inTransaction = false
+    private var statements: [UInt32: (sql: String, parameters: Int)] = [:]
+    private var nextStatement: UInt32 = 1
+    private var closed = false
+
+    init(server: ScriptedMySQLServer, connection: NWConnection) {
+        self.server = server
+        self.connection = connection
+    }
+
+    func start() {
+        let queue = DispatchQueue(label: "ScriptedMySQLSession")
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .ready:
+                Task { await self?.run() }
+            case .failed, .cancelled:
+                self?.finish()
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
+    }
+
+    func close() {
+        lock.withLock { closed = true }
+        connection.forceCancel()
+        finish()
+    }
+
+    /// Sends an error and closes, as the server ending a connection does.
+    func end(with error: ScriptedMySQLError) {
+        let bytes = MySQLPackets.frame(error.packet, sequenceID: 0).bytes
+        connection.send(content: Data(bytes), completion: .contentProcessed { [weak self] _ in self?.close() })
+    }
+
+    /// Interrupts a waiting statement (`KILL QUERY`).
+    func interrupt() {
+        let waiting = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+            interrupted = true
+            defer { interruption = nil }
+            return interruption
+        }
+        waiting?.resume(returning: true)
+    }
+
+    private func finish() {
+        let id = lock.withLock { self.id }
+        if id != 0 { server?.ended(id) }
+        interrupt()
+    }
+
+    // MARK: Reading and writing
+
+    private func next() async throws -> MySQLPacket {
+        while true {
+            if let packet = try lock.withLock({ try assembler.next() }) { return packet }
+            let bytes: [UInt8] = try await withCheckedThrowingContinuation { continuation in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, isComplete, error in
+                    if let data, !data.isEmpty {
+                        continuation.resume(returning: [UInt8](data))
+                    } else if let error {
+                        continuation.resume(throwing: error)
+                    } else if isComplete {
+                        continuation.resume(throwing: CancellationError())
+                    } else {
+                        continuation.resume(returning: [])
+                    }
+                }
+            }
+            lock.withLock { assembler.append(bytes) }
+        }
+    }
+
+    @discardableResult
+    private func send(_ payload: [UInt8], sequence: UInt8) async throws -> UInt8 {
+        let (bytes, next) = MySQLPackets.frame(payload, sequenceID: sequence)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            connection.send(content: Data(bytes), completion: .contentProcessed { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            })
+        }
+        return next
+    }
+
+    // MARK: Signing in
+
+    private func run() async {
+        guard let server else { return }
+        guard let record = server.greeting(for: ScriptedMySQLGreetingFramer.key(connection.endpoint)) else {
+            close()
+            return
+        }
+        let greeting = record.greeting
+        let id = greeting.connectionID
+        lock.withLock { self.id = id }
+        guard server.register(self, id: id) else {
+            close()
+            return
+        }
+        do {
+            let first = try await next()
+            let response = try MySQLHandshakeResponse.parse(first.payload)
+            capabilities = response.capabilities.intersection(greeting.capabilities)
+            let usedTLS = record.usedTLS
+            server.record(.signIn(user: response.user, database: response.database, plugin: response.plugin, attributes: response.attributes,
+                                  usedTLS: usedTLS, connectionID: id))
+            var sequence = first.sequenceID &+ 1
+            guard try await signIn(response, greeting: greeting, usedTLS: usedTLS, sequence: &sequence) else {
+                close()
+                return
+            }
+            try await commands()
+        } catch {
+            close()
+        }
+    }
+
+    /// Checks the sign-in; false when it was refused (the error is sent).
+    private func signIn(_ response: MySQLHandshakeResponse.Parsed, greeting: MySQLGreeting, usedTLS: Bool, sequence: inout UInt8) async throws -> Bool {
+        guard let server else { return false }
+        let settings = server.settings
+        func refuse(_ code: Int, _ state: String, _ message: String) async throws -> Bool {
+            server.record(.refused(code: code))
+            try await send(ScriptedMySQLError(code: code, sqlState: state, message: message).packet, sequence: sequence)
+            return false
+        }
+        if settings.requiresTLS, !usedTLS {
+            return try await refuse(3159, "HY000", "Connections using insecure transport are prohibited while --require_secure_transport=ON.")
+        }
+        guard let account = settings.accounts.first(where: { $0.user == response.user }) else {
+            return try await refuse(1045, "28000", "Access denied for user '\(response.user)'@'localhost' (using password: YES)")
+        }
+        var scramble = greeting.scramble
+        var answer = response.authResponse
+        if response.plugin != account.plugin.rawValue {
+            scramble = account.plugin == .clearPassword ? [] : ScriptedMySQLServer.scramble()
+            server.record(.authSwitch(plugin: account.plugin.rawValue))
+            var payload: [UInt8] = [0xFE] + Array(account.plugin.rawValue.utf8) + [0]
+            payload += scramble + (scramble.isEmpty ? [] : [0])
+            sequence = try await send(payload, sequence: sequence)
+            let reply = try await next()
+            sequence = reply.sequenceID &+ 1
+            answer = reply.payload
+        }
+        var passed = false
+        switch account.plugin {
+        case .nativePassword:
+            passed = answer == MySQLAuthPlugin.nativeScramble(password: account.password, scramble: scramble)
+        case .clearPassword:
+            passed = answer == MySQLAuthPlugin.clearText(account.password)
+        case .cachingSHA2Password:
+            let expected = MySQLAuthPlugin.cachingSHA2Scramble(password: account.password, scramble: scramble)
+            if answer == expected, server.isCached(account.user) || account.password.isEmpty {
+                sequence = try await send([0x01, MySQLAuthPlugin.fastAuthSuccess], sequence: sequence)
+                passed = true
+            } else {
+                server.record(.fullAuthentication)
+                sequence = try await send([0x01, MySQLAuthPlugin.performFullAuthentication], sequence: sequence)
+                passed = try await fullAuthentication(account, scramble: scramble, usedTLS: usedTLS, sequence: &sequence, requested: false)
+            }
+        case .sha256Password:
+            if usedTLS {
+                passed = answer == MySQLAuthPlugin.clearText(account.password)
+            } else {
+                passed = try await fullAuthentication(account, scramble: scramble, usedTLS: false, sequence: &sequence,
+                                                      requested: answer == [MySQLAuthPlugin.sha256RequestPublicKey])
+            }
+        }
+        guard passed else {
+            return try await refuse(1045, "28000", "Access denied for user '\(account.user)'@'localhost' (using password: YES)")
+        }
+        if account.plugin == .cachingSHA2Password { server.cache(account.user) }
+        if let name = response.database, !name.isEmpty {
+            guard knows(name) else { return try await refuse(1049, "42000", "Unknown database '\(name)'") }
+            database = name
+        }
+        server.record(.signedIn(user: account.user))
+        try await send(ok(), sequence: sequence)
+        return true
+    }
+
+    /// caching_sha2_password’s full authentication and sha256_password’s exchange: the password in clear over TLS, or
+    /// the RSA key sent (on request) and the encrypted password read back.
+    private func fullAuthentication(_ account: ScriptedMySQLServer.Account, scramble: [UInt8], usedTLS: Bool, sequence: inout UInt8, requested: Bool) async throws
+        -> Bool {
+        var asked = requested
+        if !asked {
+            let packet = try await next()
+            sequence = packet.sequenceID &+ 1
+            if usedTLS { return packet.payload == MySQLAuthPlugin.clearText(account.password) }
+            asked = packet.payload == [MySQLAuthPlugin.requestPublicKey] || packet.payload == [MySQLAuthPlugin.sha256RequestPublicKey]
+            guard asked else { return false }
+        }
+        server?.record(.publicKeyRequest)
+        sequence = try await send([0x01] + ScriptedMySQLServer.publicKeyPEM, sequence: sequence)
+        let encrypted = try await next()
+        sequence = encrypted.sequenceID &+ 1
+        guard let plain = SecKeyCreateDecryptedData(ScriptedMySQLServer.rsaKey, .rsaEncryptionOAEPSHA1, Data(encrypted.payload) as CFData, nil) as Data? else {
+            return false
+        }
+        var bytes = [UInt8](plain)
+        let nonce = Array(scramble.prefix(20))
+        if !nonce.isEmpty { for index in bytes.indices { bytes[index] ^= nonce[index % nonce.count] } }
+        return bytes == MySQLAuthPlugin.clearText(account.password)
+    }
+
+    private func knows(_ name: String) -> Bool {
+        ["information_schema", "mysql", "performance_schema", "sys"].contains(name.lowercased()) || (server?.settings.databases.contains(name) ?? false)
+    }
+
+    // MARK: Commands
+
+    private func commands() async throws {
+        while true {
+            let packet = try await next()
+            guard let command = packet.payload.first, let server else { return }
+            var sequence = packet.sequenceID &+ 1
+            let argument = Array(packet.payload.dropFirst())
+            switch command {
+            case MySQLCommand.quit.rawValue:
+                server.record(.command(command))
+                close()
+                return
+            case MySQLCommand.ping.rawValue, MySQLCommand.resetConnection.rawValue:
+                server.record(.command(command))
+                if command == MySQLCommand.resetConnection.rawValue {
+                    inTransaction = false
+                    statements = [:]
+                }
+                try await send(ok(), sequence: sequence)
+            case MySQLCommand.initDB.rawValue:
+                server.record(.command(command))
+                let name = String(decoding: argument, as: UTF8.self)
+                if knows(name) {
+                    database = name
+                    try await send(ok(schemaChange: name), sequence: sequence)
+                } else {
+                    try await send(ScriptedMySQLError(code: 1049, sqlState: "42000", message: "Unknown database '\(name)'").packet, sequence: sequence)
+                }
+            case MySQLCommand.query.rawValue:
+                let sql = String(decoding: argument, as: UTF8.self)
+                server.record(.query(sql))
+                try await answer(sql, parameters: [], types: [], prepared: false, sequence: &sequence)
+            case MySQLCommand.statementPrepare.rawValue:
+                let sql = String(decoding: argument, as: UTF8.self)
+                server.record(.prepare(sql))
+                let count = Self.placeholders(in: sql)
+                let statement = nextStatement
+                nextStatement += 1
+                statements[statement] = (sql, count)
+                var writer = MySQLWriter()
+                writer.write(0)
+                writer.writeUInt32(statement)
+                writer.writeUInt16(0)
+                writer.writeUInt16(UInt16(count))
+                writer.write(0)
+                writer.writeUInt16(0)
+                sequence = try await send(writer.bytes, sequence: sequence)
+                for _ in 0..<count {
+                    sequence = try await send(MySQLColumnDefinition(name: "?", type: .varString).packet, sequence: sequence)
+                }
+                if count > 0, !capabilities.contains(.deprecateEOF) { sequence = try await send(eof(), sequence: sequence) }
+            case MySQLCommand.statementExecute.rawValue:
+                var reader = MySQLReader(argument)
+                let statement = try reader.readUInt32()
+                guard let prepared = statements[statement] else {
+                    try await send(ScriptedMySQLError(code: 1243, message: "Unknown prepared statement handler").packet, sequence: sequence)
+                    continue
+                }
+                _ = try reader.readUInt8()
+                _ = try reader.readUInt32()
+                let (values, types) = try Self.parameters(&reader, count: prepared.parameters)
+                server.record(.execute(prepared.sql))
+                try await answer(prepared.sql, parameters: values, types: types, prepared: true, sequence: &sequence)
+            case MySQLCommand.statementClose.rawValue:
+                var reader = MySQLReader(argument)
+                let statement = try reader.readUInt32()
+                statements[statement] = nil
+                server.record(.closeStatement(statement))
+            case MySQLCommand.statementReset.rawValue:
+                server.record(.command(command))
+                try await send(ok(), sequence: sequence)
+            default:
+                server.record(.command(command))
+                try await send(ScriptedMySQLError(code: 1047, sqlState: "08S01", message: "Unknown command").packet, sequence: sequence)
+            }
+        }
+    }
+
+    /// `?` placeholders outside quotes and comments.
+    static func placeholders(in sql: String) -> Int {
+        var count = 0
+        var quote: Character?
+        var previous: Character?
+        for character in sql {
+            if let open = quote {
+                if character == open, previous != "\\" { quote = nil }
+            } else if character == "'" || character == "\"" || character == "`" {
+                quote = character
+            } else if character == "?" {
+                count += 1
+            }
+            previous = character
+        }
+        return count
+    }
+
+    /// A COM_STMT_EXECUTE’s values as text, and their wire types.
+    static func parameters(_ reader: inout MySQLReader, count: Int) throws -> ([String?], [MySQLFieldType]) {
+        guard count > 0 else { return ([], []) }
+        let bitmap = try reader.readBytes((count + 7) / 8)
+        let bound = try reader.readUInt8()
+        var types: [(MySQLFieldType, Bool)] = []
+        if bound == 1 {
+            for _ in 0..<count {
+                let type = MySQLFieldType(rawValue: try reader.readUInt8()) ?? .varString
+                let flag = try reader.readUInt8()
+                types.append((type, flag & 0x80 != 0))
+            }
+        }
+        var values: [String?] = []
+        for index in 0..<count {
+            if bitmap[index / 8] & (1 << UInt8(index % 8)) != 0 {
+                values.append(nil)
+                continue
+            }
+            let (type, unsigned) = index < types.count ? types[index] : (.varString, false)
+            switch type {
+            case .tiny, .short, .long, .longLong:
+                let size = type == .tiny ? 1 : type == .short ? 2 : type == .long ? 4 : 8
+                let raw = try reader.readInteger(size)
+                if unsigned {
+                    values.append(String(raw))
+                } else {
+                    let shift = UInt64(64 - 8 * size)
+                    values.append(String(Int64(bitPattern: raw << shift) >> Int64(shift)))
+                }
+            case .float:
+                values.append(String(Float(bitPattern: UInt32(try reader.readInteger(4)))))
+            case .double:
+                values.append(String(Double(bitPattern: try reader.readInteger(8))))
+            case .null:
+                values.append(nil)
+            case .date, .dateTime, .timestamp, .time:
+                let bytes = try reader.readBytes(Int(try reader.readUInt8()))
+                values.append(MySQLWireText.hex(bytes))
+            case .blob, .tinyBlob, .mediumBlob, .longBlob:
+                values.append(MySQLWireText.hex(try reader.readLengthEncodedBytes() ?? []))
+            default:
+                values.append(String(decoding: try reader.readLengthEncodedBytes() ?? [], as: UTF8.self))
+            }
+        }
+        return (values, types.map(\.0))
+    }
+
+    // MARK: Answering
+
+    private func answer(_ sql: String, parameters: [String?], types: [MySQLFieldType], prepared: Bool, sequence: inout UInt8) async throws {
+        guard let server else { return }
+        let settings = server.settings
+        let trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)
+        let upper = trimmed.uppercased()
+        var own = true
+        let reply: ScriptedMySQLReply
+        if trimmed == MySQLServerFacts.factsSQL {
+            reply = .text(Self.factNames, [factsRow()])
+        } else if trimmed == MySQLServerFacts.auroraSQL {
+            reply = settings.auroraVersion.map { .text(["@@aurora_version"], [[$0]]) }
+                ?? .error(1193, "Unknown system variable 'aurora_version'")
+        } else if upper == "SHOW WARNINGS" {
+            reply = .rows(columns: [.varchar("Level"), .int("Code", unsigned: true), .varchar("Message")],
+                          rows: settings.warnings.map { [$0.level, String($0.code), $0.message] })
+        } else if upper.hasPrefix("KILL QUERY "), let target = UInt32(upper.dropFirst("KILL QUERY ".count)) {
+            server.kill(target)
+            reply = .ok()
+        } else if upper.hasPrefix("CALL MYSQL.RDS_KILL_QUERY("), let target = UInt32(upper.dropFirst("CALL MYSQL.RDS_KILL_QUERY(".count).dropLast()) {
+            server.kill(target)
+            reply = .ok()
+        } else if upper.hasPrefix("USE ") {
+            let name = trimmed.dropFirst(4).trimmingCharacters(in: CharacterSet(charactersIn: "` ;"))
+            if knows(name) {
+                database = name
+                server.record(ScriptedMySQLRequest(sql: sql, parameters: parameters, parameterTypes: types, isPrepared: prepared, connectionID: id,
+                                                   database: database, isClientsOwn: true))
+                try await send(ok(schemaChange: name), sequence: sequence)
+                return
+            }
+            reply = .error(1049, "Unknown database '\(name)'", sqlState: "42000")
+        } else if upper == "BEGIN" || upper == "START TRANSACTION" {
+            inTransaction = true
+            reply = .ok()
+        } else if upper == "COMMIT" || upper == "ROLLBACK" {
+            inTransaction = false
+            reply = .ok()
+        } else {
+            own = false
+            reply = await settings.respond(ScriptedMySQLRequest(sql: sql, parameters: parameters, parameterTypes: types, isPrepared: prepared,
+                                                                connectionID: id, database: database, isClientsOwn: false))
+        }
+        if own {
+            server.record(ScriptedMySQLRequest(sql: sql, parameters: parameters, parameterTypes: types, isPrepared: prepared, connectionID: id,
+                                               database: database, isClientsOwn: true))
+        } else {
+            server.record(ScriptedMySQLRequest(sql: sql, parameters: parameters, parameterTypes: types, isPrepared: prepared, connectionID: id,
+                                               database: database, isClientsOwn: false))
+        }
+        try await send(reply, binary: prepared, more: false, sequence: &sequence)
+    }
+
+    /// The client’s facts query’s one row, from the settings.
+    private func factsRow() -> [String?] {
+        guard let settings = server?.settings else { return [] }
+        let defaults: [String: String] = [
+            "version": settings.version, "version_comment": "Source distribution", "hostname": "scripted", "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES",
+            "lower_case_table_names": "0", "time_zone": "SYSTEM", "system_time_zone": "UTC", "current_user": "admin@%",
+            "character_set_connection": "utf8mb4", "collation_connection": "utf8mb4_0900_ai_ci", "read_only": settings.readOnly ? "1" : "0",
+            "super_read_only": "0", "innodb_read_only": settings.innoDBReadOnly ? "1" : "0", "require_secure_transport": settings.requiresTLS ? "1" : "0",
+            "local_infile": settings.localInfile ? "1" : "0", "performance_schema": "1",
+        ]
+        return Self.factNames.map { settings.variables[$0] ?? defaults[$0] }
+    }
+
+    /// The facts query’s columns, in order.
+    static let factNames = ["version", "version_comment", "hostname", "sql_mode", "lower_case_table_names", "time_zone", "system_time_zone",
+                            "current_user", "character_set_connection", "collation_connection", "read_only", "super_read_only", "innodb_read_only",
+                            "require_secure_transport", "local_infile", "performance_schema"]
+
+    private func send(_ reply: ScriptedMySQLReply, binary: Bool, more: Bool, sequence: inout UInt8) async throws {
+        switch reply {
+        case .ok(let affected, let insertID, let warnings, let info):
+            sequence = try await send(ok(affectedRows: affected, lastInsertID: insertID, warnings: warnings, info: info, more: more), sequence: sequence)
+        case .error(let error):
+            sequence = try await send(error.packet, sequence: sequence)
+        case .rows(let columns, let rows, let warnings):
+            var count = MySQLWriter()
+            count.writeLengthEncodedInteger(UInt64(columns.count))
+            sequence = try await send(count.bytes, sequence: sequence)
+            for column in columns { sequence = try await send(column.definition.packet, sequence: sequence) }
+            if !capabilities.contains(.deprecateEOF) { sequence = try await send(eof(), sequence: sequence) }
+            for row in rows {
+                let payload = binary ? Self.binaryRow(row, columns: columns) : Self.textRow(row, columns: columns)
+                sequence = try await send(payload, sequence: sequence)
+            }
+            if capabilities.contains(.deprecateEOF) {
+                var end = ok(warnings: warnings, more: more)
+                end[0] = 0xFE
+                sequence = try await send(end, sequence: sequence)
+            } else {
+                sequence = try await send(eof(warnings: warnings, more: more), sequence: sequence)
+            }
+        case .results(let parts):
+            for (index, part) in parts.enumerated() {
+                try await send(part, binary: binary, more: index < parts.count - 1, sequence: &sequence)
+            }
+        case .localFile(let name):
+            sequence = try await send([0xFB] + Array(name.utf8), sequence: sequence)
+            var received: [UInt8] = []
+            while true {
+                let packet = try await next()
+                sequence = packet.sequenceID &+ 1
+                if packet.payload.isEmpty { break }
+                received += packet.payload
+            }
+            server?.record(.localFile(name: name, bytes: received))
+            let lines = received.split(separator: UInt8(ascii: "\n")).count
+            sequence = try await send(ok(affectedRows: UInt64(lines), info: "Records: \(lines)  Deleted: 0  Skipped: 0  Warnings: 0"), sequence: sequence)
+        case .delay(let duration, let then):
+            let killed = await wait(duration)
+            if killed {
+                sequence = try await send(ScriptedMySQLError(code: 1317, sqlState: "70100", message: "Query execution was interrupted").packet, sequence: sequence)
+            } else {
+                try await send(then, binary: binary, more: more, sequence: &sequence)
+            }
+        case .dropConnection:
+            close()
+        }
+    }
+
+    /// Waits up to `duration`; true when `KILL QUERY` interrupted it.
+    private func wait(_ duration: Duration) async -> Bool {
+        lock.withLock { interrupted = false }
+        let timer = Task {
+            try? await Task.sleep(for: duration)
+            guard !Task.isCancelled else { return }
+            let waiting = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+                defer { interruption = nil }
+                return interruption
+            }
+            waiting?.resume(returning: false)
+        }
+        defer { timer.cancel() }
+        return await withCheckedContinuation { continuation in
+            let already = lock.withLock { () -> Bool in
+                if interrupted || closed { return true }
+                interruption = continuation
+                return false
+            }
+            if already { continuation.resume(returning: true) }
+        }
+    }
+
+    private var status: MySQLServerStatus {
+        var status: MySQLServerStatus = [.autocommit]
+        if inTransaction { status.insert(.inTransaction) }
+        return status
+    }
+
+    private func ok(affectedRows: UInt64 = 0, lastInsertID: UInt64 = 0, warnings: UInt16 = 0, info: String = "", more: Bool = false,
+                    schemaChange: String? = nil) -> [UInt8] {
+        var status = status
+        if more { status.insert(.moreResultsExist) }
+        var writer = MySQLWriter()
+        writer.write(0)
+        writer.writeLengthEncodedInteger(affectedRows)
+        writer.writeLengthEncodedInteger(lastInsertID)
+        if schemaChange != nil, capabilities.contains(.sessionTrack) { status.insert(.sessionStateChanged) }
+        writer.writeUInt16(status.rawValue)
+        writer.writeUInt16(warnings)
+        if capabilities.contains(.sessionTrack) {
+            if !info.isEmpty || status.contains(.sessionStateChanged) { writer.writeLengthEncodedString(info) }
+            if let schemaChange, status.contains(.sessionStateChanged) {
+                var entry = MySQLWriter()
+                entry.writeLengthEncodedString(schemaChange)
+                var block = MySQLWriter()
+                block.write(1)
+                block.writeLengthEncodedBytes(entry.bytes)
+                writer.writeLengthEncodedBytes(block.bytes)
+            }
+        } else {
+            writer.write(Array(info.utf8))
+        }
+        return writer.bytes
+    }
+
+    private func eof(warnings: UInt16 = 0, more: Bool = false) -> [UInt8] {
+        var status = status
+        if more { status.insert(.moreResultsExist) }
+        var writer = MySQLWriter()
+        writer.write(0xFE)
+        writer.writeUInt16(warnings)
+        writer.writeUInt16(status.rawValue)
+        return writer.bytes
+    }
+
+    // MARK: Rows
+
+    private static func valueBytes(_ text: String, column: ScriptedMySQLColumn) -> [UInt8] {
+        if column.definition.isBinary, column.definition.type != .json, let bytes = MySQLClientValues.hexBytes(text),
+           [.varString, .string, .blob, .tinyBlob, .mediumBlob, .longBlob, .geometry, .bit, .varchar].contains(column.definition.type) {
+            return bytes
+        }
+        return Array(text.utf8)
+    }
+
+    static func textRow(_ row: [String?], columns: [ScriptedMySQLColumn]) -> [UInt8] {
+        var writer = MySQLWriter()
+        for (index, value) in row.enumerated() {
+            guard let value else {
+                writer.write(0xFB)
+                continue
+            }
+            writer.writeLengthEncodedBytes(index < columns.count ? valueBytes(value, column: columns[index]) : Array(value.utf8))
+        }
+        return writer.bytes
+    }
+
+    static func binaryRow(_ row: [String?], columns: [ScriptedMySQLColumn]) -> [UInt8] {
+        var writer = MySQLWriter()
+        writer.write(0)
+        var bitmap = [UInt8](repeating: 0, count: (columns.count + 9) / 8)
+        for (index, value) in row.enumerated() where value == nil {
+            bitmap[(index + 2) / 8] |= 1 << UInt8((index + 2) % 8)
+        }
+        writer.write(bitmap)
+        for (index, value) in row.enumerated() {
+            guard let value, index < columns.count else { continue }
+            let column = columns[index]
+            switch column.definition.type {
+            case .tiny: writer.writeInteger(UInt64(bitPattern: Int64(value) ?? 0), 1)
+            case .short, .year: writer.writeInteger(UInt64(bitPattern: Int64(value) ?? 0), 2)
+            case .long, .int24: writer.writeInteger(UInt64(bitPattern: Int64(value) ?? 0), 4)
+            case .longLong:
+                writer.writeInteger(column.definition.isUnsigned ? (UInt64(value) ?? 0) : UInt64(bitPattern: Int64(value) ?? 0), 8)
+            case .float: writer.writeUInt32((Float(value) ?? 0).bitPattern)
+            case .double: writer.writeUInt64((Double(value) ?? 0).bitPattern)
+            case .date, .dateTime, .timestamp: writer.write(temporal(value))
+            case .time: writer.write(time(value))
+            default: writer.writeLengthEncodedBytes(valueBytes(value, column: column))
+            }
+        }
+        return writer.bytes
+    }
+
+    /// "2026-12-01", "2026-12-01 10:20:30.123456" in the binary protocol’s layout, with its length byte.
+    private static func temporal(_ text: String) -> [UInt8] {
+        let parts = text.split(whereSeparator: { "-: .".contains($0) }).map { Int($0) ?? 0 }
+        guard parts.count >= 3 else { return [0] }
+        var bytes: [UInt8] = [UInt8(parts[0] & 0xFF), UInt8(parts[0] >> 8), UInt8(parts[1]), UInt8(parts[2])]
+        if parts.count >= 6 { bytes += [UInt8(parts[3]), UInt8(parts[4]), UInt8(parts[5])] }
+        if parts.count >= 7, let fraction = text.split(separator: ".").last {
+            let micro = Int(fraction.padding(toLength: 6, withPad: "0", startingAt: 0)) ?? 0
+            bytes += [UInt8(micro & 0xFF), UInt8((micro >> 8) & 0xFF), UInt8((micro >> 16) & 0xFF), UInt8((micro >> 24) & 0xFF)]
+        }
+        return [UInt8(bytes.count)] + bytes
+    }
+
+    /// "-12:34:56.000001" in the binary protocol’s layout, with its length byte.
+    private static func time(_ text: String) -> [UInt8] {
+        let negative = text.hasPrefix("-")
+        let body = negative ? String(text.dropFirst()) : text
+        let parts = body.split(whereSeparator: { ":.".contains($0) }).map { Int($0) ?? 0 }
+        guard parts.count >= 3 else { return [0] }
+        let days = parts[0] / 24
+        var bytes: [UInt8] = [negative ? 1 : 0, UInt8(days & 0xFF), UInt8((days >> 8) & 0xFF), UInt8((days >> 16) & 0xFF), UInt8((days >> 24) & 0xFF),
+                              UInt8(parts[0] % 24), UInt8(parts[1]), UInt8(parts[2])]
+        if parts.count >= 4, let fraction = body.split(separator: ".").last {
+            let micro = Int(fraction.padding(toLength: 6, withPad: "0", startingAt: 0)) ?? 0
+            bytes += [UInt8(micro & 0xFF), UInt8((micro >> 8) & 0xFF), UInt8((micro >> 16) & 0xFF), UInt8((micro >> 24) & 0xFF)]
+        }
+        return [UInt8(bytes.count)] + bytes
+    }
+}
