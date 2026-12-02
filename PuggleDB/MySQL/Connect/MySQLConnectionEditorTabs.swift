@@ -1,0 +1,473 @@
+import AppKit
+import PuggleDBKit
+import SwiftUI
+
+// The Amazon Aurora MySQL connection editor's own tabs: Cluster, Authentication, TLS and Advanced. SSH and Proxy are
+// the shared forms (ConnectionEditorParts.swift).
+
+// MARK: - Cluster
+
+/// What the connection is to: the endpoint's host and port (typed, or filled in by Choose Cluster…), the cluster and
+/// endpoint it came from, the database it opens, what the explorer shows; then AWS's region and keys, which Choose
+/// Cluster…, IAM and Secrets Manager sign-ins and the cluster's own actions use. A host typed in needs no keys.
+struct MySQLClusterTab: View {
+    @Bindable var editor: MySQLConnectionEditorState
+    @State private var showsSecret = false
+
+    private var aws: MySQLAWSSettings? { editor.draft.profile.aws }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            FormRow(label: "Host:") {
+                TextField("puggledb.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com", text: editor.host)
+                    .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 330)
+                Text("Port:").font(.db(12.5))
+                TextField(String(MySQLProfile.defaultPort), text: Binding(get: { editor.draft.port }, set: { editor.draft.port = $0.filter(\.isNumber) }))
+                    .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 64)
+            }
+            Note(text: "The endpoint’s host name, as the cluster’s page in AWS shows it: its writer (cluster) endpoint, its reader endpoint, a custom endpoint or an instance’s own. Leave the port empty for 3306.")
+            FormRow(label: "Cluster:") {
+                Text(clusterSummary)
+                    .font(.db(12.5))
+                    .foregroundStyle(aws?.clusterIdentifier == nil ? Theme.textSecondary : Theme.textPrimary)
+                    .lineLimit(2)
+                    .frame(maxWidth: 330, alignment: .leading)
+                Button("Choose Cluster…") { editor.chooseCluster() }
+                    .help("List the region’s Aurora MySQL clusters with the AWS keys below, and fill in the host from one of its endpoints")
+            }
+            if let cluster = editor.draft.chosenCluster, endpointChoices(cluster).count > 1 {
+                FormRow(label: "Endpoint:") {
+                    Picker("Endpoint", selection: endpoint(of: cluster)) {
+                        ForEach(endpointChoices(cluster)) { row in Text(row.title).tag(row.choice) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+            }
+            FormRow(label: "Database:") {
+                TextField("None", text: $editor.draft.profile.database)
+                    .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 270)
+            }
+            Note(text: "The database PuggleDB opens first (USE). Leave it empty to open none.")
+            FormRow(label: "") {
+                Toggle("Show all databases", isOn: $editor.draft.profile.showsAllDatabases)
+                    .toggleStyle(.checkbox)
+            }
+            Note(text: "The explorer lists every database the account can see, not just this one.")
+            FormRow(label: "") {
+                Toggle("Show system databases", isOn: $editor.draft.profile.showsSystemDatabases)
+                    .toggleStyle(.checkbox)
+            }
+            Note(text: "mysql, sys, performance_schema and information_schema show in the explorer. SQL reaches them either way.")
+            Divider().padding(.vertical, 4)
+            awsSettings
+            Divider().padding(.vertical, 4)
+            FormRow(label: "Connection string:") {
+                Button("Paste or Copy…") { editor.showsConnectionString = true }
+                    .help("Fill in the settings from a connection string, or copy the one they make")
+            }
+        }
+        .padding(.top, 4)
+    }
+
+    @ViewBuilder private var awsSettings: some View {
+        FormRow(label: "AWS region:") {
+            Picker("AWS region", selection: editor.region) {
+                ForEach(regionChoices) { region in Text(region.title).tag(region.code) }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+        if editor.offersEnvironmentKeys {
+            FormRow(label: "AWS keys:") {
+                Picker("AWS keys", selection: $editor.draft.usesEnvironmentKeys) {
+                    Text("An access key").tag(false)
+                    Text("The AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY variables").tag(true)
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+            }
+            if editor.draft.usesEnvironmentKeys {
+                Note(text: editor.environmentHasKeys
+                     ? "PuggleDB reads the keys from its environment each time it needs them. They’re there only while PuggleDB is opened from Terminal with them set."
+                     : "PuggleDB wasn’t opened with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY set, so it has no keys from its environment now.",
+                     color: editor.environmentHasKeys ? Theme.textSecondary : Theme.warning)
+            }
+        }
+        if !editor.draft.usesEnvironmentKeys {
+            FormRow(label: "Access key ID:") {
+                TextField("AKIA…", text: $editor.draft.accessKeyID)
+                    .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 240)
+            }
+            FormRow(label: "Secret access key:") {
+                Group {
+                    if showsSecret {
+                        TextField("", text: $editor.draft.awsSecretAccessKey)
+                    } else {
+                        SecureField("", text: $editor.draft.awsSecretAccessKey)
+                    }
+                }
+                .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 300)
+                Button {
+                    showsSecret.toggle()
+                } label: {
+                    Image(systemName: showsSecret ? "eye.slash" : "eye")
+                }
+                .buttonStyle(.borderless)
+                .help(showsSecret ? "Hide the secret access key" : "Show the secret access key")
+                .accessibilityLabel(showsSecret ? "Hide the secret access key" : "Show the secret access key")
+            }
+            FormRow(label: "Session token:") {
+                SecureField("Only for temporary keys", text: $editor.draft.awsSessionToken)
+                    .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 300)
+            }
+        }
+        Note(text: "Only for choosing the cluster, signing in with IAM or AWS Secrets Manager, and the cluster’s own actions such as a failover: a host typed in with a password needs no keys. The secret access key and session token are kept in your keychain, and PuggleDB talks to AWS only when you start one of these.")
+    }
+
+    /// The cluster the settings were made from, and which of its endpoints the host is.
+    private var clusterSummary: String {
+        guard let aws, let cluster = aws.clusterIdentifier, !cluster.isEmpty else { return "None: the host as typed" }
+        return cluster + " — " + aws.endpoint.displayName
+    }
+
+    /// The commercial regions, with the settings' own first when it isn't one of them.
+    private var regionChoices: [AWSRegion] {
+        let current = AWSRegion.named(aws?.region ?? MySQLAWSSettings.defaultRegion)
+        return AWSRegion.commercial.contains(current) ? AWSRegion.commercial : [current] + AWSRegion.commercial
+    }
+
+    private func endpointChoices(_ cluster: AuroraCluster) -> [AuroraClusterChooserModel.EndpointRow] {
+        AuroraClusterChooserModel.endpoints(of: cluster)
+    }
+
+    /// The chosen cluster's endpoint: another fills in its host.
+    private func endpoint(of cluster: AuroraCluster) -> Binding<AuroraEndpointChoice> {
+        Binding(get: { editor.draft.profile.aws?.endpoint ?? .manual }, set: { editor.draft.adopt(cluster: cluster, endpoint: $0) })
+    }
+}
+
+// MARK: - Authentication
+
+/// How the connection signs in: a MySQL account's password, an IAM token made from the AWS keys, or the user name and
+/// password in an AWS Secrets Manager secret (the cluster's managed secret, offered when it has one).
+struct MySQLAuthenticationTab: View {
+    @Bindable var editor: MySQLConnectionEditorState
+    @State private var showsPassword = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            FormRow(label: "Sign in with:") {
+                Picker("Sign in with", selection: $editor.draft.signIn) {
+                    ForEach(MySQLSignInMethod.allCases) { method in Text(method.title).tag(method) }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+            switch editor.draft.signIn {
+            case .password: password
+            case .awsIAM: iam
+            case .secretsManager: secretsManager
+            }
+        }
+        .padding(.top, 4)
+    }
+
+    @ViewBuilder private var password: some View {
+        FormRow(label: "User:") {
+            TextField("admin", text: $editor.draft.user).textFieldStyle(.roundedBorder).frame(width: 260)
+        }
+        FormRow(label: "Password:") {
+            Group {
+                if showsPassword {
+                    TextField("", text: $editor.draft.password)
+                } else {
+                    SecureField("", text: $editor.draft.password)
+                }
+            }
+            .textFieldStyle(.roundedBorder).frame(width: 260)
+            Button {
+                showsPassword.toggle()
+            } label: {
+                Image(systemName: showsPassword ? "eye.slash" : "eye")
+            }
+            .buttonStyle(.borderless)
+            .help(showsPassword ? "Hide the password" : "Show the password")
+            .accessibilityLabel(showsPassword ? "Hide the password" : "Show the password")
+        }
+        Note(text: "A MySQL account and its password, such as the cluster’s master user. The password is kept in your keychain, never in PuggleDB’s files.")
+        if editor.draft.managedSecretARN != nil {
+            useClusterSecret
+        }
+    }
+
+    @ViewBuilder private var iam: some View {
+        FormRow(label: "Database user:") {
+            TextField("jane_iam", text: $editor.draft.iamUser).textFieldStyle(.roundedBorder).frame(width: 260)
+        }
+        Note(text: "PuggleDB makes a sign-in token from the AWS keys on the Cluster tab for each connection (a token lasts 15 minutes), and sends it only over TLS. The user must be made IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS', and the keys need rds-db:connect for it.")
+        if editor.draft.chosenCluster?.iamAuthenticationEnabled == false {
+            Note(text: "The chosen cluster doesn’t take IAM sign-ins. Turn IAM database authentication on for the cluster, or sign in another way.",
+                 color: Theme.warning)
+        }
+    }
+
+    @ViewBuilder private var secretsManager: some View {
+        FormRow(label: "Secret:") {
+            TextField("Its name or ARN", text: $editor.draft.secretID).textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 380)
+        }
+        if editor.draft.managedSecretARN != nil, editor.draft.secretID != editor.draft.managedSecretARN {
+            useClusterSecret
+        }
+        Note(text: "PuggleDB reads the user name and password from the secret each time it connects, with the AWS keys on the Cluster tab. The keys need secretsmanager:GetSecretValue for the secret, and kms:Decrypt for the key that encrypts it. Nothing read from the secret is kept.")
+    }
+
+    private var useClusterSecret: some View {
+        FormRow(label: "") {
+            Button("Use the Cluster’s Secret") { editor.useManagedSecret() }
+                .help("Sign in with the user name and password in the secret AWS keeps for the cluster’s master user")
+        }
+    }
+}
+
+// MARK: - TLS
+
+/// TLS: the mode (Verify Identity unless chosen otherwise), which certificate authorities the server's certificate is
+/// checked against (Amazon RDS's, built in; the Mac's; or a file), and a client certificate.
+struct MySQLTLSTab: View {
+    @Bindable var editor: MySQLConnectionEditorState
+
+    private enum Authorities: Hashable {
+        case amazonRDS, system, custom
+    }
+
+    private var authorities: Binding<Authorities> {
+        Binding(get: {
+            switch editor.draft.profile.certificateAuthorities {
+            case .amazonRDS: .amazonRDS
+            case .system: .system
+            case .custom: .custom
+            }
+        }, set: { choice in
+            switch choice {
+            case .amazonRDS: editor.draft.profile.certificateAuthorities = .amazonRDS
+            case .system: editor.draft.profile.certificateAuthorities = .system
+            case .custom: chooseCA()
+            }
+        })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            FormRow(label: "TLS:") {
+                Picker("TLS", selection: $editor.draft.profile.tlsMode) {
+                    ForEach(MySQLTLSMode.allCases, id: \.self) { mode in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(mode.displayName).frame(width: 100, alignment: .leading)
+                            Text(Self.explanation(mode)).font(.db(11.5)).foregroundStyle(Theme.textSecondary)
+                        }
+                        .tag(mode)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+            }
+            Note(text: "Only Verify CA and Verify Identity make sure it’s the real server: with the others, someone between you and the server could pose as it. An IAM sign-in needs TLS.")
+            if editor.draft.signIn == .awsIAM, !editor.draft.profile.tlsMode.requiresTLS {
+                Note(text: "An IAM sign-in token is sent only over TLS: choose Required, Verify CA or Verify Identity.", color: Theme.danger)
+            }
+            if editor.draft.profile.tlsMode.verifiesCertificate {
+                FormRow(label: "Trust certificates from:") {
+                    Picker("Trust certificates from", selection: authorities) {
+                        Text("Amazon RDS (built in)").tag(Authorities.amazonRDS)
+                        Text("The authorities this Mac trusts").tag(Authorities.system)
+                        Text(customTitle).tag(Authorities.custom)
+                    }
+                    .pickerStyle(.radioGroup)
+                    .labelsHidden()
+                }
+                if case .custom = editor.draft.profile.certificateAuthorities {
+                    FormRow(label: "") {
+                        Button("Choose Another…", action: chooseCA)
+                    }
+                }
+                Note(text: "Aurora’s certificates come from Amazon RDS’s certificate authorities, which PuggleDB has built in. Choose a file for a private authority, or for one region’s Amazon RDS bundle.")
+            }
+            Divider().padding(.vertical, 4)
+            FormRow(label: "Client certificate:") {
+                if let name = editor.draft.clientCertificateName ?? (editor.draft.clientCertificate != nil ? "Saved certificate" : nil) {
+                    Text(name).font(.code(12))
+                    Button("Remove") {
+                        editor.draft.clientCertificate = nil
+                        editor.draft.clientCertificateName = nil
+                        editor.draft.clientCertificatePassword = ""
+                    }
+                }
+                Button("Choose…", action: chooseClientCertificate)
+            }
+            if editor.draft.clientCertificate != nil {
+                FormRow(label: "Certificate password:") {
+                    SecureField("If it has one", text: $editor.draft.clientCertificatePassword)
+                        .textFieldStyle(.roundedBorder).frame(width: 240)
+                }
+            }
+            Note(text: "A .p12 file holding your certificate and its private key, for a server that asks for one (REQUIRE X509). Aurora doesn’t. PuggleDB keeps it in your keychain.")
+        }
+        .padding(.top, 4)
+    }
+
+    private var customTitle: String {
+        if case .custom(let certificate) = editor.draft.profile.certificateAuthorities { return "A file: " + certificate.fileName }
+        return "A file…"
+    }
+
+    private func chooseCA() {
+        guard let ca = CertificateChooser.certificateAuthority() else { return }
+        editor.draft.profile.certificateAuthorities = .custom(ca)
+    }
+
+    private func chooseClientCertificate() {
+        guard let certificate = CertificateChooser.clientCertificate() else { return }
+        editor.draft.clientCertificate = certificate.data
+        editor.draft.clientCertificateName = certificate.fileName
+    }
+
+    /// What a mode does, in a line.
+    static func explanation(_ mode: MySQLTLSMode) -> String {
+        switch mode {
+        case .disabled: "Never uses TLS."
+        case .preferred: "Uses TLS when the server offers it, else connects without."
+        case .required: "Always uses TLS, without checking the server’s certificate."
+        case .verifyCA: "Always uses TLS, with a certificate from an authority you trust."
+        case .verifyIdentity: "Always uses TLS, with a trusted certificate for this host name."
+        }
+    }
+}
+
+// MARK: - Advanced
+
+/// Timeouts (with a paused serverless instance's wake-up in mind), the session's time zone and `sql_mode`, statements
+/// run on every new connection, local files for PuggleDB's imports, how the server names the connection, how carefully
+/// PuggleDB treats it (environment, color, read-only), and the connection string's other settings.
+struct MySQLAdvancedTab: View {
+    @Bindable var editor: MySQLConnectionEditorState
+
+    private var applicationName: Binding<String> {
+        Binding(get: { editor.draft.profile.applicationName == "PuggleDB" ? "" : editor.draft.profile.applicationName },
+                set: { editor.draft.profile.applicationName = $0 })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            FormRow(label: "Connect timeout (s):") { number(\.connectTimeoutSeconds, placeholder: String(MySQLProfile.defaultConnectTimeoutSeconds)) }
+            FormRow(label: "Command timeout (s):") { number(\.commandTimeoutSeconds, placeholder: "No limit") }
+            Note(text: "Leave a field empty for the default shown in gray. A paused serverless Aurora instance takes 15 to 45 seconds to wake up, longer after a day asleep: PuggleDB waits for it and says so, up to the connect timeout. A statement still running when the command timeout is up is stopped.")
+            FormRow(label: "Time zone:") {
+                TextField("The server’s", text: editor.text(\.sessionTimeZone))
+                    .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 160)
+            }
+            FormRow(label: "SQL mode:") {
+                TextField("The server’s", text: editor.text(\.sqlMode))
+                    .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 380)
+            }
+            Note(text: "The session’s time_zone (such as +00:00 or UTC) and sql_mode, set on every connection PuggleDB opens.")
+            FormRow(label: "Run on connecting:") {
+                TextEditor(text: $editor.draft.profile.initStatements)
+                    .font(.code(12))
+                    .frame(width: 380, height: 54)
+                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.fieldBorder))
+                    .accessibilityLabel("Statements to run on connecting")
+            }
+            Note(text: "SQL run on every new connection, after the session’s settings: SET statements, say.")
+            FormRow(label: "") {
+                Toggle("Let PuggleDB’s imports send local files", isOn: $editor.draft.profile.allowsLocalFiles).toggleStyle(.checkbox)
+            }
+            Note(text: "Imports load rows fastest with LOAD DATA LOCAL INFILE. PuggleDB sends only the file it chose for its own statement, and refuses any other file the server asks for. The server must allow it too (local_infile).")
+            FormRow(label: "Application name:") {
+                TextField("PuggleDB", text: applicationName)
+                    .textFieldStyle(.roundedBorder).frame(width: 220)
+            }
+            Note(text: "How the server names this connection, in performance_schema’s connection attributes (program_name).")
+            Divider().padding(.vertical, 4)
+            FormRow(label: "Environment:") {
+                Picker("Environment", selection: $editor.draft.profile.environment) {
+                    ForEach(MySQLEnvironment.allCases, id: \.self) { environment in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(environment.displayName).frame(width: 82, alignment: .leading)
+                            Text(Self.explanation(environment)).font(.db(11.5)).foregroundStyle(Theme.textSecondary)
+                        }
+                        .tag(environment)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+            }
+            FormRow(label: "Color:") {
+                ColorSwatches(color: $editor.draft.profile.color)
+            }
+            Note(text: "Shown beside the connection in the explorer and on its tabs: red for production, say.")
+            FormRow(label: "") {
+                Toggle("Read-only", isOn: $editor.draft.profile.isReadOnly).toggleStyle(.checkbox)
+            }
+            Note(text: "PuggleDB won’t change anything on this connection: statements that write are refused before they’re sent, and editing is off. The server’s own privileges aren’t changed.")
+            Divider().padding(.vertical, 4)
+            parameters
+        }
+        .padding(.top, 4)
+    }
+
+    private func number(_ keyPath: WritableKeyPath<MySQLProfile, Int?>, placeholder: String) -> some View {
+        TextField(placeholder, text: editor.number(keyPath))
+            .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 90)
+    }
+
+    @ViewBuilder private var parameters: some View {
+        FormRow(label: "Other settings:") {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(editor.draft.parameters.enumerated()), id: \.element.id) { index, _ in
+                    HStack(spacing: 6) {
+                        TextField("setting", text: keyBinding(index))
+                            .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 170)
+                        Text("=").foregroundStyle(Theme.textSecondary)
+                        TextField("value", text: valueBinding(index))
+                            .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 210)
+                        Button {
+                            editor.draft.parameters.remove(at: index)
+                        } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Remove this setting")
+                        .accessibilityLabel("Remove this setting")
+                    }
+                }
+                Button {
+                    editor.draft.parameters.append(ParameterRow(key: "", value: ""))
+                } label: {
+                    Label("Add Setting", systemImage: "plus.circle")
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        Note(text: "Connection string settings PuggleDB has no field for, kept as written and copied into the connection string.")
+    }
+
+    private func keyBinding(_ index: Int) -> Binding<String> {
+        Binding(get: { editor.draft.parameters.indices.contains(index) ? editor.draft.parameters[index].key : "" },
+                set: { if editor.draft.parameters.indices.contains(index) { editor.draft.parameters[index].key = $0 } })
+    }
+
+    private func valueBinding(_ index: Int) -> Binding<String> {
+        Binding(get: { editor.draft.parameters.indices.contains(index) ? editor.draft.parameters[index].value : "" },
+                set: { if editor.draft.parameters.indices.contains(index) { editor.draft.parameters[index].value = $0 } })
+    }
+
+    /// What each environment means, in a line.
+    static func explanation(_ environment: MySQLEnvironment) -> String {
+        switch environment {
+        case .unspecified: "Asks as Settings says before deleting."
+        case .development: "Asks only before bulk changes."
+        case .production: "Asks before every change, and bulk changes are typed to confirm."
+        }
+    }
+}

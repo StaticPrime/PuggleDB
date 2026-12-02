@@ -11,7 +11,8 @@ import PuggleDBKit
 @Observable
 final class RelationalWorkspaceModel {
     weak var app: AppModel!
-    /// The kind of window: `.sqlServer` for SQL Server and Azure SQL Database connections.
+    /// The kind of window: `.sqlServer` for SQL Server and Azure SQL Database connections, `.mySQL` for Amazon Aurora
+    /// MySQL and MySQL ones.
     let kind: DatabaseKind
     /// The window, for the tabs' sheets.
     @ObservationIgnored weak var hostWindow: NSWindow?
@@ -254,10 +255,19 @@ final class RelationalWorkspaceModel {
 
     // MARK: Saved queries
 
-    /// Opens a saved SQL Server query in a new console, on the query's connection (connected here by `AppModel.load`)
-    /// and database, or without a target on the connection and database in front. Returns what went wrong.
+    /// Opens a saved query of the window's kind (SQL Server's in a SQL Server window, MySQL's in a MySQL window) in a new
+    /// console, on the query's connection (connected here by `AppModel.load`) and database, or without a target on the
+    /// connection and database in front. Returns what went wrong.
     func load(_ query: SavedQuery) -> String? {
-        guard case .sqlServer(let sql) = query.body else { return "It isn’t a SQL Server query." }
+        let sql: String
+        switch (query.body, kind.windowKind) {
+        case (.sqlServer(let text), .sqlServer), (.mySQL(let text), .mySQL):
+            sql = text
+        case (_, .mySQL):
+            return "It isn’t an Amazon Aurora MySQL query."
+        default:
+            return "It isn’t a SQL Server query."
+        }
         let connection: RelationalOpenConnection?
         if let target = query.target {
             guard let id = target.connectionID, let saved = app.library[id] else {
@@ -267,7 +277,10 @@ final class RelationalWorkspaceModel {
         } else {
             connection = frontConnection ?? connections.first
         }
-        guard let connection else { return "Connect to a SQL Server first: the query has no connection of its own." }
+        guard let connection else {
+            return kind.windowKind == .mySQL ? "Connect to an Amazon Aurora MySQL database first: the query has no connection of its own."
+                : "Connect to a SQL Server first: the query has no connection of its own."
+        }
         let database = query.target.map(\.database).flatMap { $0.isEmpty ? nil : $0 } ?? frontDatabase
         let model = openConsole(in: connection, database: database, script: sql)
         model.savedQueryID = query.id
