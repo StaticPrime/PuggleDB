@@ -489,7 +489,7 @@ struct LiveMySQLCatalogTests {
                           RelationalColumnDraft(name: "touched", type: "timestamp", defaultExpression: "NULL ON UPDATE CURRENT_TIMESTAMP"),
                           RelationalColumnDraft(name: "token", type: "char(36)", defaultExpression: "uuid()"),
                           RelationalColumnDraft(name: "g", type: "point SRID 4326", isNullable: false),
-                          RelationalColumnDraft(name: "twice", type: "bigint", computedExpression: "parent_id * 2", isPersisted: true),
+                          RelationalColumnDraft(name: "twice", type: "bigint", computedExpression: "secret * 2", isPersisted: true),
                           RelationalColumnDraft(name: "secret", type: "int", defaultExpression: "7")],
                 invisibleColumns: ["secret"], primaryKey: ["id"],
                 indexes: [RelationalIndexDraft(name: "idx_name", keys: [RelationalIndexKey(column: "`name`(10)", isDescending: true, isExpression: true)]),
