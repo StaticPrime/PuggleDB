@@ -33,10 +33,6 @@ final class RelationalWorkspaceModel {
     let drawer: RelationalDrawerModel
     /// What areas keep per window (`areaState(_:make:)`).
     @ObservationIgnored private var areaStates: [String: AnyObject] = [:]
-    /// The explorer tree the window's connections read, when the kind's window gives one in place of its dialect's (a
-    /// MySQL window lists its databases alone this way until MySQL's own tree can be used); nil, or nil for a session,
-    /// reads the dialect's (`RelationalOpenConnection.explorerTree`).
-    @ObservationIgnored var explorerTreeOverride: ((any RelationalSession) -> (any RelationalExplorerTree)?)?
     /// A line about something that happened to a connection, by connection, which the window shows over its tabs while
     /// it's in front (a kind's own news: Aurora's failover that PuggleDB followed, a paused database waking up). Set and
     /// cleared by the kind's window; the person can dismiss the dismissible ones.

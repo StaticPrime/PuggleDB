@@ -164,6 +164,26 @@ extension SelfTest {
         check("mysql admin: …and resumes them", !status.polling.isPaused)
     }
 
+    /// Server Status, its tab hidden behind Processes', asks the server nothing (it would keep a serverless instance
+    /// awake), and reads again as soon as its tab shows; Processes is left in front.
+    private static func checkMySQLAdminHiddenPolling(_ context: MySQLServerAdminTestContext, processes: MySQLProcessesModel) async {
+        typealias M = MySQLWindowController
+        let name = "mysql admin: Server Status asks nothing while its tab is hidden, and reads again as it shows"
+        guard let status = context.controller.workspace.tabs.lazy.compactMap({ $0.model as? MySQLServerStatusModel }).first else {
+            check(name, false, "no Server Status tab")
+            return
+        }
+        let suspended = await waitFor(5) { status.polling.isSuspended }
+        let before = status.readings
+        try? await Task.sleep(for: .seconds(2.5))
+        let held = status.readings == before
+        context.send(#selector(M.showServerStatus(_:)))
+        let resumed = await waitFor(10) { context.front(MySQLServerStatusModel.self) === status && status.readings > before && !status.polling.isSuspended }
+        check(name, suspended && held && resumed, "suspended \(suspended), \(before) readings, then \(status.readings)")
+        context.send(#selector(M.showServerActivity(_:)))
+        _ = await waitFor(5) { context.front(MySQLProcessesModel.self) === processes }
+    }
+
     // MARK: Processes
 
     private static func checkMySQLAdminProcesses(_ context: MySQLServerAdminTestContext) async {
@@ -176,6 +196,7 @@ extension SelfTest {
         processes.start()
         let loaded = await waitFor(10) { processes.hasLoaded && processes.processes.contains(where: \.isOwnConnection) }
         check("mysql admin: Processes lists the connections, PuggleDB’s own marked", loaded, processes.problem ?? "")
+        await checkMySQLAdminHiddenPolling(context, processes: processes)
         if let own = processes.processes.first(where: \.isOwnConnection) {
             processes.selection = [own.id]
             check("mysql admin: …which can’t be killed from here, saying why", processes.killRefusal?.contains("PuggleDB’s own") == true
@@ -603,6 +624,23 @@ extension SelfTest {
         check("mysql admin: the maintenance sheet shows the statement", maintenance.statement == "ANALYZE TABLE `\(context.database)`.`t`", maintenance.statement)
         await maintenance.run()
         check("mysql admin: …and Analyze reports each table", maintenance.results?.contains { $0.text == "OK" } == true, maintenance.problem ?? "")
+        maintenance.analyzeKind = .updateHistograms
+        let listed = await waitFor(10) { maintenance.columns?.contains("qty") == true }
+        maintenance.histogramColumns = ["qty"]
+        maintenance.buckets = "16"
+        check("mysql admin: Analyze makes a column’s histogram, with its buckets, showing the statement first",
+              listed && maintenance.statement == "ANALYZE TABLE `\(context.database)`.`t` UPDATE HISTOGRAM ON `qty` WITH 16 BUCKETS", maintenance.statement)
+        await maintenance.run()
+        let made = maintenance.results?.contains { $0.text.contains("Histogram statistics created") } == true
+        let madeText = maintenance.problem ?? maintenance.results?.map(\.text).joined(separator: " | ") ?? ""
+        maintenance.analyzeKind = .dropHistograms
+        let dropStatement = maintenance.statement
+        await maintenance.run()
+        let dropped = maintenance.results?.contains { $0.text.contains("Histogram statistics removed") } == true
+        check("mysql admin: …and the server makes it, then drops it with DROP HISTOGRAM",
+              made && dropped && dropStatement == "ANALYZE TABLE `\(context.database)`.`t` DROP HISTOGRAM ON `qty`",
+              madeText + " / " + (maintenance.problem ?? maintenance.results?.map(\.text).joined(separator: " | ") ?? ""))
+        maintenance.analyzeKind = .keys
         maintenance.operation = .check
         await maintenance.run()
         check("mysql admin: Check reports each table", maintenance.results?.contains { $0.text == "OK" } == true, maintenance.problem ?? "")

@@ -71,10 +71,9 @@ final class RelationalOpenConnection: Identifiable {
     /// The kind's SQL and server facts, once connected.
     var dialect: (any RelationalDialect)? { session?.dialect }
 
-    /// The explorer tree a session's nodes are read from: the window's own when it gives one
-    /// (`RelationalWorkspaceModel.explorerTreeOverride`), else the dialect's.
+    /// The explorer tree a session's nodes are read from: the dialect's.
     func explorerTree(for session: any RelationalSession) -> any RelationalExplorerTree {
-        workspace?.explorerTreeOverride?(session) ?? session.dialect.explorer
+        session.dialect.explorer
     }
 
     /// The database a new console or table opens in: the profile's own, else (once connected) the login's default.

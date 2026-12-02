@@ -253,6 +253,16 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
     /// The kind's own part, once connected.
     var support: (any RelationalConsoleSupport)? { connection.consoleSupport }
 
+    /// Whether the console's kind of window offers one of the shared console commands, as its menu bar does, connected
+    /// or not: the console's “…” menu leaves out what the menu bar hides (Run Batch, Check Syntax, Script Commands and
+    /// Client Statistics in a MySQL window).
+    func offers(_ action: Selector) -> Bool { Self.offers(action, in: connection.kind) }
+
+    /// Whether consoles of a kind of database offer one of the shared console commands, as their window's menu bar does.
+    static func offers(_ action: Selector, in kind: DatabaseKind) -> Bool {
+        MenuBuilder.owners(of: action).contains(kind.windowKind)
+    }
+
     /// The kind's SQL, once connected.
     var dialect: (any RelationalDialect)? { connection.dialect }
 

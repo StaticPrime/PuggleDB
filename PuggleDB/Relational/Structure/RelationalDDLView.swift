@@ -10,7 +10,7 @@ struct RelationalDDLView: View {
     var body: some View {
         VStack(spacing: 0) {
             RelationalToolHeader(connection: RelationalStructureDisplay(model.connection), database: model.target.database,
-                                 item: (model.symbol, model.displayName), tool: model.kind.displayName) {
+                                 item: (model.symbol, model.displayName), tool: model.kindTitle) {
                 optionsMenu
                 BarButton(title: "Copy", symbol: "doc.on.doc", help: "Copy the script", isDisabled: model.text == nil) { model.copy() }
                 BarButton(title: "Open in Console", symbol: "terminal", help: "Open the script in a new console, to change and run it",
@@ -68,7 +68,7 @@ struct RelationalDDLView: View {
                 NoticeBar(text: error)
                 Divider()
             }
-            RelationalSQLText(text: text, syntax: dialect, accessibilityLabel: "The \(model.kind.displayName) script of \(model.target.name)")
+            RelationalSQLText(text: text, syntax: dialect, accessibilityLabel: "The \(model.kindTitle) script of \(model.target.name)")
         } else if let error = model.error {
             EmptyStateView(symbol: "exclamationmark.triangle", title: "The script couldn’t be written.", message: error, buttonTitle: "Try Again") {
                 model.load()

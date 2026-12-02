@@ -30,6 +30,10 @@ nonisolated protocol RelationalConsoleSupport: Sendable {
     /// options that only make sense around a run, and Check Syntax's.
     func batchesAroundRun(options: [RelationalSessionOption], checkingSyntax: Bool) -> (before: [String], after: [String])
 
+    /// Why Check Syntax refuses on the kind's connections, when its server can't check a script without running it
+    /// (nothing is sent); nil when it can. Nil unless the kind says otherwise.
+    var syntaxCheckRefusal: String? { get }
+
     /// Whether a batch can't run inside a transaction the console opened, or begins or ends its transaction itself: a
     /// manual commit's BEGIN doesn't go before it.
     func mustRunOutsideTransaction(_ batch: String) -> Bool
@@ -135,6 +139,11 @@ nonisolated protocol RelationalConsoleSupport: Sendable {
     /// The statement at the cursor as a program in a language (`RelationalCodeLanguage.id`), connecting with the saved
     /// connection's settings (never its secrets); nil when the connection isn't the kind's.
     func queryCode(sql: String, parameters: [RelationalParameter], connection: SavedConnection, database: String, language: String) -> String?
+}
+
+nonisolated extension RelationalConsoleSupport {
+    /// Check Syntax works: the server checks a script without running it.
+    var syntaxCheckRefusal: String? { nil }
 }
 
 // MARK: Scripts

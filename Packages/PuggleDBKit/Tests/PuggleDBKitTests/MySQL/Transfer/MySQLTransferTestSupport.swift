@@ -176,8 +176,11 @@ struct MySQLTransferTestDialect: RelationalDialect, RelationalScripting, Relatio
         scripts.script(for: target)
     }
 
+    /// Each target's script from `scripts`, a line apart.
     func scriptObjects(_ targets: [RelationalDefinitionTarget], options: RelationalScriptOptions, session: any RelationalSession,
-                       progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> String { "" }
+                       progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> String {
+        targets.map { scripts.script(for: $0) }.joined(separator: "\n")
+    }
 
     func dependencies(of target: RelationalDefinitionTarget, session: any RelationalSession) async throws -> RelationalDependencies { RelationalDependencies() }
 

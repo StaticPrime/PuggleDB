@@ -72,10 +72,13 @@ extension SelfTest {
               (expanded?.text ?? "") + " / " + (surround?.text ?? ""))
         check("mysql console: Query Code writes in eight languages, and the history keeps MySQL's queries",
               dialect.queryCodeLanguages.count == 8 && dialect.queryBodyKind == .mySQL && dialect.scriptText(of: .mySQL("SELECT 1")) == "SELECT 1")
+        let sqlServerOnly = [#selector(RelationalWindowController.runBatch(_:)), #selector(RelationalWindowController.checkSyntax(_:)),
+                             #selector(RelationalWindowController.toggleScriptCommands(_:)), #selector(RelationalWindowController.toggleClientStatistics(_:))]
         check("mysql console: MySQL windows hide SQL Server's batches, script commands, client statistics and Check Syntax",
-              [#selector(RelationalWindowController.runBatch(_:)), #selector(RelationalWindowController.checkSyntax(_:)),
-               #selector(RelationalWindowController.toggleScriptCommands(_:)), #selector(RelationalWindowController.toggleClientStatistics(_:))]
-                  .allSatisfy { MySQLWindowController.unusedSharedCommands.contains($0) && !controller.canPerform($0) })
+              sqlServerOnly.allSatisfy { MySQLWindowController.unusedSharedCommands.contains($0) && !controller.canPerform($0) })
+        check("mysql console: a MySQL console’s “…” menu leaves them out too (SQL Server’s keeps them), and Check Syntax refuses on MySQL before anything is sent",
+              sqlServerOnly.allSatisfy { !RelationalConsoleModel.offers($0, in: .auroraMySQL) && RelationalConsoleModel.offers($0, in: .sqlServer) }
+                  && dialect.syntaxCheckRefusal?.contains("Nothing was sent") == true)
         let preferences = dialect.consolePreferences(in: app.settings)
         check("mysql console: new consoles take MySQL's settings: warnings fetched as Settings says, and Query Code's language",
               MySQLConsoleOptions.fetchesWarnings(in: preferences.sessionOptions) == app.settings.mySQL.consoleFetchesWarnings
@@ -129,6 +132,20 @@ extension SelfTest {
         await runMySQLConsole(console) { $0.runAll() }
         check("mysql console: an error shows MySQL's number, SQLSTATE and the script's line", console.messages.contains { $0.header == "Error 1064 (42000), Line 2" },
               mySQLConsoleTexts(console).joined(separator: " | "))
+
+        // Check Syntax sent up the window's chain anyway: MySQL would run the statement, so nothing may be sent.
+        await setMySQLScript(console, "SET @puggledb_t_checked = 1;")
+        await runMySQLConsole(console) { _ in
+            if let window = controller.window {
+                _ = (window.firstResponder ?? window).tryToPerform(#selector(RelationalWindowController.checkSyntax(_:)), with: nil)
+            }
+        }
+        let syntaxProblem = console.problem
+        await setMySQLScript(console, "SELECT @puggledb_t_checked AS checked;")
+        await runMySQLConsole(console) { $0.runAll() }
+        check("mysql console: Check Syntax refuses on MySQL and sends nothing, since MySQL would run the script",
+              syntaxProblem != nil && syntaxProblem == support.syntaxCheckRefusal && console.results.first?.rows.first == [nil],
+              (syntaxProblem ?? "no refusal") + " / " + (console.results.first?.rows.first?.first.map { $0 ?? "NULL" } ?? "no result"))
 
         console.parameterPrompt = { names, _ in
             var values: [String: String?] = [:]

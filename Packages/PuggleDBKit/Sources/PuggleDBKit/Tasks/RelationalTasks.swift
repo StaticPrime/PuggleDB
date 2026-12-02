@@ -211,6 +211,9 @@ public struct RelationalDumpTask: Hashable, Sendable {
     public var destination: TaskLocation
     /// Each run writes a script of its own, its name ending with the date and time ("shop 2026-11-28 03.00.sql").
     public var datesFileNames: Bool
+    /// The script is what Generate Scripts writes (`RelationalScripting.scriptObjects`, for the objects its sheet lists),
+    /// even for a kind with a dump of its own (MySQL’s): a task the Generate Scripts sheet saved.
+    public var usesGenerateScripts = false
 
     public init(connectionID: ConnectionProfile.ID, scope: RelationalDumpScope, options: RelationalScriptOptions = RelationalScriptOptions(data: .schemaAndData),
                 destination: TaskLocation, datesFileNames: Bool = false) {
@@ -603,7 +606,7 @@ extension RelationalCopyTask: Codable {
 
 extension RelationalDumpTask: Codable {
     private enum CodingKeys: String, CodingKey {
-        case connectionID, scope, options, destination, datesFileNames
+        case connectionID, scope, options, destination, datesFileNames, usesGenerateScripts
     }
 
     public init(from decoder: any Decoder) throws {
@@ -613,8 +616,10 @@ extension RelationalDumpTask: Codable {
                   options: try container.decodeIfPresent(RelationalScriptOptions.self, forKey: .options) ?? RelationalScriptOptions(data: .schemaAndData),
                   destination: try container.decode(TaskLocation.self, forKey: .destination),
                   datesFileNames: try container.decodeIfPresent(Bool.self, forKey: .datesFileNames) ?? false)
+        usesGenerateScripts = try container.decodeIfPresent(Bool.self, forKey: .usesGenerateScripts) ?? false
     }
 
+    /// A dump task's encoding stays as it was; only a Generate Scripts task adds `usesGenerateScripts`.
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(connectionID, forKey: .connectionID)
@@ -622,5 +627,6 @@ extension RelationalDumpTask: Codable {
         try container.encode(options, forKey: .options)
         try container.encode(destination, forKey: .destination)
         try container.encode(datesFileNames, forKey: .datesFileNames)
+        if usesGenerateScripts { try container.encode(true, forKey: .usesGenerateScripts) }
     }
 }

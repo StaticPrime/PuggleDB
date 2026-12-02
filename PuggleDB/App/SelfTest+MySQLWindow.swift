@@ -158,7 +158,15 @@ extension SelfTest {
         // MARK: The menu bar, pasted strings and the editor
         checkMenusForFiveKinds()
         checkMySQLShortcuts()
-        checkMySQLLinks()
+        checkMySQLLinks(app: app)
+        let mySQLScript = RelationalScriptTask(connectionID: aurora.id, database: "pugshop", script: .text("SELECT 1;"))
+        let otherScript = RelationalScriptTask(connectionID: ConnectionProfile.ID(UUID()), database: "shop", script: .text("SELECT 1"))
+        check("mysql window: a MySQL script task counts statements in Tasks and Operations, another kind’s batches",
+              app.tasks.unit(of: .relationalScript(mySQLScript)) == .statements && app.tasks.unit(of: .relationalScript(otherScript)) == .batches)
+        let scriptAs = [RelationalScriptKind.createOrAlter, .execute].map(\.displayName)
+        check("mysql window: Script As says CREATE OR REPLACE and CALL in MySQL windows, as MySQL writes them, and SQL Server’s words in SQL Server’s",
+              scriptAs.map { MenuBuilder.title($0, in: .auroraMySQL) } == ["CREATE OR REPLACE", "CALL"]
+                  && scriptAs.map { MenuBuilder.title($0, in: .sqlServer) } == ["CREATE OR ALTER", "EXECUTE"])
         await checkMySQLEditor(app: app, over: nsWindow)
 
         // MARK: Cleaning up
@@ -319,7 +327,7 @@ extension SelfTest {
     /// Pasted `mysql://` links and Amazon RDS endpoints go to Amazon Aurora MySQL's editor (MySQL's own tile is still to
     /// come), once Aurora can be chosen; until then the clipboard never offers to make one. The other kinds' strings
     /// still go to theirs.
-    private static func checkMySQLLinks() {
+    private static func checkMySQLLinks(app: AppModel) {
         let auroraStrings = ["mysql://admin@puggledb-test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com:3306/pugshop",
                              "jdbc:mysql://db.pugshop.example:3306/pugshop", "puggledb-test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com",
                              "puggledb-test-instance-1.c0ffee123abc.eu-west-1.rds.amazonaws.com:3306"]
@@ -340,6 +348,10 @@ extension SelfTest {
             .filter { ConnectionManagerState.kind(ofConnectionString: $0) == .auroraMySQL }
         check("mysql window: the clipboard offers Aurora’s strings only once Aurora can be chosen, and tells them from the other kinds’",
               wrong.isEmpty && claimed.isEmpty, (wrong + claimed).joined(separator: " | "))
+        let jdbc = try? MySQLConnectionDraft(parsing: "jdbc:mysql://db.pugshop.example:3307/pugshop?user=pug", library: app.library)
+        check("mysql window: a pasted jdbc:mysql:// link fills Aurora’s editor as its mysql:// link would",
+              jdbc?.profile.host == "db.pugshop.example" && jdbc?.port == "3307" && jdbc?.profile.database == "pugshop" && jdbc?.user == "pug",
+              jdbc.map { "\($0.profile.host):\($0.port)/\($0.profile.database)" } ?? "not read")
         let parts = MySQLConnectionDraft.hostAndPort("puggledb.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com:3307")
         check("mysql window: an endpoint with its port splits in two, and an IPv6 address keeps its colons",
               parts.host == "puggledb.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com" && parts.port == "3307"
@@ -352,6 +364,21 @@ extension SelfTest {
         // The tile's pages: a string or by hand.
         ConnectionManager.show(app: app, over: window, startingWith: .newConnection)
         _ = await waitFor { window.attachedSheet != nil }
+
+        // Copy URI and Copy Connection String: the saved Aurora connection's mysql:// link, never its password ("pug").
+        if let saved = app.library.connections.first(where: { $0.kind == .auroraMySQL && $0.displayName == "Self-Test Aurora" }), let manager = ConnectionManager.shownState {
+            NSPasteboard.general.clearContents()
+            manager.selection = [saved.id]
+            manager.copyConnectionStrings()
+            manager.selection = []
+            let copied = NSPasteboard.general.string(forType: .string) ?? ""
+            let read = try? MySQLConnectionString.parse(copied)
+            check("mysql window: Copy Connection String writes an Aurora connection’s mysql:// link, never its password",
+                  copied.hasPrefix("mysql://admin@puggledb-test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com") && read?.password == nil
+                      && read?.profile.host == "puggledb-test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com", copied)
+        } else {
+            check("mysql window: Copy Connection String writes an Aurora connection’s mysql:// link, never its password", false, "no saved Aurora connection")
+        }
         let state = ConnectionManager.shownState
         state?.choosePasteOrManual(.auroraMySQL)
         var asksForString = false
@@ -371,14 +398,20 @@ extension SelfTest {
         check("mysql window: a pasted Aurora endpoint fills in the host, the port and the region",
               pasted?.draft.profile.host == "puggledb-test.cluster-c0ffee123abc.us-west-2.rds.amazonaws.com" && pasted?.draft.port == "3307"
                   && pasted?.draft.profile.aws?.region == "us-west-2" && pasted?.draft.profile.name.isEmpty == false)
+        if let pasted {
+            let host = pasted.draft.profile.host
+            pasted.draft.profile.host = "mysql://admin@db.pugshop.example"
+            let refusal = pasted.validate() ?? ""
+            pasted.draft.profile.host = host
+            check("mysql window: a connection string typed as the host points to the Cluster tab’s Paste or Copy… button", refusal.contains("use Paste or Copy… on the Cluster tab"), refusal)
+        }
         state?.choosePasteOrManual(.auroraMySQL)
         state?.pastedString = "mysql://admin@db.pugshop.example:3307/pugshop"
         state?.continueFromPaste(.auroraMySQL)
         var linked: MySQLConnectionEditorState?
         if case .mySQLEditor(let editor)? = state?.page { linked = editor }
-        check("mysql window: a pasted mysql:// link opens the Aurora editor, read when PuggleDB can read MySQL connection strings",
-              MySQLKitLayers.hasConnectionStrings ? linked?.draft.profile.host == "db.pugshop.example" && linked?.draft.port == "3307"
-                  : linked?.problem?.contains("can’t read mysql:// links") == true && linked?.draft.profile.host.isEmpty == true,
+        check("mysql window: a pasted mysql:// link opens the Aurora editor, read",
+              linked?.draft.profile.host == "db.pugshop.example" && linked?.draft.port == "3307",
               linked?.problem ?? linked?.draft.profile.host ?? "no editor")
         state?.choosePasteOrManual(.auroraMySQL)
         state?.pastedString = "redis://cache.pugshop.example:6379/0"

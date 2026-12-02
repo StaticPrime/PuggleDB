@@ -1,10 +1,20 @@
 import Foundation
 
 /// A kind’s own dump, which a dump hands its whole job to: MySQL’s, with its consistent snapshot, settings header and
-/// DELIMITER blocks. Optional: without it, a dump is the kind’s Generate Scripts.
+/// DELIMITER blocks. Optional: without it, a dump is the kind’s Generate Scripts. A Generate Scripts job
+/// (`RelationalDumpJob.usesGenerateScripts`) never goes to it.
 protocol RelationalKindDumping: Sendable {
     func dump(_ job: RelationalDumpJob, session: any RelationalSession, stop: TransferStopSignal,
               progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> TransferReport
+
+    /// What a Generate Scripts job scripts for a scope, as the kind’s Generate Scripts sheet lists it (MySQL’s triggers
+    /// and events besides its tables, views and routines); nil to take the catalog’s.
+    func generateScriptsTargets(for scope: RelationalDumpScope, session: any RelationalSession) async throws -> [RelationalDefinitionTarget]?
+}
+
+extension RelationalKindDumping {
+    /// The catalog’s.
+    func generateScriptsTargets(for scope: RelationalDumpScope, session: any RelationalSession) async throws -> [RelationalDefinitionTarget]? { nil }
 }
 
 /// Writes one dump.
@@ -18,7 +28,7 @@ struct RelationalDumpRunner {
     static let stopCheck = Duration.milliseconds(100)
 
     func run() async throws -> TransferReport {
-        if let kind = session.dialect as? any RelationalKindDumping {
+        if !job.usesGenerateScripts, let kind = session.dialect as? any RelationalKindDumping {
             return try await kind.dump(job, session: session, stop: stop, progress: progress)
         }
         guard let scripting = session.dialect as? any RelationalScripting else {
@@ -79,8 +89,13 @@ struct RelationalDumpRunner {
 
     /// What the scope holds, as the dialect scripts it: each schema the catalog lists that isn’t the system’s, with
     /// its tables, views, sequences, synonyms and routines (a temporal table’s history table comes with it); or the
-    /// objects chosen, each as the kind it is.
+    /// objects chosen, each as the kind it is. A Generate Scripts job takes what the kind’s sheet lists, where the kind
+    /// says (`RelationalKindDumping.generateScriptsTargets`).
     func targets() async throws -> [RelationalDefinitionTarget] {
+        if job.usesGenerateScripts, let kind = session.dialect as? any RelationalKindDumping,
+           let listed = try await kind.generateScriptsTargets(for: job.scope, session: session) {
+            return listed
+        }
         let catalog = session.dialect.catalog
         switch job.scope {
         case .database(let database):

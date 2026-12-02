@@ -293,7 +293,7 @@ struct MySQLConnectionDraft: Equatable {
     /// The connection string the settings make, without the password (the Kit writes it).
     var connectionString: String { MySQLConnectionString.format(makeProfile()) }
 
-    /// Fills the form from a connection string (Connection String…): the host, port, database, user, TLS mode and the
+    /// Fills the form from a connection string (Paste or Copy…): the host, port, database, user, TLS mode and the
     /// string's other settings. The name, color, folder, tags, the AWS settings, SSH and proxy, the certificates, and
     /// PuggleDB's own settings stay. So does the password unless the string has one.
     mutating func apply(connectionString text: String) throws {

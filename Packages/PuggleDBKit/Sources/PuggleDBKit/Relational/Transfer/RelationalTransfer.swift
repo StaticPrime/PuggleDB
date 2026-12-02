@@ -316,6 +316,9 @@ public struct RelationalDumpJob: Sendable {
     public var scope: RelationalDumpScope
     public var options: RelationalScriptOptions
     public var file: URL
+    /// The script is Generate Scripts’ even where the kind has a dump of its own (MySQL’s): the objects its sheet lists
+    /// for the scope, through `RelationalScripting.scriptObjects`, as a Generate Scripts task writes them.
+    public var usesGenerateScripts = false
 
     public init(scope: RelationalDumpScope, options: RelationalScriptOptions = RelationalScriptOptions(data: .schemaAndData), file: URL) {
         self.scope = scope

@@ -31,7 +31,7 @@ final class MySQLConnectionEditorState {
     var testFailure: String?
     var isTesting = false
     var showsTest = false
-    /// The connection string sheet (Connection String…).
+    /// The connection string sheet (Paste or Copy…).
     var showsConnectionString = false
     /// Choose Cluster…'s sheet, while it shows.
     var clusterChooser: AuroraClusterChooserModel?
@@ -132,7 +132,7 @@ final class MySQLConnectionEditorState {
         if host.isEmpty { return ("Type the endpoint’s host name, or choose the cluster with Choose Cluster….", .cluster) }
         if host.contains(where: \.isWhitespace) { return ("“\(host)” isn’t a host name: host names can’t hold spaces.", .cluster) }
         if host.contains(where: { "/@;=?".contains($0) }) {
-            return ("“\(host)” isn’t a host name. To fill in the settings from a connection string, use Connection String… on the Cluster tab.", .cluster)
+            return ("“\(host)” isn’t a host name. To fill in the settings from a connection string, use Paste or Copy… on the Cluster tab.", .cluster)
         }
         let port = draft.port.trimmingCharacters(in: .whitespaces)
         if !port.isEmpty, Int(port).map({ (1...65_535).contains($0) }) != true {

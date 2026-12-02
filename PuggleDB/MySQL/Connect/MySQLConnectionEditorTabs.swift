@@ -64,9 +64,7 @@ struct MySQLClusterTab: View {
             Divider().padding(.vertical, 4)
             FormRow(label: "Connection string:") {
                 Button("Paste or Copy…") { editor.showsConnectionString = true }
-                    .disabled(!MySQLKitLayers.hasConnectionStrings)
-                    .help(MySQLKitLayers.hasConnectionStrings ? "Fill in the settings from a connection string, or copy the one they make"
-                          : "This version of PuggleDB can’t read or write mysql:// links")
+                    .help("Fill in the settings from a connection string, or copy the one they make")
             }
         }
         .padding(.top, 4)
@@ -366,7 +364,7 @@ struct MySQLAdvancedTab: View {
         VStack(alignment: .leading, spacing: 12) {
             FormRow(label: "Connect timeout (s):") { number(\.connectTimeoutSeconds, placeholder: String(MySQLProfile.defaultConnectTimeoutSeconds)) }
             FormRow(label: "Command timeout (s):") { number(\.commandTimeoutSeconds, placeholder: "No limit") }
-            Note(text: "Leave a field empty for the default shown in gray. A paused serverless Aurora instance takes 15 to 45 seconds to wake up, longer after a day asleep: PuggleDB waits for it and says so, up to the connect timeout. A statement still running when the command timeout is up is stopped.")
+            Note(text: "Leave a field empty for the default shown in gray. A paused serverless Aurora instance takes 15 to 45 seconds to wake up, longer after a day asleep: PuggleDB waits for it and says so, for up to 90 seconds, or the connect timeout when that’s longer. A statement still running when the command timeout is up is stopped.")
             FormRow(label: "Time zone:") {
                 TextField("The server’s", text: editor.text(\.sessionTimeZone))
                     .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 160)

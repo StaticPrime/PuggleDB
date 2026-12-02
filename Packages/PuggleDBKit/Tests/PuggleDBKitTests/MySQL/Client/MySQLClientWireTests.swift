@@ -328,10 +328,11 @@ struct MySQLClientWireTests {
         #expect(other.contains("raw (error 9999)"))
     }
 
-    @Test("Errors people get stuck on carry advice: local files off, a privilege Aurora’s master user lacks: catches raw refusals")
+    @Test("Errors people get stuck on carry advice: local files off (in the instance’s DB parameter group), a privilege Aurora’s master user lacks: catches raw refusals, or local_infile sent to the cluster’s parameter group")
     func explainedErrors() {
         let localFiles = MySQLRunOperation.explained(MySQLErrorPacket(code: 3948, sqlState: "42000", message: "Loading local data is disabled"), allowsLocalFiles: true)
-        #expect(localFiles.hint?.contains("local_infile") == true)
+        #expect(localFiles.hint?.contains("local_infile") == true && localFiles.hint?.contains("instance’s DB parameter group") == true)
+        #expect(localFiles.hint?.contains("cluster") == false)
         let off = MySQLRunOperation.explained(MySQLErrorPacket(code: 3948, message: "x"), allowsLocalFiles: false)
         #expect(off.hint?.contains("connection’s settings") == true)
         let privilege = MySQLRunOperation.explained(MySQLErrorPacket(code: 1227, sqlState: "42000", message: "Access denied; you need SUPER"), allowsLocalFiles: true)

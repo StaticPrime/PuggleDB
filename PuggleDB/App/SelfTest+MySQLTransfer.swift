@@ -180,11 +180,39 @@ private struct MySQLTransferLiveChecks {
             let groups = Set(scripts.items.map(\.group.title))
             check("Generate Scripts lists what MySQL's scripting can script, by MySQL's groups", groups.isSuperset(of: ["Tables", "Views", "Triggers"])
                   && scripts.targets == [.object(pets, .table)], scripts.loadProblem ?? groups.sorted().joined(separator: ", "))
+            await checkGenerateScriptsTask(scripts, folder: folder)
             await SelfTest.endTransferSheets(on: window)
         }
 
         workspace.closeTabs { _ in true }
         await cleanUp()
+    }
+
+    // MARK: Generate Scripts
+
+    /// Saves the whole scratch database's scripts as a task, runs it, and compares what it wrote with the sheet's own
+    /// script for the same objects and options.
+    private func checkGenerateScriptsTask(_ scripts: RelationalGenerateScriptsState, folder: URL) async {
+        let name = "Generate Scripts saved as a task writes the same script as the sheet, not MySQL's dump"
+        scripts.scope = .database
+        let taskFolder = folder.appendingPathComponent("scripts task", isDirectory: true)
+        try? FileManager.default.createDirectory(at: taskFolder, withIntermediateDirectories: true)
+        guard case .relationalDump(let task)? = try? scripts.taskJob(in: taskFolder), task.usesGenerateScripts else {
+            check(name, false, "no Generate Scripts task")
+            return
+        }
+        let expected = try? await RelationalGenerateScriptsState.script(scripts.targets, scripting: scripts.scripting, options: scripts.options,
+                                                                        session: scripts.session, stop: TransferStopSignal(), progress: { _ in })
+        let definition = TaskDefinition(name: "Self-test MySQL scripts", job: .relationalDump(task))
+        app.tasks.save(definition)
+        app.tasks.run(definition)
+        _ = await SelfTest.waitFor(90) { app.tasks.library.lastRun(of: definition.id) != nil }
+        let run = app.tasks.library.lastRun(of: definition.id)
+        let written = (try? String(contentsOf: taskFolder.appendingPathComponent("\(database).sql"), encoding: .utf8)) ?? ""
+        let same = expected.map { written.trimmingCharacters(in: .newlines) == $0.trimmingCharacters(in: .newlines) } ?? false
+        check(name, run?.outcome == .succeeded && same && written.contains("TRIGGER"),
+              "\(String(describing: run?.outcome)): \(written.count) characters written, \(expected?.count ?? -1) expected")
+        app.tasks.edit { $0.remove([definition.id]) }
     }
 
     // MARK: Commands

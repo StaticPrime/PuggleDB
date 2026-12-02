@@ -32,6 +32,21 @@ struct MySQLConnectionStringTests {
         #expect(ipv6.authentication.userName == "admin")
     }
 
+    @Test("A jdbc:mysql:// URI reads as its mysql:// URI, with the user and password in its query: catches a Java program’s link that opens a blank editor")
+    func parsesJDBC() throws {
+        let (profile, password) = try MySQLConnectionString.parse(" jdbc:mysql://db.example.com:3307/shop?user=jane&password=s3cret&sslMode=VERIFY_IDENTITY ")
+        #expect(profile.host == "db.example.com")
+        #expect(profile.port == 3307)
+        #expect(profile.database == "shop")
+        #expect(profile.authentication == .password(user: "jane"))
+        #expect(password == "s3cret")
+        #expect(profile.tlsMode == .verifyIdentity)
+        #expect(try MySQLConnectionString.parse("JDBC:MySQL://db/shop").profile.host == "db")
+        #expect(MySQLConnectionString.looksLikeConnectionString("jdbc:mysql://db/shop"))
+        #expect(!MySQLConnectionString.looksLikeConnectionString("jdbc:postgresql://db/shop"))
+        #expect(throws: ConnectionStringError.notMySQL) { try MySQLConnectionString.parse("jdbc:postgresql://db/shop") }
+    }
+
     @Test("The key=value form reads MySQL’s keywords in any spelling, with quoted values: catches a keyword missed")
     func parsesKeywords() throws {
         let (profile, password) = try MySQLConnectionString.parse(

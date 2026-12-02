@@ -39,6 +39,12 @@ nonisolated extension MySQLDialect: RelationalConsoleSupport {
 
     func batchesAroundRun(options: [RelationalSessionOption], checkingSyntax: Bool) -> (before: [String], after: [String]) { ([], []) }
 
+    /// MySQL can't check a statement without running it, so Check Syntax would run the script for real: it refuses
+    /// before anything is sent.
+    var syntaxCheckRefusal: String? {
+        "MySQL can’t check a statement without running it, so a MySQL console has no Check Syntax. Nothing was sent: use Run Statement or Run All to run the script."
+    }
+
     func mustRunOutsideTransaction(_ batch: String) -> Bool {
         MySQLConsoleScripts.mustRunOutsideTransaction(batch, dialect: self)
     }

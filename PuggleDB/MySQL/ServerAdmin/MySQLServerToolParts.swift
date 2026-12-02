@@ -238,7 +238,9 @@ nonisolated enum MySQLServerText {
 // MARK: Refreshing on a timer
 
 /// A tool's refresh on a visible interval (1 to 30 seconds), which holds still while paused, while a menu is open or
-/// while a sheet is up, so rows don't move under the pointer: Server Status, Processes and Locks.
+/// while a sheet is up, so rows don't move under the pointer: Server Status, Processes and Locks. It runs only while
+/// its tab is shown (`start` as it shows, `suspend` as it's hidden), so a hidden tab never keeps a serverless instance
+/// awake.
 @Observable
 final class MySQLServerPolling {
     /// The intervals offered, in seconds.
@@ -252,15 +254,25 @@ final class MySQLServerPolling {
     @ObservationIgnored weak var window: NSWindow?
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var tick: (() async -> Void)?
+    /// The tab is hidden: a change of interval doesn't start the loop again.
+    @ObservationIgnored private(set) var isSuspended = false
 
     init(interval: Double) {
         self.interval = interval
     }
 
-    /// Starts calling `tick` every interval (at once first).
+    /// Starts calling `tick` every interval (at once first), as the tab shows, or again as it shows once more.
     func start(_ tick: @escaping () async -> Void) {
         self.tick = tick
+        isSuspended = false
         restart()
+    }
+
+    /// Stops refreshing while the tab is hidden (another tab in front): nothing is asked until `start` again.
+    func suspend() {
+        isSuspended = true
+        loop?.cancel()
+        loop = nil
     }
 
     /// Stops refreshing, as the tab closes.
@@ -277,7 +289,7 @@ final class MySQLServerPolling {
 
     private func restart() {
         loop?.cancel()
-        guard tick != nil else { return }
+        guard tick != nil, !isSuspended else { return }
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }

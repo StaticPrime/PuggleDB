@@ -64,6 +64,11 @@ extension RelationalConsoleModel {
             problem = "“\(connection.name)” isn’t connected. Connect to it in the explorer, then run again."
             return
         }
+        // A kind whose server can't check without running refuses before reading the script, so nothing is sent.
+        if scope == .checkSyntax, let refusal = support.syntaxCheckRefusal {
+            problem = refusal
+            return
+        }
         guard let (script, written) = await readForRun(scope, support: support) else { return }
         guard !script.batches.isEmpty else {
             problem = scope == .checkSyntax ? "There’s nothing to check: write a statement first." : "There’s nothing to run: write a statement first."
