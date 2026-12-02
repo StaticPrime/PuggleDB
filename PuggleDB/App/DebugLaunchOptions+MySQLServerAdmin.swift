@@ -13,7 +13,8 @@ import PuggleDBKit
 /// - `-DBMySQLServerAdminAccount user@host`: the account Accounts and Roles selects;
 /// - `-DBMySQLServerAdminSheet <sheet>`: `newuser`, `newrole`, `account` (the selected account's sheet), `grants` (its
 ///   Privileges sheet), `drop` (its Drop review), `variable` (Edit Value on `-DBMySQLServerAdminVariable`, else
-///   `max_connections`), `maintenance` (Optimize on the sample table), `kill` (Kill Query… on another connection).
+///   `max_connections`), `maintenance` (Optimize on the sample table), `histogram` (Analyze making the sample table's
+///   `country` histogram), `kill` (Kill Query… on another connection).
 extension DebugLaunchOptions {
     /// Sets up what the Admin area's launch options ask for, once the sample connection has connected (or failed) and
     /// the shared options are done; `database` is the one selected.
@@ -59,8 +60,14 @@ extension DebugLaunchOptions {
         case .privileges: controller.openPrivileges(of: database, on: connection)
         case .tableHealth:
             controller.openTableHealth(of: database, on: connection, pane: MySQLTableHealthModel.Pane.allCases.first { matches($0.rawValue, "\($0)") })
-            if sheet == "maintenance" {
-                let state = MySQLMaintenanceState(connection: connection, tables: [sampleMySQLObject(in: database)], operation: .optimize)
+            if sheet == "maintenance" || sheet == "histogram" {
+                let state = MySQLMaintenanceState(connection: connection, tables: [sampleMySQLObject(in: database)],
+                                                  operation: sheet == "histogram" ? .analyze : .optimize)
+                if sheet == "histogram" {
+                    state.analyzeKind = .updateHistograms
+                    state.histogramColumns = ["country"]
+                    state.buckets = "32"
+                }
                 state.present(over: controller.window)
             }
         case .databaseProperties: controller.openDatabaseProperties(of: database, on: connection)

@@ -4,10 +4,11 @@ import PuggleDBKit
 import SwiftUI
 
 /// The Table Maintenance sheet (Table ▸ Analyze Table…, Optimize Table…, Check Table…, Checksum Table…): the tables,
-/// the operation and its options (keeping ANALYZE and OPTIMIZE out of the binary log, how thoroughly CHECK looks,
-/// whether CHECKSUM reads every row), the exact statement with Copy SQL, and Run; then what the server said for each
-/// table. ANALYZE and OPTIMIZE change things, so a production connection asks first (OPTIMIZE by typing its name, as
-/// it rebuilds every table); they're refused on read-only connections and Amazon Aurora readers.
+/// the operation and its options (keeping ANALYZE and OPTIMIZE out of the binary log, a table's histograms made or
+/// dropped for the columns chosen, how thoroughly CHECK looks, whether CHECKSUM reads every row), the exact statement
+/// with Copy SQL, and Run; then what the server said for each table. ANALYZE and OPTIMIZE change things, so a
+/// production connection asks first (OPTIMIZE by typing its name, as it rebuilds every table); they're refused on
+/// read-only connections and Amazon Aurora readers.
 @MainActor
 @Observable
 final class MySQLMaintenanceState {
@@ -16,6 +17,14 @@ final class MySQLMaintenanceState {
         case optimize = "Optimize"
         case check = "Check"
         case checksum = "Checksum"
+        var id: Self { self }
+    }
+
+    /// What Analyze does: the key statistics, or a table's histograms (ANALYZE TABLE … UPDATE or DROP HISTOGRAM).
+    enum AnalyzeKind: String, CaseIterable, Identifiable {
+        case keys = "Key statistics"
+        case updateHistograms = "Make or update histograms"
+        case dropHistograms = "Drop histograms"
         var id: Self { self }
     }
 
@@ -28,6 +37,21 @@ final class MySQLMaintenanceState {
     var local = false
     var checkOption: MySQLCheckOption = .standard
     var extendedChecksum = false
+    var analyzeKind: AnalyzeKind = .keys {
+        didSet {
+            guard analyzeKind != oldValue else { return }
+            results = nil
+            problem = nil
+            if analyzeKind != .keys { loadColumns() }
+        }
+    }
+    /// The columns histograms are made or dropped for.
+    var histogramColumns: Set<String> = []
+    /// The histograms' bucket count as typed; empty leaves it to MySQL (100).
+    var buckets = ""
+    /// The table's columns, once read, for the histogram choices.
+    private(set) var columns: [String]?
+    private(set) var columnsProblem: String?
     private(set) var isRunning = false
     private(set) var results: [MySQLMaintenanceMessage]?
     private(set) var problem: String?
@@ -43,7 +67,12 @@ final class MySQLMaintenanceState {
 
     var kitOperation: MySQLMaintenanceOperation {
         switch operation {
-        case .analyze: .analyze
+        case .analyze:
+            switch analyzeKind {
+            case .keys: .analyze
+            case .updateHistograms: .updateHistogram(columns: chosenColumns, buckets: Int(buckets.trimmingCharacters(in: .whitespaces)))
+            case .dropHistograms: .dropHistogram(columns: chosenColumns)
+            }
         case .optimize: .optimize
         case .check: .check(checkOption)
         case .checksum: .checksum(extended: extendedChecksum)
@@ -51,6 +80,26 @@ final class MySQLMaintenanceState {
     }
 
     var statement: String { MySQLTableMaintenance.statement(kitOperation, tables: tables, local: local && offersLocal) }
+
+    /// The histogram columns chosen, in the table's order.
+    var chosenColumns: [String] { (columns ?? histogramColumns.sorted()).filter(histogramColumns.contains) }
+
+    /// Whether Analyze works on histograms.
+    var isHistogram: Bool { operation == .analyze && analyzeKind != .keys }
+
+    /// Reads the table's columns for the histogram choices, once (histograms are for one table at a time).
+    func loadColumns() {
+        guard columns == nil, tables.count == 1, let session = connection.session, let catalog = connection.dialect?.catalog else { return }
+        let table = tables[0]
+        Task {
+            do {
+                columns = try await catalog.columns(of: table, session: session).map(\.name)
+                columnsProblem = nil
+            } catch {
+                columnsProblem = MySQLServerText.message(error)
+            }
+        }
+    }
 
     /// Whether the operation can keep out of the binary log.
     var offersLocal: Bool { operation == .analyze || operation == .optimize }
@@ -63,7 +112,14 @@ final class MySQLMaintenanceState {
     var notes: [String] {
         switch operation {
         case .analyze:
-            ["ANALYZE TABLE reads each table’s key distribution again, so the optimizer’s estimates follow the data. InnoDB samples pages, so it’s quick."]
+            switch analyzeKind {
+            case .keys:
+                ["ANALYZE TABLE reads each table’s key distribution again, so the optimizer’s estimates follow the data. InnoDB samples pages, so it’s quick."]
+            case .updateHistograms:
+                ["UPDATE HISTOGRAM reads the columns’ values and keeps how they’re spread (information_schema.COLUMN_STATISTICS), so the optimizer can estimate conditions on columns without an index. It replaces a column’s histogram, and without a bucket count MySQL makes 100."]
+            case .dropHistograms:
+                ["DROP HISTOGRAM removes the columns’ histograms, and the optimizer goes back to its own guesses for them."]
+            }
         case .optimize:
             ["OPTIMIZE TABLE rebuilds each InnoDB table to reclaim its free space and analyzes it. It copies the table, which can take a long time on a big one, and blocks writes briefly at its start and end."]
         case .check:
@@ -75,7 +131,12 @@ final class MySQLMaintenanceState {
 
     var problems: [String] {
         guard let server = connection.mySQLServerInfo else { return [mySQLServerNotConnected] }
-        return MySQLTableMaintenance.problems(kitOperation, tables: tables, server: server, isReadOnly: connection.isReadOnly)
+        var problems = MySQLTableMaintenance.problems(kitOperation, tables: tables, server: server, isReadOnly: connection.isReadOnly)
+        let typed = buckets.trimmingCharacters(in: .whitespaces)
+        if isHistogram, analyzeKind == .updateHistograms, !typed.isEmpty, Int(typed) == nil {
+            problems.append("The number of buckets is a whole number from 1 to 1,024, or empty for MySQL’s 100.")
+        }
+        return problems
     }
 
     var areaRefusal: String? { kitOperation.changesServer ? MySQLServerAccess.of(connection).refusal(.maintenance) : nil }
@@ -83,7 +144,13 @@ final class MySQLMaintenanceState {
     var canRun: Bool { !isRunning && problems.isEmpty && areaRefusal == nil && connection.mySQLSession != nil }
 
     var title: String {
-        tables.count == 1 ? "\(operation.rawValue) \(tables[0].name)" : "\(operation.rawValue) \(MySQLServerText.plural(tables.count, "table"))"
+        let verb = isHistogram ? (analyzeKind == .updateHistograms ? "Update Histograms of" : "Drop Histograms of") : operation.rawValue
+        return tables.count == 1 ? "\(verb) \(tables[0].name)" : "\(verb) \(MySQLServerText.plural(tables.count, "table"))"
+    }
+
+    /// The Run button's title.
+    var actionTitle: String {
+        isHistogram ? (analyzeKind == .updateHistograms ? "Update Histograms" : "Drop Histograms") : operation.rawValue
     }
 
     /// Runs the statement and keeps what the server said for each table.
@@ -96,7 +163,7 @@ final class MySQLMaintenanceState {
             let risk: RelationalChangeRisk = self.operation == .optimize ? .bulk : .edit
             let message = connection.isProduction ? "“\(connection.name)” is a production connection: \(title.lowercased()) runs there as soon as you go ahead."
                 : "OPTIMIZE TABLE rebuilds every table it names."
-            guard await controller.confirm(risk, on: connection, title: "\(title)?", message: message, action: self.operation.rawValue) else { return }
+            guard await controller.confirm(risk, on: connection, title: "\(title)?", message: message, action: actionTitle) else { return }
         }
         isRunning = true
         problem = nil
@@ -148,7 +215,15 @@ struct MySQLMaintenanceSheet: View {
                     .font(.code(11.5)).foregroundStyle(Theme.textSecondary).lineLimit(3).textSelection(.enabled)
                 Group {
                     switch state.operation {
-                    case .analyze, .optimize:
+                    case .analyze:
+                        Picker("Analyze", selection: $state.analyzeKind) {
+                            ForEach(MySQLMaintenanceState.AnalyzeKind.allCases) { kind in Text(kind.rawValue).tag(kind) }
+                        }
+                        .fixedSize()
+                        if state.isHistogram { histogramChoices }
+                        Toggle("Keep it out of the binary log, so replicas don’t repeat it (NO_WRITE_TO_BINLOG)", isOn: $state.local)
+                            .toggleStyle(.checkbox)
+                    case .optimize:
                         Toggle("Keep it out of the binary log, so replicas don’t repeat it (NO_WRITE_TO_BINLOG)", isOn: $state.local)
                             .toggleStyle(.checkbox)
                     case .check:
@@ -184,13 +259,49 @@ struct MySQLMaintenanceSheet: View {
                 Button(state.results == nil ? "Cancel" : "Close") { state.close() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(state.isRunning)
-                Button(state.results == nil ? state.operation.rawValue : "\(state.operation.rawValue) Again") { Task { await state.run() } }
+                Button(state.results == nil ? state.actionTitle : "\(state.actionTitle) Again") { Task { await state.run() } }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!state.canRun)
             }
             .padding(14)
         }
         .frame(width: 640)
+    }
+
+    /// The columns to make or drop histograms for, and (making them) how many buckets.
+    @ViewBuilder private var histogramChoices: some View {
+        if let columns = state.columns {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Columns").font(.db(11, .semibold)).foregroundStyle(Theme.textSecondary)
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), alignment: .leading)], alignment: .leading, spacing: 4) {
+                        ForEach(columns, id: \.self) { column in
+                            Toggle(column, isOn: Binding(get: { state.histogramColumns.contains(column) },
+                                                         set: { on in if on { state.histogramColumns.insert(column) } else { state.histogramColumns.remove(column) } }))
+                                .toggleStyle(.checkbox)
+                                .font(.code(11.5))
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 96)
+            }
+        } else if let problem = state.columnsProblem {
+            MySQLServerProblemBox(text: problem)
+        } else if state.tables.count == 1 {
+            ProgressView().controlSize(.small)
+        }
+        if state.analyzeKind == .updateHistograms {
+            HStack(spacing: 6) {
+                Text("Buckets")
+                TextField("100", text: $state.buckets)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 70)
+                    .accessibilityLabel("Buckets, from 1 to 1,024")
+                Text("from 1 to 1,024").foregroundStyle(Theme.textSecondary)
+            }
+        }
     }
 
     private func resultList(_ messages: [MySQLMaintenanceMessage]) -> some View {

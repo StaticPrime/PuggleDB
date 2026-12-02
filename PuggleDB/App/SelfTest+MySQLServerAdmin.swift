@@ -624,6 +624,23 @@ extension SelfTest {
         check("mysql admin: the maintenance sheet shows the statement", maintenance.statement == "ANALYZE TABLE `\(context.database)`.`t`", maintenance.statement)
         await maintenance.run()
         check("mysql admin: …and Analyze reports each table", maintenance.results?.contains { $0.text == "OK" } == true, maintenance.problem ?? "")
+        maintenance.analyzeKind = .updateHistograms
+        let listed = await waitFor(10) { maintenance.columns?.contains("qty") == true }
+        maintenance.histogramColumns = ["qty"]
+        maintenance.buckets = "16"
+        check("mysql admin: Analyze makes a column’s histogram, with its buckets, showing the statement first",
+              listed && maintenance.statement == "ANALYZE TABLE `\(context.database)`.`t` UPDATE HISTOGRAM ON `qty` WITH 16 BUCKETS", maintenance.statement)
+        await maintenance.run()
+        let made = maintenance.results?.contains { $0.text.contains("Histogram statistics created") } == true
+        let madeText = maintenance.problem ?? maintenance.results?.map(\.text).joined(separator: " | ") ?? ""
+        maintenance.analyzeKind = .dropHistograms
+        let dropStatement = maintenance.statement
+        await maintenance.run()
+        let dropped = maintenance.results?.contains { $0.text.contains("Histogram statistics removed") } == true
+        check("mysql admin: …and the server makes it, then drops it with DROP HISTOGRAM",
+              made && dropped && dropStatement == "ANALYZE TABLE `\(context.database)`.`t` DROP HISTOGRAM ON `qty`",
+              madeText + " / " + (maintenance.problem ?? maintenance.results?.map(\.text).joined(separator: " | ") ?? ""))
+        maintenance.analyzeKind = .keys
         maintenance.operation = .check
         await maintenance.run()
         check("mysql admin: Check reports each table", maintenance.results?.contains { $0.text == "OK" } == true, maintenance.problem ?? "")
