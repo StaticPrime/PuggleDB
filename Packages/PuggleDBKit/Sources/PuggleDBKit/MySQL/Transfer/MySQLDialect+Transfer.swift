@@ -67,7 +67,7 @@ enum MySQLDelimiters {
 
     /// The delimiter a `DELIMITER x` line sets (the word after it, in any case); nil for any other line.
     static func command(_ line: String) -> String? {
-        let words = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+        let words = line.split(whereSeparator: { $0.isWhitespace || $0.isNewline })
         guard words.count >= 2, words[0].uppercased() == "DELIMITER" else { return nil }
         return String(words[1])
     }
