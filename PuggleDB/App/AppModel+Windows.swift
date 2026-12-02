@@ -29,6 +29,9 @@ extension AppModel {
     /// The SQL Server windows (which Azure SQL Database connections open in too), the one in front first.
     var sqlServerWindows: [SQLServerWindowController] { windows.compactMap { $0 as? SQLServerWindowController } }
 
+    /// The MySQL windows (which Amazon Aurora MySQL connections open in), the one in front first.
+    var mySQLWindows: [MySQLWindowController] { windows.compactMap { $0 as? MySQLWindowController } }
+
     /// Every MongoDB connection open in a window (connecting, connected or failed), the frontmost window's first.
     var mongoConnections: [OpenConnection] { mongoWindows.flatMap(\.workspace.connections) }
 
@@ -115,15 +118,17 @@ extension AppModel {
         return openWindow(kind ?? settings.lastWindowKind)
     }
 
-    /// A new window for a kind of database: SQL Server and Azure SQL Database connections share SQL Server windows. A
-    /// kind still to come (which `AppSettings.lastWindowKind` and the windows never ask for) gets a MongoDB window.
+    /// A new window for a kind of database: SQL Server and Azure SQL Database connections share SQL Server windows, and
+    /// Amazon Aurora MySQL and MySQL connections MySQL windows. A kind still to come (which `AppSettings.lastWindowKind`
+    /// and the windows never ask for) gets a MongoDB window.
     private func makeWindow(_ kind: DatabaseKind) -> DatabaseWindowController {
         switch kind {
         case .mongoDB: MainWindowController(app: self)
         case .postgreSQL: PostgresWindowController(app: self)
         case .redis: RedisWindowController(app: self)
         case .sqlServer, .azureSQL: SQLServerWindowController(app: self)
-        case .mySQL, .sqlite, .auroraMySQL: MainWindowController(app: self)
+        case .mySQL, .auroraMySQL: MySQLWindowController(app: self)
+        case .sqlite: MainWindowController(app: self)
         }
     }
 
@@ -204,8 +209,6 @@ extension AppModel {
     /// that window's selected tab or connection. Returns what went wrong, if anything.
     func load(_ query: SavedQuery) -> String? {
         let kind = query.body.databaseKind
-        // MySQL windows aren't built yet.
-        guard kind.windowKind != .mySQL else { return "Amazon Aurora MySQL queries can’t be opened yet." }
         if let target = query.target {
             guard let id = target.connectionID, let saved = library[id] else {
                 return "Its connection, “\(target.connectionName)”, isn’t in the Connection Manager any more."
@@ -220,6 +223,7 @@ extension AppModel {
             case .postgreSQL: return "Connect to a PostgreSQL server first: the query has no connection of its own."
             case .redis: return "Connect to a Redis server first: the query has no connection of its own."
             case .sqlServer, .azureSQL: return "Connect to a SQL Server first: the query has no connection of its own."
+            case .mySQL, .auroraMySQL: return "Connect to an Amazon Aurora MySQL database first: the query has no connection of its own."
             default: return "Open a collection first: the query has no target of its own."
             }
         }
@@ -246,7 +250,9 @@ extension QueryBody {
         case .postgreSQL: .postgreSQL
         case .redis, .redisSearch: .redis
         case .sqlServer: .sqlServer
-        case .mySQL: .mySQL
+        // MySQL's queries run on Amazon Aurora MySQL connections (and MySQL's, once that tile turns on): both open in
+        // MySQL windows.
+        case .mySQL: .auroraMySQL
         }
     }
 }
