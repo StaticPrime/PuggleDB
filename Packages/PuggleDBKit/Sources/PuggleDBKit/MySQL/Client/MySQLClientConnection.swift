@@ -1,0 +1,588 @@
+import Foundation
+import os
+
+/// One signed-in connection to MySQL: queries with their results streamed as they arrive, prepared statements for
+/// runs with parameters, `LOAD DATA LOCAL INFILE` from the registered provider, warnings, session settings, resets,
+/// pings and cancels.
+///
+/// A reader task takes the server’s packets as they come into a bounded inbox; the operation running reads its
+/// response from there as its stream is iterated, so a slow consumer slows the server rather than filling memory.
+/// Operations take turns in order. Stopping an operation (a cancel, its time limit, or its stream dropped) sends
+/// `KILL QUERY` on a short side connection, and the operation reads on until its response ends, so the connection
+/// stays usable; a server that doesn’t end it within `stopGrace` gets the connection closed.
+final class MySQLClientConnection: MySQLConnection {
+    /// How long a stopped operation may take to end before the connection is closed instead.
+    static let stopGrace = Duration.seconds(15)
+
+    /// What a session’s connections share: how to stop a statement on a side connection, and who hears about signs of
+    /// a failover.
+    struct Hooks: Sendable {
+        /// Stops the statement running on the connection with this ID (`KILL QUERY`, or Aurora’s `rds_kill_query`).
+        var killQuery: (@Sendable (UInt32) async -> Void)?
+        /// Who hears about a failover’s signs, read when one shows: the session fills it in once it exists, so its
+        /// first connection hears too.
+        var watch: LockedValue<MySQLFailoverWatch>?
+
+        init(killQuery: (@Sendable (UInt32) async -> Void)? = nil, watch: LockedValue<MySQLFailoverWatch>? = nil) {
+            self.killQuery = killQuery
+            self.watch = watch
+        }
+    }
+
+    /// Why an operation was asked to stop.
+    enum StopReason: Sendable {
+        case cancel
+        case timeout(Duration)
+
+        var error: any Error {
+            switch self {
+            case .cancel:
+                CancellationError()
+            case .timeout(let limit):
+                MySQLServerError(code: 3024, sqlState: "HY000",
+                                 message: "The statement ran longer than \(limit.wholeSecondsText), so PuggleDB stopped it.", isTimeout: true)
+            }
+        }
+    }
+
+    let id: Int
+    /// The database it was opened to; empty for none.
+    let database: String
+    let connectionID: UInt32
+    /// "db.example.com:3306", for errors.
+    let place: String
+    let tlsVersion: String?
+    let tlsCipher: String?
+    /// The capabilities both sides have.
+    let capabilities: MySQLCapabilities
+    let greeting: MySQLGreeting
+    /// A read-only profile’s check of a statement (`MySQLStatementSafety.refusal(forStatement:)`); nil allows
+    /// everything.
+    let readOnlyRefusal: (@Sendable (String) -> String?)?
+    /// How long a statement may run when its options don’t say; nil for no limit.
+    let commandTimeout: Duration?
+    /// The profile allows `LOAD DATA LOCAL INFILE`.
+    let allowsLocalFiles: Bool
+    /// The statements that put a new (or reset) connection in the profile’s settings.
+    let setupStatements: [String]
+    let hooks: Hooks
+    let turns = MySQLOperationLock()
+    private let stream: any MySQLByteStream
+    private let inbox: MySQLInbox
+    private let state: OSAllocatedUnfairLock<State>
+
+    private struct State: Sendable {
+        var currentDatabase: String
+        var serverStatus: MySQLServerStatus
+        var transactionStatus = RelationalTransactionStatus.idle
+        var messageHandler: (@Sendable (RelationalMessage) -> Void)?
+        var fetchesWarnings = false
+        var localFileProvider: (@Sendable (String) async throws -> AsyncThrowingStream<Data, any Error>)?
+        var failure: DatabaseError?
+        var isClosed = false
+        var running: Int?
+        var operations = 0
+        var stop: StopReason?
+        var killed = false
+        var timers: [Task<Void, Never>] = []
+        /// The server ended the connection itself, with this error (4031 for an idle connection, 1053 for a shutdown).
+        var farewell: MySQLErrorPacket?
+        /// A failover sign was already given for this connection.
+        var signalled = false
+    }
+
+    struct Startup: Sendable {
+        var id: Int
+        var database: String
+        var place: String
+        var currentDatabase: String
+        var status: MySQLServerStatus
+        var readOnlyRefusal: (@Sendable (String) -> String?)?
+        var commandTimeout: Duration?
+        var allowsLocalFiles: Bool
+        var setupStatements: [String]
+        var hooks: Hooks
+    }
+
+    /// Takes over a stream that has just signed in (`leftover` holds whatever arrived after the sign-in’s OK).
+    init(stream: any MySQLByteStream, leftover: [UInt8], startup: Startup) {
+        id = startup.id
+        database = startup.database
+        connectionID = stream.greeting.connectionID
+        place = startup.place
+        tlsVersion = stream.tlsVersion
+        tlsCipher = stream.tlsCipher
+        capabilities = stream.capabilities
+        greeting = stream.greeting
+        readOnlyRefusal = startup.readOnlyRefusal
+        commandTimeout = startup.commandTimeout
+        allowsLocalFiles = startup.allowsLocalFiles
+        setupStatements = startup.setupStatements
+        hooks = startup.hooks
+        self.stream = stream
+        let inbox = MySQLInbox()
+        self.inbox = inbox
+        let state = OSAllocatedUnfairLock(initialState: State(currentDatabase: startup.currentDatabase, serverStatus: startup.status))
+        self.state = state
+        let place = startup.place
+        let hooks = startup.hooks
+        Task.detached {
+            await Self.read(stream: stream, leftover: leftover, inbox: inbox, state: state, place: place, hooks: hooks)
+        }
+    }
+
+    deinit {
+        stream.close()
+    }
+
+    // MARK: Reading
+
+    /// Reads packets until the stream ends. A packet that arrives while nothing runs is the server ending the
+    /// connection (an error such as 4031 or 1053), which explains the failure that follows.
+    private static func read(stream: any MySQLByteStream, leftover: [UInt8], inbox: MySQLInbox, state: OSAllocatedUnfairLock<State>, place: String,
+                             hooks: Hooks) async {
+        var assembler = MySQLPacketAssembler()
+        assembler.append(leftover)
+        do {
+            while true {
+                while let packet = try assembler.next() {
+                    let unsolicited = state.withLock { state -> Bool in
+                        guard state.running == nil else { return false }
+                        if packet.isError, let error = try? MySQLErrorPacket(packet.payload) { state.farewell = error }
+                        return true
+                    }
+                    if unsolicited { continue }
+                    await inbox.push(packet)
+                }
+                assembler.append(try await stream.receive())
+            }
+        } catch {
+            let (failure, signals) = state.withLock { state -> (DatabaseError, Bool) in
+                if let failure = state.failure { return (failure, false) }
+                let failure: DatabaseError
+                if state.isClosed {
+                    failure = .connection(message: "The connection to \(place) was closed.")
+                } else if let farewell = state.farewell {
+                    failure = .connection(message: "\(place) ended the connection: \(farewell.message)")
+                } else if let protocolError = error as? MySQLProtocolError {
+                    failure = .connection(message: "\(place) sent data PuggleDB couldn’t read (\(protocolError.reason)), so the connection was closed.")
+                } else {
+                    failure = (error as? DatabaseError) ?? .connection(message: "The connection to \(place) failed: \(error.localizedDescription)")
+                }
+                state.failure = failure
+                let signals = !state.isClosed && !state.signalled
+                if signals { state.signalled = true }
+                return (failure, signals)
+            }
+            stream.close()
+            inbox.fail(failure)
+            if signals { hooks.watch?.value.sign?(.lostConnection) }
+        }
+    }
+
+    /// A packet is waiting in the inbox (the next one may be read without waiting for the network).
+    var hasPacketWaiting: Bool { inbox.hasPacket }
+
+    /// The next packet of the running operation’s response.
+    func nextPacket() async throws -> MySQLPacket {
+        try await inbox.next()
+    }
+
+    // MARK: State
+
+    var transactionStatus: RelationalTransactionStatus {
+        get async { state.withLock { $0.transactionStatus } }
+    }
+
+    var currentDatabase: String {
+        get async { state.withLock { $0.currentDatabase } }
+    }
+
+    var serverStatus: MySQLServerStatus {
+        get async { state.withLock { $0.serverStatus } }
+    }
+
+    var fetchesWarnings: Bool {
+        get async { state.withLock { $0.fetchesWarnings } }
+    }
+
+    func setFetchesWarnings(_ fetches: Bool) async {
+        state.withLock { $0.fetchesWarnings = fetches }
+    }
+
+    /// Whether `SHOW WARNINGS` follows statements that leave warnings.
+    var isFetchingWarnings: Bool { state.withLock { $0.fetchesWarnings } }
+
+    func setLocalFileProvider(_ provider: (@Sendable (String) async throws -> AsyncThrowingStream<Data, any Error>)?) async {
+        state.withLock { $0.localFileProvider = provider }
+    }
+
+    /// The database it works in now, read without waiting.
+    var currentDatabaseNow: String { state.withLock { $0.currentDatabase } }
+
+    /// Whether the connection still works: it hasn’t failed or been closed.
+    var isUsable: Bool { state.withLock { $0.failure == nil && !$0.isClosed } }
+
+    /// Whether a pool may lend it again: usable, idle and outside a transaction.
+    var isReusable: Bool {
+        state.withLock { $0.failure == nil && !$0.isClosed && $0.transactionStatus == .idle && $0.running == nil } && !turns.isLocked
+    }
+
+    /// Applies an OK or EOF packet’s status and session changes, returning what a run streams for them.
+    func apply(status: MySQLServerStatus, changes: [MySQLSessionChange] = []) -> [RelationalEvent] {
+        state.withLock { state in
+            var events: [RelationalEvent] = []
+            state.serverStatus = status
+            for change in changes {
+                if case .schema(let name) = change, name != state.currentDatabase {
+                    state.currentDatabase = name
+                    events.append(.databaseChanged(name))
+                }
+            }
+            let transaction: RelationalTransactionStatus = status.contains(.inTransaction) ? .inTransaction : .idle
+            if transaction != state.transactionStatus {
+                state.transactionStatus = transaction
+                events.append(.transactionStatus(transaction))
+            }
+            return events
+        }
+    }
+
+    /// Hands a message to the message handler.
+    func deliver(_ message: RelationalMessage) {
+        state.withLock { $0.messageHandler }?(message)
+    }
+
+    /// Notes an error the server sent: a read-only refusal on a connection meant for the writer is a sign of a
+    /// failover, which the session hears once.
+    func noteServerError(_ error: MySQLErrorPacket) {
+        guard let watch = hooks.watch?.value, watch.expectsWriter, MySQLServerError.readOnlyCodes.contains(error.code) else { return }
+        let signals = state.withLock { state -> Bool in
+            guard !state.signalled else { return false }
+            state.signalled = true
+            return true
+        }
+        if signals { watch.sign?(.readOnlyWriter) }
+    }
+
+    /// The provider for the server’s `LOCAL INFILE` requests, when the profile allows them.
+    var localFileProvider: (@Sendable (String) async throws -> AsyncThrowingStream<Data, any Error>)? {
+        guard allowsLocalFiles else { return nil }
+        return state.withLock { $0.localFileProvider }
+    }
+
+    // MARK: Operations
+
+    /// Starts an operation, once the caller holds the turn: returns its number. Throws the connection’s failure.
+    func beginOperation() throws -> Int {
+        let place = place
+        let started = state.withLock { state -> Result<Int, DatabaseError> in
+            if let failure = state.failure { return .failure(failure) }
+            if state.isClosed { return .failure(.connection(message: "The connection to \(place) was closed.")) }
+            state.operations += 1
+            state.running = state.operations
+            state.stop = nil
+            state.killed = false
+            return .success(state.operations)
+        }
+        return try started.get()
+    }
+
+    /// Ends operation `number`: its timers stop, and why it was stopped (if it was) is returned. The caller releases
+    /// the turn.
+    @discardableResult
+    func endOperation(_ number: Int) -> StopReason? {
+        let (timers, stop) = state.withLock { state -> ([Task<Void, Never>], StopReason?) in
+            guard state.running == number else { return ([], nil) }
+            let timers = state.timers
+            let stop = state.stop
+            state.timers = []
+            state.running = nil
+            state.stop = nil
+            return (timers, stop)
+        }
+        for timer in timers { timer.cancel() }
+        return stop
+    }
+
+    /// Sends one logical packet numbered from `sequenceID`; returns the next number.
+    @discardableResult
+    func send(_ payload: [UInt8], sequenceID: UInt8) async throws -> UInt8 {
+        let (bytes, next) = MySQLPackets.frame(payload, sequenceID: sequenceID)
+        try await sendRaw(bytes)
+        return next
+    }
+
+    /// Sends bytes already framed as packets.
+    func sendRaw(_ bytes: [UInt8]) async throws {
+        do {
+            try await stream.send(bytes)
+        } catch {
+            throw fail((error as? DatabaseError) ?? .connection(message: "The connection to \(place) failed: \(error.localizedDescription)"))
+        }
+    }
+
+    /// Asks the server to stop operation `number`: `KILL QUERY` on a side connection, once; the first reason counts.
+    /// Does nothing when that operation isn’t running.
+    func requestStop(operation number: Int, reason: StopReason) {
+        let kills = state.withLock { state -> Bool in
+            guard state.running == number, state.stop == nil else { return false }
+            state.stop = reason
+            guard !state.killed else { return false }
+            state.killed = true
+            return true
+        }
+        guard kills else { return }
+        let id = connectionID
+        let killQuery = hooks.killQuery
+        let grace = Task { [weak self] in
+            await killQuery?(id)
+            try? await Task.sleep(for: Self.stopGrace)
+            guard !Task.isCancelled, let self, self.state.withLock({ $0.running == number }) else { return }
+            self.fail(.connection(message: "\(self.place) didn’t stop the statement when asked, so the connection was closed."))
+        }
+        state.withLock { $0.timers.append(grace) }
+    }
+
+    /// Starts operation `number`’s time limit: when it passes, the operation is stopped as timed out.
+    func startTimer(_ limit: Duration, operation number: Int) {
+        let timer = Task { [weak self] in
+            try? await Task.sleep(for: limit)
+            guard !Task.isCancelled else { return }
+            self?.requestStop(operation: number, reason: .timeout(limit))
+        }
+        state.withLock { $0.timers.append(timer) }
+    }
+
+    /// Whether operation `number` was asked to stop (its events are dropped from then on).
+    func isStopping(_ number: Int) -> Bool {
+        state.withLock { $0.running == number && $0.stop != nil }
+    }
+
+    /// Reads what’s left of operation `number`’s response after its stream was dropped (the statement is stopped on the
+    /// server first), then ends it and gives up the turn.
+    func abandon(operation number: Int, tracker: MySQLResponseTracker, statementID: UInt32?) async {
+        requestStop(operation: number, reason: .cancel)
+        var tracker = tracker
+        do {
+            try await drain(&tracker)
+            if let statementID { try await closeStatement(statementID) }
+        } catch {
+            fail(Self.readFailure(error, place: place))
+        }
+        endOperation(number)
+        turns.release()
+    }
+
+    /// Reads a response to its end without keeping anything: a refused `LOCAL INFILE` request is answered with an
+    /// empty file, and status flags are kept current.
+    func drain(_ tracker: inout MySQLResponseTracker) async throws {
+        while !tracker.isFinished {
+            let packet = try await nextPacket()
+            switch try tracker.consume(packet, readsColumns: false) {
+            case .ok(let ok):
+                _ = apply(status: ok.status, changes: ok.sessionChanges)
+            case .endOfRows(let status, _, let ok):
+                _ = apply(status: status, changes: ok?.sessionChanges ?? [])
+            case .localFile:
+                try await send([], sequenceID: packet.sequenceID &+ 1)
+            case .error(let error):
+                noteServerError(error)
+            case .columnCount, .column, .columnsEnded, .row:
+                break
+            }
+        }
+    }
+
+    /// Closes a prepared statement (COM_STMT_CLOSE, which has no reply).
+    func closeStatement(_ statementID: UInt32) async throws {
+        var writer = MySQLWriter(capacity: 5)
+        writer.write(MySQLCommand.statementClose.rawValue)
+        writer.writeUInt32(statementID)
+        try await send(writer.bytes, sequenceID: 0)
+    }
+
+    /// A reader failure as the connection reports it.
+    static func readFailure(_ error: any Error, place: String) -> DatabaseError {
+        if let protocolError = error as? MySQLProtocolError {
+            return .connection(message: "\(place) sent data PuggleDB couldn’t read (\(protocolError.reason)), so the connection was closed.")
+        }
+        return (error as? DatabaseError) ?? .connection(message: "The connection to \(place) failed: \(error.localizedDescription)")
+    }
+
+    /// Marks the connection as broken and closes it.
+    @discardableResult
+    func fail(_ error: DatabaseError) -> DatabaseError {
+        let failure = state.withLock { state -> DatabaseError in
+            if state.failure == nil { state.failure = error }
+            return state.failure ?? error
+        }
+        stream.close()
+        inbox.fail(failure)
+        return failure
+    }
+
+    /// Marks the connection as one a pool must not lend again (a failover left it on a reader, or it’s in a database
+    /// its pool can’t go back from).
+    func retire() {
+        state.withLock { state in
+            if state.failure == nil { state.failure = .connection(message: "The connection to \(place) was closed.") }
+        }
+    }
+
+    // MARK: MySQLConnection
+
+    func run(_ sql: String, parameters: [RelationalParameter], options: RelationalExecuteOptions) -> AsyncThrowingStream<RelationalEvent, any Error> {
+        let request: MySQLRunOperation.Request = parameters.isEmpty ? .query(sql) : .prepared(sql, parameters)
+        let operation = MySQLRunOperation(connection: self, request: request, options: options)
+        return AsyncThrowingStream(unfolding: { try await operation.next() })
+    }
+
+    /// Runs PuggleDB’s own SQL (never refused on a read-only connection) and gathers it; a statement’s error is thrown
+    /// as `MySQLServerError`.
+    func runInternal(_ sql: String, parameters: [RelationalParameter] = [], options: RelationalExecuteOptions = RelationalExecuteOptions()) async throws
+        -> [RelationalResult] {
+        let operation = MySQLRunOperation(connection: self, request: .internal(sql, parameters), options: options)
+        var collector = RelationalResultCollector(clock: nil)
+        for try await event in AsyncThrowingStream(unfolding: { try await operation.next() }) {
+            collector.add(event)
+        }
+        if let error = collector.firstError {
+            throw MySQLServerError(code: error.number ?? 0, sqlState: error.code.isEmpty ? "HY000" : error.code, message: error.message)
+        }
+        return collector.finish()
+    }
+
+    /// Sends a command whose reply is one OK or error packet (COM_PING, COM_INIT_DB, COM_RESET_CONNECTION), and returns
+    /// the OK. Throws the server’s error as `MySQLServerError`.
+    @discardableResult
+    func runCommand(_ command: MySQLCommand, argument: [UInt8] = []) async throws -> MySQLOK {
+        try await turns.acquire()
+        let number: Int
+        do {
+            number = try beginOperation()
+        } catch {
+            turns.release()
+            throw error
+        }
+        do {
+            try await send([command.rawValue] + argument, sequenceID: 0)
+            let packet = try await nextPacket()
+            if packet.isError {
+                let error = try MySQLErrorPacket(packet.payload)
+                endOperation(number)
+                turns.release()
+                throw error.serverError
+            }
+            guard packet.isOK else { throw MySQLProtocolError("a command’s reply was neither OK nor an error") }
+            let ok = try MySQLOK(packet.payload, capabilities: capabilities)
+            _ = apply(status: ok.status, changes: ok.sessionChanges)
+            endOperation(number)
+            turns.release()
+            return ok
+        } catch let error as MySQLServerError {
+            throw error
+        } catch {
+            let failure = fail(Self.readFailure(error, place: place))
+            endOperation(number)
+            turns.release()
+            throw failure
+        }
+    }
+
+    func apply(_ options: MySQLSessionOptions) async throws {
+        for statement in Self.combined(options.setStatements) {
+            _ = try await runInternal(statement)
+        }
+    }
+
+    /// `SET` statements joined into as few as can be (`SET a = 1, b = 2`); `SET SESSION TRANSACTION …` stays apart.
+    static func combined(_ statements: [String]) -> [String] {
+        var joined: [String] = []
+        var assignments: [String] = []
+        for statement in statements {
+            if statement.hasPrefix("SET "), !statement.hasPrefix("SET SESSION TRANSACTION"), !statement.hasPrefix("SET TRANSACTION") {
+                assignments.append(String(statement.dropFirst(4)))
+            } else {
+                joined.append(statement)
+            }
+        }
+        if !assignments.isEmpty { joined.insert("SET " + assignments.joined(separator: ", "), at: 0) }
+        return joined
+    }
+
+    func reset() async throws {
+        try await runCommand(.resetConnection)
+        for statement in setupStatements {
+            _ = try await runInternal(statement)
+        }
+        state.withLock { state in
+            state.transactionStatus = .idle
+            state.serverStatus.remove(.inTransaction)
+        }
+    }
+
+    /// Makes `name` the connection’s database (COM_INIT_DB).
+    func selectDatabase(_ name: String) async throws {
+        try await runCommand(.initDB, argument: Array(name.utf8))
+        state.withLock { $0.currentDatabase = name }
+    }
+
+    func ping() async throws {
+        try await runCommand(.ping)
+    }
+
+    func cancel() async {
+        guard let running = state.withLock({ $0.running }) else { return }
+        requestStop(operation: running, reason: .cancel)
+    }
+
+    func setMessageHandler(_ handler: (@Sendable (RelationalMessage) -> Void)?) async {
+        state.withLock { $0.messageHandler = handler }
+    }
+
+    /// Says goodbye (COM_QUIT) when nothing is running, then closes; the server rolls back a transaction left open.
+    func close() async {
+        let idle = state.withLock { !$0.isClosed && $0.failure == nil && $0.running == nil } && !turns.isLocked
+        if idle {
+            let (bytes, _) = MySQLPackets.frame([MySQLCommand.quit.rawValue], sequenceID: 0)
+            try? await stream.send(bytes)
+        }
+        closeNow()
+    }
+
+    func closeNow() {
+        let place = place
+        state.withLock { $0.isClosed = true }
+        stream.close()
+        inbox.fail(.connection(message: "The connection to \(place) was closed."))
+    }
+
+    // MARK: Read-only
+
+    /// Why a read-only connection refuses `sql`, or nil when it may run.
+    func refusal(for sql: String) -> String? {
+        readOnlyRefusal?(sql)
+    }
+}
+
+/// Who hears that a session’s connections show a failover’s signs, and whether a read-only refusal is one.
+struct MySQLFailoverWatch: Sendable {
+    /// Hears that a connection was lost, or that a write was refused as read-only on a connection meant for the writer.
+    var sign: (@Sendable (MySQLFailoverSign) -> Void)?
+    /// Whether a read-only refusal (1290, 1792, 1836) is a failover’s sign: the connections are meant for the writer.
+    var expectsWriter = false
+
+    init(sign: (@Sendable (MySQLFailoverSign) -> Void)? = nil, expectsWriter: Bool = false) {
+        self.sign = sign
+        self.expectsWriter = expectsWriter
+    }
+}
+
+/// What a failover looks like from one connection.
+enum MySQLFailoverSign: Sendable {
+    /// The connection was lost.
+    case lostConnection
+    /// A write was refused as read-only on a connection meant for the writer.
+    case readOnlyWriter
+}
