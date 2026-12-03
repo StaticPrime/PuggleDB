@@ -13,12 +13,12 @@ enum MySQLServerAdmin {
     /// A name in backticks with backticks doubled, as MySQL quotes any identifier whatever `sql_mode` says:
     /// `` `order items` ``, `` `a``b` ``.
     static func quote(_ name: String) -> String {
-        "`" + name.replacingOccurrences(of: "`", with: "``") + "`"
+        MySQLQuoting.name(name)
     }
 
     /// `` `database`.`name` ``, or `` `name` `` alone without a database.
     static func quote(database: String, name: String) -> String {
-        database.isEmpty ? quote(name) : quote(database) + "." + quote(name)
+        MySQLQuoting.name(name, in: database)
     }
 
     /// A table’s `` `database`.`name` ``. MySQL has no schemas inside a database, so the reference’s schema is ignored.
@@ -41,16 +41,7 @@ enum MySQLServerAdmin {
     /// Text as a MySQL string literal: quotes doubled, and backslashes doubled when they are escapes. A NUL byte, which
     /// MySQL’s string literals can’t hold without an escape, is written `\0` when escapes are on.
     static func literal(_ text: String, noBackslashEscapes: Bool) -> String {
-        var written = "'"
-        for character in text {
-            switch character {
-            case "'": written += "''"
-            case "\\": written += noBackslashEscapes ? "\\" : "\\\\"
-            case "\0": written += noBackslashEscapes ? "\0" : "\\0"
-            default: written.append(character)
-            }
-        }
-        return written + "'"
+        MySQLQuoting.string(text, backslashEscapes: !noBackslashEscapes)
     }
 
     /// A number as MySQL writes it, without grouping.
@@ -180,9 +171,12 @@ enum MySQLServerAdmin {
     // MARK: Running
 
     /// MySQL’s error numbers that mean the account lacks a privilege: 1044 (a database), 1142 (a table), 1143 (a
-    /// column), 1227 (a server privilege, which Aurora’s master user gets for `SET GLOBAL`), 1370 (a routine) and 3530
-    /// (a role or privilege it may not grant).
-    static let privilegeErrors: Set<Int> = [1044, 1142, 1143, 1227, 1370, 3530]
+    /// column), 1227 (a server privilege, which Aurora’s master user gets for `SET GLOBAL`), 1370 (a routine), 3530 (a role
+    /// or privilege it may not grant) and 3630 (the privileges SET PERSIST_ONLY takes).
+    static let privilegeErrors: Set<Int> = [1044, 1142, 1143, serverPrivilegeError, 1370, 3530, 3630]
+
+    /// 1227: the account lacks a server privilege, which MySQL’s message names.
+    static let serverPrivilegeError = 1227
 
     /// 1146: a table that isn’t there (a `performance_schema` or `sys` table a server’s version doesn’t have).
     static let missingTableError = 1146

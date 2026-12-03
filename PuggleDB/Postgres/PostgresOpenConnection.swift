@@ -4,7 +4,8 @@ import PuggleDBKit
 
 /// A PostgreSQL server a window is connected to (or connecting to), with what the explorer shows under it: its
 /// databases, each database's schemas once it's opened, and each schema's tables, views, functions and sequences once
-/// that's opened.
+/// that's opened. Each time it connects it goes by the settings as saved then, which Edit Connection may have changed
+/// (`saved` follows them).
 @Observable
 final class PostgresOpenConnection: Identifiable {
     enum State {
@@ -13,6 +14,7 @@ final class PostgresOpenConnection: Identifiable {
         case failed(String)
     }
 
+    /// The settings it last tried to connect with.
     private(set) var saved: SavedConnection
     private(set) var state: State = .connecting
     /// The databases the explorer lists, in name order; nil until they're listed.
@@ -21,6 +23,8 @@ final class PostgresOpenConnection: Identifiable {
     private(set) var isLoadingDatabases = false
     private(set) weak var workspace: PostgresWorkspaceModel?
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// Which of the library's saves of the connection it last tried (`LibraryModel.revisions`).
+    @ObservationIgnored private var triedRevision = 0
 
     init(saved: SavedConnection, workspace: PostgresWorkspaceModel) {
         self.saved = saved
@@ -42,20 +46,27 @@ final class PostgresOpenConnection: Identifiable {
 
     // MARK: Connecting
 
-    /// Connects (again, after a failure) with the saved settings and the keychain's secrets, then lists the databases.
+    /// Connects (again, after a failure) with the settings and secrets as saved now, then lists the databases.
     func start() {
         task?.cancel()
+        if let now = workspace?.app?.library[id] { saved = now }
+        triedRevision = workspace?.app?.library.revisions[id] ?? 0
         state = .connecting
         workspace?.treeChanged()
         guard let app = workspace?.app else { return }
         let saved = saved
         task = Task { [weak self] in
             do {
-                guard let profile = saved.postgreSQL else {
+                // The settings are read with the secrets, so a password just saved goes only where it was saved for.
+                let now = try await app.library.settingsAndSecrets(for: saved.id)
+                try Task.checkCancellation()
+                let settings = now.saved ?? saved
+                self?.saved = settings
+                self?.triedRevision = now.revision
+                guard let profile = settings.postgreSQL else {
                     throw DatabaseError.configuration(message: "This isn’t a PostgreSQL connection.")
                 }
-                let secrets = try await app.library.secrets(for: saved.id)
-                let session = try await app.postgresConnector.connect(PostgresConnectionRequest(profile: profile, secrets: secrets))
+                let session = try await app.postgresConnector.connect(PostgresConnectionRequest(profile: profile, secrets: now.secrets))
                 guard let self, !Task.isCancelled else {
                     await session.disconnect()
                     return
@@ -64,14 +75,29 @@ final class PostgresOpenConnection: Identifiable {
                 app.library.markConnected(saved.id)
                 workspace?.treeChanged()
                 await loadDatabases()
-            } catch is CancellationError {
-                return
             } catch {
-                guard let self else { return }
+                // An attempt that was stopped, for another to take its place, says nothing.
+                guard let self, !(error is CancellationError), !Task.isCancelled else { return }
                 state = .failed(OpenConnection.message(error))
                 workspace?.treeChanged()
             }
         }
+    }
+
+    /// Connects with settings given (Save & Connect, or Connect in the Connection Manager) when it isn't connected: again
+    /// after a failure, and in place of an attempt that's still trying what was saved before. A connection that's
+    /// connected keeps its session, and the settings it connected with.
+    func start(with settings: SavedConnection) {
+        switch state {
+        case .connected:
+            return
+        case .connecting:
+            guard triedRevision != workspace?.app?.library.revisions[id] ?? 0 else { return }
+        case .failed:
+            break
+        }
+        saved = settings
+        start()
     }
 
     func disconnect() {

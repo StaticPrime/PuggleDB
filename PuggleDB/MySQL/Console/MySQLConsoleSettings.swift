@@ -197,7 +197,7 @@ struct MySQLConsoleResultsSettings: View {
 
     var body: some View {
         @Bindable var mySQL = settings.mySQL
-        Section("Amazon Aurora MySQL Results") {
+        Section("MySQL Results") {
             Picker("Show a console’s results in", selection: $mySQL.resultsAsText) {
                 Text("Grids").tag(false)
                 Text("Text").tag(true)
@@ -223,7 +223,7 @@ struct MySQLConsoleQuerySettings: View {
 
     var body: some View {
         @Bindable var mySQL = settings.mySQL
-        Section("Amazon Aurora MySQL Queries") {
+        Section("MySQL Queries") {
             Toggle("Keep running a script’s statements after one fails", isOn: $mySQL.continuesAfterError)
             Toggle("Show the server’s warnings and notes after each statement", isOn: $mySQL.consoleFetchesWarnings)
             LabeledContent("Session settings new consoles start with") {

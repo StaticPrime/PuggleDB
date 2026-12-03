@@ -102,7 +102,7 @@ final class AppSettings {
     private let defaults: UserDefaults
     /// SQL Server's own settings (results, session options, Run All…), kept in the same defaults.
     let sqlServer: SQLServerSettings
-    /// Amazon Aurora MySQL's and MySQL's own settings, kept in the same defaults.
+    /// MySQL's own settings (for MySQL and Amazon Aurora MySQL connections), kept in the same defaults.
     let mySQL: MySQLSettings
 
     init(defaults: UserDefaults) {
@@ -141,8 +141,7 @@ final class AppSettings {
         redisWorkbenchBatchSize = max(defaults.integer(forKey: Key.redisWorkbenchBatchSize), 1)
         redisCommandTimeoutSeconds = max(defaults.integer(forKey: Key.redisCommandTimeoutSeconds), 0)
         redisTimestampFormat = RedisTimestampFormat(rawValue: defaults.string(forKey: Key.redisTimestampFormat) ?? "") ?? .system
-        // A kind of window some supported kind opens in: a MySQL window for Amazon Aurora MySQL, though MySQL's own tile
-        // is still to come.
+        // A kind of window some supported kind opens in (a MySQL window for MySQL and Amazon Aurora MySQL alike).
         lastWindowKind = DatabaseKind(rawValue: defaults.string(forKey: Key.lastWindowKind) ?? "").flatMap { kind in
             DatabaseKind.allCases.contains { $0.isSupported && $0.windowKind == kind } ? kind : nil
         } ?? .mongoDB

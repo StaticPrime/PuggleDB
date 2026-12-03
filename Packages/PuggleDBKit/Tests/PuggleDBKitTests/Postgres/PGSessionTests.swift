@@ -241,6 +241,49 @@ struct PGSessionTests {
         await session.disconnect()
     }
 
+    @Test("A server that takes no more connections refuses just the one more: what’s open goes on there, its transaction too, and the session stays with that server, whether the connection lists others or not: catches consoles, tables and the explorer split between two servers", arguments: [false, true])
+    func refusedConnection(listsAnother: Bool) async throws {
+        let refusing = LockedValue(false)
+        let full = PGNotice(severity: "FATAL", code: "53300", message: "too many connections for role \"alice\"")
+        let server = try await ScriptedPostgresServer.start { settings in
+            settings.startupRefusal = { refusing.value ? full : nil }
+            settings.respond = { _, _ in .text(["n"], [["1"]]) }
+        }
+        let other = try await ScriptedPostgresServer.start()
+        defer {
+            server.stop()
+            other.stop()
+        }
+        var profile = server.profile()
+        if listsAnother { profile.hosts = [server.host, other.host] }
+        let session = try await PostgresClientConnector.scripted().connect(request(profile))
+        let console = try await session.openConnection(to: "postgres")
+        _ = try await console.execute("BEGIN")
+        refusing.set(true)
+        // Of its own, and pooled in a database without a pool yet.
+        let own = await #expect(throws: DatabaseError.self) { _ = try await session.openConnection(to: "postgres") }
+        let pooled = await #expect(throws: DatabaseError.self) { _ = try await session.query("SELECT 1", in: "shop") }
+        for refused in [own, pooled] {
+            #expect(refused?.errorDescription?.contains("has no room for another connection (too many connections for role \"alice\")") == true,
+                    "\(refused?.errorDescription ?? "")")
+        }
+        #expect(other.startups.isEmpty)
+        #expect(await console.transactionStatus == .inTransaction)
+        #expect(try await console.query("SELECT 1").rows == [["1"]])
+        #expect(try await session.query("SELECT 1", in: "postgres").rows == [["1"]])
+        // With none of the session’s open, the connection’s other hosts are tried, as when it connected.
+        server.dropConnections()
+        if listsAnother {
+            #expect(try await Live.eventually {
+                guard let again = try? await session.openConnection(to: "postgres") else { return false }
+                await again.close()
+                return true
+            })
+            #expect(!other.startups.isEmpty)
+        }
+        await session.disconnect()
+    }
+
     // MARK: SSH tunnels
 
     @Test("Through an SSH tunnel: the tunnel opens first, every connection and cancel request goes through it, and disconnecting closes it")

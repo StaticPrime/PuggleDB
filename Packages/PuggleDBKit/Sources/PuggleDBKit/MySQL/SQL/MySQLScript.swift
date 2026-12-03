@@ -193,14 +193,15 @@ struct MySQLSplit: Sendable {
     let finalDelimiter: String
 
     /// Splits `text`, which starts with `delimiter` in effect. Without `clientCommands` (for a fragment of a statement,
-    /// such as a filter) `DELIMITER` and the client’s named commands are read as SQL.
-    init(_ text: String, mode: MySQLSyntaxMode = MySQLSyntaxMode(), delimiter: String = ";", clientCommands: Bool = true) {
-        self.init(units: Array(text.utf16), mode: mode, delimiter: delimiter, clientCommands: clientCommands)
+    /// such as a filter) `DELIMITER` and the client’s named commands are read as SQL; with `reading` the text is read as the
+    /// server reads what it’s sent.
+    init(_ text: String, mode: MySQLSyntaxMode = MySQLSyntaxMode(), delimiter: String = ";", clientCommands: Bool = true, reading: MySQLServerReading? = nil) {
+        self.init(units: Array(text.utf16), mode: mode, delimiter: delimiter, clientCommands: clientCommands, reading: reading)
     }
 
     /// Splits UTF-16 text, which starts with `delimiter` in effect.
-    init(units: [UInt16], mode: MySQLSyntaxMode = MySQLSyntaxMode(), delimiter: String = ";", clientCommands: Bool = true) {
-        var splitter = MySQLSplitter(units: units, mode: mode, delimiter: delimiter, clientCommands: clientCommands)
+    init(units: [UInt16], mode: MySQLSyntaxMode = MySQLSyntaxMode(), delimiter: String = ";", clientCommands: Bool = true, reading: MySQLServerReading? = nil) {
+        var splitter = MySQLSplitter(units: units, mode: mode, delimiter: delimiter, clientCommands: clientCommands, reading: reading)
         splitter.run()
         source = MySQLSource(units: units, tokens: splitter.tokens, mode: mode)
         statements = splitter.statements
@@ -283,12 +284,14 @@ struct MySQLSplitter {
         var hasCode = false
         /// Its stored program, when it defines one.
         var program = MySQLProgramTracker()
+        /// Where the code of a routine or library that isn’t SQL may start.
+        var code = MySQLForeignCodeTracker()
     }
 
     private var pending: Pending?
 
-    init(units: [UInt16], mode: MySQLSyntaxMode, delimiter: String, clientCommands: Bool = true) {
-        lexer = MySQLLexer(units, mode: mode, delimiter: delimiter, clientCommands: clientCommands)
+    init(units: [UInt16], mode: MySQLSyntaxMode, delimiter: String, clientCommands: Bool = true, reading: MySQLServerReading? = nil) {
+        lexer = MySQLLexer(units, mode: mode, delimiter: delimiter, clientCommands: clientCommands, reading: reading)
         tokens.reserveCapacity(units.count / 4)
     }
 
@@ -309,7 +312,7 @@ struct MySQLSplitter {
                 }
                 continue
             }
-            guard let token = lexer.next() else { break }
+            guard let token = (pending?.code.expectsCode == true ? lexer.dollarString() : nil) ?? lexer.next() else { break }
             let index = tokens.count
             tokens.append(token)
             switch token.kind {
@@ -352,7 +355,10 @@ struct MySQLSplitter {
         }
         pending?.last = index
         pending?.hasCode = true
-        pending?.program.feed(MySQLProgramTracker.Input(token, units: lexer.units))
+        let input = MySQLProgramTracker.Input(token, units: lexer.units)
+        pending?.program.feed(input)
+        let isInBody = pending?.program.bodyStart != nil
+        pending?.code.feed(input, isInBody: isInBody)
     }
 
     /// Whether a `;` ends the statement being read: always, except inside a stored program’s compound statement, and
@@ -400,7 +406,7 @@ struct MySQLSplitter {
             problems.append(MySQLScriptError(message: "DELIMITER needs the delimiter to use after it, such as DELIMITER //.", range: range, line: 0))
             return
         }
-        guard !argument.contains("\\") else {
+        guard !MySQLQuoting.contains("\\", in: argument) else {
             problems.append(MySQLScriptError(message: "A delimiter can’t hold a backslash: choose another one, such as //.", range: range, line: 0))
             return
         }
@@ -429,6 +435,59 @@ struct MySQLSplitter {
 }
 
 // MARK: Stored programs
+
+/// Follows a statement to where the code of a routine or library that isn’t SQL starts: after the AS of `CREATE … {PROCEDURE
+/// | FUNCTION | LIBRARY} … LANGUAGE JAVASCRIPT … AS $$ … $$` (MySQL 9). That code’s semicolons and quotes are its own.
+struct MySQLForeignCodeTracker: Sendable {
+    private enum Phase: Hashable, Sendable {
+        case start
+        /// After CREATE, before the kind of object.
+        case header
+        /// In a routine’s or library’s definition, before LANGUAGE.
+        case definition
+        case languageName
+        /// After the name of a language that isn’t SQL, before AS.
+        case foreign
+        /// Right after that AS.
+        case code
+        case none
+    }
+
+    private var phase = Phase.start
+    private var depth = 0
+
+    /// The code may be what comes next.
+    var expectsCode: Bool { phase == .code }
+
+    /// Reads the statement’s next token. `isInBody` says it’s in a stored program’s body, as `MySQLProgramTracker` reads one.
+    mutating func feed(_ input: MySQLProgramTracker.Input, isInBody: Bool) {
+        if input == .mark("(") { depth += 1 }
+        if input == .mark(")") { depth -= 1 }
+        guard depth == 0 else { return }
+        let word: String? = if case .word(let word) = input { word } else { nil }
+        switch phase {
+        case .start:
+            phase = word == "create" ? .header : .none
+        case .header:
+            guard let word else { return }
+            if ["procedure", "function", "library"].contains(word) {
+                phase = .definition
+            } else if MySQLProgramTracker.otherObjects.contains(word) || word == "trigger" || word == "event" {
+                phase = .none
+            }
+        case .definition:
+            phase = isInBody ? .none : word == "language" ? .languageName : .definition
+        case .languageName:
+            phase = word == "sql" ? .none : .foreign
+        case .foreign:
+            if word == "as" { phase = .code }
+        case .code:
+            phase = .none
+        case .none:
+            break
+        }
+    }
+}
 
 /// Follows a statement far enough to know whether it defines a stored program (`CREATE … PROCEDURE`, `FUNCTION`,
 /// `TRIGGER` or `EVENT`, or `ALTER EVENT`), where the program’s body starts, and the body’s compound statements, so a
@@ -562,7 +621,7 @@ struct MySQLProgramTracker: Sendable {
     var isInCaseStatement: Bool { frames.last == .caseStatement }
 
     /// Words between CREATE and the object’s kind that mean it isn’t a stored program.
-    private static let otherObjects: Set<String> = [
+    static let otherObjects: Set<String> = [
         "table", "view", "index", "unique", "fulltext", "spatial", "database", "schema", "user", "role", "server", "tablespace", "logfile", "undo",
         "resource", "temporary", "instance", "if",
     ]

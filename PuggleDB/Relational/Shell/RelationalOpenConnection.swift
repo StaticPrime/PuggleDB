@@ -11,7 +11,8 @@ import PuggleDBKit
 ///
 /// When a statement fails because the connection was lost, whoever ran it calls `noteFailure(_:)`: the connection is
 /// marked failed, the explorer and the tabs on it say so, and Retry (`start()`) connects again with a new session,
-/// keeping the tabs. So read `session` when it's needed rather than keeping it.
+/// keeping the tabs. So read `session` when it's needed rather than keeping it. Each time it connects it goes by the
+/// settings as saved then, which Edit Connection may have changed (`saved` follows them).
 @Observable
 final class RelationalOpenConnection: Identifiable {
     enum State {
@@ -20,6 +21,7 @@ final class RelationalOpenConnection: Identifiable {
         case failed(String)
     }
 
+    /// The settings it last tried to connect with.
     private(set) var saved: SavedConnection
     private(set) var state: State = .connecting
     /// The server's databases (the system's too, marked `isSystem`), in name order; only the profile's own when it
@@ -42,6 +44,8 @@ final class RelationalOpenConnection: Identifiable {
     /// The connector it connects with, when it isn't the app's (a self-test's made-up server).
     @ObservationIgnored private let connectorOverride: (any RelationalConnecting)?
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// Which of the library's saves of the connection it last tried (`LibraryModel.revisions`).
+    @ObservationIgnored private var triedRevision = 0
     /// What areas keep per connection (`areaState(_:make:)`).
     @ObservationIgnored private var areaStates: [String: AnyObject] = [:]
 
@@ -93,10 +97,12 @@ final class RelationalOpenConnection: Identifiable {
 
     // MARK: Connecting
 
-    /// Connects (again, after a failure or a lost connection) with the saved settings and the keychain's secrets, then
-    /// lists the databases. The explorer tree is read when the explorer asks (`loadExplorerRoots`).
+    /// Connects (again, after a failure or a lost connection) with the settings and secrets as saved now, then lists the
+    /// databases. The explorer tree is read when the explorer asks (`loadExplorerRoots`).
     func start() {
         task?.cancel()
+        if let now = workspace?.app?.library[id] { adopt(now) }
+        triedRevision = workspace?.app?.library.revisions[id] ?? 0
         state = .connecting
         databases = nil
         databasesError = nil
@@ -113,8 +119,12 @@ final class RelationalOpenConnection: Identifiable {
         }
         task = Task { [weak self] in
             do {
-                let secrets = try await app.library.secrets(for: saved.id)
-                let session = try await connector.connect(saved, secrets: secrets)
+                // The settings are read with the secrets, so a password just saved goes only where it was saved for.
+                let now = try await app.library.settingsAndSecrets(for: saved.id)
+                try Task.checkCancellation()
+                if let settings = now.saved { self?.adopt(settings) }
+                self?.triedRevision = now.revision
+                let session = try await connector.connect(now.saved ?? saved, secrets: now.secrets)
                 guard let self, !Task.isCancelled else {
                     await session.disconnect()
                     return
@@ -124,22 +134,50 @@ final class RelationalOpenConnection: Identifiable {
                 app.library.markConnected(saved.id)
                 treeChanged()
                 await refreshDatabases()
-            } catch is CancellationError {
-                return
             } catch {
-                guard let self else { return }
+                // An attempt that was stopped, for another to take its place, says nothing.
+                guard let self, !(error is CancellationError), !Task.isCancelled else { return }
                 state = .failed(OpenConnection.message(error))
                 treeChanged()
             }
         }
     }
 
+    /// Connects with settings given (Save & Connect, or Connect in the Connection Manager) when it isn't connected: again
+    /// after a failure, and in place of an attempt that's still trying what was saved before. A connection that's
+    /// connected keeps its session, and the settings it connected with.
+    func start(with settings: SavedConnection) {
+        switch state {
+        case .connected:
+            return
+        case .connecting:
+            guard triedRevision != workspace?.app?.library.revisions[id] ?? 0 else { return }
+        case .failed:
+            break
+        }
+        adopt(settings)
+        start()
+    }
+
+    /// Goes by settings from now on. When they changed, what areas kept for the connection (what the account may not do,
+    /// the server's clock) is let go of: it was about the server and the account as the old ones reached them.
+    private func adopt(_ settings: SavedConnection) {
+        var before = saved
+        before.lastConnectedAt = settings.lastConnectedAt
+        if settings.settings != before.settings { closeAreaStates() }
+        saved = settings
+    }
+
+    private func closeAreaStates() {
+        for state in areaStates.values { (state as? any RelationalAreaState)?.close() }
+        areaStates = [:]
+    }
+
     /// Closes the session, and lets go of what areas kept for it. The tabs on it are closed by the workspace first.
     func disconnect() {
         task?.cancel()
         task = nil
-        for state in areaStates.values { (state as? any RelationalAreaState)?.close() }
-        areaStates = [:]
+        closeAreaStates()
         if let session {
             Task { await session.disconnect() }
         }

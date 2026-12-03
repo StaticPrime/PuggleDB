@@ -42,7 +42,7 @@ struct MySQLSeamTests {
         #expect(profile.kind == .auroraMySQL && profile.aws?.region == "us-east-1")
     }
 
-    @Test("A saved connection reads and writes its MySQL settings through the shared accessors, and the kinds stay Coming Soon: catches an Aurora tile turning on early")
+    @Test("A saved connection reads and writes its MySQL settings through the shared accessors, and both MySQL tiles can be chosen: catches the MySQL or Aurora tile switched off")
     func savedConnection() {
         var saved = SavedConnection(mySQL: MySQLProfile(kind: .auroraMySQL, host: Self.clusterHost, database: "shop", isReadOnly: true))
         #expect(saved.mySQL?.host == Self.clusterHost && saved.sqlServer == nil && saved.kind == .auroraMySQL && saved.kind.windowKind == .mySQL)
@@ -52,7 +52,7 @@ struct MySQLSeamTests {
         #expect(saved.mySQL?.color == .purple && saved.mySQL?.lastConnectedAt != nil && saved.id == saved.mySQL?.id)
         let copy = saved.duplicate(id: ConnectionProfile.ID(UUID()))
         #expect(copy.id != saved.id && copy.mySQL?.lastConnectedAt == nil && copy.kind == .auroraMySQL)
-        #expect(DatabaseKind.auroraMySQL.isSupported && !DatabaseKind.mySQL.isSupported)
+        #expect(DatabaseKind.auroraMySQL.isSupported && DatabaseKind.mySQL.isSupported)
     }
 
     // MARK: Queries and the connector

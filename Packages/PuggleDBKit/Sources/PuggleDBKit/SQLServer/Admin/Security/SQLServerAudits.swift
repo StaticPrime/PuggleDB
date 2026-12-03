@@ -264,8 +264,10 @@ enum SQLServerAuditStatements {
     /// The catalog keeps a predicate in parentheses; the editor shows it without them.
     static func stripParentheses(_ predicate: String) -> String {
         var text = predicate.trimmingCharacters(in: .whitespaces)
-        while text.hasPrefix("("), text.hasSuffix(")"), balanced(String(text.dropFirst().dropLast())) {
-            text = String(text.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+        while text.unicodeScalars.first == "(", text.unicodeScalars.last == ")" {
+            let inside = String(text.unicodeScalars.dropFirst().dropLast())
+            guard balanced(inside) else { break }
+            text = inside.trimmingCharacters(in: .whitespaces)
         }
         return text
     }
@@ -274,11 +276,11 @@ enum SQLServerAuditStatements {
     private static func balanced(_ text: String) -> Bool {
         var depth = 0
         var quoted = false
-        for character in text {
-            if character == "'" { quoted.toggle() }
+        for scalar in text.unicodeScalars {
+            if scalar == "'" { quoted.toggle() }
             guard !quoted else { continue }
-            if character == "(" { depth += 1 }
-            if character == ")" { depth -= 1 }
+            if scalar == "(" { depth += 1 }
+            if scalar == ")" { depth -= 1 }
             if depth < 0 { return false }
         }
         return depth == 0
@@ -492,8 +494,8 @@ enum SQLServerAuditStatements {
     /// The pattern of a file audit’s files: its folder, its name and `_*.sqlaudit`.
     static func filePattern(of audit: SQLServerAudit) -> String? {
         guard case .file(let folder, _, _, _, _) = audit.destination, !folder.isEmpty else { return nil }
-        let separator = folder.contains("\\") && !folder.contains("/") ? "\\" : "/"
-        let path = folder.hasSuffix(separator) ? folder : folder + separator
+        let separator: Unicode.Scalar = ScalarText.contains("\\", in: folder) && !ScalarText.contains("/", in: folder) ? "\\" : "/"
+        let path = folder.unicodeScalars.last == separator ? folder : folder + String(separator)
         return path + audit.name + "_*.sqlaudit"
     }
 
@@ -505,7 +507,7 @@ enum SQLServerAuditStatements {
         if let until = query.until { conditions.append("f.event_time <= \(Admin.utcLiteral(until))") }
         if query.failuresOnly { conditions.append("f.succeeded = 0") }
         if let search = query.search?.trimmingCharacters(in: .whitespaces), !search.isEmpty {
-            let like = Admin.literal("%" + escapeLike(search) + "%")
+            let like = Admin.literal("%" + SQLServerCatalogText.likeEscaped(search) + "%")
             conditions.append("""
                 (f.statement LIKE \(like) ESCAPE N'\\' OR f.object_name LIKE \(like) ESCAPE N'\\' OR f.server_principal_name LIKE \(like) ESCAPE N'\\' \
                 OR f.database_principal_name LIKE \(like) ESCAPE N'\\')
@@ -521,12 +523,6 @@ enum SQLServerAuditStatements {
             \(conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND "))
             ORDER BY f.event_time DESC, f.sequence_number DESC
             """
-    }
-
-    /// `%`, `_`, `[` and the escape character itself escaped for LIKE … ESCAPE N'\'.
-    static func escapeLike(_ text: String) -> String {
-        text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_")
-            .replacingOccurrences(of: "[", with: "\\[")
     }
 
     static func record(from row: Admin.Row) -> SQLServerAuditRecord? {

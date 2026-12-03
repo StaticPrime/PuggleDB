@@ -3,7 +3,8 @@ import Observation
 import PuggleDBKit
 
 /// A server PuggleDB is connected to (or connecting to), with what the connection tree shows under it: its
-/// databases, and each database's collections once it's opened.
+/// databases, and each database's collections once it's opened. Each time it connects it goes by the settings as saved
+/// then, which Edit Connection may have changed (`saved` follows them).
 @Observable
 final class OpenConnection: Identifiable {
     enum State {
@@ -12,6 +13,7 @@ final class OpenConnection: Identifiable {
         case failed(String)
     }
 
+    /// The settings it last tried to connect with.
     private(set) var saved: SavedConnection
     private(set) var state: State = .connecting
     /// The databases, in the server's order; nil until they're listed.
@@ -20,6 +22,8 @@ final class OpenConnection: Identifiable {
     private(set) var isLoadingDatabases = false
     private(set) weak var workspace: WorkspaceModel?
     private var task: Task<Void, Never>?
+    /// Which of the library's saves of the connection it last tried (`LibraryModel.revisions`).
+    @ObservationIgnored private var triedRevision = 0
 
     init(saved: SavedConnection, workspace: WorkspaceModel) {
         self.saved = saved
@@ -40,18 +44,25 @@ final class OpenConnection: Identifiable {
 
     // MARK: Connecting
 
-    /// Connects (again, after a failure), then lists the databases.
+    /// Connects (again, after a failure) with the settings and secrets as saved now, then lists the databases.
     func start() {
         task?.cancel()
+        if let now = workspace?.app?.library[id] { saved = now }
+        triedRevision = workspace?.app?.library.revisions[id] ?? 0
         state = .connecting
         workspace?.treeChanged()
         guard let app = workspace?.app else { return }
         let saved = saved
         task = Task { [weak self] in
             do {
-                let secrets = try await app.library.secrets(for: saved.id)
-                guard let profile = saved.mongoDB else { throw DatabaseError.configuration(message: "This isn’t a MongoDB connection.") }
-                let session = try await app.connector.connect(ConnectionRequest(profile: profile, secrets: secrets))
+                // The settings are read with the secrets, so a password just saved goes only where it was saved for.
+                let now = try await app.library.settingsAndSecrets(for: saved.id)
+                try Task.checkCancellation()
+                let settings = now.saved ?? saved
+                self?.saved = settings
+                self?.triedRevision = now.revision
+                guard let profile = settings.mongoDB else { throw DatabaseError.configuration(message: "This isn’t a MongoDB connection.") }
+                let session = try await app.connector.connect(ConnectionRequest(profile: profile, secrets: now.secrets))
                 guard let self, !Task.isCancelled else {
                     await session.disconnect()
                     return
@@ -60,14 +71,29 @@ final class OpenConnection: Identifiable {
                 app.library.markConnected(saved.id)
                 workspace?.treeChanged()
                 await loadDatabases()
-            } catch is CancellationError {
-                return
             } catch {
-                guard let self else { return }
+                // An attempt that was stopped, for another to take its place, says nothing.
+                guard let self, !(error is CancellationError), !Task.isCancelled else { return }
                 state = .failed(Self.message(error))
                 workspace?.treeChanged()
             }
         }
+    }
+
+    /// Connects with settings given (Save & Connect, or Connect in the Connection Manager) when it isn't connected: again
+    /// after a failure, and in place of an attempt that's still trying what was saved before. A connection that's
+    /// connected keeps its session, and the settings it connected with.
+    func start(with settings: SavedConnection) {
+        switch state {
+        case .connected:
+            return
+        case .connecting:
+            guard triedRevision != workspace?.app?.library.revisions[id] ?? 0 else { return }
+        case .failed:
+            break
+        }
+        saved = settings
+        start()
     }
 
     func disconnect() {

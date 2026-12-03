@@ -40,6 +40,22 @@ struct MySQLCreateStatement: Hashable, Sendable {
         self.timeZone = timeZone
     }
 
+    /// Whether a table’s or view’s statement reads otherwise in some `sql_mode`, or is refused: it holds a backslash, which
+    /// `SHOW CREATE` writes as an escape whatever the mode, or a zero date, which NO_ZERO_DATE refuses as a default.
+    var dependsOnSQLMode: Bool {
+        MySQLQuoting.contains("\\", in: text) || text.contains("'0000-00-00")
+    }
+
+    /// Whether a table’s statement gives a TIMESTAMP column a constant default, which `SHOW CREATE` writes, and MySQL reads, in
+    /// the session’s time zone.
+    var hasTimestampDefault: Bool {
+        (tableParts?.definitions ?? []).contains { line in
+            guard line.unicodeScalars.first == "`" else { return false }
+            let rest = String(line.unicodeScalars[Self.skipQuoted(line, from: line.startIndex)...])
+            return rest.uppercased().hasPrefix(" TIMESTAMP") && Self.range(of: " DEFAULT '", outsideQuotesIn: rest) != nil
+        }
+    }
+
     // MARK: Reading the header
 
     /// The words a CREATE statement starts with, up to and including the kind of object: “CREATE ALGORITHM=UNDEFINED
@@ -49,47 +65,105 @@ struct MySQLCreateStatement: Hashable, Sendable {
 
     /// The range of the object kind’s word in the header, skipping quoted accounts (a DEFINER named “view” never counts).
     static func objectWordRange(in text: String) -> Range<String.Index>? {
-        var index = text.startIndex
-        while index < text.endIndex {
-            let character = text[index]
-            if character == "`" || character == "'" || character == "\"" {
+        let scalars = text.unicodeScalars
+        var index = scalars.startIndex
+        while index < scalars.endIndex {
+            if isQuote(scalars[index]) {
                 index = skipQuoted(text, from: index)
-                continue
+            } else if isWordScalar(scalars[index]) {
+                let end = scalars[index...].firstIndex { !isWordScalar($0) } ?? scalars.endIndex
+                if objectWords.contains(String(scalars[index..<end]).uppercased()) { return index..<end }
+                index = end
+            } else {
+                index = scalars.index(after: index)
             }
-            if character.isLetter, index == text.startIndex || !(text[text.index(before: index)].isLetter || text[text.index(before: index)] == "_") {
-                let word = text[index...].prefix { $0.isLetter || $0 == "_" }
-                if objectWords.contains(word.uppercased()) { return index..<text.index(index, offsetBy: word.count) }
-                index = text.index(index, offsetBy: word.count)
-                continue
-            }
-            index = text.index(after: index)
         }
         return nil
     }
 
+    /// Whether a scalar is part of a bare word: a letter, a digit, `_`, `$` or anything outside ASCII.
+    private static func isWordScalar(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == "_" || scalar == "$" || scalar.value >= 0x80 || ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar) || ("0"..."9").contains(scalar)
+    }
+
+    /// Whether a scalar opens a quoted name or literal.
+    private static func isQuote(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == "`" || scalar == "'" || scalar == "\""
+    }
+
+    private static func isSpace(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == " " || ("\t"..."\r").contains(scalar)
+    }
+
     /// The index just past a quoted name or literal that starts at `start`, doubled quotes and (in strings) backslashes
-    /// skipped.
+    /// skipped, a scalar at a time, as the server reads it; the text’s end when it isn’t closed.
     static func skipQuoted(_ text: String, from start: String.Index) -> String.Index {
-        let quote = text[start]
-        var index = text.index(after: start)
-        while index < text.endIndex {
-            let character = text[index]
-            if character == "\\" && quote != "`" {
-                index = text.index(after: index)
-                if index < text.endIndex { index = text.index(after: index) }
+        quotedEnd(text, from: start) ?? text.endIndex
+    }
+
+    /// The index just past a quoted name or literal that starts at `start`; nil when it isn’t closed.
+    static func quotedEnd(_ text: String, from start: String.Index) -> String.Index? {
+        let scalars = text.unicodeScalars
+        let quote = scalars[start]
+        var index = scalars.index(after: start)
+        while index < scalars.endIndex {
+            let scalar = scalars[index]
+            index = scalars.index(after: index)
+            if scalar == "\\" && quote != "`" {
+                if index < scalars.endIndex { index = scalars.index(after: index) }
+            } else if scalar == quote {
+                guard index < scalars.endIndex, scalars[index] == quote else { return index }
+                index = scalars.index(after: index)
+            }
+        }
+        return nil
+    }
+
+    /// Where `words` (ASCII, in any case) first come in a text outside its quoted names and literals.
+    static func range(of words: String, outsideQuotesIn text: String) -> Range<String.Index>? {
+        let scalars = text.unicodeScalars
+        let wanted = Array(words.uppercased().unicodeScalars)
+        var index = scalars.startIndex
+        while index < scalars.endIndex {
+            if isQuote(scalars[index]) {
+                index = skipQuoted(text, from: index)
                 continue
             }
-            if character == quote {
-                let next = text.index(after: index)
-                if next < text.endIndex && text[next] == quote {
-                    index = text.index(after: next)
-                    continue
-                }
-                return next
+            var end = index
+            var matched = 0
+            while matched < wanted.count, end < scalars.endIndex, wanted[matched] == uppercased(scalars[end]) {
+                matched += 1
+                end = scalars.index(after: end)
             }
-            index = text.index(after: index)
+            if matched == wanted.count { return index..<end }
+            index = scalars.index(after: index)
         }
-        return text.endIndex
+        return nil
+    }
+
+    private static func uppercased(_ scalar: Unicode.Scalar) -> Unicode.Scalar {
+        ("a"..."z").contains(scalar) ? Unicode.Scalar(UInt8(scalar.value - 0x20)) : scalar
+    }
+
+    /// The lines of a text, a line break inside a quoted name or literal left in it.
+    static func lines(outsideQuotesIn text: String) -> [String] {
+        let scalars = text.unicodeScalars
+        var lines: [String] = []
+        var start = scalars.startIndex
+        var index = start
+        while index < scalars.endIndex {
+            if isQuote(scalars[index]) {
+                index = skipQuoted(text, from: index)
+            } else if scalars[index] == "\n" {
+                lines.append(String(scalars[start..<index]))
+                index = scalars.index(after: index)
+                start = index
+            } else {
+                index = scalars.index(after: index)
+            }
+        }
+        lines.append(String(scalars[start...]))
+        return lines
     }
 
     // MARK: Editing
@@ -97,20 +171,16 @@ struct MySQLCreateStatement: Hashable, Sendable {
     /// The statement without its `DEFINER=…` clause, so the object is made for whoever runs the script (a different
     /// definer needs SET_USER_ID on Aurora MySQL 3, SET_ANY_DEFINER on 8.4).
     var withoutDefiner: String {
-        guard let word = Self.objectWordRange(in: text) else { return text }
-        let header = text[..<word.lowerBound]
-        guard let definer = header.range(of: "DEFINER=", options: .caseInsensitive) else { return text }
+        guard let word = Self.objectWordRange(in: text), let definer = Self.range(of: "DEFINER=", outsideQuotesIn: text), definer.upperBound <= word.lowerBound
+        else { return text }
+        let scalars = text.unicodeScalars
         var end = definer.upperBound
         // The account: `user`@`host`, 'user'@'host', or CURRENT_USER[()].
-        while end < header.endIndex, !header[end].isWhitespace {
-            if header[end] == "`" || header[end] == "'" || header[end] == "\"" {
-                end = Self.skipQuoted(text, from: end)
-            } else {
-                end = text.index(after: end)
-            }
+        while end < word.lowerBound, !Self.isSpace(scalars[end]) {
+            end = Self.isQuote(scalars[end]) ? Self.skipQuoted(text, from: end) : scalars.index(after: end)
         }
-        while end < header.endIndex, header[end].isWhitespace { end = text.index(after: end) }
-        return String(text[..<definer.lowerBound]) + String(text[end...])
+        while end < word.lowerBound, Self.isSpace(scalars[end]) { end = scalars.index(after: end) }
+        return String(scalars[..<definer.lowerBound]) + String(scalars[end...])
     }
 
     /// The statement with `IF NOT EXISTS` after its kind of object: for tables, databases and events always, and for
@@ -123,9 +193,9 @@ struct MySQLCreateStatement: Hashable, Sendable {
         case "PROCEDURE", "FUNCTION", "TRIGGER": guard server?.isAtLeast(8, 0, 29) ?? true else { return nil }
         default: return nil
         }
-        let rest = text[word.upperBound...]
+        let rest = String(text.unicodeScalars[word.upperBound...])
         if rest.trimmingCharacters(in: .whitespaces).uppercased().hasPrefix("IF NOT EXISTS") { return text }
-        return String(text[..<word.upperBound]) + " IF NOT EXISTS" + rest
+        return String(text.unicodeScalars[..<word.upperBound]) + " IF NOT EXISTS" + rest
     }
 
     /// A view’s statement as CREATE OR REPLACE.
@@ -143,44 +213,53 @@ struct MySQLCreateStatement: Hashable, Sendable {
     // MARK: Views
 
     /// A view’s SELECT: what follows `VIEW `name` [(columns)] AS`.
-    var viewQuery: String? {
+    var viewQuery: String? { viewParts?.query }
+
+    /// The column names a view was given (`VIEW `name` (`a`,`b`) AS`), when it was given any; empty when they’re its query’s
+    /// own.
+    var viewColumns: [String] { viewParts?.columns ?? [] }
+
+    /// A view’s given column names and its query; nil for text that isn’t a view’s statement.
+    private var viewParts: (columns: [String], query: String)? {
         guard let word = Self.objectWordRange(in: text), text[word].uppercased() == "VIEW" else { return nil }
+        let scalars = text.unicodeScalars
         var index = word.upperBound
-        func skipSpaces() { while index < text.endIndex, text[index].isWhitespace { index = text.index(after: index) } }
+        func skipSpaces() { while index < scalars.endIndex, Self.isSpace(scalars[index]) { index = scalars.index(after: index) } }
         skipSpaces()
-        // The name, maybe `database`.`name`.
-        while index < text.endIndex, !text[index].isWhitespace, text[index] != "(" {
-            index = text[index] == "`" ? Self.skipQuoted(text, from: index) : text.index(after: index)
+        // The name, maybe `database`.`name`, in backticks or (from a session with ANSI_QUOTES) double quotes.
+        while index < scalars.endIndex, !Self.isSpace(scalars[index]), scalars[index] != "(" {
+            index = Self.isQuote(scalars[index]) ? Self.skipQuoted(text, from: index) : scalars.index(after: index)
         }
         skipSpaces()
-        if index < text.endIndex, text[index] == "(" {
-            var depth = 0
-            while index < text.endIndex {
-                if text[index] == "`" {
+        var columns: [String] = []
+        if index < scalars.endIndex, scalars[index] == "(" {
+            index = scalars.index(after: index)
+            while index < scalars.endIndex, scalars[index] != ")" {
+                let start = index
+                if Self.isQuote(scalars[index]) {
                     index = Self.skipQuoted(text, from: index)
-                    continue
+                    columns.append(MySQLQuoting.unquoted(String(scalars[start..<index])))
+                } else if Self.isWordScalar(scalars[index]) {
+                    index = scalars[index...].firstIndex { !Self.isWordScalar($0) } ?? scalars.endIndex
+                    columns.append(String(scalars[start..<index]))
+                } else {
+                    index = scalars.index(after: index)
                 }
-                if text[index] == "(" { depth += 1 }
-                if text[index] == ")" {
-                    depth -= 1
-                    if depth == 0 {
-                        index = text.index(after: index)
-                        break
-                    }
-                }
-                index = text.index(after: index)
             }
+            if index < scalars.endIndex { index = scalars.index(after: index) }
             skipSpaces()
         }
-        guard text[index...].uppercased().hasPrefix("AS"), text.index(index, offsetBy: 2, limitedBy: text.endIndex) != nil else { return nil }
-        return text[text.index(index, offsetBy: 2)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        let rest = String(scalars[index...])
+        guard rest.uppercased().hasPrefix("AS") else { return nil }
+        return (columns, String(rest.unicodeScalars.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// A view’s ALGORITHM: "UNDEFINED", "MERGE" or "TEMPTABLE".
     var viewAlgorithm: String? {
-        guard let range = text.range(of: "ALGORITHM=", options: .caseInsensitive) else { return nil }
-        let word = text[range.upperBound...].prefix { $0.isLetter }
-        return word.isEmpty ? nil : word.uppercased()
+        guard let word = Self.objectWordRange(in: text), let range = Self.range(of: "ALGORITHM=", outsideQuotesIn: text), range.upperBound <= word.lowerBound
+        else { return nil }
+        let value = text.unicodeScalars[range.upperBound...].prefix(while: Self.isWordScalar)
+        return value.isEmpty ? nil : String(value).uppercased()
     }
 
     // MARK: Tables
@@ -197,16 +276,15 @@ struct MySQLCreateStatement: Hashable, Sendable {
 
     /// The parts of a `SHOW CREATE TABLE` statement; nil when it isn’t laid out as the server lays one out.
     var tableParts: TableParts? {
-        var lines = text.components(separatedBy: "\n")
-        guard let first = lines.first, first.hasSuffix("(") else { return nil }
+        var lines = Self.lines(outsideQuotesIn: text)
+        guard let first = lines.first, first.unicodeScalars.last == "(" else { return nil }
         lines.removeFirst()
-        guard let closing = lines.firstIndex(where: { $0.hasPrefix(")") }) else { return nil }
+        guard let closing = lines.firstIndex(where: { $0.unicodeScalars.first == ")" }) else { return nil }
         let definitions = lines[..<closing].map { line -> String in
-            var trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasSuffix(",") { trimmed.removeLast() }
-            return trimmed
+            let trimmed = line.trimmingCharacters(in: .whitespaces).unicodeScalars
+            return trimmed.last == "," ? String(trimmed.dropLast()) : String(trimmed)
         }
-        let options = String(lines[closing].dropFirst()).trimmingCharacters(in: .whitespaces)
+        let options = String(lines[closing].unicodeScalars.dropFirst()).trimmingCharacters(in: .whitespaces)
         var partitioning = lines[(closing + 1)...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         if partitioning.hasPrefix("/*!"), partitioning.hasSuffix("*/") {
             partitioning = String(partitioning.dropFirst(3).dropLast(2))
@@ -217,18 +295,15 @@ struct MySQLCreateStatement: Hashable, Sendable {
 
     /// The next AUTO_INCREMENT value a table statement’s options give.
     var autoIncrement: UInt64? {
-        guard let options = tableParts?.options, let range = options.range(of: "AUTO_INCREMENT=", options: .caseInsensitive) else { return nil }
-        return UInt64(options[range.upperBound...].prefix(while: \.isNumber))
+        guard let options = tableParts?.options, let range = Self.range(of: "AUTO_INCREMENT=", outsideQuotesIn: options) else { return nil }
+        return UInt64(String(options.unicodeScalars[range.upperBound...].prefix { ("0"..."9").contains($0) }))
     }
 
     /// The tablespace a table statement names (`TABLESPACE `ts``), when it isn’t the table’s own file.
     var tablespace: String? {
-        guard let options = tableParts?.options, let range = options.range(of: "TABLESPACE `", options: .caseInsensitive) else { return nil }
-        let start = options.index(before: range.upperBound)
-        let end = Self.skipQuoted(options, from: start)
-        let quoted = options[start..<end]
-        guard quoted.count >= 2 else { return nil }
-        return String(quoted.dropFirst().dropLast()).replacingOccurrences(of: "``", with: "`")
+        guard let options = tableParts?.options, let range = Self.range(of: "TABLESPACE ", outsideQuotesIn: options),
+              range.upperBound < options.endIndex, Self.isQuote(options.unicodeScalars[range.upperBound]) else { return nil }
+        return MySQLQuoting.unquoted(String(options.unicodeScalars[range.upperBound..<Self.skipQuoted(options, from: range.upperBound)]))
     }
 
     /// A table statement rebuilt from its parts with some definitions left out (secondary indexes, foreign keys) or
@@ -247,8 +322,7 @@ struct MySQLCreateStatement: Hashable, Sendable {
 
     /// Whether a table definition line is a foreign key.
     static func isForeignKey(_ line: String) -> Bool {
-        let upper = line.uppercased()
-        return upper.hasPrefix("CONSTRAINT ") && upper.contains(" FOREIGN KEY ")
+        line.uppercased().hasPrefix("CONSTRAINT ") && range(of: " FOREIGN KEY ", outsideQuotesIn: line) != nil
     }
 
     // MARK: Compound bodies
@@ -256,19 +330,30 @@ struct MySQLCreateStatement: Hashable, Sendable {
     /// A statement without the white space around it and one closing semicolon.
     static func withoutSemicolon(_ statement: String) -> String {
         let trimmed = statement.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasSuffix(";") else { return trimmed }
-        return String(trimmed.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.unicodeScalars.last == ";" else { return trimmed }
+        return String(trimmed.unicodeScalars.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// The statement as a script writes it: with a semicolon, or between DELIMITER lines when its body holds semicolons
-    /// (a BEGIN … END block), so it runs as one statement anywhere.
+    /// (a BEGIN … END block), so it runs as one statement anywhere. The delimiter is one the statement doesn’t hold, after the
+    /// first of these a script’s splitter reads it after: nothing, a line break (for a comment at the statement’s end), or a
+    /// quote in a comment (for a string that only ends where the routine’s own NO_BACKSLASH_ESCAPES ends it).
     static func scripted(_ statement: String) -> String {
         let text = withoutSemicolon(statement)
-        guard text.contains(";") else { return text + ";" }
-        let delimiter = ["//", "$$", ";;", "@@"].first { !text.contains($0) } ?? "//"
-        let lastLine = text.components(separatedBy: "\n").last ?? ""
-        let ending = lastLine.contains("--") || lastLine.contains("#") || lastLine.contains("/*") ? "\n" + delimiter : delimiter
-        return "DELIMITER " + delimiter + "\n" + text + ending + "\nDELIMITER ;"
+        guard MySQLQuoting.contains(";", in: text) else { return text + ";" }
+        // `$$` after a `$` (a `$tag$` that ends a routine’s code) would be read a character early.
+        func holds(_ delimiter: String) -> Bool {
+            text.range(of: delimiter, options: .literal) != nil || (delimiter == "$$" && text.unicodeScalars.last == "$")
+        }
+        var delimiter = ["//", "$$", ";;", "@@"].first { !holds($0) } ?? "///"
+        while holds(delimiter) { delimiter += "/" }
+        let opening = "DELIMITER " + delimiter + "\n" + text
+        for ending in ["", "\n", " /*'*/\n", " /*\"*/\n", " /*`*/\n"] {
+            let script = opening + ending + delimiter + "\nDELIMITER ;"
+            let split = MySQLSplit(script)
+            guard split.statements.count == 1, let terminator = split.statements[0].terminator, split.finalDelimiter == ";" else { continue }
+            if split.source.tokens[terminator].range.location == (opening + ending).utf16.count { return script }
+        }
+        return opening + "\n" + delimiter + "\nDELIMITER ;"
     }
 }
-

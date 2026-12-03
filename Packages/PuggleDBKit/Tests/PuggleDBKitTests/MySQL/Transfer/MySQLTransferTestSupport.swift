@@ -31,7 +31,7 @@ final class MySQLTestScripts: @unchecked Sendable {
 /// splitter (resuming its state across a file’s pieces), multi-row INSERTs, plain DDL, a catalog the test fills in,
 /// scripts the test sets, and MySQL’s own transfer conformances forwarded as `MySQLDialect` has them.
 struct MySQLTransferTestDialect: RelationalDialect, RelationalScripting, RelationalTransferDialect, RelationalBulkLoading, RelationalBulkLoadChecking,
-    RelationalKindDumping, RelationalKindCopying, RelationalResumableBatches {
+    RelationalKindImporting, RelationalKindDumping, RelationalKindCopying, RelationalResumableBatches {
     var kind: DatabaseKind = .auroraMySQL
     var server: MySQLServerInfo? = MySQLServerInfo(versionString: "8.0.42", localInfile: true)
     var capabilities: RelationalCapabilities = [.bulkLoad, .autoIncrementColumns, .switchesDatabases, .crossDatabaseQueries]
@@ -201,6 +201,31 @@ struct MySQLTransferTestDialect: RelationalDialect, RelationalScripting, Relatio
     }
 
     func bulkLoadRefusal(for columns: [RelationalColumnInfo]) -> String? { MySQLBulkLoader.refusal(for: columns) }
+
+    func importing(_ job: RelationalImportJob, session: any RelationalSession, run: () async throws -> TransferReport) async throws -> TransferReport {
+        try await MySQLTableImports.importing(job, session: session, run: run)
+    }
+
+    func importingSeveral(session: any RelationalSession, run: () async throws -> TransferReport) async throws -> TransferReport {
+        try await MySQLTableImports.importingSeveral(run: run)
+    }
+
+    func importPrecedents(of targets: [RelationalObjectRef], session: any RelationalSession) async -> [RelationalObjectRef: Set<RelationalObjectRef>] {
+        await MySQLTableImports.precedents(of: targets, session: session)
+    }
+
+    func importRowsStay(in table: RelationalObjectRef, session: any RelationalSession) async -> String? {
+        await MySQLTableImports.rowsStay(in: table, session: session)
+    }
+
+    func importEmptying(_ tables: [RelationalObjectRef], on connection: any RelationalConnection) async throws {
+        try await MySQLTableImports.empty(tables, dialect: self, on: connection)
+    }
+
+    func importSending(_ job: RelationalImportJob, columns: [RelationalColumnInfo], session: any RelationalSession,
+                       on connection: any RelationalConnection) async throws -> RelationalImportSending {
+        try await MySQLTableImports.sending(job, columns: columns, dialect: self, on: connection)
+    }
 
     func dump(_ job: RelationalDumpJob, session: any RelationalSession, stop: TransferStopSignal,
               progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> TransferReport {
@@ -375,12 +400,14 @@ final class ScriptedMySQLTransferSession: MySQLSession, @unchecked Sendable {
     /// What each new connection is set up with.
     var prepare: @Sendable (ScriptedMySQLTransferConnection) -> Void = { _ in }
 
-    init(dialect: MySQLTransferTestDialect = MySQLTransferTestDialect(), isReadOnly: Bool = false, defaultDatabase: String = "shop",
+    init(dialect: MySQLTransferTestDialect = MySQLTransferTestDialect(), isReadOnly: Bool = false, defaultDatabase: String = "shop", allowsLocalFiles: Bool = true,
          respond: @escaping ScriptedMySQLTransferConnection.Responder) {
         kind = dialect.kind
         self.dialect = dialect
         server = dialect.server ?? MySQLServerInfo(versionString: "8.0.42")
-        profile = MySQLProfile(name: "Test", kind: .auroraMySQL, host: "test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com")
+        var profile = MySQLProfile(name: "Test", kind: .auroraMySQL, host: "test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com")
+        profile.allowsLocalFiles = allowsLocalFiles
+        self.profile = profile
         serverDescription = server.serverDescription
         serverVersion = server.versionString
         self.isReadOnly = isReadOnly
@@ -436,8 +463,9 @@ enum MySQLTransferTest {
     }
 
     /// The answer to the bulk load’s question about the server.
-    static func facts(localInfile: Bool = true, maxPacket: Int = 64 << 20, sqlMode: String = "STRICT_TRANS_TABLES") -> [RelationalEvent] {
-        Scripted.resultSet(["@@GLOBAL.local_infile", "@@max_allowed_packet", "@@SESSION.sql_mode"], [[localInfile ? "1" : "0", String(maxPacket), sqlMode]])
+    static func facts(localInfile: Bool = true, maxPacket: Int = 64 << 20, sqlMode: String = "STRICT_TRANS_TABLES", rollsBackOnTimeout: Bool = false) -> [RelationalEvent] {
+        Scripted.resultSet(["@@GLOBAL.local_infile", "@@max_allowed_packet", "@@SESSION.sql_mode", "@@innodb_rollback_on_timeout"],
+                           [[localInfile ? "1" : "0", String(maxPacket), sqlMode, rollsBackOnTimeout ? "1" : "0"]])
     }
 
     /// An OK for a LOAD DATA that kept `rows`, with the server’s info.
@@ -513,11 +541,16 @@ enum MySQLTransferTest {
 struct FixedDumpDefinitions: MySQLDatabaseDumpDefinitions {
     var statements: [String: [String]]
 
-    func statements(for object: MySQLDatabaseDumpObject, keepsDefiner: Bool, session: any RelationalSession) async throws -> [String] {
+    func statements(for object: MySQLDatabaseDumpObject, on connection: any RelationalConnection) async throws -> [String] {
         let name = object.displayName.split(separator: ".", maxSplits: 1).last.map(String.init) ?? object.displayName
         guard let found = statements[object.displayName] ?? statements["shop." + name] else { throw TransferError("No definition for \(object.displayName).") }
         return found
     }
+}
+
+/// One harmless definition for every object a dump asks about.
+struct OneDumpDefinition: MySQLDatabaseDumpDefinitions {
+    func statements(for object: MySQLDatabaseDumpObject, on connection: any RelationalConnection) async throws -> [String] { ["SELECT 1"] }
 }
 
 // MARK: Live servers
@@ -600,6 +633,17 @@ enum LiveMySQLTransfer {
     /// One query’s rows, run in `database`.
     static func query(_ sql: String, in database: String, session: any MySQLSession) async throws -> [RelationalRow] {
         try await session.query(sql, in: database).rows
+    }
+
+    /// Whether a statement comes to wait for a row lock in one of the database’s tables within ten seconds. (The server
+    /// reads `information_schema.INNODB_TRX` from a cache that asking often never lets it renew, so it isn’t asked.)
+    static func waitsForLock(in database: String, session: any MySQLSession) async throws -> Bool {
+        let waiting = "SELECT COUNT(*) > 0 FROM performance_schema.data_locks WHERE OBJECT_SCHEMA = \(MySQLTransferSQL.literal(database)) AND LOCK_STATUS = 'WAITING'"
+        for _ in 0..<500 {
+            if try await query(waiting, in: database, session: session) == [["1"]] { return true }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return false
     }
 
     /// Runs statements in `database` on a connection of their own with `sql_mode` set as given (empty: the server’s).

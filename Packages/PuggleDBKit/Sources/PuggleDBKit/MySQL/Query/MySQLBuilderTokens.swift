@@ -82,50 +82,57 @@ struct MySQLBuilderTokens {
     }
 
     /// The name a word or quoted name stands for: a quoted one without its quotes (doubled quotes made single), a bare
-    /// one as written; nil for an unclosed quote or another kind of token.
+    /// one as written; nil for an unclosed quote or another kind of token. Quotes are told by their own character code, as
+    /// MySQL tells them: one followed by a combining mark is still a quote.
     func name(_ token: Token) -> String? {
-        let written = text(of: token)
         switch token.kind {
         case .word:
-            return written
+            return text(of: token)
         case .quotedName:
-            guard !token.isUnterminated, written.count >= 2 else { return nil }
-            let quote = String(written.prefix(1))
-            return String(written.dropFirst().dropLast()).replacingOccurrences(of: quote + quote, with: quote)
+            guard !token.isUnterminated, token.range.length >= 2 else { return nil }
+            return MySQLQuoting.unquoted(text(of: token))
         default:
             return nil
         }
     }
 
     /// The text a string token holds: its quotes and prefix taken off, doubled quotes made single, and backslash escapes
-    /// read when the mode has them. Nil for an unclosed string or another kind of token.
+    /// read when the mode has them, each by its own character code. Nil for an unclosed string or another kind of token.
     func stringValue(_ token: Token) -> String? {
         guard token.kind == .string, !token.isUnterminated else { return nil }
-        let written = text(of: token)
-        guard let open = written.firstIndex(where: { $0 == "'" || $0 == "\"" }) else { return nil }
-        let quote = written[open]
-        let body = written[written.index(after: open)..<written.index(before: written.endIndex)]
-        var result = ""
-        var characters = body.makeIterator()
-        while let character = characters.next() {
-            if character == quote {
-                // A doubled quote stands for one.
-                _ = characters.next()
+        let units = (token.range.location..<token.end).map { text.character(at: $0) }
+        guard let open = units.firstIndex(where: { $0 == 39 || $0 == 34 }), open < units.count - 1 else { return nil }
+        return String(decoding: undoubled(units[(open + 1)..<(units.count - 1)], quote: units[open]), as: UTF16.self)
+    }
+
+    /// What stands between a string’s quotes, as it means: a doubled quote is one, and where the mode has backslash escapes
+    /// a backslash makes the character after it mean what MySQL says.
+    private func undoubled(_ body: ArraySlice<UInt16>, quote: UInt16) -> [UInt16] {
+        var result: [UInt16] = []
+        result.reserveCapacity(body.count)
+        var index = body.startIndex
+        while index < body.endIndex {
+            let unit = body[index]
+            let next = index + 1 < body.endIndex ? body[index + 1] : nil
+            if unit == quote, next == quote {
                 result.append(quote)
-            } else if character == "\\", mode.backslashEscapes, let escaped = characters.next() {
-                switch escaped {
-                case "0": result.append("\0")
-                case "b": result.append("\u{08}")
-                case "n": result.append("\n")
-                case "r": result.append("\r")
-                case "t": result.append("\t")
-                case "Z": result.append("\u{1A}")
+                index += 2
+            } else if unit == 92, mode.backslashEscapes, let next {
+                switch next {
+                case 48: result.append(0)
+                case 98: result.append(8)
+                case 110: result.append(10)
+                case 114: result.append(13)
+                case 116: result.append(9)
+                case 90: result.append(26)
                 // `\%` and `\_` keep their backslash, so LIKE reads them as the characters.
-                case "%", "_": result.append("\\"); result.append(escaped)
-                default: result.append(escaped)
+                case 37, 95: result += [92, next]
+                default: result.append(next)
                 }
+                index += 2
             } else {
-                result.append(character)
+                result.append(unit)
+                index += 1
             }
         }
         return result

@@ -12,7 +12,8 @@ import PuggleDBKit
 ///
 /// When a command fails because the connection was lost, whoever ran it calls `noteFailure(_:)`: the connection is marked
 /// failed, the explorer and the tabs on it say so, and Retry (`start()`) connects again with a new session, keeping the
-/// tabs. So read `session` when it's needed rather than keeping it.
+/// tabs. So read `session` when it's needed rather than keeping it. Each time it connects it goes by the settings as
+/// saved then, which Edit Connection may have changed (`saved` follows them).
 @Observable
 final class RedisOpenConnection: Identifiable {
     enum State {
@@ -21,6 +22,7 @@ final class RedisOpenConnection: Identifiable {
         case failed(String)
     }
 
+    /// The settings it last tried to connect with.
     private(set) var saved: SavedConnection
     private(set) var state: State = .connecting
     /// Keys in each logical database that has any, in database order (summed over a cluster's primaries); nil until
@@ -46,6 +48,8 @@ final class RedisOpenConnection: Identifiable {
     /// The connector it connects with, when it isn't the app's (the self-test's made-up server).
     @ObservationIgnored private let connectorOverride: (any RedisConnector)?
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// Which of the library's saves of the connection it last tried (`LibraryModel.revisions`).
+    @ObservationIgnored private var triedRevision = 0
 
     init(saved: SavedConnection, workspace: RedisWorkspaceModel, connector: (any RedisConnector)? = nil) {
         self.saved = saved
@@ -102,10 +106,12 @@ final class RedisOpenConnection: Identifiable {
 
     // MARK: Connecting
 
-    /// Connects (again, after a failure or a lost connection) with the saved settings and the keychain's secrets, then
-    /// reads the keyspace.
+    /// Connects (again, after a failure or a lost connection) with the settings and secrets as saved now, then reads the
+    /// keyspace.
     func start() {
         task?.cancel()
+        if let now = workspace?.app?.library[id] { adopt(now) }
+        triedRevision = workspace?.app?.library.revisions[id] ?? 0
         state = .connecting
         treeChanged()
         guard let app = workspace?.app else { return }
@@ -113,11 +119,16 @@ final class RedisOpenConnection: Identifiable {
         let connector = connectorOverride ?? app.redisConnector
         task = Task { [weak self] in
             do {
-                guard let profile = saved.redis else {
+                // The settings are read with the secrets, so a password just saved goes only where it was saved for.
+                let now = try await app.library.settingsAndSecrets(for: saved.id)
+                try Task.checkCancellation()
+                let settings = now.saved ?? saved
+                self?.adopt(settings)
+                self?.triedRevision = now.revision
+                guard let profile = settings.redis else {
                     throw DatabaseError.configuration(message: "This isn’t a Redis connection.")
                 }
-                let secrets = try await app.library.secrets(for: saved.id)
-                let session = try await connector.connect(RedisConnectionRequest(profile: profile, secrets: secrets))
+                let session = try await connector.connect(RedisConnectionRequest(profile: profile, secrets: now.secrets))
                 guard let self, !Task.isCancelled else {
                     await session.disconnect()
                     return
@@ -127,14 +138,43 @@ final class RedisOpenConnection: Identifiable {
                 app.library.markConnected(saved.id)
                 treeChanged()
                 await refreshKeyspace()
-            } catch is CancellationError {
-                return
             } catch {
-                guard let self else { return }
+                // An attempt that was stopped, for another to take its place, says nothing.
+                guard let self, !(error is CancellationError), !Task.isCancelled else { return }
                 state = .failed(OpenConnection.message(error))
                 treeChanged()
             }
         }
+    }
+
+    /// Connects with settings given (Save & Connect, or Connect in the Connection Manager) when it isn't connected: again
+    /// after a failure, and in place of an attempt that's still trying what was saved before. A connection that's
+    /// connected keeps its session, and the settings it connected with.
+    func start(with settings: SavedConnection) {
+        switch state {
+        case .connected:
+            return
+        case .connecting:
+            guard triedRevision != workspace?.app?.library.revisions[id] ?? 0 else { return }
+        case .failed:
+            break
+        }
+        adopt(settings)
+        start()
+    }
+
+    /// Goes by settings from now on. When they changed, what was read of the server (its keys' counts and its search
+    /// indexes) is let go of: they may lead to another.
+    private func adopt(_ settings: SavedConnection) {
+        var before = saved
+        before.lastConnectedAt = settings.lastConnectedAt
+        if settings.settings != before.settings {
+            keyspace = nil
+            keyspaceError = nil
+            searchIndexes = [:]
+            searchIndexErrors = [:]
+        }
+        saved = settings
     }
 
     /// Closes the session. The tabs on it are closed by the workspace first.

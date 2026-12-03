@@ -11,7 +11,7 @@ nonisolated enum SQLServerStructure {
 
     /// `[name]`, with `]` doubled.
     static func quote(_ name: String) -> String {
-        "[" + name.replacingOccurrences(of: "]", with: "]]") + "]"
+        SQLServerDialect.bracketed(name)
     }
 
     /// `[schema].[name]`.
@@ -448,7 +448,7 @@ nonisolated enum SQLServerStructure {
         case .type(let type):
             let name = try objectName(type.schema, type.name, kind: "type")
             let base = type.baseType.trimmingCharacters(in: .whitespaces)
-            guard !base.isEmpty, base.allSatisfy({ $0.isLetter || $0.isNumber || " _(),".contains($0) }) else {
+            guard !base.isEmpty, base.unicodeScalars.allSatisfy({ $0.properties.isAlphabetic || $0.properties.numericType != nil || " _(),".unicodeScalars.contains($0) }) else {
                 throw RelationalStructureError("Enter the base type as SQL Server writes it, such as nvarchar(50) or decimal(10, 2).")
             }
             return ["CREATE TYPE \(name) FROM \(base) \(type.isNullable ? "NULL" : "NOT NULL");"]
@@ -464,37 +464,37 @@ nonisolated enum SQLServerStructure {
         return qualified(schema, trimmed)
     }
 
-    /// The parts of a synonym’s target, brackets taken off: one to four of server, database, schema and object.
+    /// The parts of a synonym’s target, brackets taken off: one to four of server, database, schema and object. It’s read
+    /// scalar by scalar, as the server does: a mark joined to a bracket or a dot doesn’t hide it.
     static func targetParts(_ target: String) throws -> [String] {
         var parts: [String] = []
         var current = ""
         var inBrackets = false
-        var characters = Array(target.trimmingCharacters(in: .whitespaces))
+        let scalars = Array(target.trimmingCharacters(in: .whitespaces).unicodeScalars)
         var index = 0
-        while index < characters.count {
-            let character = characters[index]
+        while index < scalars.count {
+            let scalar = scalars[index]
             if inBrackets {
-                if character == "]" {
-                    if index + 1 < characters.count, characters[index + 1] == "]" {
-                        current.append("]")
+                if scalar == "]" {
+                    if index + 1 < scalars.count, scalars[index + 1] == "]" {
+                        current.unicodeScalars.append("]")
                         index += 2
                         continue
                     }
                     inBrackets = false
                 } else {
-                    current.append(character)
+                    current.unicodeScalars.append(scalar)
                 }
-            } else if character == "[" {
+            } else if scalar == "[" {
                 inBrackets = true
-            } else if character == "." {
+            } else if scalar == "." {
                 parts.append(current.trimmingCharacters(in: .whitespaces))
                 current = ""
             } else {
-                current.append(character)
+                current.unicodeScalars.append(scalar)
             }
             index += 1
         }
-        characters.removeAll()
         parts.append(current.trimmingCharacters(in: .whitespaces))
         guard !inBrackets, (1...4).contains(parts.count), parts.allSatisfy({ !$0.isEmpty }) else {
             throw RelationalStructureError("Enter the object the synonym names as schema.name, or with its database (and server) before it, such as archive.dbo.Orders.")
@@ -538,8 +538,12 @@ nonisolated enum SQLServerStructure {
     }
 
     /// The text with the named parameters’ defaults changed: `<schema_name, sysname, dbo>` becomes
-    /// `<schema_name, sysname, sales>`.
+    /// `<schema_name, sysname, sales>`. A `<`, a `>` or a line break of a default is a space: it would end the parameter, or
+    /// start a `GO` line.
     static func withDefaults(_ defaults: [String: String], in text: String) -> String {
+        let defaults = defaults.mapValues { value in
+            String(String.UnicodeScalarView(value.unicodeScalars.map { $0 == "<" || $0 == ">" || Character($0).isNewline ? " " : $0 }))
+        }
         let replacements = SQLServerTemplates.parameters(in: text).filter { defaults[$0.name] != nil }
             .flatMap { parameter in parameter.ranges.map { (range: $0, text: "<\(parameter.name), \(parameter.type), \(defaults[parameter.name] ?? "")>") } }
             .sorted { $0.range.location > $1.range.location }

@@ -242,7 +242,13 @@ struct TransferTestDialect: RelationalDialect, RelationalScripting, RelationalTr
     func load(_ rows: AsyncThrowingStream<[RelationalRow], any Error>, into table: RelationalObjectRef, columns: [RelationalColumnInfo],
               on connection: any RelationalConnection) async throws -> Int {
         guard let bulk else { throw TransferError("This dialect has no bulk load.") }
-        return try await bulk.load(rows, into: table, columns: columns)
+        do {
+            return try await bulk.load(rows, into: table, columns: columns)
+        } catch {
+            // The server ends the transaction with the refusal, as it does to break a deadlock.
+            if bulk.endsTransactions { _ = try await connection.execute("ROLLBACK TRANSACTION") }
+            throw error
+        }
     }
 
     func bulkLoadRefusal(for columns: [RelationalColumnInfo]) -> String? {
@@ -351,6 +357,8 @@ final class TransferTestBulkLoads: @unchecked Sendable {
     private let lock = NSLock()
     private var log: [Load] = []
     private let refuses: @Sendable (RelationalRow) -> Bool
+    /// A refused load ends the transaction it’s in. Set before the loads run.
+    var endsTransactions = false
 
     /// `refuses` names the rows the server would refuse: a load holding one fails whole.
     init(refusing refuses: @escaping @Sendable (RelationalRow) -> Bool = { _ in false }) {

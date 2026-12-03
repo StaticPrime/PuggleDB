@@ -6,14 +6,16 @@ import PuggleDBKit
 /// window without one: SelfTest+MySQLWindow.swift).
 ///
 /// `-DBSelfTestMySQL YES`: the MySQL window's areas against a MySQL server of its own, reached straight (no AWS), with
-/// PuggleDB's MySQL client: the sample library's "Pug Shop (Aurora MySQL)" connection at 127.0.0.1:`-DBMySQLPort` (13380
-/// unless given), signing in as `-DBMySQLUser` (admin) with `-DBMySQLPassword`, over TLS (verifying the server against
-/// `-DBMySQLCA`, base64 of its PEM, when it's given). `-DBSelfTestMySQLAreas explorer,console` runs only those areas'
-/// checks (explorer, console, table, structure, plans, transfer, admin, aurora); the window's own always run. Run it
-/// only through the phase's `live-run.sh`, which starts the server:
+/// PuggleDB's MySQL client: the sample library's connection, "Pug Shop (Aurora MySQL)", or with `-DBMySQLKind mysql` the
+/// MySQL connection "Pug Shop (MySQL)", at 127.0.0.1:`-DBMySQLPort` (13380 unless given), signing in as `-DBMySQLUser`
+/// (admin) with `-DBMySQLPassword`, over TLS (verifying the server against `-DBMySQLCA`, base64 of its PEM, when it's
+/// given). `-DBSelfTestMySQLAreas explorer,console` runs only those areas' checks (explorer, console, table, structure,
+/// changes, plans, transfer, admin, aurora, expired); the window's own always run. On a fresh install, `-DBMySQLLimitedUser
+/// puggledb_limited` has the admin area's checks sign in as that ordinary account too, with the same password
+/// (SelfTest+MySQLOrdinaryAccount.swift). The server is a test server, as README.md (Tests) sets them up:
 ///
-///     live-run.sh mysql80 -- PuggleDB -DBSelfTestMySQL YES -DBMySQLPort 13380 -DBMySQLPassword "$PUGGLEDB_LIVE_MYSQL_PASSWORD" \
-///         -ApplePersistenceIgnoreState YES
+///     PuggleDB -DBSelfTestMySQL YES -DBMySQLKind mysql -DBMySQLPort 13394 -DBMySQLPassword "$PUGGLEDB_LIVE_MYSQL_PASSWORD" \
+///         -DBMySQLLimitedUser puggledb_limited -ApplePersistenceIgnoreState YES
 ///
 /// `-DBSelfTestAurora YES`: the Amazon Aurora workflow end to end through the Aurora stand-in (a fake Aurora in front of
 /// the MySQL server, and a fake AWS endpoint), with `-DBAuroraStandIn <base64 of the line it prints>` (or `-DBHostMap`,
@@ -62,7 +64,7 @@ extension SelfTest {
 
     private static func runMySQL(_ delegate: AppDelegate) async {
         guard let app = delegate.app, let saved = app.library.connections.first(where: { $0.kind.windowKind == .mySQL }) else {
-            check("mysql window: the sample Amazon Aurora MySQL connection is there", false)
+            check("mysql window: the sample MySQL connection is there", false)
             return
         }
         guard let password = DebugLaunchOptions.rawArgument("DBMySQLPassword") else {
@@ -85,10 +87,12 @@ extension SelfTest {
         if checksMySQLArea("console") { await checkMySQLConsole(app: app, controller: controller, connection: connection) }
         if checksMySQLArea("table") { await checkMySQLTable(app: app, controller: controller, connection: connection) }
         if checksMySQLArea("structure") { await checkMySQLStructure(app: app, controller: controller, connection: connection) }
+        if checksMySQLArea("changes") { await checkMySQLChanges(app: app, controller: controller, connection: connection) }
         if checksMySQLArea("plans") { await checkMySQLPlans(app: app, controller: controller, connection: connection) }
         if checksMySQLArea("transfer") { await checkMySQLTransfer(app: app, controller: controller, connection: connection) }
         if checksMySQLArea("admin") { await checkMySQLServerAdmin(app: app, controller: controller, connection: connection) }
         if checksMySQLArea("aurora") { await checkMySQLAurora(app: app, controller: controller, connection: connection) }
+        if checksMySQLArea("expired") { await checkMySQLExpired(app: app, controller: controller, connection: connection) }
     }
 }
 #endif

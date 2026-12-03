@@ -52,8 +52,9 @@ public struct SQLServerConnector: RelationalConnecting {
     public var signInHooks: SQLServerSignInHooks
     /// A read-only profile’s check of each batch before it’s sent; tests replace it.
     var readOnlyRefusal: @Sendable (String) -> String? = { SQLServerStatementSafety.refusal(forBatch: $0) }
-    /// Opens the byte stream to an SSH server: TCP through Network.framework, or an in-process server in tests.
-    var sshStreamOpener: SSHTunnel.StreamOpener = SSHTunnel.networkStreams
+    /// Opens the byte stream to an SSH server: TCP through Network.framework (with PuggleDB’s own SOCKS5 handshake,
+    /// which keeps the server’s version line), or an in-process server in tests.
+    var sshStreamOpener: SSHTunnel.StreamOpener = SSHTunnel.networkStreamsWithOwnSOCKS
     /// The SSH algorithms offered; tests narrow them.
     var sshAlgorithms = SSHAlgorithmPreferences()
     /// Pooled connections per database, and how long an idle one is kept; tests shorten them.

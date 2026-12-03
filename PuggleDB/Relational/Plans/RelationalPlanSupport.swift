@@ -44,6 +44,9 @@ nonisolated protocol RelationalPlanSupport: Sendable {
     /// Asks for the plan of one batch on a connection the caller keeps (a console's own): estimated, or actual (the batch
     /// runs, inside a transaction that's rolled back). Throws a sentence that says why it couldn't.
     func explain(_ batch: String, analyze: Bool, on connection: any RelationalConnection) async throws -> RelationalPlanExplanation
+    /// Whether an actual plan can be made on a connection with a transaction open, leaving it as it was (behind a savepoint);
+    /// otherwise it's refused there.
+    var explainsInsideTransactions: Bool { get }
     /// Whether an estimated plan's failure would go away in an actual plan: the batch uses a temporary table it makes
     /// itself, which an estimated plan doesn't run.
     func offersActualPlan(after error: any Error) -> Bool
@@ -181,6 +184,10 @@ nonisolated struct RelationalLivePlanReading: Sendable {
     var overallProgress: Double?
     /// How long it has run, when the server says.
     var elapsed: Duration?
+}
+
+extension RelationalPlanSupport {
+    nonisolated var explainsInsideTransactions: Bool { false }
 }
 
 extension RelationalOpenConnection {

@@ -6,8 +6,7 @@ import PuggleDBKit
 /// INSTANT, INPLACE or COPY, named first in the review with what it means), changes run one statement at a time on a
 /// connection of their own (MySQL commits structure changes as they run), a table's storage and options (engine, row
 /// format, sizes, AUTO_INCREMENT, character set, statistics, partitions) with the settings that can change, an index's
-/// facts and its visibility, templates for code objects made for whoever runs them (`DEFINER = CURRENT_USER`), and
-/// diagrams read in four queries.
+/// facts and its visibility, and diagrams read in four queries.
 ///
 /// MySQL keeps no statistics objects (its histograms are Table ▸ Analyze Table…'s), can't turn a trigger off, and has no
 /// sequences, synonyms or alias types.
@@ -63,36 +62,9 @@ nonisolated extension MySQLDialect: RelationalStructureDialect {
         throw RelationalStructureError("MySQL has no sequences, synonyms or alias types. Use an AUTO_INCREMENT column for numbers, and a view for another name.")
     }
 
-    /// The template for a new procedure, function, trigger or view, made from the catalog's drafts (for whoever runs it,
-    /// `DEFINER = CURRENT_USER`); a trigger's table is filled in when there is one.
-    func structureTemplate(_ kind: String, schema: String, table: RelationalObjectRef?) -> String? {
-        let database = table?.database ?? ""
-        switch kind {
-        case "procedure":
-            let draft = MySQLRoutineDraft(database: database, name: "<procedure_name, , new_procedure>", kind: .procedure,
-                                          parameters: [MySQLRoutineParameter(position: 1, mode: "IN", name: "<parameter_name, , how_many>", type: "INT")],
-                                          dataAccess: "READS SQL DATA", body: "BEGIN\n    SELECT <parameter_name, , how_many> AS how_many;\nEND")
-            return draft.statement(server: server) + ";\n"
-        case "function":
-            let draft = MySQLRoutineDraft(database: database, name: "<function_name, , new_function>", kind: .function,
-                                          parameters: [MySQLRoutineParameter(position: 1, name: "<parameter_name, , amount>", type: "DECIMAL(10,2)")],
-                                          returns: "DECIMAL(10,2)", isDeterministic: true, dataAccess: "NO SQL",
-                                          body: "RETURN <parameter_name, , amount> * <factor, , 1.2>")
-            return draft.statement(server: server) + ";\n"
-        case "trigger":
-            let target = table ?? RelationalObjectRef(database: "", schema: "", name: "<table_name, , sample_table>")
-            let suggested = table.map { $0.name + "_before_update" } ?? "new_trigger"
-            let draft = MySQLTriggerDraft(table: target, name: "<trigger_name, , \(suggested)>", timing: "BEFORE", event: "UPDATE",
-                                          body: "SET NEW.<column_name, , updated_at> = CURRENT_TIMESTAMP(6)")
-            return draft.statement + ";\n"
-        case "view":
-            let draft = MySQLViewDraft(view: RelationalObjectRef(database: database, schema: "", name: "<view_name, , new_view>"),
-                                       query: "SELECT <columns, , *>\nFROM <table_name, , sample_table>")
-            return draft.statement + ";\n"
-        default:
-            return nil
-        }
-    }
+    /// MySQL's procedures, functions, triggers and views are made in sheets of their own, so New Object ▸ needs no templates
+    /// (a console's Templates have some).
+    func structureTemplate(_ kind: String, schema: String, table: RelationalObjectRef?) -> String? { nil }
 
     /// Scripts are written for the connected server.
     var structureScriptTargets: [RelationalScriptTarget] { [] }
@@ -100,6 +72,19 @@ nonisolated extension MySQLDialect: RelationalStructureDialect {
     func structureDiagram(database: String, schema: String?, session: any RelationalSession) async throws -> RelationalDiagramData {
         try await MySQLDiagramReader.diagram(database: database, session: session, dialect: self)
     }
+}
+
+extension RelationalStructureFormWords {
+    /// MySQL's, Amazon Aurora MySQL's too: a generated column, VIRTUAL or STORED, has a type of its own, the rows already there
+    /// get a NOT NULL column's implicit default (0, ''), only a foreign key can leave them unchecked, and InnoDB takes SET
+    /// DEFAULT but doesn't carry it out (the change there is refused, as with NO ACTION).
+    static let mySQL = RelationalStructureFormWords(
+        type: "varchar(255)", defaultValue: "A value or an expression, such as 0, 'new' or CURRENT_TIMESTAMP", computed: "Generated from an expression",
+        stored: "Store its values (STORED rather than VIRTUAL)", expressionMissing: "Enter the expression the column is generated from.",
+        computedColumn: "generated", storedColumn: "generated, stored", numberedColumn: "AUTO_INCREMENT", computedColumnsHaveTypes: true, needsDefault: false,
+        uncheckedKinds: [.foreignKey], unchecked: "",
+        uncheckedKey: "Without it the key is added with FOREIGN_KEY_CHECKS off: rows already there that refer to no row stay, and only new ones are checked.",
+        setsDefaults: false)
 }
 
 // MARK: - Storage and options

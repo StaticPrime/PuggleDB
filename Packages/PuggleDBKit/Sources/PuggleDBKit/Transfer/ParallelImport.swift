@@ -99,12 +99,21 @@ public enum ParallelImport {
         /// target does: the others with that target wait for it and then only add to it (their job is told so), so
         /// the target is emptied or made once.
         public var preparesTarget: Bool
+        /// Targets whose items are done before this one starts: those its rows refer to (a MySQL table's foreign keys).
+        /// Targets that wait for each other in a circle don't wait.
+        public var after: Set<String>
+        /// The target whose first item empties this item’s target too, with its own (MySQL tables whose rows refer to one
+        /// another): this item waits for that one and then only adds, as if they had one target. Nil when its own target’s
+        /// first item prepares it.
+        public var preparedBy: String?
 
-        public init(name: String, bytes: Int64, target: String, preparesTarget: Bool = false) {
+        public init(name: String, bytes: Int64, target: String, preparesTarget: Bool = false, after: Set<String> = [], preparedBy: String? = nil) {
             self.name = name
             self.bytes = max(bytes, 0)
             self.target = target
             self.preparesTarget = preparesTarget
+            self.after = after
+            self.preparedBy = preparedBy
         }
     }
 
@@ -154,10 +163,14 @@ struct ImportSchedule {
     private(set) var pending: [Int]
     /// Started and not finished, with their sizes.
     private(set) var running: [Int: Int64] = [:]
-    /// For each item that isn't the first of its target, that first item.
+    /// For each item whose target another prepares, that item: the first of its target (or of `preparedBy`'s).
     private let firstOfTarget: [Int: Int]
     /// First items that finished, and whether they left their target ready for the others.
     private var readied: [Int: Bool] = [:]
+    /// For each item that waits for others' targets, those targets' items.
+    private let preceding: [Int: [Int]]
+    /// Items that finished, or never will start.
+    private var done = Set<Int>()
 
     init(items: [ParallelImport.Item], concurrency: ImportConcurrency) {
         self.items = items
@@ -166,15 +179,44 @@ struct ImportSchedule {
             items[lhs].bytes != items[rhs].bytes ? items[lhs].bytes > items[rhs].bytes : lhs < rhs
         }
         var firsts: [String: Int] = [:]
+        for index in items.indices where firsts[items[index].target] == nil { firsts[items[index].target] = index }
         var firstOfTarget: [Int: Int] = [:]
         for index in items.indices {
-            if let first = firsts[items[index].target] {
-                firstOfTarget[index] = first
-            } else {
-                firsts[items[index].target] = index
-            }
+            let first = items[index].preparedBy.flatMap { firsts[$0] } ?? firsts[items[index].target]
+            if let first, first != index { firstOfTarget[index] = first }
         }
         self.firstOfTarget = firstOfTarget
+        preceding = Self.preceding(items)
+    }
+
+    /// For each item, the items of the targets it waits for, its own left out; a target that would wait for itself
+    /// through others doesn't wait for those.
+    private static func preceding(_ items: [ParallelImport.Item]) -> [Int: [Int]] {
+        guard items.contains(where: { !$0.after.isEmpty }) else { return [:] }
+        let indexes = Dictionary(grouping: items.indices, by: { items[$0].target })
+        var waits: [String: Set<String>] = [:]
+        for item in items {
+            for target in item.after where target != item.target && indexes[target] != nil { waits[item.target, default: []].insert(target) }
+        }
+        /// Whether `target` waits for `other`, straight or through others.
+        func reaches(_ target: String, _ other: String) -> Bool {
+            var seen: Set<String> = [target]
+            var next = [target]
+            while let current = next.popLast() {
+                for waited in waits[current] ?? [] {
+                    if waited == other { return true }
+                    if seen.insert(waited).inserted { next.append(waited) }
+                }
+            }
+            return false
+        }
+        var result: [Int: [Int]] = [:]
+        for index in items.indices {
+            let targets = (waits[items[index].target] ?? []).filter { !reaches($0, items[index].target) }
+            let found = targets.flatMap { indexes[$0] ?? [] }.sorted()
+            if !found.isEmpty { result[index] = found }
+        }
+        return result
     }
 
     func isFirstOfTarget(_ index: Int) -> Bool { firstOfTarget[index] == nil }
@@ -183,6 +225,13 @@ struct ImportSchedule {
     func awaited(by index: Int) -> Int? {
         guard let first = firstOfTarget[index], items[first].preparesTarget else { return nil }
         return first
+    }
+
+    /// The item `index` still waits for, if any: the first of its target, when that one empties or makes it and hasn't left
+    /// it ready, else an item of a target it comes after.
+    func waiting(for index: Int) -> Int? {
+        if let first = awaited(by: index), readied[first] != true { return first }
+        return preceding[index]?.first { !done.contains($0) }
     }
 
     var runningBytes: Int64 { running.values.reduce(0, +) }
@@ -194,7 +243,7 @@ struct ImportSchedule {
         guard running.count < concurrency.maxRunning else { return nil }
         let used = runningBytes
         for (position, index) in pending.enumerated() {
-            if let first = awaited(by: index), readied[first] != true { continue }
+            if waiting(for: index) != nil { continue }
             guard running.isEmpty || used + items[index].bytes <= concurrency.byteBudget else { continue }
             pending.remove(at: position)
             running[index] = items[index].bytes
@@ -207,6 +256,7 @@ struct ImportSchedule {
     /// false when it failed or was stopped, and then they don't run (`blocked()`).
     mutating func finished(_ index: Int, readied: Bool) {
         running[index] = nil
+        done.insert(index)
         if isFirstOfTarget(index) { self.readied[index] = readied }
     }
 
@@ -217,6 +267,7 @@ struct ImportSchedule {
         for index in pending {
             if let first = awaited(by: index), readied[first] == false {
                 taken.append((index, first))
+                done.insert(index)
             } else {
                 kept.append(index)
             }
@@ -236,6 +287,7 @@ struct ImportSchedule {
     mutating func takePending(where isTaken: (Int) -> Bool) -> [Int] {
         let taken = pending.filter(isTaken)
         pending.removeAll(where: isTaken)
+        done.formUnion(taken)
         return taken
     }
 }
@@ -303,7 +355,7 @@ private struct ParallelImportRunner {
         let signal = TransferStopSignal(following: stop)
         var schedule = ImportSchedule(items: items, concurrency: concurrency)
         // An item that waits for the first of its target says so until that one has finished.
-        let waits: [TransferProgress.Part.State] = items.indices.map { .waiting(after: schedule.awaited(by: $0).map { items[$0].name }) }
+        let waits: [TransferProgress.Part.State] = items.indices.map { .waiting(after: schedule.waiting(for: $0).map { items[$0].name }) }
         let tracker = LockedValue(Progress(items: Array(repeating: TransferProgress(), count: items.count), states: waits))
         let names = items.map(\.name)
         let sizes = items.map(\.bytes)
@@ -352,7 +404,7 @@ private struct ParallelImportRunner {
                 for (index, first) in schedule.blocked() {
                     let why = cancelled.contains(first) || { if case .cancelledFirst? = outcomes[first] { true } else { false } }()
                         ? "was cancelled" : "couldn’t be"
-                    let reason = "It wasn’t imported, as \(items[first].name), which \(Self.prepares(items[first].target)), \(why)."
+                    let reason = "It wasn’t imported, as \(items[first].name), which \(Self.prepares(items[index].target)), \(why)."
                     outcomes[index] = .notRun(reason)
                     tracker.withLock { $0.states[index] = .notRun(reason) }
                     changed = true
@@ -423,17 +475,15 @@ private struct ParallelImportRunner {
                 schedule.finished(index, readied: readied)
                 // A finished item counts all of its file, whatever it last reported.
                 let fileBytes: Int64 = if case .success = result { items[index].bytes } else { 0 }
-                // Items that waited for this one now only wait for a free slot.
-                let freed = readied ? items.indices.filter { schedule.awaited(by: $0) == index } : []
+                // Items that waited for this one now wait for another, or only for a free slot.
+                let waiting = waiting(in: schedule)
                 let finalNumbers = final
                 tracker.withLock { state in
                     state.done += 1
                     state.items[index].bytes = max(state.items[index].bytes, fileBytes)
                     state.states[index] = ended
                     if let finalNumbers { state.finals[index] = finalNumbers }
-                    for waiting in freed where state.states[waiting] == .waiting(after: names[index]) {
-                        state.states[waiting] = .waiting(after: nil)
-                    }
+                    for item in waiting { state.states[item.index] = .waiting(after: item.after) }
                 }
                 send(true)
             }
@@ -446,7 +496,16 @@ private struct ParallelImportRunner {
     private mutating func markCancelledFirst(_ index: Int, in schedule: inout ImportSchedule, tracker: LockedValue<Progress>) {
         outcomes[index] = .cancelledFirst
         schedule.finished(index, readied: false)
-        tracker.withLock { $0.states[index] = .cancelled(started: false) }
+        let waiting = waiting(in: schedule)
+        tracker.withLock { state in
+            for item in waiting { state.states[item.index] = .waiting(after: item.after) }
+            state.states[index] = .cancelled(started: false)
+        }
+    }
+
+    /// The items not started, each with the one it waits for.
+    private func waiting(in schedule: ImportSchedule) -> [(index: Int, after: String?)] {
+        schedule.pending.map { (index: $0, after: schedule.waiting(for: $0).map { items[$0].name }) }
     }
 
     /// The items' reports put together, in the list's order. It was stopped only when the whole job was cancelled: an

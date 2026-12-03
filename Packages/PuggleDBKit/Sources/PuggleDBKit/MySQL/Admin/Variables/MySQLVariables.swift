@@ -118,7 +118,8 @@ public struct MySQLVariable: Hashable, Sendable, Identifiable {
 /// System variables: their global and session values with where each came from, and the statements that change them
 /// (SET GLOBAL, SET PERSIST, SET PERSIST_ONLY, RESET PERSIST). Amazon Aurora’s master user can’t change global settings
 /// (SET GLOBAL and SET PERSIST fail with 1227), so on Aurora the writers carry a refusal that names the parameter group
-/// the setting lives in, and `editRefusal` says so before anything is offered.
+/// the setting lives in, and `editRefusal` says so before anything is offered. On Amazon RDS for MySQL (`isAmazonRDS`, as
+/// `MySQLAmazonRDS.manages` finds) they name the instance’s DB parameter group once the server refuses.
 public enum MySQLVariables {
     typealias Admin = MySQLServerAdmin
 
@@ -126,22 +127,24 @@ public enum MySQLVariables {
 
     /// Every system variable, in name order, with its global and session values, source, option file, limits, the
     /// last change while the server ran, and any persisted value; on MySQL 9 also its scope, type and description
-    /// (`variables_metadata`, which 8.0 and 8.4 don’t have). Without the Performance Schema, the values come from SHOW
-    /// VARIABLES without their sources.
+    /// (`variables_metadata`, which 8.0 and 8.4 don’t have). Without the Performance Schema, or for an account that may
+    /// not read it, the values come from SHOW VARIABLES without their sources.
     public static func variables(session: any MySQLSession) async throws -> [MySQLVariable] {
         let server = session.server
-        guard server.performanceSchema else {
+        func shown() async throws -> [MySQLVariable] {
             let global = try await Admin.rows("SHOW GLOBAL VARIABLES", session: session)
             let local = try await Admin.rows("SHOW SESSION VARIABLES", session: session)
             return merged(global: global, session: local)
         }
-        let refusal = Admin.refusal("Reading the server’s settings", needs: "SELECT on performance_schema")
+        guard server.performanceSchema else { return try await shown() }
         var metadata = server.isAtLeast(9, 0)
         while true {
             do {
-                return try await Admin.rows(variablesQuery(metadata: metadata), session: session, refusal: refusal).map(variable(from:))
+                return try await Admin.rows(variablesQuery(metadata: metadata), session: session).map(variable(from:))
             } catch let error as any RelationalServerError where metadata && error.serverMessage.number == Admin.missingTableError {
                 metadata = false
+            } catch let error as any RelationalServerError where error.serverMessage.number.map(Admin.privilegeErrors.contains) == true {
+                return try await shown()
             }
         }
     }
@@ -263,23 +266,23 @@ public enum MySQLVariables {
 
     /// `SET GLOBAL name = value`, which lasts until the server restarts. Refused before sending on Amazon Aurora, with
     /// the parameter group to change instead; elsewhere it needs SYSTEM_VARIABLES_ADMIN (or SUPER).
-    public static func setGlobal(_ name: String, to value: String, server: MySQLServerInfo) -> MySQLServerAdminChange {
-        change("SET GLOBAL \(identifier(name)) = \(valueLiteral(value, server: server))", name: name, value: value, server: server,
+    public static func setGlobal(_ name: String, to value: String, server: MySQLServerInfo, isAmazonRDS: Bool = false) -> MySQLServerAdminChange {
+        change("SET GLOBAL \(identifier(name)) = \(valueLiteral(value, server: server))", name: name, value: value, server: server, isAmazonRDS: isAmazonRDS,
                notes: ["The new value lasts until the server restarts; SET PERSIST also keeps it for the next start."])
     }
 
     /// `SET PERSIST name = value`: changed now and kept for the next start (in `mysqld-auto.cnf`).
-    public static func setPersist(_ name: String, to value: String, server: MySQLServerInfo) -> MySQLServerAdminChange {
-        change("SET PERSIST \(identifier(name)) = \(valueLiteral(value, server: server))", name: name, value: value, server: server,
+    public static func setPersist(_ name: String, to value: String, server: MySQLServerInfo, isAmazonRDS: Bool = false) -> MySQLServerAdminChange {
+        change("SET PERSIST \(identifier(name)) = \(valueLiteral(value, server: server))", name: name, value: value, server: server, isAmazonRDS: isAmazonRDS,
                notes: ["The new value applies now and after the server restarts."])
     }
 
     /// `SET PERSIST_ONLY name = value`: kept for the next start without changing it now, for settings that can’t change
     /// while the server runs. Needs PERSIST_RO_VARIABLES_ADMIN too.
-    public static func setPersistOnly(_ name: String, to value: String, server: MySQLServerInfo) -> MySQLServerAdminChange {
+    public static func setPersistOnly(_ name: String, to value: String, server: MySQLServerInfo, isAmazonRDS: Bool = false) -> MySQLServerAdminChange {
         var change = change("SET PERSIST_ONLY \(identifier(name)) = \(valueLiteral(value, server: server))", name: name, value: value, server: server,
-                            notes: ["The new value applies after the server restarts."])
-        if !server.isAurora {
+                            isAmazonRDS: isAmazonRDS, notes: ["The new value applies after the server restarts."])
+        if !server.isAurora, !isAmazonRDS {
             change.privilegeAdvice = "Saving a setting for the next start needs SYSTEM_VARIABLES_ADMIN and PERSIST_RO_VARIABLES_ADMIN, which this account doesn’t have."
         }
         return change
@@ -287,18 +290,19 @@ public enum MySQLVariables {
 
     /// `RESET PERSIST IF EXISTS name` (or `RESET PERSIST` for every saved setting when `name` is nil): the saved value
     /// is forgotten, and the setting keeps its current value until the server restarts.
-    public static func resetPersist(_ name: String?, server: MySQLServerInfo) -> MySQLServerAdminChange {
+    public static func resetPersist(_ name: String?, server: MySQLServerInfo, isAmazonRDS: Bool = false) -> MySQLServerAdminChange {
         let statement = name.map { "RESET PERSIST IF EXISTS \(identifier($0))" } ?? "RESET PERSIST"
         var change = MySQLServerAdminChange(statements: [statement],
                                       notes: ["The setting keeps its current value until the server restarts, then starts from its option file or default."],
-                                      privilegeAdvice: privilegeAdvice(name ?? "settings", server: server))
+                                      privilegeAdvice: privilegeAdvice(name ?? "settings", server: server, isAmazonRDS: isAmazonRDS))
         if server.isAurora { change.refusal = name.map(auroraRefusal(for:)) ?? auroraRefusal(for: "the setting") }
         return change
     }
 
     /// A SET for one variable, with Aurora’s refusal and the sentences for the errors a SET can meet.
-    private static func change(_ statement: String, name: String, value: String, server: MySQLServerInfo, notes: [String]) -> MySQLServerAdminChange {
-        var change = MySQLServerAdminChange(statements: [statement], notes: notes, privilegeAdvice: privilegeAdvice(name, server: server),
+    private static func change(_ statement: String, name: String, value: String, server: MySQLServerInfo, isAmazonRDS: Bool,
+                               notes: [String]) -> MySQLServerAdminChange {
+        var change = MySQLServerAdminChange(statements: [statement], notes: notes, privilegeAdvice: privilegeAdvice(name, server: server, isAmazonRDS: isAmazonRDS),
                                       errorAdvice: [
                                           1193: "The server has no setting called \(name).",
                                           1228: "\(name) is a session setting; it can’t be set for the whole server.",
@@ -309,11 +313,14 @@ public enum MySQLVariables {
         return change
     }
 
-    /// The sentence for a SET the server refuses for want of a privilege (1227): the privilege it needs, and on a server
-    /// Amazon RDS manages, its parameter group.
-    static func privilegeAdvice(_ name: String, server: MySQLServerInfo) -> String {
+    /// The sentence for a SET the server refuses for want of a privilege (1227): on MySQL the privilege it needs and how
+    /// an administrator grants it; on Amazon Aurora and Amazon RDS, where nobody can, the parameter group the setting
+    /// lives in.
+    static func privilegeAdvice(_ name: String, server: MySQLServerInfo, isAmazonRDS: Bool = false) -> String {
         if server.isAurora { return auroraRefusal(for: name) }
-        return "Changing global settings needs SYSTEM_VARIABLES_ADMIN (or SUPER), which this account doesn’t have. On a server Amazon RDS manages, change \(name) in its DB parameter group instead."
+        if isAmazonRDS { return MySQLAmazonRDS.settingAdvice(name) }
+        return "Changing global settings needs SYSTEM_VARIABLES_ADMIN (or SUPER), which this account doesn’t have. An administrator can grant it"
+            + MySQLAdvice.grant("SYSTEM_VARIABLES_ADMIN", to: server.currentUser) + ", or change \(name) themselves."
     }
 
     /// A variable’s name for SET: plain when it’s a plain name (`max_connections`, `validate_password.length`), else in
@@ -324,11 +331,11 @@ public enum MySQLVariables {
         return MySQLServerAdmin.quote(name)
     }
 
-    /// A value for SET: numbers and DEFAULT as they are, anything else as a string literal (MySQL takes ON, OFF and
-    /// enumeration names quoted, but refuses quoted numbers).
+    /// A value for SET: numbers, ON, OFF and DEFAULT as they are (`slow_query_log = ON`), anything else as a string
+    /// literal (`log_output = 'TABLE'`; MySQL takes enumeration names quoted, but refuses quoted numbers).
     static func valueLiteral(_ value: String, server: MySQLServerInfo) -> String {
         let trimmed = value.trimmingCharacters(in: .whitespaces)
-        if trimmed.uppercased() == "DEFAULT" { return "DEFAULT" }
+        if ["DEFAULT", "ON", "OFF"].contains(trimmed.uppercased()) { return trimmed.uppercased() }
         let isNumber = !trimmed.isEmpty && (Int64(trimmed) != nil || UInt64(trimmed) != nil
             || (Double(trimmed) != nil && trimmed.allSatisfy { $0.isNumber || $0 == "." || $0 == "-" || $0 == "+" }))
         if isNumber { return trimmed }

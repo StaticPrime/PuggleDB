@@ -207,4 +207,75 @@ struct SQLServerQueryBuilderTests {
         #expect(read.root.items.count == 2 && read.root.items[0] == builder.root.items[0])
         #expect(read.root.items[1].id == builder.root.items[1].id && read.root.items[1].condition?.values == ["B"])
     }
+
+    // MARK: Joined marks
+
+    @Test("A value whose quote, wildcard, bracket or escape is joined to another character is one string to the server and reads back as it was: catches a filter’s value that runs as SQL or matches other rows")
+    func joinedMarks() {
+        typealias Marks = SQLServerJoinedMarks
+        for mark in ["'", "%", "_", "[", "]", "\\", "\""] {
+            for value in Marks.texts(with: mark) {
+                for op in [RelationalConditionOperator.equals, .contains, .startsWith, .endsWith] {
+                    let text = written(RelationalCondition(column: "name", op: op, values: [value]))
+                    guard let seen = Marks.serverReads(String(text.unicodeScalars.dropFirst(op == .equals ? "name = ".count : "name LIKE ".count))) else {
+                        Issue.record("\(op) \(Marks.scalars(value) ?? []) isn’t one string")
+                        continue
+                    }
+                    if op == .equals {
+                        #expect(Marks.scalars(seen) == Marks.scalars(value), "\(Marks.scalars(value) ?? [])")
+                    } else {
+                        let pattern = Array(seen.unicodeScalars).dropFirst(op == .startsWith ? 0 : 1).dropLast(op == .endsWith ? 0 : 1)
+                        #expect(seen.unicodeScalars.filter { $0 == "%" }.count >= (op == .contains ? 2 : 1))
+                        #expect(Marks.scalars(Marks.literalLike(String(String.UnicodeScalarView(pattern)))) == Marks.scalars(value), "\(op) \(Marks.scalars(value) ?? [])")
+                    }
+                    let back = read(text)
+                    #expect(back.map(\.op) == [op] && Marks.scalars(back.first?.values.first) == Marks.scalars(value), "\(op) \(Marks.scalars(value) ?? [])")
+                }
+                // A column’s name too.
+                let column = written(RelationalCondition(column: value, values: ["1"]))
+                #expect(Marks.scalars(read(column).first?.column) == Marks.scalars(value), "\(Marks.scalars(value) ?? [])")
+                let sorted = dialect.orderByClause([RelationalSortColumn(column: value)])
+                #expect(Marks.scalars(dialect.readSort(sorted).first?.column) == Marks.scalars(value), "\(Marks.scalars(value) ?? [])")
+            }
+        }
+    }
+
+    @Test("A JSON key whose quote or backslash is joined to another character stays inside its path, and reads back: catches a key that ends the path early")
+    func joinedJSONKeys() {
+        typealias Marks = SQLServerJoinedMarks
+        for mark in ["\"", "\\", "'", "."] {
+            for key in Marks.texts(with: mark) {
+                let path = SQLServerConditionWriter.jsonPath(forKey: key)
+                // Between the path’s quotes, every quote and backslash is one the server reads as escaped.
+                var inside = Array(path.unicodeScalars.dropFirst(3).dropLast())[...]
+                var read = String.UnicodeScalarView()
+                while let scalar = inside.popFirst() {
+                    #expect(scalar != "\"", "\(Marks.scalars(key) ?? [])")
+                    if scalar == "\\" { if let escaped = inside.popFirst() { read.append(escaped) } } else { read.append(scalar) }
+                }
+                #expect(Marks.scalars(String(read)) == Marks.scalars(key), "\(Marks.scalars(key) ?? [])")
+                #expect(Marks.scalars(SQLServerConditionReader.key(inJSONPath: path)) == Marks.scalars(key), "\(Marks.scalars(key) ?? [])")
+                let back = self.read(written(RelationalCondition(column: "doc", op: .hasKey, values: [key])))
+                #expect(back.map(\.op) == [.hasKey] && Marks.scalars(back.first?.values.first) == Marks.scalars(key), "\(Marks.scalars(key) ?? [])")
+            }
+        }
+        #expect(SQLServerConditionReader.key(inJSONPath: "$.a" + Marks.sign + ".b") == nil)
+        #expect(SQLServerConditionReader.key(inJSONPath: "$.name") == "name" && SQLServerConditionReader.key(inJSONPath: "lax $.\"a b\"") == "a b")
+    }
+
+    @Test("A filter that starts with a combining mark is read without failing, and a string that does is a value: catches the app stopping, or the value taken for SQL")
+    func textThatStartsWithAMark() {
+        let accent = SQLServerJoinedMarks.accent
+        for text in [accent, accent + " = 1", accent + "name = 'x'", "'" + accent, "[" + accent, "name LIKE '" + accent + "%'", "(" + accent, "name = N" + accent] {
+            let root = dialect.readConditions(text)
+            #expect(root.items.count <= 1)
+            _ = dialect.clauseProblem(in: text)
+            _ = dialect.pageSQL(RelationalTableQuery(object: SQLServerQueryTables.orders, whereClause: text, orderBy: text), offset: 0, limit: 1, identity: ["id"])
+            _ = dialect.reading(RelationalQueryBuilder(), whereClause: text, orderBy: text)
+        }
+        let rows = read("name = '" + accent + "' AND code = N'" + accent + "x'")
+        #expect(rows.map(\.valuesAreExpressions) == [false, false] && rows.map { SQLServerJoinedMarks.scalars($0.values.first) } == [[0x301], [0x301, 0x78]])
+        let like = read("name LIKE N'" + accent + "%'")
+        #expect(like.map(\.op) == [.startsWith] && SQLServerJoinedMarks.scalars(like.first?.values.first) == [0x301])
+    }
 }

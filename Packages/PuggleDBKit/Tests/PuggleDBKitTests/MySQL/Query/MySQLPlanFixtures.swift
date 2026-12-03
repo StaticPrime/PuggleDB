@@ -256,6 +256,71 @@ enum MySQLPlanFixtures {
                     -> Zero rows (Impossible WHERE)  (cost=0..0 rows=0) (never executed)
         """
 
+    /// `EXPLAIN FORMAT=JSON` in version 2 as MySQL 9.7 and 26.10 write it, the steps under `query_plan` (9.7.4’s own
+    /// output for the live plan suite’s join).
+    static let joinJSONV2Nested = """
+        {
+          "query": "/* select#1 */ select `o`.`id` AS `id`,`c`.`name` AS `name` from `shop`.`orders` `o` join `shop`.`customers` `c` where ((`c`.`id` = `o`.`customer_id`) and (`o`.`total` > 15.00)) order by `o`.`note`",
+          "query_plan": {
+            "inputs": [
+              {
+                "inputs": [
+                  {
+                    "inputs": [
+                      {
+                        "alias": "o",
+                        "operation": "Table scan on o",
+                        "table_name": "orders",
+                        "access_type": "table",
+                        "schema_name": "shop",
+                        "used_columns": ["id", "customer_id", "total", "note"],
+                        "estimated_rows": 6.0,
+                        "estimated_total_cost": 0.85
+                      }
+                    ],
+                    "condition": "(o.total > 15.00)",
+                    "operation": "Filter: (o.total > 15.00)",
+                    "access_type": "filter",
+                    "estimated_rows": 6.0,
+                    "filter_columns": ["o.total"],
+                    "estimated_total_cost": 0.85
+                  }
+                ],
+                "operation": "Sort: o.note",
+                "access_type": "sort",
+                "sort_fields": ["o.note"],
+                "estimated_rows": 6.0,
+                "estimated_total_cost": 0.85
+              },
+              {
+                "alias": "c",
+                "covering": false,
+                "operation": "Single-row index lookup on c using PRIMARY (id = o.customer_id)",
+                "index_name": "PRIMARY",
+                "table_name": "customers",
+                "access_type": "index",
+                "key_columns": ["id"],
+                "schema_name": "shop",
+                "used_columns": ["id", "name"],
+                "estimated_rows": 1.0,
+                "lookup_condition": "id = o.customer_id",
+                "index_access_type": "index_lookup",
+                "lookup_references": ["shop.o.customer_id"],
+                "estimated_total_cost": 0.30000500132991265
+              }
+            ],
+            "join_type": "inner join",
+            "operation": "Nested loop inner join",
+            "access_type": "join",
+            "estimated_rows": 6.0,
+            "join_algorithm": "nested_loop",
+            "estimated_total_cost": 1.9499499917030336
+          },
+          "query_type": "select",
+          "json_schema_version": "2.0"
+        }
+        """
+
     /// `EXPLAIN FORMAT=JSON` in version 2 (MySQL 8.4) of the join.
     static let joinJSONV2 = """
         {

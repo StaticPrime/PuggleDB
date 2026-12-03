@@ -33,6 +33,13 @@ public struct MySQLAccountName: Hashable, Sendable, Codable, Comparable, Identif
         self = name
     }
 
+    /// The account `CURRENT_USER()` names, `jane@%`: its host follows the last `@`. Nil for text without one.
+    public init?(currentUser text: String) {
+        let scalars = text.unicodeScalars
+        guard let at = scalars.lastIndex(of: "@") else { return nil }
+        self.init(user: String(scalars[..<at]), host: String(scalars[scalars.index(after: at)...]))
+    }
+
     /// By user name, then host, as people read names (without regard to case, numbers by value).
     public static func < (lhs: MySQLAccountName, rhs: MySQLAccountName) -> Bool {
         let users = lhs.user.localizedStandardCompare(rhs.user)
@@ -221,12 +228,15 @@ public enum MySQLAccountReservation: String, Hashable, Sendable, Codable {
     case mysql
     /// One of Amazon Aurora’s own accounts and roles (`rdsadmin`, `rds_superuser_role`, `AWS_LOAD_S3_ACCESS`…).
     case aurora
+    /// One of Amazon RDS’s own accounts and roles on Amazon RDS for MySQL (`rdsadmin`, `rds_superuser_role`…).
+    case amazonRDS
 
     /// Why it can’t be changed, as a sentence that names the account.
     public func explanation(for name: MySQLAccountName) -> String {
         switch self {
         case .mysql: "\(name.user) is one of MySQL’s own accounts, which the server uses itself; leave it as it is."
         case .aurora: "\(name.user) belongs to Amazon Aurora, which doesn’t let anyone change it."
+        case .amazonRDS: "\(name.user) belongs to Amazon RDS, which doesn’t let anyone change it."
         }
     }
 }
@@ -264,6 +274,9 @@ public struct MySQLAccount: Hashable, Sendable, Identifiable {
     public var members: [MySQLAccountName]
     /// Whether the server or the platform owns it; nil for accounts people made.
     public var reservation: MySQLAccountReservation?
+    /// The privileges it has on the whole server but not in some databases, by database; empty when there are none, and
+    /// before MySQL 8.0.16.
+    public var partialRevokes: [MySQLPartialRevoke]
 
     public var id: String { name.id }
 
@@ -271,7 +284,8 @@ public struct MySQLAccount: Hashable, Sendable, Identifiable {
                 hasSecondaryPassword: Bool = false, isLocked: Bool = false, isPasswordExpired: Bool = false, passwordLastChanged: Date? = nil,
                 passwordOptions: MySQLPasswordOptions = MySQLPasswordOptions(), limits: MySQLResourceLimits = MySQLResourceLimits(),
                 tls: MySQLTLSRequirement = .none, comment: String? = nil, attributes: String? = nil, roles: [MySQLRoleGrant] = [],
-                defaultRoles: [MySQLAccountName] = [], members: [MySQLAccountName] = [], reservation: MySQLAccountReservation? = nil) {
+                defaultRoles: [MySQLAccountName] = [], members: [MySQLAccountName] = [], reservation: MySQLAccountReservation? = nil,
+                partialRevokes: [MySQLPartialRevoke] = []) {
         self.name = name
         self.isRole = isRole
         self.plugin = plugin
@@ -289,6 +303,7 @@ public struct MySQLAccount: Hashable, Sendable, Identifiable {
         self.defaultRoles = defaultRoles
         self.members = members
         self.reservation = reservation
+        self.partialRevokes = partialRevokes
     }
 
     /// Whether the server or the platform owns it, so PuggleDB offers no changes to it.
@@ -323,10 +338,16 @@ public struct MySQLAccountSettings: Hashable, Sendable {
     public var validatesPasswords: Bool
     /// `validate_password.length`, when passwords are validated.
     public var minimumPasswordLength: Int?
+    /// What the server asks of new passwords, when they’re validated.
+    public var passwordPolicy: MySQLPasswordPolicy?
+    /// The authentication plug-ins the server has active (`information_schema.PLUGINS`), by name: on MySQL 8.4
+    /// `mysql_native_password` is there only when it was turned on, and from 9.0 never. Nil when they weren’t read.
+    public var activePlugins: Set<String>?
 
     public init(defaultPasswordLifetime: Int = 0, passwordHistory: Int = 0, passwordReuseInterval: Int = 0, passwordRequireCurrent: Bool = false,
                 mandatoryRoles: String = "", activatesAllRolesOnLogin: Bool = false, defaultPlugin: MySQLAuthenticationPlugin = .cachingSHA2,
-                partialRevokes: Bool = false, validatesPasswords: Bool = false, minimumPasswordLength: Int? = nil) {
+                partialRevokes: Bool = false, validatesPasswords: Bool = false, minimumPasswordLength: Int? = nil,
+                passwordPolicy: MySQLPasswordPolicy? = nil, activePlugins: Set<String>? = nil) {
         self.defaultPasswordLifetime = defaultPasswordLifetime
         self.passwordHistory = passwordHistory
         self.passwordReuseInterval = passwordReuseInterval
@@ -337,6 +358,8 @@ public struct MySQLAccountSettings: Hashable, Sendable {
         self.partialRevokes = partialRevokes
         self.validatesPasswords = validatesPasswords
         self.minimumPasswordLength = minimumPasswordLength
+        self.passwordPolicy = passwordPolicy
+        self.activePlugins = activePlugins
     }
 }
 
@@ -422,6 +445,34 @@ public struct MySQLAccountDraft: Hashable, Sendable {
                   limits: account.limits, tls: account.tls, isLocked: account.isLocked, comment: account.comment, roles: account.roles,
                   defaultRoles: account.defaultRoles)
     }
+
+    /// Has what wasn’t changed from `old` follow the account as the server has it now, so that the changes from there undo
+    /// nothing that changed meanwhile: after part of a change was applied, or another program changed the account.
+    public mutating func follow(_ account: MySQLAccount, from old: MySQLAccount) {
+        let before = MySQLAccountDraft(old), now = MySQLAccountDraft(account)
+        func following<Value: Equatable>(_ value: Value, _ path: KeyPath<MySQLAccountDraft, Value>) -> Value {
+            value == before[keyPath: path] ? now[keyPath: path] : value
+        }
+        name = following(name, \.name)
+        authentication = following(authentication, \.authentication)
+        passwordOptions.lifetime = following(passwordOptions.lifetime, \.passwordOptions.lifetime)
+        passwordOptions.history = following(passwordOptions.history, \.passwordOptions.history)
+        passwordOptions.reuseIntervalDays = following(passwordOptions.reuseIntervalDays, \.passwordOptions.reuseIntervalDays)
+        passwordOptions.requiresCurrent = following(passwordOptions.requiresCurrent, \.passwordOptions.requiresCurrent)
+        passwordOptions.failedLoginAttempts = following(passwordOptions.failedLoginAttempts, \.passwordOptions.failedLoginAttempts)
+        passwordOptions.lockTime = following(passwordOptions.lockTime, \.passwordOptions.lockTime)
+        limits.queriesPerHour = following(limits.queriesPerHour, \.limits.queriesPerHour)
+        limits.updatesPerHour = following(limits.updatesPerHour, \.limits.updatesPerHour)
+        limits.connectionsPerHour = following(limits.connectionsPerHour, \.limits.connectionsPerHour)
+        limits.userConnections = following(limits.userConnections, \.limits.userConnections)
+        tls = following(tls, \.tls)
+        isLocked = following(isLocked, \.isLocked)
+        comment = following(comment, \.comment)
+        let given = now.roles.filter { grant in !(before.roles + roles).contains { $0.role == grant.role } }
+        roles = roles.compactMap { grant in before.roles.contains(grant) ? now.roles.first { $0.role == grant.role } : grant } + given
+        let madeDefault = now.defaultRoles.filter { role in !(before.defaultRoles + defaultRoles).contains(role) && roles.contains { $0.role == role } }
+        defaultRoles = defaultRoles.filter { !before.defaultRoles.contains($0) || now.defaultRoles.contains($0) } + madeDefault
+    }
 }
 
 // MARK: Privileges
@@ -466,13 +517,7 @@ public enum MySQLPrivilegeLevel: Hashable, Sendable, Codable {
     /// A database level that means exactly the database named, whatever characters its name has: `_`, `%` and `\`
     /// escaped with a backslash unless `partial_revokes` is on (then names are taken literally).
     public static func database(exactly name: String, partialRevokes: Bool) -> MySQLPrivilegeLevel {
-        guard !partialRevokes else { return .database(name) }
-        var escaped = ""
-        for character in name {
-            if character == "_" || character == "%" || character == "\\" { escaped.append("\\") }
-            escaped.append(character)
-        }
-        return .database(escaped)
+        .database(partialRevokes ? name : MySQLQuoting.escapedForLike(name, escape: "\\"))
     }
 
     /// The database it’s in, as people read the name (escapes taken out of a database pattern); nil for the global
@@ -490,12 +535,12 @@ public enum MySQLPrivilegeLevel: Hashable, Sendable, Codable {
     public var isPattern: Bool {
         guard case .database(let pattern) = self else { return false }
         var escaping = false
-        for character in pattern {
+        for scalar in pattern.unicodeScalars {
             if escaping {
                 escaping = false
-            } else if character == "\\" {
+            } else if scalar == "\\" {
                 escaping = true
-            } else if character == "_" || character == "%" {
+            } else if scalar == "_" || scalar == "%" {
                 return true
             }
         }
@@ -527,20 +572,20 @@ public enum MySQLPrivilegeLevel: Hashable, Sendable, Codable {
 
     /// A database pattern with its escapes taken out: `my\_db` → `my_db`.
     private static func unescaped(_ pattern: String) -> String {
-        var result = ""
+        var result = String.UnicodeScalarView()
         var escaping = false
-        for character in pattern {
+        for scalar in pattern.unicodeScalars {
             if escaping {
-                result.append(character)
+                result.append(scalar)
                 escaping = false
-            } else if character == "\\" {
+            } else if scalar == "\\" {
                 escaping = true
             } else {
-                result.append(character)
+                result.append(scalar)
             }
         }
         if escaping { result.append("\\") }
-        return result
+        return String(result)
     }
 }
 
@@ -572,4 +617,25 @@ public struct MySQLGrant: Hashable, Sendable, Identifiable {
     public var id: String {
         "\(grantee.id)/\(level.onTarget)/\(level.kind.rawValue)/\(level.displayName)/\(withGrantOption)/\(privileges.first.map(MySQLPrivileges.isDynamic) == true)"
     }
+}
+
+/// A partial revoke: privileges an account has on the whole server, taken back in one database (`REVOKE INSERT ON mysql.*
+/// FROM …`), which MySQL 8.0.16 and later allow while `partial_revokes` is on. MySQL keeps them as restrictions in the
+/// account’s attributes in `mysql.user`, and SHOW GRANTS writes each database’s as a REVOKE statement.
+public struct MySQLPartialRevoke: Hashable, Sendable, Identifiable {
+    /// The account whose privileges are taken back.
+    public var account: MySQLAccountName
+    /// The database, as MySQL keeps its name: `_`, `%` and `\` in it stand for themselves.
+    public var database: String
+    /// The privileges it doesn’t have there, in GRANT’s words and MySQL’s order.
+    public var privileges: [String]
+
+    public init(account: MySQLAccountName, database: String, privileges: [String]) {
+        self.account = account
+        self.database = database
+        self.privileges = privileges
+    }
+
+    /// The account and the database, which has at most one.
+    public var id: String { account.id + "/" + database }
 }

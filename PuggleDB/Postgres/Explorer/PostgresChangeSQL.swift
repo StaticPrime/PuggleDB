@@ -187,7 +187,8 @@ nonisolated enum PostgresChangeSQL {
     }
 
     /// The statements that turn `column` into `edit`: one ALTER TABLE for its type (converting each value with
-    /// `USING`), nullability and default, then its comment, then its new name. Nothing when nothing changed.
+    /// `USING`), nullability and default, then its comment, then its new name. Nothing when nothing changed: a name and a
+    /// comment that are what they were stay so, white space and all.
     static func alterColumn(_ column: PGColumnInfo, to edit: ColumnEdit, on relation: PGRelationRef) -> [String] {
         let name = quote(column.name)
         let type = edit.type.trimmingCharacters(in: .whitespaces)
@@ -207,11 +208,11 @@ nonisolated enum PostgresChangeSQL {
             statements.append("ALTER TABLE \(relation.qualifiedName)\n    " + actions.joined(separator: ",\n    "))
         }
         let comment = edit.comment.trimmingCharacters(in: .whitespacesAndNewlines)
-        if comment != (column.comment ?? "") {
+        if edit.comment != (column.comment ?? ""), comment != (column.comment ?? "") {
             statements.append(commentOnColumn(column.name, of: relation, comment))
         }
         let newName = edit.name.trimmingCharacters(in: .whitespaces)
-        if !newName.isEmpty, newName != column.name {
+        if edit.name != column.name, !newName.isEmpty, newName != column.name {
             statements.append("ALTER TABLE \(relation.qualifiedName) RENAME COLUMN \(name) TO \(quote(newName))")
         }
         return statements

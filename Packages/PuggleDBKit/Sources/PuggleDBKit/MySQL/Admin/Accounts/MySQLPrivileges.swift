@@ -102,20 +102,25 @@ public enum MySQLPrivileges {
         return privileges
     }
 
+    /// The account names Amazon RDS keeps for itself, on Amazon Aurora and Amazon RDS for MySQL alike, compared without
+    /// regard to case.
+    static let rdsReservedNames: [String] = ["rdsadmin", "rdsproxyadmin", "rdsrepladmin", "rdsrepladmin_priv_checks_user", "rds_superuser_role"]
+
     /// The Amazon Aurora account names reserved for the platform (research §9), compared without regard to case.
-    public static let auroraReservedNames: [String] = [
-        "rdsadmin", "rdsproxyadmin", "rdsrepladmin", "rdsrepladmin_priv_checks_user", "rds_superuser_role", "AWS_COMPREHEND_ACCESS",
-        "AWS_LAMBDA_ACCESS", "AWS_LOAD_S3_ACCESS", "AWS_SAGEMAKER_ACCESS", "AWS_SELECT_S3_ACCESS", "AWS_BEDROCK_ACCESS",
+    public static let auroraReservedNames: [String] = rdsReservedNames + [
+        "AWS_COMPREHEND_ACCESS", "AWS_LAMBDA_ACCESS", "AWS_LOAD_S3_ACCESS", "AWS_SAGEMAKER_ACCESS", "AWS_SELECT_S3_ACCESS", "AWS_BEDROCK_ACCESS",
     ]
 
     /// MySQL’s own accounts, which the server makes locked and uses itself.
     public static let mysqlReservedNames: [String] = ["mysql.sys", "mysql.session", "mysql.infoschema"]
 
-    /// Whether an account belongs to MySQL or (on Amazon Aurora) to Aurora; nil for accounts people made.
-    public static func reservation(of name: MySQLAccountName, server: MySQLServerInfo) -> MySQLAccountReservation? {
+    /// Whether an account belongs to MySQL, or to the platform on Amazon Aurora and Amazon RDS for MySQL; nil for accounts
+    /// people made.
+    public static func reservation(of name: MySQLAccountName, server: MySQLServerInfo, isAmazonRDS: Bool = false) -> MySQLAccountReservation? {
         if mysqlReservedNames.contains(name.user), name.host == "localhost" { return .mysql }
-        if server.isAurora, auroraReservedNames.contains(where: { $0.caseInsensitiveCompare(name.user) == .orderedSame }) { return .aurora }
-        return nil
+        func isOne(of names: [String]) -> Bool { names.contains { $0.caseInsensitiveCompare(name.user) == .orderedSame } }
+        if server.isAurora { return isOne(of: auroraReservedNames) ? .aurora : nil }
+        return isAmazonRDS && isOne(of: rdsReservedNames) ? .amazonRDS : nil
     }
 
     // MARK: Storage
@@ -203,53 +208,47 @@ public struct MySQLDynamicPrivilege: Hashable, Sendable, Identifiable {
 // MARK: Reading statements
 
 /// Reads the names and words of account statements (`SHOW GRANTS`’ lines, account names people type): MySQL’s
-/// quoting with backticks, single and double quotes, keywords without regard to case, and `user@host` names.
+/// quoting with backticks, single and double quotes, keywords without regard to case, and `user@host` names. It reads one
+/// Unicode scalar at a time, as the server does: to Swift a quote and the mark after it are one character.
 struct MySQLGrantScanner {
-    private let characters: [Character]
+    private let scalars: [Unicode.Scalar]
     private var index = 0
 
     init(_ text: String) {
-        characters = Array(text)
+        scalars = Array(text.unicodeScalars)
     }
 
     /// Whether nothing but spaces is left.
     var isAtEnd: Bool {
         mutating get {
             skipSpaces()
-            return index >= characters.count
+            return index >= scalars.count
         }
     }
 
-    /// What’s left, from the next character on.
-    var rest: String { String(characters[min(index, characters.count)...]) }
-
     mutating func skipSpaces() {
-        while index < characters.count, characters[index].isWhitespace { index += 1 }
+        while index < scalars.count, scalars[index].properties.isWhitespace { index += 1 }
     }
 
-    /// Takes `character` (after spaces) when it’s next.
-    mutating func take(_ character: Character) -> Bool {
+    /// Takes `scalar` (after spaces) when it’s next.
+    mutating func take(_ scalar: Unicode.Scalar) -> Bool {
         skipSpaces()
-        guard index < characters.count, characters[index] == character else { return false }
+        guard index < scalars.count, scalars[index] == scalar else { return false }
         index += 1
         return true
     }
 
-    /// The next character after spaces, without taking it.
-    mutating func peek() -> Character? {
+    /// What’s next after spaces, without taking it.
+    mutating func peek() -> Unicode.Scalar? {
         skipSpaces()
-        return index < characters.count ? characters[index] : nil
+        return index < scalars.count ? scalars[index] : nil
     }
 
     /// The next bare word (letters, digits, `_`, `$`, `.` inside names like `mysql.sys` aren’t included), upper-cased
     /// for keywords; nil when a word isn’t next.
     mutating func word() -> String? {
         skipSpaces()
-        let start = index
-        while index < characters.count, characters[index].isLetter || characters[index].isNumber || characters[index] == "_" || characters[index] == "$" {
-            index += 1
-        }
-        return index > start ? String(characters[start..<index]) : nil
+        return run { $0.properties.isAlphabetic || $0.properties.numericType != nil || $0 == "_" || $0 == "$" }
     }
 
     /// Takes the keyword when it’s next (without regard to case); leaves everything as it was otherwise.
@@ -271,24 +270,24 @@ struct MySQLGrantScanner {
     /// backslash escapes). Nil when no quote is next or it isn’t closed.
     mutating func quoted() -> String? {
         skipSpaces()
-        guard index < characters.count else { return nil }
-        let quote = characters[index]
+        guard index < scalars.count else { return nil }
+        let quote = scalars[index]
         guard quote == "`" || quote == "'" || quote == "\"" else { return nil }
-        var text = ""
+        var text = String.UnicodeScalarView()
         var position = index + 1
-        while position < characters.count {
-            let character = characters[position]
-            if character == quote {
-                if position + 1 < characters.count, characters[position + 1] == quote {
+        while position < scalars.count {
+            let scalar = scalars[position]
+            if scalar == quote {
+                if position + 1 < scalars.count, scalars[position + 1] == quote {
                     text.append(quote)
                     position += 2
                     continue
                 }
                 index = position + 1
-                return text
+                return String(text)
             }
-            if character == "\\", quote != "`", position + 1 < characters.count {
-                let next = characters[position + 1]
+            if scalar == "\\", quote != "`", position + 1 < scalars.count {
+                let next = scalars[position + 1]
                 switch next {
                 case "n": text.append("\n")
                 case "t": text.append("\t")
@@ -298,7 +297,7 @@ struct MySQLGrantScanner {
                 position += 2
                 continue
             }
-            text.append(character)
+            text.append(scalar)
             position += 1
         }
         return nil
@@ -309,18 +308,24 @@ struct MySQLGrantScanner {
     mutating func namePart() -> String? {
         if let text = quoted() { return text }
         skipSpaces()
-        let start = index
-        while index < characters.count, !characters[index].isWhitespace, !"@,()`'\"".contains(characters[index]) { index += 1 }
-        return index > start ? String(characters[start..<index]) : nil
+        return run { !$0.properties.isWhitespace && !"@,()`'\"".unicodeScalars.contains($0) }
     }
 
     /// One part of a dotted name in an ON clause: quoted, or bare up to `.`, a space, a comma or a parenthesis.
     mutating func namePartBeforeDot() -> String? {
         if let text = quoted() { return text }
         skipSpaces()
-        let start = index
-        while index < characters.count, !characters[index].isWhitespace, !".@,()`'\"*".contains(characters[index]) { index += 1 }
-        return index > start ? String(characters[start..<index]) : nil
+        return run { !$0.properties.isWhitespace && !".@,()`'\"*".unicodeScalars.contains($0) }
+    }
+
+    /// What’s next while `belongs` holds, taken; nil when nothing is.
+    private mutating func run(while belongs: (Unicode.Scalar) -> Bool) -> String? {
+        var text = String.UnicodeScalarView()
+        while index < scalars.count, belongs(scalars[index]) {
+            text.append(scalars[index])
+            index += 1
+        }
+        return text.isEmpty ? nil : String(text)
     }
 
     /// `user@host` in any of MySQL’s quotings; a name without `@host` has the host `%`. Nil for an empty user name

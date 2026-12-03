@@ -149,6 +149,12 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
         Dictionary((details?.columns ?? []).map { ($0.name, $0.type) }, uniquingKeysWith: { first, _ in first })
     }
 
+    /// Whether the table’s rows are read with every digit of their numbers asked for: its server rounds some unless it
+    /// is (MySQL’s FLOAT).
+    private var asksForExactNumbers: Bool {
+        dialect?.asksForExactNumbers(details?.columns.map(\.type)) ?? false
+    }
+
     /// The time limit for reading a page, from Settings (none when it’s 0).
     private var queryTimeout: Duration? {
         let seconds = connection.workspace?.app?.settings.queryTimeoutSeconds ?? 60
@@ -346,6 +352,7 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
         let sql = dialect.pageSQL(query, offset: pagination.offset, limit: pagination.pageSize, identity: details?.rowIdentity ?? [])
         let database = object.database
         let timeout = queryTimeout
+        let exactNumbers = asksForExactNumbers
         runTask?.cancel()
         isRunning = true
         runError = nil
@@ -354,11 +361,16 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
             let clock = ContinuousClock()
             let started = clock.now
             do {
-                let results = try await session.execute(sql, parameters: [], in: database,
-                                                        options: RelationalExecuteOptions(timeout: timeout, maxValueLength: Self.maxValueLength))
+                var options = RelationalExecuteOptions(timeout: timeout, maxValueLength: Self.maxValueLength, exactNumbers: exactNumbers)
+                var page = try await session.execute(sql, parameters: [], in: database, options: options).last(where: \.hasResultSet) ?? RelationalResult()
+                // A column that came to hold rounded numbers after the table's structure was read: the page is read again.
+                if !exactNumbers, dialect.asksForExactNumbers(page.columns.map(\.type)) {
+                    options.exactNumbers = true
+                    page = try await session.execute(sql, parameters: [], in: database, options: options).last(where: \.hasResultSet) ?? RelationalResult()
+                }
                 let elapsed = clock.now - started
                 guard let self, !Task.isCancelled else { return }
-                showPage(results.last(where: \.hasResultSet) ?? RelationalResult(), query: query, elapsed: elapsed)
+                showPage(page, query: query, elapsed: elapsed)
                 if newQuery { estimate(query) }
             } catch is CancellationError {
                 return
@@ -903,8 +915,10 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
 
     /// Submit Changes (⇧⌘S): sends every change in one transaction on one connection (deletes, updates, then inserts),
     /// after asking on a production connection. Each UPDATE and DELETE must touch exactly one row, or the whole
-    /// transaction is rolled back and nothing is saved. The rows the server returns (as it stored them: generated keys,
-    /// defaults, what triggers changed) replace the edited ones. Returns whether everything was saved.
+    /// transaction is rolled back and nothing is saved (in a table that keeps each change as it’s made,
+    /// `RelationalChangeKeeping`, what went before stays, and the notice says so). The rows the server returns (as it
+    /// stored them: generated keys, defaults, what triggers changed) replace the edited ones. Returns whether everything
+    /// was saved.
     @discardableResult
     func submit() async -> Bool {
         guard grid.hasChanges, !isSubmitting else { return false }
@@ -941,34 +955,20 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
             grid.isEditable = wasEditable
         }
         do {
+            let options = RelationalExecuteOptions(timeout: queryTimeout, exactNumbers: asksForExactNumbers)
             let results = try await Self.runInTransaction(planned, verbs: dialect.transactionVerbs, database: object.database, session: session,
-                                                          timeout: queryTimeout)
-            var applied: [Int: RelationalRow?] = [:]
-            var changed = Set<Int>()
-            var added = Set<Int>()
-            var deleted = Set<Int>()
-            for (statement, ran) in zip(planned, results) {
-                switch statement.kind {
-                case .delete:
-                    applied[statement.row] = .some(nil)
-                    deleted.insert(statement.row)
-                case .update, .insert:
-                    let current = grid.rows[statement.row].values
-                    let stored = ran.last { $0.hasResultSet && !$0.rows.isEmpty }
-                        .map { grid.values(fromColumnsNamed: $0.columns.map(\.name), row: $0.rows[0], current: current) } ?? current
-                    applied[statement.row] = .some(stored)
-                    if statement.kind == .update { changed.insert(statement.row) } else { added.insert(statement.row) }
-                }
-            }
+                                                          options: options)
             grid.isEditable = wasEditable
-            grid.applySubmitted(applied)
-            pageRowCount += added.count - deleted.count
-            if let total = exactTotal { exactTotal = total + added.count - deleted.count }
-            if let total = estimatedTotal { estimatedTotal = max(0, total + added.count - deleted.count) }
-            notice = RelationalTableNotice(text: Self.summary(updated: changed.count, added: added.count, deleted: deleted.count), isError: false)
+            notice = RelationalTableNotice(text: take(results, of: planned), isError: false)
             return true
         } catch let failure as RelationalTableSubmitFailure {
-            notice = RelationalTableNotice(text: failure.message(rowNumber: rowNumber(of: planned[failure.position])), isError: true)
+            let row = rowNumber(of: planned[failure.position])
+            var text = failure.message(rowNumber: row)
+            if failure.keptSomething, let details, let why = (dialect as? any RelationalChangeKeeping)?.keepsChanges(in: details) {
+                grid.isEditable = wasEditable
+                text = failure.message(rowNumber: row, keeping: why, saved: failure.done.isEmpty ? nil : take(failure.done, of: planned))
+            }
+            notice = RelationalTableNotice(text: text, isError: true)
             return false
         } catch is CancellationError {
             notice = RelationalTableNotice(text: "Submitting was stopped, so nothing was saved.", isError: true)
@@ -978,6 +978,33 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
             notice = RelationalTableNotice(text: "Nothing was saved: " + OpenConnection.message(error), isError: true)
             return false
         }
+    }
+
+    /// Takes what a submit’s statements did (the first of them, when the rest didn’t run): the rows the server returned
+    /// replace the edited ones, and the counts follow. Returns it in words.
+    private func take(_ results: [[RelationalResult]], of planned: [RelationalTableRowStatement]) -> String {
+        var applied: [Int: RelationalRow?] = [:]
+        var changed = Set<Int>()
+        var added = Set<Int>()
+        var deleted = Set<Int>()
+        for (statement, ran) in zip(planned, results) {
+            switch statement.kind {
+            case .delete:
+                applied[statement.row] = .some(nil)
+                deleted.insert(statement.row)
+            case .update, .insert:
+                let current = grid.rows[statement.row].values
+                let stored = ran.last { $0.hasResultSet && !$0.rows.isEmpty }
+                    .map { grid.values(fromColumnsNamed: $0.columns.map(\.name), row: $0.rows[0], current: current) } ?? current
+                applied[statement.row] = .some(stored)
+                if statement.kind == .update { changed.insert(statement.row) } else { added.insert(statement.row) }
+            }
+        }
+        grid.applySubmitted(applied)
+        pageRowCount += added.count - deleted.count
+        if let total = exactTotal { exactTotal = total + added.count - deleted.count }
+        if let total = estimatedTotal { estimatedTotal = max(0, total + added.count - deleted.count) }
+        return Self.summary(updated: changed.count, added: added.count, deleted: deleted.count)
     }
 
     /// On a production connection, asks before the changes go: deleting rows asks with a destructive button, and
@@ -1028,22 +1055,26 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
     /// every UPDATE and DELETE touched one row; otherwise rolls back and says which statement it was. (SQL Server’s
     /// statements check their own row counts, and fail with a sentence.)
     nonisolated static func runInTransaction(_ statements: [RelationalTableRowStatement], verbs: (begin: String, commit: String, rollback: String),
-                                             database: String, session: any RelationalSession, timeout: Duration?) async throws -> [[RelationalResult]] {
+                                             database: String, session: any RelationalSession, options: RelationalExecuteOptions) async throws
+        -> [[RelationalResult]] {
         try await session.withConnection(to: database) { connection in
             _ = try await connection.execute(verbs.begin)
             var results: [[RelationalResult]] = []
             for (position, statement) in statements.enumerated() {
                 do {
-                    let ran = try await connection.execute(statement.sql, parameters: statement.parameters, options: RelationalExecuteOptions(timeout: timeout))
+                    let ran = try await connection.execute(statement.sql, parameters: statement.parameters, options: options)
                     if statement.kind != .insert, let count = soleCount(ran), count != 1 {
                         throw RelationalTableSubmitFailure(position: position, reason: .rowCount(count, statement.kind))
                     }
                     results.append(ran)
                 } catch {
                     _ = try? await connection.execute(verbs.rollback)
-                    if let failure = error as? RelationalTableSubmitFailure { throw failure }
+                    if var failure = error as? RelationalTableSubmitFailure {
+                        failure.done = results
+                        throw failure
+                    }
                     if error is CancellationError { throw error }
-                    throw RelationalTableSubmitFailure(position: position, reason: .server(RelationalTableSubmitFailure.text(of: error)))
+                    throw RelationalTableSubmitFailure(position: position, reason: .server(RelationalTableSubmitFailure.text(of: error)), done: results)
                 }
             }
             do {

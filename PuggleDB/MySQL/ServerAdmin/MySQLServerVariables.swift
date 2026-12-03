@@ -10,7 +10,8 @@ import SwiftUI
 ///
 /// Amazon Aurora sets its global settings only in parameter groups, so on Aurora the tab is read-only and says, for the
 /// selected setting, which parameter group to change it in. Elsewhere, once the server refuses a change for want of a
-/// privilege, the tab turns read-only and says what's needed.
+/// privilege, the tab turns read-only and says what's needed, or on Amazon RDS for MySQL, where nobody has it, the
+/// parameter group.
 @Observable
 final class MySQLServerVariablesModel: MySQLServerTool {
     static let identity = MySQLToolKind.variables.identity()
@@ -18,9 +19,7 @@ final class MySQLServerVariablesModel: MySQLServerTool {
     let connection: RelationalOpenConnection
     @ObservationIgnored weak var hostWindow: NSWindow?
     private(set) var variables: [MySQLVariable] = []
-    private(set) var hasLoaded = false
-    private(set) var isLoading = false
-    private(set) var problem: String?
+    let reading = MySQLServerReading()
     var notice: (text: String, isError: Bool)?
     var search = ""
     var onlyChanged = false
@@ -43,25 +42,19 @@ final class MySQLServerVariablesModel: MySQLServerTool {
         Task { await load() }
     }
 
-    /// Reads every variable again.
-    func load() async {
-        guard let session else {
-            problem = mySQLServerNotConnected
-            return
-        }
-        isLoading = true
-        defer {
-            isLoading = false
-            hasLoaded = true
-        }
-        do {
-            variables = try await MySQLVariables.variables(session: session)
-            problem = nil
-        } catch {
-            if error is CancellationError { return }
-            if connection.noteFailure(error) { return }
-            problem = MySQLServerText.message(error)
-        }
+    var hasLoaded: Bool { reading.hasFinished }
+    var isLoading: Bool { reading.isReading }
+    var problem: String? { reading.problem }
+
+    /// Reads every variable again; whether it did.
+    @discardableResult
+    func load() async -> Bool {
+        guard let read = await reading.read(on: connection, { session in
+            try await access.findAmazonRDS(with: session)
+            return try await MySQLVariables.variables(session: session)
+        }) else { return false }
+        variables = read
+        return true
     }
 
     /// The variables the search and the filters let through.
@@ -83,9 +76,14 @@ final class MySQLServerVariablesModel: MySQLServerTool {
         return editRefusal(.variables)
     }
 
-    /// Why the selected variable can't be changed here, naming its parameter group on Amazon Aurora; nil when it can.
+    /// Why the selected variable can't be changed here; nil when it can.
     var selectedRefusal: String? {
         guard let variable = selected else { return "Select a setting to change." }
+        return changeRefusal(for: variable)
+    }
+
+    /// Why a variable can't be changed here, naming its parameter group on Amazon Aurora; nil when it can.
+    func changeRefusal(for variable: MySQLVariable) -> String? {
         if let server, let refusal = MySQLVariables.editRefusal(for: variable.name, server: server) { return refusal }
         if variable.globalValue == nil { return "\(variable.name) is a session setting; it can’t be set for the whole server." }
         return editRefusal(.variables)
@@ -97,7 +95,7 @@ final class MySQLServerVariablesModel: MySQLServerTool {
     func editSelected() {
         guard let variable = selected, selectedRefusal == nil else { return }
         let state = MySQLVariableEditState(variable: variable, connection: connection)
-        state.onDone = { [weak self] in self?.applied(variable.name) }
+        state.onDone = { [weak self] in self?.applied(variable.name, done: "The server took the change to \(variable.name).") }
         state.present(over: hostWindow)
     }
 
@@ -108,21 +106,24 @@ final class MySQLServerVariablesModel: MySQLServerTool {
             title: "Forget \(variable.name)’s saved value?",
             message: "SET PERSIST saved \(variable.name) = \(variable.persistedValue ?? variable.globalValue ?? "") for the server’s next start.",
             actionTitle: "Reset Persisted", risk: .edit, connection: connection, area: .variables,
-            change: MySQLVariables.resetPersist(variable.name, server: server))
-        review.onDone = { [weak self] _ in self?.applied(variable.name) }
+            change: MySQLVariables.resetPersist(variable.name, server: server, isAmazonRDS: access.isAmazonRDS))
+        review.onDone = { [weak self] _ in self?.applied(variable.name, done: "The server forgot \(variable.name)’s saved value.") }
         review.present(over: hostWindow)
     }
 
-    /// After a change: reads the variables again and says what the server has now.
-    private func applied(_ name: String) {
+    /// After a change: reads the variables again and says what the server has now; when they can't be read (the bar says
+    /// why), only `done`, that the change was made.
+    private func applied(_ name: String, done: String) {
         Task {
-            await load()
+            let isRead = await load()
             selection = name
-            if let variable = variables.first(where: { $0.name == name }) {
-                let value = variable.globalValue.map { $0.isEmpty ? "empty" : $0 } ?? "not set"
-                let saved = variable.persistedValue.map { " Saved for the next start: \($0.isEmpty ? "empty" : $0)." } ?? ""
-                notice = ("The server now has \(name) = \(value).\(saved)", false)
+            guard isRead, let variable = variables.first(where: { $0.name == name }) else {
+                notice = (done, false)
+                return
             }
+            let value = variable.globalValue.map { $0.isEmpty ? "empty" : $0 } ?? "not set"
+            let saved = variable.persistedValue.map { " Saved for the next start: \($0.isEmpty ? "empty" : $0)." } ?? ""
+            notice = ("The server now has \(name) = \(value).\(saved)", false)
         }
     }
 }
@@ -162,10 +163,11 @@ final class MySQLVariableEditState {
 
     var change: MySQLServerAdminChange {
         guard let server = connection.mySQLServerInfo else { return MySQLServerAdminChange() }
+        let isAmazonRDS = MySQLServerAccess.of(connection).isAmazonRDS
         switch mode {
-        case .global: return MySQLVariables.setGlobal(variable.name, to: value, server: server)
-        case .persist: return MySQLVariables.setPersist(variable.name, to: value, server: server)
-        case .persistOnly: return MySQLVariables.setPersistOnly(variable.name, to: value, server: server)
+        case .global: return MySQLVariables.setGlobal(variable.name, to: value, server: server, isAmazonRDS: isAmazonRDS)
+        case .persist: return MySQLVariables.setPersist(variable.name, to: value, server: server, isAmazonRDS: isAmazonRDS)
+        case .persistOnly: return MySQLVariables.setPersistOnly(variable.name, to: value, server: server, isAmazonRDS: isAmazonRDS)
         }
     }
 
@@ -267,10 +269,13 @@ struct MySQLServerVariablesView: View {
             RelationalToolHeader(connection: MySQLServerConnectionDisplay(model.connection), tool: "Server Variables") { EmptyView() }
             Divider()
             RelationalToolFilterBar {
-                RelationalSearchField(text: $model.search, placeholder: "Search names and values", width: 220)
-                Toggle("Changed", isOn: $model.onlyChanged).help("Show only variables that don’t have their default value’s source")
-                Toggle("Differs in this session", isOn: $model.onlyDiffering).help("Show only variables whose session value differs from the global one")
-                Spacer()
+                RelationalSearchField(text: $model.search, placeholder: "Search variables", width: 160).help("Search names and values")
+                MySQLServerFilterToggles(title: "Show") {
+                    Toggle("Not the default", isOn: $model.onlyChanged)
+                        .help("Show only variables set by an option file, the command line, SET PERSIST or while the server runs, rather than by MySQL’s own default")
+                    Toggle("Differs in this session", isOn: $model.onlyDiffering).help("Show only variables whose session value differs from the global one")
+                }
+                Spacer(minLength: 0)
                 BarButton(symbol: "arrow.clockwise", help: "Read the variables again") { model.refresh() }
                 BarDivider()
                 BarButton(title: "Edit Value…", symbol: "pencil", help: model.selectedRefusal ?? "Change the selected variable’s global value",
@@ -291,15 +296,15 @@ struct MySQLServerVariablesView: View {
                 NoticeBar(text: notice.text, isError: notice.isError) { model.notice = nil }
                 Divider()
             }
-            if let problem = model.problem, model.hasLoaded, !model.variables.isEmpty {
-                NoticeBar(text: problem) { model.refresh() }
+            if let problem = model.problem, !model.variables.isEmpty {
+                MySQLServerRetryBar(text: problem) { model.refresh() }
                 Divider()
             }
-            VSplitView {
+            MySQLServerDetailSplit(placeholder: model.selected == nil ? ("Select a Variable", "Its values, where they came from and what it takes show here.") : nil,
+                                   detailHeight: 130) {
                 table
-                    .frame(minHeight: 200, idealHeight: 420)
+            } detail: {
                 MySQLVariableDetailView(model: model)
-                    .frame(minHeight: 90, idealHeight: 130)
             }
             Divider()
             RelationalStatusBar {
@@ -315,36 +320,36 @@ struct MySQLServerVariablesView: View {
     private var table: some View {
         Table(model.shown, selection: $model.selection) {
             TableColumn("Name") { variable in Text(variable.name).font(.code(11.5)).lineLimit(1) }
-                .width(min: 120, ideal: 230)
+                .width(min: 110, ideal: 140, max: 340)
             TableColumn("Value") { variable in
                 Text(variable.globalValue ?? "session only").font(.code(11.5)).lineLimit(1)
                     .foregroundStyle(variable.globalValue == nil ? Theme.textTertiary : Theme.textPrimary).help(variable.globalValue ?? "")
             }
-            .width(min: 80, ideal: 200)
+            .width(min: 70, ideal: 95)
             TableColumn("This Session") { variable in
                 Text(variable.differsInSession ? variable.sessionValue ?? "" : "").font(.code(11.5)).foregroundStyle(Theme.accent).lineLimit(1)
                     .help(variable.sessionValue ?? "")
             }
-            .width(min: 60, ideal: 120)
+            .width(min: 55, ideal: 65, max: 170)
             TableColumn("Source") { variable in
                 Text(variable.source?.displayName ?? "").foregroundStyle(variable.source == .compiled ? Theme.textTertiary : Theme.textPrimary)
                     .lineLimit(1).help(variable.path ?? "")
             }
-            .width(min: 70, ideal: 120)
-            TableColumn("Changed") { variable in
+            .width(min: 65, ideal: 72, max: 130)
+            TableColumn("Last Set") { variable in
                 Text(changedText(variable)).foregroundStyle(Theme.textSecondary).lineLimit(1).help(MySQLServerText.full(variable.setTime))
             }
-            .width(min: 70, ideal: 150)
+            .width(min: 55, ideal: 62, max: 190)
             TableColumn("Range") { variable in
                 Text(rangeText(variable)).font(.code(11)).foregroundStyle(Theme.textTertiary).lineLimit(1)
             }
-            .width(min: 60, ideal: 140)
+            .width(min: 50, ideal: 60, max: 150)
         }
         .font(.db(12))
         .contextMenu(forSelectionType: MySQLVariable.ID.self) { ids in
             if let id = ids.first, let variable = model.variables.first(where: { $0.id == id }) {
                 Button("Edit Value…") { model.selection = id; model.editSelected() }
-                    .disabled(model.selectedRefusal != nil || model.selection != id)
+                    .disabled(model.changeRefusal(for: variable) != nil)
                 Divider()
                 Button("Copy Name") { MySQLServerText.copy(variable.name) }
                 Button("Copy Value") { MySQLServerText.copy(variable.globalValue ?? variable.sessionValue ?? "") }
@@ -353,7 +358,7 @@ struct MySQLServerVariablesView: View {
             if let id = ids.first { model.selection = id; model.editSelected() }
         }
         .overlay {
-            MySQLServerLoadOverlay(isLoading: !model.hasLoaded, isEmpty: model.shown.isEmpty, problem: model.problem, emptySymbol: "slider.horizontal.3",
+            MySQLServerLoadOverlay(isLoading: model.reading.isPending, isEmpty: model.shown.isEmpty, problem: model.problem, emptySymbol: "slider.horizontal.3",
                                    emptyTitle: "No Variables", emptyMessage: "No variable matches the search and filters.")
         }
     }
@@ -408,9 +413,6 @@ private struct MySQLVariableDetailView: View {
                     }
                     .padding(12)
                 }
-            } else {
-                Text("Select a variable to see where its value came from.").font(.db(12)).foregroundStyle(Theme.textTertiary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .background(Theme.canvas)

@@ -90,6 +90,16 @@ extension RelationalConnection {
                        rows: @Sendable ([RelationalRow]) async throws -> Void) async throws -> String {
         try await RelationalRuns.stream(run(sql, parameters: parameters, options: RelationalExecuteOptions()), batchSize: batchSize, columns: columns, rows: rows)
     }
+
+    /// Hands a query’s rows over a batch at a time, as `stream` does, with options of its own: the kind’s own `stream`
+    /// with the default ones.
+    public func stream(_ sql: String, parameters: [RelationalParameter], options: RelationalExecuteOptions, batchSize: Int,
+                       columns: @Sendable ([RelationalColumn]) async throws -> Void, rows: @Sendable ([RelationalRow]) async throws -> Void) async throws -> String {
+        guard options != RelationalExecuteOptions() else {
+            return try await stream(sql, parameters: parameters, batchSize: batchSize, columns: columns, rows: rows)
+        }
+        return try await RelationalRuns.stream(run(sql, parameters: parameters, options: options), batchSize: batchSize, columns: columns, rows: rows)
+    }
 }
 
 // MARK: Sessions
@@ -175,17 +185,20 @@ extension RelationalSession {
 
 /// Gathering and streaming a run’s events, as the conveniences do.
 enum RelationalRuns {
-    /// The results of a run; its first error message is thrown once the run has ended.
+    /// The results of a run; its first error message is thrown once the run has ended. A run whose task is cancelled
+    /// between its events ends there without an error, perhaps before it was sent, so that’s thrown then.
     static func gather(_ events: AsyncThrowingStream<RelationalEvent, any Error>) async throws -> [RelationalResult] {
         var collector = RelationalResultCollector()
         for try await event in events {
             collector.add(event)
         }
         if let error = collector.firstError { throw RelationalStatementError(error) }
+        try Task.checkCancellation()
         return collector.finish()
     }
 
-    /// Hands a run’s first result set over a batch at a time; returns its summary.
+    /// Hands a run’s first result set over a batch at a time; returns its summary. A run whose task is cancelled between
+    /// its events ends there without an error, perhaps before its last rows, so that’s thrown then.
     static func stream(_ events: AsyncThrowingStream<RelationalEvent, any Error>, batchSize: Int,
                        columns: @Sendable ([RelationalColumn]) async throws -> Void, rows: @Sendable ([RelationalRow]) async throws -> Void) async throws -> String {
         let size = max(batchSize, 1)
@@ -213,6 +226,7 @@ enum RelationalRuns {
                 break
             }
         }
+        try Task.checkCancellation()
         if !pending.isEmpty { try await rows(pending) }
         return summary
     }

@@ -5,7 +5,7 @@ import Testing
 /// Security against real servers: a login made, changed, mapped into a database and dropped; permissions granted,
 /// read back and taken away, explicit and effective; roles, schemas, server roles, credentials and an audit. Every
 /// server-level object is `puggledb_t_…` and removed, even after a failure.
-@Suite("Live: SQL Server security", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server security", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerSecurityLiveTests {
     @Test("A login goes through its life: made with its policy, read back, changed, mapped to a user with a role, granted SELECT, and dropped: catches statements the server refuses")
     func loginLifecycle() async throws {

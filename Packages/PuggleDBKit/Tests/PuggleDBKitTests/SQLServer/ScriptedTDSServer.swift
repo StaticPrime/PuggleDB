@@ -5,10 +5,11 @@ import os
 @testable import PuggleDBKit
 
 /// A SQL Server in the test’s process, listening on a port of 127.0.0.1 and speaking real TDS to PuggleDB’s client:
-/// PRELOGIN (without encryption, or with `strict` TLS first and TDS 8.0, using the PostgresTLS fixture’s certificate),
-/// LOGIN7 with a SQL login, SQL batches, sp_executesql and procedure calls, attention, transactions, `USE`, resets and
-/// bulk loads. Each test scripts the replies to its own SQL with `respond`; the client’s own queries (its SET options,
-/// the server’s facts, the database list) are answered here. Everything the client sends is recorded.
+/// PRELOGIN (without encryption; with `encrypts`, TLS in PRELOGIN packets; or with `strict`, TLS first and TDS 8.0, using
+/// the PostgresTLS fixture’s certificate), LOGIN7 with a SQL login, SQL batches, sp_executesql and procedure calls,
+/// attention, transactions, `USE`, resets and bulk loads. Each test scripts the replies to its own SQL with `respond`;
+/// the client’s own queries (its SET options, the server’s facts, the database list) are answered here. Everything the
+/// client sends is recorded.
 ///
 /// Sign-ins beyond SQL logins are scripted too: Windows accounts with NTLM (the server checks the NTLMv2 response and its
 /// MIC), Kerberos legs with tokens the test chooses, Microsoft Entra ID’s FEDAUTH with an access token or FEDAUTHINFO
@@ -25,6 +26,12 @@ final class ScriptedTDSServer: Sendable {
         var password: String? = "Pug-Pass-1"
         /// TLS from the first byte with ALPN `tds/8.0` (Strict), instead of PRELOGIN without encryption.
         var strict = false
+        /// Encrypts as TDS 7.x does, with TLS in PRELOGIN packets, instead of PRELOGIN without encryption.
+        var encrypts = false
+        /// The newest TLS version it takes; nil for the newest the Mac has. Under TLS 1.2 it hands out sessions.
+        var tlsMaximumVersion: tls_protocol_version_t?
+        /// The identity it presents with TLS: the fixture’s name and folder.
+        var tlsIdentity = (name: "server", folder: "Fixtures/PostgresTLS")
         var productVersion = "16.0.4135.4"
         var engineEdition = 3
         var edition = "Developer Edition (64-bit)"
@@ -38,6 +45,8 @@ final class ScriptedTDSServer: Sendable {
         var loginError: (number: Int, message: String)?
         /// Refuses the first sign-ins with these errors, one each, then signs in.
         var loginFailures: [(number: Int, message: String)] = []
+        /// Asked of each sign-in: an error refuses that one, as a server that takes no more connections does.
+        var loginRefusal: @Sendable () -> (number: Int, message: String)? = { nil }
         /// A named instance: PRELOGIN naming another one is told it isn’t this one.
         var instanceName: String?
         /// A Windows account that signs in with NTLM; the server checks the NTLMv2 response and its MIC.
@@ -195,7 +204,7 @@ final class ScriptedTDSServer: Sendable {
 
     let port: UInt16
     let settings: Settings
-    /// The fixture’s certificate (PEM), for a Strict profile to pin.
+    /// The fixture’s certificate (PEM), for a profile to pin.
     let certificatePEM: String?
     private let listener: NWListener
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -237,8 +246,9 @@ final class ScriptedTDSServer: Sendable {
         configure(&settings)
         let parameters: NWParameters
         var certificatePEM: String?
-        if settings.strict {
-            let identity = try PGTestTLS.identity("server")
+        if settings.strict || settings.encrypts {
+            let identity = try ClientIdentity(pkcs12: try PGTestTLS.data(settings.tlsIdentity.name + ".p12", subdirectory: settings.tlsIdentity.folder),
+                                              password: PGTestTLS.password).identity
             var reference: SecCertificate?
             SecIdentityCopyCertificate(identity, &reference)
             if let reference {
@@ -249,9 +259,19 @@ final class ScriptedTDSServer: Sendable {
             let tls = NWProtocolTLS.Options()
             let security = tls.securityProtocolOptions
             sec_protocol_options_set_min_tls_protocol_version(security, .TLSv12)
-            sec_protocol_options_add_tls_application_protocol(security, "tds/8.0")
+            if let maximum = settings.tlsMaximumVersion { sec_protocol_options_set_max_tls_protocol_version(security, maximum) }
             if let secIdentity = sec_identity_create(identity) { sec_protocol_options_set_local_identity(security, secIdentity) }
-            parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+            sec_protocol_options_set_tls_resumption_enabled(security, true)
+            sec_protocol_options_set_tls_tickets_enabled(security, true)
+            if settings.strict {
+                sec_protocol_options_add_tls_application_protocol(security, "tds/8.0")
+                parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+            } else {
+                parameters = NWParameters(tls: nil, tcp: NWProtocolTCP.Options())
+                let framer = NWProtocolFramer.Options(definition: ScriptedTDSEncryptionFramer.definition)
+                framer[ScriptedTDSEncryptionFramer.tlsKey] = ScriptedTLSOptionsBox(options: tls)
+                parameters.defaultProtocolStack.applicationProtocols.insert(framer, at: 0)
+            }
         } else {
             parameters = NWParameters(tls: nil, tcp: NWProtocolTCP.Options())
         }
@@ -355,6 +375,100 @@ final class ScriptedTDSServer: Sendable {
     func ended(_ id: Int) {
         state.withLock { _ = $0.sessions.removeValue(forKey: id) }
     }
+}
+
+/// A scripted server’s half of TDS 7.x’s encryption, below TLS: it answers PRELOGIN that it encrypts, adds TLS above itself,
+/// and carries the handshake in PRELOGIN packets until the client’s first application data (LOGIN7), which travels bare.
+final class ScriptedTDSEncryptionFramer: NWProtocolFramerImplementation {
+    static let label = "Scripted TDS encryption"
+    static let definition = NWProtocolFramer.Definition(implementation: ScriptedTDSEncryptionFramer.self)
+    static let tlsKey = "tls"
+
+    private enum Phase {
+        case answering
+        case handshaking
+        case settled
+    }
+
+    private var phase = Phase.answering
+
+    required init(framer: NWProtocolFramer.Instance) {}
+
+    func start(framer: NWProtocolFramer.Instance) -> NWProtocolFramer.StartResult { .willMarkReady }
+
+    func handleInput(framer: NWProtocolFramer.Instance) -> Int {
+        while phase != .settled {
+            var header: [UInt8] = []
+            _ = framer.parseInput(minimumIncompleteLength: 8, maximumLength: 8) { buffer, _ in
+                if let buffer, buffer.count >= 8 { header = Array(buffer.prefix(8)) }
+                return 0
+            }
+            guard header.count == 8 else { return 8 }
+            if header[0] == 0x17 {
+                settle(framer)
+                return 0
+            }
+            let length = Int(header[2]) << 8 | Int(header[3])
+            guard length >= 8 else {
+                framer.markFailed(error: .posix(.EPROTO))
+                return 0
+            }
+            var payload: [UInt8]?
+            _ = framer.parseInput(minimumIncompleteLength: length, maximumLength: length) { buffer, _ in
+                guard let buffer, buffer.count >= length else { return 0 }
+                payload = Array(buffer[8..<length])
+                return length
+            }
+            guard let payload else { return length }
+            if phase == .handshaking {
+                framer.deliverInput(data: Data(payload), message: NWProtocolFramer.Message(instance: framer), isComplete: false)
+                continue
+            }
+            write(ScriptedTDSSession.preloginAnswer(.on), type: TDSPacketType.tabularResult, framer)
+            phase = .handshaking
+            if let tls = framer.options[Self.tlsKey] as? ScriptedTLSOptionsBox {
+                try? framer.prependApplicationProtocol(options: tls.options)
+            }
+            framer.markReady()
+            return 0
+        }
+        return 0
+    }
+
+    /// Hands on what came with the first application data, then passes everything through.
+    private func settle(_ framer: NWProtocolFramer.Instance) {
+        phase = .settled
+        var pending = Data()
+        _ = framer.parseInput(minimumIncompleteLength: 1, maximumLength: 1 << 16) { buffer, _ in
+            guard let buffer else { return 0 }
+            pending = Data(buffer)
+            return buffer.count
+        }
+        framer.deliverInput(data: pending, message: NWProtocolFramer.Message(instance: framer), isComplete: false)
+        framer.passThroughInput()
+        framer.passThroughOutput()
+    }
+
+    func handleOutput(framer: NWProtocolFramer.Instance, message: NWProtocolFramer.Message, messageLength: Int, isComplete: Bool) {
+        guard phase == .handshaking else {
+            try? framer.writeOutputNoCopy(length: messageLength)
+            return
+        }
+        var bytes: [UInt8] = []
+        _ = framer.parseOutput(minimumIncompleteLength: messageLength, maximumLength: messageLength) { buffer, _ in
+            if let buffer { bytes = Array(buffer) }
+            return buffer?.count ?? 0
+        }
+        write(bytes, type: TDSPacketType.prelogin, framer)
+    }
+
+    private func write(_ payload: [UInt8], type: TDSPacketType, _ framer: NWProtocolFramer.Instance) {
+        for packet in TDSPackets.split(payload, type: type, size: 4_096) { framer.writeOutput(data: Data(packet)) }
+    }
+
+    func wakeup(framer: NWProtocolFramer.Instance) {}
+    func stop(framer: NWProtocolFramer.Instance) -> Bool { true }
+    func cleanup(framer: NWProtocolFramer.Instance) {}
 }
 
 /// One client connection to the scripted server.
@@ -499,12 +613,18 @@ final class ScriptedTDSSession: @unchecked Sendable {
         let instance = TDSPreloginRequestReader.instance(payload)
         if !instance.isEmpty { server?.record(.preloginInstance(instance)) }
         // Without TLS (unless the connection is strict, already encrypted): NOT_SUP.
-        var options: [(UInt8, [UInt8])] = [(0x00, [16, 0, 0x10, 0x27, 0, 0]), (0x01, [TDSPrelogin.Encryption.notSupported.rawValue])]
+        var extra: [(UInt8, [UInt8])] = []
         if !instance.isEmpty {
             let matches = server?.settings.instanceName.map { $0.caseInsensitiveCompare(instance) == .orderedSame } ?? false
-            options.append((0x02, [matches ? 0 : 1]))
+            extra.append((0x02, [matches ? 0 : 1]))
         }
-        if server?.settings.entra?.requiresEcho == true { options.append((0x06, [1])) }
+        if server?.settings.entra?.requiresEcho == true { extra.append((0x06, [1])) }
+        send(Self.preloginAnswer(.notSupported, extra))
+    }
+
+    /// PRELOGIN’s answer: the version, what it says about encryption, and any options more.
+    static func preloginAnswer(_ encryption: TDSPrelogin.Encryption, _ extra: [(UInt8, [UInt8])] = []) -> [UInt8] {
+        let options: [(UInt8, [UInt8])] = [(0x00, [16, 0, 0x10, 0x27, 0, 0]), (0x01, [encryption.rawValue])] + extra
         var writer = TDSWriter()
         var offset = options.count * 5 + 1
         for (token, data) in options {
@@ -515,14 +635,14 @@ final class ScriptedTDSSession: @unchecked Sendable {
         }
         writer.uint8(0xFF)
         for (_, data) in options { writer.raw(data) }
-        send(writer.bytes)
+        return writer.bytes
     }
 
     private func login(_ payload: [UInt8]) {
         guard let server, let login = TDSLoginReader.read(payload) else { return close() }
         server.record(.login(login))
         let settings = server.settings
-        if let failure = settings.loginError ?? server.nextLoginFailure() {
+        if let failure = settings.loginError ?? settings.loginRefusal() ?? server.nextLoginFailure() {
             return refuse(failure.number, failure.message)
         }
         if login.integratedSecurity {

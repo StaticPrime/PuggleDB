@@ -187,9 +187,12 @@ public struct TransferReport: Hashable, Sendable {
     public var output: URL?
     /// The text an export made when it was asked for text (the clipboard) instead of a file.
     public var text: String?
+    /// How it went, in sentences the report shows under its numbers: how a MySQL import’s rows went in and why, and what
+    /// the server noted. Empty when there’s nothing to say.
+    public var notes: [String]
 
     public init(documents: Int = 0, skipped: Int = 0, failed: Int = 0, issues: [TransferIssue] = [], parts: [Part] = [], wasStopped: Bool = false,
-                duration: Duration = .zero, output: URL? = nil, text: String? = nil) {
+                duration: Duration = .zero, output: URL? = nil, text: String? = nil, notes: [String] = []) {
         self.documents = documents
         self.skipped = skipped
         self.failed = failed
@@ -199,6 +202,7 @@ public struct TransferReport: Hashable, Sendable {
         self.duration = duration
         self.output = output
         self.text = text
+        self.notes = notes
     }
 
     /// Records an issue, keeping only the first `maxIssues`.

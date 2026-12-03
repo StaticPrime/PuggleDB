@@ -540,4 +540,33 @@ struct SQLServerSecurityTests {
         #expect(catalog == SQLServerAuditActionCatalog(serverGroups: ["FAILED_LOGIN_GROUP"], databaseGroups: ["SCHEMA_OBJECT_ACCESS_GROUP"], databaseActions: ["SELECT"]))
         #expect(session.sentSQL.first?.contains("SELECT DISTINCT name AS action_name") == true)
     }
+
+    // MARK: Joined marks
+
+    @Test("An Entra object ID is one string whatever joins its quotes, and audits’ text is read and searched scalar by scalar: catches an ID that runs as SQL, or a search that matches every record")
+    func joinedMarks() async throws {
+        let (accent, sign) = (SQLServerJoinedMarks.accent, SQLServerJoinedMarks.sign)
+        for id in ["x'" + accent, "x" + sign + "'"] {
+            let doubled = SQLServerJoinedMarks.doubling("'", in: id)
+            let login = SQLServerSecurity.createLogin(SQLServerLoginDraft(name: "pug@example.com", source: .entra(objectID: id)), server: ServerAdminTest.azure)
+            #expect(SQLServerJoinedMarks.scalars(login.batches.first) == SQLServerJoinedMarks.scalars("CREATE LOGIN [pug@example.com] FROM EXTERNAL PROVIDER WITH OBJECT_ID = '" + doubled + "'"))
+            let user = SQLServerSecurity.createUser(SQLServerUserDraft(name: "pug@example.com", source: .entra(objectID: id)), in: "shop", server: ServerAdminTest.azure)
+            #expect(SQLServerJoinedMarks.scalars(user.batches.first) == SQLServerJoinedMarks.scalars("CREATE USER [pug@example.com] FROM EXTERNAL PROVIDER WITH OBJECT_ID = '" + doubled + "'"))
+        }
+        for mark in ["%", "_", "[", "\\"] {
+            for text in ["a" + mark + accent, "a" + sign + mark] {
+                let escaped = text.unicodeScalars.map { String($0) == mark ? "\\" + mark : String($0) }.joined()
+                let sql = SQLServerAuditStatements.recordsQuery(pattern: "/x", guid: nil, query: SQLServerAuditLogQuery(search: text))
+                #expect(sql.utf8.contains("N'%\(escaped)%' ESCAPE N'\\'".utf8), "\(SQLServerJoinedMarks.scalars(text) ?? [])")
+            }
+        }
+        #expect(SQLServerJoinedMarks.scalars(SQLServerAuditStatements.stripParentheses("(" + accent + "a)")) == SQLServerJoinedMarks.scalars(accent + "a"))
+        #expect(SQLServerJoinedMarks.scalars(SQLServerAuditStatements.stripParentheses("([a]=" + sign + ")")) == SQLServerJoinedMarks.scalars("[a]=" + sign))
+        #expect(SQLServerAuditStatements.stripParentheses("(a='x" + sign + "')') OR (b=1)") == "(a='x" + sign + "')') OR (b=1)")
+        #expect(SQLServerAuditStatements.stripParentheses("((a) OR (b))") == "(a) OR (b)")
+        let audit = SQLServerAudit(name: "Logins", destination: .file(folder: "a/b" + sign + "/", maxSizeMB: nil, maxRolloverFiles: nil, maxFiles: nil, reservesDiskSpace: false))
+        #expect(SQLServerJoinedMarks.scalars(SQLServerAuditStatements.filePattern(of: audit)) == SQLServerJoinedMarks.scalars("a/b" + sign + "/Logins_*.sqlaudit"))
+        let windows = SQLServerAudit(name: "Logins", destination: .file(folder: "C:\\" + accent + "a", maxSizeMB: nil, maxRolloverFiles: nil, maxFiles: nil, reservesDiskSpace: false))
+        #expect(SQLServerJoinedMarks.scalars(SQLServerAuditStatements.filePattern(of: windows)) == SQLServerJoinedMarks.scalars("C:\\" + accent + "a\\Logins_*.sqlaudit"))
+    }
 }

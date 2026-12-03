@@ -41,6 +41,16 @@ extension MySQLWindowController {
         }
     }
 
+    /// Aurora's commands in the menu bar: Aurora Cluster, Fail Over…, Reboot Instance… and Set Up IAM Sign-In….
+    static let auroraCommands: Set<Selector> = [#selector(showAuroraCluster(_:)), #selector(failOverAuroraCluster(_:)),
+                                                #selector(rebootAuroraInstance(_:)), #selector(setUpAuroraIAMSignIn(_:))]
+
+    /// Whether Aurora's commands belong in the menu bar while this window is in front: one of its connections is Amazon
+    /// Aurora MySQL (by what its server said, or by its saved kind before it connects). A window of plain MySQL
+    /// connections (or none) doesn't show them; they're disabled, not hidden, for a plain MySQL connection beside an
+    /// Aurora one.
+    var showsAuroraCommands: Bool { workspace.connections.contains { $0.isAurora } }
+
     /// The connected Aurora connection the commands act on: the explorer's selection's, else the selected tab's, else
     /// the window's only one.
     var auroraConnection: RelationalOpenConnection? {
@@ -142,17 +152,34 @@ extension MySQLWindowController {
         }
     }
 
-    /// Without AWS keys: says that the action goes through Amazon RDS, and offers to add them in Edit Connection.
+    /// Without AWS keys: says that the action goes through Amazon RDS, and offers to add them in Edit Connection; for a
+    /// MySQL connection, which can't hold them, says so and offers to make it an Amazon Aurora MySQL connection first.
     private func askToAddAWSKeys(model: AuroraClusterModel, for what: String) {
         let alert = NSAlert()
         alert.messageText = "To \(what), PuggleDB needs the connection’s AWS keys."
         alert.informativeText = "Failovers and reboots go through Amazon RDS, which needs AWS keys allowed to make them. "
             + (model.missingKeys ?? "")
-        alert.addButton(withTitle: "Add AWS Keys…")
+        let isMySQL = model.isMySQLConnection
+        alert.addButton(withTitle: isMySQL ? AuroraConnectionSettings.makeAuroraTitle : "Add AWS Keys…")
         alert.addButton(withTitle: "Cancel")
         guard let window = presentingWindow else { return }
         alert.beginSheetModal(for: window) { response in
-            if response == .alertFirstButtonReturn { model.editAWSKeys(problem: nil) }
+            guard response == .alertFirstButtonReturn else { return }
+            if isMySQL { model.makeAuroraConnection() } else { model.editAWSKeys(problem: nil) }
+        }
+    }
+
+    /// Make It an Aurora Connection… from outside the cluster view (Set Up IAM Sign-In…): the MySQL connection becomes an
+    /// Amazon Aurora MySQL one, and its settings open at the AWS keys; an open cluster view reads Amazon RDS again once
+    /// they close.
+    func makeAuroraConnection(_ connection: RelationalOpenConnection) {
+        if let model = auroraClusterModel(of: connection) {
+            model.makeAuroraConnection()
+            return
+        }
+        Task {
+            guard await AuroraConnectionSettings.makeAurora(connection) else { return }
+            AuroraConnectionSettings.showAWSKeys(of: connection, over: presentingWindow, problem: nil)
         }
     }
 
@@ -171,6 +198,13 @@ extension MySQLWindowController {
             model.close = { [weak model] in
                 closer.close()
                 if AuroraIAMSetupModel.shown === model { AuroraIAMSetupModel.shown = nil }
+            }
+            // A MySQL connection's sheet offers to make it an Aurora connection: the sheet closes, then its settings open.
+            model.makeAurora = { [weak self, weak model] in
+                guard let model else { return }
+                let connection = model.connection
+                model.close()
+                DispatchQueue.main.async { self?.makeAuroraConnection(connection) }
             }
             return AuroraIAMSetupSheet(model: model)
         }

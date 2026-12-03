@@ -104,3 +104,153 @@ final class MySQLBridgeTarget: SSHTestTarget, @unchecked Sendable {
         }
     }
 }
+
+/// A TCP server in the test’s process that isn’t MySQL’s, on a free port of 127.0.0.1: it takes connections and says
+/// nothing, sends a few bytes and closes, or answers what it’s sent.
+final class MySQLRawServer: Sendable {
+    enum Behavior: Sendable {
+        /// Keeps the connection, without a word.
+        case silent
+        /// Sends these bytes (none at all, perhaps), then closes the connection in order (a FIN, not a reset).
+        case closes(after: [UInt8])
+        /// Sends these bytes once the client has sent something, and keeps the connection.
+        case answers([UInt8])
+    }
+
+    let port: UInt16
+    private let listener: NWListener
+    private let connections: OSAllocatedUnfairLock<[NWConnection]>
+    private let receivedBytes: OSAllocatedUnfairLock<[[UInt8]]>
+
+    /// What each connection sent first, for `answers`.
+    var received: [[UInt8]] { receivedBytes.withLock { $0 } }
+
+    private init(listener: NWListener, port: UInt16, connections: OSAllocatedUnfairLock<[NWConnection]>, received: OSAllocatedUnfairLock<[[UInt8]]>) {
+        self.listener = listener
+        self.port = port
+        self.connections = connections
+        self.receivedBytes = received
+    }
+
+    static func start(_ behavior: Behavior) async throws -> MySQLRawServer {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        let listener = try NWListener(using: parameters)
+        let connections = OSAllocatedUnfairLock<[NWConnection]>(initialState: [])
+        let received = OSAllocatedUnfairLock<[[UInt8]]>(initialState: [])
+        listener.newConnectionHandler = { connection in
+            connections.withLock { $0.append(connection) }
+            connection.stateUpdateHandler = { state in
+                guard case .ready = state else { return }
+                switch behavior {
+                case .silent:
+                    break
+                case .closes(let bytes):
+                    connection.send(content: bytes.isEmpty ? nil : Data(bytes), contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
+                case .answers(let bytes):
+                    connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, _ in
+                        guard let data, !data.isEmpty else { return }
+                        received.withLock { $0.append([UInt8](data)) }
+                        connection.send(content: Data(bytes), completion: .contentProcessed { _ in })
+                    }
+                }
+            }
+            connection.start(queue: DispatchQueue(label: "MySQLRawServer"))
+        }
+        let ready = OSAllocatedUnfairLock<CheckedContinuation<UInt16, any Error>?>(initialState: nil)
+        let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
+            ready.withLock { $0 = continuation }
+            listener.stateUpdateHandler = { state in
+                let waiting = ready.withLock { value -> CheckedContinuation<UInt16, any Error>? in
+                    defer { value = nil }
+                    return value
+                }
+                switch state {
+                case .ready: waiting?.resume(returning: listener.port?.rawValue ?? 0)
+                case .failed(let error): waiting?.resume(throwing: error)
+                default: if let waiting { ready.withLock { $0 = waiting } }
+                }
+            }
+            listener.start(queue: DispatchQueue(label: "MySQLRawServer.listener"))
+        }
+        return MySQLRawServer(listener: listener, port: port, connections: connections, received: received)
+    }
+
+    func stop() {
+        listener.cancel()
+        for connection in connections.withLock({ $0 }) { connection.forceCancel() }
+    }
+}
+
+/// Carries connections to one port of 127.0.0.1 on to others, as a name or a load balancer that spreads connections over
+/// several servers does: the first to `routes[0]`, the second to `routes[1]`… and all the later ones to the last.
+final class MySQLSpreadingRelay: Sendable {
+    let port: UInt16
+    private let listener: NWListener
+    private let connections: OSAllocatedUnfairLock<[NWConnection]>
+    private let accepted: OSAllocatedUnfairLock<Int>
+
+    /// How many connections it has carried.
+    var count: Int { accepted.withLock { $0 } }
+
+    private init(listener: NWListener, port: UInt16, connections: OSAllocatedUnfairLock<[NWConnection]>, accepted: OSAllocatedUnfairLock<Int>) {
+        self.listener = listener
+        self.port = port
+        self.connections = connections
+        self.accepted = accepted
+    }
+
+    static func start(routes: [UInt16]) async throws -> MySQLSpreadingRelay {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        let listener = try NWListener(using: parameters)
+        let connections = OSAllocatedUnfairLock<[NWConnection]>(initialState: [])
+        let accepted = OSAllocatedUnfairLock(initialState: 0)
+        listener.newConnectionHandler = { client in
+            let index = accepted.withLock { count -> Int in
+                count += 1
+                return count - 1
+            }
+            let server = NWConnection(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: routes[min(index, routes.count - 1)]) ?? .any, using: .tcp)
+            connections.withLock { $0 += [client, server] }
+            client.start(queue: DispatchQueue(label: "MySQLSpreadingRelay.client"))
+            server.start(queue: DispatchQueue(label: "MySQLSpreadingRelay.server"))
+            pump(from: client, to: server)
+            pump(from: server, to: client)
+        }
+        let ready = OSAllocatedUnfairLock<CheckedContinuation<UInt16, any Error>?>(initialState: nil)
+        let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
+            ready.withLock { $0 = continuation }
+            listener.stateUpdateHandler = { state in
+                let waiting = ready.withLock { value -> CheckedContinuation<UInt16, any Error>? in
+                    defer { value = nil }
+                    return value
+                }
+                switch state {
+                case .ready: waiting?.resume(returning: listener.port?.rawValue ?? 0)
+                case .failed(let error): waiting?.resume(throwing: error)
+                default: if let waiting { ready.withLock { $0 = waiting } }
+                }
+            }
+            listener.start(queue: DispatchQueue(label: "MySQLSpreadingRelay.listener"))
+        }
+        return MySQLSpreadingRelay(listener: listener, port: port, connections: connections, accepted: accepted)
+    }
+
+    func stop() {
+        listener.cancel()
+        for connection in connections.withLock({ $0 }) { connection.forceCancel() }
+    }
+
+    private static func pump(from source: NWConnection, to destination: NWConnection) {
+        source.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
+            if let data, !data.isEmpty { destination.send(content: data, completion: .contentProcessed { _ in }) }
+            if isComplete || error != nil {
+                destination.cancel()
+                source.cancel()
+                return
+            }
+            pump(from: source, to: destination)
+        }
+    }
+}

@@ -392,7 +392,7 @@ private struct RunsList: View {
                 }
                 TableColumn("") { run in
                     HStack {
-                        if run.output != nil || !run.issues.isEmpty { Button("Details…") { shownOutput = run }.buttonStyle(.link) }
+                        if run.details != nil { Button("Details…") { shownOutput = run }.buttonStyle(.link) }
                         if let path = run.outputPath {
                             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }.buttonStyle(.link)
                         }
@@ -405,7 +405,7 @@ private struct RunsList: View {
         .sheet(item: $shownOutput) { run in
             VStack(alignment: .leading, spacing: 10) {
                 Text(Self.text(run, unit: unit)).font(.db(13, .semibold))
-                CodeEditor(text: .constant(([run.output].compactMap { $0 } + run.issues).joined(separator: "\n")), isEditable: false, wraps: true, highlights: false)
+                CodeEditor(text: .constant(run.details ?? ""), isEditable: false, wraps: true, highlights: false)
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.divider))
                 HStack { Spacer(); Button("Done") { shownOutput = nil }.keyboardShortcut(.defaultAction) }
             }
@@ -425,6 +425,15 @@ private struct RunsList: View {
             if run.failed > 0 { text += ", \(run.failed.formatted()) failed" }
             return text + scheduled
         }
+    }
+}
+
+extension TaskRun {
+    /// What Details… shows of the run: its notes (how a MySQL import's rows went in), what it printed, and its issues, a
+    /// line each; nil when it has none of them.
+    var details: String? {
+        let lines = (notes ?? []) + [output].compactMap { $0 } + issues
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 }
 

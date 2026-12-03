@@ -104,20 +104,20 @@ enum MySQLAlterPlanner {
         var hasFullText: Bool { indexes.contains { $0.method.uppercased() == "FULLTEXT" } }
 
         func column(_ name: String) -> RelationalColumnInfo? {
-            columns.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            columns.first { MySQLQuoting.isSameName($0.name, name) }
         }
 
         func constraintKind(_ name: String) -> RelationalConstraint.Kind? {
-            constraints.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.kind
-                ?? (indexes.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }.map { $0.isPrimary ? .primaryKey : .unique })
+            constraints.first { MySQLQuoting.isSameName($0.name, name) }?.kind
+                ?? (indexes.first { MySQLQuoting.isSameName($0.name, name) }.map { $0.isPrimary ? .primaryKey : .unique })
         }
 
         /// Whether a column is a key part of any index (prefix and expression parts that name it included).
         func isIndexed(_ name: String) -> Bool {
             indexes.contains { index in
                 index.keys.contains { key in
-                    key.isExpression ? key.column.range(of: "`" + name + "`", options: .caseInsensitive) != nil
-                        : key.column.caseInsensitiveCompare(name) == .orderedSame
+                    key.isExpression ? key.column.range(of: Text.quote(name), options: .caseInsensitive) != nil
+                        : MySQLQuoting.isSameName(key.column, name)
                 }
             }
         }
@@ -160,11 +160,19 @@ enum MySQLAlterPlanner {
         var addedIndexes: [RelationalIndexDraft] = []
 
         func index(of name: String) -> Int? {
-            states.firstIndex { $0.draft.name.caseInsensitiveCompare(name) == .orderedSame }
-                ?? states.firstIndex { ($0.original ?? "").caseInsensitiveCompare(name) == .orderedSame }
+            states.firstIndex { MySQLQuoting.isSameName($0.draft.name, name) }
+                ?? states.firstIndex { MySQLQuoting.isSameName($0.original ?? "", name) }
         }
 
         for edit in edits {
+            switch edit {
+            case .addColumn(let draft), .alterColumn(_, let draft):
+                if let problem = MySQLQuoting.nameProblem(draft.name) { refusals.append(problem) }
+            case .renameColumn(_, let newName):
+                if let problem = MySQLQuoting.nameProblem(newName) { refusals.append(problem) }
+            default:
+                break
+            }
             switch edit {
             case .addColumn(let draft):
                 states.append(ColumnState(original: nil, draft: draft, isInvisible: false))

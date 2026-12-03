@@ -136,7 +136,7 @@ struct PGConditionParser {
             guard let word = list.word(position), !PostgresSQL.quotedKeywords.contains(word) else { return nil }
             name = word
         case .quotedIdentifier:
-            guard list.source.text(of: token).hasPrefix("\""), !token.isUnterminated, let quoted = list.source.name(token) else { return nil }
+            guard list.source.units[token.range.location] == 0x22, !token.isUnterminated, let quoted = list.source.name(token) else { return nil }
             name = quoted
         default:
             return nil
@@ -225,22 +225,22 @@ struct PGConditionParser {
     /// The text a LIKE pattern matches when it's that text with `%` before it, after it or both, and no other
     /// wildcard: `%50\%%` contains "50%".
     static func likeShape(_ pattern: String) -> (op: PGConditionOperator, value: String)? {
-        var characters: [(Character, isWildcard: Bool)] = []
-        var iterator = Array(pattern).makeIterator()
-        while let character = iterator.next() {
-            if character == "\\" {
+        var scalars: [(Unicode.Scalar, isWildcard: Bool)] = []
+        var iterator = pattern.unicodeScalars.makeIterator()
+        while let scalar = iterator.next() {
+            if scalar == "\\" {
                 guard let escaped = iterator.next() else { return nil }
-                characters.append((escaped, false))
+                scalars.append((escaped, false))
             } else {
-                characters.append((character, character == "%" || character == "_"))
+                scalars.append((scalar, scalar == "%" || scalar == "_"))
             }
         }
-        guard characters.count >= 2 else { return nil }
-        let starts = characters.first.map { $0.0 == "%" && $0.isWildcard } ?? false
-        let ends = characters.last.map { $0.0 == "%" && $0.isWildcard } ?? false
-        let middle = characters.dropFirst(starts ? 1 : 0).dropLast(ends ? 1 : 0)
+        guard scalars.count >= 2 else { return nil }
+        let starts = scalars.first.map { $0.0 == "%" && $0.isWildcard } ?? false
+        let ends = scalars.last.map { $0.0 == "%" && $0.isWildcard } ?? false
+        let middle = scalars.dropFirst(starts ? 1 : 0).dropLast(ends ? 1 : 0)
         guard starts || ends, !middle.contains(where: \.isWildcard) else { return nil }
-        let text = String(middle.map(\.0))
+        let text = String(String.UnicodeScalarView(middle.map(\.0)))
         switch (starts, ends) {
         case (true, true): return (.contains, text)
         case (false, true): return text.isEmpty ? nil : (.startsWith, text)
@@ -270,9 +270,8 @@ struct PGConditionParser {
 
     /// An element of an array's text form, quoted when it must be.
     private static func arrayElement(_ text: String) -> String {
-        let special = text.isEmpty || text.uppercased() == "NULL" || text.contains { "{},\"\\ \t\n".contains($0) }
-        guard special else { return text }
-        return "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        let special = text.isEmpty || text.uppercased() == "NULL" || text.unicodeScalars.contains { "{},\"\\ \t\n".unicodeScalars.contains($0) }
+        return special ? PGArrayText.quoted(text) : text
     }
 
     // MARK: Values
@@ -287,8 +286,8 @@ struct PGConditionParser {
             case .string:
                 if let literal = Self.stringLiteral(text) { return (literal, false) }
             case .dollarString where !first.isUnterminated:
-                let tag = text.dropFirst().prefix { $0 != "$" }.count + 2
-                return (String(text.dropFirst(tag).dropLast(tag)), false)
+                let tag = text.unicodeScalars.dropFirst().prefix { $0 != "$" }.count + 2
+                return (String(text.unicodeScalars.dropFirst(tag).dropLast(tag)), false)
             case .number:
                 return (text, false)
             case .word:
@@ -315,7 +314,7 @@ struct PGConditionParser {
     /// A string literal's text: '…' with '' resolved, N'…', E'…' with its backslash escapes; nil for the kinds kept
     /// as written (U&'…', B'…', X'…') and an unfinished one.
     static func stringLiteral(_ text: String) -> String? {
-        var body = Substring(text)
+        var body = text.unicodeScalars[...]
         var escapes = false
         switch body.first {
         case "'": break
@@ -325,30 +324,30 @@ struct PGConditionParser {
             escapes = true
         default: return nil
         }
-        guard body.count >= 2, body.hasPrefix("'"), body.hasSuffix("'") else { return nil }
+        guard body.count >= 2, body.first == "'", body.last == "'" else { return nil }
         body = body.dropFirst().dropLast()
-        guard escapes else { return body.replacingOccurrences(of: "''", with: "'") }
+        guard escapes else { return ScalarText.undoubling("'", in: String(body)) }
         return unescaped(body)
     }
 
     /// An E'…' string's backslash escapes resolved: `\n`, `\t`, `\'`, `\\`, octal, `\x` hex and `\u` / `\U` Unicode.
-    private static func unescaped(_ body: Substring) -> String {
-        var result = ""
-        var characters = Array(body)[...]
-        func hex(_ count: Int) -> Character? {
-            let digits = characters.prefix(count).prefix { $0.isHexDigit }
-            guard !digits.isEmpty, let value = UInt32(String(digits), radix: 16), let scalar = Unicode.Scalar(value) else { return nil }
-            characters = characters.dropFirst(digits.count)
-            return Character(scalar)
+    private static func unescaped(_ body: Substring.UnicodeScalarView) -> String {
+        var result = String.UnicodeScalarView()
+        var scalars = Array(body)[...]
+        func hex(_ count: Int) -> Unicode.Scalar? {
+            let digits = scalars.prefix(count).prefix(while: \.properties.isASCIIHexDigit)
+            guard let value = UInt32(String(String.UnicodeScalarView(digits)), radix: 16), let scalar = Unicode.Scalar(value) else { return nil }
+            scalars = scalars.dropFirst(digits.count)
+            return scalar
         }
-        while let character = characters.popFirst() {
-            if character == "'", characters.first == "'" {
-                characters.removeFirst()
+        while let scalar = scalars.popFirst() {
+            if scalar == "'", scalars.first == "'" {
+                scalars.removeFirst()
                 result.append("'")
                 continue
             }
-            guard character == "\\", let next = characters.popFirst() else {
-                result.append(character)
+            guard scalar == "\\", let next = scalars.popFirst() else {
+                result.append(scalar)
                 continue
             }
             switch next {
@@ -362,15 +361,15 @@ struct PGConditionParser {
             case "U": result.append(hex(8) ?? "U")
             case "0"..."7":
                 var digits = String(next)
-                while digits.count < 3, let digit = characters.first, ("0"..."7").contains(digit) {
-                    digits.append(digit)
-                    characters.removeFirst()
+                while digits.count < 3, let digit = scalars.first, ("0"..."7").contains(digit) {
+                    digits.unicodeScalars.append(digit)
+                    scalars.removeFirst()
                 }
-                if let value = UInt32(digits, radix: 8), let scalar = Unicode.Scalar(value) { result.append(Character(scalar)) }
+                if let value = UInt32(digits, radix: 8), let scalar = Unicode.Scalar(value) { result.append(scalar) }
             default: result.append(next)
             }
         }
-        return result
+        return String(result)
     }
 
     // MARK: Helpers

@@ -176,7 +176,13 @@ struct AuroraClusterView: View {
                     Text("Without AWS keys, this view shows only what the server says about itself, and Fail Over… and Reboot Instance… are off. "
                          + missing)
                         .font(.db(12)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
-                    Button("Add AWS Keys…") { model.editAWSKeys(problem: nil) }
+                    if model.isMySQLConnection {
+                        // A MySQL connection can't hold AWS keys: it becomes an Aurora connection first.
+                        Button(AuroraConnectionSettings.makeAuroraTitle) { model.makeAuroraConnection() }
+                            .help("Make “\(model.connection.name)” an Amazon Aurora MySQL connection, with AWS settings in its host’s region, and open its settings at the AWS keys")
+                    } else {
+                        Button("Add AWS Keys…") { model.editAWSKeys(problem: nil) }
+                    }
                 }
             }
         } else if let problem = model.awsProblem {

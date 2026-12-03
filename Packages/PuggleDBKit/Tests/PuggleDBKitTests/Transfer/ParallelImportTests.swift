@@ -189,7 +189,8 @@ struct ParallelImportTests {
         stop.stop(part: 3)
         stop.stop(part: 1)
         while gauge.order.count < 3 { try await Task.sleep(for: .milliseconds(1)) }
-        #expect(!stop.isStopped && gauge.order == [0, 1, 2])
+        // The first two start side by side, so either may be the first to say so.
+        #expect(!stop.isStopped && Set(gauge.order.prefix(2)) == [0, 1] && gauge.order.dropFirst(2) == [2], "\(gauge.order)")
         stop.stop(part: 0)
         stop.stop(part: 2)
         let finished = try await report

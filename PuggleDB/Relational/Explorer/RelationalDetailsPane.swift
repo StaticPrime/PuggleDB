@@ -59,8 +59,10 @@ final class RelationalDetailsModel {
         selection.connectionID.rawValue.uuidString + "\u{1F}" + (selection.node?.id ?? "")
     }
 
-    /// Reads what the pane shows for a selection, unless it's read already (`force` reads it again).
-    func load(_ selection: RelationalTreeSelection, connection: RelationalOpenConnection, force: Bool = false) async {
+    /// Reads what the pane shows for a selection, unless it's read already (`force` reads it again), with what the kind's
+    /// window reads for its own rows and sections.
+    func load(_ selection: RelationalTreeSelection, connection: RelationalOpenConnection, kind: (any RelationalExplorerKindSupport)? = nil,
+              force: Bool = false) async {
         let key = Self.key(selection)
         if key == self.key, !force { return }
         if key != self.key {
@@ -79,19 +81,21 @@ final class RelationalDetailsModel {
         isLoading = true
         defer { if self.key == key { isLoading = false } }
         let dialect = session.dialect
-        if let object = node.object {
-            do {
-                let read = try await dialect.catalog.details(of: object, session: session)
-                guard self.key == key else { return }
+        do {
+            var read = try await kind?.readExplorerDetails(for: selection, connection: connection)
+            guard self.key == key else { return }
+            if read == nil, let object = node.object { read = try await dialect.catalog.details(of: object, session: session) }
+            guard self.key == key else { return }
+            if let read {
                 details = read
                 detailsError = nil
-            } catch is CancellationError {
-                return
-            } catch {
-                guard self.key == key else { return }
-                if connection.noteFailure(error) { return }
-                detailsError = OpenConnection.message(error)
             }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard self.key == key else { return }
+            if connection.noteFailure(error) { return }
+            detailsError = OpenConnection.message(error)
         }
         if case .schema(let database, let name)? = node.target {
             let schemas = try? await dialect.catalog.schemas(in: database, session: session)
@@ -215,9 +219,12 @@ private struct RelationalDetailsContent: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: RelationalDetailsModel.key(selection)) {
-            await model.load(selection, connection: connection)
+            await model.load(selection, connection: connection, kind: kindSupport)
         }
     }
+
+    /// The window, as what its kind adds to the pane.
+    private var kindSupport: (any RelationalExplorerKindSupport)? { window as? any RelationalExplorerKindSupport }
 
     // MARK: Header
 
@@ -259,6 +266,7 @@ private struct RelationalDetailsContent: View {
     // MARK: Properties
 
     private var properties: [(String, String)] {
+        if let rows = kindSupport?.explorerProperties(for: selection, connection: connection) { return rows }
         guard let node = selection.node else { return connectionProperties }
         if node.kind == RelationalExplorerKinds.database, let name = node.database { return databaseProperties(name) }
         if node.isFolder {
@@ -503,8 +511,8 @@ private struct RelationalDetailsContent: View {
             message: text.isEmpty ? "Its description is removed." : "It’s kept with \(RelationalExplorerNames.kindName(of: node).lowercased()) in \(database).",
             actionTitle: "Save", connection: runner,
             change: RelationalChange(dialectStatements: dialect.setComment(text, on: target), mode: .together, database: database, dialect: dialect))
-        state.onDone = { [model, selection, connection] in
-            Task { await model.load(selection, connection: connection, force: true) }
+        state.onDone = { [model, selection, connection, weak window] in
+            Task { await model.load(selection, connection: connection, kind: window as? any RelationalExplorerKindSupport, force: true) }
         }
         state.present(over: window?.window)
     }

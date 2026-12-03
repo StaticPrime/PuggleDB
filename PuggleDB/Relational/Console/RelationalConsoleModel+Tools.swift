@@ -174,7 +174,8 @@ extension RelationalConsoleModel {
                 }
                 let sql = "SELECT " + dialect.quoteIdentifier(origin.column) + " FROM " + dialect.qualifiedName(origin.object) + " WHERE "
                     + conditions.joined(separator: " AND ")
-                let read = try await session.query(sql, in: origin.object.database)
+                let options = RelationalExecuteOptions(exactNumbers: dialect.asksForExactNumbers([result.columns[column].type]))
+                let read = try await session.execute(sql, parameters: [], in: origin.object.database, options: options).last ?? RelationalResult()
                 guard let first = read.rows.first else { throw RelationalConsoleProblem("The row isn’t there any more: it was changed or deleted since the query ran.") }
                 if let index = result.replace(row: row, column: column, value: first.first ?? nil), opensViewer {
                     result.grid.openValueEditor(row: index, column: column)
@@ -197,15 +198,21 @@ extension RelationalConsoleModel {
         Task {
             do {
                 let parameters = try await support.procedureParameters(of: routine, session: session)
-                guard let arguments = await RelationalConsoleSheets.executeProcedure(routine, parameters: parameters, support: support, over: window) else {
+                guard let arguments = await RelationalConsoleSheets.executeProcedure(routine, parameters: parameters, support: support,
+                                                                                        words: RelationalConsoleWords.words(for: connection.kind), over: window) else {
                     return
                 }
                 runProcedure(routine, parameters: parameters, arguments: arguments, connection: connection, workspace: workspace)
             } catch {
                 if connection.noteFailure(error) { return }
-                tell("\(routine.schema).\(routine.name)’s parameters couldn’t be read.", OpenConnection.message(error), over: window)
+                tell("\(name(of: routine))’s parameters couldn’t be read.", OpenConnection.message(error), over: window)
             }
         }
+    }
+
+    /// A routine's name with its schema, where it has one ("sales.usp_Place"; "top_products" in MySQL).
+    static func name(of routine: RelationalRoutine) -> String {
+        RelationalObjectRef(database: routine.database, schema: routine.schema, name: routine.name).displayName
     }
 
     /// Runs a procedure in a new console on its database, with the EXEC the sheet wrote.
@@ -338,7 +345,7 @@ extension RelationalConsoleModel: RelationalExportOffering {
                                                   : "The \(RelationalConsoleText.rows(result.rows.count)) of \(result.title)",
                                               .rows(columns: all.columns, rows: all.rows, name: exportName)))
         if result.number == 1, let dialect, !dialect.changesData(result.batchText) {
-            choices.append(RelationalExportChoice("Every row the batch returns (it runs again)", .query(sql: result.batchText, database: database)))
+            choices.append(RelationalExportChoice("Every row the \(words.unit) returns (it runs again)", .query(sql: result.batchText, database: database)))
         }
         return choices
     }

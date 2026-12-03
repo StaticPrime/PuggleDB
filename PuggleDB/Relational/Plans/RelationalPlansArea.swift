@@ -127,7 +127,7 @@ final class RelationalPlansArea: RelationalAreaState {
     @discardableResult
     func explain(_ batch: String, analyze: Bool, for console: RelationalConsoleModel, on connection: any RelationalConnection) async
         -> RelationalPlanDocument {
-        let document = document(for: console, title: analyze ? "Actual Plan" : "Estimated Plan")
+        let document = document(for: console, title: analyze ? console.words.actualPlan : console.words.estimatedPlan)
         await document.make(batch, analyze: analyze, on: connection)
         return document
     }
@@ -139,7 +139,7 @@ final class RelationalPlansArea: RelationalAreaState {
     func showPlan(of batch: String, analyze: Bool, for console: RelationalConsoleModel, on connection: any RelationalConnection) async
         -> RelationalPlanTabModel? {
         guard let workspace else { return nil }
-        let document = document(for: console, title: analyze ? "Actual Plan" : "Estimated Plan")
+        let document = document(for: console, title: analyze ? console.words.actualPlan : console.words.estimatedPlan)
         let identity = tabID(of: console).map { "plan:console:" + $0.uuidString }
         let tab: RelationalPlanTabModel
         if let identity, let existing = workspace.existingTab(identity, in: console.connection)?.model as? RelationalPlanTabModel,

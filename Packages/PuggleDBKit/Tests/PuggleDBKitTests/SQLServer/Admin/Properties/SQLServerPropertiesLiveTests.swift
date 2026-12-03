@@ -4,7 +4,7 @@ import Testing
 
 /// Properties against real servers: the overview and settings (one changed and put back), database options, scoped
 /// configurations, change tracking, and files and filegroups.
-@Suite("Live: SQL Server properties", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server properties", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerPropertiesLiveTests {
     @Test("The overview and settings read on SQL Server 2022 and 2025, and a setting changed with sp_configure is read back and put back: catches RECONFIGURE refused for an advanced setting",
           arguments: [SQLServerLive.Server.sql2022, .sql2025])

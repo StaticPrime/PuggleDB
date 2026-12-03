@@ -142,6 +142,20 @@ struct SQLServerBackupTests {
         #expect(session.connections[0].isClosed && session.sentSQL.count == 1)
     }
 
+    @Test("A backup whose task is cancelled between the server’s messages isn’t reported as taken or verified: catches a backup cut short called valid")
+    func cancelled() async {
+        let session = AdminDataSession { sql, _ in
+            // Cancelled just as the answer arrives.
+            if sql.contains("BACKUP DATABASE") { withUnsafeCurrentTask { $0?.cancel() } }
+            return [AdminDataTest.info("51 percent processed.", number: 3211)]
+        }
+        let backup = Task {
+            try await SQLServerBackup.run(SQLServerBackupOptions(database: "shop", destinations: [Self.disk], verify: true), session: session)
+        }
+        await #expect(throws: CancellationError.self) { _ = try await backup.value }
+        #expect(session.sentSQL.count == 1 && session.connections[0].isClosed)
+    }
+
     @Test("A backup that can’t be taken is refused before connecting: catches Azure SQL Database sent a BACKUP statement")
     func refusedEarly() async {
         let session = AdminDataTest.session(server: AdminDataTest.azure)

@@ -134,9 +134,9 @@ final class RelationalStructureModel: RelationalDatabaseTabModel {
     /// Whether anything can be changed through the review sheet: connected and not read-only.
     var canRunChanges: Bool { connection.session != nil && !connection.isReadOnly }
 
-    /// The sections its kind has.
+    /// The sections its kind has (MySQL's views have no indexes or triggers).
     var sections: [Section] {
-        if isView { return [.columns, .indexes, .triggers, .options, .definition] }
+        if isView { return connection.kind.windowKind == .mySQL ? [.columns, .options, .definition] : [.columns, .indexes, .triggers, .options, .definition] }
         switch kind {
         case .table, .partitionedTable: return [.columns, .keys, .indexes, .constraints, .triggers, .storage, .options]
         default: return [.columns, .storage, .options]

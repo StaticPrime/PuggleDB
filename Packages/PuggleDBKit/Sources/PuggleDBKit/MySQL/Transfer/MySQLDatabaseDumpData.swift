@@ -1,8 +1,8 @@
 import Foundation
 
 /// A table’s rows as a dump writes them: read in its primary key’s order, each value turned into text by the server
-/// itself (bytes and spatial values as hex, BIT values as binary digits, FLOAT values with every digit they hold, the
-/// rest as `CAST(… AS CHAR)`), so the literals are exact whatever the client’s value decoding does; written as
+/// itself (bytes, spatial values and vectors as hex, BIT values as binary digits, FLOAT values with every digit they
+/// hold, the rest as `CAST(… AS CHAR)`), so the literals are exact whatever the client’s value decoding does; written as
 /// multi-row INSERT statements, each up to a number of rows and bytes.
 struct MySQLDatabaseDumpData: Sendable {
     /// How a column’s value is read and written.
@@ -31,11 +31,19 @@ struct MySQLDatabaseDumpData: Sendable {
     static let binaryTypes: Set<String> = ["binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob"]
     static let spatialTypes: Set<String> = ["geometry", "point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon",
                                             "geometrycollection", "geomcollection"]
+    /// MySQL 9’s VECTOR, which can’t be cast to text but takes its own bytes back (`0x…`), every digit kept.
+    static let vectorTypes: Set<String> = ["vector"]
     static let numberTypes: Set<String> = ["tinyint", "smallint", "mediumint", "int", "integer", "bigint", "decimal", "numeric", "float", "double",
                                            "real", "year"]
 
+    /// Whether values of a type travel as their own bytes, read with HEX and written as `0x…`: bytes, spatial values
+    /// (SRID and geometry) and vectors.
+    static func travelsAsBytes(_ dataType: String) -> Bool {
+        binaryTypes.contains(dataType) || spatialTypes.contains(dataType) || vectorTypes.contains(dataType)
+    }
+
     static func literal(for dataType: String) -> Literal {
-        if binaryTypes.contains(dataType) || spatialTypes.contains(dataType) { return .hex }
+        if travelsAsBytes(dataType) { return .hex }
         if dataType == "bit" { return .bits }
         if numberTypes.contains(dataType) { return .number }
         return .string

@@ -139,6 +139,35 @@ struct MySQLScriptTests {
         #expect(read.statements.map(\.startLine) == [1, 2, 3, 4, 5, 6, 7])
     }
 
+    @Test("The code of a routine or library in another language is one string between its $tag$s, with and without DELIMITER, and $ elsewhere is a name’s: catches JavaScript split at its semicolons")
+    func foreignCode() throws {
+        let code = "let a = 'it''s; '; // $$ \n return `${a}\\`;"
+        let function = "CREATE DEFINER = CURRENT_USER FUNCTION f(language INT) RETURNS INT DETERMINISTIC LANGUAGE JAVASCRIPT AS $js$ \(code) $js$"
+        let procedure = "CREATE PROCEDURE p(IN a INT) LANGUAGE JAVASCRIPT USING (lib AS l) AS /* ; */ $$ console.log(1); let s = '; $$"
+        let library = "CREATE LIBRARY IF NOT EXISTS lib LANGUAGE JAVASCRIPT AS $_1$ export function g() { return 1; } $_1$"
+        let script = [function, procedure, library, "SELECT 1 AS $$, 2 AS $x$"].joined(separator: ";\n")
+        #expect(try MySQLScript(script).statements.map(\.text) == [function, procedure, library, "SELECT 1 AS $$, 2 AS $x$"])
+        #expect(try MySQLScript("DELIMITER //\n\(function)//\n\(library)//\nDELIMITER ;\nSELECT 1").statements.map(\.text) == [function, library, "SELECT 1"])
+        // The delimiter in effect comes first.
+        #expect(try MySQLScript("DELIMITER $$\nCREATE PROCEDURE p() LANGUAGE JAVASCRIPT AS $$ SELECT 1 $$").statements.map(\.text).last == "SELECT 1")
+        let split = MySQLSplit(function)
+        let string = try #require(split.source.tokens.last)
+        #expect(string.kind == .string && split.source.stringValue(string) == " \(code) ")
+        for sql in ["CREATE PROCEDURE p() LANGUAGE SQL SELECT 1 AS $$; SELECT 2 AS $$", "SELECT language x AS $$; SELECT 2 AS $$",
+                    "CREATE PROCEDURE p() SELECT language x, 1 AS $$; SELECT 2 AS $$", "CREATE VIEW v AS SELECT language x, 1 AS $$; SELECT 2 AS $$"] {
+            #expect(try MySQLScript(sql).statements.count == 2, "\(sql)")
+        }
+        // Unfinished code runs to the end, as an unfinished string does.
+        #expect(try MySQLScript("CREATE FUNCTION f() RETURNS INT LANGUAGE JAVASCRIPT AS $$ a; b").statements.count == 1)
+        // A script of one is read as it was written, by a client that looks for the delimiter alone too.
+        for statement in [function, procedure, library] {
+            let scripted = MySQLCreateStatement.scripted(statement)
+            #expect(try MySQLScript(scripted).statements.map(\.text) == [statement])
+            let delimiter = String(scripted.dropFirst("DELIMITER ".count).prefix { $0 != "\n" })
+            #expect(scripted.components(separatedBy: delimiter).count == 3 && !(delimiter == "$$" && statement.hasSuffix("$")))
+        }
+    }
+
     @Test("Statements that only look like stored programs are split at semicolons: catches CREATE TABLE … CASE … END read as a body")
     func notPrograms() throws {
         let script = "CREATE TABLE t (a INT, b INT AS (CASE WHEN a > 0 THEN 1 END)); CREATE DEFINER = `x`@`%` VIEW v AS SELECT 1; ALTER PROCEDURE p COMMENT 'x'; SELECT 3;"

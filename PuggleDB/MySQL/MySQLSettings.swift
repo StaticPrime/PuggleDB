@@ -3,10 +3,10 @@ import Observation
 import PuggleDBKit
 import SwiftUI
 
-/// Amazon Aurora MySQL's and MySQL's own settings (Settings ▸ Results and Settings ▸ Queries), kept in the app's
-/// defaults beside PuggleDB's others: reach them through `AppSettings.mySQL`. MySQL's areas add theirs here (each with a
-/// key starting "MySQL"), and show them in the sections below, so `AppSettings` and the Settings window stay as they
-/// are.
+/// MySQL's own settings, for MySQL and Amazon Aurora MySQL connections (Settings ▸ Results and Settings ▸ Queries),
+/// kept in the app's defaults beside PuggleDB's others: reach them through `AppSettings.mySQL`. MySQL's areas add theirs
+/// here (each with a key starting "MySQL"), and show them in the sections below, so `AppSettings` and the Settings window
+/// stay as they are.
 @Observable
 final class MySQLSettings {
     @ObservationIgnored private let defaults: UserDefaults

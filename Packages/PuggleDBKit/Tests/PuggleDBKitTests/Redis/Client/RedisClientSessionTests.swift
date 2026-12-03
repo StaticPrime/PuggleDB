@@ -136,6 +136,34 @@ struct RedisClientSessionTests {
         await session.disconnect()
     }
 
+    @Test("One more connection the server has no room for, pooled or of its own, isn’t a lost connection while others to it are open, and is one when none is: catches a server at its maxclients closing every Workbench, subscription and pooled connection")
+    func refusedConnection() async throws {
+        let refusing = LockedValue(false)
+        let server = try await ScriptedRedisServer.start { settings in
+            settings.refusal = { refusing.value ? "ERR max number of clients reached" : nil }
+        }
+        defer { server.stop() }
+        let session = try await server.connect()
+        let workbench = try await session.openConnection(database: 0, on: nil, name: "workbench")
+        _ = try await workbench.send(RedisCommand("MULTI"))
+        refusing.set(true)
+        // Pooled, in a database without a pool yet, and of its own.
+        let pooled = await #expect(throws: DatabaseError.self) { _ = try await session.send(RedisCommand("GET", "k"), database: 3) }
+        let own = await #expect(throws: DatabaseError.self) { _ = try await session.openConnection(database: 0, on: nil, name: "cli") }
+        for refused in [pooled, own] {
+            #expect(refused?.isConnectionFailure == false)
+            #expect(refused?.errorDescription?.contains("has no room for another connection") == true, "\(refused?.errorDescription ?? "")")
+        }
+        #expect(try await workbench.send(RedisCommand("ECHO", "still in its transaction")) == .simple("QUEUED"))
+        #expect(try await session.send(RedisCommand("ECHO", "pooled"), database: 0) == .bulk("pooled"))
+        // Once the server ends them all, a connection it doesn’t take is a lost one.
+        await server.dropConnections()
+        let lostPooled = await #expect(throws: DatabaseError.self) { _ = try await session.send(RedisCommand("GET", "k"), database: 3) }
+        let lostOwn = await #expect(throws: DatabaseError.self) { _ = try await session.openConnection(database: 0, on: nil, name: "cli") }
+        for lost in [lostPooled, lostOwn] { #expect(lost?.isConnectionFailure == true) }
+        await session.disconnect()
+    }
+
     @Test("Idle pooled connections are closed after the idle limit: catches connections kept open forever")
     func idleConnectionsClose() async throws {
         let server = try await ScriptedRedisServer.start()

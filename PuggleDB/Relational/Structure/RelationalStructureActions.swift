@@ -48,7 +48,7 @@ extension RelationalStructureModel {
         guard let runner = RelationalConnectionChangeRunner(connection) else { return nil }
         let change = kind.change(for: plan, database: object.database)
         let destructive = plan.requiresRebuild || edits.contains(where: RelationalStructureWords.isDestructive)
-        let described = edits.filter { if case .moveColumn = $0 { false } else { true } }.map { "• " + RelationalStructureWords.describe($0) }
+        let described = edits.filter { if case .moveColumn = $0 { false } else { true } }.map { "• " + RelationalStructureWords.describe($0, words: formWords) }
         let moves = edits.contains { if case .moveColumn = $0 { true } else { false } }
         let title: String
         let message: String
@@ -125,6 +125,9 @@ extension RelationalStructureModel {
 
     // MARK: Triggers
 
+    /// Whether the kind turns triggers on and off (MySQL can't).
+    var togglesTriggers: Bool { connection.kind.windowKind != .mySQL }
+
     /// Turns a trigger on or off, through the review sheet.
     @discardableResult
     func toggleTrigger(_ name: String) -> RelationalChangeState? {
@@ -146,10 +149,31 @@ extension RelationalStructureModel {
                              done: "Dropped the trigger “\(name)”.")
     }
 
-    /// New Trigger…: a console with the kind’s trigger template for this table.
+    /// New Trigger…: the window’s own sheet when its kind has one, else a console with the kind’s trigger template for
+    /// this table.
     func newTrigger() {
+        if makesTriggersInSheet, let window = windowController {
+            window.makeOwnObject("trigger", in: object.database, table: object, on: connection)
+            return
+        }
         guard let text = structureKind?.template("trigger", schema: object.schema, table: object) else { return }
         connection.workspace?.openConsole(in: connection, database: object.database, script: text)
+    }
+
+    /// The window the tab is in.
+    private var windowController: RelationalWindowController? {
+        (hostWindow ?? connection.workspace?.hostWindow)?.windowController as? RelationalWindowController
+    }
+
+    /// Whether the window makes triggers in a sheet of its own (MySQL’s) rather than from a template in a console.
+    var makesTriggersInSheet: Bool { windowController.map { type(of: $0).ownNewObjectKinds.contains("trigger") } ?? false }
+
+    /// Whether the window edits triggers in a sheet of its own.
+    func editsTrigger(_ name: String) -> Bool { windowController.map { type(of: $0).editsOwnObject(.trigger(object, name)) } ?? false }
+
+    /// Edit Trigger…: the window’s own sheet (`editsTrigger`).
+    func editTrigger(_ name: String) {
+        windowController?.editOwnObject(.trigger(object, name), on: connection)
     }
 
     // MARK: Statistics
@@ -183,9 +207,9 @@ extension RelationalStructureModel {
         connection.workspace?.openStructure(table, in: connection)
     }
 
-    /// The diagram of the object’s schema.
+    /// The diagram of the object’s schema, or of its database where there are none (MySQL).
     func showDiagram() {
-        connection.workspace?.openDiagram(database: object.database, schema: object.schema, in: connection)
+        connection.workspace?.openDiagram(database: object.database, schema: object.schema.isEmpty ? nil : object.schema, in: connection)
     }
 
     /// The target a key or constraint is scripted by.

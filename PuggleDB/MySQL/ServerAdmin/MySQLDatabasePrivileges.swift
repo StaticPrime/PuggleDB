@@ -15,9 +15,7 @@ final class MySQLDatabasePrivilegesModel: MySQLServerTool, RelationalDatabaseTab
     private(set) var grants: [MySQLGrant] = []
     private(set) var accounts: [MySQLAccount] = []
     private(set) var partialRevokes = false
-    private(set) var hasLoaded = false
-    private(set) var isLoading = false
-    private(set) var problem: String?
+    let reading = MySQLServerReading()
     var notice: (text: String, isError: Bool)?
     var search = ""
     var selection: MySQLGrant.ID?
@@ -39,45 +37,37 @@ final class MySQLDatabasePrivilegesModel: MySQLServerTool, RelationalDatabaseTab
         Task { await load() }
     }
 
+    var hasLoaded: Bool { reading.hasFinished }
+    var isLoading: Bool { reading.isReading }
+    var problem: String? { reading.problem }
+
     func load() async {
-        guard let session else {
-            problem = mySQLServerNotConnected
-            return
-        }
-        isLoading = true
-        defer {
-            isLoading = false
-            hasLoaded = true
-        }
-        do {
-            let all = try await MySQLAccounts.allGrants(session: session)
-            let database = database
-            grants = all.filter { grant in
-                guard let name = grant.level.database else { return false }
-                if grant.level.kind == .database, grant.level.isPattern, case .database(let pattern) = grant.level {
-                    return Self.like(database, pattern: pattern)
-                }
-                return name == database
+        guard let (all, accounts, settings) = await reading.read(on: connection, { session in
+            (try await MySQLAccounts.allGrants(session: session), try? await MySQLAccounts.accounts(session: session),
+             try? await MySQLAccounts.settings(session: session))
+        }) else { return }
+        let database = database
+        grants = all.filter { grant in
+            guard let name = grant.level.database else { return false }
+            if grant.level.kind == .database, grant.level.isPattern, case .database(let pattern) = grant.level {
+                return Self.like(database, pattern: pattern)
             }
-            accounts = (try? await MySQLAccounts.accounts(session: session)) ?? accounts
-            partialRevokes = (try? await MySQLAccounts.settings(session: session))?.partialRevokes ?? partialRevokes
-            problem = nil
-        } catch {
-            if error is CancellationError { return }
-            if connection.noteFailure(error) { return }
-            problem = MySQLServerText.message(error)
+            return name == database
         }
+        self.accounts = accounts ?? self.accounts
+        partialRevokes = settings?.partialRevokes ?? partialRevokes
     }
 
-    /// Whether a name matches a database pattern as GRANT reads it: `_` one character, `%` any run, `\` escaping.
+    /// Whether a name matches a database pattern as the server compares them, byte by byte: `_` is one byte of the name,
+    /// `%` any run, `\` escapes.
     nonisolated static func like(_ name: String, pattern: String) -> Bool {
-        let name = Array(name), pattern = Array(pattern)
+        let name = Array(name.utf8), pattern = Array(pattern.utf8)
         func match(_ n: Int, _ p: Int) -> Bool {
             if p == pattern.count { return n == name.count }
             switch pattern[p] {
-            case "%": return (n...name.count).contains { match($0, p + 1) }
-            case "_": return n < name.count && match(n + 1, p + 1)
-            case "\\" where p + 1 < pattern.count: return n < name.count && name[n] == pattern[p + 1] && match(n + 1, p + 2)
+            case UInt8(ascii: "%"): return (n...name.count).contains { match($0, p + 1) }
+            case UInt8(ascii: "_"): return n < name.count && match(n + 1, p + 1)
+            case UInt8(ascii: "\\") where p + 1 < pattern.count: return n < name.count && name[n] == pattern[p + 1] && match(n + 1, p + 2)
             default: return n < name.count && name[n] == pattern[p] && match(n + 1, p + 1)
             }
         }
@@ -94,6 +84,18 @@ final class MySQLDatabasePrivilegesModel: MySQLServerTool, RelationalDatabaseTab
     /// Why privileges can't be changed here; nil when they can.
     var tabRefusal: String? { editRefusal(.accounts) }
 
+    /// The partial revokes in this database: privileges accounts have on the whole server, but not here.
+    var revokedHere: [MySQLPartialRevoke] { accounts.flatMap(\.partialRevokes).filter { $0.database == database } }
+
+    /// What the status bar says of privileges on the whole server, which aren't in the list: they apply here too, but for
+    /// what partial revokes take back.
+    var wholeServerNote: String {
+        let revoked = revokedHere
+        guard !revoked.isEmpty else { return "Privileges on the whole server apply here too: see Accounts and Roles." }
+        return "Privileges on the whole server apply here too, but for the partial revokes of \(MySQLServerText.list(revoked.map(\.account.description))): "
+            + "see Accounts and Roles."
+    }
+
     /// The accounts Grant on This Database… offers: those the server doesn't keep for itself.
     var grantable: [MySQLAccount] { accounts.filter { !$0.isReserved }.sorted { $0.name < $1.name } }
 
@@ -101,22 +103,27 @@ final class MySQLDatabasePrivilegesModel: MySQLServerTool, RelationalDatabaseTab
         accounts.first { $0.name == name }?.reservation?.explanation(for: name)
     }
 
+    /// Why a grant can't be changed here (the tab's refusal, or an account the server keeps for itself); nil when it can.
+    func changeRefusal(for grant: MySQLGrant) -> String? { tabRefusal ?? reservation(of: grant.grantee) }
+
     /// Edit Privileges…: the selected grant's account, on its level.
     func editSelected() {
-        guard let grant = selected, tabRefusal == nil, reservation(of: grant.grantee) == nil else { return }
+        guard let grant = selected, changeRefusal(for: grant) == nil else { return }
         let isRole = accounts.first { $0.name == grant.grantee }?.isRole ?? false
-        MySQLGrantEditorState.open(for: grant.grantee, isRole: isRole, focus: grant.level, connection: connection, over: hostWindow) { [weak self] in
+        MySQLGrantEditorState.open(for: grant.grantee, isRole: isRole, focus: grant.level, connection: connection, over: hostWindow,
+                                   partlyApplied: { [weak self] in self?.refresh() }, done: { [weak self] in
             self?.changed("\(grant.grantee)’s privileges were changed.")
-        }
+        })
     }
 
     /// Grant on This Database…: an account's Privileges sheet, on this database.
     func grant(to account: MySQLAccount) {
         guard tabRefusal == nil else { return }
         let level = MySQLPrivilegeLevel.database(exactly: database, partialRevokes: partialRevokes)
-        MySQLGrantEditorState.open(for: account.name, isRole: account.isRole, focus: level, connection: connection, over: hostWindow) { [weak self] in
+        MySQLGrantEditorState.open(for: account.name, isRole: account.isRole, focus: level, connection: connection, over: hostWindow,
+                                   partlyApplied: { [weak self] in self?.refresh() }, done: { [weak self] in
             self?.changed("\(account.name)’s privileges were changed.")
-        }
+        })
     }
 
     private func changed(_ text: String) {
@@ -136,11 +143,11 @@ struct MySQLDatabasePrivilegesView: View {
             RelationalToolHeader(connection: MySQLServerConnectionDisplay(model.connection), database: model.database, tool: "Privileges") { EmptyView() }
             Divider()
             RelationalToolFilterBar {
-                RelationalSearchField(text: $model.search, placeholder: "Search accounts and privileges", width: 220)
-                Spacer()
+                RelationalSearchField(text: $model.search, placeholder: "Search accounts and privileges", width: 180)
+                Spacer(minLength: 0)
                 BarButton(symbol: "arrow.clockwise", help: "Read the privileges again") { model.refresh() }
                 BarDivider()
-                let editRefusal = model.tabRefusal ?? (model.selected == nil ? "Select a grant." : model.selected.flatMap { model.reservation(of: $0.grantee) })
+                let editRefusal = model.selected.map { model.changeRefusal(for: $0) } ?? model.tabRefusal ?? "Select a grant."
                 BarButton(title: "Edit Privileges…", symbol: "pencil", help: editRefusal ?? "Change the selected account’s privileges here",
                           isDisabled: editRefusal != nil) { model.editSelected() }
                 Menu {
@@ -164,12 +171,16 @@ struct MySQLDatabasePrivilegesView: View {
                 NoticeBar(text: notice.text, isError: notice.isError) { model.notice = nil }
                 Divider()
             }
+            if let problem = model.problem, !model.grants.isEmpty {
+                MySQLServerRetryBar(text: problem) { model.refresh() }
+                Divider()
+            }
             Table(model.shown, selection: $model.selection) {
                 TableColumn("Account") { grant in
                     Text(grant.grantee.description).lineLimit(1)
                         .foregroundStyle(model.reservation(of: grant.grantee) == nil ? Theme.textPrimary : Theme.textSecondary)
                 }
-                .width(min: 100, ideal: 160)
+                .width(min: 80, ideal: 110, max: 220)
                 TableColumn("On") { grant in
                     HStack(spacing: 4) {
                         Text(grant.level.kind == .database ? "The database" : grant.level.displayName).lineLimit(1)
@@ -178,28 +189,28 @@ struct MySQLDatabasePrivilegesView: View {
                         }
                     }
                 }
-                .width(min: 90, ideal: 170)
+                .width(min: 80, ideal: 110, max: 260)
                 TableColumn("Privileges") { grant in
                     Text(grant.privileges.isEmpty ? "Only the grant option" : grant.privileges.joined(separator: ", ")).lineLimit(2)
                         .help(grant.privileges.joined(separator: ", "))
                 }
-                .width(min: 160, ideal: 360)
+                .width(min: 140, ideal: 200)
                 TableColumn("Can Grant") { grant in
                     Text(grant.withGrantOption ? "Yes" : "").foregroundStyle(Theme.accent)
                 }
-                .width(min: 50, ideal: 70)
+                .width(min: 50, ideal: 62, max: 80)
             }
             .font(.db(12))
             .contextMenu(forSelectionType: MySQLGrant.ID.self) { ids in
-                if let id = ids.first {
+                if let id = ids.first, let grant = model.grants.first(where: { $0.id == id }) {
                     Button("Edit Privileges…") { model.selection = id; model.editSelected() }
-                        .disabled(model.tabRefusal != nil)
+                        .disabled(model.changeRefusal(for: grant) != nil)
                 }
             } primaryAction: { ids in
                 if let id = ids.first { model.selection = id; model.editSelected() }
             }
             .overlay {
-                MySQLServerLoadOverlay(isLoading: !model.hasLoaded, isEmpty: model.shown.isEmpty, problem: model.problem, emptySymbol: "key",
+                MySQLServerLoadOverlay(isLoading: model.reading.isPending, isEmpty: model.shown.isEmpty, problem: model.problem, emptySymbol: "key",
                                        emptyTitle: "No Privileges Here",
                                        emptyMessage: "No account has privileges on \(model.database) or what’s in it beyond those it has on the whole server.")
             }
@@ -208,7 +219,8 @@ struct MySQLDatabasePrivilegesView: View {
                 if model.isLoading { ProgressView().controlSize(.small) }
                 Text(MySQLServerText.plural(model.grants.count, "grant"))
                 Spacer()
-                Text("Privileges on the whole server apply here too: see Accounts and Roles.").foregroundStyle(Theme.textTertiary).lineLimit(1)
+                Text(model.wholeServerNote).foregroundStyle(Theme.textTertiary).lineLimit(1)
+                    .help(model.revokedHere.map { "\($0.account.description): without \($0.privileges.joined(separator: ", "))" }.joined(separator: "\n"))
             }
         }
         .background(Theme.surface)

@@ -225,6 +225,58 @@ struct MySQLQueryCodeTests {
             .contains("statement.setString(1, \"line\\nbreak\\u200b\\\"'\\\\\");"))
     }
 
+    // MARK: Crafted statements and names
+
+    /// Whether a program holds `part`, scalar for scalar: Swift’s own search compares whole characters.
+    private func holds(_ program: String, _ part: String) -> Bool { program.utf8.contains(part.utf8) }
+
+    @Test("SQL of several lines stays in its program’s string whatever joins its quotes, backquotes, backslashes or line breaks: catches SQL that ends the string and runs its rest as code")
+    func craftedStatements() {
+        let (accent, sign) = (MySQLQuotingTests.accent, MySQLQuotingTests.prefixes[0])
+        func program(_ language: MySQLQueryCode.Language, _ sql: String) -> String { code(language, sql: "SELECT 1\n" + sql, values: []) }
+        // With a triple quote or a backslash in the SQL, Python, Java and Swift fall back to an escaped string on one line.
+        for marks in ["\"\"\"" + accent, sign + "\"\"\"", "\\" + accent, sign + "\\"] {
+            for language in [MySQLQueryCode.Language.python, .java, .swift] {
+                #expect(holds(program(language, "-- " + marks), "SELECT 1\\n-- "), "\(language)")
+            }
+        }
+        for marks in ["`" + accent, sign + "`", "\\" + accent, sign + "\\", "$" + "{" + accent, sign + "$" + "{"] {
+            #expect(holds(program(.javascript, "-- " + marks), "query = \"SELECT 1\\n-- "))
+        }
+        for marks in ["`" + accent, sign + "`"] {
+            #expect(holds(program(.go, "-- " + marks), "const query = \"SELECT 1\\n-- "))
+        }
+        // C# doubles each quote in its verbatim string.
+        for marks in ["\"" + accent, sign + "\""] {
+            #expect(holds(program(.csharp, "-- " + marks), "-- " + MySQLQuoting.doubling("\"", in: marks) + "\n\""))
+        }
+        // A carriage return joins the line feed after it, and hides a line that would end PHP’s nowdoc.
+        for lineBreak in ["\r\n", "\r"] {
+            #expect(!holds(program(.php, "x" + lineBreak + "SQL;" + lineBreak + "system('id');"), "<<<'SQL'"))
+        }
+        // A text block drops a space at a line’s end, whatever joins it.
+        #expect(!holds(program(.java, "SELECT 'a" + sign + " \nb'"), "QUERY = \"\"\"\n"))
+        // And SQL without any of them is written as before.
+        #expect(program(.python, "FROM t").contains("QUERY = \"\"\"\nSELECT 1\nFROM t\n\"\"\"") && program(.php, "FROM t").contains("$query = <<<'SQL'\nSELECT 1\nFROM t\nSQL;"))
+    }
+
+    @Test("Percent signs are doubled for PyMySQL and a database’s semicolons for PDO, whatever joins them, and an account’s line breaks stay in the comments: catches a value put inside a string, a name that sets another host, and a name run as code")
+    func craftedNames() {
+        let (accent, sign) = (MySQLQuotingTests.accent, MySQLQuotingTests.prefixes[0])
+        for percent in ["%" + accent, sign + "%"] {
+            #expect(holds(code(.python, sql: "SELECT ? LIKE '" + percent + "s'", values: ["a"]), "SELECT %s LIKE '" + MySQLQuoting.doubling("%", in: percent) + "s'"))
+        }
+        for name in ["shop;host=evil.example", "shop;" + accent + "host=evil.example", "shop" + sign + ";host=evil.example"] {
+            #expect(holds(code(.php, database: name), ";dbname=" + MySQLQuoting.doubling(";", in: name) + ";charset=utf8mb4"))
+        }
+        for lineBreak in ["\n", "\r", "\r\n", "\u{2028}", "\u{85}"] {
+            let text = code(.swift, profile: Self.profile(.awsIAM(user: "jane" + lineBreak + "run()")))
+            #expect(!text.split(whereSeparator: \.isNewline).contains { $0.hasPrefix("run()") }, "\(text.prefix(400))")
+        }
+        // A name’s end that only looks like a semicolon stays.
+        #expect(holds(code(.python, sql: "SELECT 1 AS a\u{37E};", values: []), "\"SELECT 1 AS a\u{37E}\""))
+    }
+
     @Test("Each language names its library, its file extension and its menu title: catches a language the picker can’t show")
     func languages() {
         #expect(MySQLQueryCode.Language.allCases.count == 8)

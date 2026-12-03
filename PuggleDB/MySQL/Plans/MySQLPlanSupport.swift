@@ -61,6 +61,9 @@ nonisolated extension MySQLDialect: RelationalPlanSupport {
                                          wasRolledBack: explanation.wasRolledBack)
     }
 
+    /// In an open transaction the statement runs behind a savepoint that's rolled back to and released.
+    var explainsInsideTransactions: Bool { true }
+
     /// MySQL estimates any statement it can explain, temporary tables included.
     func offersActualPlan(after error: any Error) -> Bool { false }
 

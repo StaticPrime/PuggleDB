@@ -81,7 +81,7 @@ extension RelationalConsoleModel {
         if connection.isReadOnly, scope != .checkSyntax, refuseOnReadOnly(script, support: support) { return }
         if connection.isProduction, scope != .checkSyntax, let first = script.batches.first(where: { dialect.changesData($0.text) }) {
             let goOn = await confirm("Run this on “\(connection.name)”, a production server?",
-                                     "Batch \((script.batches.firstIndex(of: first) ?? 0) + 1), from line \(first.startLine), changes data or structure. "
+                                     "\(words.unit.capitalized) \((script.batches.firstIndex(of: first) ?? 0) + 1), from line \(first.startLine), changes data or structure. "
                                         + "Production connections ask before every change.", action: "Run")
             guard goOn, !isClosed else { return }
         }
@@ -170,8 +170,9 @@ extension RelationalConsoleModel {
                 let isLast = index == script.batches.count - 1
                 if !isLast, batch.stopsOnError || !keepsGoingAfterErrors {
                     let reason = batch.stopsOnError ? "the script says to stop at an error (:on error exit)"
-                        : "Run All stops at the first batch that fails. To run the rest anyway, turn on Keep Going After Errors"
-                    note("Batch \(index + 1) failed, so the \(script.batches.count - index - 1 == 1 ? "batch" : "batches") after it didn’t run: \(reason).")
+                        : "Run All stops at the first \(words.unit) that fails. To run the rest anyway, turn on Keep Going After Errors"
+                    note("\(words.unit.capitalized) \(index + 1) failed, so the \(script.batches.count - index - 1 == 1 ? words.unit : words.units) after it didn’t run: "
+                        + "\(reason).")
                     break batches
                 }
             }
@@ -182,7 +183,7 @@ extension RelationalConsoleModel {
             transactionStatus = await serverConnection.transactionStatus
         }
         if let countersBefore, !lost, let after = await support.clientCounters(of: serverConnection) { addTrial(after.since(countersBefore)) }
-        if stopped { add(RelationalConsoleMessage(kind: .error, text: "Query was canceled: the server stopped the batch, and nothing after it ran.")) }
+        if stopped { add(RelationalConsoleMessage(kind: .error, text: "Query was canceled: the server stopped the \(words.unit), and nothing after it ran.")) }
         finishRun(failed: failed, stopped: stopped, rows: rows, elapsed: started.duration(to: clock.now))
         if scope != .checkSyntax { noteCatalogChanges(in: script, dialect: dialect) }
     }
@@ -219,7 +220,7 @@ extension RelationalConsoleModel {
         let plans = connection.workspace?.plans
         let clock = ContinuousClock()
         var lastShown = clock.now
-        let options = RelationalExecuteOptions(maxValueLength: preferences.maxValueLength)
+        let options = RelationalExecuteOptions(maxValueLength: preferences.maxValueLength, exactNumbers: dialect.asksForExactNumbers())
         let cap = max(rowCapOverride ?? preferences.rowCap, 1)
         do {
             let events = serverConnection.run(prepared.sql, parameters: prepared.parameters, options: options)
@@ -240,7 +241,8 @@ extension RelationalConsoleModel {
                         }
                         continue
                     }
-                    let result = RelationalConsoleResult(batch: number, number: resultNumber, batchText: batch.text, columns: columns, dialect: dialect)
+                    let result = RelationalConsoleResult(batch: number, number: resultNumber, batchText: batch.text, columns: columns, dialect: dialect,
+                                                         unit: words.unit)
                     prepareGrid(of: result)
                     add(result)
                     current = result
@@ -671,8 +673,8 @@ extension RelationalConsoleModel {
 
     /// Show Estimated Plan (⇧⌘E) or Show Actual Plan (⌥⇧⌘E): the Plans area makes the plan of the selection, else of
     /// the statement at the cursor, on the console's own connection (its temporary tables and options count), and the
-    /// console's Plan pane shows it. An actual plan runs the batch in a transaction that's rolled back, so it's refused
-    /// while the console has a transaction open.
+    /// console's Plan pane shows it. An actual plan runs the batch in a transaction that's rolled back, so while the console
+    /// has a transaction open it's refused, unless the kind can run it behind a savepoint (MySQL).
     func explain(analyze: Bool) {
         guard !isBusy, !isClosed, let plans = connection.workspace?.plans else { return }
         activity = .explaining
@@ -694,7 +696,7 @@ extension RelationalConsoleModel {
                 return
             }
             if script.batches.count > 1 {
-                self.problem = "The selection holds \(script.batches.count) batches, and plans are made one batch at a time: this is the first one’s."
+                self.problem = "The selection holds \(script.batches.count) \(self.words.units), and plans are made one \(self.words.unit) at a time: this is the first one’s."
             }
             guard let serverConnection = await self.readyConnection() else {
                 if case .failed(let message) = self.connectionState { self.problem = "The console couldn’t connect to \(self.database): \(message)" }

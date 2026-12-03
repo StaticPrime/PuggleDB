@@ -292,4 +292,18 @@ struct SQLServerSafetyTests {
         }
         #expect(elapsed < .seconds(10))
     }
+
+    // MARK: Joined marks
+
+    @Test("A string or a name is read whole whatever its marks are joined to: catches a DROP after a string EXEC runs, or a table whose name seems to start with #, let through on a read-only connection")
+    func joinedMarks() {
+        let (accent, sign) = (SQLServerJoinedMarks.accent, SQLServerJoinedMarks.sign)
+        for quote in ["''", "''" + accent] {
+            #expect(SQLServerStatementSafety.refusal(forBatch: "EXEC('SELECT ''x" + sign + quote + "; DROP TABLE t --')") != nil)
+        }
+        #expect(SQLServerStatementSafety.refusal(forBatch: "EXEC sp_executesql N'SELECT ''x" + sign + "''; DROP TABLE t --'") != nil)
+        #expect(SQLServerStatementSafety.refusal(forBatch: "INSERT INTO [" + accent + "#t] (a) VALUES (1)") != nil)
+        #expect(SQLServerStatementSafety.refusal(forBatch: "EXEC('SELECT ''x" + sign + "''')") == nil)
+        #expect(SQLServerStatementSafety.refusal(forBatch: "INSERT INTO [#t" + accent + "] (a) VALUES (1)") == nil)
+    }
 }

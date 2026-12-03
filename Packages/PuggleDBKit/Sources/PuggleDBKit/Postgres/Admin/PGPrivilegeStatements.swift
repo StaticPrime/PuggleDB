@@ -219,7 +219,7 @@ enum PGPrivilegeStatements {
         case .named(let name):
             return "\(action) \(list) ON \(name) \(tail)"
         case .identified(let keyword, let oid, let type):
-            func escaped(_ text: String) -> String { text.replacingOccurrences(of: "%", with: "%%") }
+            func escaped(_ text: String) -> String { ScalarText.doubling("%", in: text) }
             let format = escaped("\(action) \(list) ON \(keyword) ") + "%s" + escaped(" " + tail)
             let body = "BEGIN EXECUTE pg_catalog.format(\(PGValues.literal(format)), \(oid)::pg_catalog.\(type)); END"
             return "DO " + PGStatementWriting.dollarQuoted(body, tag: "grant")

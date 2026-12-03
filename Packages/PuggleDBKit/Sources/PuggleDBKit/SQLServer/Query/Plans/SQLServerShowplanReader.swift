@@ -495,8 +495,8 @@ struct SQLServerShowplanReader {
 
     /// A name without its brackets: `[Order Lines]` → `Order Lines`.
     static func unbracketed(_ name: String) -> String {
-        guard name.hasPrefix("["), name.hasSuffix("]"), name.count >= 2 else { return name }
-        return String(name.dropFirst().dropLast()).replacingOccurrences(of: "]]", with: "]")
+        guard name.unicodeScalars.first == "[", name.unicodeScalars.last == "]" else { return name }
+        return ScalarText.unquoted(name, open: "[", close: "]")
     }
 
     /// A cost with up to seven decimals, as plans show them: `0.0032831`.

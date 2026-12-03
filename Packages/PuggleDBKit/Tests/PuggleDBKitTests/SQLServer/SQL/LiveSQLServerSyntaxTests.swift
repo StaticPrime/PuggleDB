@@ -5,7 +5,7 @@ import Testing
 /// The syntax layer checked against real SQL Servers: the lines servers report, how they read GO and statements without
 /// semicolons, that formatted text, templates and snippets compile, that the signatures and catalog views PuggleDB
 /// offers exist, that the read-only allowlist’s procedures don’t write, and that literals read back exactly.
-@Suite("Live: SQL Server syntax", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server syntax", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct LiveSQLServerSyntaxTests {
     // MARK: Lines and batches
 

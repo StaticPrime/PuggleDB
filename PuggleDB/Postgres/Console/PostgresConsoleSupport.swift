@@ -341,7 +341,10 @@ enum PostgresConsoleText {
             while position < tokens.count, tokens[position].kind == .identifier || tokens[position].kind == .quotedIdentifier {
                 var part = word(position)
                 if tokens[position].kind == .quotedIdentifier {
-                    part = String(part.dropFirst().dropLast()).replacingOccurrences(of: "\"\"", with: "\"")
+                    // Without its quotes, its doubled ones made one, whatever mark joins them.
+                    let range = tokens[position].range
+                    part = text.substring(with: NSRange(location: range.location + 1, length: max(range.length - 2, 0)))
+                        .replacingOccurrences(of: "\"\"", with: "\"", options: .literal)
                 }
                 name = part
                 guard position + 2 < tokens.count, word(position + 1) == "." else { break }
@@ -425,7 +428,8 @@ enum PostgresConsoleText {
         for (index, token) in tokens.enumerated() {
             let word = text.substring(with: token.range).lowercased()
             if word == "(" { depth += 1 } else if word == ")" { depth -= 1 }
-            if word == ";", depth == 0 {
+            // The semicolon itself: Swift takes a Greek question mark, a letter to PostgreSQL, for one.
+            if token.kind == .punctuation, word == ";", depth == 0 {
                 end = NSMaxRange(token.range)
                 break
             }
@@ -434,8 +438,9 @@ enum PostgresConsoleText {
             }
         }
         guard fromStdin else { return nil }
-        // The data starts on the line after the command, and ends at a line of its own that's `\.`.
-        var lines = text.substring(from: end).components(separatedBy: "\n").dropFirst()
+        // The data starts on the line after the command, and ends at a line of its own that's `\.`. A line feed ends a
+        // line whatever mark starts the next.
+        var lines = text.substring(from: end).unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map { String($0) }.dropFirst()
         if let stop = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "\\." }) {
             lines = lines[..<stop]
         } else if lines.last?.isEmpty == true {

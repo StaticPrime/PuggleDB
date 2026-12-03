@@ -77,7 +77,7 @@ extension MySQLCatalogReader {
     /// The statement that makes an index as it is now.
     func indexStatement(_ name: String, on table: RelationalObjectRef, session: any RelationalSession) async throws -> String {
         let rows = try await session.query(MySQLCatalogSQL.indexes(table, server: serverInfo(session)), in: table.database).mySQLCatalogRows
-        guard let index = MySQLCatalogKeys.indexes(rows, table: table, isInnoDB: true).first(where: { $0.index.name.caseInsensitiveCompare(name) == .orderedSame })
+        guard let index = MySQLCatalogKeys.indexes(rows, table: table, isInnoDB: true).first(where: { MySQLQuoting.isSameName($0.index.name, name) })
         else {
             throw MySQLCatalogErrors.missing("The index “\(name)” on “\(table.name)”", number: 1176, code: "42000")
         }
@@ -92,7 +92,7 @@ extension MySQLCatalogReader {
         if serverInfo(session)?.supportsCheckConstraints ?? true {
             constraints += MySQLCatalogKeys.checks(try await session.query(MySQLCatalogSQL.checks(table), in: table.database).mySQLCatalogRows)
         }
-        guard let constraint = constraints.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
+        guard let constraint = constraints.first(where: { MySQLQuoting.isSameName($0.name, name) }) else {
             throw MySQLCatalogErrors.missing("The constraint “\(name)” on “\(table.name)”", number: 3821)
         }
         return MySQLDDLStatements.addConstraintClause(constraint, to: table)

@@ -378,12 +378,11 @@ enum SQLServerAzureStatements {
 
     static func scale(database: String, edition: String?, serviceObjective: String?, maxSizeGB: Int?, elasticPool: String?) -> SQLServerAdminChange {
         var options: [String] = []
-        func text(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "''") + "'" }
-        if let edition { options.append("EDITION = " + text(edition)) }
+        if let edition { options.append("EDITION = " + SQLServerScriptText.plainLiteral(edition)) }
         if let elasticPool, !elasticPool.isEmpty {
             options.append("SERVICE_OBJECTIVE = ELASTIC_POOL (name = \(Admin.quote(elasticPool)))")
         } else if let serviceObjective {
-            options.append("SERVICE_OBJECTIVE = " + text(serviceObjective))
+            options.append("SERVICE_OBJECTIVE = " + SQLServerScriptText.plainLiteral(serviceObjective))
         }
         if let maxSizeGB { options.append("MAXSIZE = \(maxSizeGB) GB") }
         guard !options.isEmpty else { return SQLServerAdminChange(database: "master") }

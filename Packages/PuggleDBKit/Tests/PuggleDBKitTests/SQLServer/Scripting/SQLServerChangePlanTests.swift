@@ -41,6 +41,21 @@ struct SQLServerChangePlanTests {
         #expect(statements.count == 3 && statements[1].contains("@value = N'Orders'") && statements[2].contains("@level2type = N'COLUMN', @level2name = N'Placed'"))
     }
 
+    @Test("A column’s name with white space at its ends is written as it is, in its definition, its rebuild and its copy alike: catches a change to a column that renames it, or fails on the one named without the space")
+    func spacedNames() {
+        let columns = [RelationalColumnInfo(name: "a", position: 1, type: RelationalColumnType(name: "int", category: .integer)),
+                       RelationalColumnInfo(name: " a", position: 2, type: RelationalColumnType(name: "int", category: .integer), computedExpression: "([a]*(2))")]
+        let details = RelationalTableDetails(object: RelationalObject(ref: orders, kind: .table), columns: columns)
+        var doubled = RelationalColumnDraft(name: " a", type: "int", computedExpression: "([a]*(3))")
+        doubled.isPersisted = true
+        let plan = SQLServerTableChangePlanner.plan([.alterColumn(name: " a", draft: doubled)], for: details)
+        #expect(plan.statements.contains("ALTER TABLE [dbo].[Orders] ADD [ a] AS ([a]*(3)) PERSISTED;"), "\(plan.statements)")
+        let copied = RelationalTableDefinition(details: details, targetName: "Orders", maxLength: 128).columns
+        #expect(dialect.createTable(orders, columns: copied, comment: "") == ["CREATE TABLE [dbo].[Orders] (\n    [a] int NULL,\n    [ a] AS ([a]*(2))\n);"])
+        #expect(dialect.addColumn(RelationalColumnDraft(name: "n\u{A0}", type: "int", isNullable: false, defaultExpression: "0", defaultConstraintName: " d"), to: orders)
+            == ["ALTER TABLE [dbo].[Orders] ADD [n\u{A0}] int CONSTRAINT [ d] DEFAULT (0) NOT NULL;"])
+    }
+
     @Test("A nullable column added with a default gets it in existing rows too: catches existing rows left NULL where PostgreSQL would fill them")
     func addColumn() {
         #expect(dialect.addColumn(RelationalColumnDraft(name: "Status", type: "tinyint", defaultExpression: "0"), to: orders)

@@ -45,31 +45,18 @@ enum MySQLCatalogTypeNames {
 
     /// The labels an ENUM or SET type lists: `enum('new','it''s done')` → ["new", "it's done"].
     static func labels(in columnType: String) -> [String] {
-        guard let open = columnType.firstIndex(of: "("), let close = columnType.lastIndex(of: ")"), open < close else { return [] }
-        let inner = Array(columnType[columnType.index(after: open)..<close])
+        let scalars = columnType.unicodeScalars
+        guard let open = scalars.firstIndex(of: "("), let close = scalars.lastIndex(of: ")"), open < close else { return [] }
         var labels: [String] = []
-        var index = 0
-        while index < inner.count {
-            guard inner[index] == "'" else {
-                index += 1
+        var index = scalars.index(after: open)
+        while index < close {
+            guard scalars[index] == "'" else {
+                index = scalars.index(after: index)
                 continue
             }
-            var label = ""
-            index += 1
-            while index < inner.count {
-                if inner[index] == "'" {
-                    if index + 1 < inner.count && inner[index + 1] == "'" {
-                        label.append("'")
-                        index += 2
-                        continue
-                    }
-                    break
-                }
-                label.append(inner[index])
-                index += 1
-            }
-            labels.append(label)
-            index += 1
+            let end = MySQLCreateStatement.skipQuoted(columnType, from: index)
+            labels.append(MySQLQuoting.unquoted(String(scalars[index..<end])))
+            index = end
         }
         return labels
     }
@@ -178,7 +165,7 @@ enum MySQLCatalogColumns {
         switch category {
         case .bitString where value.lowercased().hasPrefix("b'"):
             return value
-        case .binary where value.lowercased().hasPrefix("0x") && value.dropFirst(2).allSatisfy(\.isHexDigit) && value.count > 2:
+        case .binary where value.lowercased().hasPrefix("0x") && value.dropFirst(2).unicodeScalars.allSatisfy(\.properties.isASCIIHexDigit) && value.count > 2:
             return value
         case .integer, .decimal, .floatingPoint:
             if isNumber(value) { return value }

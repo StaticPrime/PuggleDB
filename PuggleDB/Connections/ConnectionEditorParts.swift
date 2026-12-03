@@ -19,14 +19,17 @@ struct ConnectionEditorHeader: View {
     var tags: Binding<[ConnectionTag]>?
     /// Tags the library's other connections have, offered to add.
     var tagSuggestions: [ConnectionTag] = []
+    /// Shown in the name field while it's empty: the name a connection saved without one gets, in an editor that names it.
+    var namePlaceholder = "Connection name"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.db(15, .bold))
             HStack(spacing: 10) {
                 Text("Name:").font(.db(12.5)).frame(width: 60, alignment: .trailing)
-                TextField("Connection name", text: $name)
+                TextField(namePlaceholder, text: $name)
                     .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Connection name")
                 ColorSwatches(color: $color)
             }
             HStack(spacing: 10) {
@@ -293,6 +296,8 @@ struct InlineEntryField: NSViewRepresentable {
         field.cell?.isScrollable = true
         field.delegate = context.coordinator
         field.setAccessibilityLabel(accessibilityName)
+        // The cell is the element VoiceOver finds in a SwiftUI view.
+        field.cell?.setAccessibilityLabel(accessibilityName)
         return field
     }
 
@@ -353,6 +358,31 @@ struct ConnectionEditorProblem: View {
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 6)
+    }
+}
+
+/// Why a saved connection's passwords and keys couldn't be read from the keychain, and what saving does then, above the
+/// editor's footer, with Try Again.
+struct ConnectionEditorSecretsProblem: View {
+    let text: String
+    let tryAgain: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "key.slash").foregroundStyle(Theme.warning)
+            Text(text).font(.db(12)).foregroundStyle(Theme.textPrimary).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button("Try Again", action: tryAgain)
+                .controlSize(.small)
+                .help("Read the saved passwords and keys from your keychain again")
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 6)
+    }
+
+    /// What it says when reading them failed.
+    static func text(for error: any Error) -> String {
+        OpenConnection.message(error) + " Saving keeps the passwords and keys stored there, except any typed here."
     }
 }
 
@@ -472,6 +502,7 @@ struct ConnectionStringSheet: View {
                 .font(.code(12))
                 .lineLimit(3...8)
                 .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Connection string")
             if let problem { Text(problem).font(.db(11.5)).foregroundStyle(Theme.danger) }
             HStack {
                 Button("Copy") {
@@ -505,17 +536,28 @@ struct ConnectionStringSheet: View {
 
 /// The open panels for a connection's certificates, as the TLS tabs choose them.
 enum CertificateChooser {
-    /// A certificate authority's certificate (PEM), copied into the settings so the file is never needed again.
-    static func certificateAuthority() -> CACertificate? {
+    /// A certificate authority's certificate (PEM), copied into the settings so the file is never needed again. `refuse`
+    /// gets a sentence about a chosen file that isn't one, where the kind's editor shows it.
+    static func certificateAuthority(refuse: ((String) -> Void)? = nil) -> CACertificate? {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "pem"), UTType(filenameExtension: "crt"), UTType(filenameExtension: "cer"), .x509Certificate]
             .compactMap { $0 }
         panel.message = "Choose the certificate authority’s certificate (PEM)."
-        guard panel.runModal() == .OK, let url = panel.url, let text = try? String(contentsOf: url, encoding: .utf8),
-              text.contains("-----BEGIN CERTIFICATE-----") else {
-            return nil
-        }
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        let certificate = certificateAuthority(at: url)
+        if certificate == nil { refuse?(notACertificateAuthority(url)) }
+        return certificate
+    }
+
+    /// The certificate authority's certificate in a file; nil when it isn't one (PEM).
+    static func certificateAuthority(at url: URL) -> CACertificate? {
+        guard let text = try? String(contentsOf: url, encoding: .utf8), text.contains("-----BEGIN CERTIFICATE-----") else { return nil }
         return CACertificate(fileName: url.lastPathComponent, pem: text)
+    }
+
+    /// Why a chosen file can't be trusted as a certificate authority's, in a sentence.
+    static func notACertificateAuthority(_ url: URL) -> String {
+        "“\(url.lastPathComponent)” isn’t a PEM certificate, so nothing was chosen. A certificate authority’s PEM file is text with a BEGIN CERTIFICATE line."
     }
 
     /// A client certificate and its private key: a .p12 file's bytes (a secret, for the keychain) and its name.
@@ -538,6 +580,8 @@ struct SSHTunnelForm: View {
     @Binding var password: String
     @Binding var privateKey: Data?
     @Binding var passphrase: String
+    /// The editor's tab with the servers' names and ports.
+    var hostTab = "Server"
     /// What the chosen key file is, or what's wrong with it, checked off the main thread (a passphrase's key
     /// derivation can take a moment).
     @State private var keyStatus: KeyStatus?
@@ -573,11 +617,14 @@ struct SSHTunnelForm: View {
             if transport == .ssh {
                 FormRow(label: "SSH server:") {
                     TextField("bastion.example.com", text: ssh.host).textFieldStyle(.roundedBorder).frame(width: 240)
+                        .accessibilityLabel("SSH server")
                     Text("Port:")
                     TextField("22", value: ssh.port, format: .number.grouping(.never)).textFieldStyle(.roundedBorder).frame(width: 60)
+                        .accessibilityLabel("SSH server’s port")
                 }
                 FormRow(label: "User name:") {
                     TextField("", text: ssh.username).textFieldStyle(.roundedBorder).frame(width: 240)
+                        .accessibilityLabel("SSH user name")
                 }
                 FormRow(label: "Sign in with:") {
                     Picker("Sign in with", selection: ssh.authMethod) {
@@ -603,6 +650,7 @@ struct SSHTunnelForm: View {
                     if privateKey != nil, keyStatus?.needsPassphrase != false {
                         FormRow(label: "Passphrase:") {
                             SecureField("The key’s passphrase", text: $passphrase).textFieldStyle(.roundedBorder).frame(width: 240)
+                                .accessibilityLabel("Private key’s passphrase")
                         }
                     }
                     if let keyStatus, privateKey != nil {
@@ -612,10 +660,11 @@ struct SSHTunnelForm: View {
                 } else {
                     FormRow(label: "Password:") {
                         SecureField("", text: $password).textFieldStyle(.roundedBorder).frame(width: 240)
+                            .accessibilityLabel("SSH password")
                     }
                     Note(text: "The password is kept in your keychain, never in PuggleDB’s files.")
                 }
-                Note(text: "The servers are reached from the SSH server, by the names and ports on the Server tab. The first time PuggleDB connects to an SSH server, it shows the server’s key to check, and remembers it.")
+                Note(text: "The servers are reached from the SSH server, by the names and ports on the \(hostTab) tab. The first time PuggleDB connects to an SSH server, it shows the server’s key to check, and remembers it.")
             } else {
                 Note(text: "Use an SSH tunnel to reach servers that are only open to a bastion or jump host.")
             }
@@ -719,15 +768,19 @@ struct ProxyForm: View {
             if settings != nil {
                 FormRow(label: "Proxy server:") {
                     TextField("proxy.example.com", text: proxy.host).textFieldStyle(.roundedBorder).frame(width: 240)
+                        .accessibilityLabel("Proxy server")
                     Text("Port:")
                     TextField(String(settings?.kind == .httpConnect ? Self.httpPort : Self.socksPort), value: proxy.port,
                               format: .number.grouping(.never)).textFieldStyle(.roundedBorder).frame(width: 60)
+                        .accessibilityLabel("Proxy server’s port")
                 }
                 FormRow(label: "User name:") {
                     TextField("If the proxy asks", text: proxy.username).textFieldStyle(.roundedBorder).frame(width: 240)
+                        .accessibilityLabel("Proxy user name")
                 }
                 FormRow(label: "Password:") {
                     SecureField("", text: $password).textFieldStyle(.roundedBorder).frame(width: 240)
+                        .accessibilityLabel("Proxy password")
                 }
                 Note(text: throughSSH
                      ? "The connection to the SSH server goes through the proxy."
@@ -756,6 +809,10 @@ struct ConnectionTestSheet: View {
     var accessory: AnyView?
     /// A kind's own name for a step, where the shared one doesn't fit it; nil keeps the shared name (`title(_:)`).
     var stepTitle: ((ConnectionTestStep.Kind) -> String?)?
+    /// The failed step leaves its sentence to the failure under the steps, so it's said once.
+    var saysFailureOnce = false
+    /// What to check, under a failure whose own sentence doesn't say.
+    var advice: String?
     @State private var showsDetails = true
 
     var body: some View {
@@ -782,7 +839,7 @@ struct ConnectionTestSheet: View {
                         HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(stepTitle?(step.kind) ?? Self.title(step.kind)).font(.db(12.5))
-                                if !step.detail.isEmpty {
+                                if !step.detail.isEmpty, !(saysFailureOnce && step.outcome == .failed && step.detail == failure) {
                                     Text(step.detail).font(.db(11)).foregroundStyle(Theme.textSecondary).textSelection(.enabled)
                                 }
                             }
@@ -809,6 +866,9 @@ struct ConnectionTestSheet: View {
             }
             if let failure {
                 Text(failure).font(.db(12)).foregroundStyle(Theme.danger).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if let advice {
+                    Text(advice).font(.db(12)).foregroundStyle(Theme.textSecondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
             }
             if let accessory {
                 accessory

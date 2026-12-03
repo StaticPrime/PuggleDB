@@ -110,6 +110,15 @@ struct MySQLCompletionTests {
         #expect(texts("CREATE PROCEDURE p(IN since DATE) BEGIN DECLARE total INT; SELECT si|").contains("since"))
     }
 
+    @Test("System variables are described for any server, and only Aurora’s own name Aurora: catches @@innodb_read_only called an Aurora reader in every MySQL console")
+    func systemVariableDetails() {
+        let items = completions("SELECT @@innodb_read|").completions.items
+        #expect(items.map(\.text) == ["@@innodb_read_only"] && items.first?.detail == "InnoDB takes no writes")
+        #expect(completions("SELECT @@innodb_read|", aurora: true).completions.items.first?.detail == "InnoDB takes no writes")
+        let named = MySQLVocabulary.systemVariables.filter { $0.detail.localizedCaseInsensitiveContains("aurora") }.map(\.name)
+        #expect(named.isEmpty, "\(named)")
+    }
+
     @Test("Nothing is offered inside a comment, a string or a number, or after a DELIMITER line’s delimiter: catches completions popping up in a string")
     func nowhere() {
         #expect(texts("SELECT 'or|'").isEmpty)

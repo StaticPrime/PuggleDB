@@ -4,9 +4,10 @@ import PuggleDBKit
 /// What MySQL adds to the shared transfers (Transfer area). Import…, Export…, Run SQL File…, Generate Scripts…, Copy
 /// Table and Paste Tables… are the shared sheets and commands, reaching MySQL through its dialect and its transfer
 /// choices (`RelationalTransferChoices.mySQL`): an import says whether its rows go in with LOAD DATA LOCAL INFILE or as
-/// INSERT statements and, when it ends, which ran (`MySQLImportSupport`); Run SQL File… runs through MySQL's restore
-/// and ends with its summary (`MySQLScriptFileRunner`); a paste says what a MySQL copy leaves out. Dump to SQL File…
-/// opens MySQL's own sheet (`MySQLDatabaseDumpSheet`). Each can be saved as a task, which the Tasks window runs and edits.
+/// INSERT statements (`MySQLTableImportSupport`) and, when it ends, which ran and why (its report's notes, which a task's
+/// run keeps too); Run SQL File… runs through MySQL's restore and ends with its summary (`MySQLScriptFileRunner`); a
+/// paste says what a MySQL copy leaves out. Dump to SQL File… opens MySQL's own sheet (`MySQLDatabaseDumpSheet`). Each can
+/// be saved as a task, which the Tasks window runs and edits.
 extension MySQLWindowController {
     /// Whether one of MySQL's own transfer commands can run now; nil for a command that isn't the area's. The area's
     /// commands are the shared ones, so none.
@@ -45,8 +46,17 @@ extension MySQLWindowController {
             }
             guard let session = connection.session else { return }
             Task {
-                let refs = (try? await place.items.objects(on: session)) ?? []
-                MySQLDatabaseDumpSheet.show(scope: refs.isEmpty ? .database(database) : .objects(refs), connection: connection, over: window)
+                do {
+                    let refs = try await place.items.objects(on: session)
+                    guard !refs.isEmpty else {
+                        tell("There’s nothing to dump.", "\(Self.describe(place.items)) has nothing in it. To dump all of \(database), select the database.", over: window)
+                        return
+                    }
+                    MySQLDatabaseDumpSheet.show(scope: .objects(refs), connection: connection, over: window)
+                } catch {
+                    if connection.noteFailure(error) { return }
+                    tell("The tables couldn’t be listed.", OpenConnection.message(error), over: window)
+                }
             }
         }
     }

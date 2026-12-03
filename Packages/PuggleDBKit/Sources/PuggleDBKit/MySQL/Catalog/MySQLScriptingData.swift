@@ -1,10 +1,11 @@
 import Foundation
 
-/// A table’s rows as multi-row INSERT statements, read as they’re written: binary, spatial and BIT values come from
-/// the server as hexadecimal or numbers (`HEX()`, `+ 0`), so they’re written exactly whatever the client’s own text
-/// for them is; text is quoted for the server’s `sql_mode`; generated columns are left out; invisible columns are
-/// named; rows come in primary key order when there is one. The INSERTs name the table without its database, so the
-/// script loads into the database it’s run in.
+/// A table’s rows as multi-row INSERT statements, read as they’re written: binary, spatial, vector and BIT values come
+/// from the server as hexadecimal or numbers (`HEX()`, `+ 0`), so they’re written exactly whatever the client’s own text
+/// for them is (a vector takes its own bytes back, but not text); FLOATs are read with every digit; text is quoted for the
+/// `sql_mode` the script sets before them, with backslash escapes, whatever the server’s own; generated columns are left out;
+/// invisible columns are named; rows come in primary key order when there is one. The INSERTs name the table without its
+/// database, so the script loads into the database it’s run in.
 enum MySQLScriptingData {
     typealias Text = MySQLCatalogText
 
@@ -23,22 +24,23 @@ enum MySQLScriptingData {
         case text
     }
 
-    /// Writes a table’s rows to `write`, an INSERT at a time.
-    static func write(_ table: RelationalObjectRef, rowsPerInsert: Int, server: MySQLServerInfo?, reader: MySQLCatalogReader, session: any RelationalSession,
-                      write: @escaping @Sendable (String) async throws -> Void) async throws {
-        let columns = try await reader.columnsWithFacts(of: table, session: session).filter { $0.facts.generation == nil }
+    /// Writes a table’s rows to `write`, an INSERT at a time. `session` reads them with the settings the script loads them in
+    /// (`MySQLScriptReading`).
+    static func write(_ table: RelationalObjectRef, columns: [(column: RelationalColumnInfo, facts: MySQLColumnFacts)], rowsPerInsert: Int,
+                      server: MySQLServerInfo?, session: any RelationalSession, write: @escaping @Sendable (String) async throws -> Void) async throws {
+        let columns = columns.filter { $0.facts.generation == nil }
         guard !columns.isEmpty else { return }
         let forms = columns.map { form(for: $0.column.type.category, dataType: $0.facts.dataType) }
         let key = columns.filter(\.column.isPrimaryKey).map { Text.quote($0.column.name) }
         let select = "SELECT " + zip(columns, forms).map { column, form in selectItem(column.column.name, form: form) }.joined(separator: ", ")
             + " FROM " + Text.qualified(table) + (key.isEmpty ? "" : " ORDER BY " + key.joined(separator: ", "))
         let head = "INSERT INTO \(Text.quote(table.name)) (" + columns.map { Text.quote($0.column.name) }.joined(separator: ", ") + ") VALUES\n"
-        let noBackslashEscapes = Text.noBackslashEscapes(server)
         let batch = MySQLInsertBatch(head: head, rowsPerInsert: max(rowsPerInsert, 1))
+        let options = RelationalExecuteOptions(exactNumbers: MySQLDialect(server: server).roundsNumbers(of: columns.map(\.column.type)))
         _ = try await session.withConnection(to: table.database) { connection in
-            try await connection.stream(select, parameters: [], batchSize: 500, columns: { _ in }) { rows in
+            try await connection.stream(select, parameters: [], options: options, batchSize: 500, columns: { _ in }) { rows in
                 for row in rows {
-                    let values = zip(row, forms).map { value, form in literal(value, form: form, noBackslashEscapes: noBackslashEscapes) }
+                    let values = zip(row, forms).map { value, form in literal(value, form: form) }
                     if let statement = batch.add("(" + values.joined(separator: ", ") + ")") { try await write(statement) }
                 }
             }
@@ -50,7 +52,7 @@ enum MySQLScriptingData {
     static func form(for category: RelationalValueCategory, dataType: String) -> Form {
         switch category {
         case .integer, .decimal, .floatingPoint: return .number
-        case .binary, .spatial: return .hex
+        case .binary, .spatial, .vector: return .hex
         case .bitString: return .bits
         default: return dataType == "year" ? .number : .text
         }
@@ -66,12 +68,12 @@ enum MySQLScriptingData {
     }
 
     /// A value as the INSERT writes it.
-    static func literal(_ value: String?, form: Form, noBackslashEscapes: Bool) -> String {
+    static func literal(_ value: String?, form: Form) -> String {
         guard let value else { return "NULL" }
         switch form {
         case .hex: return value.isEmpty ? "X''" : "0x" + value
-        case .number, .bits: return MySQLCatalogColumns.isNumber(value) ? value : Text.scriptLiteral(value, noBackslashEscapes: noBackslashEscapes)
-        case .text: return Text.scriptLiteral(value, noBackslashEscapes: noBackslashEscapes)
+        case .number, .bits: return MySQLCatalogColumns.isNumber(value) ? value : Text.scriptLiteral(value)
+        case .text: return Text.scriptLiteral(value)
         }
     }
 }

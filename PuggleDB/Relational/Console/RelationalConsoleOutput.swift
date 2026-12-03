@@ -33,8 +33,9 @@ struct RelationalConsoleMessage: Identifiable, Equatable {
 
 // MARK: - Results
 
-/// One result set of a run, as it streams in: "Batch 2 · Result 1", its columns, the rows kept so far, and the shared
-/// grid that shows them. The rows past the console's cap aren't kept unless the person asks for them all.
+/// One result set of a run, as it streams in: "Batch 2 · Result 1" ("Statement 2 · Result 1" in MySQL), its columns, the
+/// rows kept so far, and the shared grid that shows them. The rows past the console's cap aren't kept unless the person
+/// asks for them all.
 @Observable
 final class RelationalConsoleResult: Identifiable {
     let id = UUID()
@@ -61,9 +62,12 @@ final class RelationalConsoleResult: Identifiable {
     @ObservationIgnored let grid = RelationalResultsGridModel()
     /// The rows the grid was last given, so it's told only about rows that are new.
     @ObservationIgnored private var shownCount = -1
+    /// What the kind calls a batch: "batch", "statement".
+    private let unit: String
 
-    init(batch: Int, number: Int, batchText: String, columns: [RelationalColumn], dialect: (any RelationalDialect)?) {
+    init(batch: Int, number: Int, batchText: String, columns: [RelationalColumn], dialect: (any RelationalDialect)?, unit: String) {
         self.batch = batch
+        self.unit = unit
         self.number = number
         self.batchText = batchText
         self.columns = columns
@@ -74,7 +78,7 @@ final class RelationalConsoleResult: Identifiable {
         // The grid first gets the columns with rows (`showRows`), so it sizes them to what they hold.
     }
 
-    var title: String { "Batch \(batch) · Result \(number)" }
+    var title: String { "\(unit.capitalized) \(batch) · Result \(number)" }
 
     /// "47 rows", "10,000 of 25,310 rows" when they weren't all kept, "1,200 rows so far" while they stream.
     var rowsReadout: String {

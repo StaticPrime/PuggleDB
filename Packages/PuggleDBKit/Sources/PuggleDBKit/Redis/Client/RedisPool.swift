@@ -145,6 +145,9 @@ actor RedisPool {
     /// Connections lent and idle, for tests.
     var counts: (lent: Int, idle: Int) { (lent.count, idle.count) }
 
+    /// Whether one of its connections, lent or idle, is open.
+    var hasOpenConnection: Bool { lent.values.contains(where: \.isUsable) || idle.contains { $0.connection.isUsable } }
+
     // MARK: Waiting
 
     /// Waits for a connection someone gives back (returned), or for room to open one (nil).

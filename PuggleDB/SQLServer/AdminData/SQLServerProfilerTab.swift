@@ -242,9 +242,10 @@ final class SQLServerProfilerTabModel: RelationalTabModel {
     /// The events as CSV, with a first row naming the columns; times in UTC, as ISO 8601.
     static func csv(_ events: [SQLServerProfilerEvent]) -> String {
         func field(_ text: String?) -> String {
-            let value = text ?? ""
-            guard value.contains(where: { $0 == "," || $0 == "\"" || $0.isNewline }) else { return value }
-            return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            // Scalar by scalar, as it’s read back: a mark joined to a quote doesn’t keep it from ending the field.
+            let scalars = (text ?? "").unicodeScalars
+            guard scalars.contains(where: { $0 == "," || $0 == "\"" || Character($0).isNewline }) else { return String(scalars) }
+            return "\"" + scalars.map { $0 == "\"" ? "\"\"" : String($0) }.joined() + "\""
         }
         let header = "Time,Event,Text,Application,Login,Host,Session,Database,Duration (ms),CPU (ms),Reads,Writes,Rows,Result"
         let format = ISO8601DateFormatter()

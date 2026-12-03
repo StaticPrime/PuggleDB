@@ -86,6 +86,9 @@ public struct RelationalImportJob: Sendable {
     public var method: RelationalImportMethod
     /// Empties the table first, in the import’s transaction.
     public var truncatesFirst: Bool
+    /// The tables emptied with it, its own among them, in the order they can be: in an import of several files, those
+    /// whose rows refer to one another (`emptiedTogether`). Empty for its own table alone.
+    var emptiesTogether: [RelationalObjectRef] = []
     /// Rows sent at a time: in one INSERT statement (at most 1,000, and about 4 MB), or in one bulk load.
     public var batchSize: Int
 
@@ -118,8 +121,12 @@ public struct RelationalImportJob: Sendable {
     /// widening a column commits the rows before it, and those stay).
     public func run(session: any RelationalSession, stop: TransferStopSignal = TransferStopSignal(),
                     progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }) async throws -> TransferReport {
-        var runner = RelationalImportRunner(job: self, session: session, stop: stop, progress: progress, chunkSize: ChunkSize.standard)
-        return try await runner.run()
+        let run = {
+            var runner = RelationalImportRunner(job: self, session: session, stop: stop, progress: progress, chunkSize: ChunkSize.standard)
+            return try await runner.run()
+        }
+        guard let kind = session.dialect as? any RelationalKindImporting else { return try await run() }
+        return try await kind.importing(self, session: session, run: run)
     }
 }
 

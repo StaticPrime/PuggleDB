@@ -456,7 +456,7 @@ public enum SQLServerBackupFileName {
             "{hour}": pad(parts.hour, 2), "{minute}": pad(parts.minute, 2), "{second}": pad(parts.second, 2),
             "{date}": pad(parts.year, 4) + "-" + pad(parts.month, 2) + "-" + pad(parts.day, 2),
             "{time}": pad(parts.hour, 2) + "-" + pad(parts.minute, 2) + "-" + pad(parts.second, 2),
-            "{server}": serverName.replacingOccurrences(of: "\\", with: "_"), "{extension}": kind == .log ? "trn" : "bak",
+            "{server}": ScalarText.replacing("\\", with: "_", in: serverName), "{extension}": kind == .log ? "trn" : "bak",
         ]
         var name = template.isEmpty ? "{database}_{kind}_{date}_{time}.{extension}" : template
         for (token, value) in values {
@@ -471,7 +471,7 @@ public enum SQLServerBackupFileName {
     public static func problem(_ template: String) -> String? {
         let trimmed = template.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty { return "Enter a file name, such as {database}_{kind}_{date}_{time}.bak." }
-        if trimmed.contains("/") || trimmed.contains("\\") { return "The file name can’t hold a folder: choose the folder separately." }
+        if ScalarText.contains("/", in: trimmed) || ScalarText.contains("\\", in: trimmed) { return "The file name can’t hold a folder: choose the folder separately." }
         return nil
     }
 }

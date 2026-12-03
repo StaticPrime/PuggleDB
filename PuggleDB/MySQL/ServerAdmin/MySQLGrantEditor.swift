@@ -7,8 +7,9 @@ import SwiftUI
 /// tables, columns, procedures and functions), each level's privileges ticked in a grid with its grant option, the
 /// server level's dynamic privileges each with its own; levels added (a database chosen from the list is matched
 /// exactly, `_` and `%` escaped unless partial revokes are on) and removed; and the GRANT and REVOKE statements that
-/// take the server from what it has to what's ticked, shown before they run. Privileges Amazon Aurora's master user
-/// can't grant are named and block Apply.
+/// take the server from what it has to what's ticked, shown before they run. The account's partial revokes show at the
+/// levels they're about, and a change that would drop one warns of it. Privileges Amazon Aurora's master user can't grant
+/// are named and block Apply.
 @MainActor
 @Observable
 final class MySQLGrantEditorState {
@@ -43,9 +44,13 @@ final class MySQLGrantEditorState {
     let grantee: MySQLAccountName
     let isRole: Bool
     let connection: RelationalOpenConnection
-    let original: [MySQLGrant]
+    /// What the account has, as the server last said.
+    private(set) var original: [MySQLGrant]
     let dynamicPrivileges: [MySQLDynamicPrivilege]
+    /// Whether the server's `partial_revokes` is on.
     let partialRevokes: Bool
+    /// The account's own partial revokes; nil when they couldn't be read.
+    private(set) var revoked: [MySQLPartialRevoke]?
     var levels: [Level]
     var selection: MySQLPrivilegeLevel?
     let runner = MySQLServerChangeRunner()
@@ -59,37 +64,46 @@ final class MySQLGrantEditorState {
     private(set) var nameChoices: [String] = []
     private(set) var columnChoices: [String] = []
     @ObservationIgnored var onDone: (() -> Void)?
+    /// After a change the server took part of, before refusing the rest.
+    @ObservationIgnored var onPartlyApplied: (() -> Void)?
     @ObservationIgnored var close: () -> Void = {}
     @ObservationIgnored weak var window: NSWindow?
 
+    /// `database` is the one selected in the window, where the Add row starts when `focus` is on none.
     init(grantee: MySQLAccountName, isRole: Bool, connection: RelationalOpenConnection, original: [MySQLGrant], dynamicPrivileges: [MySQLDynamicPrivilege],
-         partialRevokes: Bool, focus: MySQLPrivilegeLevel?) {
+         partialRevokes: Bool, revoked: [MySQLPartialRevoke]?, focus: MySQLPrivilegeLevel?, database: String? = nil) {
         self.grantee = grantee
         self.isRole = isRole
         self.connection = connection
         self.original = original
         self.dynamicPrivileges = dynamicPrivileges
         self.partialRevokes = partialRevokes
+        self.revoked = revoked
         var levels = Self.levels(from: original)
         if !levels.contains(where: { $0.level == .global }) { levels.insert(Level(level: .global), at: 0) }
         if let focus, !levels.contains(where: { $0.level == focus }) { levels.append(Level(level: focus)) }
         self.levels = Self.sorted(levels)
         selection = focus ?? .global
-        newDatabase = Self.databaseChoices(of: connection).first ?? ""
+        let choices = Self.databaseChoices(of: connection)
+        newDatabase = [focus?.database, database].compactMap { $0 }.first(where: choices.contains) ?? choices.first ?? ""
     }
 
     /// Reads what the account has, then shows its sheet; a read that fails says so in an alert.
     static func open(for grantee: MySQLAccountName, isRole: Bool, focus: MySQLPrivilegeLevel?, connection: RelationalOpenConnection, over window: NSWindow?,
-                     done: @escaping () -> Void) {
+                     partlyApplied: @escaping () -> Void, done: @escaping () -> Void) {
         guard let session = connection.mySQLSession else { return }
         Task {
             do {
                 let grants = try await MySQLAccounts.grants(for: grantee, session: session)
                 let dynamic = (try? await MySQLAccounts.dynamicPrivileges(session: session)) ?? []
                 let settings = try? await MySQLAccounts.settings(session: session)
+                let revoked = try? await MySQLAccounts.partialRevokes(for: grantee, session: session)
+                let controller = window?.windowController as? MySQLWindowController
                 let state = MySQLGrantEditorState(grantee: grantee, isRole: isRole, connection: connection, original: grants, dynamicPrivileges: dynamic,
-                                                  partialRevokes: settings?.partialRevokes ?? false, focus: focus)
+                                                  partialRevokes: settings?.partialRevokes ?? false, revoked: revoked, focus: focus,
+                                                  database: controller?.adminConnection === connection ? controller?.adminDatabase : nil)
                 state.onDone = done
+                state.onPartlyApplied = partlyApplied
                 state.present(over: window)
             } catch {
                 if error is CancellationError { return }
@@ -146,7 +160,26 @@ final class MySQLGrantEditorState {
 
     var change: MySQLServerAdminChange {
         guard let server = connection.mySQLServerInfo else { return MySQLServerAdminChange() }
-        return MySQLAccounts.grantChanges(for: grantee, from: original, to: newGrants, server: server)
+        return MySQLAccounts.grantChanges(for: grantee, from: original, to: newGrants, server: server, partialRevokes: revoked ?? [])
+    }
+
+    /// What a level's grid says of the account's partial revokes: all of them at the server's level (or that they couldn't
+    /// be read, where the server has them on), its own at a database's; nil when there are none.
+    func partialRevokeNote(for level: MySQLPrivilegeLevel) -> String? {
+        switch level {
+        case .global:
+            guard let revoked else {
+                return partialRevokes ? "The account’s partial revokes couldn’t be read (that needs SELECT on mysql.user), so PuggleDB can’t warn of "
+                    + "those a change drops." : nil
+            }
+            return revoked.isEmpty ? nil : "Partial revokes: \(MySQLPartialRevoke.words(revoked))."
+        case .database(let name):
+            guard let revoke = revoked?.first(where: { $0.database == name }) else { return nil }
+            return "A partial revoke: the account has \(MySQLServerText.list(revoke.privileges)) on the whole server, but not here. Granting "
+                + (revoke.privileges.count == 1 ? "it here ends it." : "one of them here ends its part of it.")
+        case .table, .column, .procedure, .function:
+            return nil
+        }
     }
 
     var problems: [String] {
@@ -187,8 +220,10 @@ final class MySQLGrantEditorState {
 
     // MARK: Adding a level
 
+    /// The databases privileges can be given on, the server's own last (nothing is granted on information_schema).
     static func databaseChoices(of connection: RelationalOpenConnection) -> [String] {
-        (connection.databases ?? []).map(\.name).filter { $0.lowercased() != "information_schema" }
+        let databases = (connection.databases ?? []).filter { $0.name.lowercased() != "information_schema" }
+        return (databases.filter { !$0.isSystem } + databases.filter(\.isSystem)).map(\.name)
     }
 
     /// The level the Add row describes, or nil while it's missing something.
@@ -252,11 +287,49 @@ final class MySQLGrantEditorState {
 
     func apply() async -> Bool {
         guard canApply else { return false }
+        let change = change
+        // What's said after it is about this try, not one before.
+        runner.problem = nil
         guard await runner.run(change, on: connection, area: .accounts, risk: .edit, title: "Change \(grantee)’s privileges?", action: "Apply",
-                               window: window) else { return false }
+                               window: window) else {
+            if change.statements.count > 1 { await goOn() }
+            return false
+        }
         close()
         onDone?()
         return true
+    }
+
+    /// After a change that failed or was stopped part way: reads what the account has now, so that the sheet applies only
+    /// what's left.
+    private func goOn() async {
+        guard runner.problem != nil, let session = connection.mySQLSession,
+              let grants = try? await MySQLAccounts.grants(for: grantee, session: session) else { return }
+        follow(grants)
+        if let revoked = try? await MySQLAccounts.partialRevokes(for: grantee, session: session) { self.revoked = revoked }
+        onPartlyApplied?()
+    }
+
+    /// Goes by what the account has now: what wasn't changed in the grid follows it, so that the changes from here undo
+    /// nothing that changed meanwhile.
+    private func follow(_ grants: [MySQLGrant]) {
+        let before = Self.levels(from: original), now = Self.levels(from: grants)
+        for id in Set((before + now).map(\.level)) {
+            let old = before.first { $0.level == id } ?? Level(level: id), new = now.first { $0.level == id } ?? Level(level: id)
+            var mine = levels.first { $0.level == id } ?? Level(level: id)
+            mine.privileges = mine.privileges.union(new.privileges.subtracting(old.privileges)).subtracting(old.privileges.subtracting(new.privileges))
+            if mine.withGrantOption == old.withGrantOption { mine.withGrantOption = new.withGrantOption }
+            for privilege in Set(old.dynamic.keys).union(new.dynamic.keys) where mine.dynamic[privilege] == old.dynamic[privilege] {
+                mine.dynamic[privilege] = new.dynamic[privilege]
+            }
+            if let index = levels.firstIndex(where: { $0.level == id }) {
+                levels[index] = mine
+            } else if !mine.isEmpty {
+                levels.append(mine)
+            }
+        }
+        levels = Self.sorted(levels)
+        original = grants
     }
 
     func present(over window: NSWindow?) {
@@ -348,7 +421,7 @@ struct MySQLGrantEditorSheet: View {
             }
             .labelsHidden()
             if state.newKind == .database && state.newIsPattern {
-                TextField("Pattern", text: $state.newPattern, prompt: Text("app\\_%")).font(.code(11.5))
+                TextField("Pattern", text: $state.newPattern, prompt: Text("app\\_%")).font(.code(11.5)).accessibilityLabel("Pattern")
             } else {
                 Picker("Database", selection: $state.newDatabase) {
                     ForEach(MySQLGrantEditorState.databaseChoices(of: state.connection), id: \.self) { name in Text(name).tag(name) }
@@ -393,6 +466,10 @@ struct MySQLGrantEditorSheet: View {
                     }
                     .controlSize(.small)
                 }
+                if let note = state.partialRevokeNote(for: level.level) {
+                    Label(note, systemImage: "minus.circle").font(.db(11.5)).foregroundStyle(Theme.textSecondary)
+                        .lineLimit(4).help(note)
+                }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8, alignment: .leading)], alignment: .leading, spacing: 5) {
@@ -423,6 +500,7 @@ struct MySQLGrantEditorSheet: View {
                                         state.levels[index].dynamic[privilege] = on
                                     }))
                                     .disabled(state.levels[index].dynamic[privilege] == nil)
+                                    .accessibilityLabel("Can grant \(privilege)")
                                 }
                             }
                         }

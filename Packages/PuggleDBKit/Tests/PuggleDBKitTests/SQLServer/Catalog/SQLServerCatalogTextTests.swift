@@ -70,6 +70,29 @@ struct SQLServerCatalogTextTests {
         #expect(SQLServerCatalogTypes.columnType(clr) == (RelationalColumnType(name: "geo.Point", category: .other), "geo.Point"))
     }
 
+    @Test("A column of a user’s CLR type has the type’s name as T-SQL reads it back, and copies, changes and scripts of its table write it so: catches a type’s name that runs as SQL")
+    func craftedTypes() {
+        for name in ["x) ; DROP TABLE prod --", "Point 3D", "a.b", "order"] + SQLServerJoinedMarks.texts(with: "]") {
+            let bracketed = SQLServerJoinedMarks.written(name, open: "[", close: "]")
+            let row = SQLServerCatalogRow(["type_name": name, "system_type_name": name, "type_is_assembly": "1", "type_is_user_defined": "1", "type_schema": "geo"])
+            let (type, userType) = SQLServerCatalogTypes.columnType(row)
+            #expect(SQLServerJoinedMarks.scalars(type.name) == SQLServerJoinedMarks.scalars("geo." + bracketed))
+            let column = RelationalColumnInfo(name: "place", position: 1, type: type)
+            let object = RelationalObject(ref: RelationalObjectRef(database: "shop", schema: "dbo", name: "t"), kind: .table)
+            let details = RelationalTableDetails(object: object, columns: [column])
+            let copied = RelationalTableDefinition(details: details, targetName: "t", maxLength: 128).columns
+            #expect(SQLServerJoinedMarks.scalars(SyntaxTesting.dialect.createTable(object.ref, columns: copied, comment: "").first)
+                == SQLServerJoinedMarks.scalars("CREATE TABLE [dbo].[t] (\n    [place] geo." + bracketed + " NULL\n);"))
+            var changed = copied[0]
+            changed.isNullable = false
+            let plan = SQLServerTableChangePlanner.plan([.alterColumn(name: "place", draft: changed)], for: details)
+            #expect(plan.statements.contains { SQLServerJoinedMarks.scalars($0) == SQLServerJoinedMarks.scalars("ALTER TABLE [dbo].[t] ALTER COLUMN [place] geo." + bracketed + " NOT NULL;") },
+                    "\(plan.statements)")
+            let line = SQLServerCatalogReader.columnLine(column, facts: SQLServerColumnFacts(name: "place", userType: userType), in: SQLServerTableDetails(details: details))
+            #expect(SQLServerJoinedMarks.scalars(line) == SQLServerJoinedMarks.scalars("[place] [geo]." + bracketed + " NULL"))
+        }
+    }
+
     // MARK: Quoting and patterns
 
     @Test("Names are bracketed with closing brackets doubled, and literals double their quotes: catches a name that ends the quoting early")
@@ -154,5 +177,66 @@ struct SQLServerCatalogTextTests {
     func boundDefaults() {
         #expect(SQLServerCatalogReader.boundValue("CREATE DEFAULT dbo.zero AS 0") == "0")
         #expect(SQLServerCatalogReader.boundValue("CREATE DEFAULT [dbo].[unknown]\nAS N'?' ;") == "N'?'")
+    }
+
+    // MARK: Joined marks
+
+    @Test("Wildcards in a search match themselves whatever they’re joined to: catches a search that matches everything")
+    func joinedPatterns() {
+        let (accent, sign) = (SQLServerJoinedMarks.accent, SQLServerJoinedMarks.sign)
+        for mark in ["%", "_", "[", "\\"] {
+            for text in ["x" + mark + accent, sign + mark + "x"] {
+                let escaped = text.unicodeScalars.map { String($0) == mark ? "\\" + mark : String($0) }.joined()
+                #expect(SQLServerJoinedMarks.scalars(SQLServerCatalogText.likeEscaped(text)) == SQLServerJoinedMarks.scalars(escaped))
+                if mark != "%" {
+                    #expect(SQLServerJoinedMarks.scalars(SQLServerCatalogText.searchPattern(text)) == SQLServerJoinedMarks.scalars("%" + escaped + "%"))
+                }
+            }
+        }
+        // `*` and `%` still stand for any run, and a search ending in one needs no other.
+        #expect(SQLServerJoinedMarks.scalars(SQLServerCatalogText.searchPattern("a*" + accent)) == SQLServerJoinedMarks.scalars("%a%" + accent + "%"))
+        #expect(SQLServerCatalogText.searchPattern("a*") == "%a%" && SQLServerCatalogText.searchPattern("a%") == "%a%" && SQLServerCatalogText.searchPattern("") == "%")
+        #expect(SQLServerJoinedMarks.scalars(SQLServerCatalogText.searchPattern("a" + sign)) == SQLServerJoinedMarks.scalars("%a" + sign + "%"))
+    }
+
+    @Test("A user’s type is in brackets whatever joins the dot after its schema, and a mask’s text stays in its string: catches a type’s name that runs as SQL in its table’s script")
+    func joinedDefinitions() {
+        let (accent, sign) = (SQLServerJoinedMarks.accent, SQLServerJoinedMarks.sign)
+        #expect(SQLServerJoinedMarks.scalars(SQLServerCatalogReader.quoteTypeName("dbo." + accent + "x; DROP TABLE t --"))
+            == SQLServerJoinedMarks.scalars("[dbo].[" + accent + "x; DROP TABLE t --]"))
+        #expect(SQLServerJoinedMarks.scalars(SQLServerCatalogReader.quoteTypeName("a" + sign + ".Phone")) == SQLServerJoinedMarks.scalars("[a" + sign + "].[Phone]"))
+        #expect(SQLServerCatalogReader.quoteTypeName("dbo.Phone") == "[dbo].[Phone]" && SQLServerCatalogReader.quoteTypeName("sysname") == "sysname")
+        let column = RelationalColumnInfo(name: "phone", position: 1, type: RelationalColumnType(name: "nvarchar(20)", category: .text))
+        let mask = "partial(1,\"x'" + accent + "\",0)"
+        let object = RelationalObject(ref: RelationalObjectRef(database: "shop", schema: "dbo", name: "t"), kind: .table)
+        let table = SQLServerTableDetails(details: RelationalTableDetails(object: object, columns: [column]))
+        let line = SQLServerCatalogReader.columnLine(column, facts: SQLServerColumnFacts(name: "phone", maskingFunction: mask), in: table)
+        let doubled = "partial(1,\"x''" + accent + "\",0)"
+        #expect(SQLServerJoinedMarks.scalars(line) == SQLServerJoinedMarks.scalars("[phone] nvarchar(20) MASKED WITH (FUNCTION = '" + doubled + "') NULL"))
+        let index = SQLServerTableDetailsReader.definition(
+            of: SQLServerIndexFacts(name: "i", type: 8, vectorIndexType: "a'" + accent, distanceMetric: "b'" + accent), name: "i", keys: [RelationalIndexKey(column: "v")],
+            included: [], predicate: nil, isUnique: false, constraint: nil, partitionColumn: nil, table: object.ref, isMemoryOptimized: false)
+        #expect(SQLServerJoinedMarks.scalars(index)
+            == SQLServerJoinedMarks.scalars("CREATE VECTOR INDEX [i] ON [dbo].[t] ([v]) WITH (METRIC = 'b''" + accent + "', TYPE = 'a''" + accent + "')"))
+    }
+
+    @Test("A module’s name and its parameters’ defaults are found where the server reads them, whatever joins their marks: catches a renamed module’s text rewritten at the wrong place")
+    func joinedHeaders() throws {
+        let (accent, sign) = (SQLServerJoinedMarks.accent, SQLServerJoinedMarks.sign)
+        let ref = RelationalObjectRef(database: "shop", schema: "dbo", name: "usp_new")
+        for name in SQLServerJoinedMarks.texts(with: "]") {
+            let quoted = SQLServerJoinedMarks.written(name, open: "[", close: "]")
+            let text = "/* x" + sign + "*/ --" + accent + "\nCREATE PROCEDURE dbo." + quoted + " @a int = 1 AS SELECT 1"
+            let header = try #require(SQLServerModuleHeader(text))
+            #expect(SQLServerJoinedMarks.scalars(header.nameParts.last) == SQLServerJoinedMarks.scalars(name) && header.defaults == ["@a": "1"])
+            #expect(SQLServerJoinedMarks.scalars(SQLServerModuleHeader.definition(text, renamedTo: ref))
+                == SQLServerJoinedMarks.scalars("/* x" + sign + "*/ --" + accent + "\nCREATE PROCEDURE [dbo].[usp_new] @a int = 1 AS SELECT 1"))
+        }
+        for value in SQLServerJoinedMarks.texts(with: "'") {
+            let literal = SQLServerJoinedMarks.written(value, open: "N'", close: "'")
+            let header = try #require(SQLServerModuleHeader("CREATE PROCEDURE dbo.p @a nvarchar(20) = " + literal + ", @b int = 2 AS SELECT 1"))
+            #expect(SQLServerJoinedMarks.scalars(header.defaults["@a"]) == SQLServerJoinedMarks.scalars(literal) && header.defaults["@b"] == "2", "\(SQLServerJoinedMarks.scalars(value) ?? [])")
+        }
+        #expect(SQLServerModuleHeader("CREATE VIEW dbo.cafe" + accent + "_données AS SELECT 1 AS a")?.nameParts.last == "cafe" + accent + "_données")
     }
 }

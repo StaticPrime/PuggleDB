@@ -40,10 +40,11 @@ struct RelationalScriptPreset: Identifiable, Hashable {
 
         var id: Self { self }
 
-        var name: String {
+        /// What it's called: where objects aren't in schemas (MySQL, whose schemas are its databases), by the definitions it scripts.
+        func name(usesSchemas: Bool) -> String {
             switch self {
-            case .schemaOnly: "Schema Only"
-            case .schemaAndData: "Schema and Data"
+            case .schemaOnly: usesSchemas ? "Schema Only" : "Definitions Only"
+            case .schemaAndData: usesSchemas ? "Schema and Data" : "Definitions and Data"
             case .dataOnly: "Data Only"
             case .rerunnable: "Re-runnable"
             }
@@ -227,7 +228,10 @@ final class RelationalGenerateScriptsState {
     var builtInPreset: RelationalScriptPreset.BuiltIn { RelationalScriptPreset.BuiltIn(options: options) }
 
     /// The preset's name the options go by: the person's preset they are, else PuggleDB's they match.
-    var presetName: String { savedPreset?.name ?? builtInPreset.name }
+    var presetName: String { savedPreset?.name ?? builtInPreset.name(usesSchemas: usesSchemas) }
+
+    /// Whether the kind keeps objects in schemas.
+    var usesSchemas: Bool { session.dialect.capabilities.contains(.schemas) }
 
     /// The groups the list has, in order.
     var groups: [Group] {
@@ -815,7 +819,7 @@ private struct RelationalGenerateScriptsView: View {
                 HStack(spacing: 8) {
                     Text("Preset").foregroundStyle(Theme.textSecondary)
                     Menu(state.presetName) {
-                        ForEach(RelationalScriptPreset.BuiltIn.allCases) { preset in Button(preset.name) { state.apply(preset) } }
+                        ForEach(RelationalScriptPreset.BuiltIn.allCases) { preset in Button(preset.name(usesSchemas: state.usesSchemas)) { state.apply(preset) } }
                         if !state.savedPresets.isEmpty {
                             Divider()
                             ForEach(state.savedPresets) { preset in Button(preset.name) { state.apply(preset) } }
@@ -995,7 +999,7 @@ private struct RelationalGenerateScriptsView: View {
                 Button("Save as Task…") { state.saveAsTask() }
                     .disabled(!state.canSaveAsTask)
                     .help(state.canSaveAsTask ? "Save these scripts to write again from Tasks, now or on a schedule"
-                          : "A task writes one file for a whole database, for schemas, or for tables and views")
+                          : "A task writes one file for a whole database, \(state.usesSchemas ? "for schemas, or" : "or") for tables and views")
                 Button("Back") { state.back() }
                 Button("Cancel") { state.closer.close() }.keyboardShortcut(.cancelAction)
                 Button(state.destination == .file || state.destination == .filePerObject ? "Generate…" : "Generate") { state.generate() }

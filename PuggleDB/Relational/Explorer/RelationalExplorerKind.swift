@@ -5,9 +5,9 @@ import SwiftUI
 // MARK: What a kind adds to the explorer
 
 /// What a kind's window adds to the shared explorer: its own items in the explorer's context menus (commands only its
-/// window answers, for the nodes only its tree has), and its own sections in the inspector's Details pane. SQL Server's
-/// window has it (`SQLServer/Explorer/`). The shared explorer asks for it with `windowController as? any
-/// RelationalExplorerKindSupport`.
+/// window answers, for the nodes only its tree has), and its own properties and sections in the inspector's Details
+/// pane. SQL Server's window has it (`SQLServer/Explorer/`), and MySQL's (`MySQL/Explorer/`). The shared explorer asks
+/// for it with `windowController as? any RelationalExplorerKindSupport`.
 @MainActor
 protocol RelationalExplorerKindSupport: AnyObject {
     /// Adds the kind's items for what a context menu is for (the row clicked, or the rows selected) to the menu, each in
@@ -21,9 +21,24 @@ protocol RelationalExplorerKindSupport: AnyObject {
     /// shared Description section stays out.
     var explorerEditsDescriptions: Bool { get }
 
+    /// The rows of the Details pane's Properties section for a selection, in the kind's own words and order, in place of
+    /// the shared ones; nil for the shared ones. Nil unless the kind says otherwise.
+    func explorerProperties(for selection: RelationalTreeSelection, connection: RelationalOpenConnection) -> [(String, String)]?
+
+    /// Reads what the kind's rows and sections show for a selection, as it's selected and again after a change. For a
+    /// node in a table or view it may return the details it read with them, which the pane then doesn't read again; nil
+    /// has the pane read the dialect's catalog's. Reads nothing unless the kind says otherwise.
+    func readExplorerDetails(for selection: RelationalTreeSelection, connection: RelationalOpenConnection) async throws -> RelationalTableDetails?
+
     /// Opens a node the kind opens with a tool of its own (double-click or Return: one of Query Store's reports, the
     /// job activity list, a log); true when it did.
     func openExplorerNode(_ node: RelationalExplorerNode, connection: RelationalOpenConnection) -> Bool
+}
+
+extension RelationalExplorerKindSupport {
+    func explorerProperties(for selection: RelationalTreeSelection, connection: RelationalOpenConnection) -> [(String, String)]? { nil }
+
+    func readExplorerDetails(for selection: RelationalTreeSelection, connection: RelationalOpenConnection) async throws -> RelationalTableDetails? { nil }
 }
 
 /// What a kind's dialect plans itself for the explorer, reading what it needs from the server: renames that keep stored
@@ -70,19 +85,31 @@ nonisolated struct RelationalExplorerChangeFailure: LocalizedError, Sendable {
     let count: Int
     /// The statements ran in one transaction, so none of them was applied.
     let wasTogether: Bool
+    /// The error the statement threw, when it's known.
+    let cause: (any Error)?
 
     init(_ error: any Error, statement: Int, of count: Int, together: Bool) {
-        self.init(message: (error as? any LocalizedError)?.errorDescription ?? error.localizedDescription, statement: statement, of: count, together: together)
+        self.init(message: (error as? any LocalizedError)?.errorDescription ?? error.localizedDescription, statement: statement, of: count, together: together,
+                  cause: error)
     }
 
-    init(message: String, statement: Int, of count: Int, together: Bool) {
+    init(message: String, statement: Int, of count: Int, together: Bool, cause: (any Error)? = nil) {
         self.message = message
         self.statement = statement
         self.count = count
         wasTogether = together
+        self.cause = cause
+    }
+
+    /// The failure with the kind's advice, when a lock kept its statement from running.
+    func advised(by syntax: any RelationalSyntax) -> Self {
+        Self(message: RelationalChange.advised(message, cause, by: syntax), statement: statement, of: count, together: wasTogether, cause: cause)
     }
 
     var errorDescription: String? {
+        if cause is CancellationError {
+            return RelationalChange.Failure.stopped(at: statement + 1, of: count, applied: statement, rolledBack: wasTogether)
+        }
         guard count > 1 else { return message }
         let number = statement + 1
         if wasTogether { return "Statement \(number) of \(count) failed, so none of them was applied. " + message }
@@ -247,6 +274,7 @@ final class RelationalExplorerChangeRunner: RelationalChangeRunning {
     var isProduction: Bool { connection.isProduction }
     var isConnected: Bool { connection.session != nil }
     var changeSyntax: any RelationalSyntax { syntax }
+    var stopsChanges: Bool { syntax is any RelationalChangeLocking }
 
     /// Runs the change the kind's way when its dialect has one (`RelationalExplorerPlanning.explorerRun`), else as
     /// `RelationalChange.run` does; a failure says what was applied before it.
@@ -258,6 +286,8 @@ final class RelationalExplorerChangeRunner: RelationalChangeRunning {
             } else {
                 try await change.run(on: session)
             }
+        } catch let failure as RelationalExplorerChangeFailure {
+            throw failure.advised(by: syntax)
         } catch let failure as RelationalChange.Failure {
             throw RelationalExplorerChangeFailure(message: failure.message, statement: (failure.statement ?? 1) - 1, of: failure.count,
                                                   together: change.mode == .together)

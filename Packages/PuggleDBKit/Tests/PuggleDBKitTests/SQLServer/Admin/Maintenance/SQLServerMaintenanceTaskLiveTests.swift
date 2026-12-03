@@ -4,7 +4,7 @@ import Testing
 
 /// The maintenance task against a real server, through the task runner: a scratch database checked, its indexes
 /// maintained and its statistics updated.
-@Suite("Live: SQL Server maintenance task", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server maintenance task", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerMaintenanceTaskLiveTests {
     @Test("A maintenance run checks a scratch database, maintains every index above the thresholds and updates statistics with a full scan: catches a task that fails on a real server")
     func maintenanceRun() async throws {

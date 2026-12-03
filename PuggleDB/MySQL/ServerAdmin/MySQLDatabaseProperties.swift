@@ -29,8 +29,7 @@ final class MySQLDatabasePropertiesModel: MySQLServerTool, RelationalDatabaseTab
     private(set) var characterSets: [(name: String, collation: String, description: String)] = []
     /// Each collation's name and character set.
     private(set) var collations: [(name: String, characterSet: String)] = []
-    private(set) var isLoading = false
-    private(set) var problem: String?
+    let reading = MySQLServerReading()
     var notice: (text: String, isError: Bool)?
     var characterSet = ""
     var collation = ""
@@ -56,13 +55,13 @@ final class MySQLDatabasePropertiesModel: MySQLServerTool, RelationalDatabaseTab
     /// Whether the server has READ ONLY for databases (MySQL 8.0.22 and later).
     var offersReadOnly: Bool { server?.isAtLeast(8, 0, 22) ?? false }
 
-    func load() async {
-        guard let session else {
-            problem = mySQLServerNotConnected
-            return
-        }
-        isLoading = true
-        defer { isLoading = false }
+    var isLoading: Bool { reading.isReading }
+    var problem: String? { reading.problem }
+
+    /// Reads the database's facts, and the first time the server's character sets and collations; whether it did. What was
+    /// chosen but not applied stays chosen.
+    @discardableResult
+    func load() async -> Bool {
         let options = offersReadOnly
             ? "(SELECT e.OPTIONS FROM information_schema.SCHEMATA_EXTENSIONS e WHERE e.SCHEMA_NAME = s.SCHEMA_NAME)" : "NULL"
         let sql = """
@@ -73,12 +72,9 @@ final class MySQLDatabasePropertiesModel: MySQLServerTool, RelationalDatabaseTab
             (SELECT COALESCE(SUM(t.DATA_LENGTH + t.INDEX_LENGTH), 0) FROM information_schema.TABLES t WHERE t.TABLE_SCHEMA = s.SCHEMA_NAME)
             FROM information_schema.SCHEMATA s WHERE s.SCHEMA_NAME = ?
             """
-        do {
+        guard let read = await reading.read(on: connection, { session in
             let rows = try await session.execute(sql, parameters: [RelationalParameter(value: database)], in: "").last(where: \.hasResultSet)?.rows ?? []
-            guard let row = rows.first else {
-                problem = "The server has no database called \(database) now."
-                return
-            }
+            guard let row = rows.first else { throw DatabaseError.configuration(message: "The server has no database called \(database) now.") }
             func text(_ index: Int) -> String { index < row.count ? row[index] ?? "" : "" }
             let read = Facts(characterSet: text(0), collation: text(1), encryption: row.count > 2 ? row[2] : nil,
                              isReadOnly: text(3).uppercased().contains("READ ONLY=1"), tables: Int(text(4)) ?? 0, views: Int(text(5)) ?? 0,
@@ -86,21 +82,21 @@ final class MySQLDatabasePropertiesModel: MySQLServerTool, RelationalDatabaseTab
             if characterSets.isEmpty {
                 let sets = try await session.execute("SELECT CHARACTER_SET_NAME, DEFAULT_COLLATE_NAME, DESCRIPTION FROM information_schema.CHARACTER_SETS ORDER BY 1",
                                                      in: "").last(where: \.hasResultSet)?.rows ?? []
-                characterSets = sets.map { (name: $0[0] ?? "", collation: $0.count > 1 ? $0[1] ?? "" : "", description: $0.count > 2 ? $0[2] ?? "" : "") }
                 let all = try await session.execute("SELECT COLLATION_NAME, CHARACTER_SET_NAME FROM information_schema.COLLATIONS ORDER BY 1",
                                                     in: "").last(where: \.hasResultSet)?.rows ?? []
+                characterSets = sets.map { (name: $0[0] ?? "", collation: $0.count > 1 ? $0[1] ?? "" : "", description: $0.count > 2 ? $0[2] ?? "" : "") }
                 collations = all.map { (name: $0[0] ?? "", characterSet: $0.count > 1 ? $0[1] ?? "" : "") }
             }
-            facts = read
+            return read
+        }) else { return false }
+        let before = facts
+        facts = read
+        if before.map({ $0.characterSet == characterSet && $0.collation == collation }) ?? true {
             characterSet = read.characterSet
             collation = read.collation
-            readOnly = read.isReadOnly
-            problem = nil
-        } catch {
-            if error is CancellationError { return }
-            if connection.noteFailure(error) { return }
-            problem = MySQLServerText.message(error)
         }
+        if before.map({ $0.isReadOnly == readOnly }) ?? true { readOnly = read.isReadOnly }
+        return true
     }
 
     /// The collations of the chosen character set.
@@ -143,10 +139,11 @@ final class MySQLDatabasePropertiesModel: MySQLServerTool, RelationalDatabaseTab
         review.onDone = { [weak self] _ in
             guard let self else { return }
             Task {
-                await self.load()
-                if let facts = self.facts {
-                    self.notice = ("\(self.database) now uses \(facts.characterSet) with \(facts.collation)\(facts.isReadOnly ? ", read-only" : "").", false)
+                guard await self.load(), let facts = self.facts else {
+                    self.notice = ("The server took the change to \(self.database).", false)
+                    return
                 }
+                self.notice = ("\(self.database) now uses \(facts.characterSet) with \(facts.collation)\(facts.isReadOnly ? ", read-only" : "").", false)
             }
             windowController?.explorer.noteCatalogChange(on: connection, database: database)
         }
@@ -230,7 +227,7 @@ struct MySQLDatabasePropertiesView: View {
                 }
                 .background(Theme.canvas)
             } else {
-                MySQLServerLoadOverlay(isLoading: model.problem == nil, isEmpty: true, problem: model.problem, emptySymbol: "cylinder", emptyTitle: "", emptyMessage: "")
+                MySQLServerLoadOverlay(isLoading: model.reading.isPending, isEmpty: true, problem: model.problem, emptySymbol: "cylinder", emptyTitle: "", emptyMessage: "")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Theme.canvas)
             }

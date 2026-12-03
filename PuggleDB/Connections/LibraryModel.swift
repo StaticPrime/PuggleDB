@@ -14,6 +14,11 @@ final class LibraryModel {
 
     let secrets: any SecretStore
     private let store: ConnectionLibraryStore?
+    /// How many times each connection's settings (with its secrets, or alone) have been saved since PuggleDB opened, so
+    /// an open connection can tell that they've changed since it last tried them.
+    @ObservationIgnored private(set) var revisions: [ConnectionProfile.ID: Int] = [:]
+    /// The connections being saved now, by how many saves of each are under way.
+    @ObservationIgnored private var saving: [ConnectionProfile.ID: Int] = [:]
 
     /// - Parameter store: where the library is saved, or nil to keep it in memory only (sample runs).
     init(store: ConnectionLibraryStore?, secrets: any SecretStore, initial: ConnectionLibrary = ConnectionLibrary()) {
@@ -35,11 +40,40 @@ final class LibraryModel {
 
     // MARK: Connections
 
-    /// Saves a connection and, when given, its secrets.
-    func save(_ connection: SavedConnection, secrets newSecrets: ConnectionSecrets?) async throws {
-        if let newSecrets { try await secrets.setSecrets(newSecrets, for: connection.id) }
+    /// Saves a connection and, when given, its secrets: those it has are stored, and the kinds it has none of are removed,
+    /// but for those in `keeping`, which stay in the keychain as they are: an editor's, for the kinds it never showed.
+    func save(_ connection: SavedConnection, secrets newSecrets: ConnectionSecrets?, keeping unseen: Set<SecretKind> = []) async throws {
+        try await save(connection) {
+            guard let newSecrets else { return }
+            for kind in SecretKind.allCases where newSecrets[kind] != nil || !unseen.contains(kind) {
+                try await secrets.setSecret(newSecrets[kind], kind, for: connection.id)
+            }
+        }
+    }
+
+    /// Saves a connection once `storeSecrets` has stored those of its secrets that change.
+    func save(_ connection: SavedConnection, storeSecrets: () async throws -> Void) async throws {
+        let id = connection.id
+        saving[id, default: 0] += 1
+        defer {
+            saving[id] = saving[id].flatMap { $0 > 1 ? $0 - 1 : nil }
+            revisions[id, default: 0] += 1
+        }
+        try await storeSecrets()
         library.save(connection)
         persist()
+    }
+
+    /// A connection's settings (nil when it isn't saved) with the secrets saved with them, and which save they're from.
+    /// A save stores the secrets before the settings, so one under way is waited for: a new password is never read beside
+    /// the old settings.
+    func settingsAndSecrets(for id: ConnectionProfile.ID) async throws -> (saved: SavedConnection?, secrets: ConnectionSecrets, revision: Int) {
+        while true {
+            while saving[id] != nil { try await Task.sleep(for: .milliseconds(20)) }
+            let revision = revisions[id] ?? 0
+            let read = try await secrets.secrets(for: id)
+            if saving[id] == nil, revisions[id] ?? 0 == revision { return (library[id], read, revision) }
+        }
     }
 
     /// Deletes connections and their secrets.

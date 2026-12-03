@@ -24,72 +24,85 @@ public enum SQLServerPathStyle: String, Hashable, Sendable, Codable, CaseIterabl
 
     /// The style a path is written in, when it shows: a drive letter or a share is Windows, a leading "/" is Linux.
     public static func of(_ path: String) -> SQLServerPathStyle? {
-        let characters = Array(path)
-        if characters.count >= 2, characters[0].isLetter, characters[1] == ":" { return .windows }
-        if path.hasPrefix("\\\\") { return .windows }
-        if path.hasPrefix("/") { return .posix }
-        if path.contains("\\") { return .windows }
-        return nil
+        let scalars = Array(path.unicodeScalars.prefix(2))
+        if scalars.count == 2, scalars[0].properties.isAlphabetic, scalars[1] == ":" { return .windows }
+        if scalars == ["\\", "\\"] { return .windows }
+        if scalars.first == "/" { return .posix }
+        return ScalarText.contains("\\", in: path) ? .windows : nil
     }
 }
 
 // MARK: Paths
 
-/// Server paths taken apart and put together in the server’s own style, whatever the Mac uses.
+/// Server paths taken apart and put together in the server’s own style, whatever the Mac uses. Separators are looked for
+/// scalar by scalar, as the server sees them: a combining mark after one doesn’t make it part of a name.
 public enum SQLServerServerPath {
+    /// Whether a scalar separates a path’s parts in either style.
+    private static func isSeparator(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == "/" || scalar == "\\"
+    }
+
+    /// Whether text ends in a separator of either style.
+    private static func endsInSeparator(_ text: String) -> Bool {
+        text.unicodeScalars.last.map(isSeparator) ?? false
+    }
+
     /// The last part of a path, split at either separator: "shop.mdf" from `C:\Data\shop.mdf` or `/data/shop.mdf`.
     public static func lastComponent(_ path: String) -> String {
-        let trimmed = trimmingTrailingSeparators(path)
-        guard let index = trimmed.lastIndex(where: { $0 == "/" || $0 == "\\" }) else { return trimmed }
+        let trimmed = trimmingTrailingSeparators(path).unicodeScalars
+        guard let index = trimmed.lastIndex(where: isSeparator) else { return String(trimmed) }
         return String(trimmed[trimmed.index(after: index)...])
     }
 
     /// The folder a path is in, with no separator at its end (except a root: "/", `C:\`); empty when it has none.
     public static func folder(of path: String) -> String {
-        let trimmed = trimmingTrailingSeparators(path)
-        guard let index = trimmed.lastIndex(where: { $0 == "/" || $0 == "\\" }) else { return "" }
-        let folder = String(trimmed[..<index])
+        let trimmed = trimmingTrailingSeparators(path).unicodeScalars
+        guard let index = trimmed.lastIndex(where: isSeparator) else { return "" }
+        let folder = trimmed[..<index]
         if folder.isEmpty { return String(trimmed[index]) }
-        if folder.count == 2, folder.last == ":" { return folder + "\\" }
-        return folder
+        if folder.count == 2, folder.last == ":" { return String(folder) + "\\" }
+        return String(folder)
     }
 
     /// A file or folder name added to a folder in `style`: `C:\Backups` + "shop.bak" is `C:\Backups\shop.bak`.
     public static func join(_ folder: String, _ name: String, style: SQLServerPathStyle) -> String {
         guard !folder.isEmpty else { return name }
         let base = trimmingTrailingSeparators(folder)
-        if base.hasSuffix("/") || base.hasSuffix("\\") { return base + name }
+        if endsInSeparator(base) { return base + name }
         return base + style.separator + name
     }
 
     /// The path without separators at its end, a root ("/", `C:\`) left whole.
     public static func trimmingTrailingSeparators(_ path: String) -> String {
-        var path = path.trimmingCharacters(in: .whitespaces)
-        while path.count > 1, path.hasSuffix("/") || path.hasSuffix("\\") {
-            if path.count == 3, Array(path)[1] == ":" { break }
+        var path = Array(path.trimmingCharacters(in: .whitespaces).unicodeScalars)
+        while path.count > 1, isSeparator(path[path.count - 1]) {
+            if path.count == 3, path[1] == ":" { break }
             path.removeLast()
         }
-        return path
+        return String(String.UnicodeScalarView(path))
     }
 
     /// Whether a path starts at a root in `style` (`/…`; `C:\…` or `\\host\share\…`), as the server needs every path.
     public static func isAbsolute(_ path: String, style: SQLServerPathStyle) -> Bool {
-        switch style {
-        case .posix: path.hasPrefix("/")
-        case .windows: SQLServerPathStyle.of(path) == .windows && (path.hasPrefix("\\\\") || Array(path).count >= 3 && Array(path)[2] == "\\")
+        let scalars = Array(path.unicodeScalars.prefix(3))
+        return switch style {
+        case .posix: scalars.first == "/"
+        case .windows: SQLServerPathStyle.of(path) == .windows && (scalars.starts(with: ["\\", "\\"]) || scalars.count == 3 && scalars[2] == "\\")
         }
     }
 
     /// The name without its extension: "shop" from "shop.bak"; the name itself without one.
     public static func baseName(_ name: String) -> String {
-        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return name }
-        return String(name[..<dot])
+        let scalars = name.unicodeScalars
+        guard let dot = scalars.lastIndex(of: "."), dot != scalars.startIndex else { return name }
+        return String(scalars[..<dot])
     }
 
     /// The extension without its dot: "bak"; empty without one.
     public static func pathExtension(_ name: String) -> String {
-        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return "" }
-        return String(name[name.index(after: dot)...])
+        let scalars = name.unicodeScalars
+        guard let dot = scalars.lastIndex(of: "."), dot != scalars.startIndex else { return "" }
+        return String(scalars[scalars.index(after: dot)...])
     }
 
     /// Why a path can’t be used on a server of `style`, as a sentence; nil when it can.
@@ -108,9 +121,9 @@ public enum SQLServerServerPath {
     }
 
     /// A name made safe for a file: characters no file system takes (`/ \ : * ? " < > |`) and control characters become
-    /// underscores.
+    /// underscores, with the marks joined to them.
     public static func safeFileName(_ name: String) -> String {
-        let unsafe = Set("/\\:*?\"<>|")
-        return String(name.map { unsafe.contains($0) || $0.isNewline || ($0.asciiValue.map { $0 < 32 } ?? false) ? "_" : $0 })
+        func isUnsafe(_ scalar: Unicode.Scalar) -> Bool { scalar.value < 32 || "/\\:*?\"<>|".unicodeScalars.contains(scalar) }
+        return String(name.map { $0.isNewline || $0.unicodeScalars.contains(where: isUnsafe) ? "_" : $0 })
     }
 }

@@ -24,6 +24,9 @@ protocol MySQLByteStream: AnyObject, Sendable {
     var tlsCipher: String? { get }
     /// The sequence ID the handshake response goes out with: 2 after an SSLRequest, else 1.
     var nextSequenceID: UInt8 { get }
+    /// The address it reached, when it goes straight to the server; nil through a tunnel or a proxy, which find the server
+    /// by its name themselves.
+    var remote: NWEndpoint? { get }
 }
 
 /// How to open one stream.
@@ -40,6 +43,9 @@ struct MySQLStreamOptions: Sendable {
     var proxy: ProxyOptions?
     /// Set for connections through an SSH tunnel.
     var localForward: LocalForward?
+    /// The address to connect to in place of the host’s (TLS still names the host): a side connection goes where the
+    /// connection it’s for went.
+    var remote: NWEndpoint?
     var progress: (@Sendable (MySQLConnectProgress) -> Void)?
 }
 
@@ -53,6 +59,10 @@ struct MySQLStreamOptions: Sendable {
 ///
 /// TLS sends and checks the name the profile gave (`tlsHost`), even when `NetworkHostOverrides` or a tunnel sends the
 /// connection elsewhere.
+///
+/// The first read is asked for before the connection is ready. Network.framework tells nothing else that a server closed
+/// the connection before its greeting (neither the framer nor the connection’s state hears of it); when the greeting
+/// came, that read has the first bytes after it.
 final class MySQLNetworkStream: MySQLByteStream {
     static let receiveChunk = 256 * 1024
     /// How long a slow greeting waits before `.waitingForServer` is reported.
@@ -63,19 +73,32 @@ final class MySQLNetworkStream: MySQLByteStream {
     let tlsVersion: String?
     let tlsCipher: String?
     let nextSequenceID: UInt8
+    let remote: NWEndpoint?
     /// "db.example.com:3306", for errors.
     let place: String
+    /// TLS presents the client certificate from the TLS settings, so a TLS alert about it is worded as such.
+    let presentsClientCertificate: Bool
     private let connection: NWConnection
+    private let sends: ConnectionSends
+    /// The read asked for before the connection was ready, until it’s taken.
+    private let firstRead: OSAllocatedUnfairLock<FirstRead?>
 
-    private init(connection: NWConnection, place: String, greeting: MySQLGreeting, capabilities: MySQLCapabilities, tlsVersion: String?,
-                 tlsCipher: String?, nextSequenceID: UInt8) {
+    private init(connection: NWConnection, firstRead: FirstRead, place: String, greeting: MySQLGreeting, capabilities: MySQLCapabilities,
+                 tlsVersion: String?, tlsCipher: String?, nextSequenceID: UInt8, remote: NWEndpoint?, presentsClientCertificate: Bool = false) {
         self.connection = connection
+        self.remote = remote
+        self.firstRead = OSAllocatedUnfairLock(initialState: firstRead)
         self.place = place
+        self.presentsClientCertificate = presentsClientCertificate
         self.greeting = greeting
         self.capabilities = capabilities
         self.tlsVersion = tlsVersion
         self.tlsCipher = tlsCipher
         self.nextSequenceID = nextSequenceID
+        let sends = ConnectionSends { Self.transferFailure($0, place: place, presentsClientCertificate: presentsClientCertificate) }
+        self.sends = sends
+        connection.stateUpdateHandler = { sends.connectionChanged($0) }
+        sends.connectionChanged(connection.state)
     }
 
     deinit {
@@ -83,7 +106,8 @@ final class MySQLNetworkStream: MySQLByteStream {
     }
 
     /// Connects to `address:port` (TCP, the greeting, the SSLRequest and TLS), naming and checking `tlsHost` in TLS.
-    /// Throws `MySQLGreetingRefusal` when the server refused the connection in its greeting, `LocalPortInUse` when a
+    /// Throws `MySQLGreetingRefusal` when the server refused the connection in its greeting, `MySQLUnsupportedServer`
+    /// when the greeting is MariaDB’s or a MySQL older than 8.0 (before anything is sent), `LocalPortInUse` when a
     /// tunnel’s source port was taken, and `DatabaseError` otherwise.
     static func open(address: String, port: Int, tlsHost: String, place: String, options: MySQLStreamOptions) async throws -> MySQLNetworkStream {
         try Task.checkCancellation()
@@ -102,34 +126,69 @@ final class MySQLNetworkStream: MySQLByteStream {
             tcp.connectionTimeout = max(1, Int(timeout.inSeconds.rounded(.up)))
         }
         let parameters = NWParameters(tls: nil, tcp: tcp)
-        let tlsOptions = options.tls.options.map {
-            NetworkTransport.makeTLSOptions($0, host: tlsHost, queue: queue, trustFailure: trustFailure, wording: .mySQL)
-        }
+        let certificateChecked = LockedValue(false)
+        let tlsOptions = options.tls.networkOptions(host: tlsHost, queue: queue, trustFailure: trustFailure, checked: certificateChecked)
         let negotiation = MySQLNegotiation(mode: options.tls.mode, tlsOptions: tlsOptions, wanted: options.wanted)
         let framer = NWProtocolFramer.Options(definition: MySQLGreetingFramer.definition)
         framer[MySQLGreetingFramer.negotiationKey] = negotiation
         parameters.defaultProtocolStack.applicationProtocols.insert(framer, at: 0)
         let connection: NWConnection
+        var socks: SOCKS5Handshake?
         if let forward = options.localForward, let listenerPort = NWEndpoint.Port(rawValue: forward.listenerPort),
            let sourcePort = NWEndpoint.Port(rawValue: forward.sourcePort) {
             parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: sourcePort)
             connection = NWConnection(host: .ipv4(.loopback), port: listenerPort, using: parameters)
+        } else if let proxy = options.proxy, proxy.kind == .socks5 {
+            // PuggleDB’s own SOCKS5 handshake, made by the greeting framer before the greeting: Network.framework’s can
+            // drop the greeting that follows the proxy’s reply.
+            let handshake = SOCKS5Handshake(target: HostAddress(host: address, port: port), proxy: proxy)
+            framer[SOCKS5Handshake.optionsKey] = handshake
+            socks = handshake
+            connection = NWConnection(to: handshake.endpoint, using: parameters)
         } else {
             options.proxy?.apply(to: parameters)
-            connection = NWConnection(host: NWEndpoint.Host(address), port: endpointPort, using: parameters)
+            connection = NWConnection(to: options.remote ?? .hostPort(host: NWEndpoint.Host(address), port: endpointPort), using: parameters)
         }
         let watcher = Task {
             await watch(negotiation, connection: connection, options: options)
         }
-        defer { watcher.cancel() }
+        // Asked for before the connection starts, so no close comes before it.
+        let firstRead = FirstRead()
+        connection.receive(minimumIncompleteLength: 1, maximumLength: receiveChunk) { data, _, isComplete, error in
+            let read = Read(data: data, isComplete: isComplete, error: error)
+            if negotiation.greeting == nil, read.isEnd {
+                negotiation.record(problem: .closedEarly)
+                connection.forceCancel()
+            }
+            firstRead.finish(read)
+        }
+        let socksWatcher = socks?.watch(connection, limit: options.connectTimeout)
+        defer {
+            watcher.cancel()
+            socksWatcher?.cancel()
+        }
         do {
             try await NetworkTransport.start(connection, queue: queue, timeout: nil)
         } catch {
+            if let refusal = socks?.error(place: place) { throw refusal }
+            if let socks, !socks.isConnected, case .closedEarly? = negotiation.problem, let proxy = options.proxy {
+                throw DatabaseError.connection(message: "Couldn’t reach \(place) through \(proxy.displayName): the proxy closed the connection.")
+            }
+            // An HTTP proxy that wants a user name and password the profile doesn’t have: macOS waits rather than saying so.
+            if case .proxy? = negotiation.timeout, trustFailure.message == nil, let proxy = options.proxy,
+               await NetworkTransport.httpProxyWantsCredentials(proxy, target: HostAddress(host: address, port: port)) {
+                throw DatabaseError.configuration(message: proxy.credentialsNeededSentence(place: place))
+            }
             throw describe(error, negotiation: negotiation, trustFailure: trustFailure, place: place, host: tlsHost, options: options)
         }
         guard let greeting = negotiation.greeting else {
             connection.forceCancel()
             throw DatabaseError.connection(message: "\(place) didn’t send its greeting.")
+        }
+        if let refusal = uncheckedCertificateRefusal(mode: options.tls.mode, usedTLS: negotiation.usedTLS, wasChecked: certificateChecked.value,
+                                                     place: place) {
+            connection.forceCancel()
+            throw refusal
         }
         var version: String?
         var cipher: String?
@@ -142,19 +201,37 @@ final class MySQLNetworkStream: MySQLByteStream {
             }
             cipher = MySQLTLSPlan.cipherName(sec_protocol_metadata_get_negotiated_tls_ciphersuite(security))
         }
-        return MySQLNetworkStream(connection: connection, place: place, greeting: greeting, capabilities: negotiation.capabilities, tlsVersion: version,
-                                  tlsCipher: cipher, nextSequenceID: negotiation.usedTLS ? 2 : 1)
+        return MySQLNetworkStream(connection: connection, firstRead: firstRead, place: place, greeting: greeting, capabilities: negotiation.capabilities, tlsVersion: version,
+                                  tlsCipher: cipher, nextSequenceID: negotiation.usedTLS ? 2 : 1,
+                                  remote: options.proxy == nil && options.localForward == nil ? connection.currentPath?.remoteEndpoint : nil,
+                                  presentsClientCertificate: negotiation.usedTLS && options.tls.options?.clientIdentity != nil)
     }
 
-    /// Watches the connect: reports a slow greeting as a server waking up, and ends the attempt when the greeting, or
-    /// TLS after it, takes longer than allowed.
+    /// Why a TLS connection isn’t used although it’s up: its mode checks the server’s certificate, and the check never ran
+    /// (no session is resumed, so it always should). Nil when the check ran, and for connections that don’t check.
+    static func uncheckedCertificateRefusal(mode: MySQLTLSMode, usedTLS: Bool, wasChecked: Bool, place: String) -> DatabaseError? {
+        guard usedTLS, mode.verifiesCertificate, !wasChecked else { return nil }
+        return .configuration(message: "The secure connection to \(place) was made without checking the server’s certificate, which the TLS mode \(mode.displayName) asks for, so PuggleDB closed it.")
+    }
+
+    /// Watches the connect: reports a slow greeting as a server waking up, and ends the attempt when an HTTP proxy, the
+    /// greeting, or TLS after it takes longer than allowed. (TCP has the connect timeout itself, and a SOCKS5 handshake.)
     private static func watch(_ negotiation: MySQLNegotiation, connection: NWConnection, options: MySQLStreamOptions) async {
+        let started = ContinuousClock.now
         var lastReported = -1
         var reportedSecuring = false
         while !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled, let connected = negotiation.tcpConnectedAt else { continue }
+            guard !Task.isCancelled else { return }
             let now = ContinuousClock.now
+            guard let connected = negotiation.tcpConnectedAt else {
+                if options.proxy?.kind == .httpConnect, let limit = options.connectTimeout, started.duration(to: now) > limit {
+                    negotiation.record(timeout: .proxy(limit))
+                    connection.forceCancel()
+                    return
+                }
+                continue
+            }
             if let greeted = negotiation.greetedAt {
                 if !reportedSecuring, negotiation.usedTLS {
                     reportedSecuring = true
@@ -193,12 +270,20 @@ final class MySQLNetworkStream: MySQLByteStream {
                 return DatabaseError.connection(message: "\(place) took the connection but didn’t greet PuggleDB within \(limit.wholeSecondsText).\(waking)")
             case .handshake(let limit):
                 return DatabaseError.connection(message: "The secure connection to \(place) didn’t finish within \(limit.wholeSecondsText).")
+            case .proxy(let limit):
+                return NetworkTransport.describeOpenFailure(timeout: limit, place: place, trustFailure: trustFailure, proxy: options.proxy)
             }
         }
         if let problem = negotiation.problem {
             switch problem {
             case .refused(let error):
                 return MySQLGreetingRefusal(error: error)
+            case .unsupported(let versionText):
+                return MySQLUnsupportedServer(versionText: versionText)
+            case .closedEarly:
+                return DatabaseError.connection(message: "\(place) closed the connection before greeting PuggleDB. " + (options.reportsWaking
+                    ? "The instance may be restarting, failing over or just waking up: try again shortly."
+                    : "Check that a MySQL server is running there: a forwarded port or a load balancer may have nothing behind it."))
             case .unreadable(let reason):
                 return DatabaseError.connection(message: "\(place) didn’t answer like a MySQL server (\(reason)). Check the host and port.")
             case .noTLS:
@@ -214,7 +299,10 @@ final class MySQLNetworkStream: MySQLByteStream {
             return NetworkTransport.describeOpenFailure(timeout: limit, place: place, trustFailure: trustFailure, proxy: options.proxy)
         case .network(.posix(.EADDRINUSE)) where options.localForward != nil:
             return LocalPortInUse()
+        case .network(.posix(.EAUTH)) where options.proxy?.username.isEmpty == true && trustFailure.message == nil:
+            return DatabaseError.configuration(message: options.proxy?.credentialsNeededSentence(place: place) ?? "")
         case .network(let error):
+            if options.tls.options?.clientIdentity != nil, let refusal = clientCertificateRefusal(error, place: place) { return refusal }
             let described = NetworkTransport.describeOpenFailure(error, place: place, host: host, trustFailure: trustFailure, proxy: options.proxy)
             if case .configuration(let message) = described, options.tls.authorities == .amazonRDS, message.contains("the CA certificate in the TLS settings") {
                 return DatabaseError.configuration(
@@ -225,36 +313,91 @@ final class MySQLNetworkStream: MySQLByteStream {
         }
     }
 
-    func send(_ bytes: [UInt8]) async throws {
-        let place = place
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            connection.send(content: Data(bytes), completion: .contentProcessed { error in
-                if let error {
-                    continuation.resume(throwing: NetworkTransport.describeTransferFailure(error, place: place, subject: place))
-                } else {
-                    continuation.resume()
-                }
-            })
+    /// A TLS alert refusing the client certificate the connection presented, as a sentence; nil for any other failure.
+    /// Under TLS 1.3 the server checks the certificate after the client’s handshake is done, so the alert comes with the
+    /// first read or write rather than when connecting.
+    static func clientCertificateRefusal(_ error: NWError, place: String) -> DatabaseError? {
+        guard case .tls(let status) = error else { return nil }
+        let reason: String
+        switch status {
+        case errSSLPeerUnknownCA:
+            reason = "the server doesn’t trust the client certificate in the TLS settings, since no certificate authority it trusts signed it"
+        case errSSLPeerCertExpired:
+            reason = "the server refused the client certificate in the TLS settings: it has expired"
+        case errSSLPeerCertRevoked:
+            reason = "the server refused the client certificate in the TLS settings: it has been revoked"
+        case errSSLPeerBadCert, errSSLPeerCertUnknown, errSSLPeerUnsupportedCert, errSSLPeerAccessDenied:
+            reason = "the server refused the client certificate in the TLS settings"
+        default:
+            return nil
         }
+        return .configuration(message: "The secure connection to \(place) failed: \(reason).")
+    }
+
+    /// A failed send or receive, as a sentence.
+    private static func transferFailure(_ error: NWError, place: String, presentsClientCertificate: Bool) -> DatabaseError {
+        if presentsClientCertificate, let refusal = clientCertificateRefusal(error, place: place) { return refusal }
+        return NetworkTransport.describeTransferFailure(error, place: place, subject: place)
+    }
+
+    /// Under TLS 1.3 a server that refuses the client certificate fails the connection after the handshake, often without
+    /// Network.framework reporting the sign-in’s send done: the send ends with the connection’s failure then.
+    func send(_ bytes: [UInt8]) async throws {
+        try await sends.send(Data(bytes), on: connection)
     }
 
     func receive() async throws -> [UInt8] {
-        let place = place
         while true {
-            let chunk: [UInt8] = try await withCheckedThrowingContinuation { continuation in
-                connection.receive(minimumIncompleteLength: 1, maximumLength: Self.receiveChunk) { data, _, isComplete, error in
-                    if let data, !data.isEmpty {
-                        continuation.resume(returning: [UInt8](data))
-                    } else if let error {
-                        continuation.resume(throwing: NetworkTransport.describeTransferFailure(error, place: place, subject: place))
-                    } else if isComplete {
-                        continuation.resume(throwing: DatabaseError.connection(message: "\(place) closed the connection."))
-                    } else {
-                        continuation.resume(returning: [])
-                    }
-                }
+            let first = firstRead.withLock { first in
+                defer { first = nil }
+                return first
             }
-            if !chunk.isEmpty { return chunk }
+            let read = if let first { await first.value() } else { await Self.read(connection) }
+            if let data = read.data, !data.isEmpty { return [UInt8](data) }
+            if let error = read.error { throw Self.transferFailure(error, place: place, presentsClientCertificate: presentsClientCertificate) }
+            if read.isComplete { throw DatabaseError.connection(message: "\(place) closed the connection.") }
+        }
+    }
+
+    /// What one read of the connection gave.
+    private struct Read: Sendable {
+        var data: Data?
+        var isComplete: Bool
+        var error: NWError?
+
+        /// The server closed the connection, and sent nothing more.
+        var isEnd: Bool { isComplete && error == nil && data?.isEmpty ?? true }
+    }
+
+    /// What the read asked for before the connection was ready gave, once it has.
+    private final class FirstRead: Sendable {
+        private let state = OSAllocatedUnfairLock<(read: Read?, waiter: CheckedContinuation<Read, Never>?)>(initialState: (nil, nil))
+
+        func finish(_ read: Read) {
+            let waiter = state.withLock { state -> CheckedContinuation<Read, Never>? in
+                state.read = read
+                defer { state.waiter = nil }
+                return state.waiter
+            }
+            waiter?.resume(returning: read)
+        }
+
+        func value() async -> Read {
+            await withCheckedContinuation { continuation in
+                let read = state.withLock { state -> Read? in
+                    if state.read == nil { state.waiter = continuation }
+                    return state.read
+                }
+                if let read { continuation.resume(returning: read) }
+            }
+        }
+    }
+
+    private static func read(_ connection: NWConnection) async -> Read {
+        await withCheckedContinuation { continuation in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: receiveChunk) { data, _, isComplete, error in
+                continuation.resume(returning: Read(data: data, isComplete: isComplete, error: error))
+            }
         }
     }
 
@@ -278,11 +421,17 @@ final class MySQLNegotiation: @unchecked Sendable {
         case unreadable(String)
         /// The server offers no TLS, and the mode needs it.
         case noTLS
+        /// The greeting is MariaDB’s or a MySQL older than 8.0, which PuggleDB doesn’t work with: its version text.
+        case unsupported(String)
+        /// The connection was closed before the greeting.
+        case closedEarly
     }
 
     enum Timeout: Sendable {
         case greeting(Duration)
         case handshake(Duration)
+        /// An HTTP proxy took the connection and didn’t answer CONNECT.
+        case proxy(Duration)
     }
 
     private struct State: Sendable {
@@ -339,25 +488,45 @@ final class MySQLNegotiation: @unchecked Sendable {
 }
 
 /// Reads the server’s greeting below every other protocol, then sends the SSLRequest and starts TLS above itself when
-/// that’s wanted and offered; afterwards it passes bytes through untouched.
+/// that’s wanted and offered; afterwards it passes bytes through untouched. Through a SOCKS5 proxy it makes the proxy’s
+/// handshake first (`SOCKS5Handshake`), so the greeting that may come with the proxy’s reply is read here too.
 final class MySQLGreetingFramer: NWProtocolFramerImplementation {
     static let label = "MySQL greeting"
     static let definition = NWProtocolFramer.Definition(implementation: MySQLGreetingFramer.self)
     static let negotiationKey = "PuggleDB.mysqlNegotiation"
 
     private var negotiation: MySQLNegotiation?
+    private var socks: SOCKS5Handshake?
     private var isSettled = false
 
     required init(framer: NWProtocolFramer.Instance) {}
 
     func start(framer: NWProtocolFramer.Instance) -> NWProtocolFramer.StartResult {
         negotiation = framer.options[Self.negotiationKey] as? MySQLNegotiation
-        negotiation?.recordConnected()
+        socks = framer.options[SOCKS5Handshake.optionsKey] as? SOCKS5Handshake
+        if let socks {
+            socks.begin(framer)
+        } else {
+            negotiation?.recordConnected()
+        }
         return .willMarkReady
     }
 
     func handleInput(framer: NWProtocolFramer.Instance) -> Int {
         guard !isSettled, let negotiation else { return 0 }
+        if let socks, !socks.isConnected {
+            switch socks.advance(framer) {
+            case .needs(let count):
+                return count
+            case .failed:
+                isSettled = true
+                framer.markFailed(error: .posix(.EPROTO))
+                return 0
+            case .connected:
+                // The greeting wait starts now that the proxy has reached the server.
+                negotiation.recordConnected()
+            }
+        }
         var header: [UInt8] = []
         _ = framer.parseInput(minimumIncompleteLength: 4, maximumLength: 4) { buffer, _ in
             if let buffer, buffer.count >= 4 { header = Array(buffer.prefix(4)) }
@@ -382,6 +551,10 @@ final class MySQLGreetingFramer: NWProtocolFramerImplementation {
             return fail(framer, .unreadable(error.reason))
         } catch {
             return fail(framer, .unreadable("its greeting couldn’t be read"))
+        }
+        // MariaDB and MySQL before 8.0 are refused here, before the SSLRequest: nothing is sent to them.
+        if MySQLServerSupport.refusal(greetingVersion: greeting.serverVersion, kind: .mySQL) != nil {
+            return fail(framer, .unsupported(greeting.serverVersion))
         }
         var capabilities = negotiation.wanted.intersection(greeting.capabilities)
         let decision = MySQLTLSPlan.decision(mode: negotiation.mode, serverOffersTLS: greeting.capabilities.contains(.ssl))
@@ -458,6 +631,7 @@ final class MySQLTunneledStream: MySQLByteStream {
     var tlsVersion: String? { inner.tlsVersion }
     var tlsCipher: String? { inner.tlsCipher }
     var nextSequenceID: UInt8 { inner.nextSequenceID }
+    var remote: NWEndpoint? { nil }
 
     func send(_ bytes: [UInt8]) async throws {
         do {

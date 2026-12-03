@@ -391,7 +391,7 @@ enum SQLServerLoginStatements {
             batches.append("CREATE LOGIN \(name) FROM WINDOWS WITH " + defaults.joined(separator: ", "))
         case .entra(let objectID):
             var options: [String] = []
-            if let objectID, !objectID.isEmpty { options.append("OBJECT_ID = '\(objectID.replacingOccurrences(of: "'", with: "''"))'") }
+            if let objectID, !objectID.isEmpty { options.append("OBJECT_ID = " + SQLServerScriptText.plainLiteral(objectID)) }
             if !azure { options += defaults }
             batches.append("CREATE LOGIN \(name) FROM EXTERNAL PROVIDER" + (options.isEmpty ? "" : " WITH " + options.joined(separator: ", ")))
         case .certificate(let certificate):

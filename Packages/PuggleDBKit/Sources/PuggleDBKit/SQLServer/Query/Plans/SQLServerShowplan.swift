@@ -183,16 +183,26 @@ public enum SQLServerShowplan {
     /// A script for a missing index, to open in a console: what the plan expects of it, then its CREATE INDEX, to run in
     /// its database.
     public static func missingIndexScript(_ index: RelationalMissingIndex) -> String {
-        let table = [index.schema, index.table].filter { !$0.isEmpty }.joined(separator: ".")
+        let table = commented([index.schema, index.table].filter { !$0.isEmpty }.joined(separator: "."))
         let impact = SQLServerShowplanReader.number(index.impact)
         return """
             /*
-            A missing index on \(table) in \(index.database), which the plan expects to cut the statement’s cost by \(impact)%.
+            A missing index on \(table) in \(commented(index.database)), which the plan expects to cut the statement’s cost by \(impact)%.
             It’s a hint from the optimizer: check the table’s indexes before you make it, since a similar one may serve.
             */
             \(index.createStatement)
 
             """
+    }
+
+    /// A name inside a block comment: a space parts each `*/` and `/*` in it, which would end the comment or nest one.
+    private static func commented(_ name: String) -> String {
+        var result = String.UnicodeScalarView()
+        for scalar in name.unicodeScalars {
+            if let last = result.last, (last == "*" && scalar == "/") || (last == "/" && scalar == "*") { result.append(" ") }
+            result.append(scalar)
+        }
+        return String(result)
     }
 
     /// What an operator does, in a sentence, by its icon key (`RelationalPlanNode.symbol`).

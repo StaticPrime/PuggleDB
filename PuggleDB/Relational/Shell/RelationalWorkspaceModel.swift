@@ -74,13 +74,13 @@ final class RelationalWorkspaceModel {
 
     // MARK: Connecting
 
-    /// Connects to a saved connection, or brings it forward if it's already connected. The explorer shows it straight
-    /// away, connecting; it lists its databases once connected, or says why it couldn't. `connector` replaces the app's
-    /// (a self-test's made-up server).
+    /// Connects to a saved connection, or brings it forward if it's already connected; one that's here but isn't
+    /// connected tries the settings given. The explorer shows it straight away, connecting; it lists its databases once
+    /// connected, or says why it couldn't. `connector` replaces the app's (a self-test's made-up server).
     @discardableResult
     func connect(_ saved: SavedConnection, using connector: (any RelationalConnecting)? = nil) -> RelationalOpenConnection {
         if let open = connection(saved.id) {
-            if case .failed = open.state { open.start() }
+            open.start(with: saved)
             treeSelection = .connection(open.id)
             return open
         }
@@ -268,7 +268,7 @@ final class RelationalWorkspaceModel {
         case (.sqlServer(let text), .sqlServer), (.mySQL(let text), .mySQL):
             sql = text
         case (_, .mySQL):
-            return "It isn’t an Amazon Aurora MySQL query."
+            return "It isn’t a MySQL query."
         default:
             return "It isn’t a SQL Server query."
         }
@@ -282,7 +282,7 @@ final class RelationalWorkspaceModel {
             connection = frontConnection ?? connections.first
         }
         guard let connection else {
-            return kind.windowKind == .mySQL ? "Connect to an Amazon Aurora MySQL database first: the query has no connection of its own."
+            return kind.windowKind == .mySQL ? "Connect to a MySQL server first: the query has no connection of its own."
                 : "Connect to a SQL Server first: the query has no connection of its own."
         }
         let database = query.target.map(\.database).flatMap { $0.isEmpty ? nil : $0 } ?? frontDatabase

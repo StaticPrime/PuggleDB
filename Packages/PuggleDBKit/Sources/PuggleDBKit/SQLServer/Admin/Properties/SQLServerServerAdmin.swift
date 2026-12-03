@@ -11,7 +11,7 @@ enum SQLServerServerAdmin {
 
     /// A name in brackets with `]` doubled, as T-SQL quotes any name: `[Order Details]`, `[a]]b]`.
     static func quote(_ name: String) -> String {
-        "[" + name.replacingOccurrences(of: "]", with: "]]") + "]"
+        "[" + ScalarText.doubling("]", in: name) + "]"
     }
 
     /// `[schema].[name]`, or `[name]` alone without a schema.
@@ -26,7 +26,7 @@ enum SQLServerServerAdmin {
 
     /// Unicode text as a T-SQL literal, with `'` doubled: `N'O''Brien'`.
     static func literal(_ text: String) -> String {
-        "N'" + text.replacingOccurrences(of: "'", with: "''") + "'"
+        "N'" + ScalarText.doubling("'", in: text) + "'"
     }
 
     /// `N'…'`, or `NULL` for nil.
@@ -380,7 +380,7 @@ enum SQLServerServerAdmin {
     static func hex(_ text: String?) -> String? {
         guard var text = text?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
         if text.hasPrefix("0x") || text.hasPrefix("0X") { text.removeFirst(2) }
-        guard text.allSatisfy(\.isHexDigit) else { return nil }
+        guard text.utf8.allSatisfy(SQLServerQueryText.isHexDigit) else { return nil }
         return "0x" + text.uppercased()
     }
 }

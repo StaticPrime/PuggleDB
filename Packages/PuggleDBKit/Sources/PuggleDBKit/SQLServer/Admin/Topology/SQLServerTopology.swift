@@ -577,6 +577,8 @@ public enum SQLServerTopology {
                                                   options: RelationalExecuteOptions(timeout: .seconds(120))) {
                 if case .message(let message) = event { messages.append(message) }
             }
+            // Stopped between its events, a run ends without an error, as if the linked server had answered.
+            try Task.checkCancellation()
             return messages
         }
         let errors = messages.filter(\.isError)

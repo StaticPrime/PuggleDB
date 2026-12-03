@@ -244,6 +244,7 @@ extension SelfTest {
         checkMenusForFourKinds()
         checkSQLServerShortcuts()
         checkSQLServerLinks()
+        checkSQLServerText()
         await checkSQLServerEditor(app: app, over: nsWindow)
         checkEntraClientID()
 
@@ -315,6 +316,8 @@ extension SelfTest {
         func submenuItem(_ title: String) -> NSMenuItem? { all.first { $0.submenu != nil && $0.submenu?.title == title } }
         func failing(_ parts: [(String, Bool)]) -> String { parts.filter { !$0.1 }.map(\.0).joined(separator: ", ") }
 
+        // Named afresh: a key pressed over a table tab has AppKit put that tab's words (Run Query) on the items.
+        MenuBuilder.follow(.mongoDB)
         MenuBuilder.follow(.sqlServer)
         check("sqlserver window: a SQL Server window's menu bar has Table and Row menus",
               menuTitle(holding: #selector(Q.showStructure(_:))) == "Table" && menuTitle(holding: #selector(Q.submitChanges(_:))) == "Row",
@@ -434,11 +437,47 @@ extension SelfTest {
               (wrong + claimed).joined(separator: " | "))
     }
 
+    /// The T-SQL, CSV and names the app writes and reads itself, with their brackets, quotes and dots joined to a combining
+    /// mark or after a character that joins the next one: one character to Swift, two to the server.
+    private static func checkSQLServerText() {
+        let accent = "\u{301}", sign = "\u{600}", letter = "\u{D4E}"
+        func same(_ text: String?, _ expected: String) -> Bool { text.map { Array($0.unicodeScalars) } == Array(expected.unicodeScalars) }
+        func same(_ texts: [String]?, _ expected: [String]) -> Bool { texts?.map { Array($0.unicodeScalars) } == expected.map { Array($0.unicodeScalars) } }
+
+        let name = "x]" + accent, quoted = "[x]]" + accent + "]"
+        check("sqlserver window: a ] in a name is doubled whatever joins it, in the SQL of forms, consoles and scripts",
+              same(SQLServerStructure.quote(name), quoted) && same(TSQLConsoleText.bracketed(name), quoted) && SQLServerStructure.quote("a]b") == "[a]]b]")
+        let changes = [SQLServerAdminChange(batches: ["SELECT 1"], database: name), SQLServerAdminChange(batches: ["SELECT 2"], database: "a\r\nGO\nDROP DATABASE y")]
+        let script = SQLServerAdminScript.copy(changes, azure: false), azure = SQLServerAdminScript.copy(changes, azure: true)
+        check("sqlserver window: a script of changes in several databases keeps each database's name inside its brackets, or inside its comment on Azure SQL Database",
+              same(script, "USE " + quoted + ";\nGO\nSELECT 1\nGO\nUSE [a\r\nGO\nDROP DATABASE y];\nGO\nSELECT 2")
+                  && same(azure, "-- In " + name + ":\nSELECT 1\nGO\n-- In a  GO DROP DATABASE y:\nSELECT 2"), script + "\n\n" + azure)
+
+        let parts = [quoted + "." + accent + "t", "a" + sign + ".t", "dbo.Orders"].map { try? SQLServerStructure.targetParts($0) }
+        check("sqlserver window: a synonym's target is split at its dots and brackets whatever joins them",
+              same(parts[0], [name, accent + "t"]) && same(parts[1], ["a" + sign, "t"]) && same(parts[2], ["dbo", "Orders"]))
+        func type(_ base: String) -> [String]? {
+            try? SQLServerStructure.newObjectStatements(.type(RelationalTypeDraft(schema: "dbo", name: "Phone", baseType: base, isNullable: true)))
+        }
+        check("sqlserver window: a new type's base is refused when a letter joins a ; in it, and taken as SQL Server writes it",
+              type("int" + letter + ";x") == nil && type("decimal(10, 2)") == ["CREATE TYPE [dbo].[Phone] FROM decimal(10, 2) NULL;"])
+        let template = SQLServerStructure.withDefaults(["schema_name": "x>" + accent + "\nGO"], in: "CREATE VIEW <schema_name, sysname, dbo>.v")
+        check("sqlserver window: a template's default holds no > or line break, which would end it or start a GO line",
+              same(template, "CREATE VIEW <schema_name, sysname, x " + accent + " GO>.v"), template)
+
+        let csv = SQLServerProfilerTabModel.csv([SQLServerProfilerEvent(id: "1", eventClass: "Batch", eventName: "sql_batch_completed", text: "SELECT \"" + accent + "x")])
+        check("sqlserver window: the profiler's CSV doubles a quote whatever joins it", csv.utf8.contains(("\"SELECT \"\"" + accent + "x\"").utf8), csv)
+        let draft = SQLServerXEPredicateDraft(.function("sqlserver.like_i_sql_unicode_string", field: "sqlserver.sql_text", .text("%" + accent + "a" + sign + "%")))
+        check("sqlserver window: an event filter's text is shown without its wildcards whatever joins them", same(draft.conditions.first?.value, accent + "a" + sign))
+        check("sqlserver window: a plan handle is 0x and ASCII hex digits",
+              SQLServerPlanSources.isPlanHandle("0x06000500A1") && !SQLServerPlanSources.isPlanHandle("0x\u{FF11}\u{FF12}"))
+    }
+
     /// The Connection Manager's SQL Server and Azure SQL Database tiles, and the SQL Server editor's checks, saving,
     /// editing and Test Connection.
     private static func checkSQLServerEditor(app: AppModel, over window: NSWindow) async {
-        check("sqlserver window: New Connection offers MongoDB first, then Amazon Aurora MySQL, Azure SQL Database, Microsoft SQL Server, PostgreSQL and Redis",
-              DatabaseKind.offered.prefix(6) == [.mongoDB, .auroraMySQL, .azureSQL, .sqlServer, .postgreSQL, .redis])
+        check("sqlserver window: New Connection offers MongoDB first, then Amazon Aurora MySQL, Azure SQL Database, Microsoft SQL Server, MySQL, PostgreSQL and Redis",
+              DatabaseKind.offered.prefix(7) == [.mongoDB, .auroraMySQL, .azureSQL, .sqlServer, .mySQL, .postgreSQL, .redis])
         for kind in [DatabaseKind.sqlServer, .azureSQL] {
             ConnectionManager.show(app: app, over: window, startingWith: .newConnection)
             _ = await waitFor { window.attachedSheet != nil }

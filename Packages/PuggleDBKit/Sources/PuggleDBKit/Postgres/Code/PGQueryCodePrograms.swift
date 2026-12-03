@@ -45,7 +45,7 @@ struct PGQueryCodeInput {
 
     init(sql: String, parameters: [String?], profile: PostgresProfile, database: String) {
         var trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix(";") { trimmed = String(trimmed.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) }
+        while trimmed.unicodeScalars.last == ";" { trimmed = String(trimmed.unicodeScalars.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) }
         self.sql = trimmed
         let used = PGQueryCodeSQL.highestParameter(in: trimmed)
         self.parameters = (0..<used).map { $0 < parameters.count ? parameters[$0] : nil }
@@ -82,8 +82,9 @@ enum PGQueryCodeSQL {
             if !text.isEmpty { pieces.append(.text(String(text))) }
             text = String.UnicodeScalarView()
         }
+        // Any scalar outside ASCII is a letter to PostgreSQL.
         func isWord(_ scalar: Unicode.Scalar) -> Bool {
-            scalar == "_" || scalar == "$" || scalar.properties.isAlphabetic || ("0"..."9").contains(scalar)
+            scalar == "_" || scalar == "$" || !scalar.isASCII || scalar.properties.isAlphabetic || ("0"..."9").contains(scalar)
         }
         func take(through end: Int) {
             flush()
@@ -213,7 +214,7 @@ enum PGQueryCodeSQL {
         var result = ""
         for piece in all {
             switch piece {
-            case .text(let text), .quoted(let text): result += text.replacingOccurrences(of: "%", with: "%%")
+            case .text(let text), .quoted(let text): result += ScalarText.doubling("%", in: text)
             case .parameter(let number): result += named ? "%(p\(number))s" : "%s"
             case .questionMark: result += "?"
             }
@@ -236,8 +237,13 @@ enum PGQueryCodeSQL {
 
     /// A `key=value` connection string's value: as it is, or in single quotes with `\` and `'` escaped when it needs them.
     static func connectionStringValue(_ value: String) -> String {
-        guard value.isEmpty || value.contains(where: { $0 == " " || $0 == "'" || $0 == "\\" || $0 == ";" || $0.isWhitespace }) else { return value }
-        return "'" + value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'") + "'"
+        guard value.isEmpty || value.unicodeScalars.contains(where: { $0 == "'" || $0 == "\\" || $0 == ";" || $0.properties.isWhitespace }) else { return value }
+        return "'" + ScalarText.rewriting(value) { $0 == "\\" || $0 == "'" ? "\\" + String($0) : nil } + "'"
+    }
+
+    /// Whether `sql` holds `part` as a language reads it, scalar for scalar, whatever mark joins its ends.
+    static func holds(_ sql: String, _ part: String) -> Bool {
+        sql.range(of: part, options: .literal) != nil
     }
 }
 
@@ -302,7 +308,7 @@ enum PGQueryCodePrograms {
 
     /// A triple-quoted string for SQL of several lines, when nothing in it needs an escape; a plain literal otherwise.
     private static func pythonQuery(_ sql: String) -> String {
-        guard sql.contains("\n"), !sql.contains("\"\"\""), !sql.contains("\\"), !sql.hasSuffix("\""),
+        guard sql.contains("\n"), !PGQueryCodeSQL.holds(sql, "\"\"\""), !PGQueryCodeSQL.holds(sql, "\\"), !sql.hasSuffix("\""),
               !sql.unicodeScalars.contains(where: { $0 != "\n" && $0 != "\t" && QueryCodeText.needsEscape($0) }) else {
             return PythonQueryCode.string(sql)
         }
@@ -353,7 +359,7 @@ enum PGQueryCodePrograms {
 
     /// A template literal for SQL of several lines, when nothing in it needs an escape; a plain string otherwise.
     private static func javascriptQuery(_ sql: String) -> String {
-        guard sql.contains("\n"), !sql.contains("`"), !sql.contains("${"), !sql.contains("\\"),
+        guard sql.contains("\n"), !PGQueryCodeSQL.holds(sql, "`"), !PGQueryCodeSQL.holds(sql, "${"), !PGQueryCodeSQL.holds(sql, "\\"),
               !sql.unicodeScalars.contains(where: { $0 != "\n" && $0 != "\t" && QueryCodeText.needsEscape($0) }) else {
             return JavaScriptQueryCode.string(sql)
         }
@@ -425,8 +431,8 @@ enum PGQueryCodePrograms {
     /// A text block for SQL of several lines, when nothing in it needs an escape and no line ends in a space (which a
     /// text block drops); a plain string otherwise.
     private static func javaQuery(_ sql: String) -> String {
-        guard sql.contains("\n"), !sql.contains("\"\"\""), !sql.contains("\\"),
-              !sql.split(separator: "\n", omittingEmptySubsequences: false).contains(where: { $0.last == " " || $0.last == "\t" }),
+        guard sql.contains("\n"), !PGQueryCodeSQL.holds(sql, "\"\"\""), !PGQueryCodeSQL.holds(sql, "\\"),
+              !PGQueryCodeSQL.holds(sql + "\n", " \n"), !PGQueryCodeSQL.holds(sql + "\n", "\t\n"),
               !sql.unicodeScalars.contains(where: { $0 != "\n" && $0 != "\t" && QueryCodeText.needsEscape($0) }) else {
             return JavaQueryCode.string(sql)
         }
@@ -483,7 +489,7 @@ enum PGQueryCodePrograms {
         guard sql.contains("\n"), !sql.unicodeScalars.contains(where: { $0 != "\n" && $0 != "\t" && QueryCodeText.needsEscape($0) }) else {
             return CSharpQueryCode.string(sql)
         }
-        return "@\"\n" + sql.replacingOccurrences(of: "\"", with: "\"\"") + "\n\""
+        return "@\"\n" + ScalarText.doubling("\"", in: sql) + "\n\""
     }
 
     private static func csharpSSLMode(_ mode: PostgresSSLMode) -> String {
@@ -571,7 +577,7 @@ enum PGQueryCodePrograms {
     /// A raw string for SQL of several lines, when it has no backquote or carriage return (a raw string drops those);
     /// an interpreted string otherwise.
     private static func goQuery(_ sql: String) -> String {
-        guard sql.contains("\n"), !sql.contains("`"), !sql.contains("\r"),
+        guard sql.contains("\n"), !PGQueryCodeSQL.holds(sql, "`"), !sql.contains("\r"),
               !sql.unicodeScalars.contains(where: { $0 != "\n" && $0 != "\t" && QueryCodeText.needsEscape($0) }) else {
             return GoQueryCode.string(sql)
         }
@@ -658,7 +664,7 @@ enum PGQueryCodePrograms {
     /// the nowdoc; a string otherwise.
     private static func phpQuery(_ sql: String) -> [String] {
         let lines = sql.split(separator: "\n", omittingEmptySubsequences: false)
-        guard lines.count > 1, !lines.contains(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("SQL") }), !sql.contains("\r") else {
+        guard lines.count > 1, !lines.contains(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("SQL") }), !sql.unicodeScalars.contains("\r") else {
             return ["$query = " + PHPQueryCode.string(sql) + ";"]
         }
         return ["$query = <<<'SQL'"] + lines.map(String.init) + ["SQL;"]
@@ -766,7 +772,7 @@ enum PGQueryCodePrograms {
     private static func rustRaw(_ text: String) -> String {
         guard !text.unicodeScalars.contains(where: { $0 != "\n" && $0 != "\t" && QueryCodeText.needsEscape($0) }) else { return rustString(text) }
         var hashes = "#"
-        while text.contains("\"" + hashes) { hashes += "#" }
+        while PGQueryCodeSQL.holds(text, "\"" + hashes) { hashes += "#" }
         return "r" + hashes + "\"" + text + "\"" + hashes
     }
 

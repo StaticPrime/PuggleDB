@@ -144,13 +144,8 @@ public struct SQLServerExplorerTree: RelationalExplorerTree {
 
     /// The ids of a node’s ancestors, from the top of the tree down: every prefix of its id that ends before a "/".
     public static func ancestorIDs(of id: String) -> [String] {
-        var ancestors: [String] = []
-        var index = id.startIndex
-        while let slash = id[index...].firstIndex(of: "/") {
-            ancestors.append(String(id[..<slash]))
-            index = id.index(after: slash)
-        }
-        return ancestors
+        let scalars = id.unicodeScalars
+        return scalars.indices.filter { scalars[$0] == "/" }.map { String(scalars[..<$0]) }
     }
 
     /// A table’s or view’s traits, from its node (`values["traits"]`).

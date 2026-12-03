@@ -9,16 +9,22 @@ enum MySQLDatabaseDumpObject: Hashable, Sendable {
     case trigger(table: RelationalObjectRef, name: String)
     case event(database: String, name: String)
 
-    /// The target the scripting writes it for.
-    var target: RelationalDefinitionTarget {
+    /// The database it’s in.
+    var database: String {
         switch self {
-        case .table(let ref): .object(ref, .table)
-        case .view(let ref): .object(ref, .view)
-        case .routine(let database, let name, let kind):
-            .routine(RelationalRoutine(database: database, schema: "", name: name, kind: kind == "FUNCTION" ? .function : .procedure, language: "SQL"))
-        case .trigger(let table, let name): .trigger(table, name)
-        case .event(let database, let name): .other(kind: "event", database: database, schema: "", name: name, parent: nil)
+        case .table(let ref), .view(let ref): ref.database
+        case .routine(let database, _, _), .event(let database, _): database
+        case .trigger(let table, _): table.database
         }
+    }
+
+    /// `SHOW CREATE …`, which gives the statement that makes it.
+    var showCreate: String {
+        let name = switch self {
+        case .table(let ref), .view(let ref): ref.name
+        case .routine(_, let name, _), .trigger(_, let name), .event(_, let name): name
+        }
+        return "SHOW CREATE " + keyword + " " + MySQLTransferSQL.qualifiedName(RelationalObjectRef(database: database, schema: "", name: name))
     }
 
     /// "shop.orders": how progress and issues name it.
@@ -60,33 +66,17 @@ enum MySQLDatabaseDumpObject: Hashable, Sendable {
 
 /// Where a dump gets the statements that make an object.
 protocol MySQLDatabaseDumpDefinitions: Sendable {
-    /// The statements that make the object, each without its delimiter; DEFINER clauses kept only with `keepsDefiner`.
-    func statements(for object: MySQLDatabaseDumpObject, keepsDefiner: Bool, session: any RelationalSession) async throws -> [String]
+    /// The statements that make the object, each without its delimiter, read on the dump’s connection, whose default
+    /// database is the object’s.
+    func statements(for object: MySQLDatabaseDumpObject, on connection: any RelationalConnection) async throws -> [String]
 }
 
-/// The statements the kind’s scripting writes (`RelationalScripting.script(.create, …)`, from `SHOW CREATE`), split by
-/// the dialect: everything but `USE`, `DROP`, `SET` and `DELIMITER`, which the dump writes itself.
-struct MySQLScriptedDefinitions: MySQLDatabaseDumpDefinitions {
-    func statements(for object: MySQLDatabaseDumpObject, keepsDefiner: Bool, session: any RelationalSession) async throws -> [String] {
-        guard let scripting = session.dialect as? any RelationalScripting else {
-            throw TransferError("PuggleDB can’t script \(session.kind.displayName) objects yet.")
-        }
-        let options = RelationalScriptOptions(includeUse: false, checkExistence: false, includeExtendedProperties: true, includePermissions: false,
-                                              includeIndexes: true, includeTriggers: false, includeStatistics: false, includeCollation: false,
-                                              includeOwner: keepsDefiner, data: .none)
-        let script = try await scripting.script(.create, for: object.target, options: options, session: session)
-        let statements = Self.statements(in: script, dialect: session.dialect)
-        guard !statements.isEmpty else {
-            throw TransferError("PuggleDB couldn’t script \(object.displayName), so the dump would be missing it.")
-        }
-        return statements
-    }
-
-    /// The script’s statements that make the object.
-    static func statements(in script: String, dialect: any RelationalDialect) -> [String] {
-        dialect.statements(in: script).map { MySQLTransferSQL.trimmedStatement($0.text) }.filter { statement in
-            guard !statement.isEmpty else { return false }
-            return !["USE", "DROP", "SET", "DELIMITER", ""].contains(MySQLTransferSQL.firstWord(of: statement))
-        }
+/// The statements `SHOW CREATE` gives, as the server wrote them: on the dump’s own connection, so they’re written for the
+/// settings the dump restores in, whatever the connection’s own (backticks though `sql_mode` has ANSI_QUOTES, TIMESTAMP
+/// defaults in UTC), and never split again (a body made under NO_BACKSLASH_ESCAPES splits otherwise in another mode).
+struct MySQLShownDefinitions: MySQLDatabaseDumpDefinitions {
+    func statements(for object: MySQLDatabaseDumpObject, on connection: any RelationalConnection) async throws -> [String] {
+        let what = "the \(object.keyword.lowercased()) \(TransferText.quoted(object.displayName, limit: 120))"
+        return [try MySQLCreateStatement(result: try await connection.query(object.showCreate), what: what).text]
     }
 }

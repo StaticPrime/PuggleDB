@@ -81,7 +81,7 @@ public struct SQLServerRestoreScript: Hashable, Sendable {
 
     /// The whole script as one text for the preview, batches separated by GO.
     public var text: String {
-        var parts = batches.map { "-- " + $0.description + "\n" + $0.sql }
+        var parts = batches.map { SQLServerScriptText.comment($0.description) + "\n" + $0.sql }
         if let cleanup { parts.append("-- Always, even when a step fails: open the database to everyone again\n" + cleanup) }
         return parts.joined(separator: "\nGO\n\n") + "\nGO\n"
     }
@@ -377,6 +377,8 @@ enum AdminDataRunning {
                 guard case .message(let found) = event else { continue }
                 if found.isError { errors.append(found) } else { message(found) }
             }
+            // Stopped between its events, a run ends without an error, as if it had finished.
+            try Task.checkCancellation()
             if attempt < SQLServerDeadlockRetry.attempts, errors.contains(where: SQLServerDeadlockRetry.isVictim),
                repeatable || SQLServerDeadlockRetry.canRepeat(sql) {
                 attempt += 1

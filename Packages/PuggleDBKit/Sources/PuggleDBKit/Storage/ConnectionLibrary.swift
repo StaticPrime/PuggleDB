@@ -29,8 +29,8 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
     /// Whether PuggleDB connects to it yet. The rest are offered as coming soon, and can't be chosen.
     public var isSupported: Bool {
         switch self {
-        case .mongoDB, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL: true
-        case .mySQL, .sqlite: false
+        case .mongoDB, .mySQL, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL: true
+        case .sqlite: false
         }
     }
 

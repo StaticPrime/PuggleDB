@@ -295,6 +295,8 @@ struct RedisProfilerTests {
         defer { try? FileManager.default.removeItem(at: quickURL) }
         let quickConnection = try await Self.start(quick, session)
         quickConnection.deliver(Self.line("1700000000.000001", "10.0.0.5:5000", "\"GET\" \"slow\""))
+        // It waits from when it's read, which a busy Mac may take a while to do.
+        await RedisToolsTesting.eventually { quick.status.receivedCount == 1 }
         try await Task.sleep(for: .milliseconds(400))
         quickConnection.deliver(Self.line("1700000000.000002", "10.0.0.2:2000", "\"GET\" \"theirs\""))
         await RedisToolsTesting.eventually { quick.status.keptCount == 2 }

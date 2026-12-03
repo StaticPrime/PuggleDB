@@ -325,7 +325,7 @@ public enum SQLServerQueryStore {
     /// query to track.
     public static func findQueries(containing text: String, in database: String, limit: Int = 50,
                                    session: any SQLServerSession) async throws -> [SQLServerQueryStoreQueryStats] {
-        let pattern = "%" + text.replacingOccurrences(of: "[", with: "[[]").replacingOccurrences(of: "%", with: "[%]").replacingOccurrences(of: "_", with: "[_]") + "%"
+        let pattern = "%" + SQLServerConditionWriter.escapedForLike(text) + "%"
         let result = try await read("search Query Store’s queries", database: database, session: session) {
             """
             SELECT TOP (\(max(limit, 1))) q.query_id, \(objectName("q")) AS object_name, qt.query_sql_text,
@@ -394,16 +394,17 @@ public enum SQLServerQueryStore {
     /// parentheses; the server checks which hints it allows.
     public static func hintsProblem(_ hints: String) -> String? {
         let text = hints.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.uppercased().hasPrefix("OPTION"), text.dropFirst(6).trimmingCharacters(in: .whitespaces).hasPrefix("("), text.hasSuffix(")") else {
+        guard text.uppercased().hasPrefix("OPTION"), text.dropFirst(6).trimmingCharacters(in: .whitespaces).unicodeScalars.first == "(",
+              text.unicodeScalars.last == ")" else {
             return "Write the hints as an OPTION clause, such as OPTION(RECOMPILE, MAXDOP 1)."
         }
         var depth = 0
         var quoted = false
-        for character in text {
-            if character == "'" { quoted.toggle() }
+        for scalar in text.unicodeScalars {
+            if scalar == "'" { quoted.toggle() }
             guard !quoted else { continue }
-            if character == "(" { depth += 1 }
-            if character == ")" { depth -= 1 }
+            if scalar == "(" { depth += 1 }
+            if scalar == ")" { depth -= 1 }
             if depth < 0 { break }
         }
         return depth == 0 && !quoted ? nil : "The hints’ parentheses or quotes don’t match."

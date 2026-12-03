@@ -101,11 +101,67 @@ struct MySQLRowChangeTests {
         let note = "/* “orders” has no primary key or unique key: the row is found by every value it had, and LIMIT 1 changes only one of any rows that are "
             + "alike. */ "
         #expect(result.first?.sql == note + "UPDATE `shop`.`orders` SET `name` = ? WHERE `id` = CAST(? AS UNSIGNED) AND "
-            + "`name` = CONVERT(? USING utf8mb4) COLLATE utf8mb4_0900_bin AND CAST(`weight` AS CHAR) = ? AND `created` IS NULL AND `doc` = CAST(? AS JSON) LIMIT 1")
+            + "`name` = CONVERT(? USING utf8mb4) COLLATE utf8mb4_0900_bin AND `weight` = CAST(? AS FLOAT) AND `created` IS NULL AND `doc` = CAST(? AS JSON) LIMIT 1")
         #expect(result.first?.parameters.map(\.value) == ["Pig", "7", "Pug", "1.1", "{\"a\": 1}"])
         let delete = try statements(RelationalRowChanges(deletes: [key]), details, literals: true)
         #expect(delete.first?.sql == note + "DELETE FROM `shop`.`orders` WHERE `id` = 7 AND `name` = CONVERT('Pug' USING utf8mb4) COLLATE utf8mb4_0900_bin AND "
-            + "CAST(`weight` AS CHAR) = '1.1' AND `created` IS NULL AND `doc` = CAST('{\"a\": 1}' AS JSON) LIMIT 1")
+            + "`weight` = CAST(1.1 AS FLOAT) AND `created` IS NULL AND `doc` = CAST('{\"a\": 1}' AS JSON) LIMIT 1")
+    }
+
+    @Test("A FLOAT key is found as the FLOAT its digits are, its new value too, and a FLOAT(M,D) key as its decimals: catches a row found by 6 of its digits, or by none")
+    func floatKeys() throws {
+        func details(_ type: String) -> RelationalTableDetails {
+            RelationalTableDetails(object: RelationalObject(ref: MySQLQueryTables.orders, kind: .table),
+                                   columns: [RelationalColumnInfo(name: "f", position: 1, type: RelationalColumnType(name: type, category: .floatingPoint),
+                                                                  isNullable: false, isPrimaryKey: true),
+                                             RelationalColumnInfo(name: "name", position: 2, type: MySQLQueryTypes.varchar)],
+                                   constraints: [RelationalConstraint(name: "PRIMARY", kind: .primaryKey, columns: ["f"])])
+        }
+        let rekey = RelationalRowChanges(updates: [Self.key(["f": "1234567"]): ["f": "0.12345679"]])
+        let float = try statements(rekey, details("float"))
+        #expect(float.map(\.sql) == ["UPDATE `shop`.`orders` SET `f` = ? WHERE `f` = CAST(? AS FLOAT)", "SELECT * FROM `shop`.`orders` WHERE `f` = CAST(? AS FLOAT)"])
+        #expect(float.map { $0.parameters.map(\.value) } == [["0.12345679", "1234567"], ["0.12345679"]])
+        // The preview says the same: a number FLOAT holds as it is, another as the FLOAT it is.
+        #expect(try statements(rekey, details("float"), literals: true).map(\.sql)
+            == ["UPDATE `shop`.`orders` SET `f` = 0.12345679 WHERE `f` = 1234567", "SELECT * FROM `shop`.`orders` WHERE `f` = CAST(0.12345679 AS FLOAT)"])
+        let inserted = try statements(RelationalRowChanges(inserts: [["f": "-1.1", "name": "x"]]), details("float unsigned"), literals: true)
+        #expect(inserted.map(\.sql) == ["INSERT INTO `shop`.`orders` (`f`, `name`) VALUES (-1.1, 'x')", "SELECT * FROM `shop`.`orders` WHERE `f` = CAST(-1.1 AS FLOAT)"])
+        let fixed = try statements(rekey, details("float(10,4)"))
+        #expect(fixed.first?.sql == "UPDATE `shop`.`orders` SET `f` = ? WHERE CAST(`f` AS CHAR) = ?")
+    }
+
+    @Test("On servers before 8.0.17, which have no CAST to FLOAT or DOUBLE and no utf8mb4_0900_bin, numbers compare as DOUBLEs and text as its bytes: catches a table that can’t be edited there (1064, 1273)")
+    func olderServers() throws {
+        let old = MySQLDialect(server: MySQLQueryServers.old)
+        func details(_ type: String) -> RelationalTableDetails {
+            RelationalTableDetails(object: RelationalObject(ref: MySQLQueryTables.orders, kind: .table),
+                                   columns: [RelationalColumnInfo(name: "n", position: 1, type: RelationalColumnType(name: type, category: .floatingPoint), isNullable: false,
+                                                                  isPrimaryKey: true)],
+                                   constraints: [RelationalConstraint(name: "PRIMARY", kind: .primaryKey, columns: ["n"])])
+        }
+        let rekey = RelationalRowChanges(updates: [Self.key(["n": "1.1"]): ["n": "2.2"]])
+        let float = try old.rowChangeStatements(rekey, table: details("float"), literals: false)
+        #expect(float.map(\.sql) == ["UPDATE `shop`.`orders` SET `n` = ? WHERE `n` = ? + 0e0", "SELECT * FROM `shop`.`orders` WHERE `n` = ? + 0e0"])
+        #expect(float.map { $0.parameters.map(\.value) } == [["2.2", "1.100000023841858"], ["2.200000047683716"]], "the DOUBLE each FLOAT is")
+        #expect(try old.rowChangeStatements(rekey, table: details("float"), literals: true).map(\.sql)
+            == ["UPDATE `shop`.`orders` SET `n` = 2.2 WHERE `n` = 1.100000023841858", "SELECT * FROM `shop`.`orders` WHERE `n` = 2.200000047683716"])
+        let double = try old.rowChangeStatements(rekey, table: details("double"), literals: false)
+        #expect(double.map(\.sql) == float.map(\.sql) && double.map { $0.parameters.map(\.value) } == [["2.2", "1.1"], ["2.2"]])
+        #expect(try dialect.rowChangeStatements(rekey, table: details("double"), literals: false).map(\.sql)
+            == ["UPDATE `shop`.`orders` SET `n` = ? WHERE `n` = CAST(? AS DOUBLE)", "SELECT * FROM `shop`.`orders` WHERE `n` = CAST(? AS DOUBLE)"])
+
+        let keyless = MySQLQueryTables.ordersDetails(primaryKey: false, autoIncrement: false)
+        let key = Self.key(["name": "Pug", "weight": "1.1", "status": nil, "id": "7"])
+        let delete = RelationalRowChanges(deletes: [key])
+        let sent = try #require(old.rowChangeStatements(delete, table: keyless, literals: false).first)
+        #expect(sent.sql.hasSuffix("DELETE FROM `shop`.`orders` WHERE `id` = CAST(? AS UNSIGNED) AND CAST(CONVERT(`name` USING utf8mb4) AS BINARY) = "
+            + "CAST(CONVERT(? USING utf8mb4) AS BINARY) AND `weight` = ? + 0e0 AND `status` IS NULL LIMIT 1"), "\(sent.sql)")
+        #expect(sent.parameters.map(\.value) == ["7", "Pug", "1.100000023841858"])
+        let preview = try #require(old.rowChangeStatements(delete, table: keyless, literals: true).first?.sql)
+        #expect(preview.contains("CAST(CONVERT(`name` USING utf8mb4) AS BINARY) = CAST(CONVERT('Pug' USING utf8mb4) AS BINARY) AND `weight` = 1.100000023841858 AND"), "\(preview)")
+        // What PuggleDB doesn’t know of the server, before connecting, it takes to be a current one.
+        #expect(MySQLDialect(server: nil).comparesExactly && MySQLDialect(server: MySQLQueryServers.aurora3).comparesExactly && !old.comparesExactly)
+        #expect(MySQLDialect(server: MySQLServerInfo(versionString: "8.0.17")).comparesExactly)
     }
 
     @Test("A table without a key and a changed row with nothing comparable throws a sentence; one with something comparable writes a statement: catches a DELETE with no WHERE")

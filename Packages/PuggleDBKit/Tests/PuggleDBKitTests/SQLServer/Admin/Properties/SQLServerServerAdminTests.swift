@@ -74,6 +74,18 @@ struct SQLServerServerAdminTests {
         #expect(try await SQLServerAdminChange().apply(session: fine).isEmpty)
     }
 
+    @Test("A change that’s stopped sends nothing after the step it stopped at, and isn’t reported as applied: catches the rest counted as made though nothing was sent")
+    func applyIsStopped() async {
+        let session = ServerAdminSession { sql, _ in
+            // Stopped just as the answer arrives.
+            if sql == "B" { withUnsafeCurrentTask { $0?.cancel() } }
+            return []
+        }
+        let applying = Task { try await SQLServerAdminChange(batches: ["A", "B", "C"]).apply(session: session) }
+        await #expect(throws: CancellationError.self) { try await applying.value }
+        #expect(session.sentSQL == ["A", "B"])
+    }
+
     @Test("A change refused at its first or later step says so in words: catches “the first 0 of 1 steps”")
     func changeErrorWording() {
         let message = Scripted.error("No.")

@@ -203,8 +203,12 @@ enum MySQLTemporalText {
         return DateTimeParts(date: date, clock: clock, offset: offset)
     }
 
+    /// Hours past any TIME’s range, which a longer count of them is read as: the arithmetic on them stays in bounds.
+    private static let hoursPastAnyTime = 1_000_000
+
     /// A time of day (`hh:mm:ss[.ffffff]`, or `hh:mm`) or, with `allowsPastDay`, a TIME: a sign, a day count before a
-    /// space, and hours past 24 (`-838:59:59`, `2 10:00:00`, `100:00`); nil for other text.
+    /// space, and hours past 24 (`-838:59:59`, `2 10:00:00`, `100:00`); nil for other text. Hours past a TIME’s range, however
+    /// many digits they take, are a TIME past it.
     static func clock(_ text: String, allowsPastDay: Bool) -> ClockParts? {
         var body = Substring(text.trimmingCharacters(in: .whitespacesAndNewlines))
         var isNegative = false
@@ -226,7 +230,8 @@ enum MySQLTemporalText {
         }
         let fields = body.split(separator: ":", omittingEmptySubsequences: false)
         guard fields.count == 2 || fields.count == 3, fields.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && $0.isNumber } }),
-              fields.dropFirst().allSatisfy({ $0.count <= 2 }), let hours = Int(fields[0]), let minutes = Int(fields[1]) else { return nil }
+              fields.dropFirst().allSatisfy({ $0.count <= 2 }), let minutes = Int(fields[1]) else { return nil }
+        let hours = min(Int(fields[0]) ?? hoursPastAnyTime, hoursPastAnyTime)
         let seconds = fields.count == 3 ? Int(fields[2]) ?? 0 : 0
         if fields.count == 2 && !fraction.isEmpty { return nil }
         guard minutes < 60, seconds < 60, allowsPastDay || (hours < 24 && fields[0].count <= 2) else { return nil }

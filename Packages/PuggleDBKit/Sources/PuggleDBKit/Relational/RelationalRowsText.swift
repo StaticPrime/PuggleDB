@@ -10,6 +10,9 @@ import Foundation
 /// (indented to fit), NULL as null, everything else a string. Markdown is a table with pipes escaped and line breaks as
 /// `<br>`, numbers aligned right; HTML is a table with its text escaped. Both write NULL as `NULL`, and a Markdown table
 /// always has its header row.
+///
+/// Text is escaped scalar by scalar: a combining mark joins the character before it, which would hide a quote or a pipe
+/// from a search by characters, though whatever reads the text sees it.
 public enum RelationalRowsText {
     /// The text formats rows can be written in.
     public enum Format: String, Hashable, Sendable, CaseIterable {
@@ -81,7 +84,14 @@ public enum RelationalRowsText {
     private static func csvCell(_ value: String?, separator: Unicode.Scalar) -> String {
         guard let value else { return "" }
         let needsQuotes = value.isEmpty || value.unicodeScalars.contains { $0 == separator || $0 == "\"" || $0 == "\r" || $0 == "\n" }
-        return needsQuotes ? "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : value
+        guard needsQuotes else { return value }
+        var quoted = "\"".unicodeScalars
+        for scalar in value.unicodeScalars {
+            if scalar == "\"" { quoted.append(scalar) }
+            quoted.append(scalar)
+        }
+        quoted.append("\"")
+        return String(quoted)
     }
 
     // MARK: JSON
@@ -163,24 +173,36 @@ public enum RelationalRowsText {
     // MARK: Markdown and HTML
 
     private static func markdownCell(_ text: String) -> String {
-        text.replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\r\n", with: "<br>")
-            .replacingOccurrences(of: "\n", with: "<br>").replacingOccurrences(of: "\r", with: "<br>")
+        escaped(text) { $0 == "|" ? "\\|" : nil }
     }
 
     private static func html(_ text: String) -> String {
-        var result = ""
-        for character in text {
-            switch character {
-            case "&": result += "&amp;"
-            case "<": result += "&lt;"
-            case ">": result += "&gt;"
-            case "\"": result += "&quot;"
-            case "'": result += "&#39;"
-            case "\r\n", "\n", "\r": result += "<br>"
-            default: result.append(character)
+        escaped(text) { scalar in
+            switch scalar {
+            case "&": "&amp;"
+            case "<": "&lt;"
+            case ">": "&gt;"
+            case "\"": "&quot;"
+            case "'": "&#39;"
+            default: nil
             }
         }
-        return result
+    }
+
+    /// The text with each scalar `escape` answers replaced, and each line break as `<br>`.
+    private static func escaped(_ text: String, _ escape: (Unicode.Scalar) -> String?) -> String {
+        var result = String.UnicodeScalarView()
+        var previous: Unicode.Scalar?
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "\n" where previous == "\r": break
+            case "\r", "\n": result.append(contentsOf: "<br>".unicodeScalars)
+            default:
+                if let replacement = escape(scalar) { result.append(contentsOf: replacement.unicodeScalars) } else { result.append(scalar) }
+            }
+            previous = scalar
+        }
+        return String(result)
     }
 }
 

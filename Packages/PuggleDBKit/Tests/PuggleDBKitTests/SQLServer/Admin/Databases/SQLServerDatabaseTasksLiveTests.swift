@@ -4,7 +4,7 @@ import Testing
 
 /// Server files and database tasks against a real server: default folders and listings, a scratch database’s state,
 /// files and shrinking, offline and online, and detached and attached again.
-@Suite("Live: SQL Server database tasks", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server database tasks", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerDatabaseTasksLiveTests {
     @Test("The server’s folders list with details, paths are checked and drives read: catches a listing that reads a folder’s whole tree")
     func serverFiles() async throws {

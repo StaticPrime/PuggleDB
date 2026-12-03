@@ -25,7 +25,8 @@ enum SQLServerQueryCodePrograms {
         case .rust: rust(input, notes: &notes)
         }
         let prefix = language == .python || language == .ruby ? "# " : "// "
-        var header = notes.commentLines().map { prefix + $0 }
+        // A note may hold an account’s name: every line of it is a comment.
+        var header = notes.commentLines().flatMap { $0.split(whereSeparator: \.isNewline) }.map { prefix + $0 }
         if !header.isEmpty { header.append("") }
         // PHP’s comments go after its opening tag.
         if language == .php { return (["<?php", ""] + header + lines).joined(separator: "\n") + "\n" }
@@ -144,7 +145,7 @@ enum SQLServerQueryCodePrograms {
 
     /// A triple-quoted string for SQL of several lines, when nothing in it needs an escape; a plain literal otherwise.
     private static func pythonQuery(_ sql: String) -> String {
-        guard sql.contains("\n"), !sql.contains("\"\"\""), !sql.contains("\\"), !sql.hasSuffix("\""), !needsEscape(sql) else {
+        guard sql.contains("\n"), !sql.utf8.contains("\"\"\"".utf8), !ScalarText.contains("\\", in: sql), sql.unicodeScalars.last != "\"", !needsEscape(sql) else {
             return PythonQueryCode.string(sql)
         }
         return "\"\"\"\n" + sql + "\n\"\"\""
@@ -249,7 +250,7 @@ enum SQLServerQueryCodePrograms {
 
     /// A template literal for SQL of several lines, when nothing in it needs an escape; a plain string otherwise.
     private static func javascriptQuery(_ sql: String) -> String {
-        guard sql.contains("\n"), !sql.contains("`"), !sql.contains("${"), !sql.contains("\\"), !needsEscape(sql) else {
+        guard sql.contains("\n"), !ScalarText.contains("`", in: sql), !sql.utf8.contains("${".utf8), !ScalarText.contains("\\", in: sql), !needsEscape(sql) else {
             return JavaScriptQueryCode.string(sql)
         }
         return "`\n" + sql + "\n`"
@@ -370,11 +371,12 @@ enum SQLServerQueryCodePrograms {
     /// A text block for SQL of several lines, when nothing in it needs an escape and no line ends in a space (which a
     /// text block drops); a plain string otherwise.
     private static func javaQuery(_ sql: String) -> String {
-        guard sql.contains("\n"), !sql.contains("\"\"\""), !sql.contains("\\"),
-              !sql.split(separator: "\n", omittingEmptySubsequences: false).contains(where: { $0.last == " " || $0.last == "\t" }), !needsEscape(sql) else {
+        let lines = sql.split(separator: "\n", omittingEmptySubsequences: false)
+        guard sql.contains("\n"), !sql.utf8.contains("\"\"\"".utf8), !ScalarText.contains("\\", in: sql),
+              !lines.contains(where: { $0.unicodeScalars.last == " " || $0.unicodeScalars.last == "\t" }), !needsEscape(sql) else {
             return JavaQueryCode.string(sql)
         }
-        let body = sql.split(separator: "\n", omittingEmptySubsequences: false).map { $0.isEmpty ? "" : "            " + $0 }
+        let body = lines.map { $0.isEmpty ? "" : "            " + $0 }
         return "\"\"\"\n" + body.joined(separator: "\n") + "\n            \"\"\""
     }
 
@@ -460,7 +462,7 @@ enum SQLServerQueryCodePrograms {
     /// a plain string otherwise.
     private static func csharpQuery(_ sql: String) -> String {
         guard sql.contains("\n"), !needsEscape(sql) else { return CSharpQueryCode.string(sql) }
-        return "@\"\n" + sql.replacingOccurrences(of: "\"", with: "\"\"") + "\n\""
+        return "@\"\n" + ScalarText.doubling("\"", in: sql) + "\n\""
     }
 
     // MARK: Go
@@ -587,7 +589,7 @@ enum SQLServerQueryCodePrograms {
     /// A raw string for SQL of several lines, when it has no backquote or carriage return (a raw string drops those); an
     /// interpreted string otherwise.
     private static func goQuery(_ sql: String) -> String {
-        guard sql.contains("\n"), !sql.contains("`"), !sql.contains("\r"), !needsEscape(sql) else { return GoQueryCode.string(sql) }
+        guard sql.contains("\n"), !ScalarText.contains("`", in: sql), !sql.contains("\r"), !needsEscape(sql) else { return GoQueryCode.string(sql) }
         return "`\n" + sql + "\n`"
     }
 
@@ -723,15 +725,15 @@ enum SQLServerQueryCodePrograms {
 
     /// A DSN value, in braces when a character in it would end or break the setting.
     private static func dsnValue(_ value: String) -> String {
-        guard value.contains(where: { ";{}=".contains($0) }) || value != value.trimmingCharacters(in: .whitespaces) else { return value }
-        return "{" + value.replacingOccurrences(of: "}", with: "}}") + "}"
+        guard value.unicodeScalars.contains(where: { ";{}=".unicodeScalars.contains($0) }) || value != value.trimmingCharacters(in: .whitespaces) else { return value }
+        return "{" + ScalarText.doubling("}", in: value) + "}"
     }
 
     /// `$query = …`: a nowdoc, which reads its text as written, for SQL of several lines when no line of it would end
     /// the nowdoc; a string otherwise.
     private static func phpQuery(_ sql: String) -> [String] {
         let lines = sql.split(separator: "\n", omittingEmptySubsequences: false)
-        guard lines.count > 1, !lines.contains(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("SQL") }), !sql.contains("\r") else {
+        guard lines.count > 1, !lines.contains(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("SQL") }), !ScalarText.contains("\r", in: sql) else {
             return ["$query = " + PHPQueryCode.string(sql) + ";"]
         }
         return ["$query = <<<'SQL'"] + lines.map(String.init) + ["SQL;"]
@@ -836,7 +838,7 @@ enum SQLServerQueryCodePrograms {
     private static func rustRaw(_ text: String) -> String {
         guard !needsEscape(text) else { return rustString(text) }
         var hashes = "#"
-        while text.contains("\"" + hashes) { hashes += "#" }
+        while text.utf8.contains(("\"" + hashes).utf8) { hashes += "#" }
         return "r" + hashes + "\"" + text + "\"" + hashes
     }
 

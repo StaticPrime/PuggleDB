@@ -163,7 +163,8 @@ public struct MySQLProcess: Hashable, Sendable, Identifiable {
     /// Rows its transaction has locked and changed.
     public var rowsLocked: Int?
     public var rowsModified: Int?
-    /// The connection that read the list: one of PuggleDB’s own.
+    /// One of PuggleDB’s own: a connection of the session that read the list (the one that read it, a pooled one, or a
+    /// console’s).
     public var isOwnConnection: Bool
 
     public init(id: UInt64, user: String, host: String = "", database: String? = nil, command: String = "Sleep", seconds: Int = 0, state: String? = nil,
@@ -284,9 +285,13 @@ public struct MySQLProcessDetails: Hashable, Sendable {
     public var recentStatements: [MySQLStatementEvent]
     public var transaction: MySQLTransactionInfo?
     public var locks: [MySQLDataLock]
+    /// What the account couldn’t read, each in a sentence naming the privilege that shows it (an ordinary account
+    /// reads neither InnoDB’s transactions nor most of the Performance Schema); empty when everything was read.
+    public var limitations: [String]
 
     public init(processID: UInt64, threadID: UInt64? = nil, connectAttributes: [String: String] = [:], currentStatement: MySQLStatementEvent? = nil,
-                recentStatements: [MySQLStatementEvent] = [], transaction: MySQLTransactionInfo? = nil, locks: [MySQLDataLock] = []) {
+                recentStatements: [MySQLStatementEvent] = [], transaction: MySQLTransactionInfo? = nil, locks: [MySQLDataLock] = [],
+                limitations: [String] = []) {
         self.processID = processID
         self.threadID = threadID
         self.connectAttributes = connectAttributes
@@ -294,5 +299,6 @@ public struct MySQLProcessDetails: Hashable, Sendable {
         self.recentStatements = recentStatements
         self.transaction = transaction
         self.locks = locks
+        self.limitations = limitations
     }
 }

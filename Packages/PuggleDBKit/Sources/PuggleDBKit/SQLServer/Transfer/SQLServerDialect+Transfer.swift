@@ -52,7 +52,7 @@ extension SQLServerDialect: RelationalTransferDialect {
 enum SQLServerTransferSQL {
     /// `[name]`, with `]` doubled.
     static func quote(_ name: String) -> String {
-        "[" + name.replacingOccurrences(of: "]", with: "]]") + "]"
+        "[" + ScalarText.doubling("]", in: name) + "]"
     }
 
     /// `[schema].[name]` (the name alone without a schema), in the connection’s database.
@@ -62,6 +62,6 @@ enum SQLServerTransferSQL {
 
     /// `N'text'`, with `'` doubled.
     static func literal(_ text: String) -> String {
-        "N'" + text.replacingOccurrences(of: "'", with: "''") + "'"
+        "N'" + ScalarText.doubling("'", in: text) + "'"
     }
 }

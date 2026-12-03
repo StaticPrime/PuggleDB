@@ -547,4 +547,16 @@ struct SQLServerExplorerTreeTests {
         #expect(SQLServerExplorerTree.ancestorIDs(of: "databases/database:a%2Fb/tables") == ["databases", "databases/database:a%2Fb"])
         #expect(SQLServerExplorerNodes.escape("a/b.c:d%e") == "a%2Fb%2Ec%3Ad%25e")
     }
+
+    @Test("A node’s id escapes its name’s slashes, colons, dots and percent signs whatever joins them: catches a name read as another level of the tree")
+    func joinedNames() {
+        let (accent, sign) = (SQLServerJoinedMarks.accent, SQLServerJoinedMarks.sign)
+        for (mark, escaped) in [("/", "%2F"), (":", "%3A"), (".", "%2E"), ("%", "%25")] {
+            #expect(SQLServerJoinedMarks.scalars(SQLServerExplorerNodes.escape("a" + mark + accent)) == SQLServerJoinedMarks.scalars("a" + escaped + accent))
+            #expect(SQLServerJoinedMarks.scalars(SQLServerExplorerNodes.escape("a" + sign + mark)) == SQLServerJoinedMarks.scalars("a" + sign + escaped))
+        }
+        let id = SQLServerExplorerNodes.id("databases", SQLServerExplorerNodes.component(.database, "x" + sign)) + "/tables"
+        #expect(SQLServerExplorerTree.ancestorIDs(of: id).map { SQLServerJoinedMarks.scalars($0) }
+            == ["databases", "databases/database:x" + sign].map { SQLServerJoinedMarks.scalars($0) })
+    }
 }

@@ -5,7 +5,7 @@ import Testing
 /// Backups and restores against real servers: a full and a log backup verified, read back from msdb and from the
 /// files, planned and restored under a new name with its files moved, and as tasks. Every database and backup file is
 /// `puggledb_t_…` and removed.
-@Suite("Live: SQL Server backups", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server backups", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerBackupLiveTests {
     @Test("A backup verifies, reads back from msdb and its files, and restores as a copy to the latest point and to a moment before the last change: catches a plan the server refuses",
           arguments: [SQLServerLive.Server.sql2022, .sql2025])

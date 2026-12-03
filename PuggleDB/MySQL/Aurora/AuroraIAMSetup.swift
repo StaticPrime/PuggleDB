@@ -12,6 +12,10 @@ import SwiftUI
 ///    user or role whose keys will sign in;
 /// 3. **The cluster's setting:** whether IAM database authentication is turned on, from Amazon RDS (with the
 ///    connection's AWS keys).
+///
+/// On a MySQL connection whose server is Aurora, which has no AWS keys and signs in only with a password, the SQL and
+/// the policy are there all the same; the sheet says it's a MySQL connection where the cluster's setting would be, and
+/// offers to make it an Amazon Aurora MySQL connection (`makeAurora`).
 @Observable
 final class AuroraIAMSetupModel {
     /// What the new user may do in the database chosen.
@@ -56,8 +60,16 @@ final class AuroraIAMSetupModel {
     private(set) var applied: String?
     private(set) var applyError: String?
     @ObservationIgnored var close: () -> Void = {}
+    /// Make It an Aurora Connection…, for a MySQL connection: the window closes the sheet, then makes it one.
+    @ObservationIgnored var makeAurora: () -> Void = {}
     /// The sheet showing it now, for the self-test.
     static weak var shown: AuroraIAMSetupModel?
+
+    /// What the sheet says for a MySQL connection, which can't check the cluster's IAM setting or sign in with IAM; nil
+    /// for an Amazon Aurora MySQL connection.
+    var mySQLConnectionNote: String? {
+        connection.isSavedAsMySQL ? AuroraConnectionSettings.noIAMSentence(connection.name) : nil
+    }
 
     init(connection: RelationalOpenConnection, userName: String? = nil) {
         self.connection = connection
@@ -159,11 +171,13 @@ final class AuroraIAMSetupModel {
         return "PuggleDB doesn’t know " + open.joined(separator: " or ") + ", so the policy allows any; replace * with the right value to narrow it."
     }
 
-    /// Reads the cluster from Amazon RDS, for its resource ID and whether IAM sign-in is on.
+    /// Reads the cluster from Amazon RDS, for its resource ID and whether IAM sign-in is on; a MySQL connection has no
+    /// AWS keys to read it with, and asks nothing.
     func readCluster() async {
         #if DEBUG
         if sampleServer != nil { return }
         #endif
+        guard mySQLConnectionNote == nil else { return }
         isReadingCluster = true
         defer { isReadingCluster = false }
         do {
@@ -280,7 +294,8 @@ struct AuroraIAMSetupSheet: View {
             if let note = model.policyNote {
                 Text(note).font(.db(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
             }
-            Text("3. In PuggleDB, choose IAM in the connection’s Authentication tab, with that user and those AWS keys.")
+            Text(model.mySQLConnectionNote == nil ? "3. In PuggleDB, choose IAM in the connection’s Authentication tab, with that user and those AWS keys."
+                 : "3. In PuggleDB, make the connection an Amazon Aurora MySQL one (above), then choose IAM in its Authentication tab, with that user and those AWS keys.")
                 .font(.db(12)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
@@ -298,7 +313,18 @@ struct AuroraIAMSetupSheet: View {
     }
 
     @ViewBuilder private var clusterLine: some View {
-        if let cluster = model.cluster {
+        if let note = model.mySQLConnectionNote {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Label(note, systemImage: "info.circle")
+                    .font(.db(12))
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button(AuroraConnectionSettings.makeAuroraTitle) { model.makeAurora() }
+                    .controlSize(.small)
+                    .help("Make “\(model.connection.name)” an Amazon Aurora MySQL connection, with AWS settings in its host’s region, and open its settings at the AWS keys")
+            }
+        } else if let cluster = model.cluster {
             Label(cluster.iamAuthenticationEnabled ? "IAM database authentication is on for “\(cluster.identifier)” (from Amazon RDS)."
                   : "IAM database authentication is off for “\(cluster.identifier)” (from Amazon RDS): turn it on in Amazon RDS (Modify the cluster) before anyone can sign in with IAM.",
                   systemImage: cluster.iamAuthenticationEnabled ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")

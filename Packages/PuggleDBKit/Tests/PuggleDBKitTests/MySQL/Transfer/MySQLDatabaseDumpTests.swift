@@ -28,26 +28,59 @@ struct MySQLDatabaseDumpTests {
         ]
         /// The error a data SELECT fails with, by its number.
         var failingSelect: Int?
+        /// Tables’ engines, where they aren’t InnoDB.
+        var engines: [String: String] = [:]
+        /// Every table’s rows, whatever its name and database; nil for `rows`.
+        var anyRows: [RelationalRow]?
+        /// Other databases’ tables and views, and which views of any database read which tables or views.
+        var otherTables: [String: [(String, String)]] = [:]
+        var otherViewUses: [[String?]] = []
+        /// What SHOW CREATE answers, by what it’s asked (“TABLE `shop`.`orders`”).
+        var shown: [String: [String?]] = [:]
+
+        /// The columns of a SHOW CREATE reply.
+        private func shownColumns(_ index: Int, of key: String) -> String {
+            let names: [String] = switch key.prefix(while: { $0 != " " }) {
+            case "TABLE": ["Table", "Create Table"]
+            case "VIEW": ["View", "Create View", "character_set_client", "collation_connection"]
+            case "PROCEDURE": ["Procedure", "sql_mode", "Create Procedure"]
+            case "FUNCTION": ["Function", "sql_mode", "Create Function"]
+            case "TRIGGER": ["Trigger", "sql_mode", "SQL Original Statement"]
+            default: ["Event", "sql_mode", "time_zone", "Create Event"]
+            }
+            return index < names.count ? names[index] : "c\(index)"
+        }
 
         func respond(_ sql: String, _ loaded: [UInt8]?, _ database: String) throws -> [RelationalEvent] {
             func rows(_ list: [[String?]], _ names: [String]) -> [RelationalEvent] { Scripted.resultSet(names, list) }
             if sql.contains("information_schema.SCHEMATA") {
-                let name = sql.components(separatedBy: "'").dropFirst().first ?? ""
-                return rows(databases.contains(name) ? [[name]] : [], ["SCHEMA_NAME"])
+                let name = databases.first { sql.contains(MySQLTransferSQL.literal($0)) }
+                return rows(name.map { [[$0]] } ?? [], ["SCHEMA_NAME"])
             }
             if sql.hasPrefix("SHOW CREATE DATABASE") {
                 let name = sql.components(separatedBy: "`")[1]
                 return rows([[name, "CREATE DATABASE /*!32312 IF NOT EXISTS*/ `\(name)` /*!40100 DEFAULT CHARACTER SET utf8mb4 */"]], ["Database", "Create Database"])
             }
-            if sql.contains("information_schema.TABLES") { return rows(tables.map { [$0.0, $0.1] }, ["TABLE_NAME", "TABLE_TYPE"]) }
+            if sql.contains("information_schema.TABLES"), let quoted = sql.components(separatedBy: "'").dropFirst().first, let others = otherTables[quoted] {
+                return rows(others.map { [$0.0, $0.1, "InnoDB"] }, ["TABLE_NAME", "TABLE_TYPE", "ENGINE"])
+            }
+            if sql.contains("information_schema.TABLES") {
+                return rows(tables.map { [$0.0, $0.1, $0.1 == "VIEW" ? nil : engines[$0.0] ?? "InnoDB"] }, ["TABLE_NAME", "TABLE_TYPE", "ENGINE"])
+            }
+            if sql.contains("information_schema.ENGINES") { return rows([["MyISAM"], ["MEMORY"], ["CSV"]], ["ENGINE"]) }
             if sql.contains("information_schema.COLUMNS") { return rows(columns.map { [$0.0, $0.1, $0.2, $0.3] }, ["TABLE_NAME", "COLUMN_NAME", "DATA_TYPE", "EXTRA"]) }
             if sql.contains("information_schema.STATISTICS") { return rows(keys.map { [$0.0, $0.1] }, ["TABLE_NAME", "COLUMN_NAME"]) }
-            if sql.contains("VIEW_TABLE_USAGE") { return rows(viewUses.map { [$0.0, $0.1] }, ["VIEW_NAME", "TABLE_NAME"]) }
+            if sql.contains("VIEW_TABLE_USAGE") {
+                let uses = viewUses.map { ["shop", $0.0, "shop", $0.1] } + otherViewUses
+                return rows(uses, ["VIEW_SCHEMA", "VIEW_NAME", "TABLE_SCHEMA", "TABLE_NAME"])
+            }
+            if let shown = shown.first(where: { sql == "SHOW CREATE " + $0.key }) { return rows([shown.value], shown.value.indices.map { shownColumns($0, of: shown.key) }) }
             if sql.contains("information_schema.ROUTINES") { return rows(routines.map { [$0.0, $0.1, $0.2, $0.3] }, ["ROUTINE_NAME", "ROUTINE_TYPE", "SQL_MODE", "COLLATION_CONNECTION"]) }
             if sql.contains("information_schema.TRIGGERS") {
                 return rows(triggers.map { [$0.0, $0.1, $0.2, $0.3] }, ["TRIGGER_NAME", "EVENT_OBJECT_TABLE", "SQL_MODE", "COLLATION_CONNECTION"])
             }
             if sql.contains("information_schema.EVENTS") { return rows(events.map { [$0.0, $0.1, $0.2, $0.3] }, ["EVENT_NAME", "SQL_MODE", "COLLATION_CONNECTION", "TIME_ZONE"]) }
+            if let anyRows, sql.hasPrefix("SELECT CAST(`id`") { return rows(anyRows, ["id"]) }
             if sql.hasPrefix("SELECT "), let table = rowsTable(sql) {
                 if let failingSelect { return [.message(MySQLTransferTest.error("Table definition has changed, please retry transaction", number: failingSelect, state: "HY000"))] }
                 let list = self.rows[table] ?? []
@@ -101,8 +134,10 @@ struct MySQLDatabaseDumpTests {
         let (script, report) = try await Self.dump(session: session)
         let text = try #require(script)
         let dedicated = try #require(session.connections.first { $0.isDedicated }?.connection)
-        #expect(Array(dedicated.sentSQL.prefix(3)) == ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", "SET SESSION time_zone = '+00:00'",
-                                                       "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY"])
+        // The isolation level is for the next transaction only, so nothing comes between it and the start.
+        // Names come quoted with backticks and times in UTC, whatever the session’s own settings.
+        #expect(Array(dedicated.sentSQL.prefix(3)) == ["SET SESSION sql_mode = '', time_zone = '+00:00', sql_quote_show_create = 1",
+                                                       "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY"])
         #expect(dedicated.sentSQL.filter { $0.hasPrefix("SELECT HEX") || $0.hasPrefix("SELECT CAST") }.count == 2)
         #expect(dedicated.sentSQL.last == "COMMIT" && dedicated.isClosed)
         #expect(text.hasPrefix("-- PuggleDB dump of `shop`: definitions and rows\n-- From MySQL 8.0.42, read from one consistent snapshot at 2026-11-30 "))
@@ -113,7 +148,7 @@ struct MySQLDatabaseDumpTests {
         }
         #expect(text.hasSuffix("SET sql_notes = @puggledb_dump_sql_notes;\n\n-- The dump ends here.\n"))
         #expect(text.contains("SET foreign_key_checks = @puggledb_dump_foreign_key_checks;\nSET unique_checks = @puggledb_dump_unique_checks;"))
-        #expect(report.documents == 9 && report.output != nil && !report.wasStopped)
+        #expect(report.documents == 9 && report.output != nil && !report.wasStopped && report.notes.isEmpty)
         #expect(report.parts == [TransferReport.Part(name: "shop.customers", documents: 2), TransferReport.Part(name: "shop.orders", documents: 2)])
     }
 
@@ -178,6 +213,37 @@ struct MySQLDatabaseDumpTests {
         #expect(shared == MySQLDatabaseDumpOptions(data: .none, dropsExisting: true, createsDatabase: true, includesTriggers: false, keepsDefiners: true, rowsPerInsert: 50))
     }
 
+    @Test("A name that holds a line break (any kind) can’t end the comments it’s written in: the script’s only statements are the dump’s own: catches a table named `x⏎DROP DATABASE prod;#` that drops it when the dump is restored")
+    func namesInComments() async throws {
+        for lineBreak in ["\n", "\r", "\r\n", "\u{0B}", "\u{0C}", "\u{85}", "\u{2028}", "\u{2029}"] {
+            let table = "x\(lineBreak)DROP DATABASE prod;#"
+            let database = "d\(lineBreak)DROP DATABASE prod;#"
+            var server = Server()
+            server.databases = [database]
+            server.tables = [(table, "BASE TABLE"), ("v\(lineBreak)DROP DATABASE prod;#", "VIEW")]
+            server.columns = [(table, "id", "int", "")]
+            server.keys = []
+            server.viewUses = []
+            server.routines = [("r\(lineBreak)DROP DATABASE prod;#", "PROCEDURE", "", "utf8mb4_0900_ai_ci")]
+            server.triggers = [("t\(lineBreak)DROP DATABASE prod;#", table, "", "utf8mb4_0900_ai_ci")]
+            server.events = [("e\(lineBreak)DROP DATABASE prod;#", "", "utf8mb4_0900_ai_ci", "SYSTEM")]
+            server.anyRows = [["1"]]
+            let answering = server
+            let session = ScriptedMySQLTransferSession { sql, loaded, database in try answering.respond(sql, loaded, database) }
+            let script = try await RelationalTransferTest.withFolder { folder -> String in
+                let file = folder.appendingPathComponent("dump.sql")
+                // Definitions that can’t hold the break themselves.
+                _ = try await MySQLDatabaseDump(scope: .database(database), file: file).run(session: session, definitions: OneDumpDefinition(), now: Self.now,
+                                                                                           stop: TransferStopSignal(), progress: { _ in })
+                return try String(contentsOf: file, encoding: .utf8)
+            }
+            let statements = try MySQLDialect(server: nil).batches(in: script).map { MySQLTransferSQL.trimmedStatement($0.text) }
+            #expect(!statements.contains { MySQLTransferSQL.firstWord(of: $0) == "DROP" }, "\(lineBreak.unicodeScalars.map(\.value)): \(statements)")
+            #expect(script.contains("-- Database `d ") && script.contains("-- Rows of `x "))
+            #expect(statements.contains { $0.contains("INSERT INTO `x\(lineBreak)DROP DATABASE prod;#`") }, "\(statements)")
+        }
+    }
+
     @Test("INSERT statements hold at most rowsPerInsert rows and about maxStatementBytes, a bigger row a statement of its own: catches a statement bigger than max_allowed_packet")
     func statementSizes() async throws {
         var server = Server()
@@ -187,6 +253,32 @@ struct MySQLDatabaseDumpTests {
         let small = try #require(try await Self.dump(options: MySQLDatabaseDumpOptions(maxStatementBytes: 120), server: server).script)
         let inserts = small.components(separatedBy: "\n").filter { $0.hasPrefix("INSERT INTO `customers`") }
         #expect(inserts.count == 3 && inserts.contains { $0.utf8.count > 300 } && inserts.filter { $0.utf8.count <= 120 }.count == 2)
+    }
+
+    @Test("A dump whose task is cancelled while a table’s rows are read leaves no file: catches a dump without its last table’s rows that looks whole")
+    func cancelled() async throws {
+        /// Cancels the dump’s own task once it has the table’s definition, so its rows’ stream ends at once, without an error.
+        struct CancellingDefinition: MySQLDatabaseDumpDefinitions {
+            func statements(for object: MySQLDatabaseDumpObject, on connection: any RelationalConnection) async throws -> [String] {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return ["CREATE TABLE `customers` (`id` int)"]
+            }
+        }
+        var server = Server()
+        server.tables = [("customers", "BASE TABLE")]
+        (server.viewUses, server.routines, server.triggers, server.events) = ([], [], [], [])
+        let answering = server
+        let session = ScriptedMySQLTransferSession { sql, loaded, database in try answering.respond(sql, loaded, database) }
+        try await RelationalTransferTest.withFolder { folder in
+            let file = folder.appendingPathComponent("shop.sql")
+            let dump = Task {
+                try await MySQLDatabaseDump(scope: .database("shop"), file: file).run(session: session, definitions: CancellingDefinition(), now: Self.now,
+                                                                                     stop: TransferStopSignal(), progress: { _ in })
+            }
+            await #expect(throws: CancellationError.self) { _ = try await dump.value }
+            let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            #expect(left.isEmpty, "\(left)")
+        }
     }
 
     @Test("A stopped dump leaves no file and says it stopped: catches half a dump that looks whole")
@@ -235,15 +327,39 @@ struct MySQLDatabaseDumpTests {
                                             + "Dump again when no one is changing its structure.")) {
             _ = try await Self.dump(server: server)
         }
+        server.failingSelect = 1146
+        await #expect(throws: TransferError("shop.customers was dropped or renamed while the dump was reading. Dump again when no one is changing what’s dumped.")) {
+            _ = try await Self.dump(server: server)
+        }
     }
 
-    @Test("The shared dump job hands a MySQL session’s dump to MySQL’s, which takes each object’s statements from the scripting without its USE, DROP and SET: catches a MySQL dump written as Generate Scripts")
+    @Test("The report names the tables the snapshot can’t hold, whose engines have no transactions, and asks about engines only when a table has another than InnoDB: catches a dump that claims one moment for MyISAM rows")
+    func tablesOutsideTheSnapshot() async throws {
+        var server = Server()
+        server.engines = ["customers": "MyISAM"]
+        #expect(try await Self.dump(server: server).report.notes == [
+            "The dump’s snapshot doesn’t hold shop.customers, as MyISAM tables have no snapshots: its rows are as they were when it was read, not at the moment the other tables’ are.",
+        ])
+        server.engines["orders"] = "MEMORY"
+        #expect(try await Self.dump(server: server).report.notes.first?.hasPrefix("The dump’s snapshot doesn’t hold shop.customers and shop.orders, as MyISAM and MEMORY tables") == true)
+        // Definitions alone read no rows.
+        #expect(try await Self.dump(options: MySQLDatabaseDumpOptions(data: .none), server: server).report.notes.isEmpty)
+        server.engines = ["customers": "InnoDB", "orders": "ndbcluster"]
+        #expect(try await Self.dump(server: server).report.notes.isEmpty)
+        let answering = Server()
+        let session = ScriptedMySQLTransferSession { sql, loaded, database in try answering.respond(sql, loaded, database) }
+        _ = try await Self.dump(session: session)
+        #expect(!session.sentSQL.contains { $0.contains("information_schema.ENGINES") })
+    }
+
+    @Test("The shared dump job hands a MySQL session’s dump to MySQL’s, which takes each object’s statement from SHOW CREATE on its own connection: catches a MySQL dump written as Generate Scripts, or in the connection’s own sql_mode")
     func sharedJob() async throws {
         try await RelationalTransferTest.withFolder { folder in
             let dialect = MySQLTransferTestDialect()
-            dialect.scripts.set("USE `shop`;\nDROP TABLE IF EXISTS `orders`;\nSET @x = 1;\nCREATE TABLE `orders` (`id` int);\n", for: "orders")
-            dialect.scripts.set("DELIMITER //\nCREATE TRIGGER `orders_bi` BEFORE INSERT ON `orders` FOR EACH ROW BEGIN SET NEW.id = 1; END//\nDELIMITER ;\n", for: "orders_bi")
             var server = Server()
+            server.shown = ["TABLE `shop`.`orders`": ["orders", "CREATE TABLE `orders` (`id` int)"],
+                            "TRIGGER `shop`.`orders_bi`": ["orders_bi", "ANSI_QUOTES",
+                                                           "CREATE DEFINER=`admin`@`%` TRIGGER `orders_bi` BEFORE INSERT ON `orders` FOR EACH ROW BEGIN SET NEW.id = 1; END"]]
             server.tables = [("orders", "BASE TABLE")]
             server.columns = [("orders", "id", "int", "")]
             server.rows = ["orders": [["1"]]]
@@ -258,8 +374,77 @@ struct MySQLDatabaseDumpTests {
             #expect(report.documents == 2)
             #expect(text.contains("\n-- Table `orders`\nCREATE TABLE `orders` (`id` int);\n\n-- Rows of `orders`\nINSERT INTO `orders` (`id`) VALUES (1);\n"))
             #expect(text.contains("SET SESSION sql_mode = '';\nDELIMITER ;;\nCREATE TRIGGER `orders_bi` BEFORE INSERT ON `orders` FOR EACH ROW BEGIN SET NEW.id = 1; END;;\nDELIMITER ;\n"))
-            #expect(!text.contains("USE `shop`") && !text.contains("SET @x"))
+            #expect(!text.contains("USE `shop`") && !text.contains("DEFINER"))
+            #expect(dialect.scripts.targets.isEmpty && session.connections.count == 1)
         }
+    }
+
+    @Test("A body that ends in a comment, or holds a string that only ends where its own sql_mode says (NO_BACKSLASH_ESCAPES), reads back from the script as the one statement it is: catches a restore that runs on past a routine’s delimiter, or stops in the middle of its body")
+    func bodiesReadBack() async throws {
+        // Each body, and the comment at its end (which a splitter may leave out).
+        let bodies = [
+            (#"CREATE PROCEDURE `p`() BEGIN SELECT '\'; SELECT 1; END"#, ""), (#"CREATE PROCEDURE `p`() BEGIN SELECT "\"; SELECT 1; END"#, ""),
+            ("CREATE PROCEDURE `p`() BEGIN SELECT 1; END", " -- done"), ("CREATE PROCEDURE `p`() SELECT 1", " # it's done"),
+            ("CREATE PROCEDURE `p`() BEGIN SELECT ';;'; END", " /* ok */"), ("CREATE PROCEDURE `p`() BEGIN SELECT 'a;b'; END", ""),
+        ]
+        for (core, comment) in bodies {
+            let body = core + comment
+            var server = Server()
+            server.tables = [("orders", "BASE TABLE")]
+            server.columns = [("orders", "id", "int", "")]
+            server.rows = ["orders": [["1"]]]
+            server.routines = [("p", "PROCEDURE", "NO_BACKSLASH_ESCAPES", "utf8mb4_0900_ai_ci"), ("q", "PROCEDURE", "", "utf8mb4_0900_ai_ci")]
+            server.triggers = []
+            server.events = []
+            server.shown = ["TABLE `shop`.`orders`": ["orders", "CREATE TABLE `orders` (`id` int)"], "PROCEDURE `shop`.`p`": ["p", "NO_BACKSLASH_ESCAPES", body],
+                            "PROCEDURE `shop`.`q`": ["q", "", "CREATE PROCEDURE `q`() SELECT 2"]]
+            let answering = server
+            let session = ScriptedMySQLTransferSession { sql, loaded, database in try answering.respond(sql, loaded, database) }
+            let script = try await RelationalTransferTest.withFolder { folder -> String in
+                let file = folder.appendingPathComponent("bodies.sql")
+                _ = try await MySQLDatabaseDump(scope: .database("shop"), file: file).run(session: session)
+                return try String(contentsOf: file, encoding: .utf8)
+            }
+            let statements = try MySQLDialect(server: nil).batches(in: script).map { MySQLTransferSQL.trimmedStatement($0.text) }
+            let first = try #require(statements.firstIndex { $0.hasPrefix(core) }, "\(body): \(statements)")
+            // Whatever comes after the body is a comment.
+            #expect(["", comment, " /*'*/", " /*\"*/"].contains(String(statements[first].dropFirst(core.count))), "\(statements[first])")
+            guard statements.indices.contains(first + 1) else { continue }
+            #expect(statements[first + 1].hasPrefix("SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO'") && statements.contains("CREATE PROCEDURE `q`() SELECT 2"),
+                    "\(body): \(statements.dropFirst(first))")
+        }
+    }
+
+    @Test("A dump of several databases makes every table before any routine, and every routine before any view, whichever database they’re in: catches a view of the first database that reads a table, or calls a function, of a later one")
+    func viewsAcrossDatabases() async throws {
+        var server = Server()
+        server.databases = ["blog", "shop"]
+        server.tables = [("orders", "BASE TABLE")]
+        server.otherTables = ["blog": [("a_posts", "VIEW"), ("posts", "VIEW")]]
+        server.viewUses = []
+        // blog.a_posts reads blog.posts, which reads shop.orders.
+        server.otherViewUses = [["blog", "a_posts", "blog", "posts"], ["blog", "posts", "shop", "orders"]]
+        server.triggers = [("orders_bi", "orders", "", "utf8mb4_0900_ai_ci")]
+        let answering = server
+        let session = ScriptedMySQLTransferSession { sql, loaded, database in try answering.respond(sql, loaded, database) }
+        var definitions = Self.definitions
+        definitions.statements["blog.a_posts"] = ["CREATE VIEW `a_posts` AS select 1 from `posts`"]
+        definitions.statements["blog.posts"] = ["CREATE VIEW `posts` AS select `total_of`(1) from `shop`.`orders`"]
+        let found = definitions
+        let text = try await RelationalTransferTest.withFolder { folder -> String in
+            let file = folder.appendingPathComponent("both.sql")
+            _ = try await MySQLDatabaseDump(scope: .schemas(database: "", ["blog", "shop"]), file: file).run(session: session, definitions: found, now: Self.now,
+                                                                                                         stop: TransferStopSignal(), progress: { _ in })
+            return try String(contentsOf: file, encoding: .utf8)
+        }
+        let marks = ["CREATE DATABASE /*!32312 IF NOT EXISTS*/ `blog`", "CREATE DATABASE /*!32312 IF NOT EXISTS*/ `shop`", "CREATE TABLE `orders`", "INSERT INTO `orders`",
+                     "FUNCTION `total_of`", "VIEW `posts`", "VIEW `a_posts`", "TRIGGER `orders_bi`", "EVENT `nightly`"]
+        let positions = marks.map { Self.position($0, in: text) }
+        #expect(positions == positions.sorted() && !positions.contains(Int.max), "\(positions)")
+        // Each is made in its own database, and read there too.
+        #expect(Self.position("USE `blog`;", in: String(text.dropFirst(Self.position("FUNCTION `total_of`", in: text)))) < Int.max)
+        let dedicated = try #require(session.connections.first { $0.isDedicated }?.connection)
+        #expect(dedicated.sentSQL.contains("USE `blog`") && dedicated.sentSQL.contains("USE `shop`"))
     }
 
     @Test("Views are put after the views they read, and a cycle keeps the order it has: catches a view made before the one it selects from")

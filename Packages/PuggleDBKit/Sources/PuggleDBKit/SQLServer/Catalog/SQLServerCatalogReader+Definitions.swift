@@ -239,7 +239,7 @@ extension SQLServerCatalogReader {
         if let generated = facts.generatedAlways {
             line += " GENERATED ALWAYS AS " + generated.clause + (column.isHidden ? " HIDDEN" : "")
         }
-        if let masking = facts.maskingFunction { line += " MASKED WITH (FUNCTION = '\(masking.replacingOccurrences(of: "'", with: "''"))')" }
+        if let masking = facts.maskingFunction { line += " MASKED WITH (FUNCTION = \(SQLServerScriptText.plainLiteral(masking)))" }
         if let encryption = facts.encryptionType, let key = facts.encryptionKey {
             line += " ENCRYPTED WITH (COLUMN_ENCRYPTION_KEY = \(SQLServerCatalogText.quote(key)), ENCRYPTION_TYPE = \(encryption)"
                 + (facts.encryptionAlgorithm.map { ", ALGORITHM = '\($0)'" } ?? "") + ")"
@@ -255,8 +255,9 @@ extension SQLServerCatalogReader {
     /// A type’s name as a statement writes it: a user’s `schema.name` bracketed (`[dbo].[Phone]`), a system alias
     /// such as `sysname` as it is.
     static func quoteTypeName(_ name: String) -> String {
-        guard let dot = name.firstIndex(of: ".") else { return name }
-        return SQLServerCatalogText.qualified(String(name[..<dot]), String(name[name.index(after: dot)...]))
+        let scalars = name.unicodeScalars
+        guard let dot = scalars.firstIndex(of: ".") else { return name }
+        return SQLServerCatalogText.qualified(String(scalars[..<dot]), String(scalars[scalars.index(after: dot)...]))
     }
 
     /// ALTER TABLE … ADD CONSTRAINT for one of a table’s constraints.
@@ -291,7 +292,8 @@ extension SQLServerCatalogReader {
         let userType = row.optional("type_name") ?? "bigint"
         let systemType = row.optional("system_type_name") ?? userType
         let type = userType.lowercased() == systemType.lowercased()
-            ? SQLServerCatalogTypes.name(systemType, maxLength: nil, precision: row.int("precision"), scale: row.int("scale")) : userType
+            ? SQLServerCatalogTypes.name(systemType, maxLength: nil, precision: row.int("precision"), scale: row.int("scale"))
+            : TSQLText.quoteIdentifier(userType)
         var sql = "CREATE SEQUENCE \(SQLServerCatalogText.qualified(ref)) AS \(type)"
         sql += "\n    START WITH \(row.optional("start_value") ?? "1")"
         sql += "\n    INCREMENT BY \(row.optional("increment") ?? "1")"
@@ -366,7 +368,8 @@ extension SQLServerCatalogReader {
         let systemType = row.optional("system_type_name") ?? "int"
         let userType = row.optional("type_name") ?? systemType
         let type = userType.lowercased() == systemType.lowercased()
-            ? SQLServerCatalogTypes.name(systemType, maxLength: row.int("max_length"), precision: row.int("precision"), scale: row.int("scale")) : userType
+            ? SQLServerCatalogTypes.name(systemType, maxLength: row.int("max_length"), precision: row.int("precision"), scale: row.int("scale"))
+            : TSQLText.quoteIdentifier(userType)
         let category = SQLServerCatalogTypes.category(systemType)
         let values = results[1].catalogRows.map { literal($0.optional("value"), category: category) }
         return "CREATE PARTITION FUNCTION \(SQLServerCatalogText.quote(name)) (\(type))\nAS RANGE \(row.bool("boundary_value_on_right") ? "RIGHT" : "LEFT") FOR VALUES ("

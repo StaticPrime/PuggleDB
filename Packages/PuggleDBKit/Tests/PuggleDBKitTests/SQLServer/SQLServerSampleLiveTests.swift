@@ -5,7 +5,7 @@ import Testing
 /// The pug shop sample loaded the way the README says: `Tools/sqlserver-sample.sql` run on master through the script
 /// runner that Run SQL File uses, a batch at each GO. The script makes pugshop and analytics again each time it runs, so
 /// it leaves them as the live servers start with them.
-@Suite("Live: SQL Server sample", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server sample", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerSampleLiveTests {
     /// The repository’s `Tools/sqlserver-sample.sql`, found from this file’s place in the repository.
     static var sampleFile: URL {

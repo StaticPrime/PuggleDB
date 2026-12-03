@@ -479,13 +479,12 @@ final class TDSClientConnection: SQLServerConnection {
     }
 
     /// Runs PuggleDB’s own SQL (never refused on a read-only connection) and gathers it; a statement’s error is thrown
-    /// as `SQLServerError`. `reset` sends the batch with RESETCONNECTION, so the session is reset before it runs.
+    /// as `SQLServerError`. `reset` sends the batch with RESETCONNECTION, so the session is reset before it runs. It’s
+    /// read straight from its operation: a stream ends without an error in a cancelled task, whatever became of the batch.
     func runInternal(_ sql: String, reset: Bool = false, options: RelationalExecuteOptions = RelationalExecuteOptions()) async throws -> [RelationalResult] {
         let operation = TDSRunOperation(connection: self, request: .internal(sql, reset: reset), options: options)
         var collector = RelationalResultCollector(clock: nil)
-        for try await event in AsyncThrowingStream(unfolding: { try await operation.next() }) {
-            collector.add(event)
-        }
+        while let event = try await operation.next() { collector.add(event) }
         if let error = collector.firstError { throw SQLServerError(error) }
         return collector.finish()
     }
@@ -498,9 +497,7 @@ final class TDSClientConnection: SQLServerConnection {
             captured.withLock { $0 = $0 ?? columns }
         }
         var collector = RelationalResultCollector(clock: nil)
-        for try await event in AsyncThrowingStream(unfolding: { try await operation.next() }) {
-            collector.add(event)
-        }
+        while let event = try await operation.next() { collector.add(event) }
         if let error = collector.firstError { throw SQLServerError(error) }
         return captured.value ?? []
     }

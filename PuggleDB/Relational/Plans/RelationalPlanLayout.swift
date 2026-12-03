@@ -170,9 +170,10 @@ enum RelationalPlanNodeText {
         return max((node.estimatedCost ?? 0) - node.children.compactMap(\.estimatedCost).reduce(0, +), 0)
     }
 
-    /// Rows expected over all executions.
+    /// Rows expected over all executions: those the plan estimated, or, where it estimates only the rows of each (MySQL’s
+    /// loops), those that ran.
     static func estimatedRows(_ node: RelationalPlanNode) -> Double {
-        (node.estimatedRows ?? 0) * max(node.estimatedExecutions ?? 1, 1)
+        (node.estimatedRows ?? 0) * max(node.estimatedExecutions ?? node.actualExecutions ?? 1, 1)
     }
 
     /// Rows returned over all executions, in an actual plan.
@@ -197,10 +198,12 @@ enum RelationalPlanNodeText {
     }
 
     /// "96 of 120 (80%)": rows found against those expected, over all executions; nil in an estimated plan. A step that
-    /// expected no rows (MySQL's estimate for a temporary table) shows no percentage: "31 of 0".
+    /// expected no rows shows no percentage, "31 of 0", and one without an estimate (MySQL's sorts and limits) only the rows
+    /// it found, "31 rows" (live statistics, which MySQL hasn't, count it as none: "0 of 0").
     static func actualOfEstimated(_ node: RelationalPlanNode, live: RelationalLiveOperator?) -> String? {
         let actual: Double
         if let live { actual = live.actualRows } else if let rows = actualRows(node) { actual = rows } else { return nil }
+        guard live != nil || node.estimatedRows != nil else { return RelationalPlanText.rowCount(actual) }
         let estimated = estimatedRows(node)
         guard estimated.rounded() > 0 else { return "\(RelationalPlanText.rows(actual)) of 0" }
         let percent = Int((100 * actual / estimated.rounded()).rounded(.down))

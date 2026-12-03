@@ -7,7 +7,7 @@ struct MySQLDatabaseDumpPlan: Sendable {
     /// `CREATE DATABASE IF NOT EXISTS …` with its character set and collation, when the dump makes databases.
     var createStatement: String?
     var tables: [MySQLDatabaseDumpTable] = []
-    /// Views, each after the views it reads.
+    /// Views, by name (`MySQLDatabaseDumpCatalog.viewOrder` orders them, with other databases’).
     var views: [String] = []
     /// Functions first (a view may call one), then procedures.
     var routines: [MySQLDatabaseDumpRoutine] = []
@@ -26,6 +26,8 @@ struct MySQLDatabaseDumpTable: Sendable {
     var columns: [MySQLDatabaseDumpColumn]
     /// The primary key’s columns, which the rows are read in the order of; empty without one.
     var primaryKey: [String]
+    /// The table’s engine when it has no transactions (MyISAM), and so no snapshots; nil when it has them.
+    var engineWithoutTransactions: String?
 }
 
 /// A column as a dump reads and writes it.
@@ -72,20 +74,30 @@ enum MySQLDatabaseDumpCatalog {
             result.createStatement = create.rows.first.flatMap { $0.count > 1 ? $0[1] : nil }
         }
         let wanted = chosen.map(Set.init)
-        let objects = try await connection.query("SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(name) ORDER BY TABLE_NAME")
+        let objects = try await connection.query("SELECT TABLE_NAME, TABLE_TYPE, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(name) ORDER BY TABLE_NAME")
         var tableNames: [String] = []
         var viewNames: [String] = []
+        var engines: [String: String] = [:]
         for row in objects.rows {
             guard let object = row.first ?? nil, wanted?.contains(object) ?? true else { continue }
-            let type = (row.count > 1 ? row[1] : nil)?.uppercased() ?? ""
+            let type = value(row, 1)?.uppercased() ?? ""
             if type == "BASE TABLE" { tableNames.append(object) } else if type == "VIEW", options.includesViews, definitions { viewNames.append(object) }
+            engines[object] = value(row, 2)
         }
         let found = Set(objects.rows.compactMap { value($0, 0) })
         if let wanted, let missing = wanted.sorted().first(where: { !found.contains($0) }) {
             throw TransferError("\(database).\(missing) isn’t there, so it can’t be dumped.")
         }
         result.tables = try await tables(tableNames, in: name, on: connection)
-        result.views = try await viewOrder(viewNames, in: name, server: server, on: connection)
+        // InnoDB has transactions: the engines are asked about only when a table has another.
+        if tableNames.contains(where: { engines[$0].map { $0.uppercased() != "INNODB" } ?? false }) {
+            let without = Set(try await connection.query("SELECT ENGINE FROM information_schema.ENGINES WHERE TRANSACTIONS = 'NO'").rows.compactMap { value($0, 0)?.uppercased() })
+            for index in result.tables.indices {
+                guard let engine = engines[result.tables[index].name], without.contains(engine.uppercased()) else { continue }
+                result.tables[index].engineWithoutTransactions = engine
+            }
+        }
+        result.views = viewNames
         guard definitions else { return result }
         if chosen == nil, options.includesRoutines {
             let rows = try await connection.query("SELECT ROUTINE_NAME, ROUTINE_TYPE, SQL_MODE, COLLATION_CONNECTION FROM information_schema.ROUTINES "
@@ -138,32 +150,37 @@ enum MySQLDatabaseDumpCatalog {
         return names.map { MySQLDatabaseDumpTable(name: $0, columns: columns[$0] ?? [], primaryKey: keys[$0] ?? []) }
     }
 
-    /// Views in an order they can be made in: each after the views it reads (`VIEW_TABLE_USAGE`, from 8.0.13), else by
-    /// name.
-    private static func viewOrder(_ names: [String], in database: String, server: MySQLServerInfo?, on connection: any RelationalConnection) async throws -> [String] {
-        guard names.count > 1, server?.isAtLeast(8, 0, 13) ?? true else { return names }
-        var uses: [String: Set<String>] = [:]
-        let views = Set(names)
+    /// Every database’s views in an order they can be made in: each after the views it reads (`VIEW_TABLE_USAGE`, from
+    /// 8.0.13), whichever databases they’re in, else database by database and by name.
+    static func viewOrder(_ plans: [MySQLDatabaseDumpPlan], server: MySQLServerInfo?, on connection: any RelationalConnection) async throws -> [RelationalObjectRef] {
+        let views = plans.flatMap { plan in plan.views.map { RelationalObjectRef(database: plan.name, schema: "", name: $0) } }
+        guard views.count > 1, server?.isAtLeast(8, 0, 13) ?? true else { return views }
+        var uses: [RelationalObjectRef: Set<RelationalObjectRef>] = [:]
+        let known = Set(views)
+        let databases = Set(views.map(\.database)).sorted().map(MySQLTransferSQL.literal).joined(separator: ", ")
         do {
-            let rows = try await connection.query("SELECT VIEW_NAME, TABLE_NAME FROM information_schema.VIEW_TABLE_USAGE "
-                                                  + "WHERE VIEW_SCHEMA = \(database) AND TABLE_SCHEMA = \(database)").rows
+            let rows = try await connection.query("SELECT VIEW_SCHEMA, VIEW_NAME, TABLE_SCHEMA, TABLE_NAME FROM information_schema.VIEW_TABLE_USAGE "
+                                                  + "WHERE VIEW_SCHEMA IN (\(databases)) AND TABLE_SCHEMA IN (\(databases))").rows
             for row in rows {
-                guard let view = value(row, 0), let used = value(row, 1), views.contains(view), views.contains(used), view != used else { continue }
-                uses[view, default: []].insert(used)
+                guard let viewDatabase = value(row, 0), let view = value(row, 1), let usedDatabase = value(row, 2), let used = value(row, 3) else { continue }
+                let one = RelationalObjectRef(database: viewDatabase, schema: "", name: view)
+                let other = RelationalObjectRef(database: usedDatabase, schema: "", name: used)
+                guard known.contains(one), known.contains(other), one != other else { continue }
+                uses[one, default: []].insert(other)
             }
         } catch {
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
-            return names
+            return views
         }
-        return dependencyOrder(names, uses: uses)
+        return dependencyOrder(views, uses: uses)
     }
 
     /// Names in their order, each moved after the names it uses (a cycle keeps the order it has).
-    static func dependencyOrder(_ names: [String], uses: [String: Set<String>]) -> [String] {
-        var ordered: [String] = []
-        var placed = Set<String>()
-        var visiting = Set<String>()
-        func place(_ name: String) {
+    static func dependencyOrder<Name: Hashable>(_ names: [Name], uses: [Name: Set<Name>]) -> [Name] {
+        var ordered: [Name] = []
+        var placed = Set<Name>()
+        var visiting = Set<Name>()
+        func place(_ name: Name) {
             guard !placed.contains(name), visiting.insert(name).inserted else { return }
             for used in names where uses[name]?.contains(used) == true { place(used) }
             placed.insert(name)

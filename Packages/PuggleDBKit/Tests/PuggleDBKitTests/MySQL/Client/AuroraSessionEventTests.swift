@@ -102,9 +102,12 @@ struct AuroraSessionEventTests {
     @Test("A secure-file-priv refusal (also 1290) gets no read-only advice: catches the advice on a refusal that isn’t about read-only")
     func secureFilePrivHasNoAdvice() {
         let packet = MySQLErrorPacket(code: 1290, sqlState: "HY000", message: "The MySQL server is running with the --secure-file-priv option so it cannot execute this statement")
-        #expect(MySQLRunOperation.explained(packet, allowsLocalFiles: true).hint == nil)
+        #expect(MySQLRunOperation.explained(packet, allowsLocalFiles: true, isAurora: true).hint == nil)
+        #expect(MySQLRunOperation.explained(packet, allowsLocalFiles: true, isAurora: false).hint == nil)
         let readOnly = MySQLErrorPacket(code: 1792, sqlState: "25006", message: "Cannot execute statement in a READ ONLY transaction.")
-        #expect(MySQLRunOperation.explained(readOnly, allowsLocalFiles: true).hint == MySQLServerError.readOnlyAdvice)
+        #expect(MySQLRunOperation.explained(readOnly, allowsLocalFiles: true, isAurora: true).hint == MySQLServerError.readOnlyAdvice)
+        let plain = MySQLRunOperation.explained(readOnly, allowsLocalFiles: true, isAurora: false).hint
+        #expect(plain?.contains("read_only or super_read_only") == true && plain?.contains("Aurora") == false)
     }
 
     @Test("Test Connection says it’s waking the database up while a paused instance holds the greeting: catches a test that looks stuck for half a minute")

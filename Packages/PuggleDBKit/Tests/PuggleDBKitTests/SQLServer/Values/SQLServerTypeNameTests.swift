@@ -31,6 +31,22 @@ struct SQLServerTypeNameTests {
         #expect(user.sqlTypeName == "dbo.Point3D" && user.category == .binary)
     }
 
+    @Test("A user’s CLR type and a schema collection are written as T-SQL reads them back, in brackets when they need them: catches a type’s name that runs as SQL after CAST(… AS")
+    func craftedNames() {
+        for name in ["x) ; DROP TABLE prod --", "Point 3D", "a.b", "order"] + SQLServerJoinedMarks.texts(with: "]") {
+            let bracketed = SQLServerJoinedMarks.written(name, open: "[", close: "]")
+            let user = TDSTypeInfo(type: .udt, udt: .init(database: "shop", schema: "dbo", typeName: name, assemblyQualifiedName: "Shop.X, Shop"))
+            let literal = SyntaxTesting.dialect.typedLiteral("a", type: user.columnType)
+            #expect(SQLServerJoinedMarks.scalars(user.sqlTypeName) == SQLServerJoinedMarks.scalars("dbo." + bracketed))
+            #expect(SQLServerJoinedMarks.scalars(literal) == SQLServerJoinedMarks.scalars("CAST(N'a' AS dbo." + bracketed + ")"))
+            let table = TDSTypeInfo(type: .tvp, udt: .init(schema: name, typeName: name))
+            #expect(SQLServerJoinedMarks.scalars(table.sqlTypeName) == SQLServerJoinedMarks.scalars(bracketed + "." + bracketed))
+            var typed = TDSTypeInfo.xml
+            typed.xmlSchema = .init(database: "shop", owningSchema: name, collection: name)
+            #expect(SQLServerJoinedMarks.scalars(typed.sqlTypeName) == SQLServerJoinedMarks.scalars("xml(" + bracketed + "." + bracketed + ")"))
+        }
+    }
+
     @Test("T-SQL type names read back as TDS types, with synonyms, brackets, defaults and max: catches varchar read as varchar(30)",
           arguments: [("int", TDSTypeInfo.int), ("INTEGER", .int), ("[nvarchar](40)", .nvarchar(40)), ("NVARCHAR(MAX)", .nvarchar(nil)), ("varchar", .varchar(1)),
                       ("character varying(20)", .varchar(20)), ("national character varying(9)", .nvarchar(9)), ("decimal", .decimal(18, 0)),
@@ -152,5 +168,22 @@ struct SQLServerTypeNameTests {
         #expect(SQLServerValueCodec.parameterType(for: "x", columnType: TDSTypeInfo.char(3).columnType) == .char(3))
         #expect(SQLServerValueCodec.parameterType(for: "x", columnType: RelationalColumnType(name: "varchar(9)", category: .text)) == .varchar(9))
         #expect(SQLServerValueCodec.parameterType(for: "x", columnType: RelationalColumnType(name: "Phone", category: .text)) == .nvarchar(4_000))
+    }
+
+    @Test("A native ID keeps the names in it apart whatever joins their dots and semicolons, and reads back as the type: catches a schema’s name read as part of a type’s")
+    func joinedNativeIDs() throws {
+        for mark in [".", ";", "=", "%"] {
+            for name in SQLServerJoinedMarks.texts(with: mark) {
+                let udt = TDSTypeInfo(type: .udt, udt: .init(database: name, schema: name, typeName: name, assemblyQualifiedName: name))
+                let read = try #require(TDSTypeInfo(nativeID: udt.nativeID), "\(SQLServerJoinedMarks.scalars(name) ?? [])")
+                #expect(([read.udt?.database, read.udt?.schema, read.udt?.typeName, read.udt?.assemblyQualifiedName].map { SQLServerJoinedMarks.scalars($0) })
+                    == Array(repeating: SQLServerJoinedMarks.scalars(name), count: 4), "\(SQLServerJoinedMarks.scalars(name) ?? [])")
+                var xml = TDSTypeInfo.xml
+                xml.xmlSchema = .init(database: name, owningSchema: name, collection: name)
+                let readXML = try #require(TDSTypeInfo(nativeID: xml.nativeID), "\(SQLServerJoinedMarks.scalars(name) ?? [])")
+                #expect(([readXML.xmlSchema?.database, readXML.xmlSchema?.owningSchema, readXML.xmlSchema?.collection].map { SQLServerJoinedMarks.scalars($0) })
+                    == Array(repeating: SQLServerJoinedMarks.scalars(name), count: 3), "\(SQLServerJoinedMarks.scalars(name) ?? [])")
+            }
+        }
     }
 }

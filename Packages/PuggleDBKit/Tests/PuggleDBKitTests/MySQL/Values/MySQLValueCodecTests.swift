@@ -95,7 +95,7 @@ struct MySQLValueCodecTests {
     }
 
     @Test("Binary FLOATs keep every digit, where the server’s text rows round to six: catches a FLOAT read as the double it widens to",
-          arguments: [(Float(0.1), "0.1"), (1_234_567, "1234567"), (Float(Double(123_456_789)), "123456790"), (Float.greatestFiniteMagnitude, "3.4028235e38"),
+          arguments: [(Float(0.1), "0.1"), (1_234_567, "1234567"), (Float(Double(123_456_789)), "123456790"), (Float.greatestFiniteMagnitude, "3.4028234e38"),
                       (Float.leastNormalMagnitude, "1.1754944e-38"), (Float.leastNonzeroMagnitude, "1e-45"), (Float(Double(16_777_217)), "16777216"),
                       (3.14159265, "3.1415927"), (0.33333334, "0.33333334"), (100, "100"), (-2.5, "-2.5"), (1e20, "1e20"), (1e15, "1e15"),
                       (123_456, "123456"), (1e-5, "0.00001"), (1e-14, "0.00000000000001"), (1e-16, "1e-16"), (0.0025, "0.0025"), (7e22, "7e22"),
@@ -103,6 +103,43 @@ struct MySQLValueCodecTests {
     func floats(_ value: Float, _ expected: String) throws {
         #expect(try V.binaryRow(V.floatHex(value), V.column(.float, length: 12, decimals: 31)) == expected)
         #expect(Float(expected) == value)
+    }
+
+    /// FLOATs by their bits, with the text each must read as: the ones whose shortest digits MySQL, which reads a number’s
+    /// text as a DOUBLE and rounds that, would read as another FLOAT or refuse.
+    static let floatsReadTwice: [(UInt32, String)] = [
+        (0x15AE_43FD, "7.0385307e-26"), (0x15AE_43FE, "7.0385313e-26"), (0x95AE_43FD, "-7.0385307e-26"), (0x7F7F_FFFF, "3.4028234e38"),
+        (0xFF7F_FFFF, "-3.4028234e38"), (0x7F7F_FFFE, "3.4028233e38"),
+    ]
+
+    @Test("A FLOAT’s text is one MySQL reads back as the same FLOAT, its DOUBLE rounded: catches 7.038531e-26 read as the FLOAT next to it, or the largest FLOAT refused",
+          arguments: floatsReadTwice)
+    func floatsReadBack(_ bits: UInt32, _ expected: String) throws {
+        let value = Float(bitPattern: bits)
+        #expect(try V.binaryRow(V.floatHex(value), V.column(.float, length: 12, decimals: 31)) == expected)
+        let read = try #require(Double(expected))
+        #expect(Float(read) == value && read.magnitude <= Double(Float.greatestFiniteMagnitude))
+    }
+
+    @Test("Any FLOAT’s text has at most 9 significant digits and reads back as that FLOAT as MySQL reads it, denormals too: catches digits lost or invented")
+    func floatsRoundTrip() throws {
+        // Every exponent, with fractions spread over the range.
+        var bits: UInt32 = 1
+        var checked = 0
+        while bits < Float.infinity.bitPattern {
+            let value = Float(bitPattern: bits)
+            let text = try #require(try V.binaryRow(V.floatHex(value), V.column(.float, length: 12, decimals: 31)))
+            let read = try #require(Double(text))
+            guard Float(read) == value, read <= Double(Float.greatestFiniteMagnitude) else {
+                Issue.record("\(value) reads as \(text), which MySQL reads as \(Float(read))")
+                return
+            }
+            let digits = text.prefix { $0 != "e" }.filter { $0 != "." }.drop { $0 == "0" }
+            #expect(digits.count <= 9 || text.hasSuffix("0"), "\(text)")
+            checked += 1
+            bits += 104_729
+        }
+        #expect(checked > 20_000)
     }
 
     @Test("FLOAT text rows pass through as the server rounded them: catches PuggleDB inventing digits the text protocol never sent")

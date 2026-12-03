@@ -65,7 +65,7 @@ struct PGCompleter {
             case .quotedIdentifier where source.units[token.range.location] == 0x22:
                 start = token.range.location
                 range = NSRange(location: start + 1, length: cursor - start - 1)
-                partial = source.text(range).replacingOccurrences(of: "\"\"", with: "\"")
+                partial = source.text(range)
                 quoted = true
             default:
                 // Nothing inside a string, a comment, a number, a parameter or COPY's data.
@@ -382,11 +382,11 @@ struct PGCompleter {
         }
         if catalog.schemas.contains(first) || catalog.relations.contains(where: { $0.ref.schema == first }) {
             let relations = catalog.relations.filter { $0.ref.schema == first && $0.kind.hasRows }.map { relation in
-                ShellCompletion(text: quoted ? relation.ref.name : PostgresSQL.quoteIdentifier(relation.ref.name), kind: .collection,
+                ShellCompletion(text: Self.written(relation.ref.name, quoted: quoted), kind: .collection,
                                 detail: relation.kind.displayName)
             }
             let functions = catalog.functions.filter { $0.schema == first && $0.kind != .procedure }.map { function in
-                ShellCompletion(text: quoted ? function.name : PostgresSQL.quoteIdentifier(function.name), kind: .method, detail: Self.detail(function))
+                ShellCompletion(text: Self.written(function.name, quoted: quoted), kind: .method, detail: Self.detail(function))
             }
             return relations + functions
         }
@@ -416,7 +416,7 @@ struct PGCompleter {
         var items: [ShellCompletion] = []
         for entry in lists {
             for column in entry.columns {
-                let name = quoted ? column.name : PostgresSQL.quoteIdentifier(column.name)
+                let name = Self.written(column.name, quoted: quoted)
                 let detail = lists.count > 1 ? [entry.table.qualifier, column.type].compactMap { $0 }.joined(separator: " · ") : column.type
                 if qualified, !quoted, counts[column.name, default: 0] > 1 {
                     items.append(ShellCompletion(text: PostgresSQL.quoteIdentifier(entry.table.qualifier) + "." + name, kind: .field, detail: detail))
@@ -433,7 +433,7 @@ struct PGCompleter {
         var items: [ShellCompletion] = []
         if canHoldCTEs {
             items += commonTableExpressions(in: statement).values.sorted { $0.name < $1.name }.map {
-                ShellCompletion(text: quoted ? $0.name : PostgresSQL.quoteIdentifier($0.name), kind: .collection, detail: "CTE")
+                ShellCompletion(text: Self.written($0.name, quoted: quoted), kind: .collection, detail: "CTE")
             }
         }
         let path = catalog.searchPath.filter { !$0.hasPrefix("$") }
@@ -442,7 +442,7 @@ struct PGCompleter {
         var qualified: [ShellCompletion] = []
         for schema in path {
             for relation in catalog.relations where relation.ref.schema == schema && relation.kind.hasRows && visible.insert(relation.ref.name).inserted {
-                named.append(ShellCompletion(text: quoted ? relation.ref.name : PostgresSQL.quoteIdentifier(relation.ref.name), kind: .collection,
+                named.append(ShellCompletion(text: Self.written(relation.ref.name, quoted: quoted), kind: .collection,
                                              detail: relation.kind.displayName))
             }
         }
@@ -451,7 +451,7 @@ struct PGCompleter {
                 qualified.append(ShellCompletion(text: relation.ref.qualifiedName, kind: .collection, detail: relation.kind.displayName))
             }
         }
-        let schemas = catalog.schemas.map { ShellCompletion(text: quoted ? $0 : PostgresSQL.quoteIdentifier($0), kind: .database, detail: "Schema") }
+        let schemas = catalog.schemas.map { ShellCompletion(text: Self.written($0, quoted: quoted), kind: .database, detail: "Schema") }
         return items + named + schemas + qualified
     }
 
@@ -464,6 +464,11 @@ struct PGCompleter {
                                    detail: Self.detail(function))
         }
         return own + Self.builtInFunctions
+    }
+
+    /// A name as it's completed: quoted when it must be, or, inside quotes already, with its own quotes doubled.
+    private static func written(_ name: String, quoted: Bool) -> String {
+        quoted ? ScalarText.doubling("\"", in: name) : PostgresSQL.quoteIdentifier(name)
     }
 
     private static func detail(_ function: PGFunction) -> String {

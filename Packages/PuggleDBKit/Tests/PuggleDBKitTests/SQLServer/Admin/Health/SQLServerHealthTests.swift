@@ -141,6 +141,17 @@ struct SQLServerHealthTests {
         await #expect(throws: DatabaseError.self) { try await SQLServerHealth.checkIntegrity(of: "shop", session: refused) }
     }
 
+    @Test("An integrity check whose task is cancelled finds nothing out: catches a check cut short reported as “found no problems”")
+    func cancelledIntegrityCheck() async {
+        let session = ServerAdminSession { _, _ in
+            // Cancelled just as the answer arrives.
+            withUnsafeCurrentTask { $0?.cancel() }
+            return []
+        }
+        let check = Task { try await SQLServerHealth.checkIntegrity(of: "shop", session: session) }
+        await #expect(throws: CancellationError.self) { _ = try await check.value }
+    }
+
     @Test("The last good integrity check is read per database, and SQL Server’s 1900 “never” reads as none: catches “last checked 126 years ago”")
     func lastGoodChecks() async throws {
         let session = ServerAdminSession(replies: [("LastGoodCheckDbTime", ServerAdminTest.rows(["name", "last_good"], [
@@ -149,5 +160,13 @@ struct SQLServerHealthTests {
         let records = try await SQLServerHealth.lastGoodIntegrityChecks(session: session)
         #expect(records == [SQLServerIntegrityCheckRecord(database: "master", lastGoodCheck: ServerAdminTest.utc("2026-11-28T02:00:00")),
                             SQLServerIntegrityCheckRecord(database: "shop"), SQLServerIntegrityCheckRecord(database: "scratch")])
+    }
+
+    @Test("A missing index’s columns are read whatever joins their brackets: catches two columns read as one")
+    func joinedColumnNames() {
+        for name in SQLServerJoinedMarks.texts(with: "]") {
+            let quoted = SQLServerJoinedMarks.written(name, open: "[", close: "]")
+            #expect(SQLServerIndexStatements.columnNames(quoted + ", [b]").map { SQLServerJoinedMarks.scalars($0) } == [SQLServerJoinedMarks.scalars(name), [0x62]], "\(SQLServerJoinedMarks.scalars(name) ?? [])")
+        }
     }
 }

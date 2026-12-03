@@ -144,4 +144,57 @@ struct PostgresSQLStatementTests {
             #expect(PostgresSQL.changesData(statement), "\(statement)")
         }
     }
+
+    @Test("A cursor’s query, a prepared transaction and every function that changes something on the server, an extension’s in whatever schema, count as changes: catches ROLLBACK PREPARED, or set_config run by FETCH, on a read-only connection")
+    func changesOutOfSight() {
+        let reading = [
+            "DECLARE c NO SCROLL CURSOR WITHOUT HOLD FOR SELECT * FROM t FOR UPDATE", #"DECLARE "for" CURSOR FOR VALUES (1)"#,
+            "DECLARE c CURSOR FOR WITH x AS (SELECT 1) SELECT * FROM x", "EXPLAIN DECLARE c CURSOR FOR SELECT nextval('s')", "ROLLBACK TO SAVEPOINT a", "ROLLBACK AND CHAIN",
+            "ROLLBACK WORK", "PREPARE q (int) AS SELECT $1", "SELECT * FROM pg_logical_slot_peek_changes('s', NULL, NULL)", "SELECT lo_get(1)", "SELECT pg_advisory_lock(1)",
+            "SELECT my_schema.pg_notify('a', 'b')", "SELECT \"dblink\", lowrite FROM t",
+        ]
+        for statement in reading {
+            #expect(!PostgresSQL.changesData(statement), "\(statement)")
+        }
+        let changing = [
+            "ROLLBACK PREPARED 'x'", "rollback /* it */ prepared 'x'", "PREPARE TRANSACTION 'x'",
+            "DECLARE c CURSOR FOR SELECT set_config('default_transaction_read_only', 'off', false)", #"DECLARE "for" BINARY SCROLL CURSOR WITH HOLD FOR SELECT nextval('s')"#,
+            "DECLARE c CURSOR FOR WITH x AS (SELECT setval('s', 1)) SELECT * FROM x", "EXPLAIN ANALYZE DECLARE c CURSOR FOR SELECT nextval('s')", "DECLARE c CURSOR",
+            "SELECT lowrite(lo_open(1, 131072), 'x')", "SELECT lo_creat(-1)", "SELECT lo_truncate(0, 0)", "SELECT lo_truncate64(0, 0)", "SELECT pg_notify('news', 'x')",
+            "SELECT pg_backup_start('x')", "SELECT pg_start_backup('x')", "SELECT pg_wal_replay_pause()", "SELECT pg_wal_replay_resume()",
+            "SELECT * FROM pg_logical_slot_get_changes('s', NULL, NULL)", "SELECT * FROM pg_logical_slot_get_binary_changes('s', NULL, NULL)",
+            "SELECT pg_replication_slot_advance('s', '0/0')", "SELECT pg_copy_logical_replication_slot('a', 'b')", "SELECT pg_replication_origin_advance('o', '0/0')",
+            "SELECT gin_clean_pending_list('i')", "SELECT brin_summarize_new_values('i')", "SELECT pg_stat_reset_slru(NULL)", "SELECT pg_stat_reset_subscription_stats(NULL)",
+            "SELECT public.dblink_exec('c', 'DELETE FROM t')", "SELECT * FROM extensions.dblink('c', 'DELETE FROM t RETURNING id') AS d(id int)",
+            #"SELECT "Ext"."dblink_send_query"('c', 'DELETE FROM t')"#, "SELECT public.pg_stat_statements_reset()", "SELECT pg_file_unlink('x')",
+        ]
+        for statement in changing {
+            #expect(PostgresSQL.changesData(statement), "\(statement)")
+        }
+    }
+
+    @Test("A setting or a function is the same one in quotes, in any case: catches SET \"TRANSACTION_READ_ONLY\" = off, which makes a read-only session writable")
+    func quotedNames() {
+        let reading = [
+            #"SET "DEFAULT_TRANSACTION_READ_ONLY" = on"#, #"SET "search_path" TO app"#, #"SET LOCAL "Statement_Timeout" = 0"#, #"RESET "search_path""#,
+            #"SELECT "nextval" FROM t"#, #"SELECT my_schema."nextval"(1)"#, "SET standard_conforming_strings = on", #"SET "STANDARD_CONFORMING_STRINGS" TO 'on'"#,
+            "SHOW standard_conforming_strings", "SET escape_string_warning = off",
+        ]
+        for statement in reading {
+            #expect(!PostgresSQL.changesData(statement), "\(statement)")
+        }
+        let changing = [
+            #"SET "TRANSACTION_READ_ONLY" = off"#, #"SET LOCAL "transaction_read_only" TO off"#, #"SET SESSION "Default_Transaction_Read_Only" = 'off'"#,
+            #"SET "default_transaction_read_only" TO DEFAULT"#, #"RESET "TRANSACTION_READ_ONLY""#, #"SET U&"transaction\005Fread_only" = off"#,
+            #"SET U&"transaction!005Fread_only" UESCAPE '!' = off"#, #"RESET U&"default\005Ftransaction_read_only""#,
+            #"SELECT "set_config"('transaction_read_only', 'off', false)"#, #"SELECT pg_catalog."set_config"('a', 'b', false)"#,
+            #"SELECT "pg_catalog"."nextval"('s')"#, #"SELECT U&"set\005Fconfig"('a', 'b', false)"#, #"WITH x AS (SELECT "setval"('s', 1)) SELECT * FROM x"#,
+            // With standard_conforming_strings off, a backslash could end a string, and what PuggleDB read as one be a statement.
+            "SET standard_conforming_strings = off", #"SET "Standard_Conforming_Strings" TO 'off'"#, "SET LOCAL standard_conforming_strings TO DEFAULT",
+            "RESET standard_conforming_strings",
+        ]
+        for statement in changing {
+            #expect(PostgresSQL.changesData(statement), "\(statement)")
+        }
+    }
 }

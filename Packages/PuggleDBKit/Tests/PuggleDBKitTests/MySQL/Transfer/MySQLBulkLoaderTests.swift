@@ -34,8 +34,9 @@ struct MySQLBulkLoaderTests {
         let load = try #require(connection.sentLoads.first)
         #expect(load.statement.hasPrefix("LOAD DATA LOCAL INFILE '\(load.name)' INTO TABLE `shop`.`orders` CHARACTER SET utf8mb4"))
         #expect(MySQLTransferTest.rows(ofLoadFile: load.bytes) == Self.rows)
-        #expect(connection.sentSQL.filter { !$0.hasPrefix("LOAD") } == ["START TRANSACTION", "SELECT @@GLOBAL.local_infile, @@max_allowed_packet, @@SESSION.sql_mode",
-                                                                        "SAVEPOINT puggledb_load", "RELEASE SAVEPOINT puggledb_load"])
+        #expect(connection.sentSQL.filter { !$0.hasPrefix("LOAD") }
+            == ["START TRANSACTION", "SELECT @@GLOBAL.local_infile, @@max_allowed_packet, @@SESSION.sql_mode, @@innodb_rollback_on_timeout", "SAVEPOINT puggledb_load",
+                "RELEASE SAVEPOINT puggledb_load"])
         #expect(await connection.transactionStatus == .inTransaction)
         #expect(await !connection.fetchesWarnings && !connection.hasLocalFileProvider)
     }
@@ -89,6 +90,21 @@ struct MySQLBulkLoaderTests {
                             "INSERT INTO `shop`.`orders` (`id`, `name`) VALUES (5, 'n5')"])
     }
 
+    @Test("A load by INSERT statements stops at the first one that leaves a warning, undone, rather than running to its last row: catches a load of millions of rows that keeps every warning before it fails")
+    func stopsAtTheFirstWarning() async throws {
+        let connection = ScriptedMySQLTransferConnection(database: "shop") { sql, _, _ in
+            if sql.hasPrefix("SELECT @@GLOBAL.local_infile") { return MySQLTransferTest.facts(localInfile: false, sqlMode: "") }
+            guard sql.hasPrefix("INSERT INTO") else { return [Scripted.affected(0)] }
+            return [Scripted.affected(2), .message(MySQLTransferTest.warning("Data truncated for column 'name' at row 2"))]
+        }
+        let rows: [RelationalRow] = (1...6).map { [String($0), "n\($0)"] }
+        let error = await #expect(throws: MySQLBulkLoadError.self) {
+            _ = try await Self.loader(MySQLBulkLoader.Options(rowsPerInsert: 2)).run(MySQLTransferTest.stream(rows), into: MySQLTransferTest.orders, columns: Self.columns, on: connection)
+        }
+        #expect(error?.messages.map(\.message) == ["Data truncated for column 'name'"])
+        #expect(connection.sentSQL.filter { $0.hasPrefix("INSERT INTO") }.count == 1 && connection.sentSQL.last == "ROLLBACK")
+    }
+
     @Test("INSERT statements stay under max_allowed_packet, and a row too big for it fails with a sentence: catches a statement that makes the server drop the connection")
     func insertSizes() async throws {
         let connection = Self.connection(localInfile: false, maxPacket: 4096)
@@ -103,7 +119,7 @@ struct MySQLBulkLoaderTests {
                                             columns: Self.columns, on: small)
         }
         #expect(error?.message == "A row needs a statement of 1.5 KB, more than the server takes in one (max_allowed_packet is 2 KB). "
-            + "Raise max_allowed_packet on the server (on Amazon Aurora, in its parameter group).")
+            + "An administrator can raise max_allowed_packet with SET PERSIST max_allowed_packet = 1073741824 (1 GB, the most it takes).")
         #expect(!small.sentSQL.contains { $0.hasPrefix("INSERT") })
     }
 
@@ -112,14 +128,17 @@ struct MySQLBulkLoaderTests {
         let connection = Self.connection()
         connection.refusesLocalFiles = true
         let result = try await Self.loader().run(MySQLTransferTest.stream(Self.rows), into: MySQLTransferTest.orders, columns: Self.columns, on: connection)
-        #expect(result.method == .inserts && result.rows == 3)
+        #expect(result.method == .inserts && result.rows == 3 && result.reason == .localFilesNotAllowed)
+        let chosen = try await Self.loader(MySQLBulkLoader.Options(method: .inserts)).run(MySQLTransferTest.stream(Self.rows), into: MySQLTransferTest.orders,
+                                                                                          columns: Self.columns, on: Self.connection())
+        #expect(chosen.reason == .chosen)
         let refused = Self.connection()
         refused.refusesLocalFiles = true
         await #expect(throws: TransferError(MySQLLoadFacts.localFilesRefusedSentence)) {
             _ = try await Self.loader(MySQLBulkLoader.Options(method: .loadData)).run(MySQLTransferTest.stream(Self.rows), into: MySQLTransferTest.orders,
                                                                                     columns: Self.columns, on: refused)
         }
-        await #expect(throws: TransferError(MySQLLoadFacts.localFilesOffSentence)) {
+        await #expect(throws: TransferError(MySQLLoadFacts.localFilesOffSentence(server: nil))) {
             _ = try await Self.loader(MySQLBulkLoader.Options(method: .loadData)).run(MySQLTransferTest.stream(Self.rows), into: MySQLTransferTest.orders,
                                                                                     columns: Self.columns, on: Self.connection(localInfile: false))
         }
@@ -155,6 +174,11 @@ struct MySQLBulkLoaderTests {
         await #expect(throws: TransferError.self) {
             _ = try await Self.loader().load(MySQLTransferTest.stream(Self.rows), into: MySQLTransferTest.orders,
                                              columns: [MySQLTransferTest.column("p", "point", .spatial)], on: connection)
+        }
+        // INSERT statements write spatial values, but no statement writes a generated column’s.
+        await #expect(throws: TransferError.self) {
+            _ = try await Self.loader(MySQLBulkLoader.Options(method: .inserts)).load(MySQLTransferTest.stream(Self.rows), into: MySQLTransferTest.orders,
+                                                                                     columns: [MySQLTransferTest.column("d", "int", .integer, computed: "id * 2")], on: connection)
         }
         #expect(connection.sentSQL.isEmpty)
     }
@@ -201,6 +225,7 @@ struct MySQLBulkLoaderTests {
         }
         #expect(recorder.results.map(\.method) == [.loadData, .inserts])
         #expect(recorder.results.map(\.rows) == [3, 3])
+        #expect(recorder.results.map(\.reason) == [nil, .localFilesOff])
         #expect(recorder.results.first?.notes.map(\.number) == [1265])
         #expect(MySQLBulkLoader.recorder == nil)
     }

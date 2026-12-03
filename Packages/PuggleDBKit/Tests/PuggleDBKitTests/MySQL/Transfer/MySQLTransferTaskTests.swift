@@ -21,7 +21,6 @@ struct MySQLTransferTaskTests {
     func dumpTask() async throws {
         try await RelationalTransferTest.withFolder { folder in
             let dialect = MySQLTransferTestDialect()
-            dialect.scripts.set("CREATE TABLE `orders` (`id` int);", for: "orders")
             var server = MySQLDatabaseDumpTests.Server()
             server.tables = [("orders", "BASE TABLE")]
             server.columns = [("orders", "id", "int", "")]
@@ -29,6 +28,7 @@ struct MySQLTransferTaskTests {
             server.triggers = []
             server.routines = []
             server.events = []
+            server.shown = ["TABLE `shop`.`orders`": ["orders", "CREATE TABLE `orders` (`id` int)"]]
             let answering = server
             let session = ScriptedMySQLTransferSession(dialect: dialect) { sql, loaded, database in try answering.respond(sql, loaded, database) }
             let destination = try TaskTest.location(folder.appendingPathComponent("shop.sql"), bookmarksFolder: true)
@@ -115,6 +115,46 @@ struct MySQLTransferTaskTests {
             #expect(run.outcome == .succeeded && run.documents == 2)
             let loads = session.connections.flatMap(\.connection.sentLoads)
             #expect(loads.count == 1 && MySQLTransferTest.rows(ofLoadFile: loads[0].bytes) == [["1", "Ann"], ["2", "Bob"]])
+            #expect(run.notes == ["2 rows went in with LOAD DATA LOCAL INFILE, which the server and the connection allow."])
         }
+    }
+
+    @Test("An import task’s run keeps how its rows went in and why: a bulk load on a server whose local_infile is off, or on a connection that sends no local files, went in as INSERTs: catches a nightly import that’s slower than it was, with nothing to say why")
+    func importTaskNotes() async throws {
+        try await RelationalTransferTest.withFolder { folder in
+            let dialect = MySQLTableImportTests.dialect()
+            let file = try RelationalTransferTest.file("customers.csv", "id,name\n1,Ann\n2,Bob\n", in: folder)
+            let task = RelationalImportTask(connectionID: Self.local, source: try TaskTest.location(file), format: .csv(delimiter: ",", hasHeader: true, nullText: ""),
+                                            target: MySQLTableImportTests.customers, method: .bulkLoad)
+            let off = MySQLTableImportTests.Server(localInfile: false)
+            let offRun = await Self.run(.relationalImport(task), sessions: [Self.local: ScriptedMySQLTransferSession(dialect: dialect) { off.respond($0, $1, $2) }])
+            #expect(offRun.outcome == .succeeded && offRun.documents == 2)
+            #expect(offRun.notes?.first?.hasPrefix("2 rows went in as INSERT statements: the server’s local_infile is OFF") == true, "\(String(describing: offRun.notes))")
+
+            let on = MySQLTableImportTests.Server(localInfile: true)
+            let refusing = ScriptedMySQLTransferSession(dialect: dialect, allowsLocalFiles: false) { on.respond($0, $1, $2) }
+            refusing.prepare = { $0.refusesLocalFiles = true }
+            let refusedRun = await Self.run(.relationalImport(task), sessions: [Self.local: refusing])
+            #expect(refusedRun.notes?.first?.hasPrefix("2 rows went in as INSERT statements: the connection doesn’t let imports send local files") == true,
+                    "\(String(describing: refusedRun.notes))")
+            // A server (or a proxy before it) that refuses them anyway isn’t the connection’s doing.
+            let proxied = ScriptedMySQLTransferSession(dialect: dialect) { on.respond($0, $1, $2) }
+            proxied.prepare = { $0.refusesLocalFiles = true }
+            let proxiedRun = await Self.run(.relationalImport(task), sessions: [Self.local: proxied])
+            #expect(proxiedRun.notes?.first?.contains("LOAD DATA LOCAL INFILE was refused, though the server’s local_infile is ON") == true,
+                    "\(String(describing: proxiedRun.notes))")
+        }
+    }
+
+    @Test("A run’s notes are kept in the tasks’ file, and a run kept before there were notes still reads: catches a task’s history lost to a new field")
+    func runNotesCoding() throws {
+        let task = UUID()
+        var run = TaskRun(taskID: task, started: TaskTest.runTime, finished: TaskTest.runTime, outcome: .succeeded, wasScheduled: false, documents: 2, notes: ["2 rows went in."])
+        let kept = try JSONEncoder().encode(run)
+        #expect(try JSONDecoder().decode(TaskRun.self, from: kept) == run)
+        run.notes = nil
+        let earlier = try JSONEncoder().encode(run)
+        #expect(!String(decoding: earlier, as: UTF8.self).contains("notes"))
+        #expect(try JSONDecoder().decode(TaskRun.self, from: earlier).notes == nil)
     }
 }

@@ -2,10 +2,10 @@ import Foundation
 import Testing
 @testable import PuggleDBKit
 
-/// The query writers’ MySQL run against the live servers (8.0, and 8.4 when it’s running), each test in a scratch
-/// database of its own: pages that never overlap, the builder’s conditions finding the rows they say both written and
-/// read back, row changes by key and by the whole row, and INSERTs that copy rows exactly.
-@Suite("Live: MySQL query writing", .enabled(if: MySQLLive.isAvailable), .timeLimit(.minutes(5)))
+/// The query writers’ MySQL run against every live server the run started, each test in a scratch database of its own:
+/// pages that never overlap, the builder’s conditions finding the rows they say both written and read back, row changes
+/// by key and by the whole row, and INSERTs that copy rows exactly.
+@Suite("Live: MySQL query writing", .enabled(if: MySQLLive.isAvailable), .inTurns, .timeLimit(.minutes(5)))
 struct LiveMySQLQueryTests {
     /// `orders` with an AUTO_INCREMENT key, text, numbers, a date, bytes, bits, JSON, an ENUM, a big unsigned number, a
     /// boolean, a generated column and a column ON UPDATE sets.
@@ -52,22 +52,20 @@ struct LiveMySQLQueryTests {
         RelationalObjectRef(database: database, schema: "", name: name)
     }
 
-    /// The servers to run on: 8.0, and 8.4 when it’s running.
-    static var servers: [MySQLLive.Server] {
-        MySQLLive.Server.allCases.filter(MySQLLive.isAvailable)
-    }
+    /// The servers to run on: every one the run started.
+    static var servers: [MySQLLive.Server] { MySQLLive.servers }
 
     /// Runs the statements as the table tab does: in one transaction on one connection, each UPDATE and DELETE touching
     /// exactly one row (the read-backs one row too), rolled back when one fails; returns each statement’s results.
     static func save(_ statements: [(sql: String, parameters: [RelationalParameter])], session: any MySQLSession, database: String,
-                     kinds: [String]? = nil) async throws -> [[RelationalResult]] {
+                     options: RelationalExecuteOptions = RelationalExecuteOptions()) async throws -> [[RelationalResult]] {
         let connection = try await session.openConnection(to: database)
         let verbs = MySQLDialect(server: session.server).transactionVerbs
         do {
             _ = try await connection.execute(verbs.begin)
             var results: [[RelationalResult]] = []
             for statement in statements {
-                let ran = try await connection.execute(statement.sql, parameters: statement.parameters)
+                let ran = try await connection.execute(statement.sql, parameters: statement.parameters, options: options)
                 if !statement.sql.contains("INSERT INTO"), ran.count == 1, let count = ran[0].rowsAffected, count != 1 {
                     throw DatabaseError.invalidWrite(message: "\(statement.sql) touched \(count) rows.")
                 }
@@ -246,16 +244,134 @@ struct LiveMySQLQueryTests {
                 let updated = try await Self.save(update, session: session, database: database)
                 #expect(updated.first?.first?.rowsAffected == 1)
                 #expect(try await session.query("SELECT n FROM logs WHERE msg = 'b'", in: database).rows.first?.first == "5")
-                // A FLOAT with more digits than the text protocol writes is found by the text the grid shows.
-                _ = try await session.execute("INSERT INTO logs VALUES ('f', 7, 1234567, NULL, 'p')", in: database)
-                let shown = try await session.query("SELECT w FROM logs WHERE msg = 'f'", in: database).rows.first?.first ?? nil
+                // A FLOAT with more digits than the text protocol writes is found by the text the grid shows, not by a near one’s.
+                _ = try await session.execute("INSERT INTO logs VALUES ('f', 7, 1234567, NULL, 'p'), ('f', 7, 1234570, NULL, 'p')", in: database)
+                let shown = try await session.execute("SELECT w FROM logs WHERE msg = 'f' ORDER BY w LIMIT 1", parameters: [], in: database,
+                                                      options: RelationalExecuteOptions(exactNumbers: true)).last?.rows.first?.first ?? nil
                 let float = RelationalRowChanges.RowKey(values: ["msg": "f", "n": "7", "w": shown, "doc": nil, "pad": "p"])
                 let floatDelete = try dialect.rowChangeStatements(RelationalRowChanges(deletes: [float]), table: details, literals: false)
                 #expect(try await Self.save(floatDelete, session: session, database: database).first?.first?.rowsAffected == 1, "\(server): \(shown ?? "NULL")")
+                #expect(try await session.query("SELECT w + 0e0 FROM logs WHERE msg = 'f'", in: database).rows == [["1234570"]], "\(server)")
                 // A row someone changed since it was read isn’t found, and nothing is saved.
                 let stale = RelationalRowChanges.RowKey(values: ["msg": "a", "n": "2", "w": "1.1", "doc": "{\"x\": 1, \"y\": 2}", "pad": "p "])
                 let changed = try dialect.rowChangeStatements(RelationalRowChanges(updates: [stale: ["n": "9"]]), table: details, literals: false)
                 await #expect(throws: (any Error).self) { try await Self.save(changed, session: session, database: database) }
+            }
+        }
+    }
+
+    @Test("The statements for servers before 8.0.17 find the same rows: a DOUBLE’s and a FLOAT’s every digit, and text exactly (letters, accents, trailing spaces, character sets): catches a form those servers take that finds another row")
+    func olderForms() async throws {
+        for server in Self.servers {
+            try await MySQLLive.withScratchDatabase("query_older", on: server) { session, database in
+                let dialect = MySQLDialect(server: MySQLServerInfo(versionString: "8.0.16"))
+                _ = try await session.execute("CREATE TABLE numbers (d DOUBLE NOT NULL, f FLOAT NOT NULL, note VARCHAR(10), PRIMARY KEY (d, f))", in: database)
+                _ = try await session.execute("INSERT INTO numbers VALUES (0.1, 1.1, 'a'), (0.30000000000000004, 1234567, 'b'), (0.3, 1234570, 'c'), (1e-300, 3.4028234e38, 'd')",
+                                              in: database)
+                func column(_ name: String, _ position: Int, _ type: String, _ category: RelationalValueCategory, key: Bool = false) -> RelationalColumnInfo {
+                    RelationalColumnInfo(name: name, position: position, type: RelationalColumnType(name: type, category: category), isNullable: !key, isPrimaryKey: key)
+                }
+                let numbers = RelationalTableDetails(object: RelationalObject(ref: Self.object(database, "numbers"), kind: .table),
+                                                     columns: [column("d", 1, "double", .floatingPoint, key: true), column("f", 2, "float", .floatingPoint, key: true),
+                                                               column("note", 3, "varchar(10)", .text)],
+                                                     constraints: [RelationalConstraint(name: "PRIMARY", kind: .primaryKey, columns: ["d", "f"])])
+                for (d, f) in [("0.1", "1.1"), ("0.30000000000000004", "1234567"), ("1e-300", "3.4028234e38")] {
+                    for literals in [false, true] {
+                        let change = RelationalRowChanges(updates: [RelationalRowChanges.RowKey(values: ["d": d, "f": f]): ["note": literals ? "literal" : "sent"]])
+                        let saved = try await Self.save(try dialect.rowChangeStatements(change, table: numbers, literals: literals), session: session, database: database)
+                        #expect(saved.first?.first?.rowsAffected == 1 && saved.last?.last?.rows.count == 1, "\(server): \(d), \(f)")
+                    }
+                }
+                #expect(try await session.query("SELECT note FROM numbers WHERE f = 1234570", in: database).rows == [["c"]], "\(server)")
+
+                _ = try await session.execute("CREATE TABLE words (w VARCHAR(20) CHARACTER SET latin1 NULL, u VARCHAR(20) NULL, e ENUM('a','b') NULL)", in: database)
+                _ = try await session.execute("INSERT INTO words VALUES ('Crème', 'p ', 'a'), ('creme', 'p ', 'a'), ('Creme', 'p', 'a'), ('Crème', 'p', 'b')", in: database)
+                let words = RelationalTableDetails(object: RelationalObject(ref: Self.object(database, "words"), kind: .table),
+                                                   columns: [column("w", 1, "varchar(20)", .text), column("u", 2, "varchar(20)", .text), column("e", 3, "enum('a','b')", .enumeration)])
+                for (literals, values) in [(false, ["w": "Crème", "u": "p ", "e": "a"]), (true, ["w": "creme", "u": "p ", "e": "a"])] {
+                    let key = RelationalRowChanges.RowKey(values: values.mapValues { Optional($0) })
+                    let statements = try dialect.rowChangeStatements(RelationalRowChanges(deletes: [key]), table: words, literals: literals)
+                    #expect(try await Self.save(statements, session: session, database: database).first?.first?.rowsAffected == 1, "\(server): \(values)")
+                }
+                #expect(try await session.query("SELECT w, u FROM words ORDER BY u, e", in: database).rows == [["Creme", "p"], ["Crème", "p"]], "\(server)")
+            }
+        }
+    }
+
+    @Test("A table, its columns and its values with quotes, backticks, backslashes and wildcards beside combining marks open, filter and change as any other, in either backslash mode: catches a name or a value that runs as SQL")
+    func awkwardNamesAndValues() async throws {
+        for server in Self.servers {
+            try await MySQLLive.withScratchDatabase("query_awkward", on: server) { session, database in
+                // The last scalar joins the one after it, as a combining mark joins the one before it.
+                let joiners = [("", "\u{0301}"), ("", "\u{FE0F}"), ("", "\u{200C}"), ("\u{0600}", "")]
+                let name = "x`" + joiners[0].1 + " WHERE 1=0 UNION SELECT 1#"
+                let column = "c`" + joiners[0].1 + "`, (SELECT 1)#"
+                let table = Self.object(database, name)
+                let connection = try await session.openConnection(to: database)
+                do {
+                    _ = try await connection.execute("CREATE TABLE \(MySQLQuoting.name(name)) (id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, \(MySQLQuoting.name(column)) VARCHAR(80) "
+                        + "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL, doc JSON NULL)")
+                    var values: [String] = []
+                    for (before, after) in joiners {
+                        for mark in ["'", "\\", "%", "_", "!", "`", "\""] { values.append("x" + before + mark + after + ", y); DROP TABLE t; -- ") }
+                        values += [before + "'" + after, before + "\\" + after, "50" + before + "%" + after, after + before + "z"]
+                    }
+                    let columns = [RelationalColumn(name: "id", type: RelationalColumnType(name: "int", category: .integer)),
+                                   RelationalColumn(name: column, type: RelationalColumnType(name: "varchar(80)", category: .text))]
+                    let types = [column: columns[1].type, "doc": RelationalColumnType(name: "json", category: .json)]
+                    let text = MySQLQuoting.name(column)
+                    for mode in ["", "NO_BACKSLASH_ESCAPES"] {
+                        _ = try await connection.execute("SET SESSION sql_mode = CONCAT(@@GLOBAL.sql_mode, IF('\(mode)' = '', '', ',\(mode)'))")
+                        _ = try await connection.execute("TRUNCATE TABLE \(MySQLQuoting.name(name))")
+                        let dialect = MySQLDialect(server: MySQLServerInfo(versionString: session.server.versionString, sqlMode: mode))
+                        let rows: [RelationalRow] = values.enumerated().map { [String($0.offset + 1), $0.element] }
+                        for statement in dialect.insertStatements(into: table, columns: columns, rows: rows, rowsPerStatement: 7) { _ = try await connection.execute(statement) }
+                        let page = try await connection.query(dialect.pageSQL(RelationalTableQuery(object: table, columns: ["id", text]), offset: 0, limit: 100, identity: ["id"]))
+                        #expect(page.rows.map { $0[1].map { Array($0.unicodeScalars) } } == values.map { Array($0.unicodeScalars) }, "\(server) \(mode)")
+                        // Each value is found by the conditions on it, as written and as read back and written again.
+                        for (index, value) in values.enumerated() {
+                            for op in [RelationalConditionOperator.equals, .contains, .startsWith, .endsWith] {
+                                let written = dialect.whereClause(RelationalConditionGroup(items: [.condition(RelationalCondition(column: column, op: op, values: [value]))]), types: types)
+                                let again = dialect.whereClause(dialect.readConditions(written), types: types)
+                                let found = try await connection.query(dialect.selectSQL(RelationalTableQuery(object: table, whereClause: written, columns: ["id"])))
+                                #expect(written == again && found.rows.contains([String(index + 1)]), "\(server) \(mode): \(written)")
+                                if op == .equals { #expect(found.rows == [[String(index + 1)]], "\(server) \(mode): \(written)") }
+                            }
+                        }
+                        let details = RelationalTableDetails(
+                            object: RelationalObject(ref: table, kind: .table),
+                            columns: [RelationalColumnInfo(name: "id", position: 1, type: columns[0].type, isNullable: false, identity: .byDefault, isPrimaryKey: true),
+                                      RelationalColumnInfo(name: column, position: 2, type: columns[1].type)],
+                            constraints: [RelationalConstraint(name: "PRIMARY", kind: .primaryKey, columns: ["id"])])
+                        // Changed by key, each value written by a parameter and as the preview’s literal.
+                        for (index, value) in values.reversed().enumerated() {
+                            let change = RelationalRowChanges(updates: [RelationalRowChanges.RowKey(values: ["id": String(index + 1)]): [column: value]])
+                            for statement in try dialect.rowChangeStatements(change, table: details, literals: index % 2 == 0) {
+                                _ = try await connection.execute(statement.sql, parameters: statement.parameters)
+                            }
+                        }
+                        let changed = try await connection.query("SELECT \(text) FROM \(MySQLQuoting.name(name)) ORDER BY id")
+                        #expect(changed.rows.map { $0[0].map { Array($0.unicodeScalars) } } == values.reversed().map { Array($0.unicodeScalars) }, "\(server) \(mode)")
+                        // Without its key, by every value, the statement’s note naming the table.
+                        var keyless = details
+                        keyless.constraints = []
+                        keyless.columns[0].isPrimaryKey = false
+                        keyless.columns[0].identity = .none
+                        let key = RelationalRowChanges.RowKey(values: ["id": "1", column: values.last])
+                        for statement in try dialect.rowChangeStatements(RelationalRowChanges(deletes: [key]), table: keyless, literals: true) {
+                            #expect(try await connection.execute(statement.sql).first?.rowsAffected == 1, "\(server) \(mode): \(statement.sql)")
+                        }
+                        // A JSON key with the same marks is found by has key.
+                        let member = "a\"" + joiners[0].1 + "b\\" + joiners[0].1
+                        _ = try await connection.execute("UPDATE \(MySQLQuoting.name(name)) SET doc = JSON_OBJECT(\(MySQLQuoting.string(member, backslashEscapes: mode.isEmpty)), 1) WHERE id = 2")
+                        let hasKey = dialect.whereClause(RelationalConditionGroup(items: [.condition(RelationalCondition(column: "doc", op: .hasKey, values: [member]))]), types: types)
+                        #expect(try await connection.query(dialect.selectSQL(RelationalTableQuery(object: table, whereClause: hasKey, columns: ["id"]))).rows == [["2"]], "\(server) \(mode): \(hasKey)")
+                    }
+                } catch {
+                    await connection.close()
+                    throw error
+                }
+                await connection.close()
             }
         }
     }

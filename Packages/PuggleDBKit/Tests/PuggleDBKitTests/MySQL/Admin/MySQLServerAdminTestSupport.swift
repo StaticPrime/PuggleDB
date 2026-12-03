@@ -24,24 +24,29 @@ final class MySQLServerAdminTestSession: MySQLSession, @unchecked Sendable {
     let profile: MySQLProfile
     let server: MySQLServerInfo
     private let auroraInfo: AuroraInstanceInfo?
+    /// The IDs it says its connections have on the server.
+    private let ownIDs: Set<UInt32>
     private let respond: Responder
     private let lock = NSLock()
     private var log: [Call] = []
     private var opened: [MySQLServerAdminTestConnection] = []
 
-    init(server: MySQLServerInfo = MySQLServerAdminTest.mysql80, isReadOnly: Bool = false, aurora: AuroraInstanceInfo? = nil, respond: @escaping Responder) {
-        var profile = MySQLProfile(name: "Test", kind: server.isAurora ? .auroraMySQL : .mySQL, host: "db.example.com", authentication: .password(user: "admin"))
+    init(server: MySQLServerInfo = MySQLServerAdminTest.mysql80, isReadOnly: Bool = false, aurora: AuroraInstanceInfo? = nil,
+         host: String = "db.example.com", openConnectionIDs: Set<UInt32> = [], respond: @escaping Responder) {
+        var profile = MySQLProfile(name: "Test", kind: server.isAurora ? .auroraMySQL : .mySQL, host: host, authentication: .password(user: "admin"))
         profile.isReadOnly = isReadOnly
         self.profile = profile
         self.server = server
         auroraInfo = aurora
+        ownIDs = openConnectionIDs
         self.respond = respond
     }
 
     /// A session that answers from a list of markers: the first whose text the SQL holds gives the events; anything else
     /// gets MySQL’s syntax error, as a server refusing it would.
-    convenience init(server: MySQLServerInfo = MySQLServerAdminTest.mysql80, isReadOnly: Bool = false, replies: [(String, [RelationalEvent])]) {
-        self.init(server: server, isReadOnly: isReadOnly) { sql, _ in
+    convenience init(server: MySQLServerInfo = MySQLServerAdminTest.mysql80, isReadOnly: Bool = false, host: String = "db.example.com",
+                     replies: [(String, [RelationalEvent])]) {
+        self.init(server: server, isReadOnly: isReadOnly, host: host) { sql, _ in
             replies.first { sql.contains($0.0) }?.1 ?? [.message(MySQLServerAdminTest.error("Not scripted: \(sql)", number: 1064, sqlState: "42000"))]
         }
     }
@@ -51,6 +56,10 @@ final class MySQLServerAdminTestSession: MySQLSession, @unchecked Sendable {
     }
 
     func refreshAurora() async throws {}
+
+    var openConnectionIDs: Set<UInt32> {
+        get async { ownIDs }
+    }
 
     var kind: DatabaseKind { profile.kind }
     var dialect: any RelationalDialect { MySQLDialect(server: server) }

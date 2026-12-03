@@ -360,6 +360,8 @@ enum MenuBuilder {
             .separator(),
             item("Select Top Rows", #selector(Q.selectTopRows(_:))),
             item("Modify in Console", #selector(Q.modifyInConsole(_:))),
+            // MySQL's procedures, functions and triggers, in their sheets.
+            item("Edit Routine or Trigger…", #selector(M.editStoredProgram(_:)), symbol: "square.and.pencil"),
             item("Execute Procedure…", #selector(Q.executeProcedure(_:))),
             .separator(),
             item("Rebuild Indexes…", #selector(S.rebuildIndexes(_:))),
@@ -674,7 +676,7 @@ extension MenuBuilder {
             "Open Collection in New Tab": "Open Table in New Tab", "Insert Document…": "Add Row", "Count Documents": "Count Rows",
             "Clear Query": "Clear Filter", "Run Query": "Run Statement", "Run Entire Script": "Run All", "Restore from SQL File…": "Run SQL File…",
             "Server Settings": "Server Variables", "Server Activity": "Processes", "Security": "Accounts and Roles", "Error Logs": "Server Logs",
-            "CREATE OR ALTER": "CREATE OR REPLACE", "EXECUTE": "CALL",
+            "CREATE OR ALTER": "CREATE OR REPLACE", "EXECUTE": "CALL", "Stored Procedure…": "Procedure…",
         ],
     ]
 
@@ -694,6 +696,8 @@ extension MenuBuilder {
 
     /// The kind of database whose window in front the menu bar follows; nil until a window comes forward.
     @MainActor private static var followedKind: DatabaseKind?
+    /// The commands the window in front hides beyond its kind's (`DatabaseWindowController.hiddenMenuCommands`).
+    @MainActor private static var followedHidden: Set<Selector> = []
 
     /// Each item's title as built (MongoDB's), by item: the title it's given back, or renamed from, as the menu bar
     /// follows another kind of window, whatever a window's validation called it since.
@@ -723,9 +727,13 @@ extension MenuBuilder {
 
     /// Whether an item shows in a kind's windows: a command only some kinds answer is hidden in the others'. An item
     /// with a submenu and no command of its own (AppKit gives it `submenuAction:`) shows when anything in its submenu
-    /// does.
+    /// does. A kind of new object a SQL kind doesn't have (`unusedNewObjectKinds`) is hidden in its windows.
     static func shows(_ item: NSMenuItem, in kind: DatabaseKind) -> Bool {
         if let action = item.action, action != #selector(NSMenu.submenuAction(_:)) {
+            if action == #selector(Q.newObject(_:)), let object = item.representedObject as? String,
+               (windowClasses.first { $0.kind == kind.windowKind }?.controller as? RelationalWindowController.Type)?.unusedNewObjectKinds.contains(object) == true {
+                return false
+            }
             let owners = owners(of: action)
             return owners.isEmpty || owners.contains(kind) || owners.isSuperset(of: windowKinds)
         }
@@ -744,10 +752,12 @@ extension MenuBuilder {
 
     /// The menu bar for the kind of database in the window in front: the other kinds' commands are hidden (and a menu
     /// with nothing left in it), and the menus and commands are named in its words (a PostgreSQL or SQL Server window's
-    /// Table and Row menus, a Redis window's Key and Value menus).
-    @MainActor static func follow(_ kind: DatabaseKind) {
-        guard kind != followedKind, let main = NSApp.mainMenu else { return }
+    /// Table and Row menus, a Redis window's Key and Value menus). `hidden` are commands the window hides too, for now
+    /// (a MySQL window's Aurora commands while it has no Aurora connection).
+    @MainActor static func follow(_ kind: DatabaseKind, hiding hidden: Set<Selector> = []) {
+        guard kind != followedKind || hidden != followedHidden, let main = NSApp.mainMenu else { return }
         followedKind = kind
+        followedHidden = hidden
         for top in main.items {
             guard let menu = top.submenu, menu !== NSApp.servicesMenu else { continue }
             if let canonical = canonicalTitles[ObjectIdentifier(menu)] {
@@ -755,22 +765,23 @@ extension MenuBuilder {
                 menu.title = title
                 top.title = title
             }
-            apply(kind, to: menu)
+            apply(kind, hiding: hidden, to: menu)
             if canonicalTitles[ObjectIdentifier(top)] != nil {
                 top.isHidden = !menu.items.contains { !$0.isSeparatorItem && !$0.isHidden }
             }
         }
     }
 
-    /// Names and shows or hides a menu's items (and its submenus') for a kind of window. Only the items the menu bar
-    /// built are touched: the ones AppKit adds (Start Dictation, the windows in the Window menu…) keep what AppKit set.
-    @MainActor private static func apply(_ kind: DatabaseKind, to menu: NSMenu) {
+    /// Names and shows or hides a menu's items (and its submenus') for a kind of window, hiding `hidden` too. Only the
+    /// items the menu bar built are touched: the ones AppKit adds (Start Dictation, the windows in the Window menu…) keep
+    /// what AppKit set.
+    @MainActor private static func apply(_ kind: DatabaseKind, hiding hidden: Set<Selector>, to menu: NSMenu) {
         for item in menu.items where !item.isSeparatorItem {
             guard let canonical = canonicalTitles[ObjectIdentifier(item)] else { continue }
             item.title = names[kind]?[canonical] ?? canonical
-            item.isHidden = !shows(item, in: kind)
+            item.isHidden = !shows(item, in: kind) || item.action.map(hidden.contains) == true
             if let submenu = item.submenu, submenu !== NSApp.servicesMenu, canonicalTitles[ObjectIdentifier(submenu)] != nil {
-                apply(kind, to: submenu)
+                apply(kind, hiding: hidden, to: submenu)
             }
         }
         hideLoneSeparators(in: menu)

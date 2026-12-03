@@ -310,6 +310,8 @@ enum MySQLPackets {
     static let maximumPayload = 0xFF_FFFF
     /// The largest payload PuggleDB takes from a server (MySQL’s own limit for `max_allowed_packet`).
     static let largestPayload = 1 << 30
+    /// The largest payload PuggleDB takes while it signs in, from a server nobody has trusted with anything yet.
+    static let largestSignInPayload = 1 << 20
     /// What the handshake says PuggleDB takes (`max_allowed_packet` caps what the server sends anyway).
     static let clientMaxPacketSize: UInt32 = 1 << 30
 
@@ -333,14 +335,17 @@ enum MySQLPackets {
 }
 
 /// Collects received bytes and hands out whole logical packets, putting 16 MB pieces back together and checking that
-/// their sequence IDs follow each other.
+/// their sequence IDs follow each other. A packet larger than the limit is refused as soon as it says how long it is.
 struct MySQLPacketAssembler: Sendable {
+    private let limit: Int
     private var buffer: [UInt8] = []
     private var head = 0
     private var partial: [UInt8]?
     private var partialSequence: UInt8 = 0
 
-    init() {}
+    init(limit: Int = MySQLPackets.largestPayload) {
+        self.limit = limit
+    }
 
     /// Bytes received and not yet handed out as packets.
     var bufferedCount: Int { buffer.count - head }
@@ -358,15 +363,17 @@ struct MySQLPacketAssembler: Sendable {
         while buffer.count - head >= 4 {
             let length = Int(buffer[head]) | Int(buffer[head + 1]) << 8 | Int(buffer[head + 2]) << 16
             let sequence = buffer[head + 3]
+            guard (partial?.count ?? 0) + length <= limit else {
+                throw MySQLProtocolError("a packet is larger than \(limit >= 1 << 30 ? "1 GB" : "\(limit >> 20) MB")")
+            }
             guard buffer.count - head >= 4 + length else { return nil }
             let start = head + 4
             if partial != nil, sequence != partialSequence &+ 1 {
                 throw MySQLProtocolError("a long packet’s pieces came out of order")
             }
+            // Taken out, so the pieces before this one aren’t copied to add it to them.
             var payload = partial ?? []
-            guard payload.count + length <= MySQLPackets.largestPayload else {
-                throw MySQLProtocolError("a packet is larger than 1 GB")
-            }
+            partial = nil
             if payload.isEmpty, length < MySQLPackets.maximumPayload {
                 payload = Array(buffer[start..<start + length])
             } else {
@@ -382,7 +389,6 @@ struct MySQLPacketAssembler: Sendable {
                 partialSequence = sequence
                 continue
             }
-            partial = nil
             return MySQLPacket(sequenceID: sequence, payload: payload)
         }
         return nil

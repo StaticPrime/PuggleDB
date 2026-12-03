@@ -35,6 +35,76 @@ struct MySQLDDLTests {
             == "`v` int GENERATED ALWAYS AS (a + 1) VIRTUAL NOT NULL INVISIBLE")
     }
 
+    @Test("A name with white space at its ends is written as it is, in its definition, keys and changes alike: catches a change to a column that changes the one named without the space")
+    func spacedNames() {
+        let columns = [RelationalColumnInfo(name: "a", position: 1, type: RelationalColumnType(name: "int", category: .integer)),
+                       RelationalColumnInfo(name: " a", position: 2, type: RelationalColumnType(name: "int", category: .integer))]
+        let details = RelationalTableDetails(object: RelationalObject(ref: Self.orders, kind: .table), columns: columns)
+        let plan = Self.dialect.mySQLPlan([.setComment(column: " a", text: "x")], for: details)
+        #expect(plan.statements.count == 1 && plan.statements[0].contains("MODIFY COLUMN ` a` int NULL COMMENT 'x'"), "\(plan.statements)")
+        let table = MySQLTableDraft(table: Self.orders, columns: [RelationalColumnDraft(name: " a", type: "int", isNullable: false)], primaryKey: [" a"],
+                                    indexes: [RelationalIndexDraft(name: "a\u{A0}", keys: [RelationalIndexKey(column: " a")])],
+                                    constraints: [RelationalConstraintDraft(name: " c", kind: .check, expression: "1"),
+                                                  RelationalConstraintDraft(name: " ", kind: .unique, columns: [" a"]),
+                                                  RelationalConstraintDraft(name: "u\u{A0}", kind: .unique, columns: [" a"])])
+        #expect(Self.dialect.createTable(table) == ["""
+            CREATE TABLE `shop`.`orders` (
+              ` a` int NOT NULL,
+              PRIMARY KEY (` a`),
+              UNIQUE KEY (` a`),
+              UNIQUE KEY `u\u{A0}` (` a`),
+              KEY `a\u{A0}` (` a`),
+              CONSTRAINT ` c` CHECK (1)
+            )
+            """])
+        #expect(Self.dialect.addColumn(RelationalColumnDraft(name: " n", type: "int", identity: .init()), to: Self.orders)
+            == ["ALTER TABLE `shop`.`orders` ADD COLUMN ` n` int NOT NULL AUTO_INCREMENT, ADD UNIQUE KEY ` n` (` n`)"])
+    }
+
+    @Test("An edit finds its column by the scalars of its name: catches a change to the other of two columns whose names are canonically equivalent")
+    func equivalentNames() {
+        let names = ["\u{E9}", "e\u{301}"]
+        let details = RelationalTableDetails(object: RelationalObject(ref: Self.orders, kind: .table), columns: names.enumerated().map {
+            RelationalColumnInfo(name: $1, position: $0 + 1, type: RelationalColumnType(name: $0 == 0 ? "int" : "date", category: .other))
+        })
+        for (name, type) in zip(names, ["int", "date"]) {
+            let plan = Self.dialect.mySQLPlan([.renameColumn(name: name, to: "x")], for: details).statements.first ?? ""
+            #expect(Array(plan.utf8).starts(with: Array("ALTER TABLE `shop`.`orders`\n  RENAME COLUMN `\(name)` TO `x`".utf8)), "\(plan)")
+            let moved = Self.dialect.mySQLPlan([.moveColumn(name: name, to: 1)], for: details).statements.first ?? ""
+            #expect(moved.isEmpty || moved.contains("` \(type) NULL"), "\(moved)")
+        }
+    }
+
+    @Test("New names with characters past U+FFFF are refused before they’re sent: catches an emoji MySQL makes a question mark of, naming another object")
+    func emojiNames() {
+        let face = "🙂t", dialect = Self.dialect
+        let table = RelationalObjectRef(database: "shop", schema: "", name: face)
+        let column = RelationalColumnDraft(name: face, type: "int")
+        let details = RelationalTableDetails(object: RelationalObject(ref: Self.orders, kind: .table),
+                                             columns: [RelationalColumnInfo(name: "a", position: 1, type: RelationalColumnType(name: "int", category: .integer))])
+        let refused: [[String]] = [
+            dialect.createTable(table, columns: [RelationalColumnDraft(name: "a", type: "int")], comment: ""), dialect.createTable(Self.orders, columns: [column], comment: ""),
+            dialect.createTable(MySQLTableDraft(table: Self.orders, columns: [column])), dialect.addColumn(column, to: Self.orders),
+            dialect.createIndex(RelationalIndexDraft(name: face, keys: [RelationalIndexKey(column: "a")]), on: Self.orders),
+            dialect.addConstraint(RelationalConstraintDraft(name: face, kind: .unique, columns: ["a"]), to: Self.orders), dialect.rename(Self.orders, kind: .table, to: face),
+            dialect.createDatabase(face, options: [:]), dialect.createSchema(face, owner: ""),
+            dialect.createView(MySQLViewDraft(view: table, query: "SELECT 1")), dialect.createView(MySQLViewDraft(view: Self.orders, columns: [face], query: "SELECT 1")),
+            dialect.createRoutine(MySQLRoutineDraft(database: "shop", name: face, body: "SELECT 1")),
+            dialect.createTrigger(MySQLTriggerDraft(table: Self.orders, name: face, body: "SET @a = 1")),
+            dialect.createEvent(MySQLEventDraft(database: "shop", name: face, schedule: .at("2030-01-01"), body: "DO 1")),
+            dialect.plan([.renameColumn(name: "a", to: face)], for: details).statements, dialect.plan([.addColumn(column)], for: details).statements,
+            dialect.plan([.alterColumn(name: "a", draft: column)], for: details).statements,
+            dialect.plan([.addIndex(RelationalIndexDraft(name: face, keys: [RelationalIndexKey(column: "a")]))], for: details).statements,
+        ]
+        for statements in refused { #expect(statements.first?.hasPrefix("SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'MySQL’s names can’t hold emoji") == true, "\(statements)") }
+        #expect(MySQLTableDraft(table: table, columns: [RelationalColumnDraft(name: "a", type: "int")]).problem?.contains("emoji") == true)
+        #expect(MySQLTriggerDraft(table: Self.orders, name: face, body: "SET @a = 1").problem(server: nil)?.contains("emoji") == true)
+        // Emoji in the first 65,536 characters, and emoji in comments and values, are MySQL’s to keep.
+        #expect(dialect.createDatabase("☃\u{FE0F}", options: [:]) == ["CREATE DATABASE `☃\u{FE0F}`"])
+        #expect(dialect.addColumn(RelationalColumnDraft(name: "a", type: "text", defaultExpression: "('🙂')"), to: Self.orders).first?.contains("ADD COLUMN `a` text NULL DEFAULT ('🙂')") == true)
+        #expect((MySQLQuoting.nameProblem(face) ?? "").count <= 128)
+    }
+
     @Test("Defaults are bare for literals and timestamp functions and in parentheses for other expressions, with ON UPDATE split off past quotes: catches DEFAULT uuid() failing to parse")
     func defaults() {
         #expect(MySQLDDLStatements.defaultClause("'a ON UPDATE b'") == "DEFAULT 'a ON UPDATE b'")

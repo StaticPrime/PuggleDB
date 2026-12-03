@@ -6,8 +6,9 @@ import Testing
 
 /// The stand-in in front of the live MySQL servers, driven by its own small client (independent of the Kit’s): its
 /// schema in the server, sign-in as Aurora does it, Aurora’s variables and topology, readers, `rds_kill`, failovers,
-/// and the 8.4 line. Run through `live-run.sh mysql80` (and `mysql80 mysql84` for the 8.4 server).
-@Suite("Live: MySQL Aurora stand-in front", .enabled(if: MySQLLive.isStandInAvailable), .timeLimit(.minutes(5)))
+/// and the 8.4 line. They need the MySQL 8.0 server set up like Aurora (`PUGGLEDB_LIVE_MYSQL80`, see `MySQLLive`), and the
+/// 8.4 one for its line.
+@Suite("Live: MySQL Aurora stand-in front", .enabled(if: MySQLLive.isStandInAvailable), .inTurns, .timeLimit(.minutes(5)))
 struct LiveAuroraStandInFrontTests {
     static let test = AuroraStandInConfiguration.Cluster.puggleDBTest
     static let test84 = AuroraStandInConfiguration.Cluster.puggleDBTest84
@@ -166,7 +167,7 @@ struct LiveAuroraStandInFrontTests {
             let first = try await harness.signedIn(writer, password: MySQLLive.password, plugin: StandInAuthPlugin.cachingSHA2)
             #expect(first.signInTrace == [[0x01, 0x04]])
             #expect(try await first.query("SELECT @@aurora_version, @@innodb_read_only").first?.rows == [["8.4.12", "0"]])
-            if MySQLLive.is84Available {
+            if MySQLLive.isAvailable(.mysql84) {
                 #expect(first.greeting.serverVersion.hasPrefix("8.4") && first.greeting.authPlugin == StandInAuthPlugin.cachingSHA2)
             }
             await first.quit()
@@ -180,7 +181,7 @@ struct LiveAuroraStandInFrontTests {
         }
     }
 
-    @Test("The sample database loads into a scratch database with every kind of object and row it promises: catches a sample live-run.sh can’t load")
+    @Test("The sample database loads into a scratch database with every kind of object and row it promises: catches a sample a server can’t load")
     func sampleDatabase() async throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../../../Tools/mysql-sample.sql").standardized
         let sample = try String(contentsOf: url, encoding: .utf8)
@@ -194,7 +195,7 @@ struct LiveAuroraStandInFrontTests {
                         _ = try await admin.query(statement, timeout: 120)
                     } catch let error as StandInServerError where error.code == 1419 {
                         // The test servers log binary changes (Aurora doesn’t by default), so the master user may create
-                        // functions and triggers only with log_bin_trust_function_creators; live-run.sh loads the sample as root.
+                        // functions and triggers only with log_bin_trust_function_creators; root loads the sample database itself.
                         refused.append(statement)
                     }
                 }

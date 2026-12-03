@@ -69,13 +69,13 @@ final class RedisWorkspaceModel {
 
     // MARK: Connecting
 
-    /// Connects to a saved connection, or brings it forward if it's already connected. The explorer shows it straight
-    /// away, connecting; it lists its databases once connected, or says why it couldn't. `connector` replaces the app's
-    /// (the self-test's made-up server).
+    /// Connects to a saved connection, or brings it forward if it's already connected; one that's here but isn't
+    /// connected tries the settings given. The explorer shows it straight away, connecting; it lists its databases once
+    /// connected, or says why it couldn't. `connector` replaces the app's (the self-test's made-up server).
     @discardableResult
     func connect(_ saved: SavedConnection, using connector: (any RedisConnector)? = nil) -> RedisOpenConnection {
         if let open = connection(saved.id) {
-            if case .failed = open.state { open.start() }
+            open.start(with: saved)
             treeSelection = .connection(open.id)
             return open
         }

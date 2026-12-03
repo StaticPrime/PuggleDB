@@ -35,6 +35,18 @@ struct TDSStreamOptions: Sendable {
         case prelogin(encryption: TDSPrelogin.Encryption, plan: TDSTLSPlan, instance: String)
         /// TDS 8.0: TLS from the first byte, with ALPN `tds/8.0`; PRELOGIN follows inside it.
         case strict(plan: TDSTLSPlan)
+
+        /// Whether a connection that’s up must have had its certificate checked: every strict one, and a TDS 7.x one whose
+        /// PRELOGIN ended in TLS (`outcome`) when its plan checks it.
+        func checksCertificate(_ outcome: TDSPrelogin.Outcome?) -> Bool {
+            switch self {
+            case .strict:
+                return true
+            case .prelogin(_, let plan, _):
+                guard case .encrypted(let validates)? = outcome else { return false }
+                return plan.checksCertificate(validates: validates)
+            }
+        }
     }
 }
 
@@ -85,6 +97,7 @@ final class TDSNetworkStream: TDSByteStream {
         }
         let queue = DispatchQueue(label: "PuggleDB.sqlserver")
         let trustFailure = TrustFailure()
+        let certificateChecked = LockedValue(false)
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.enableKeepalive = true
@@ -100,15 +113,14 @@ final class TDSNetworkStream: TDSByteStream {
         switch options.mode {
         case .strict(let plan):
             isStrict = true
-            let tls = plan.options(host: host, strict: true, queue: queue, trustFailure: trustFailure, validates: { true })
+            let tls = plan.options(host: host, strict: true, queue: queue, trustFailure: trustFailure, checked: certificateChecked, validates: { true })
             parameters = NWParameters(tls: tls, tcp: tcp)
         case .prelogin(let encryption, let plan, let instance):
             parameters = NWParameters(tls: nil, tcp: tcp)
             let state = TDSNegotiation(sent: encryption, setting: plan.encryption, trustsCertificate: plan.trustsServerCertificate, place: place,
                                        instance: instance)
-            state.tlsOptions = plan.options(host: host, strict: false, queue: queue, trustFailure: trustFailure, validates: { [weak state] in
-                state?.validates ?? true
-            })
+            state.tlsOptions = plan.options(host: host, strict: false, queue: queue, trustFailure: trustFailure, checked: certificateChecked,
+                                            validates: { [weak state] in state?.validates ?? true })
             let framer = NWProtocolFramer.Options(definition: TDSPreloginFramer.definition)
             framer[TDSPreloginFramer.negotiationKey] = state
             parameters.defaultProtocolStack.applicationProtocols.insert(framer, at: 0)
@@ -156,7 +168,8 @@ final class TDSNetworkStream: TDSByteStream {
                         message: "\(place) took the connection but didn’t answer within \(limit.wholeSecondsText). It may take only strict encryption (TDS 8.0): choose Strict encryption, or check that it’s a SQL Server."
                     )
                 }
-                throw NetworkTransport.describeOpenFailure(timeout: limit, place: place, trustFailure: trustFailure, proxy: options.proxy)
+                throw await NetworkTransport.describeOpenFailure(timeout: limit, place: place, target: HostAddress(host: host, port: port), trustFailure: trustFailure,
+                                                                proxy: options.proxy)
             case .network(.posix(.EADDRINUSE)) where options.localForward != nil:
                 throw LocalPortInUse()
             case .network(let failure):
@@ -164,6 +177,10 @@ final class TDSNetworkStream: TDSByteStream {
                 guard trustFailure.message == nil else { throw described }
                 throw Self.withAdvice(described, failure: failure, strict: isStrict, answered: negotiation?.response != nil)
             }
+        }
+        if options.mode.checksCertificate(negotiation?.outcome), !certificateChecked.value {
+            connection.forceCancel()
+            throw NetworkTransport.uncheckedCertificate(place: place)
         }
         var version: String?
         var certificate: [UInt8]?

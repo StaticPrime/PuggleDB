@@ -370,6 +370,8 @@ public enum SQLServerHealth {
             for try await event in connection.run(statement, parameters: [], options: RelationalExecuteOptions(timeout: SQLServerAdminChange.timeout)) {
                 if case .message(let message) = event { messages.append(message) }
             }
+            // Stopped between its events, a run ends without an error, as if it had found no more.
+            try Task.checkCancellation()
             return messages
         }
         if messages.contains(where: { $0.isError && Admin.permissionErrors.contains($0.number ?? 0) }) {

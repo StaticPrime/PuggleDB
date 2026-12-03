@@ -108,9 +108,11 @@ final class PGClientConnection: PostgresConnection {
                     case .parameterStatus(let name, let value):
                         state.withLock { $0.parameters[name] = value }
                     case .errorResponse(let notice) where notice.severity == "FATAL" || notice.severity == "PANIC":
-                        // The server is about to end the connection; its reason is the connection's failure.
+                        // The server ends the connection after it, so its reason is the connection's failure from here:
+                        // the close may not be heard until something is sent, and a pool would lend the connection meanwhile.
                         state.withLock { $0.fatal = $0.fatal ?? notice }
                         await inbox.push(message)
+                        throw ServerEnded()
                     default:
                         await inbox.push(message)
                     }
@@ -137,6 +139,9 @@ final class PGClientConnection: PostgresConnection {
             inbox.fail(failure)
         }
     }
+
+    /// The server ended the connection with a FATAL or PANIC error.
+    private struct ServerEnded: Error {}
 
     // MARK: PostgresConnection
 
@@ -732,7 +737,7 @@ final class PGClientConnection: PostgresConnection {
 
     /// A string literal, quotes doubled.
     static func literal(_ text: String) -> String {
-        "'" + text.replacingOccurrences(of: "'", with: "''") + "'"
+        "'" + ScalarText.doubling("'", in: text) + "'"
     }
 
     /// The server's version: `server_version_num`, and the text it reported. A server that won't say its number gets

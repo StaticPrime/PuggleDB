@@ -2,7 +2,8 @@ import Foundation
 
 /// The relational tasks on Amazon Aurora MySQL and MySQL connections. Exports and imports are the shared jobs (an import
 /// bulk-loads through MySQL’s dialect); copies and dumps are MySQL’s own, which the shared jobs hand MySQL sessions to;
-/// scripts run statement by statement, and a failure says how much ran before it.
+/// scripts run statement by statement, and a failure says how much ran before it (or was undone with the transaction the
+/// server ended).
 extension TaskExecution {
     /// Every relational session a task gets passes through here. MySQL’s jobs are built, so nothing is refused; the
     /// check stays where the relational jobs reach their sessions, for whatever a kind needs refused before a run.
@@ -41,7 +42,7 @@ extension TaskExecution {
         }
         var result = TaskJobResult(outcome.report)
         result.output = output.value.text
-        if !outcome.wasStopped, outcome.firstFailure != nil, task.stopsOnError {
+        if !outcome.wasStopped, outcome.firstFailure != nil, task.stopsOnError || outcome.endedTransaction {
             result.outcome = .failed(outcome.summary)
         }
         return result

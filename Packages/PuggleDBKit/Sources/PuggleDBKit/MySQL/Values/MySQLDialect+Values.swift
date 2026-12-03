@@ -6,6 +6,14 @@ extension MySQLDialect {
     public var values: any RelationalValueSemantics { MySQLValueSemantics(server: server) }
 }
 
+extension MySQLDialect: RelationalExactNumberReading {
+    /// Whether rows hold a FLOAT, which the server writes with 6 significant digits in its text rows. FLOAT(M,D) and
+    /// DOUBLE values come whole.
+    public func roundsNumbers(of types: [RelationalColumnType]) -> Bool {
+        types.contains { MySQLQueryText.valueKind($0) == .float }
+    }
+}
+
 /// MySQL’s values, from their canonical text: exact DECIMALs and BIGINT UNSIGNED, BIT and YEAR, dates and times with
 /// their fractional seconds (and MySQL’s zero dates), ENUM and SET labels, JSON laid out for editing, binary as `0x…`,
 /// spatial values as WKT.

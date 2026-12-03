@@ -7,7 +7,7 @@ enum SQLServerCatalogText {
 
     /// `[name]`, with any `]` doubled, so every name is safe in a statement.
     static func quote(_ name: String) -> String {
-        "[" + name.replacingOccurrences(of: "]", with: "]]") + "]"
+        "[" + ScalarText.doubling("]", in: name) + "]"
     }
 
     /// `[schema].[name]`, or `[name]` alone when the schema is empty.
@@ -22,7 +22,7 @@ enum SQLServerCatalogText {
 
     /// `N'text'`, with any `'` doubled.
     static func literal(_ text: String) -> String {
-        "N'" + text.replacingOccurrences(of: "'", with: "''") + "'"
+        "N'" + ScalarText.doubling("'", in: text) + "'"
     }
 
     /// A literal, or `NULL` for nil.
@@ -34,28 +34,21 @@ enum SQLServerCatalogText {
 
     /// Text made literal in a LIKE pattern that uses `ESCAPE N'\'`: `\`, `%`, `_` and `[` each get a backslash.
     static func likeEscaped(_ text: String) -> String {
-        var escaped = ""
-        for character in text {
-            if character == "\\" || character == "%" || character == "_" || character == "[" { escaped.append("\\") }
-            escaped.append(character)
-        }
-        return escaped
+        ScalarText.rewriting(text) { $0 == "\\" || $0 == "%" || $0 == "_" || $0 == "[" ? "\\" + String($0) : nil }
     }
 
     /// The LIKE pattern for a search field’s text: matches names that contain it anywhere, ignoring case as the
     /// database’s collation does. `*` and `%` stand for any run of characters (`dm_os*counters`); everything else
     /// matches itself.
     static func searchPattern(_ text: String) -> String {
-        var pattern = "%"
-        for character in text.trimmingCharacters(in: .whitespacesAndNewlines) {
-            switch character {
-            case "*", "%": pattern.append("%")
-            case "\\", "_", "[": pattern.append("\\"); pattern.append(character)
-            default: pattern.append(character)
+        let pattern = "%" + ScalarText.rewriting(text.trimmingCharacters(in: .whitespacesAndNewlines)) { scalar in
+            switch scalar {
+            case "*", "%": "%"
+            case "\\", "_", "[": "\\" + String(scalar)
+            default: nil
             }
         }
-        if !pattern.hasSuffix("%") { pattern.append("%") }
-        return pattern
+        return pattern.unicodeScalars.last == "%" ? pattern : pattern + "%"
     }
 
     // MARK: Parameters

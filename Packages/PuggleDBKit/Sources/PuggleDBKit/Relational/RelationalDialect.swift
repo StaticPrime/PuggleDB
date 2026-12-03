@@ -188,6 +188,14 @@ public protocol RelationalValueSemantics: Sendable {
     func text(ofBytes data: Data, type: RelationalColumnType) -> String
 }
 
+/// A dialect whose server rounds some numbers in the rows it sends unless a run asks for every digit
+/// (`RelationalExecuteOptions.exactNumbers`): MySQL writes FLOAT values with 6 significant digits. Optional: kinds whose
+/// servers send every number whole don’t have it.
+public protocol RelationalExactNumberReading: Sendable {
+    /// Whether the server would round numbers in columns of one of these types.
+    func roundsNumbers(of types: [RelationalColumnType]) -> Bool
+}
+
 // MARK: Plans
 
 /// How a kind asks for a plan, and reads the plan it gets.
@@ -678,4 +686,14 @@ public protocol RelationalDialect: RelationalSyntax, RelationalQueryWriting, Rel
     /// The explorer’s tree.
     var explorer: any RelationalExplorerTree { get }
     var capabilities: RelationalCapabilities { get }
+}
+
+extension RelationalDialect {
+    /// Whether a run should ask for every digit of its numbers (`RelationalExecuteOptions.exactNumbers`): never for a
+    /// kind whose server sends them all; for the others (`RelationalExactNumberReading`), when a column’s type is one
+    /// the server would round, or when the columns aren’t known yet (nil).
+    public func asksForExactNumbers(_ types: [RelationalColumnType]? = nil) -> Bool {
+        guard let rounding = self as? any RelationalExactNumberReading else { return false }
+        return types.map { rounding.roundsNumbers(of: $0) } ?? true
+    }
 }

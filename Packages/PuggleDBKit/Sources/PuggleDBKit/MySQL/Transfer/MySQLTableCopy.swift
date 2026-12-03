@@ -10,7 +10,9 @@ import Foundation
 /// with every digit they hold), and both connections work at time zone +00:00, so TIMESTAMP values copy exactly whatever
 /// the sessions’ zones. The target’s connection runs with `sql_mode` NO_AUTO_VALUE_ON_ZERO, as a restore does, so a
 /// definition with a zero date default or an AUTO_INCREMENT value of 0 copies as it is; a row the server would change or
-/// refuse fails the table instead (`MySQLBulkLoader`). A view’s copy is a table of its columns and rows.
+/// refuse fails the table instead (`MySQLBulkLoader`). A view’s copy is a table of its columns and rows. Every table’s rows
+/// are read in one consistent snapshot, as a dump’s are, so tables that refer to one another copy as they were at one
+/// moment, whatever other sessions write meanwhile.
 struct MySQLTableCopyRunner {
     let copy: RelationalTableCopy
     let source: any RelationalSession
@@ -73,7 +75,7 @@ struct MySQLTableCopyRunner {
             throw error
         }
         do {
-            try await RelationalConnections.run(["SET SESSION sql_mode = '', time_zone = '+00:00', sql_quote_show_create = 1"], on: reading)
+            try await RelationalConnections.run([MySQLTransferSQL.plainSession] + MySQLTransferSQL.startSnapshot, on: reading)
             try await RelationalConnections.run(["SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO', time_zone = '+00:00'"], on: writing)
             try await copyAll(reading: reading, writing: writing)
         } catch {
@@ -128,7 +130,7 @@ struct MySQLTableCopyRunner {
                 continue
             }
             do {
-                let outcome = try await copyTable(&items[index], reading: reading, writing: writing)
+                let outcome = try await Self.naming(items[index].source) { try await copyTable(&items[index], reading: reading, writing: writing) }
                 part.documents = outcome.rows
                 report.documents += outcome.rows
                 copied[items[index].source] = items[index].target
@@ -252,31 +254,58 @@ struct MySQLTableCopyRunner {
         return ordered
     }
 
-    /// Refuses a copy whose target is its own source: the same name through the same session, a target that’s another
-    /// source being read, or a table the servers say is the same one reached another way (an Aurora reader and writer).
+    /// Refuses a copy onto a table being copied: its own source, or another’s, through one session or through two that
+    /// reach one server (an Aurora cluster’s reader and writer, two connections to a MySQL server). What names a server
+    /// any account may read; when it can’t be read, the sessions are taken to reach one server, so a table of the same
+    /// name is never emptied or dropped on a guess.
     private func checkNotOntoThemselves(_ items: [Item], reading: any RelationalConnection, writing: any RelationalConnection) async throws {
         let sameSession = source === target
         let sourceServer = (source as? any MySQLSession)?.server ?? (source.dialect as? MySQLDialect)?.server
         let targetServer = (target as? any MySQLSession)?.server ?? (target.dialect as? MySQLDialect)?.server
+        if !sameSession, await !Self.reachOneServer(sourceServer, reading, targetServer, writing) { return }
+        // Database names differ by case only on a server that tells them apart so.
+        let foldsCase = (targetServer ?? sourceServer).map { $0.lowerCaseTableNames != 0 } ?? true
+        func isSame(_ one: RelationalObjectRef, _ other: RelationalObjectRef) -> Bool {
+            (foldsCase ? one.database.caseInsensitiveCompare(other.database) == .orderedSame : one.database == other.database)
+                && one.name.caseInsensitiveCompare(other.name) == .orderedSame
+        }
         for item in items {
-            if sameSession, item.source.database == item.target.database, item.source.name.caseInsensitiveCompare(item.target.name) == .orderedSame {
-                throw TransferError("\(RelationalTransferNames.display(item.source)) can’t be copied onto itself. Choose another name or database for the copy.")
-            }
-            guard item.existingKind != nil, !sameSession else { continue }
-            let sourceIdentity = await Self.identity(MySQLTransferTypes.identitySQL(for: item.source, server: sourceServer), on: reading)
-            let targetIdentity = await Self.identity(MySQLTransferTypes.identitySQL(for: item.target, server: targetServer), on: writing)
-            if let sourceIdentity, !sourceIdentity.contains(nil), sourceIdentity == targetIdentity {
-                throw TransferError("\(RelationalTransferNames.display(item.target)) is \(RelationalTransferNames.display(item.source)) itself, reached another way, "
-                                    + "so it can’t be copied onto. Choose another name for the copy.")
-            }
-        }
-        if sameSession {
-            let sources = Set(items.map { $0.source.database + "\u{0}" + $0.source.name.lowercased() })
-            if let onto = items.first(where: { sources.contains($0.target.database + "\u{0}" + $0.target.name.lowercased()) }) {
-                throw TransferError("\(RelationalTransferNames.display(onto.source)) can’t be pasted as \(RelationalTransferNames.display(onto.target)), "
-                                    + "which is being copied too. Give it another name.")
+            for other in items where isSame(other.source, item.target) {
+                if !sameSession, await Self.wereMadeApart(other.source, sourceServer, reading, item.target, targetServer, writing) { continue }
+                if other.source != item.source {
+                    throw TransferError("\(RelationalTransferNames.display(item.source)) can’t be pasted as \(RelationalTransferNames.display(item.target)), "
+                                        + "which is being copied too. Give it another name.")
+                }
+                throw TransferError(sameSession
+                    ? "\(RelationalTransferNames.display(item.source)) can’t be copied onto itself. Choose another name or database for the copy."
+                    : "\(RelationalTransferNames.display(item.target)) is \(RelationalTransferNames.display(item.source)) itself, reached another way, "
+                        + "so it can’t be copied onto. Choose another name for the copy.")
             }
         }
+    }
+
+    /// Whether two connections reach one server (or one Aurora cluster), by what names it; true when that can’t be read.
+    private static func reachOneServer(_ sourceServer: MySQLServerInfo?, _ reading: any RelationalConnection, _ targetServer: MySQLServerInfo?,
+                                       _ writing: any RelationalConnection) async -> Bool {
+        if let sourceServer, let targetServer, sourceServer.isAurora != targetServer.isAurora { return false }
+        let here = await identity(MySQLTransferTypes.serverIdentitySQL(sourceServer), on: reading)
+        let there = await identity(MySQLTransferTypes.serverIdentitySQL(targetServer), on: writing)
+        guard let here, let there, !here.contains(nil), !there.contains(nil) else { return true }
+        return here == there
+    }
+
+    /// Whether two tables of one name on what look like one Aurora cluster were made at different times, so they’re two:
+    /// only an instance’s name tells an Aurora cluster, and another account’s may be named alike. False elsewhere, and
+    /// when it can’t be read.
+    private static func wereMadeApart(_ one: RelationalObjectRef, _ oneServer: MySQLServerInfo?, _ reading: any RelationalConnection,
+                                      _ other: RelationalObjectRef, _ otherServer: MySQLServerInfo?, _ writing: any RelationalConnection) async -> Bool {
+        guard oneServer?.isAurora == true, otherServer?.isAurora == true else { return false }
+        func made(_ ref: RelationalObjectRef, on connection: any RelationalConnection) async -> String? {
+            await identity("SELECT CONVERT(CREATE_TIME, CHAR) FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(MySQLTransferSQL.literal(ref.database)) "
+                           + "AND TABLE_NAME = \(MySQLTransferSQL.literal(ref.name))", on: connection)?.first ?? nil
+        }
+        guard let here = await made(one, on: reading), let there = await made(other, on: writing) else { return false }
+        return here != there
     }
 
     /// The row an identity query gives, or nil when it can’t be read.
@@ -337,6 +366,16 @@ struct MySQLTableCopyRunner {
 
     // MARK: One table
 
+    /// Copies a table (`body`), saying in a sentence when its structure changed, or it went, while the copy was reading.
+    private static func naming<T>(_ table: RelationalObjectRef, _ body: () async throws -> T) async throws -> T {
+        do {
+            return try await body()
+        } catch let error where RelationalTransferErrors.serverMessage(error)?.number == MySQLTransferSQL.changedTable {
+            throw TransferError("\(RelationalTransferNames.display(table)) changed while the copy was reading, so its rows can’t be read from the copy’s snapshot. "
+                                + "Copy it again when no one is changing its structure.")
+        }
+    }
+
     /// Copies one table: made when it isn’t there, then its rows in one transaction of their own. A table the copy made
     /// is dropped again when its rows fail.
     private mutating func copyTable(_ item: inout Item, reading: any RelationalConnection, writing: any RelationalConnection) async throws -> (rows: Int, wasStopped: Bool) {
@@ -377,7 +416,13 @@ struct MySQLTableCopyRunner {
             item.created = creates && !item.isView
             return outcome
         } catch {
-            if creates { _ = try? await writing.execute("DROP TABLE IF EXISTS " + MySQLTransferSQL.qualifiedName(item.target)) }
+            if creates {
+                _ = try? await writing.execute("DROP TABLE IF EXISTS " + MySQLTransferSQL.qualifiedName(item.target))
+            } else if RelationalTransferErrors.isServerRefusal(error),
+                      let engine = try? await MySQLTableImports.engineWithoutTransactions(of: item.target, on: writing) {
+                let message = RelationalTransferErrors.message(error)
+                throw TransferError(message + (message.hasSuffix(".") ? "" : ".") + " Rows that went into \(display) stay there, as its storage engine, \(engine), has no transactions.")
+            }
             throw error
         }
     }
@@ -397,6 +442,7 @@ struct MySQLTableCopyRunner {
     private mutating func copyRows(_ item: Item, pairs: [(written: Column, read: Column)], reading: any RelationalConnection,
                                    writing: any RelationalConnection) async throws -> (rows: Int, wasStopped: Bool) {
         let select = "SELECT " + pairs.map { Self.readExpression($0.read) }.joined(separator: ", ") + " FROM " + MySQLTransferSQL.qualifiedName(item.source)
+        let hexadecimal = pairs.indices.filter { MySQLDatabaseDumpData.travelsAsBytes(pairs[$0].read.dataType) }
         let columns = pairs.enumerated().map { index, pair in
             RelationalColumnInfo(name: pair.written.name, position: index + 1, type: Self.writtenType(pair.written, readFrom: pair.read),
                                  isNullable: pair.written.isNullable, identity: pair.written.isAutoIncrement ? .byDefault : .none)
@@ -416,7 +462,7 @@ struct MySQLTableCopyRunner {
             group.addTask {
                 do {
                     _ = try await reading.stream(select, parameters: [], batchSize: batchSize, columns: { _ in }, rows: { rows in
-                        try await channel.send(rows)
+                        try await channel.send(Self.hexadecimal(rows, columns: hexadecimal))
                         let total = read.withLock { count -> Int in
                             count += rows.count
                             return count
@@ -461,11 +507,22 @@ struct MySQLTableCopyRunner {
         return (rows, stopped.value)
     }
 
-    /// How a column is read so its text is exact: bytes and spatial values as `0x…` hex, BIT values as binary digits,
-    /// FLOAT values as the double they are, the rest as `CAST(… AS CHAR)`.
+    /// Rows with the hex digits of their byte columns as canonical `0x…` text.
+    static func hexadecimal(_ rows: [RelationalRow], columns: [Int]) -> [RelationalRow] {
+        guard !columns.isEmpty else { return rows }
+        return rows.map { row in
+            var row = row
+            for column in columns where column < row.count { row[column] = row[column].map { "0x" + $0 } }
+            return row
+        }
+    }
+
+    /// How a column is read so its text is exact: bytes, spatial values and vectors as hex digits (given their `0x` in
+    /// `hexadecimal`: the server’s CONCAT would make a value past half of `max_allowed_packet` NULL), BIT values as binary
+    /// digits, FLOAT values as the double they are, the rest as `CAST(… AS CHAR)`.
     static func readExpression(_ column: Column) -> String {
         let name = MySQLTransferSQL.quote(column.name)
-        if MySQLDatabaseDumpData.binaryTypes.contains(column.dataType) || MySQLDatabaseDumpData.spatialTypes.contains(column.dataType) { return "CONCAT('0x', HEX(\(name)))" }
+        if MySQLDatabaseDumpData.travelsAsBytes(column.dataType) { return "HEX(\(name))" }
         switch column.dataType {
         case "bit": return "BIN(CAST(\(name) AS UNSIGNED))"
         case "float": return "CAST(\(name) + 0e0 AS CHAR)"
@@ -473,18 +530,21 @@ struct MySQLTableCopyRunner {
         }
     }
 
-    /// The type a column’s values are written as: its own, except that a spatial value read as its own bytes is written
-    /// as bytes (`0x…`, or `UNHEX` in LOAD DATA), which the server takes as the geometry it is, SRID and axis order
-    /// included; as WKT it would go through `ST_GeomFromText`.
+    /// The type a column’s values are written as: its own, except that a spatial value or a vector read as its own bytes
+    /// is written as bytes (`0x…`, or `UNHEX` in LOAD DATA), which the server takes as the geometry it is (SRID and
+    /// axis order included) or the vector it is (every digit kept); as text they’d go through `ST_GeomFromText` or
+    /// `STRING_TO_VECTOR`.
     static func writtenType(_ written: Column, readFrom read: Column) -> RelationalColumnType {
-        if MySQLDatabaseDumpData.spatialTypes.contains(read.dataType) { return RelationalColumnType(name: "longblob", category: .binary) }
+        if MySQLDatabaseDumpData.spatialTypes.contains(read.dataType) || MySQLDatabaseDumpData.vectorTypes.contains(read.dataType) {
+            return RelationalColumnType(name: "longblob", category: .binary)
+        }
         return RelationalColumnType(name: written.columnType, category: category(read.dataType))
     }
 
-    /// How a column’s values behave, from its type, for the bulk load: bytes (and spatial values, read as bytes), bit
-    /// strings, numbers, dates and times, JSON, labels, text.
+    /// How a column’s values behave, from its type, for the bulk load: bytes (and spatial values and vectors, read as
+    /// bytes), bit strings, numbers, dates and times, JSON, labels, text.
     static func category(_ dataType: String) -> RelationalValueCategory {
-        if MySQLDatabaseDumpData.binaryTypes.contains(dataType) || MySQLDatabaseDumpData.spatialTypes.contains(dataType) { return .binary }
+        if MySQLDatabaseDumpData.travelsAsBytes(dataType) { return .binary }
         switch dataType {
         case "bit": return .bitString
         case "tinyint", "smallint", "mediumint", "int", "integer", "bigint", "year": return .integer

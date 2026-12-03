@@ -5,9 +5,9 @@ import Testing
 @testable import PuggleDBKit
 
 /// The Amazon Aurora workflow end to end: the Kit’s MySQL client and AWS layer against the stand-in in front of the live
-/// MySQL servers, reaching the fake endpoint names through the host map. Run through `live-run.sh mysql80` (and
-/// `mysql80 mysql84` for the 8.4 cluster over the 8.4 server).
-@Suite("Live: MySQL Aurora stand-in end to end", .enabled(if: MySQLLive.isStandInAvailable), .timeLimit(.minutes(5)))
+/// MySQL servers, reaching the fake endpoint names through the host map. They need the MySQL 8.0 server set up like
+/// Aurora (`PUGGLEDB_LIVE_MYSQL80`, see `MySQLLive`), and the 8.4 one for the 8.4 cluster.
+@Suite("Live: MySQL Aurora stand-in end to end", .enabled(if: MySQLLive.isStandInAvailable), .inTurns, .timeLimit(.minutes(5)))
 struct LiveAuroraStandInEndToEndTests {
     static let test = AuroraStandInConfiguration.Cluster.puggleDBTest
     static let test84 = AuroraStandInConfiguration.Cluster.puggleDBTest84
@@ -49,6 +49,33 @@ struct LiveAuroraStandInEndToEndTests {
             await session.disconnect()
             #expect(harness.standIn.recordedEvents.contains(.signedIn(endpoint: harness.configuration.writerEndpoint(of: Self.test), user: MySQLLive.user,
                                                                       usedIAM: false)))
+        }
+    }
+
+    @Test("Each connection knows the instance it reached, the writer’s and the reader’s telling apart though one server stands behind both, and a statement through the reader endpoint is stopped there: catches a stop sent to another instance of the cluster, or none sent")
+    func stopsOnTheInstanceReached() async throws {
+        try await Self.withStandIn { harness in
+            let writer = try await Self.connect(harness, host: harness.configuration.writerEndpoint(of: Self.test), authentication: .password(user: MySQLLive.user))
+            let reader = try await Self.connect(harness, host: harness.configuration.readerEndpoint(of: Self.test), authentication: .password(user: MySQLLive.user))
+            do {
+                let onWriter = try await writer.openConnection(database: "") as! MySQLClientConnection
+                let onReader = try await reader.openConnection(database: "") as! MySQLClientConnection
+                #expect(onWriter.server.value?.hasSuffix(" puggledb-test-instance-1") == true, "\(onWriter.server.value ?? "unknown")")
+                #expect(onReader.server.value?.hasSuffix(" puggledb-test-instance-2") == true, "\(onReader.server.value ?? "unknown")")
+                let started = ContinuousClock.now
+                let run = Task { try await onReader.execute("SELECT SLEEP(30)") }
+                try await Task.sleep(for: .milliseconds(500))
+                await onReader.cancel()
+                await #expect(throws: CancellationError.self) { _ = try await run.value }
+                #expect(started.duration(to: .now) < .seconds(10))
+                #expect(try await onReader.query("SELECT 40 + 2").rows == [["42"]])
+            } catch {
+                await writer.disconnect()
+                await reader.disconnect()
+                throw error
+            }
+            await writer.disconnect()
+            await reader.disconnect()
         }
     }
 
@@ -177,7 +204,7 @@ struct LiveAuroraStandInEndToEndTests {
                 let session = try await Self.connect(harness, host: writer, authentication: .password(user: MySQLLive.user))
                 #expect(session.server.isAurora && session.server.auroraVersion == "8.4.12" && session.server.auroraMajorVersion == 8)
                 #expect(await session.aurora?.majorLine == 8)
-                if MySQLLive.is84Available { #expect(session.server.version.minor == 4) }
+                if MySQLLive.isAvailable(.mysql84) { #expect(session.server.version.minor == 4) }
                 await session.disconnect()
             }
             let iam = try await Self.connect(harness, host: writer, authentication: .awsIAM(user: "jane_iam"))

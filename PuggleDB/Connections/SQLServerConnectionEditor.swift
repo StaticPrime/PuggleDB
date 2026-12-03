@@ -82,6 +82,9 @@ struct SQLServerConnectionDraft: Equatable {
     var sshPrivateKey: Data?
     var sshPrivateKeyPassphrase = ""
     var proxyPassword = ""
+    /// The kinds of secret the keychain may hold that the form hasn't shown: every one until they're read (or when they
+    /// can't be), then those typed over meanwhile. Saving leaves them there unless they're typed.
+    var unseenSecrets: Set<SecretKind> = []
     /// The service principal name Windows and Kerberos sign-ins ask for, when it isn't the one PuggleDB makes
     /// (`MSSQLSvc/host:port`): the `ServerSPN` keyword. Empty for PuggleDB's own.
     var serverSPN = ""
@@ -369,6 +372,11 @@ final class SQLServerConnectionEditorState {
     /// What's missing or wrong with the settings, in a sentence.
     var problem: String?
     var isSaving = false
+    /// Whether the saved connection's secrets are being read from the keychain, which Test Connection and Save wait for.
+    private(set) var isReadingSecrets = false
+    /// Why the saved secrets couldn't be read, in a sentence; nil when they were. Saving then leaves them in the keychain
+    /// as they are, but for those typed over.
+    private(set) var secretsProblem: String?
     /// Test Connection's steps while it runs (or how it went).
     var testSteps: [ConnectionTestStep] = []
     var testResult: RelationalTestResult?
@@ -385,6 +393,8 @@ final class SQLServerConnectionEditorState {
     /// PuggleDB's application (client) ID, which the browser and device code sign-ins need; nil in a copy without one.
     @ObservationIgnored let entraClientID: String?
     @ObservationIgnored private var testTask: Task<Void, Never>?
+    @ObservationIgnored private var secretsTask: Task<Void, Never>?
+    @ObservationIgnored private var isClosed = false
     /// Counts tests, so that a test that was stopped doesn't change what a newer one shows.
     @ObservationIgnored private var testGeneration = 0
     /// The settings as they were opened (with the saved secrets once they're read), to tell whether anything changed.
@@ -392,48 +402,71 @@ final class SQLServerConnectionEditorState {
 
     init(app: AppModel, draft: SQLServerConnectionDraft, isNew: Bool, connector: (any RelationalConnecting)? = nil,
          entraClientID: String? = SQLServerEntraSignIn.clientID()) {
+        var draft = draft
+        if !isNew { draft.unseenSecrets = Set(SecretKind.allCases) }
         self.app = app
         self.draft = draft
         self.isNew = isNew
         self.connector = connector ?? app.relationalConnector(for: .sqlServer)
         self.entraClientID = entraClientID
         openedDraft = draft
-        if !isNew { loadSecrets() }
+        if !isNew { readSecrets() }
     }
 
     /// Whether the settings were changed since they were opened.
     var hasChanges: Bool { draft != openedDraft }
 
-    private func loadSecrets() {
+    /// Reads the saved connection's secrets from the keychain into the form (again, for Try Again), or says why they
+    /// couldn't be read.
+    func readSecrets() {
         let id = draft.profile.id
-        Task {
-            guard let secrets = try? await app.library.secrets(for: id) else { return }
-            func apply(to draft: inout SQLServerConnectionDraft) {
-                draft.password = secrets.password ?? ""
-                draft.clientSecret = secrets.clientSecret ?? ""
-                draft.sshPassword = secrets.sshPassword ?? ""
-                draft.sshPrivateKey = secrets.sshPrivateKey
-                draft.sshPrivateKeyPassphrase = secrets.sshPrivateKeyPassphrase ?? ""
-                draft.proxyPassword = secrets.proxyPassword ?? ""
+        secretsProblem = nil
+        isReadingSecrets = true
+        secretsTask = Task {
+            do {
+                fillIn(try await app.library.secrets(for: id))
+            } catch {
+                secretsProblem = ConnectionEditorSecretsProblem.text(for: error)
             }
-            apply(to: &draft)
-            apply(to: &openedDraft)
+            isReadingSecrets = false
         }
+    }
+
+    /// Fills in the saved secrets, where nothing was typed while they were read.
+    private func fillIn(_ secrets: ConnectionSecrets) {
+        var typedOver: Set<SecretKind> = []
+        func fill<Value: Equatable>(_ kind: SecretKind, _ field: WritableKeyPath<SQLServerConnectionDraft, Value>, _ saved: Value) {
+            if draft[keyPath: field] == openedDraft[keyPath: field] { draft[keyPath: field] = saved } else { typedOver.insert(kind) }
+            openedDraft[keyPath: field] = saved
+        }
+        fill(.password, \.password, secrets.password ?? "")
+        fill(.clientSecret, \.clientSecret, secrets.clientSecret ?? "")
+        fill(.sshPassword, \.sshPassword, secrets.sshPassword ?? "")
+        fill(.sshPrivateKey, \.sshPrivateKey, secrets.sshPrivateKey)
+        fill(.sshPrivateKeyPassphrase, \.sshPrivateKeyPassphrase, secrets.sshPrivateKeyPassphrase ?? "")
+        fill(.proxyPassword, \.proxyPassword, secrets.proxyPassword ?? "")
+        // A key's passphrase goes with it.
+        if typedOver.contains(.sshPrivateKey) { typedOver.insert(.sshPrivateKeyPassphrase) }
+        draft.unseenSecrets = typedOver
+        openedDraft.unseenSecrets = typedOver
     }
 
     var canSave: Bool { !draft.profile.name.trimmingCharacters(in: .whitespaces).isEmpty && !isSaving }
 
     /// Checks the settings, saves them (with the tags, and the secrets they use), and returns the saved connection. A
     /// pasted access token is kept in memory for this run of PuggleDB, never saved. To connect next, the settings must
-    /// have all a sign-in needs (the client secret, the access token).
+    /// have all a sign-in needs (the client secret, the access token). The saved secrets are read first, so that one that
+    /// isn't in the form yet is never taken for one removed; when they couldn't be, only those typed are saved.
     func save(connecting: Bool = false) async -> SavedConnection? {
-        guard check(connecting: connecting) else { return nil }
         isSaving = true
         defer { isSaving = false }
+        await secretsTask?.value
+        // Cancel was pressed while the keychain kept it waiting.
+        guard !isClosed, check(connecting: connecting) else { return nil }
         var saved = SavedConnection(sqlServer: draft.makeProfile(), folderID: draft.folderID)
         saved.tags = draft.tags
         do {
-            try await app.library.save(saved, secrets: draft.secrets)
+            try await app.library.save(saved, secrets: draft.secrets, keeping: draft.unseenSecrets)
             SQLServerAccessTokens.set(draft.signIn == .entraAccessToken ? draft.accessToken : nil, for: saved.id)
             openedDraft = draft
             return saved
@@ -493,7 +526,7 @@ final class SQLServerConnectionEditorState {
             if ssh.host.trimmingCharacters(in: .whitespaces).isEmpty { return ("Type the SSH server’s host name.", .ssh) }
             if !(1...65_535).contains(ssh.port) { return ("The SSH server’s port, \(ssh.port), isn’t a port number (1 to 65,535).", .ssh) }
             if ssh.username.trimmingCharacters(in: .whitespaces).isEmpty { return ("Type your user name on the SSH server.", .ssh) }
-            if ssh.authMethod == .privateKey, draft.sshPrivateKey == nil { return ("Choose your SSH private key.", .ssh) }
+            if ssh.authMethod == .privateKey, draft.sshPrivateKey == nil, !draft.unseenSecrets.contains(.sshPrivateKey) { return ("Choose your SSH private key.", .ssh) }
         }
         if let proxy = draft.profile.proxy {
             if proxy.host.trimmingCharacters(in: .whitespaces).isEmpty { return ("Type the proxy server’s host name.", .proxy) }
@@ -625,6 +658,15 @@ final class SQLServerConnectionEditorState {
     // MARK: Test Connection
 
     func test() {
+        // The saved password may still be on its way from the keychain: the test waits for it.
+        guard !isReadingSecrets else {
+            testTask?.cancel()
+            testTask = Task {
+                await secretsTask?.value
+                if !Task.isCancelled { test() }
+            }
+            return
+        }
         guard check(connecting: true) else { return }
         testSteps = []
         testResult = nil
@@ -742,6 +784,7 @@ final class SQLServerConnectionEditorState {
 
     /// Stops what's running for the editor: it's closing.
     func close() {
+        isClosed = true
         stopTest()
     }
 
@@ -825,6 +868,9 @@ struct SQLServerConnectionEditorView: View {
             }
             // A long tab scrolls rather than making the sheet taller than its window.
             .frame(minHeight: 330, maxHeight: 580)
+            if let problem = editor.secretsProblem {
+                ConnectionEditorSecretsProblem(text: problem) { editor.readSecrets() }
+            }
             if let problem = editor.problem {
                 ConnectionEditorProblem(text: problem)
             }

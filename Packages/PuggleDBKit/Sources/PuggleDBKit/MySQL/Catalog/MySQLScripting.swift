@@ -236,7 +236,7 @@ enum MySQLScriptingDependencies {
         case .trigger(let database, let name, let table):
             var tableRef = table
             if tableRef == nil || tableRef?.name.isEmpty == true {
-                tableRef = try await reader.triggers(in: database, session: session).first { $0.name == name }?.tableRef
+                tableRef = try await reader.triggers(in: database, session: session).first { $0.name.utf8.elementsEqual(name.utf8) }?.tableRef
             }
             return RelationalDependencies(uses: tableRef.map { [.object($0, .table)] } ?? [], note: note)
         case .index(let ref, _), .constraint(let ref, _):
@@ -268,8 +268,5 @@ enum MySQLScriptingDependencies {
         return kinds
     }
 
-    static func unique(_ targets: [RelationalDefinitionTarget]) -> [RelationalDefinitionTarget] {
-        var seen: Set<RelationalDefinitionTarget> = []
-        return targets.filter { seen.insert($0).inserted }
-    }
+    private static func unique(_ targets: [RelationalDefinitionTarget]) -> [RelationalDefinitionTarget] { MySQLCatalogText.unique(targets) }
 }

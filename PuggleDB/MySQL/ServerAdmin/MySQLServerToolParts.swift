@@ -20,6 +20,10 @@ extension MySQLServerTool {
     /// Amazon Aurora's own parts show only when the server is Aurora.
     var isAurora: Bool { connection.isAurora }
 
+    /// Amazon RDS manages the server (RDS for MySQL, or Aurora): its settings change in parameter groups, its logs rotate
+    /// with RDS's procedures.
+    var isManagedByAWS: Bool { isAurora || access.isAmazonRDS }
+
     var isReadOnly: Bool { connection.isReadOnly }
 
     /// The MySQL window the tab is in, for confirming changes and opening other tabs.
@@ -54,12 +58,94 @@ final class MySQLServerConnectionDisplay: RelationalConnectionDisplay {
 /// Why a tool can't read now: no session (the connection is connecting again, or was lost).
 let mySQLServerNotConnected = "The connection isn’t open. Reconnect, then refresh."
 
+// MARK: Reading
+
+/// A tab's readings of the server (Server Variables, Server Logs, Accounts and Roles, Top Queries and the other tools that
+/// read when they're asked to): whether one is going on, whether one has finished, and why the last one failed.
+///
+/// A reading counts only once it finished: one that was cancelled (the tab was left while it went on) or cut short by a
+/// lost connection leaves the tab as not read, so it reads again as it shows rather than say the server has nothing. It
+/// counts only as the newest one, too: one that another overtook (a different log, order or filter chosen meanwhile)
+/// keeps its answer to itself, whichever the server sends first, and ends once the newest has.
+@Observable
+final class MySQLServerReading {
+    private(set) var isReading = false
+    /// A reading finished: the server answered it, or refused it.
+    private(set) var hasFinished = false
+    /// Why the last reading failed, as a sentence; nil when it didn't.
+    private(set) var problem: String?
+    /// The session the last finished reading was made with.
+    @ObservationIgnored private weak var session: (any MySQLSession)?
+    /// The newest reading's number.
+    @ObservationIgnored private var newest = 0
+    /// The readings it overtook, waiting for it to end.
+    @ObservationIgnored private var overtaken: [CheckedContinuation<Void, Never>] = []
+
+    /// The tab waits for an answer: one is being read, or nothing has been read yet and nothing went wrong.
+    var isPending: Bool { isReading || (!hasFinished && problem == nil) }
+
+    /// Whether the connection was made anew (perhaps to another instance) since the last finished reading, so that
+    /// connections' IDs it read may be other connections' now.
+    func isFromBefore(_ connection: RelationalOpenConnection) -> Bool { connection.mySQLSession.map { $0 !== session } ?? false }
+
+    /// Reads with the connection's session: what `body` returns, or nil when it failed, didn't finish or was overtaken.
+    func read<Value>(on connection: RelationalOpenConnection, _ body: (any MySQLSession) async throws -> Value) async -> Value? {
+        guard let session = connection.mySQLSession else {
+            problem = mySQLServerNotConnected
+            return nil
+        }
+        newest += 1
+        let number = newest
+        isReading = true
+        defer { if number == newest { end() } }
+        do {
+            let value = try await body(session)
+            guard number == newest else { return await waitForNewest() }
+            // A cancelled reading may end early without an error, with only part of its answer.
+            guard !Task.isCancelled else { return nil }
+            problem = nil
+            hasFinished = true
+            self.session = session
+            return value
+        } catch {
+            let isCurrent = connection.mySQLSession === session
+            let isLost = isCurrent && connection.noteFailure(error)
+            guard number == newest else { return await waitForNewest() }
+            guard !Task.isCancelled else { return nil }
+            if isLost || !isCurrent || error is CancellationError {
+                // The connection was lost or closed under it: the server didn't answer.
+                problem = mySQLServerNotConnected
+            } else {
+                problem = MySQLServerText.message(error)
+                hasFinished = true
+            }
+            return nil
+        }
+    }
+
+    /// Nothing counts as read any more: what was read is about to be read again.
+    func forget() { hasFinished = false }
+
+    private func end() {
+        isReading = false
+        for reading in overtaken { reading.resume() }
+        overtaken = []
+    }
+
+    /// For a reading that another overtook: nothing, once the newest has ended.
+    private func waitForNewest<Value>() async -> Value? {
+        if isReading { await withCheckedContinuation { overtaken.append($0) } }
+        return nil
+    }
+}
+
 // MARK: What the account may change
 
 /// What the connection's account turned out not to be allowed to change, area by area: once the server refuses one of
-/// an area's changes for want of a privilege (1227 and its kin), that area turns read-only and says why, until the
-/// connection disconnects. Kept with the connection (`RelationalOpenConnection.areaState`), so every tab of the area
-/// knows.
+/// an area's changes for want of a privilege on the whole server (1227), that area turns read-only and says why, until the
+/// connection disconnects. A refusal about one database, table, account or role says what it needs and leaves the rest of
+/// the area as it was. Kept with the connection (`RelationalOpenConnection.areaState`), so every tab of the area knows;
+/// with it, whether Amazon RDS manages the server, where an administrator's ways of changing its settings don't work.
 @Observable
 final class MySQLServerAccess {
     /// The parts of the administration a privilege error turns read-only.
@@ -97,6 +183,19 @@ final class MySQLServerAccess {
     }
 
     private(set) var refusals: [Area: String] = [:]
+    /// Whether the server is Amazon RDS for MySQL, as far as it's known (`findAmazonRDS`).
+    private(set) var isAmazonRDS = false
+    @ObservationIgnored private var knowsAmazonRDS = false
+
+    /// Finds out, once for the connection, whether the server is Amazon RDS for MySQL: the tools whose advice depends on it
+    /// ask before they read.
+    func findAmazonRDS(with session: any MySQLSession) async throws {
+        guard !knowsAmazonRDS else { return }
+        let isManaged = try await MySQLAmazonRDS.manages(session: session)
+        guard !Task.isCancelled else { return }
+        isAmazonRDS = isManaged
+        knowsAmazonRDS = true
+    }
 
     /// The record for a connection.
     static func of(_ connection: RelationalOpenConnection) -> MySQLServerAccess {
@@ -106,11 +205,11 @@ final class MySQLServerAccess {
     /// Why an area is read-only now, as a sentence; nil while it isn't.
     func refusal(_ area: Area) -> String? { refusals[area] }
 
-    /// Notes a refused change: when the server said a privilege was missing, the area turns read-only, saying so with
-    /// the change's advice. True when it did.
+    /// Notes a refused change: when the server said a privilege on the whole server was missing, the area turns read-only,
+    /// saying so with the change's advice. True when it did.
     @discardableResult
     func note(_ error: any Error, in area: Area?) -> Bool {
-        guard let area, let error = error as? MySQLServerAdminChangeError, error.isPrivilegeError else { return false }
+        guard let area, let error = error as? MySQLServerAdminChangeError, error.isServerPrivilegeError else { return false }
         let why = error.advice ?? error.serverMessage.message
         refusals[area] = "This account can’t \(area.words) here, so PuggleDB shows them read-only. \(why)"
         return true
@@ -144,6 +243,11 @@ nonisolated enum MySQLServerText {
         if seconds < 1 { return String(format: seconds < 0.01 ? "%.2f ms" : "%.0f ms", seconds * 1000) }
         if seconds < 60 { return String(format: seconds < 10 ? "%.1f s" : "%.0f s", seconds) }
         return Duration.seconds(seconds.rounded()).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2))
+    }
+
+    /// A time the server counts in whole seconds: "0 s", "4 s", "3 min 20 s".
+    static func wholeSeconds(_ seconds: Int) -> String {
+        seconds < 60 ? "\(seconds) s" : duration(seconds: Double(seconds))
     }
 
     /// When something happened, short: the time for today's, the day and time for this year's, the date otherwise.
@@ -358,20 +462,103 @@ struct MySQLServerPollingControls: View {
 
 // MARK: Shared views
 
-/// A tool's whole tab when it can't show anything here: why, with what to do.
+/// A tool's panes, chosen in its header: a segmented control where it fits beside the header's names, else a menu.
+struct MySQLServerPanePicker<Pane: Hashable & Identifiable & CaseIterable & RawRepresentable<String>>: View where Pane.AllCases: RandomAccessCollection {
+    /// What's chosen, for accessibility: "Locks pane".
+    let label: String
+    @Binding var selection: Pane
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            picker.pickerStyle(.segmented).fixedSize()
+            picker.pickerStyle(.menu).fixedSize()
+        }
+    }
+
+    private var picker: some View {
+        Picker(label, selection: $selection) {
+            ForEach(Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
+        }
+        .labelsHidden()
+        .accessibilityLabel(label)
+    }
+}
+
+/// A tool's whole tab when it can't show anything here: why, with what to do (its statements can be selected and copied),
+/// and a button that does it when PuggleDB can (Server Logs' Turn On…).
 struct MySQLServerUnavailableView: View {
     let symbol: String
     let title: String
     let reason: String
+    var actionTitle: String?
+    var action: (() -> Void)?
 
     var body: some View {
-        EmptyStateView(symbol: symbol, title: title, message: reason)
+        EmptyStateView(symbol: symbol, title: title, message: reason, buttonTitle: actionTitle, action: action)
+            .textSelection(.enabled)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.canvas)
     }
 }
 
-/// What a list shows over itself while it's first read, when reading it failed, or when there's nothing in it.
+/// A tool's list over the details of what's selected in it. Until something is, the list has the room, and the details are
+/// a line that says what to select; they open at `detailHeight`, and keep the height they were given once they've shown.
+struct MySQLServerDetailSplit<Items: View, Detail: View>: View {
+    /// What to select, and what shows then ("Select a Variable", "Where its value came from shows here."); nil with
+    /// something selected.
+    let placeholder: (title: String, message: String)?
+    /// How high the details open, and are at least.
+    let detailHeight: CGFloat
+    @ViewBuilder var items: () -> Items
+    @ViewBuilder var detail: () -> Detail
+    @State private var hasShownDetail = false
+
+    private static var lineHeight: CGFloat { 44 }
+
+    var body: some View {
+        let isLine = placeholder != nil && !hasShownDetail
+        VSplitView {
+            // The list has what the details don't need: without a priority the two would share the tab evenly.
+            items()
+                .frame(minHeight: 180)
+                .layoutPriority(1)
+            Group {
+                if let placeholder {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(placeholder.title).font(.db(12.5, .semibold)).foregroundStyle(Theme.textPrimary)
+                        Text(placeholder.message).font(.db(12)).foregroundStyle(Theme.textSecondary)
+                    }
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityElement(children: .combine)
+                } else {
+                    detail()
+                }
+            }
+            .frame(minHeight: isLine ? Self.lineHeight : detailHeight, maxHeight: isLine ? Self.lineHeight : .infinity)
+            .background(Theme.canvas)
+        }
+        .onChange(of: placeholder == nil, initial: true) { if placeholder == nil { hasShownDetail = true } }
+    }
+}
+
+/// A filter bar's checkboxes: in a row where they fit, else in a menu, so a narrow window cuts none.
+struct MySQLServerFilterToggles<Toggles: View>: View {
+    /// The menu's title: "Show", "Priorities".
+    let title: String
+    @ViewBuilder var toggles: () -> Toggles
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) { toggles() }.fixedSize()
+            Menu(title) { toggles().toggleStyle(.automatic) }.fixedSize()
+        }
+        .layoutPriority(1)
+    }
+}
+
+/// What a list shows over itself while it's read, when reading it failed, or when there's nothing in it.
 struct MySQLServerLoadOverlay: View {
     let isLoading: Bool
     let isEmpty: Bool
@@ -388,6 +575,24 @@ struct MySQLServerLoadOverlay: View {
         } else if isEmpty && !isLoading {
             EmptyStateView(symbol: emptySymbol, title: emptyTitle, message: emptyMessage)
         }
+    }
+}
+
+/// A bar over what a tool read before, when reading it again failed: why, and Try Again.
+struct MySQLServerRetryBar: View {
+    let text: String
+    let retry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger).accessibilityLabel("Reading failed")
+            Text(text).font(.db(12)).foregroundStyle(Theme.textPrimary).textSelection(.enabled).lineLimit(3)
+            Spacer(minLength: 8)
+            Button("Try Again", action: retry).controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Theme.danger.opacity(0.08))
     }
 }
 
@@ -519,6 +724,11 @@ struct MySQLServerChartSeries {
     mutating func gap() {
         segment += 1
     }
+
+    /// The points alone in their stretch of a line, which a line can't draw.
+    static func lonePoints(of points: [MySQLServerChartPoint]) -> [MySQLServerChartPoint] {
+        Dictionary(grouping: points) { "\($0.series) \($0.segment)" }.values.filter { $0.count == 1 }.flatMap { $0 }.sorted { $0.time < $1.time }
+    }
 }
 
 /// A live chart in a card: its title and unit, the latest values, and the lines.
@@ -542,14 +752,22 @@ struct MySQLServerChartCard: View {
             if points.isEmpty {
                 Text(waiting).font(.db(11)).foregroundStyle(Theme.textTertiary).frame(maxWidth: .infinity, minHeight: 140)
             } else {
-                Chart(points) { point in
-                    LineMark(x: .value("Time", point.time), y: .value(unit, point.value), series: .value("Line", "\(point.series) \(point.segment)"))
-                        .foregroundStyle(by: .value("Series", point.series))
-                        .interpolationMethod(.monotone)
+                Chart {
+                    ForEach(points) { point in
+                        LineMark(x: .value("Time", point.time), y: .value(unit, point.value), series: .value("Line", "\(point.series) \(point.segment)"))
+                            .foregroundStyle(by: .value("Series", point.series))
+                            .interpolationMethod(.monotone)
+                    }
+                    ForEach(MySQLServerChartSeries.lonePoints(of: points)) { point in
+                        PointMark(x: .value("Time", point.time), y: .value(unit, point.value))
+                            .foregroundStyle(by: .value("Series", point.series))
+                            .symbolSize(16)
+                    }
                 }
                 .chartLegend(Set(points.map(\.series)).count > 1 ? .visible : .hidden)
                 .chartLegend(position: .bottom, alignment: .leading)
-                .chartYScale(domain: 0...yTop)
+                // Room at the top, so a label there stays clear of the values over the chart.
+                .chartYScale(domain: 0...yTop, range: .plotDimension(startPadding: 0, endPadding: 8))
                 // Room at the end, so the latest time's label isn't cut off.
                 .chartXScale(range: .plotDimension(startPadding: 2, endPadding: 26))
                 .chartYAxis {

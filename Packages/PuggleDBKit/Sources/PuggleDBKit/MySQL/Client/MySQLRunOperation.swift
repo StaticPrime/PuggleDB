@@ -113,8 +113,13 @@ struct MySQLResponseTracker: Sendable {
 /// up to `batchRows` at once, and whatever has arrived when the next packet would wait for the network.
 ///
 /// A run with parameters is a prepared statement: COM_STMT_PREPARE, COM_STMT_EXECUTE with the values, binary rows, and
-/// COM_STMT_CLOSE. After the response, `SHOW WARNINGS` runs when the connection fetches warnings and the statement left
-/// some.
+/// COM_STMT_CLOSE. A query whose numbers must keep every digit is prepared too when it returns FLOATs, which text rows
+/// round (`MySQLExactNumbers`). After the response, `SHOW WARNINGS` runs when the connection fetches warnings and the
+/// statement left some, and a ping after an error inside a transaction that may have ended it. The operation ends, and its
+/// turn with it, before the last events are handed over, so a reader that stops at an error leaves the connection in order.
+///
+/// A run that was asked to stop ends as stopped only when the server interrupted it or some of its results were dropped:
+/// one the server finished before the stop reached it keeps its count, and one it refused its error.
 ///
 /// `@unchecked Sendable`: its stream calls `next()` one call at a time; the operation’s number, which a cancellation
 /// handler reads from another thread, is behind a lock.
@@ -160,6 +165,8 @@ final class MySQLRunOperation: @unchecked Sendable {
     private var tracker: MySQLResponseTracker
     private var statementID: UInt32?
     private var binaryRows = false
+    /// A query running prepared for its numbers’ sake, to run as text should the server have lost what it prepared.
+    private var exactQuery: String?
     private var afterResponseDone = false
     private var events: [RelationalEvent] = []
     private var head = 0
@@ -174,6 +181,14 @@ final class MySQLRunOperation: @unchecked Sendable {
     private var lastWarnings: UInt16 = 0
     private var sawError = false
     private var serverTimeout: MySQLServerError?
+    /// The server interrupted the statement, or it never ran.
+    private var interrupted = false
+    /// Results (or the rest of a local file) were dropped because the run was asked to stop.
+    private var dropped = false
+    /// An error may have ended the transaction, so the server is asked.
+    private var asksStatus = false
+    /// Thrown once the events before it are handed over.
+    private var pendingFailure: (any Error)?
 
     init(connection: MySQLClientConnection, request: Request, options: RelationalExecuteOptions) {
         self.connection = connection
@@ -193,6 +208,10 @@ final class MySQLRunOperation: @unchecked Sendable {
 
     func next() async throws -> RelationalEvent? {
         if let event = take() { return event }
+        if let failure = pendingFailure {
+            pendingFailure = nil
+            throw failure
+        }
         guard !finished else { return nil }
         let identity = identity, connection = connection
         return try await withTaskCancellationHandler {
@@ -215,6 +234,7 @@ final class MySQLRunOperation: @unchecked Sendable {
     }
 
     private func produce() async throws -> RelationalEvent? {
+        var ended = false
         do {
             if !started {
                 started = true
@@ -222,24 +242,48 @@ final class MySQLRunOperation: @unchecked Sendable {
             }
             while true {
                 if stopping() {
-                    // Asked to stop: nothing more is handed over, and the rest of the response is read in this same
-                    // call, which then throws.
-                    events.removeAll(keepingCapacity: true)
-                    head = 0
-                    rows = []
-                    truncated = []
-                    weight = 0
-                } else if head < events.count {
+                    // Asked to stop: no more results are handed over, and the rest of the response is read in this same
+                    // call.
+                    dropResults()
+                } else if head < events.count, !tracker.isFinished {
                     break
                 }
-                guard try await step() else { break }
+                guard try await step() else {
+                    ended = true
+                    break
+                }
             }
         } catch {
-            throw finish(throwing: error)
+            let failure = await finish(throwing: error)
+            // What the server answered before the failure comes first.
+            guard tracker.isFinished, !dropped, !interrupted, head < events.count else { throw failure }
+            pendingFailure = failure
         }
-        if !stopping(), let event = take() { return event }
-        try finishNormally()
+        if ended { try await finishNormally() }
+        if let event = take() { return event }
+        if let failure = pendingFailure {
+            pendingFailure = nil
+            throw failure
+        }
         return nil
+    }
+
+    /// Drops what hasn’t been handed over of the results, once the run was asked to stop. What the server says a statement
+    /// did stays.
+    private func dropResults() {
+        let hasResults = events[head...].contains { event in
+            switch event {
+            case .columns, .rows: true
+            default: false
+            }
+        }
+        if hasResults || !rows.isEmpty { dropped = true }
+        guard dropped else { return }
+        events.removeAll(keepingCapacity: true)
+        head = 0
+        rows = []
+        truncated = []
+        weight = 0
     }
 
     /// Whether the run was asked to stop: its consumer’s task was cancelled, `cancel()` was called, or its time ran out.
@@ -265,16 +309,96 @@ final class MySQLRunOperation: @unchecked Sendable {
         number = try connection.beginOperation()
         identity.set(number)
         let parameters = request.parameters
+        let limit = options.timeout ?? connection.commandTimeout
+        let exactWay = await exactWay(for: sql)
         requestStarted = true
-        if parameters.isEmpty {
-            try await connection.send([MySQLCommand.query.rawValue] + Array(sql.utf8), sequenceID: 0)
-        } else {
-            guard try await prepare(sql, parameters: parameters) else { return }
-        }
-        if let limit = options.timeout ?? connection.commandTimeout {
-            connection.startTimer(limit, operation: number)
-        }
+        if parameters.isEmpty, exactWay == nil { try await sendQuery(sql) }
+        // Preparing can wait for a lock, so the limit counts it.
+        if let limit { connection.startTimer(limit, operation: number) }
         if Task.isCancelled { connection.requestStop(operation: number, reason: .cancel) }
+        if let exactWay {
+            try await startExactly(sql, exactWay)
+        } else if !parameters.isEmpty {
+            _ = try await prepare(sql, parameters: parameters)
+        }
+    }
+
+    private func sendQuery(_ sql: String) async throws {
+        try await connection.send([MySQLCommand.query.rawValue] + Array(sql.utf8), sequenceID: 0)
+    }
+
+    /// How a statement whose numbers must keep every digit goes (`RelationalExecuteOptions.exactNumbers`); nil for any
+    /// other.
+    private func exactWay(for sql: String) async -> MySQLExactNumbers.Way? {
+        guard options.exactNumbers, case .query = request else { return nil }
+        let backslashEscapes = !(await connection.serverStatus).contains(.noBackslashEscapes)
+        return MySQLExactNumbers.way(for: sql, mode: MySQLSyntaxMode(backslashEscapes: backslashEscapes))
+    }
+
+    /// Prepares a statement whose numbers must keep every digit, then runs it prepared when text rows would round them, or
+    /// else as text, as it would have gone anyway. A statement the server won’t prepare goes as text too, so what the
+    /// server says of it is what it always said.
+    private func startExactly(_ sql: String, _ way: MySQLExactNumbers.Way) async throws {
+        try await connection.send([MySQLCommand.statementPrepare.rawValue] + Array(sql.utf8), sequenceID: 0)
+        let first = try await connection.nextPacket()
+        guard !first.isError else {
+            guard !stopping() else {
+                interrupted = true
+                return tracker.finish()
+            }
+            return try await sendQuery(sql)
+        }
+        guard first.isOK else { throw MySQLProtocolError("the reply to COM_STMT_PREPARE was neither OK nor an error") }
+        var reader = MySQLReader(first.payload, offset: 1)
+        let statementID = try reader.readUInt32()
+        let columnCount = Int(try reader.readUInt16())
+        let parameterCount = Int(try reader.readUInt16())
+        try reader.skip(1)
+        let warnings = reader.remaining >= 2 ? try reader.readUInt16() : 0
+        self.statementID = statementID
+        let deprecateEOF = connection.capabilities.contains(.deprecateEOF)
+        for _ in 0..<parameterCount { _ = try await connection.nextPacket() }
+        if parameterCount > 0, !deprecateEOF { _ = try await connection.nextPacket() }
+        var runsPrepared = way == .prepared
+        for _ in 0..<columnCount {
+            let column = try MySQLColumnDefinition(packet: try await connection.nextPacket().payload)
+            if MySQLExactNumbers.isRounded(column) { runsPrepared = true }
+        }
+        if columnCount > 0, !deprecateEOF { _ = try await connection.nextPacket() }
+        guard !stopping() else {
+            interrupted = true
+            return tracker.finish()
+        }
+        guard runsPrepared, parameterCount == 0 else {
+            self.statementID = nil
+            try await connection.closeStatement(statementID)
+            return try await sendQuery(sql)
+        }
+        // The warnings parsing gave are lost once the statement runs.
+        if warnings > 0, connection.isFetchingWarnings { try await showWarnings() }
+        if way == .preparedWhenRounded { exactQuery = sql }
+        var writer = MySQLWriter(capacity: 10)
+        writer.write(MySQLCommand.statementExecute.rawValue)
+        writer.writeUInt32(statementID)
+        writer.write(0)
+        writer.writeUInt32(1)
+        try await connection.send(writer.bytes, sequenceID: 0)
+        binaryRows = true
+    }
+
+    /// Its numbers were to come whole, but the rows come as text, which rounds FLOATs: the server wouldn’t prepare the
+    /// statement, or it isn’t one that’s prepared (EXECUTE, HANDLER).
+    private var roundsFloats: Bool { options.exactNumbers && !binaryRows }
+
+    /// Runs a query as text after all: the server lost what it prepared, and ran nothing (`MySQLExactNumbers.lostCodes`).
+    private func runAsText(_ sql: String) async throws {
+        if let statementID {
+            self.statementID = nil
+            try await connection.closeStatement(statementID)
+        }
+        binaryRows = false
+        tracker = MySQLResponseTracker(capabilities: connection.capabilities)
+        try await sendQuery(sql)
     }
 
     /// Prepares the statement and sends COM_STMT_EXECUTE with the values; false when the server refused the statement
@@ -284,10 +408,14 @@ final class MySQLRunOperation: @unchecked Sendable {
         let first = try await connection.nextPacket()
         if first.isError {
             let error = try MySQLErrorPacket(first.payload)
-            connection.noteServerError(error)
-            report(error.relationalMessage)
-            sawError = true
             tracker.finish()
+            noteError(error)
+            if stopping(), error.code == 1317 {
+                interrupted = true
+                return false
+            }
+            sawError = true
+            report(error.relationalMessage)
             return false
         }
         guard first.isOK else { throw MySQLProtocolError("the reply to COM_STMT_PREPARE was neither OK nor an error") }
@@ -301,6 +429,12 @@ final class MySQLRunOperation: @unchecked Sendable {
         if parameterCount > 0, !deprecateEOF { _ = try await connection.nextPacket() }
         for _ in 0..<columnCount { _ = try await connection.nextPacket() }
         if columnCount > 0, !deprecateEOF { _ = try await connection.nextPacket() }
+        // Asked to stop before it ran: it doesn’t.
+        guard !stopping() else {
+            interrupted = true
+            tracker.finish()
+            return false
+        }
         guard parameterCount == parameters.count else {
             let marks = parameterCount == 1 ? "1 placeholder (?)" : "\(parameterCount) placeholders (?)"
             let values = parameters.count == 1 ? "1 value was" : "\(parameters.count) values were"
@@ -377,25 +511,33 @@ final class MySQLRunOperation: @unchecked Sendable {
             flushRows()
             let changes = connection.apply(status: ok.status, changes: ok.sessionChanges)
             lastWarnings = ok.warnings
-            guard !stopping else { return }
             events += changes
             events.append(.rowsAffected(Int(clamping: ok.affectedRows), summary: Self.summary(ok)))
         case .error(let error):
             flushRows()
-            connection.noteServerError(error)
+            if MySQLExactNumbers.lostCodes.contains(error.code), let exactQuery, columns.isEmpty, !stopping {
+                self.exactQuery = nil
+                return try await runAsText(exactQuery)
+            }
+            let changes = noteError(error)
             if !columns.isEmpty {
                 if !stopping { events.append(.resultEnded(rowCount: rowsInResult, summary: "")) }
                 columns = []
             }
-            if stopping, error.code == 1317 { return }
+            defer { events += changes }
+            if stopping, error.code == 1317 {
+                interrupted = true
+                return
+            }
             if error.code == 3024 {
+                interrupted = true
                 serverTimeout = MySQLServerError(code: error.code, sqlState: error.sqlState, message: error.message, isTimeout: true)
                 connection.deliver(error.relationalMessage)
                 return
             }
             sawError = true
-            guard !stopping else { return }
-            report(Self.explained(error, allowsLocalFiles: connection.allowsLocalFiles))
+            report(Self.explained(error, allowsLocalFiles: connection.allowsLocalFiles, account: connection.account(), isAurora: connection.serverIsAurora(),
+                                  isAmazonRDS: connection.isAmazonRDSHost))
         case .localFile(let name):
             flushRows()
             try await sendLocalFile(name, after: packet.sequenceID, stopping: stopping)
@@ -410,6 +552,7 @@ final class MySQLRunOperation: @unchecked Sendable {
             beginResult(stopping: stopping)
         case .row(let packet):
             rowsInResult += 1
+            if stopping { dropped = true }
             guard !stopping, options.maxRows.map({ rowsInResult <= $0 }) ?? true else { return }
             try appendRow(packet.payload)
             if rows.count >= Self.batchRows || weight >= Self.batchWeight { flushRows() }
@@ -417,10 +560,8 @@ final class MySQLRunOperation: @unchecked Sendable {
             flushRows()
             let changes = connection.apply(status: status, changes: ok?.sessionChanges ?? [])
             lastWarnings = warnings
-            if !stopping {
-                events.append(.resultEnded(rowCount: rowsInResult, summary: MySQLWireText.inSet(rowsInResult)))
-                events += changes
-            }
+            if !dropped { events.append(.resultEnded(rowCount: rowsInResult, summary: MySQLWireText.inSet(rowsInResult))) }
+            events += changes
             columns = []
         }
     }
@@ -430,10 +571,16 @@ final class MySQLRunOperation: @unchecked Sendable {
         pendingColumns = []
         rowsInResult = 0
         warnedUnreadable = false
-        guard !stopping else { return }
+        guard !stopping else {
+            dropped = true
+            return
+        }
         events.append(.columns(columns.map { column in
             RelationalColumn(name: column.name, type: MySQLValueCodec.columnType(for: column), origin: Self.origin(of: column))
         }))
+        if roundsFloats, columns.contains(where: MySQLExactNumbers.isRounded) {
+            report(RelationalMessage(severity: .warning, message: MySQLExactNumbers.roundedSentence))
+        }
     }
 
     /// Where a result column comes from: its table’s column, when the server names one. MySQL has no schemas, so the
@@ -450,25 +597,43 @@ final class MySQLRunOperation: @unchecked Sendable {
         return info.isEmpty ? affected : affected + " (" + info + ")"
     }
 
-    /// The server’s error with advice where MySQL’s own message leaves the person stuck.
-    static func explained(_ error: MySQLErrorPacket, allowsLocalFiles: Bool) -> RelationalMessage {
+    /// The server’s error with advice where MySQL’s own message leaves the person stuck, worded for the server: Amazon
+    /// Aurora’s ways only when it’s Aurora, and Amazon RDS for MySQL’s when it’s that (`MySQLAdvice`).
+    static func explained(_ error: MySQLErrorPacket, allowsLocalFiles: Bool, account: String = "", isAurora: Bool, isAmazonRDS: Bool = false) -> RelationalMessage {
         var message = error.relationalMessage
         switch error.code {
         case 1148, 3948:
-            message.hint = allowsLocalFiles
-                ? "The server doesn’t take LOAD DATA LOCAL INFILE: its local_infile setting is off. On Amazon Aurora, turn it on in the instance’s DB parameter group."
-                : "The connection’s settings don’t allow local files. Allow them in the connection’s settings, or load the file another way."
+            message.hint = allowsLocalFiles ? MySQLAdvice.localFilesOff(isAurora: isAurora, isAmazonRDS: isAmazonRDS) : MySQLAdvice.localFilesNotAllowed
         case 1227:
-            message.hint = "The account lacks the privilege. On Amazon Aurora even the master user has no SUPER: global settings change in its DB cluster or instance parameter group, and sessions end with CALL mysql.rds_kill(id)."
+            message.hint = MySQLAdvice.missingPrivilege(error.message, account: account, isAurora: isAurora, isAmazonRDS: isAmazonRDS)
+        case 1095:
+            message.hint = MySQLAdvice.notOwner(account: account, isAurora: isAurora)
+        case 1418:
+            message.hint = MySQLAdvice.unsafeFunction(isAurora: isAurora, isAmazonRDS: isAmazonRDS)
+        case 1419:
+            message.hint = MySQLAdvice.binaryLogCreator(error.message, isAurora: isAurora, isAmazonRDS: isAmazonRDS)
+        case 1524:
+            message.hint = MySQLAdvice.pluginNotLoaded(error.message)
+        case 1820:
+            message.hint = MySQLAdvice.passwordExpired
         case 3159:
             message.hint = "The server takes only TLS connections. Choose a TLS mode other than Disabled."
         case 1290 where error.message.localizedCaseInsensitiveContains("read-only") || error.message.localizedCaseInsensitiveContains("read_only"),
              1792, 1836:
-            message.hint = MySQLServerError.readOnlyAdvice
+            message.hint = MySQLAdvice.readOnly(isAurora: isAurora)
         default:
             break
         }
         return message
+    }
+
+    /// Notes what an error means for the session: a failover’s sign, and what became of the transaction, as events.
+    @discardableResult
+    private func noteError(_ error: MySQLErrorPacket) -> [RelationalEvent] {
+        connection.noteServerError(error)
+        let (changes, asksServer) = connection.transactionEvents(after: error)
+        if asksServer { asksStatus = true }
+        return changes
     }
 
     private func report(_ message: RelationalMessage) {
@@ -508,6 +673,8 @@ final class MySQLRunOperation: @unchecked Sendable {
                     value = (MySQLWireText.hex(bytes), false)
                     warnUnreadable(column, error)
                 }
+                // A rounded FLOAT is a cut value: nothing may be found or changed by it.
+                if roundsFloats, options.maxValueLength != nil, MySQLExactNumbers.isRounded(column) { value.isTruncated = true }
             } else {
                 value = (nil, false)
             }
@@ -559,7 +726,10 @@ final class MySQLRunOperation: @unchecked Sendable {
         }
         guard !stopping, let provider = connection.localFileProvider else {
             try await connection.sendRaw(packet([]))
-            guard !stopping else { return }
+            guard !stopping else {
+                dropped = true
+                return
+            }
             let reason = connection.allowsLocalFiles
                 ? "no file was chosen for this statement, and PuggleDB sends only the file it chose for its own import"
                 : "the connection’s settings don’t allow local files"
@@ -579,7 +749,12 @@ final class MySQLRunOperation: @unchecked Sendable {
                     sentAny = true
                     offset = end
                 }
-                if self.stopping() { break }
+                if self.stopping() {
+                    // An empty packet ends the file, and the server would keep what it has of it, so it’s told to stop first.
+                    dropped = true
+                    await connection.requestStop(operation: number, reason: .cancel)?.value
+                    break
+                }
             }
         } catch let error as DatabaseError where error.isConnectionFailure {
             throw error
@@ -607,8 +782,14 @@ final class MySQLRunOperation: @unchecked Sendable {
             self.statementID = nil
             try await connection.closeStatement(statementID)
         }
+        if asksStatus { events += try await connection.readStatus() }
         guard lastWarnings > 0, !sawError, !stopping(), connection.isFetchingWarnings else { return }
-        try await connection.send([MySQLCommand.query.rawValue] + Array("SHOW WARNINGS".utf8), sequenceID: 0)
+        try await showWarnings()
+    }
+
+    /// Runs `SHOW WARNINGS`, reporting each warning and note as a message.
+    private func showWarnings() async throws {
+        try await sendQuery("SHOW WARNINGS")
         var tracker = MySQLResponseTracker(capabilities: connection.capabilities)
         var warningColumns: [MySQLColumnDefinition] = []
         while !tracker.isFinished {
@@ -641,20 +822,24 @@ final class MySQLRunOperation: @unchecked Sendable {
 
     // MARK: Finishing
 
-    private func finishNormally() throws {
+    private func finishNormally() async throws {
         guard !finished else { return }
         finished = true
-        let stop = connection.endOperation(number)
+        let stop = await connection.endOperation(number)
         connection.turns.release()
         holdsTurn = false
-        if let stop { throw stop.error }
-        if let serverTimeout { throw serverTimeout }
+        if let stop, interrupted || dropped {
+            events.removeAll()
+            head = 0
+            throw stop.error
+        }
+        pendingFailure = serverTimeout
     }
 
     /// Ends the operation after `error`, returning what the stream throws: a refusal or a value problem as it is (nothing
     /// went out), the cancel or time limit when the operation was stopping, and otherwise the connection’s failure (a
     /// response read part way leaves the connection out of step, so it’s closed).
-    private func finish(throwing error: any Error) -> any Error {
+    private func finish(throwing error: any Error) async -> any Error {
         guard !finished else { return error }
         finished = true
         guard holdsTurn else { return error }
@@ -662,7 +847,7 @@ final class MySQLRunOperation: @unchecked Sendable {
         if requestStarted {
             thrown = connection.fail(MySQLClientConnection.readFailure(error, place: connection.place))
         }
-        let stop = connection.endOperation(number)
+        let stop = await connection.endOperation(number)
         connection.turns.release()
         holdsTurn = false
         if requestStarted, let stop { return stop.error }

@@ -42,7 +42,7 @@ struct MySQLDiagnosticsTests {
 
     // MARK: Logs
 
-    @Test("Log settings read where logs go, and the reasons a log can’t be read say what to change, on Aurora in the parameter group: catches a slow log written to a file read as empty")
+    @Test("Log settings read where logs go, and the reasons a log can’t be read say what to change: on MySQL the SET PERSIST statements that send it to a table, on Aurora the parameter group: catches a slow log written to a file read as empty")
     func logSettings() async throws {
         let session = MySQLServerAdminTestSession(replies: [("@@log_output", MySQLServerAdminTest.rows(
             ["log_output", "slow_log", "general_log", "long_query_time", "no_index", "min_rows", "slow_admin", "slow_file", "general_file", "error_file", "verbosity"],
@@ -53,7 +53,30 @@ struct MySQLDiagnosticsTests {
                                              errorLogFile: "stderr", errorLogVerbosity: 2))
         #expect(MySQLLogs.slowLogUnavailableReason(settings: settings, server: MySQLServerAdminTest.mysql80) == nil)
         #expect(MySQLLogs.generalLogUnavailableReason(settings: settings, server: MySQLServerAdminTest.mysql80)
-            == "The general query log is off. Turn on general_log with SET GLOBAL (or in the server’s option file) to read it here.")
+            == "The general query log is off. To read it here, an administrator can turn it on with SET PERSIST general_log = ON.")
+        // A fresh install: both logs off, to a file. The reason gives the statements the change runs.
+        let fresh = MySQLLogSettings(output: ["FILE"])
+        #expect(MySQLLogs.slowLogUnavailableReason(settings: fresh, server: MySQLServerAdminTest.mysql84)
+            == "The slow query log is off, and log_output is FILE. To read it here, an administrator can turn it on and send it to a table with SET PERSIST log_output = 'TABLE' and SET PERSIST slow_query_log = ON.")
+        let toTables = MySQLLogs.tableLogging(slowLog: true, settings: fresh, server: MySQLServerAdminTest.mysql84)
+        #expect(toTables.statements == ["SET PERSIST log_output = 'TABLE'", "SET PERSIST slow_query_log = ON"] && toTables.refusal == nil)
+        #expect(toTables.privilegeAdvice?.contains("SYSTEM_VARIABLES_ADMIN") == true)
+        // A slow log already written to a file keeps its file and gains the table.
+        let onToFile = MySQLLogSettings(output: ["FILE"], slowLogIsOn: true)
+        #expect(MySQLLogs.tableLogging(slowLog: true, settings: onToFile, server: MySQLServerAdminTest.mysql84).statements == ["SET PERSIST log_output = 'FILE,TABLE'"])
+        #expect(MySQLLogs.slowLogUnavailableReason(settings: onToFile, server: MySQLServerAdminTest.mysql84)
+            == "The slow query log is written to a file (log_output is FILE), so PuggleDB can’t read it. To read it here, an administrator can send it to a table with SET PERSIST log_output = 'FILE,TABLE'.")
+        #expect(MySQLLogs.tableLogging(generalLog: true, settings: settings, server: MySQLServerAdminTest.mysql84).statements == ["SET PERSIST general_log = ON"])
+        #expect(MySQLLogs.tableLogging(slowLog: true, settings: settings, server: MySQLServerAdminTest.mysql84).isEmpty)
+        // A general log that’s on, and goes nowhere or to a file, starts writing every statement to its table with the slow log’s.
+        let general = "The general query log keeps every statement the server runs; turn it off again once you’ve read what you need."
+        for output in ["NONE", "FILE"] {
+            let change = MySQLLogs.tableLogging(slowLog: true, settings: MySQLLogSettings(output: [output], generalLogIsOn: true), server: MySQLServerAdminTest.mysql84)
+            #expect(change.notes.contains(general))
+        }
+        #expect(!toTables.notes.contains(general))
+        // On Aurora the same change is refused before anything is sent, naming the parameter group.
+        #expect(MySQLLogs.tableLogging(slowLog: true, settings: fresh, server: MySQLServerAdminTest.aurora3).refusal?.contains("parameter group") == true)
         let file = MySQLLogSettings(output: ["FILE"], slowLogIsOn: true)
         #expect(MySQLLogs.slowLogUnavailableReason(settings: file, server: MySQLServerAdminTest.aurora3)
             == "The slow query log is written to a file (log_output is FILE), so PuggleDB can’t read it. Set log_output to TABLE in the instance’s DB parameter group in Amazon RDS, or read the file through Amazon RDS’s log files.")
@@ -61,6 +84,24 @@ struct MySQLDiagnosticsTests {
             == "The slow query log is off. Turn on slow_query_log and set log_output to TABLE in the instance’s DB parameter group in Amazon RDS to read it here.")
         #expect(MySQLLogs.errorLogUnavailableReason(server: MySQLServerAdminTest.mysql8019)?.contains("8.0.22") == true)
         #expect(MySQLLogs.errorLogUnavailableReason(server: MySQLServerAdminTest.mysql80) == nil)
+    }
+
+    @Test("A log that’s on is turned off with SET PERSIST of its own switch, log_output and its table’s rows left as they are; on Aurora the change carries the parameter group’s refusal: catches a log turned on for good that can’t be turned off")
+    func loggingOff() {
+        let bothOn = MySQLLogSettings(output: ["TABLE"], slowLogIsOn: true, generalLogIsOn: true)
+        let general = MySQLLogs.loggingOff(generalLog: true, settings: bothOn, server: MySQLServerAdminTest.mysql84)
+        #expect(general.statements == ["SET PERSIST general_log = OFF"] && general.refusal == nil)
+        #expect(general.notes == ["The log stops now, and stays off after the server restarts.",
+                                  "What it wrote stays in mysql.general_log until the table is emptied."])
+        #expect(general.privilegeAdvice?.contains("SYSTEM_VARIABLES_ADMIN") == true)
+        let both = MySQLLogs.loggingOff(slowLog: true, generalLog: true, settings: bothOn, server: MySQLServerAdminTest.mysql84)
+        #expect(both.statements == ["SET PERSIST slow_query_log = OFF", "SET PERSIST general_log = OFF"])
+        #expect(both.notes.last == "What they wrote stays in mysql.slow_log and mysql.general_log until the tables are emptied.")
+        // A log written only to a file has no rows to speak of, and a log that’s off has nothing to turn off.
+        let toFile = MySQLLogs.loggingOff(slowLog: true, settings: MySQLLogSettings(output: ["FILE"], slowLogIsOn: true), server: MySQLServerAdminTest.mysql84)
+        #expect(toFile.statements == ["SET PERSIST slow_query_log = OFF"] && toFile.notes.count == 1)
+        #expect(MySQLLogs.loggingOff(slowLog: true, settings: MySQLLogSettings(output: ["TABLE"]), server: MySQLServerAdminTest.mysql84).isEmpty)
+        #expect(MySQLLogs.loggingOff(slowLog: true, settings: bothOn, server: MySQLServerAdminTest.aurora3).refusal?.contains("parameter group") == true)
     }
 
     @Test("Slow log rows read durations with their fractions and the statement as text, newest first since a time: catches 1.5-second queries shown as 1 second")
@@ -80,7 +121,7 @@ struct MySQLDiagnosticsTests {
         #expect(try await MySQLLogs.slowLog(fromBackup: true, session: aurora).isEmpty)
     }
 
-    @Test("General and error log rows read with their times and priorities, and only the priorities asked for: catches error log notes drowning its errors")
+    @Test("General and error log rows read with their times and priorities, the general log’s statements cut as the slow log’s, and only the priorities asked for: catches error log notes drowning its errors, or hundreds of large INSERTs read whole")
     func generalAndErrorLogs() async throws {
         let session = MySQLServerAdminTestSession(replies: [
             ("mysql.general_log", MySQLServerAdminTest.rows(["event_time", "user_host", "thread_id", "command_type", "argument"],
@@ -91,6 +132,7 @@ struct MySQLDiagnosticsTests {
         #expect(try await MySQLLogs.generalLog(session: session) == [MySQLGeneralLogEntry(time: Date(timeIntervalSince1970: 1_764_590_400),
                                                                                          userHost: "admin[admin] @ localhost []", processID: 8, command: "Query",
                                                                                          argument: "SELECT 1")])
+        #expect(session.sentSQL.last?.contains("LEFT(CONVERT(argument USING utf8mb4), 65535) AS argument") == true)
         let errors = try await MySQLLogs.errorLog(priorities: ["Error", "Warning"], session: session)
         #expect(errors.first?.isError == true && errors.first?.errorCode == "MY-010119" && errors.first?.subsystem == "Server")
         #expect(session.sentSQL.last?.contains("PRIO IN ('Error', 'Warning')") == true)

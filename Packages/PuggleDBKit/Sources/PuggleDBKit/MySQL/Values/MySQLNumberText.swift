@@ -96,6 +96,44 @@ enum MySQLNumberText {
         return laidOut(value.description)
     }
 
+    /// A FLOAT column’s value: the shortest digits MySQL reads back as the same FLOAT. MySQL reads a number’s text as a
+    /// DOUBLE and rounds that to a FLOAT, refusing one past FLOAT’s range, so they’re `text`’s digits but for two FLOATs of
+    /// them all (and their negatives): it would read 7.038531e-26 as the FLOAT next to it, and refuses 3.4028235e38, the
+    /// largest.
+    static func floatText(_ value: Float) -> String {
+        let digits: String
+        switch value.magnitude.bitPattern {
+        case 0x15AE_43FD: digits = "7.0385307e-26"
+        case 0x7F7F_FFFF: digits = "3.4028234e38"
+        default: return text(value)
+        }
+        return value < 0 ? "-" + digits : digits
+    }
+
+    /// The FLOAT MySQL makes of a number’s text: read as a DOUBLE, then rounded. Nil for text that isn’t a number, and for
+    /// one past FLOAT’s range, which MySQL refuses.
+    static func float(_ text: String) -> Float? {
+        guard let value = double(text), value.magnitude <= Double(Float.greatestFiniteMagnitude) else { return nil }
+        return Float(value)
+    }
+
+    /// The FLOAT a number’s text is, in SQL. MySQL compares the DOUBLE each side is, and a FLOAT is rarely the DOUBLE its
+    /// digits are (a FLOAT showing 1.1 is 1.100000023841858), so a number FLOAT doesn’t hold exactly is made one:
+    /// `CAST(1.1 AS FLOAT)` (`castsToFloat`, MySQL 8.0.17 and later), or the DOUBLE that FLOAT is, before that. A number
+    /// FLOAT holds (`2.5`, `1234567`) and text that isn’t a FLOAT stay as they are.
+    static func floatLiteral(_ text: String, castsToFloat: Bool = true) -> String {
+        guard let value = float(text), Double(value) != double(text) else { return text }
+        return castsToFloat ? "CAST(" + text + " AS FLOAT)" : Self.text(Double(value))
+    }
+
+    /// A number as a condition compares a FLOAT column with it: the FLOAT that shows it (`floatLiteral`), so a value as
+    /// PuggleDB shows it finds its rows, or the number itself when no FLOAT shows it (`16777217`, or one past FLOAT’s
+    /// range).
+    static func floatOperand(_ text: String, castsToFloat: Bool = true) -> String {
+        guard let value = float(text), double(floatText(value)) == double(text) else { return text }
+        return floatLiteral(text, castsToFloat: castsToFloat)
+    }
+
     /// A number with a fixed count of decimals, rounded from its exact binary value, as FLOAT(M,D) and DOUBLE(M,D)
     /// columns show it.
     static func fixed(_ value: Double, decimals: Int) -> String {

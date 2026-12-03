@@ -84,6 +84,11 @@ struct AWSLayerTests {
         let codes = AWSRegion.commercial.map(\.code)
         #expect(Set(codes).count == codes.count)
         #expect(codes.prefix(4) == ["us-east-1", "us-east-2", "us-west-1", "us-west-2"])
+        let others = AWSRegion.commercial.dropFirst(4).map(\.name)
+        #expect(others == others.sorted(), "After the United States, the menu is in name order.")
+        // The two with Amazon RDS roots that AWS’s documentation doesn’t list as open yet.
+        #expect(AWSRegion.named("me-west-1").title == "Middle East (Saudi Arabia) — me-west-1" && AWSRegion.named("sa-west-1").title == "South America (Chile) — sa-west-1")
+        #expect(codes.contains("me-west-1") && codes.contains("sa-west-1") && codes.count == 36)
         #expect(AWSRegion.commercial.allSatisfy { $0.name != $0.code && !$0.isChina && $0.domain == "amazonaws.com" })
         #expect(AWSRegion.named(" EU-Central-1 ") == AWSRegion(code: "eu-central-1", name: "Europe (Frankfurt)"))
         #expect(AWSRegion.named("xx-future-9") == AWSRegion(code: "xx-future-9", name: "xx-future-9"))

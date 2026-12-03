@@ -88,7 +88,7 @@ final class TaskLibraryModel {
                 return TransferReport(documents: run.documents, skipped: run.skipped, failed: run.failed,
                                       issues: run.issues.map { TransferIssue(location: "", message: $0) }, wasStopped: run.outcome == .stopped,
                                       duration: .seconds(run.finished.timeIntervalSince(run.started)),
-                                      output: run.outputPath.map { URL(fileURLWithPath: $0) })
+                                      output: run.outputPath.map { URL(fileURLWithPath: $0) }, notes: run.notes ?? [])
             }
         }
         operations[task.id] = operation
@@ -160,14 +160,9 @@ actor SessionLender {
     func session(for id: ConnectionProfile.ID) async throws -> any MongoSession {
         if let open = await MainActor.run(body: { app.openConnection(id)?.session }) { return open }
         if let session = opened[id] { return session }
-        let request = try await MainActor.run { () throws -> (ConnectionProfile, AppModel) in
-            guard let saved = app.library.connections.first(where: { $0.id == id }), let profile = saved.mongoDB else {
-                throw TaskRunner.MissingConnection(id)
-            }
-            return (profile, app)
-        }
-        let secrets = try await request.1.library.secrets(for: id)
-        let session = try await request.1.connector.connect(ConnectionRequest(profile: request.0, secrets: secrets))
+        let now = try await settingsAndSecrets(for: id)
+        guard let profile = now.saved.mongoDB else { throw TaskRunner.MissingConnection(id) }
+        let session = try await app.connector.connect(ConnectionRequest(profile: profile, secrets: now.secrets))
         opened[id] = session
         return session
     }
@@ -177,14 +172,9 @@ actor SessionLender {
     func postgresSession(for id: ConnectionProfile.ID) async throws -> any PostgresSession {
         if let open = await MainActor.run(body: { app.openPostgresConnection(id)?.session }) { return open }
         if let session = openedPostgres[id] { return session }
-        let request = try await MainActor.run { () throws -> (PostgresProfile, AppModel) in
-            guard let saved = app.library.connections.first(where: { $0.id == id }), let profile = saved.postgreSQL else {
-                throw TaskRunner.MissingConnection(id)
-            }
-            return (profile, app)
-        }
-        let secrets = try await request.1.library.secrets(for: id)
-        let session = try await request.1.postgresConnector.connect(PostgresConnectionRequest(profile: request.0, secrets: secrets))
+        let now = try await settingsAndSecrets(for: id)
+        guard let profile = now.saved.postgreSQL else { throw TaskRunner.MissingConnection(id) }
+        let session = try await app.postgresConnector.connect(PostgresConnectionRequest(profile: profile, secrets: now.secrets))
         openedPostgres[id] = session
         return session
     }
@@ -195,14 +185,9 @@ actor SessionLender {
     func redisSession(for id: ConnectionProfile.ID) async throws -> any RedisSession {
         if let open = await MainActor.run(body: { app.openRedisConnection(id)?.session }) { return open }
         if let session = openedRedis[id] { return session }
-        let request = try await MainActor.run { () throws -> (RedisProfile, AppModel) in
-            guard let saved = app.library.connections.first(where: { $0.id == id }), let profile = saved.redis else {
-                throw TaskRunner.MissingConnection(id)
-            }
-            return (profile, app)
-        }
-        let secrets = try await request.1.library.secrets(for: id)
-        let session = try await request.1.redisConnector.connect(RedisConnectionRequest(profile: request.0, secrets: secrets))
+        let now = try await settingsAndSecrets(for: id)
+        guard let profile = now.saved.redis else { throw TaskRunner.MissingConnection(id) }
+        let session = try await app.redisConnector.connect(RedisConnectionRequest(profile: profile, secrets: now.secrets))
         openedRedis[id] = session
         return session
     }
@@ -213,16 +198,18 @@ actor SessionLender {
     func relationalSession(for id: ConnectionProfile.ID) async throws -> any RelationalSession {
         if let open = await MainActor.run(body: { app.openRelationalConnection(id)?.session }) { return open }
         if let session = openedRelational[id] { return session }
-        let request = try await MainActor.run { () throws -> (SavedConnection, any RelationalConnecting, AppModel) in
-            guard let saved = app.library.connections.first(where: { $0.id == id }), let connector = app.relationalConnector(for: saved.kind) else {
-                throw TaskRunner.MissingConnection(id)
-            }
-            return (saved, connector, app)
-        }
-        let secrets = try await request.2.library.secrets(for: id)
-        let session = try await request.1.connect(request.0, secrets: secrets)
+        let now = try await settingsAndSecrets(for: id)
+        guard let connector = await app.relationalConnector(for: now.saved.kind) else { throw TaskRunner.MissingConnection(id) }
+        let session = try await connector.connect(now.saved, secrets: now.secrets)
         openedRelational[id] = session
         return session
+    }
+
+    /// A connection's settings with the secrets saved with them, so a password just saved goes only where it was saved for.
+    private func settingsAndSecrets(for id: ConnectionProfile.ID) async throws -> (saved: SavedConnection, secrets: ConnectionSecrets) {
+        let now = try await app.library.settingsAndSecrets(for: id)
+        guard let saved = now.saved else { throw TaskRunner.MissingConnection(id) }
+        return (saved, now.secrets)
     }
 
     /// Whether the lender connected a Redis connection itself (rather than lending a window's).

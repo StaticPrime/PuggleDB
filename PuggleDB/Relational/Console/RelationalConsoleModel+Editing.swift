@@ -89,7 +89,7 @@ extension RelationalConsoleModel {
     // MARK: Parameter Info
 
     /// Works out Parameter Info for where the caret is, a moment after it moves (off the main thread: it reads the
-    /// whole script).
+    /// whole script), as the kind says, which may ask the connection's server.
     func scheduleSignatureHelp() {
         signatureTask?.cancel()
         let selection = editorSelection
@@ -98,13 +98,14 @@ extension RelationalConsoleModel {
             return
         }
         let text = script
-        let catalog = completionCatalog
-        signatureTask = Task { [weak self] in
+        var catalog = completionCatalog
+        // Until it's read, it at least says which database the console is on.
+        if catalog.database.isEmpty { catalog.database = database }
+        signatureTask = Task { [weak self, catalog] in
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled else { return }
-            let help = await Task.detached(priority: .userInitiated) {
-                support.signatureHelp(in: text, cursor: selection.location, catalog: catalog)
-            }.value
+            guard let connection = self?.connection else { return }
+            let help = await support.signatureHelp(in: text, cursor: selection.location, catalog: catalog, connection: connection)
             guard let self, !Task.isCancelled, self.editorSelection == selection, self.script == text else { return }
             self.signatureAnchor = help == nil ? nil : self.caretLine(at: selection.location)
             if self.signatureHelp != help { self.signatureHelp = help }
@@ -144,7 +145,7 @@ extension RelationalConsoleModel {
         let part = text.substring(with: range)
         let parameters = support.templateParameters(in: part)
         guard !parameters.isEmpty else {
-            problem = "There are no template parameters to fill in. They’re written <name, type, default>, as in <table_name, sysname, Orders>."
+            problem = "There are no template parameters to fill in. They’re written <name, type, default>, as in \(words.templateParameter)."
             return
         }
         problem = nil

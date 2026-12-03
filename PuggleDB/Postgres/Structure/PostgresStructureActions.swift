@@ -238,10 +238,13 @@ final class PostgresColumnForm {
     }
 
     var problem: String? {
-        if let problem = PostgresChangeSQL.problem(withName: name, what: "column") { return problem }
-        let trimmed = name.trimmingCharacters(in: .whitespaces)
-        if trimmed != original?.name, details.columns.contains(where: { $0.name == trimmed }) {
-            return "\(relation.name) already has a column named “\(trimmed)”."
+        // A name the column has already is one it can have.
+        if name != original?.name {
+            if let problem = PostgresChangeSQL.problem(withName: name, what: "column") { return problem }
+            let trimmed = name.trimmingCharacters(in: .whitespaces)
+            if trimmed != original?.name, details.columns.contains(where: { $0.name == trimmed }) {
+                return "\(relation.name) already has a column named “\(trimmed)”."
+            }
         }
         if type.trimmingCharacters(in: .whitespaces).isEmpty { return "Give the column a type." }
         if original == nil { return column.problem }

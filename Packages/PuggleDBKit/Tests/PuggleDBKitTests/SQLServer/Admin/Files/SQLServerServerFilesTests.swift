@@ -184,4 +184,43 @@ extension SQLServerServerFilesTests {
                                            ("sys.dm_os_file_exists", AdminDataTest.rows(["file_exists", "is_directory", "parent_exists"], [["0", "1", "1"]]))])
         #expect(try await SQLServerServerFiles.list("/empty", session: empty).entries.isEmpty)
     }
+
+    // MARK: Joined marks
+
+    @Test("Separators, drives and dots in a path are found whatever they’re joined to: catches a file’s name that still holds a folder")
+    func joinedPaths() {
+        let (accent, sign) = (SQLServerJoinedMarks.accent, SQLServerJoinedMarks.sign)
+        func same(_ text: String, _ expected: String) -> Bool { SQLServerJoinedMarks.scalars(text) == SQLServerJoinedMarks.scalars(expected) }
+        for separator in ["/", "\\"] {
+            #expect(same(SQLServerServerPath.lastComponent("a" + separator + accent + "x.mdf"), accent + "x.mdf"))
+            #expect(same(SQLServerServerPath.lastComponent("a" + sign + separator + "x.mdf"), "x.mdf"))
+            #expect(same(SQLServerServerPath.folder(of: "a" + separator + accent + "x.mdf"), "a"))
+            #expect(same(SQLServerServerPath.folder(of: "a" + sign + separator + "x.mdf"), "a" + sign))
+            #expect(same(SQLServerServerPath.trimmingTrailingSeparators("ab" + sign + separator), "ab" + sign))
+            #expect(SQLServerServerPath.join("ab" + sign + separator, "x", style: .posix).unicodeScalars.filter { $0 == "/" || $0 == "\\" }.count == 1)
+        }
+        #expect(SQLServerPathStyle.of("/" + accent + "x") == .posix && SQLServerPathStyle.of("\\\\" + accent + "nas") == .windows && SQLServerPathStyle.of("C:" + accent) == .windows)
+        #expect(SQLServerPathStyle.of("a\\" + accent) == .windows)
+        #expect(SQLServerServerPath.isAbsolute("/" + accent + "x", style: .posix) && SQLServerServerPath.isAbsolute("C:\\" + accent + "x", style: .windows))
+        #expect(same(SQLServerServerPath.baseName("shop." + accent + "bak"), "shop") && same(SQLServerServerPath.pathExtension("shop." + accent + "bak"), accent + "bak"))
+        #expect(same(SQLServerServerPath.folder(of: "/" + accent + "x"), "/"))
+    }
+
+    @Test("A name made safe for a file holds no separator, whatever joins it, and a backup’s file stays in its folder: catches a database’s name that takes its backup elsewhere")
+    func joinedFileNames() {
+        for mark in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|", "\u{1}"] {
+            for name in SQLServerJoinedMarks.texts(with: mark) {
+                let safe = SQLServerServerPath.safeFileName(name)
+                #expect(!safe.unicodeScalars.contains { String($0) == mark }, "\(SQLServerJoinedMarks.scalars(name) ?? [])")
+            }
+        }
+        #expect(SQLServerServerPath.safeFileName("a\r\nb\nc") == "a_b_c" && SQLServerServerPath.safeFileName("prénom 2") == "prénom 2")
+        let file = SQLServerBackupFileName.render("{database}.bak", database: "../" + SQLServerJoinedMarks.accent + "x", kind: .full, at: Date(timeIntervalSince1970: 0),
+                                                  clock: AdminDataTest.utcClock)
+        #expect(!file.unicodeScalars.contains("/"))
+        let server = SQLServerBackupFileName.render("{server}.bak", database: "x", kind: .full, serverName: "a\\" + SQLServerJoinedMarks.accent + "b",
+                                                    at: Date(timeIntervalSince1970: 0), clock: AdminDataTest.utcClock)
+        #expect(!server.unicodeScalars.contains("\\"))
+        #expect(SQLServerBackupFileName.problem("a/" + SQLServerJoinedMarks.accent) != nil && SQLServerBackupFileName.problem("a" + SQLServerJoinedMarks.sign + "\\b") != nil)
+    }
 }

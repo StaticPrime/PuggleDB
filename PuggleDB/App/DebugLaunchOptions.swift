@@ -28,7 +28,7 @@ enum DebugLaunchOptions {
     static var isAutomated: Bool {
         defaults.bool(forKey: "DBSelfTest") || defaults.bool(forKey: "DBSelfTestPostgres") || defaults.bool(forKey: "DBSelfTestRedis")
             || defaults.bool(forKey: "DBSelfTestSQLServer") || defaults.bool(forKey: "DBSelfTestMySQL") || defaults.bool(forKey: "DBSelfTestAurora")
-            || defaults.string(forKey: "DBSnapshot") != nil
+            || defaults.bool(forKey: "DBSelfTestMySQLWorkflow") || defaults.string(forKey: "DBSnapshot") != nil
     }
 
     /// `-DBWindowKind postgresql` (or `mongodb`, `redis`, `sqlserver` or `mysql`): the kind of window PuggleDB opens
@@ -113,8 +113,8 @@ enum DebugLaunchOptions {
     /// The sample connections, all to the in-memory sample server: one as it is, one read-only (as production should
     /// be), and one in a folder; then one to PostgreSQL on this Mac (127.0.0.1:55432: a throwaway server in Docker, say),
     /// one to Redis on this Mac (127.0.0.1:56379, database 0) and one to SQL Server on this Mac (127.0.0.1:51433,
-    /// `pugshop`); and for the MySQL self-test and MySQL windows, one to Amazon Aurora MySQL (a MySQL server on this
-    /// Mac, see `sampleMySQLConnection`).
+    /// `pugshop`); and for the MySQL self-test and MySQL windows, one to MySQL or Amazon Aurora MySQL (a MySQL server on
+    /// this Mac, see `sampleMySQLConnection`).
     static func makeSampleAppModel() -> AppModel {
         // `-DBLiveURI mongodb://…`: one connection to a real server instead (a throwaway one in Docker, say), with the
         // sample settings and nothing saved.
@@ -160,9 +160,14 @@ enum DebugLaunchOptions {
         }
         var relationalConnectors: [DatabaseKind: any RelationalConnecting] = [:]
         if usesSampleSQLServer { relationalConnectors[.sqlServer] = SampleSQLServer.connector }
-        // There's no made-up MySQL server: the main self-test's MySQL connections never connect, and never reach
-        // PuggleDB's MySQL client.
-        if defaults.bool(forKey: "DBSelfTest") { relationalConnectors[.mySQL] = MadeUpMySQLConnector(behavior: .unreachable) }
+        // The main self-test's MySQL connections never connect (but for those its checks give a made-up server), and never
+        // reach PuggleDB's MySQL client. With `-DBMySQLSample`, everything MySQL goes through that made-up connector (the
+        // editor's Test Connection too: `-DBManager mysql-edit -DBTest YES -DBMySQLSample mariadb` shows the refusal).
+        if defaults.bool(forKey: "DBSelfTest") {
+            relationalConnectors[.mySQL] = MadeUpMySQLConnector(behavior: .unreachable)
+        } else if let madeUp = madeUpMySQLConnector {
+            relationalConnectors[.mySQL] = madeUp
+        }
         return AppModel(store: nil, secrets: secrets, connector: connector, defaults: sampleDefaults, initialLibrary: library,
                         queries: sampleQueries(connection: library.connections[0]),
                         postgresConnector: usesSamplePostgres ? SamplePostgres.connector : nil,
@@ -217,9 +222,10 @@ enum DebugLaunchOptions {
     /// `-DBSelectRow 2` selects a document; `-DBExplain YES` runs Explain; `-DBManager YES` (or `new`, `paste`,
     /// `editor`, `edit`, `mongodb-paste`; for PostgreSQL `postgres-new`, `postgres-edit` (the sample connection),
     /// `postgres-string` and `postgres-paste`; for Redis `redis-new`, `redis-edit` and `redis-paste`; for SQL Server
-    /// `sqlserver-new`, `azure-new`, `sqlserver-edit` (the sample connection), `sqlserver-paste` and `kinds`; for Amazon
-    /// Aurora MySQL `aurora-new`, `aurora-edit` (the sample connection, with `-DBWindowKind mysql`) and `aurora-paste`,
-    /// see `setUpMySQLEditor`) shows the Connection Manager on a page; `-DBEditorTab authentication|tls|ssh|proxy|advanced` picks
+    /// `sqlserver-new`, `azure-new`, `sqlserver-edit` (the sample connection), `sqlserver-paste` and `kinds`; for MySQL
+    /// `mysql-new`, `mysql-edit` (the sample connection, a MySQL one) and `mysql-paste`; for Amazon Aurora MySQL
+    /// `aurora-new`, `aurora-edit` (the sample connection, with `-DBWindowKind mysql`) and `aurora-paste`; see
+    /// `setUpMySQLEditor`) shows the Connection Manager on a page; `-DBEditorTab authentication|tls|ssh|proxy|advanced` picks
     /// the editor's tab (`-DBEditorFill YES` fills in sample SSH and proxy settings, with `-DBEditorKey path` and `-DBEditorPassphrase` for a key,
     /// and in PostgreSQL's editor a second server, certificates and the advanced settings too; `-DBEditorAuth` picks PostgreSQL's sign-in method:
     /// `password`, `none`, `clientCertificate`, `kerberos`, `awsIAM`); `-DBTest YES` runs its Test Connection; `-DBInsert YES`, `-DBEdit YES`, `-DBFieldSheet edit|add|rename`,
@@ -289,14 +295,19 @@ enum DebugLaunchOptions {
                 if let sample = app.library.connections.first(where: { $0.kind.windowKind == .sqlServer }) {
                     ConnectionManager.show(app: app, over: window, startingWith: .edit(sample.id))
                 }
-            case "aurora-paste":
+            case "aurora-paste", "mysql-paste":
                 ConnectionManager.show(app: app, over: window)
-                ConnectionManager.shownState?.choosePasteOrManual(.auroraMySQL)
-            case "aurora-new":
+                ConnectionManager.shownState?.choosePasteOrManual(page == "mysql-paste" ? .mySQL : .auroraMySQL)
+            case "aurora-new", "mysql-new":
                 ConnectionManager.show(app: app, over: window)
-                ConnectionManager.shownState?.page = .mySQLEditor(MySQLConnectionEditorState(app: app, draft: MySQLConnectionDraft(), isNew: true))
+                ConnectionManager.shownState?.page = .mySQLEditor(MySQLConnectionEditorState(
+                    app: app, draft: MySQLConnectionDraft(kind: page == "mysql-new" ? .mySQL : .auroraMySQL), isNew: true))
             case "aurora-edit", "aurora":
                 if let sample = app.library.connections.first(where: { $0.kind.windowKind == .mySQL }) {
+                    ConnectionManager.show(app: app, over: window, startingWith: .edit(sample.id))
+                }
+            case "mysql-edit":
+                if let sample = app.library.connections.first(where: { $0.kind == .mySQL }) {
                     ConnectionManager.show(app: app, over: window, startingWith: .edit(sample.id))
                 }
             default: ConnectionManager.show(app: app, over: window)

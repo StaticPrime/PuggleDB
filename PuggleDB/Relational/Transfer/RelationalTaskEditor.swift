@@ -425,7 +425,7 @@ final class RelationalTaskEditorState: Identifiable {
             if !createsTables, !copiesRows { return fail("Choose to make the tables, copy their rows, or both.") }
             if targetID == connectionID, let onto = sources.first(where: { ($0.database.caseInsensitiveCompare(database) == .orderedSame)
                 && $0.schema.caseInsensitiveCompare(schema) == .orderedSame && (renames[$0] ?? $0.name).caseInsensitiveCompare($0.name) == .orderedSame }) {
-                return fail("“\(onto.name)” would be copied onto itself. Choose another database or schema.")
+                return fail("“\(onto.name)” would be copied onto itself. Choose another database\(Self.usesSchemas(target.kind) ? " or schema" : "").")
             }
             let kept = renames.filter { sources.contains($0.key) }
             return .relationalCopy(RelationalCopyTask(sourceConnectionID: connectionID, targetConnectionID: targetID, sources: sources, targetDatabase: database,
@@ -741,7 +741,9 @@ private struct RelationalImportTaskFields: View {
             }
             .labelsHidden()
             .pickerStyle(.radioGroup)
-            Toggle("Empty the table first, in the same transaction", isOn: $state.truncatesFirst).disabled(state.createsTable)
+            // MySQL's tables may be of an engine without transactions.
+            Toggle("Empty the table first, in the same transaction\(state.usesSchemas(of: state.connectionID) ? "" : " if its storage engine has them")",
+                   isOn: $state.truncatesFirst).disabled(state.createsTable)
         }
     }
 }

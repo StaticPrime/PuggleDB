@@ -11,7 +11,8 @@ import PuggleDBKit
 ///
 /// On a connection that reached Aurora (the stand-in's, through `-DBAuroraStandIn`) they show the real cluster; on the
 /// made-up sample (`-DBMySQLSample unreachable` or `waking`) they show the stand-in's clusters as made-up values, so
-/// nothing is read.
+/// nothing is read. With `-DBMySQLKind mysql` the sample is a MySQL connection: `nokeys` and `iam` then say so and offer
+/// Make It an Aurora Connection….
 extension DebugLaunchOptions {
     /// Sets up what the Aurora area's launch options ask for, once the sample connection has connected (or failed) and
     /// the shared options are done; `database` is the one selected.
@@ -37,8 +38,10 @@ extension DebugLaunchOptions {
             let made = workspace.openTool(MySQLToolKind.auroraCluster.identity(), in: connection) {
                 AuroraClusterModel(connection: connection, window: controller)
             }
+            let missing = connection.isSavedAsMySQL ? AuroraConnectionSettings.noKeysSentence(connection.name)
+                : "“\(connection.name)” has no AWS access key ID. Add it in the connection’s settings."
             made.showSample(instance: sampleAuroraInstance, cluster: option == "nokeys" ? nil : SampleAurora.clusters.first,
-                            missingKeys: option == "nokeys" ? "“\(connection.name)” has no AWS access key ID. Add it in the connection’s settings." : nil)
+                            missingKeys: option == "nokeys" ? missing : nil)
             model = made
         }
         guard let model else { return }

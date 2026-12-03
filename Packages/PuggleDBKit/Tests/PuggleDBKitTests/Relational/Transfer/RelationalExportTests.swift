@@ -135,6 +135,23 @@ struct RelationalExportTests {
         }
     }
 
+    @Test("An export whose task is cancelled while rows arrive leaves no file: catches a file with a table’s first rows that looks whole")
+    func cancelled() async throws {
+        // Cancelled once the columns and the first row have come.
+        let session = ScriptedRelationalSession(dialect: TransferTestDialect(), cancelsAfter: 2) { _, _, _ in
+            let all = Scripted.resultSet(Self.columns, Self.rows, types: Self.types)
+            return [all[0]] + Self.rows.map { .rows(RelationalRowBatch(rows: [$0])) } + [all[2]]
+        }
+        try await RelationalTransferTest.withFolder { folder in
+            let job = RelationalExportJob(source: .query(sql: "SELECT * FROM dbo.orders", database: "shop"), format: .csv(CSVExportOptions()),
+                                          destination: .file(folder.appendingPathComponent("orders.csv")), batchSize: 1)
+            let export = Task { try await job.run(session: session) }
+            await #expect(throws: CancellationError.self) { _ = try await export.value }
+            let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            #expect(left.isEmpty, "\(left)")
+        }
+    }
+
     @Test("A stop between batches keeps the rows so far out of any file: catches a stop that waits for the whole table")
     func stopBetweenBatches() async throws {
         let stop = TransferStopSignal()

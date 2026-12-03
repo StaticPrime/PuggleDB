@@ -64,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SelfTest.runSQLServerIfRequested(self)
         SelfTest.runMySQLIfRequested(self)
         SelfTest.runAuroraIfRequested(self)
+        SelfTest.runMySQLWorkflowIfRequested(self)
         if DebugLaunchOptions.isAutomated { return }
         #endif
         if app.settings.showsConnectionManagerAtLaunch {
@@ -140,10 +141,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Links
 
     /// The link schemes PuggleDB opens (its Info.plist's URL types).
-    static let connectionSchemes: Set<String> = ["mongodb", "mongodb+srv", "postgresql", "postgres", "redis", "rediss", "sqlserver", "mssql"]
+    static let connectionSchemes: Set<String> = ["mongodb", "mongodb+srv", "postgresql", "postgres", "redis", "rediss", "sqlserver", "mssql", "mysql"]
 
-    /// `mongodb://`, `mongodb+srv://`, `postgresql://`, `postgres://`, `redis://`, `rediss://`, `sqlserver://` and
-    /// `mssql://` links from other apps open a new connection with those settings, once PuggleDB has opened (in the new
+    /// `mongodb://`, `mongodb+srv://`, `postgresql://`, `postgres://`, `redis://`, `rediss://`, `sqlserver://`,
+    /// `mssql://` and `mysql://` links from other apps open a new connection with those settings, in the editor for its
+    /// kind (a `mysql://` link to an Amazon RDS host opens Amazon Aurora MySQL's), once PuggleDB has opened (in the new
     /// version, should PuggleDB restart to finish updating first). Nothing connects, and no password is saved, until
     /// the person says so in the editor.
     func application(_ application: NSApplication, open urls: [URL]) {

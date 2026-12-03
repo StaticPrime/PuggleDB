@@ -94,6 +94,26 @@ class RelationalWindowController: DatabaseWindowController, NSToolbarDelegate, N
     /// `canPerform` disables them, since a hidden item still answers its shortcut. None here.
     class var unusedSharedCommands: Set<Selector> { [] }
 
+    // MARK: A kind's own objects
+
+    /// The kinds of new object (`newObjectKinds`' IDs) the window's kind doesn't have, left out of New Object ▸ and of the
+    /// explorer's New ▸ (MySQL's window has no sequences, synonyms or alias types). None here.
+    class var unusedNewObjectKinds: Set<String> { [] }
+
+    /// The kinds of new object the window makes with sheets of its own (`makeOwnObject`), wherever a database is selected,
+    /// rather than with a template in a console: MySQL's procedures, functions and triggers. None here.
+    class var ownNewObjectKinds: Set<String> { [] }
+
+    /// Makes a new object of one of `ownNewObjectKinds` in a database, on a table when one is selected.
+    func makeOwnObject(_ kind: String, in database: String, table: RelationalObjectRef?, on connection: RelationalOpenConnection) {}
+
+    /// Whether the window edits what a target names in a sheet of its own (`editOwnObject`): MySQL's procedures, functions
+    /// and triggers. Nothing here.
+    class func editsOwnObject(_ target: RelationalDefinitionTarget) -> Bool { false }
+
+    /// Opens what a target names to edit, in the window's own sheet.
+    func editOwnObject(_ target: RelationalDefinitionTarget, on connection: RelationalOpenConnection) {}
+
     // MARK: What a kind adds to the toolbar and the explorer
 
     /// The kind's own toolbar items that aren't plain buttons (a database picker, a status badge), made by

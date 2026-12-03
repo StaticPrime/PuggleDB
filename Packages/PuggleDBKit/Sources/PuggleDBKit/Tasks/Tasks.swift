@@ -368,9 +368,12 @@ public struct TaskRun: Identifiable, Hashable, Sendable, Codable {
     public var output: String?
     /// The file or folder an export wrote.
     public var outputPath: String?
+    /// How it went, in sentences (a MySQL import's load method and why, and what the server noted); nil when there's
+    /// nothing to say, and for a run an earlier version kept.
+    public var notes: [String]?
 
     public init(id: UUID = UUID(), taskID: UUID, started: Date, finished: Date, outcome: Outcome, wasScheduled: Bool, documents: Int = 0, skipped: Int = 0,
-                failed: Int = 0, issues: [String] = [], output: String? = nil, outputPath: String? = nil) {
+                failed: Int = 0, issues: [String] = [], output: String? = nil, outputPath: String? = nil, notes: [String]? = nil) {
         self.id = id
         self.taskID = taskID
         self.started = started
@@ -383,6 +386,7 @@ public struct TaskRun: Identifiable, Hashable, Sendable, Codable {
         self.issues = issues
         self.output = output
         self.outputPath = outputPath
+        self.notes = notes
     }
 }
 

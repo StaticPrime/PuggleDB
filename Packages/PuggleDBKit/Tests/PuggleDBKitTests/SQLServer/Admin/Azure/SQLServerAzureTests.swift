@@ -135,4 +135,13 @@ struct SQLServerAzureTests {
                                                  start: ServerAdminTest.utc("2026-11-29T11:00:00"))])
         #expect(session.calls.last?.database == "master")
     }
+
+    @Test("What scaling asks for is one string whatever joins its quotes: catches an edition or objective that runs as SQL")
+    func joinedMarks() {
+        let accent = SQLServerJoinedMarks.accent
+        let edition = SQLServerAzure.scale("shop", edition: "x'" + accent).batches.first
+        #expect(SQLServerJoinedMarks.scalars(edition) == SQLServerJoinedMarks.scalars("ALTER DATABASE [shop] MODIFY (EDITION = 'x''" + accent + "')"))
+        let objective = SQLServerAzure.scale("shop", serviceObjective: "x" + SQLServerJoinedMarks.sign + "'").batches.first
+        #expect(SQLServerJoinedMarks.scalars(objective) == SQLServerJoinedMarks.scalars("ALTER DATABASE [shop] MODIFY (SERVICE_OBJECTIVE = 'x" + SQLServerJoinedMarks.sign + "''')"))
+    }
 }

@@ -8,16 +8,22 @@ enum TSQLText {
     /// digits and `@ $ # _`, and not a reserved keyword), otherwise in brackets with any `]` doubled: `orders`,
     /// `#recent`, `[Order Lines]`, `[order]`, `[2024]`.
     static func quoteIdentifier(_ name: String) -> String {
-        isRegularIdentifier(name) ? name : "[" + name.replacingOccurrences(of: "]", with: "]]") + "]"
+        isRegularIdentifier(name) ? name : "[" + ScalarText.doubling("]", in: name) + "]"
     }
 
-    /// Whether `name` can be written without brackets.
+    /// Whether `name` can be written without brackets. Its ASCII is checked scalar by scalar: a letter can join the `;`
+    /// or `]` after it into one character, which is a letter to Swift and two to the server.
     static func isRegularIdentifier(_ name: String) -> Bool {
         guard let first = name.first, first.isLetter || first == "_" || first == "#" else { return false }
-        guard name.allSatisfy({ $0.isLetter || $0.isNumber || "@$#_".contains($0) }), name.unicodeScalars.allSatisfy({ !$0.properties.isWhitespace }) else {
-            return false
-        }
+        guard name.allSatisfy({ $0.isLetter || $0.isNumber || "@$#_".contains($0) }), name.unicodeScalars.allSatisfy(isRegular) else { return false }
         return !TSQLVocabulary.reservedKeywords.contains(name.lowercased())
+    }
+
+    /// Whether a scalar can be part of a name without brackets, as far as that shows in it alone: no white space, and of
+    /// ASCII only letters, digits and `@ $ # _`.
+    private static func isRegular(_ scalar: Unicode.Scalar) -> Bool {
+        guard scalar.isASCII else { return !scalar.properties.isWhitespace }
+        return scalar.properties.isAlphabetic || ("0"..."9").contains(scalar) || scalar == "@" || scalar == "$" || scalar == "#" || scalar == "_"
     }
 
     /// An object’s name with its schema (and database, when asked), each part quoted as needed: `dbo.orders`,
@@ -87,7 +93,9 @@ enum TSQLText {
         case .floatingPoint:
             return isFloat(trimmed) ? trimmed : cast()
         case .binary:
-            if trimmed.hasPrefix("0x") || trimmed.hasPrefix("0X"), trimmed.dropFirst(2).allSatisfy(\.isHexDigit) { return "0x" + trimmed.dropFirst(2).uppercased() }
+            if trimmed.hasPrefix("0x") || trimmed.hasPrefix("0X"), trimmed.dropFirst(2).utf8.allSatisfy(SQLServerQueryText.isHexDigit) {
+                return "0x" + trimmed.dropFirst(2).uppercased()
+            }
             return cast()
         case .text:
             let unicode = lowered.hasPrefix("n") || lowered == "sysname" || lowered.isEmpty || lowered.contains("utf8")

@@ -189,10 +189,11 @@ enum LiveTransferFixture {
     }
 }
 
-/// MySQL’s transfers against MySQL 8.0, set up like Aurora MySQL 3 (local_infile on): LOAD DATA with every awkward value
-/// and its warnings, INSERTs under the packet limit, spatial values through their own bytes, a dump restored into
-/// another database and compared exactly, a table copy, and the identity that tells two tables apart.
-@Suite("Live: MySQL transfer 8.0", .enabled(if: MySQLLive.isAvailable), .timeLimit(.minutes(5)))
+/// MySQL’s transfers against every live server the run started: LOAD DATA with every awkward value and its warnings
+/// where `local_infile` is on (the Aurora-like 8.0), INSERTs in its place where it’s off (Aurora-like 8.4, every fresh
+/// install), INSERTs under the packet limit, spatial values through their own bytes, a dump restored into another
+/// database and compared exactly, a table copy, and the identity that tells two tables apart.
+@Suite("Live: MySQL transfer", .enabled(if: MySQLLive.isAvailable), .inTurns, .timeLimit(.minutes(5)))
 struct LiveMySQLTransferTests {
     static let loadColumns = [
         MySQLTransferTest.column("id", "int", .integer, identity: true), MySQLTransferTest.column("txt", "text", .text, position: 2),
@@ -210,9 +211,16 @@ struct LiveMySQLTransferTests {
     static let readBack = "SELECT CAST(id AS CHAR), txt, CONCAT('0x', HEX(bin)), BIN(CAST(bits AS UNSIGNED)), CAST(flag AS CHAR), CAST(amount AS CHAR), "
         + "CAST(at AS CHAR), CAST(doc AS CHAR) FROM loaded ORDER BY id"
 
-    @Test("LOAD DATA LOCAL INFILE loads every awkward value exactly, an AUTO_INCREMENT 0 kept as 0: catches the file’s escapes or terminators misread by the server")
-    func loadsEveryValue() async throws {
-        try await MySQLLive.withScratchDatabase("transfer_load", on: .mysql80) { session, database in
+    /// Whether the server takes local files: LOAD DATA runs only there.
+    static func takesLocalFiles(_ server: MySQLLive.Server) async throws -> Bool {
+        try await MySQLLive.facts(of: server).localInfile
+    }
+
+    @Test("LOAD DATA LOCAL INFILE loads every awkward value exactly, an AUTO_INCREMENT 0 kept as 0 (where local_infile is on): catches the file’s escapes or terminators misread by the server",
+          arguments: MySQLLive.Server.allCases)
+    func loadsEveryValue(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server), try await Self.takesLocalFiles(server) else { return }
+        try await MySQLLive.withScratchDatabase("transfer_load", on: server) { session, database in
             _ = try await session.execute(Self.loadTable, in: database)
             let connection = try await session.openConnection(database: database)
             let result = try await MySQLBulkLoader(dialect: MySQLDialect(server: session.server), options: MySQLBulkLoader.Options(method: .loadData))
@@ -226,9 +234,11 @@ struct LiveMySQLTransferTests {
         }
     }
 
-    @Test("A duplicate key or a bad value, which LOAD DATA LOCAL turns into warnings, undoes the load and fails it with the server’s words; a note doesn’t: catches rows dropped or changed without a word")
-    func loadWarnings() async throws {
-        try await MySQLLive.withScratchDatabase("transfer_warnings", on: .mysql80) { session, database in
+    @Test("A duplicate key or a bad value, which LOAD DATA LOCAL turns into warnings, undoes the load and fails it with the server’s words; a note doesn’t (where local_infile is on): catches rows dropped or changed without a word",
+          arguments: MySQLLive.Server.allCases)
+    func loadWarnings(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server), try await Self.takesLocalFiles(server) else { return }
+        try await MySQLLive.withScratchDatabase("transfer_warnings", on: server) { session, database in
             _ = try await session.execute("CREATE TABLE w (id INT PRIMARY KEY, n INT NULL, d DECIMAL(10,2) NULL)", in: database)
             let table = RelationalObjectRef(database: database, schema: "", name: "w")
             let columns = [MySQLTransferTest.column("id", "int", .integer), MySQLTransferTest.column("n", "int", .integer, position: 2),
@@ -251,9 +261,11 @@ struct LiveMySQLTransferTests {
         }
     }
 
-    @Test("INSERT statements stay under the size asked for and every row goes in, through MySQL’s own INSERT writer: catches rows lost between statements")
-    func insertsInPieces() async throws {
-        try await MySQLLive.withScratchDatabase("transfer_inserts", on: .mysql80) { session, database in
+    @Test("INSERT statements stay under the size asked for and every row goes in, through MySQL’s own INSERT writer: catches rows lost between statements",
+          arguments: MySQLLive.Server.allCases)
+    func insertsInPieces(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await MySQLLive.withScratchDatabase("transfer_inserts", on: server) { session, database in
             _ = try await session.execute(Self.loadTable, in: database)
             let rows: [RelationalRow] = (1...60).map { [String($0), String(repeating: "é", count: 90), "0x0A", "1", "1", "1.5", nil, "{}"] }
             let connection = try await session.openConnection(database: database)
@@ -265,9 +277,12 @@ struct LiveMySQLTransferTests {
         }
     }
 
-    @Test("Spatial values copied as their own bytes, through LOAD DATA and as a dump’s 0x literal, come back as the same shapes in the same axis order: catches latitude and longitude swapped")
-    func spatialBytes() async throws {
-        try await MySQLLive.withScratchDatabase("transfer_spatial", on: .mysql80) { session, database in
+    @Test("Spatial values copied as their own bytes, through the bulk load (LOAD DATA where local_infile is on, INSERTs elsewhere) and as a dump’s 0x literal, come back as the same shapes in the same axis order: catches latitude and longitude swapped",
+          arguments: MySQLLive.Server.allCases)
+    func spatialBytes(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        let method: MySQLBulkLoader.Method = try await Self.takesLocalFiles(server) ? .loadData : .inserts
+        try await MySQLLive.withScratchDatabase("transfer_spatial", on: server) { session, database in
             try await LiveMySQLTransfer.run(["CREATE TABLE s (id INT PRIMARY KEY, p POINT SRID 4326 NULL, g GEOMETRY NULL)",
                                              "CREATE TABLE t LIKE s", "CREATE TABLE u LIKE s",
                                              "INSERT INTO s VALUES (1, ST_GeomFromText('POINT(52.37 4.89)', 4326), ST_GeomFromText('POLYGON((0 0,0 1,1 1,0 0))'))"],
@@ -276,8 +291,9 @@ struct LiveMySQLTransferTests {
             let columns = [MySQLTransferTest.column("id", "int", .integer), MySQLTransferTest.column("p", "point", .binary, position: 2),
                            MySQLTransferTest.column("g", "geometry", .binary, position: 3)]
             let connection = try await session.openConnection(database: database)
-            _ = try await MySQLBulkLoader(dialect: MySQLDialect(server: session.server), options: MySQLBulkLoader.Options(method: .loadData))
+            let loaded = try await MySQLBulkLoader(dialect: MySQLDialect(server: session.server), options: MySQLBulkLoader.Options(method: method))
                 .run(MySQLTransferTest.stream([["1"] + bytes[0]]), into: RelationalObjectRef(database: database, schema: "", name: "t"), columns: columns, on: connection)
+            #expect(loaded.method == method)
             await connection.close()
             try await LiveMySQLTransfer.run(["INSERT INTO u VALUES (1, \(bytes[0][0] ?? "NULL"), \(bytes[0][1] ?? "NULL"))"], in: database, session: session)
             let shapes = "SELECT ST_AsText(p), ST_SRID(p), ST_Latitude(p), ST_AsText(g) FROM "
@@ -288,26 +304,35 @@ struct LiveMySQLTransferTests {
         }
     }
 
-    @Test("A dump of a database restores into another with the same rows, definitions, routines, triggers in their order, events and computed values: catches anything a dump loses or changes")
-    func dumpRestoresExactly() async throws {
-        try await LiveTransferFixture.roundTrip(on: .mysql80, shared: false)
+    @Test("A dump of a database restores into another with the same rows, definitions, routines, triggers in their order, events and computed values, through MySQL’s dump or the shared dump job: catches anything a dump loses or changes",
+          arguments: MySQLLive.Server.allCases)
+    func dumpRestoresExactly(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        // Each pair of servers a run starts goes through both: MySQL’s own dump on one, the shared job on the other.
+        try await LiveTransferFixture.roundTrip(on: server, shared: [.mysql84, .community84, .community2610].contains(server))
     }
 
-    @Test("The repository’s sample restores through Run SQL File as the live run’s own load of it does, and its dump restores into another database exactly: catches a real script or dump that doesn’t load")
-    func sample() async throws {
-        try await LiveTransferFixture.sample(on: .mysql80)
+    @Test("The repository’s sample restores through Run SQL File as the live run’s own load of it does, and its dump restores into another database exactly: catches a real script or dump that doesn’t load",
+          arguments: MySQLLive.Server.allCases)
+    func sample(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await LiveTransferFixture.sample(on: server)
     }
 
-    @Test("A table exported as CSV, JSON and INSERT statements reads back exactly, CSV and JSON through LOAD DATA: catches a MySQL type that doesn’t survive an export and an import")
-    func exportImport() async throws {
-        try await LiveTransferFixture.exportImport(on: .mysql80)
+    @Test("A table exported as CSV, JSON and INSERT statements reads back exactly, CSV and JSON through the bulk load (LOAD DATA where local_infile is on, INSERTs elsewhere): catches a MySQL type that doesn’t survive an export and an import",
+          arguments: MySQLLive.Server.allCases)
+    func exportImport(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await LiveTransferFixture.exportImport(on: server)
     }
 
-    @Test("Tables copy into another database from their own definitions, with their rows, keys and foreign keys: catches a copy MySQL refuses or one that isn’t the same table")
-    func copiesTables() async throws {
-        try await MySQLLive.withScratchDatabase("transfer_copy_from", on: .mysql80) { source, from in
+    @Test("Tables copy into another database from their own definitions, with their rows, keys and foreign keys, and again into the emptied copy: catches a copy MySQL refuses or one that isn’t the same table",
+          arguments: MySQLLive.Server.allCases)
+    func copiesTables(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await MySQLLive.withScratchDatabase("transfer_copy_from", on: server) { source, from in
             _ = try await LiveTransferFixture.make(in: from, session: source)
-            try await MySQLLive.withScratchDatabase("transfer_copy_into", on: .mysql80) { target, into in
+            try await MySQLLive.withScratchDatabase("transfer_copy_into", on: server) { target, into in
                 let refs = ["orders", "customers", "legacy"].map { RelationalObjectRef(database: from, schema: "", name: $0) }
                 let report = try await RelationalTableCopy(sources: refs, targetDatabase: into, targetSchema: "").run(from: source, to: target)
                 #expect(report.issues.isEmpty && report.failed == 0 && report.documents == 8, "\(report.issues)")
@@ -319,11 +344,13 @@ struct LiveMySQLTransferTests {
         }
     }
 
-    @Test("A table reached through two sessions gives the same identity and another table a different one: catches a copy onto its own source through another connection")
-    func identities() async throws {
-        try await MySQLLive.withScratchDatabase("transfer_identity", on: .mysql80) { session, database in
+    @Test("A table reached through two sessions gives the same identity and another table a different one: catches a copy onto its own source through another connection",
+          arguments: MySQLLive.Server.allCases)
+    func identities(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await MySQLLive.withScratchDatabase("transfer_identity", on: server) { session, database in
             try await LiveMySQLTransfer.run(["CREATE TABLE a (id INT PRIMARY KEY)", "CREATE TABLE b (id INT PRIMARY KEY)"], in: database, session: session)
-            let other = try await MySQLLive.session(for: .mysql80, database: database)
+            let other = try await MySQLLive.session(for: server, database: database)
             let a = RelationalObjectRef(database: database, schema: "", name: "a")
             let first = try await session.query(MySQLTransferTypes.identitySQL(for: a, server: session.server), in: database).rows
             let second = try await other.query(MySQLTransferTypes.identitySQL(for: a, server: other.server), in: database).rows
@@ -332,57 +359,25 @@ struct LiveMySQLTransferTests {
             #expect(first.count == 1 && first.first?.contains(nil) == false && first == second && first != b)
         }
     }
-}
 
-/// MySQL’s transfers against MySQL 8.4, set up like Aurora MySQL 8.4 (TLS required, local_infile off): the bulk load
-/// falls back to INSERTs, a table copy goes through them, and a dump restores exactly.
-@Suite("Live: MySQL transfer 8.4", .enabled(if: MySQLLive.is84Available), .timeLimit(.minutes(5)))
-struct LiveMySQLTransfer84Tests {
-    @Test("With local_infile off the bulk load writes INSERTs and loads every value; asking for LOAD DATA alone says why it can’t: catches a load refused by Aurora MySQL 8.4’s default")
-    func localFilesOff() async throws {
-        try await MySQLLive.withScratchDatabase("transfer_load84", on: .mysql84) { session, database in
-            _ = try await session.execute(LiveMySQLTransferTests.loadTable, in: database)
+    @Test("With local_infile off the bulk load writes INSERTs and loads every value; asking for LOAD DATA alone says why it can’t: catches a load refused by a fresh install’s default (and Aurora MySQL 8.4’s)",
+          arguments: MySQLLive.Server.allCases)
+    func localFilesOff(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server), try await !Self.takesLocalFiles(server) else { return }
+        try await MySQLLive.withScratchDatabase("transfer_load_off", on: server) { session, database in
+            _ = try await session.execute(Self.loadTable, in: database)
             let table = RelationalObjectRef(database: database, schema: "", name: "loaded")
             let connection = try await session.openConnection(database: database)
             let result = try await MySQLBulkLoader(dialect: MySQLDialect(server: session.server))
-                .run(MySQLTransferTest.stream(LiveMySQLTransferTests.loadRows), into: table, columns: LiveMySQLTransferTests.loadColumns, on: connection)
+                .run(MySQLTransferTest.stream(Self.loadRows), into: table, columns: Self.loadColumns, on: connection)
             #expect(result.rows == 3 && result.method == .inserts)
-            await #expect(throws: TransferError(MySQLLoadFacts.localFilesOffSentence)) {
+            await #expect(throws: TransferError(MySQLLoadFacts.localFilesOffSentence(server: session.server))) {
                 _ = try await MySQLBulkLoader(dialect: MySQLDialect(server: session.server), options: MySQLBulkLoader.Options(method: .loadData))
-                    .run(MySQLTransferTest.stream(LiveMySQLTransferTests.loadRows), into: table, columns: LiveMySQLTransferTests.loadColumns, on: connection)
+                    .run(MySQLTransferTest.stream(Self.loadRows), into: table, columns: Self.loadColumns, on: connection)
             }
             await connection.close()
-            let rows = try await LiveMySQLTransfer.query(LiveMySQLTransferTests.readBack, in: database, session: session)
-            #expect(rows.count == 3 && rows[0][1] == LiveMySQLTransferTests.loadRows[0][1] && rows[0][2] == "0x00FF0A5C" && rows[0][0] == "0" && rows[1][2] == "0x")
-        }
-    }
-
-    @Test("A dump of a database on 8.4 restores into another with the same rows, definitions and computed values: catches what 8.4 writes differently")
-    func dumpRestoresExactly() async throws {
-        try await LiveTransferFixture.roundTrip(on: .mysql84, shared: true)
-    }
-
-    @Test("The repository’s sample restores on 8.4 through Run SQL File, and its dump restores into another database exactly: catches what 8.4 refuses in a real script")
-    func sample() async throws {
-        try await LiveTransferFixture.sample(on: .mysql84)
-    }
-
-    @Test("A table exported as CSV, JSON and INSERT statements reads back exactly on 8.4, through INSERTs: catches an import that needs LOAD DATA")
-    func exportImport() async throws {
-        try await LiveTransferFixture.exportImport(on: .mysql84)
-    }
-
-    @Test("Tables copy on 8.4 through INSERT statements, with their rows and foreign keys: catches a copy that needs LOAD DATA")
-    func copiesTables() async throws {
-        try await MySQLLive.withScratchDatabase("transfer_copy84_from", on: .mysql84) { source, from in
-            _ = try await LiveTransferFixture.make(in: from, session: source)
-            try await MySQLLive.withScratchDatabase("transfer_copy84_into", on: .mysql84) { target, into in
-                let refs = ["orders", "customers", "legacy"].map { RelationalObjectRef(database: from, schema: "", name: $0) }
-                let report = try await RelationalTableCopy(sources: refs, targetDatabase: into, targetSchema: "").run(from: source, to: target)
-                #expect(report.issues.isEmpty && report.failed == 0 && report.documents == 8, "\(report.issues)")
-                #expect(try await LiveMySQLTransfer.rows(of: into, session: target) == LiveMySQLTransfer.rows(of: from, session: source))
-                #expect(try await LiveMySQLTransfer.tableDefinitions(of: into, session: target) == LiveMySQLTransfer.tableDefinitions(of: from, session: source))
-            }
+            let rows = try await LiveMySQLTransfer.query(Self.readBack, in: database, session: session)
+            #expect(rows.count == 3 && rows[0][1] == Self.loadRows[0][1] && rows[0][2] == "0x00FF0A5C" && rows[0][0] == "0" && rows[1][2] == "0x")
         }
     }
 }

@@ -3,8 +3,8 @@ import Observation
 import PuggleDBKit
 import SwiftUI
 
-/// The Table Maintenance sheet (Table ▸ Analyze Table…, Optimize Table…, Check Table…, Checksum Table…): the tables,
-/// the operation and its options (keeping ANALYZE and OPTIMIZE out of the binary log, a table's histograms made or
+/// The Table Maintenance sheet (Table ▸ Analyze Table…, Optimize Table…, Check Table…, Checksum Table…): the connection
+/// it runs on and the tables, the operation and its options (keeping ANALYZE and OPTIMIZE out of the binary log, a table's histograms made or
 /// dropped for the columns chosen, how thoroughly CHECK looks, whether CHECKSUM reads every row), the exact statement
 /// with Copy SQL, and Run; then what the server said for each table. ANALYZE and OPTIMIZE change things, so a
 /// production connection asks first (OPTIMIZE by typing its name, as it rebuilds every table); they're refused on
@@ -53,6 +53,9 @@ final class MySQLMaintenanceState {
     private(set) var columns: [String]?
     private(set) var columnsProblem: String?
     private(set) var isRunning = false
+    /// Stop was clicked: the server is stopping the statement.
+    private(set) var isStopping = false
+    @ObservationIgnored private var running: Task<[MySQLMaintenanceMessage], any Error>?
     private(set) var results: [MySQLMaintenanceMessage]?
     private(set) var problem: String?
     @ObservationIgnored var onDone: (() -> Void)?
@@ -163,20 +166,39 @@ final class MySQLMaintenanceState {
             ?? connection.workspace?.hostWindow?.windowController as? RelationalWindowController {
             let risk: RelationalChangeRisk = self.operation == .optimize ? .bulk : .edit
             let message = connection.isProduction ? "“\(connection.name)” is a production connection: \(title.lowercased()) runs there as soon as you go ahead."
-                : "OPTIMIZE TABLE rebuilds every table it names."
+                : "OPTIMIZE TABLE rebuilds every table it names on “\(connection.name)”."
             guard await controller.confirm(risk, on: connection, title: "\(title)?", message: message, action: actionTitle) else { return }
         }
         isRunning = true
         problem = nil
-        defer { isRunning = false }
+        let local = local && offersLocal
+        let running = Task { try await MySQLTableMaintenance.run(operation, tables: tables, local: local, session: session) }
+        self.running = running
+        defer {
+            isRunning = false
+            isStopping = false
+            self.running = nil
+        }
         do {
-            results = try await MySQLTableMaintenance.run(operation, tables: tables, local: local && offersLocal, session: session)
+            results = try await running.value
             onDone?()
         } catch {
-            if error is CancellationError { return }
-            if connection.noteFailure(error) { return }
-            problem = MySQLServerText.message(error)
+            if isStopping, error is CancellationError {
+                problem = RelationalChange.Failure.stopped(at: nil, of: 1, applied: nil, rolledBack: false)
+                return
+            }
+            if Task.isCancelled { return }
+            // Nothing says whether the server finished: the sheet says that rather than go quiet.
+            problem = connection.noteFailure(error) || error is CancellationError
+                ? "The connection was lost while the statement ran, so PuggleDB doesn’t know whether the server finished it." : MySQLServerText.message(error)
         }
+    }
+
+    /// Stop: the server is asked to stop the statement.
+    func stop() {
+        guard isRunning, !isStopping else { return }
+        isStopping = true
+        running?.cancel()
     }
 
     func present(over window: NSWindow?) {
@@ -212,8 +234,20 @@ struct MySQLMaintenanceSheet: View {
                     .disabled(state.isRunning)
                     .accessibilityLabel("Operation")
                 }
-                Text(state.tables.map { "\($0.database).\($0.name)" }.joined(separator: ", "))
-                    .font(.code(11.5)).foregroundStyle(Theme.textSecondary).lineLimit(3).textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        ColorDot(color: Theme.connectionColor(state.connection.color), size: 8)
+                        Text(state.connection.name).font(.db(12)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                        if state.connection.isProduction {
+                            RelationalBadge(text: "Production", color: Theme.danger, symbol: "exclamationmark.shield.fill")
+                                .help("A production server: changes are confirmed before they’re made")
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("On the connection \(state.connection.name)" + (state.connection.isProduction ? ", a production connection" : ""))
+                    Text(state.tables.map { "\($0.database).\($0.name)" }.joined(separator: ", "))
+                        .font(.code(11.5)).foregroundStyle(Theme.textSecondary).lineLimit(3).textSelection(.enabled)
+                }
                 Group {
                     switch state.operation {
                     case .analyze:
@@ -257,9 +291,8 @@ struct MySQLMaintenanceSheet: View {
             HStack {
                 Spacer()
                 if state.isRunning { ProgressView().controlSize(.small) }
-                Button(state.results == nil ? "Cancel" : "Close") { state.close() }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(state.isRunning)
+                RelationalStopOrCancel(isRunning: state.isRunning, isStopping: state.isStopping, title: state.results == nil ? "Cancel" : "Close",
+                                       stop: { state.stop() }, cancel: { state.close() })
                 Button(state.results == nil ? state.actionTitle : "\(state.actionTitle) Again") { Task { await state.run() } }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!state.canRun)

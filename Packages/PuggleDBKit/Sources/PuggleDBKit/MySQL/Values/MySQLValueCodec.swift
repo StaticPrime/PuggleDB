@@ -11,8 +11,10 @@ import Foundation
 /// - DOUBLE as MySQL writes it, in the shortest text that reads back as the same value: fixed notation from 10⁻¹⁵ up
 ///   to 10¹⁵ (`0.1`, `0.30000000000000004`, `100000000000000`, `0.000000000000001`), and `1e15`, `1e-16`,
 ///   `1.2345678901234568e17` beyond; negative zero is `-0`. FLOAT(M,D) and DOUBLE(M,D) show D decimals.
-/// - FLOAT the same way. The server writes FLOAT with six significant digits in text-protocol rows (`1234570` for
-///   1234567, `3.14159`), so those rows carry that; binary-protocol rows carry every digit (`1234567`, `3.1415927`).
+/// - FLOAT the same way, in the shortest text MySQL itself reads back as the same FLOAT. Binary-protocol rows carry every
+///   digit (`1234567`, `3.1415927`); the server writes FLOAT with six significant digits in text-protocol rows (`1234570`
+///   for 1234567, `3.14159`), so those rows carry that, and PuggleDB reads rows people see or export through the binary
+///   protocol when they hold FLOATs (`RelationalExecuteOptions.exactNumbers`).
 /// - BIT(n) as n binary digits (`00000101`);
 /// - DATE `2024-05-08`; DATETIME(p) and TIMESTAMP(p) `2024-05-08 12:35:29.123` with p fractional digits; TIME(p)
 ///   with hours past 24 and a sign (`-838:59:59`, `100:00:00`, `-00:00:00.50`); zero dates as MySQL writes them
@@ -151,7 +153,7 @@ enum MySQLValueDecoder {
         case .float:
             guard bytes.count == 4 else { throw MySQLValueError.length(bytes.count, of: "a float", expected: "4") }
             let value = Float(bitPattern: UInt32(bytes[0]) | UInt32(bytes[1]) << 8 | UInt32(bytes[2]) << 16 | UInt32(bytes[3]) << 24)
-            let text = column.decimals < 31 ? MySQLNumberText.fixed(Double(value), decimals: Int(column.decimals)) : MySQLNumberText.text(value)
+            let text = column.decimals < 31 ? MySQLNumberText.fixed(Double(value), decimals: Int(column.decimals)) : MySQLNumberText.floatText(value)
             return (MySQLNumberText.zeroFilled(text, column: column), false)
         case .double:
             guard bytes.count == 8 else { throw MySQLValueError.length(bytes.count, of: "a double", expected: "8") }

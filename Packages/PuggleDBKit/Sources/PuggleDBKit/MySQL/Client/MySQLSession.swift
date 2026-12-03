@@ -25,9 +25,24 @@ public protocol MySQLSession: RelationalSession {
     /// connections opening (a paused serverless instance waking up for a console’s), and the signs of a failover. Nil
     /// stops them. The handler is called on any thread.
     func setEventHandler(_ handler: (@Sendable (MySQLSessionEvent) -> Void)?)
+
+    /// Signs the session’s later connections in with a new password, once its account has it on the server; what’s open goes
+    /// on. A session that signs in with IAM tokens, or with what AWS Secrets Manager holds, goes on doing that.
+    func usePassword(_ password: String)
+
+    /// The server’s IDs (`MySQLConnection.connectionID`) of the connections the session has open: its pools’, lent or
+    /// idle, and those of their own opened for a console, an import or a restore. The process list marks them as
+    /// PuggleDB’s.
+    var openConnectionIDs: Set<UInt32> { get async }
 }
 
 extension MySQLSession {
+    /// Sessions without a server (test doubles) have none.
+    public var openConnectionIDs: Set<UInt32> { get async { [] } }
+
+    /// Sessions without a server (test doubles) sign in to none.
+    public func usePassword(_ password: String) {}
+
     /// Sessions that have no events to tell (test doubles) ignore the handler.
     public func setEventHandler(_ handler: (@Sendable (MySQLSessionEvent) -> Void)?) {}
 }
@@ -176,6 +191,9 @@ public struct MySQLServerInfo: Hashable, Sendable, Codable {
     public var localInfile: Bool
     /// `@@performance_schema`: the Performance Schema is collecting.
     public var performanceSchema: Bool
+    /// Amazon RDS for MySQL, as the name of the host connected to says (`MySQLAmazonRDS.isHost`): its global settings change in
+    /// the instance’s DB parameter group. False for Amazon Aurora.
+    public var isAmazonRDS: Bool
 
     /// A server’s facts; `version` defaults to what `versionString` says.
     public init(versionString: String = "", version: MySQLVersion? = nil, flavor: MySQLFlavor = .mysql, connectionID: UInt32 = 0,
@@ -183,7 +201,7 @@ public struct MySQLServerInfo: Hashable, Sendable, Codable {
                 defaultAuthPlugin: String = "caching_sha2_password", hostName: String = "", sqlMode: String = "", lowerCaseTableNames: Int = 0,
                 timeZone: String = "SYSTEM", systemTimeZone: String = "UTC", currentUser: String = "", tlsVersion: String? = nil,
                 tlsCipher: String? = nil, readOnly: Bool = false, superReadOnly: Bool = false, innoDBReadOnly: Bool = false,
-                requiresSecureTransport: Bool = false, localInfile: Bool = false, performanceSchema: Bool = true) {
+                requiresSecureTransport: Bool = false, localInfile: Bool = false, performanceSchema: Bool = true, isAmazonRDS: Bool = false) {
         self.versionString = versionString
         self.version = version ?? MySQLVersion(versionString) ?? MySQLVersion(major: 0)
         self.flavor = flavor
@@ -206,6 +224,7 @@ public struct MySQLServerInfo: Hashable, Sendable, Codable {
         self.requiresSecureTransport = requiresSecureTransport
         self.localInfile = localInfile
         self.performanceSchema = performanceSchema
+        self.isAmazonRDS = isAmazonRDS
     }
 
     // MARK: Flavor
@@ -365,8 +384,7 @@ public struct MySQLSessionOptions: Hashable, Sendable, Codable {
     /// A string literal: quotes doubled, and backslashes too when the session reads them as escapes (under
     /// `NO_BACKSLASH_ESCAPES` a doubled backslash would be two).
     private static func literal(_ text: String, backslashEscapes: Bool) -> String {
-        let escaped = backslashEscapes ? text.replacingOccurrences(of: "\\", with: "\\\\") : text
-        return "'" + escaped.replacingOccurrences(of: "'", with: "''") + "'"
+        MySQLQuoting.string(text, backslashEscapes: backslashEscapes)
     }
 
     private enum CodingKeys: String, CodingKey {

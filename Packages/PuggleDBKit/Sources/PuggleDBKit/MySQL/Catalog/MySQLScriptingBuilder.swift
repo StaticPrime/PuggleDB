@@ -144,7 +144,12 @@ enum MySQLScriptingBuilder {
             parts.append(dropScript(subject, ifExists: true, server: server))
             var createOptions = options
             createOptions.checkExistence = false
-            parts += try await createScripts(subject, options: createOptions, server: server, reader: reader, session: session)
+            if case .trigger(let database, let name, let table) = subject {
+                let statement = try await placedTrigger(name, on: table, in: database, reader: reader, session: session)
+                parts.append(createText(statement, subject: subject, options: createOptions, server: server))
+            } else {
+                parts += try await createScripts(subject, options: createOptions, server: server, reader: reader, session: session)
+            }
         case .alter, .createOrAlter:
             let statement = try await reader.createStatement(for: subject.target, session: session)
             let text = options.includeOwner ? statement.text : statement.withoutDefiner
@@ -185,6 +190,22 @@ enum MySQLScriptingBuilder {
             }
         }
         return scripts
+    }
+
+    /// A trigger’s statement with its place among the table’s triggers of its timing and event (FOLLOWS the one before it, or
+    /// PRECEDES the one after it), which `SHOW CREATE TRIGGER` leaves out: made again without it, it would fire last.
+    static func placedTrigger(_ name: String, on table: RelationalObjectRef?, in database: String, reader: MySQLCatalogReader,
+                              session: any RelationalSession) async throws -> MySQLCreateStatement {
+        var statement = try await reader.createStatement(for: .trigger(table ?? RelationalObjectRef(database: database, schema: "", name: ""), name), session: session)
+        let triggers = try await reader.triggers(in: database, session: session)
+        guard let trigger = triggers.first(where: { $0.name.utf8.elementsEqual(name.utf8) }) else { return statement }
+        let beside = triggers.filter { $0.table.utf8.elementsEqual(trigger.table.utf8) && $0.timing == trigger.timing && $0.event == trigger.event }
+            .sorted { $0.order < $1.order }
+        guard beside.count > 1, let place = beside.firstIndex(where: { $0.name.utf8.elementsEqual(name.utf8) }),
+              let text = MySQLStoredProgramText.trigger(statement.text, sqlMode: statement.sqlMode ?? trigger.sqlMode) else { return statement }
+        let clause = place > 0 ? " FOLLOWS " + Text.quote(beside[place - 1].name) : " PRECEDES " + Text.quote(beside[1].name)
+        statement.text = text.header + clause + " " + text.body
+        return statement
     }
 
     /// A CREATE statement as the options want it: its DEFINER kept only with `includeOwner`, IF NOT EXISTS (or OR
@@ -243,7 +264,7 @@ enum MySQLScriptingBuilder {
         case .function(let database, let name):
             let routine = RelationalRoutine(database: database, schema: "", name: name, routineID: "FUNCTION", kind: .function)
             let info = try await reader.routineInfo(routine, session: session)
-            let arguments = info.parameters.map { templateParameter($0.name ?? "value", type: $0.type) }.joined(separator: ", ")
+            let arguments = templateParameters(info.parameters.map { ($0.name ?? "value", $0.type) }).joined(separator: ", ")
             return "SELECT \(Text.quote(name))(\(arguments));"
         default:
             throw MySQLCatalogError("Only tables, views and functions take SELECT scripts.")
@@ -255,14 +276,14 @@ enum MySQLScriptingBuilder {
     static func dmlScript(_ kind: RelationalScriptKind, table: RelationalObjectRef, columns: [(column: RelationalColumnInfo, facts: MySQLColumnFacts)]) -> String {
         let writable = columns.filter { $0.facts.generation == nil && !$0.facts.isAutoIncrement }
         let name = Text.quote(table.name)
+        let names = writable.map { Text.quote($0.column.name) }
+        let values = templateParameters(writable.map { ($0.column.name, $0.column.type.name) })
         switch kind {
         case .insert:
             guard !writable.isEmpty else { return "INSERT INTO \(name) () VALUES ();" }
-            let names = writable.map { Text.quote($0.column.name) }
-            let values = writable.map { templateParameter($0.column.name, type: $0.column.type.name) }
             return "INSERT INTO \(name) (\n  " + names.joined(separator: ",\n  ") + "\n)\nVALUES (\n  " + values.joined(separator: ",\n  ") + "\n);"
         case .update:
-            let assignments = writable.map { Text.quote($0.column.name) + " = " + templateParameter($0.column.name, type: $0.column.type.name) }
+            let assignments = zip(names, values).map { $0 + " = " + $1 }
             return "UPDATE \(name)\nSET\n  " + assignments.joined(separator: ",\n  ") + "\nWHERE " + searchConditions + ";"
         default:
             return "DELETE FROM \(name)\nWHERE " + searchConditions + ";"
@@ -277,19 +298,20 @@ enum MySQLScriptingBuilder {
         var lines: [String] = []
         var arguments: [String] = []
         var outputs: [String] = []
-        for parameter in info.parameters {
-            let name = parameter.name ?? "p\(parameter.position)"
+        let names = info.parameters.map { $0.name ?? "p\($0.position)" }
+        let templates = templateParameters(zip(names, info.parameters).map { ($0, $1.type) })
+        for ((parameter, name), template) in zip(zip(info.parameters, names), templates) {
             let variable = "@" + variableName(name)
             switch parameter.mode {
             case "OUT"?:
                 arguments.append(variable)
                 outputs.append(variable + " AS " + Text.quote(name))
             case "INOUT"?:
-                lines.append("SET \(variable) = " + templateParameter(name, type: parameter.type) + ";")
+                lines.append("SET \(variable) = " + template + ";")
                 arguments.append(variable)
                 outputs.append(variable + " AS " + Text.quote(name))
             default:
-                arguments.append(templateParameter(name, type: parameter.type))
+                arguments.append(template)
             }
         }
         lines.append("CALL \(Text.quote(info.routine.name))(" + arguments.joined(separator: ", ") + ");")
@@ -297,18 +319,64 @@ enum MySQLScriptingBuilder {
         return lines.joined(separator: "\n")
     }
 
-    /// A user variable’s name for a parameter: letters, digits, underscores and dollar signs kept, anything else an
-    /// underscore.
+    /// A user variable’s name for a parameter: ASCII letters, digits, underscores and dollar signs, and anything outside
+    /// ASCII (which the server takes for letters), kept; anything else an underscore.
     static func variableName(_ name: String) -> String {
-        String(name.map { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "$" ? $0 : "_" })
+        var scalars = String.UnicodeScalarView()
+        for scalar in name.unicodeScalars { scalars.append(scalar == "$" || scalar.value >= 0x80 || isLabelScalar(scalar) ? scalar : "_") }
+        return String(scalars)
     }
 
-    /// `<name, type, default>`, the template parameter Specify Values fills in (commas and `>` in the name made spaces,
-    /// a type’s size dropped when it holds a comma).
+    /// `<name, type, default>`, the template parameter Specify Values fills in: its name with letters, digits, `_`, `-` and
+    /// `.` only, which are all Specify Values looks for (anything else a space, so no quote, comment or semicolon of a name
+    /// is a script’s), and its type without a size or labels that hold anything but digits.
     static func templateParameter(_ name: String, type: String, defaultValue: String = "") -> String {
-        let cleanName = name.replacingOccurrences(of: ",", with: " ").replacingOccurrences(of: ">", with: " ")
-        let cleanType = type.contains(",") ? String(type.prefix { $0 != "(" }) : type
-        return "<\(cleanName), \(cleanType.replacingOccurrences(of: ">", with: " ")),\(defaultValue.isEmpty ? "" : " " + defaultValue)>"
+        templateParameter(label: templateLabel(name), type: type, defaultValue: defaultValue)
+    }
+
+    /// The template parameters of several values, each with a name of its own.
+    static func templateParameters(_ values: [(name: String, type: String)]) -> [String] {
+        var used: Set<String> = []
+        return values.map { value in
+            let label = templateLabel(value.name)
+            var unique = label
+            var number = 2
+            while !used.insert(unique.lowercased()).inserted {
+                unique = label + " \(number)"
+                number += 1
+            }
+            return templateParameter(label: unique, type: value.type)
+        }
+    }
+
+    private static func templateParameter(label: String, type: String, defaultValue: String = "") -> String {
+        var cleanType = type.unicodeScalars[...]
+        if !cleanType.allSatisfy({ $0 == " " || $0 == "(" || $0 == ")" || isLabelScalar($0) }) { cleanType = cleanType.prefix { $0 != "(" && $0 != "," && $0 != ">" } }
+        return "<\(label), \(String(cleanType)),\(defaultValue.isEmpty ? "" : " " + defaultValue)>"
+    }
+
+    /// A name as a template parameter’s.
+    private static func templateLabel(_ name: String) -> String {
+        var label = String.UnicodeScalarView()
+        for scalar in name.unicodeScalars {
+            let isKept = scalar == "." || isLabelScalar(scalar) || isLetter(scalar) || (scalar == "-" && label.last != "-")
+            label.append(isKept ? scalar : " ")
+        }
+        let cleaned = String(label).trimmingCharacters(in: .whitespaces)
+        return cleaned.unicodeScalars.contains(where: isLetter) ? cleaned : ("value " + cleaned).trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Whether a scalar is an ASCII letter or digit, or an underscore.
+    private static func isLabelScalar(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == "_" || ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar) || ("0"..."9").contains(scalar)
+    }
+
+    /// Whether a scalar is a letter in any script, on its own (a mark joined to one isn’t).
+    private static func isLetter(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter: true
+        default: false
+        }
     }
 }
 
@@ -320,25 +388,21 @@ enum MySQLScriptingAccounts {
     /// `SHOW CREATE USER`’s statement with a password’s hash replaced by a template parameter for Specify Values:
     /// `IDENTIFIED WITH 'caching_sha2_password' BY '<password, text,>'`.
     static func withoutPasswordHash(_ statement: String) -> String {
-        guard let identified = statement.range(of: "IDENTIFIED WITH ", options: .caseInsensitive) else { return statement }
+        // Past the account, whose name may hold any words.
+        guard let identified = MySQLCreateStatement.range(of: "IDENTIFIED WITH ", outsideQuotesIn: statement) else { return statement }
+        let scalars = statement.unicodeScalars
         var index = identified.upperBound
-        guard index < statement.endIndex, statement[index] == "'" || statement[index] == "`" else { return statement }
+        guard index < scalars.endIndex, scalars[index] == "'" || scalars[index] == "`" else { return statement }
         let pluginEnd = MySQLCreateStatement.skipQuoted(statement, from: index)
-        let plugin = statement[statement.index(after: index)..<statement.index(before: pluginEnd)].lowercased()
-        guard passwordPlugins.contains(plugin) else { return statement }
+        guard passwordPlugins.contains(MySQLQuoting.unquoted(String(scalars[index..<pluginEnd])).lowercased()) else { return statement }
         index = pluginEnd
-        let rest = statement[index...]
-        guard rest.uppercased().hasPrefix(" AS ") else { return statement }
-        var valueStart = statement.index(index, offsetBy: 4)
-        while valueStart < statement.endIndex, statement[valueStart].isWhitespace { valueStart = statement.index(after: valueStart) }
-        guard valueStart < statement.endIndex else { return statement }
-        let valueEnd: String.Index
-        if statement[valueStart] == "'" {
-            valueEnd = MySQLCreateStatement.skipQuoted(statement, from: valueStart)
-        } else {
-            valueEnd = statement[valueStart...].firstIndex(where: \.isWhitespace) ?? statement.endIndex
-        }
-        return String(statement[..<index]) + " BY '<password, text,>'" + String(statement[valueEnd...])
+        guard String(scalars[index...]).uppercased().hasPrefix(" AS ") else { return statement }
+        var valueStart = scalars.index(index, offsetBy: 4)
+        while valueStart < scalars.endIndex, scalars[valueStart] == " " { valueStart = scalars.index(after: valueStart) }
+        guard valueStart < scalars.endIndex else { return statement }
+        let valueEnd = scalars[valueStart] == "'" ? MySQLCreateStatement.skipQuoted(statement, from: valueStart)
+            : scalars[valueStart...].firstIndex(of: " ") ?? scalars.endIndex
+        return String(scalars[..<index]) + " BY '<password, text,>'" + String(scalars[valueEnd...])
     }
 
     /// `CREATE USER IF NOT EXISTS …` (or `CREATE ROLE IF NOT EXISTS …`).

@@ -39,6 +39,8 @@ struct TSQLCompleter {
     private let catalog: RelationalCompletionCatalog
     /// The server’s major version, to leave out functions it doesn’t have; nil when not connected or in the cloud.
     private let majorVersion: Int?
+    /// What ends the quoted name the cursor may be in: `"`, or `]`.
+    private let closing: Unicode.Scalar
 
     init(script: String, cursor: Int, catalog: RelationalCompletionCatalog, majorVersion: Int?) {
         source = TSQLSource(script)
@@ -47,6 +49,8 @@ struct TSQLCompleter {
         self.cursor = min(max(cursor, 0), source.units.count)
         self.catalog = catalog
         self.majorVersion = majorVersion
+        let position = self.cursor
+        closing = source.tokens.last { $0.range.location < position }?.kind == .quoted ? "\"" : "]"
     }
 
     // MARK: Completing
@@ -58,7 +62,7 @@ struct TSQLCompleter {
         var partial = ""
         var inBrackets = false
         if let token = source.tokens.last(where: { $0.range.location < cursor }), cursor < token.end || (cursor == token.end && token.isUnterminated)
-            || (cursor == token.end && token.kind == .comment && source.text(of: token).hasPrefix("--")) {
+            || (cursor == token.end && token.kind == .comment && source.text(of: token).unicodeScalars.first == "-") {
             switch token.kind {
             case .comment, .string, .nationalString, .number, .binary, .directive:
                 return empty
@@ -727,9 +731,10 @@ struct TSQLCompleter {
         schema.isEmpty || (catalog.defaultSchemas.isEmpty ? ["dbo"] : catalog.defaultSchemas).contains { $0.caseInsensitiveCompare(schema) == .orderedSame }
     }
 
-    /// A name as it’s inserted: bracketed when it must be, except after an open `[`.
+    /// A name as it’s inserted: bracketed when it must be; after an open `[` or `"`, without its own, any `]` or `"` in it
+    /// doubled so that it can’t end the name.
     private func quoted(_ name: String, inBrackets: Bool) -> String {
-        inBrackets ? name : TSQLText.quoteIdentifier(name)
+        inBrackets ? ScalarText.doubling(closing, in: name) : TSQLText.quoteIdentifier(name)
     }
 
     /// The candidates that start with the partial word (ignoring brackets and case): those matching its case first, then

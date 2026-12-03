@@ -40,7 +40,7 @@ enum PGTableQuerySQL {
         func append(_ keyword: String, _ text: String) {
             sql += (endsInComment ? "\n" : " ") + keyword + " " + text
             let source = PGSource(text)
-            endsInComment = source.tokens.last.map { $0.kind == .comment && source.text(of: $0).hasPrefix("--") } ?? false
+            endsInComment = source.tokens.last.map(source.isLineComment) ?? false
         }
         let condition = text(query.whereClause, dropping: ["where"])
         if !condition.isEmpty { append("WHERE", condition) }
@@ -75,15 +75,17 @@ enum PGTableQuerySQL {
         var open: [PGToken] = []
         for token in source.tokens {
             if token.isUnterminated {
-                let opening = source.text(of: token).prefix { $0 != "'" && $0 != "\"" }
+                let units = source.units[token.range.location..<token.end]
+                // Up to the quote, whatever the mark after it.
+                let opening = units.prefix { $0 != 0x27 && $0 != 0x22 }.count + 1
                 switch token.kind {
                 case .string:
-                    problems.append(("This string isn't closed: it needs a ' at its end.", NSRange(location: token.range.location, length: opening.utf16.count + 1)))
+                    problems.append(("This string isn't closed: it needs a ' at its end.", NSRange(location: token.range.location, length: opening)))
                 case .quotedIdentifier:
-                    problems.append(("This quoted name isn't closed: it needs a \" at its end.", NSRange(location: token.range.location, length: opening.utf16.count + 1)))
+                    problems.append(("This quoted name isn't closed: it needs a \" at its end.", NSRange(location: token.range.location, length: opening)))
                 case .dollarString:
-                    let tag = source.text(of: token).dropFirst().prefix { $0 != "$" }
-                    problems.append(("This dollar-quoted string isn't closed: it needs $\(tag)$ at its end.", NSRange(location: token.range.location, length: tag.utf16.count + 2)))
+                    let tag = NSRange(location: token.range.location, length: units.dropFirst().prefix { $0 != 0x24 }.count + 2)
+                    problems.append(("This dollar-quoted string isn't closed: it needs \(source.text(tag)) at its end.", tag))
                 case .comment:
                     problems.append(("This comment isn't closed: it needs */ at its end.", NSRange(location: token.range.location, length: 2)))
                 default:

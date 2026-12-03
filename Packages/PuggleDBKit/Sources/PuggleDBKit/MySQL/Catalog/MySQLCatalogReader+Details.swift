@@ -68,7 +68,7 @@ extension MySQLCatalogReader {
             for position in indexes.indices { indexes[position].index.size = byName[indexes[position].index.name] ?? nil }
         }
         if let reads = try? await connection.query(MySQLCatalogSQL.indexReads(ref)).mySQLCatalogRows {
-            let byName = Dictionary(reads.compactMap { row in row.optional("index_name").map { ($0, row.int64("reads")) } }, uniquingKeysWith: { first, _ in first })
+            let byName = Dictionary(reads.compactMap { row in row.optional("index_name").map { ($0, row.int64("read_count")) } }, uniquingKeysWith: { first, _ in first })
             for position in indexes.indices { indexes[position].index.scans = byName[indexes[position].index.name] ?? nil }
         }
 
@@ -157,12 +157,12 @@ extension MySQLCatalogReader {
             }
             token = ""
         }
-        for character in text {
-            if character == "\"" { inQuote.toggle() }
-            if character == " " && !inQuote {
+        for scalar in text.unicodeScalars {
+            if scalar == "\"" { inQuote.toggle() }
+            if scalar == " " && !inQuote {
                 flush()
             } else {
-                token.append(character)
+                token.unicodeScalars.append(scalar)
             }
         }
         flush()

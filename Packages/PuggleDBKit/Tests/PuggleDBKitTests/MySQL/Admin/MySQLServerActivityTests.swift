@@ -87,7 +87,65 @@ struct MySQLServerActivityTests {
         #expect(waiting.isWaitingForLock && waiting.rowsLocked == 2 && waiting.program == "PuggleDB" && waiting.threadID == 48)
         #expect(waiting.transactionStarted == Self.start && waiting.database == "shop" && waiting.state == "updating")
         #expect(MySQLServerActivity.killRefusal(for: waiting) == nil)
-        #expect(processes[2].isOwnConnection && MySQLServerActivity.killRefusal(for: processes[2]) == "Connection 9 is PuggleDB’s own, which reads this list.")
+        #expect(processes[2].isOwnConnection && MySQLServerActivity.killRefusal(for: processes[2])
+            == "Connection 9 is one of PuggleDB’s own, which this window’s tabs and consoles use. Stop what a console runs in the console itself.")
+    }
+
+    @Test("Every connection the session has open is marked as PuggleDB’s own and can’t be stopped, whichever of them read the list: catches a mark that moves with the pooled connection, and a Kill offered on a console’s")
+    func ownConnections() async throws {
+        let readByNine = MySQLServerAdminTest.rows(Self.processColumns, ["7", "8", "9", "4294967303"].map { id in
+            [id, "admin", "10.0.1.5:5123\(id.suffix(1))", nil, "Sleep", "3", nil, nil, nil, nil, "PuggleDB", nil, nil, nil, nil, id == "9" ? "1" : "0"]
+        })
+        let session = MySQLServerAdminTestSession(openConnectionIDs: [7, 9]) { _, _ in readByNine }
+        let list = try await MySQLServerActivity.processes(session: session)
+        // 4294967303 is 7 past 32 bits: another connection’s.
+        #expect(list.filter(\.isOwnConnection).map(\.id) == [7, 9])
+        #expect(list.filter { MySQLServerActivity.killRefusal(for: $0) == nil }.map(\.id) == [8, 4_294_967_303])
+        // Behind a proxy that numbers connections its own way, only the one that read the list is known.
+        let proxied = MySQLServerAdminTestSession(openConnectionIDs: [8, 107]) { _, _ in readByNine }
+        #expect(try await MySQLServerActivity.processes(session: proxied).filter(\.isOwnConnection).map(\.id) == [9])
+    }
+
+    @Test("An ordinary account’s process list falls back to what it may read (its own connections, without threads or transactions) and says what’s missing; its details leave out what it can’t read: catches the raw “SELECT command denied” such an account got in Processes")
+    func processListForOrdinaryAccounts() async throws {
+        let denied: [RelationalEvent] = [.message(MySQLServerAdminTest.error("SELECT command denied to user 'app'@'%' for table 'threads'", number: 1142,
+                                                                           sqlState: "42000"))]
+        let noProcess: [RelationalEvent] = [.message(MySQLServerAdminTest.error("Access denied; you need (at least one of) the PROCESS privilege(s) for this operation",
+                                                                              number: 1227, sqlState: "42000"))]
+        let session = MySQLServerAdminTestSession { sql, _ in
+            if sql.contains("performance_schema.threads") || sql.contains("session_connect_attrs") || sql.contains("performance_schema.processlist") { return denied }
+            if sql.contains("INNODB_TRX") { return noProcess }
+            if sql.contains("information_schema.PROCESSLIST") {
+                return MySQLServerAdminTest.rows(Self.processColumns, [["9", "app", "10.0.1.5:51235", nil, "Query", "0", "executing", "SELECT …", nil, nil, nil, nil,
+                                                                        nil, nil, nil, "1"]])
+            }
+            return denied
+        }
+        let (processes, limitation) = try await MySQLServerActivity.processList(session: session)
+        #expect(processes.map(\.id) == [9] && processes[0].threadID == nil && processes[0].transactionState == nil && processes[0].isOwnConnection)
+        #expect(limitation == "This account sees only its own connections, without their transactions, threads or programs: PROCESS shows every connection and its transaction, and SELECT on performance_schema their threads and programs.")
+        #expect(session.sentSQL.count == 5 && session.sentSQL.last?.contains("FROM information_schema.PROCESSLIST p") == true)
+        #expect(!MySQLServerActivity.processesQuery(server: MySQLServerAdminTest.mysql80, details: false).contains("performance_schema.threads"))
+        #expect(!MySQLServerActivity.processesQuery(server: MySQLServerAdminTest.mysql80, details: false, transactions: false).contains("INNODB_TRX"))
+        let details = try await MySQLServerActivity.details(of: 9, session: session)
+        #expect(details.transaction == nil && details.threadID == nil && details.connectAttributes.isEmpty)
+        #expect(details.limitations == ["Reading the connection’s transaction needs the PROCESS privilege, which this account doesn’t have.",
+                                        "Reading the connection’s thread, attributes, statements and locks needs SELECT on performance_schema, which this account doesn’t have."])
+    }
+
+    @Test("An account with SELECT on performance_schema but without PROCESS keeps its connections’ threads and programs, and is told that PROCESS shows the rest: catches advice to get SELECT on performance_schema, which it has")
+    func processListWithoutProcess() async throws {
+        let session = MySQLServerAdminTestSession { sql, _ in
+            if sql.contains("INNODB_TRX") {
+                return MySQLServerAdminTest.refused("Access denied; you need (at least one of) the PROCESS privilege(s) for this operation", number: 1227, sqlState: "42000")
+            }
+            return MySQLServerAdminTest.rows(Self.processColumns, [["9", "app", "10.0.1.5:51235", nil, "Query", "0", "executing", "SELECT …", "49", "SSL/TLS", "PuggleDB",
+                                                                    nil, nil, nil, nil, "1"]])
+        }
+        let (processes, limitation) = try await MySQLServerActivity.processList(session: session)
+        #expect(processes.map(\.threadID) == [49] && processes[0].program == "PuggleDB")
+        #expect(limitation == "This account sees only its own connections, without their transactions: PROCESS shows every connection and its transaction.")
+        #expect(session.sentSQL.last?.contains("performance_schema.threads") == true && session.sentSQL.last?.contains("INNODB_TRX") == false)
     }
 
     @Test("A connection’s details read its attributes, statements, transaction and locks by its thread: catches statements read for the wrong thread")
@@ -131,6 +189,15 @@ struct MySQLServerActivityTests {
         #expect(aurora.statements == ["CALL mysql.rds_kill(42)"] && aurora.notes.contains { $0.contains("mysql.rds_kill") })
         #expect(MySQLServerActivity.killQuery(42, server: MySQLServerAdminTest.aurora84).statements == ["CALL mysql.rds_kill_query(42)"])
         #expect(aurora.privilegeAdvice?.contains("CONNECTION_ADMIN") == true)
+    }
+
+    @Test("A sleeping connection can be closed but has no statement to stop: catches Kill Query offered where there’s nothing to stop")
+    func sleepingConnections() {
+        let sleeping = MySQLProcess(id: 7, user: "app", host: "h:1", command: "Sleep")
+        #expect(MySQLServerActivity.killRefusal(for: sleeping) == nil && MySQLServerActivity.killQueryRefusal(for: sleeping) == "Connection 7 isn’t running a statement.")
+        #expect(MySQLServerActivity.killQueryRefusal(for: MySQLProcess(id: 7, user: "app", host: "h:1", command: "Query")) == nil)
+        let own = MySQLProcess(id: 8, user: "app", host: "h:1", command: "Query", isOwnConnection: true)
+        #expect(MySQLServerActivity.killQueryRefusal(for: own) == MySQLServerActivity.killRefusal(for: own))
     }
 
     @Test("Stopping refuses PuggleDB’s own connection, and says when the connection has gone or isn’t this account’s to stop: catches “Unknown thread id” shown raw")

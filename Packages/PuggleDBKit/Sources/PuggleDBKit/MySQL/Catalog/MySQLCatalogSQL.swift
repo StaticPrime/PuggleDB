@@ -172,7 +172,7 @@ enum MySQLCatalogSQL {
     /// How often each index was read since the server’s statistics were reset (the Performance Schema).
     static func indexReads(_ ref: RelationalObjectRef) -> String {
         """
-        SELECT INDEX_NAME AS index_name, COUNT_READ AS reads FROM performance_schema.table_io_waits_summary_by_index_usage
+        SELECT INDEX_NAME AS index_name, COUNT_READ AS read_count FROM performance_schema.table_io_waits_summary_by_index_usage
         WHERE OBJECT_SCHEMA = \(Text.literal(ref.database)) AND OBJECT_NAME = \(Text.literal(ref.name)) AND INDEX_NAME IS NOT NULL
         """
     }

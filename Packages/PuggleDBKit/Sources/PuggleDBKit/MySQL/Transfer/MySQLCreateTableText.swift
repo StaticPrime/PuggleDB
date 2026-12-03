@@ -31,7 +31,7 @@ struct MySQLCreateTable: Hashable, Sendable {
 
     /// Reads `SHOW CREATE TABLE`’s text; nil for text that isn’t laid out that way.
     init?(_ text: String) {
-        let all = text.components(separatedBy: "\n")
+        let all = Self.lines(of: text)
         guard let header = all.first?.trimmingCharacters(in: .whitespaces), header.uppercased().hasPrefix("CREATE TABLE"), header.hasSuffix("("),
               let close = all.indices.dropFirst().first(where: { all[$0].hasPrefix(")") }) else { return nil }
         lines = all[1..<close].compactMap { raw in
@@ -40,6 +40,21 @@ struct MySQLCreateTable: Hashable, Sendable {
             return text.isEmpty ? nil : Line(text: text, kind: Self.kind(of: text))
         }
         options = all[close...].joined(separator: "\n").dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The text’s lines; a line break inside a quoted name stays in it.
+    private static func lines(of text: String) -> [String] {
+        let tokens = MySQLTransferTokens(text)
+        var lines: [String] = []
+        var start = 0
+        for token in tokens.tokens where token.kind == .space {
+            for index in token.start..<token.end where tokens.bytes[index] == UInt8(ascii: "\n") {
+                lines.append(String(decoding: tokens.bytes[start..<index], as: UTF8.self))
+                start = index + 1
+            }
+        }
+        lines.append(String(decoding: tokens.bytes[start...], as: UTF8.self))
+        return lines
     }
 
     private static func kind(of line: String) -> Kind {
@@ -69,8 +84,16 @@ struct MySQLCreateTable: Hashable, Sendable {
 
     /// A backtick-quoted name without its backticks, doubled ones made single.
     static func unquote(_ quoted: String) -> String {
-        guard quoted.hasPrefix("`"), quoted.hasSuffix("`"), quoted.count >= 2 else { return quoted }
-        return String(quoted.dropFirst().dropLast()).replacingOccurrences(of: "``", with: "`")
+        guard quoted.utf8.count >= 2, quoted.utf8.first == UInt8(ascii: "`"), quoted.utf8.last == UInt8(ascii: "`") else { return quoted }
+        return MySQLQuoting.unquoted(quoted)
+    }
+
+    /// A constraint’s line with the constraint named `name`.
+    private static func renaming(_ line: String, to name: String) -> String {
+        let tokens = MySQLTransferTokens(line)
+        guard tokens.significant.count > 1 else { return line }
+        let old = tokens.significant[1]
+        return String(decoding: tokens.bytes[..<old.start], as: UTF8.self) + MySQLTransferSQL.quote(name) + String(decoding: tokens.bytes[old.end...], as: UTF8.self)
     }
 
     /// The foreign keys, in order.
@@ -100,8 +123,7 @@ struct MySQLCreateTable: Hashable, Sendable {
             case .index(let first):
                 return keepsIndexes || (numbered != nil && first == numbered) ? line.text : nil
             case .check(let name) where !name.isEmpty && source != target.name:
-                let renamed = RelationalTransferNames.renamed(name, from: source, to: target.name, maxLength: maxNameLength)
-                return line.text.replacingOccurrences(of: "CONSTRAINT " + MySQLTransferSQL.quote(name), with: "CONSTRAINT " + MySQLTransferSQL.quote(renamed))
+                return Self.renaming(line.text, to: RelationalTransferNames.renamed(name, from: source, to: target.name, maxLength: maxNameLength))
             default:
                 return line.text
             }

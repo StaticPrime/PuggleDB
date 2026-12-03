@@ -100,6 +100,15 @@ enum MySQLTransferTypes {
         }
     }
 
+    /// One row that two connections reaching one server (or one Aurora cluster, through any of its instances) give alike and
+    /// two servers don’t: the cluster’s writer on Aurora, else the server’s UUID, host and port (a server made from a
+    /// copy of another’s disk has its UUID too). Any account may read it.
+    static func serverIdentitySQL(_ server: MySQLServerInfo?) -> String {
+        server?.isAurora == true
+            ? "SELECT SERVER_ID FROM information_schema.REPLICA_HOST_STATUS WHERE SESSION_ID = 'MASTER_SESSION_ID' LIMIT 1"
+            : "SELECT @@server_uuid, @@hostname, @@port"
+    }
+
     /// One row that two connections reaching one table give alike and two tables never do: the cluster’s writer on
     /// Aurora (every instance of a cluster names the same one, and a clone names its own), else the server’s UUID,
     /// with InnoDB’s ID for the table and when it was made. No row (or a NULL) when the table isn’t there, isn’t

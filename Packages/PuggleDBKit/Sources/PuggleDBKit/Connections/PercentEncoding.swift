@@ -31,7 +31,7 @@ enum PercentEncoding {
 
     /// Nil when a `%` isn't followed by two hex digits or the result isn't UTF-8.
     static func decode(_ text: Substring) -> String? {
-        guard text.contains("%") else { return String(text) }
+        guard text.utf8.contains(UInt8(ascii: "%")) else { return String(text) }
         var bytes: [UInt8] = []
         var utf8 = text.utf8[...]
         while let byte = utf8.popFirst() {

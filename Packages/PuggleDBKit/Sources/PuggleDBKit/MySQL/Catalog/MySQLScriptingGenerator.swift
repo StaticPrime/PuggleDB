@@ -4,15 +4,25 @@ import Foundation
 /// each database’s objects in the order MySQL can make them: tables by their foreign keys (with `FOREIGN_KEY_CHECKS`
 /// off around them when the keys form a cycle, or when rows follow), then their rows, functions (views may call them),
 /// views in the order they use each other, procedures, indexes and constraints scripted on their own, triggers (after
-/// the rows, so loading doesn’t fire them) and events. Routines, triggers and events run with the `sql_mode` they were
-/// made under, so the script sets it before each one that needs another and puts the session’s back at the end; bodies
-/// that hold semicolons come between DELIMITER lines. An object that can’t be scripted (dropped meanwhile, or a
-/// definition the account may not see) becomes a comment, and the rest goes on.
+/// the rows, so loading doesn’t fire them, and in the order they fire, which is the order they’re made in) and events. Routines, triggers and events run with the `sql_mode` they were
+/// made under, so the script sets it before the first and before each one that needs another, whatever the mode of the
+/// session it’s run in, and puts that back at the end; bodies that hold semicolons come between DELIMITER lines. Definitions
+/// and rows are read with settings of the script’s own (`MySQLScriptReading`), so names are in backticks and TIMESTAMPs in
+/// UTC whatever the session’s `sql_mode` and time zone: the script sets `time_zone` around the tables whose rows or defaults
+/// hold TIMESTAMPs, and before each event, whose schedule is in its own. An object that can’t be scripted (dropped meanwhile,
+/// or a definition the account may not see) becomes a comment, and the rest goes on.
 ///
 /// The script is handed over a piece at a time: rows go out as they’re read, so a script with millions of rows never
 /// sits in memory whole.
 enum MySQLScriptingGenerator {
     typealias Text = MySQLCatalogText
+
+    /// The `sql_mode` rows are loaded in, and the tables and views that read otherwise (or not at all) in other modes are
+    /// made in: backslashes escape, `"` quotes strings, zero dates and an AUTO_INCREMENT 0 are kept as they are.
+    static let neutralMode = "NO_AUTO_VALUE_ON_ZERO"
+
+    /// The time zone definitions and rows are read in, and TIMESTAMPs written for.
+    static let utc = "+00:00"
 
     /// The whole script, as one text.
     static func generate(_ targets: [RelationalDefinitionTarget], options: RelationalScriptOptions, server: MySQLServerInfo?, session: any RelationalSession,
@@ -25,7 +35,21 @@ enum MySQLScriptingGenerator {
     /// The script handed to `write` a piece at a time; the pieces joined are what `generate` returns.
     static func generate(_ targets: [RelationalDefinitionTarget], options: RelationalScriptOptions, server: MySQLServerInfo?, session: any RelationalSession,
                          progress: @escaping @Sendable (TransferProgress) -> Void, write: @escaping @Sendable (String) async throws -> Void) async throws {
-        let subjects = unique(targets.compactMap { MySQLScriptSubject($0, defaultDatabase: session.defaultDatabase) })
+        let reading = MySQLScriptReading(session)
+        do {
+            try await generate(targets, options: options, server: server, session: session, reading: reading, progress: progress, write: write)
+        } catch {
+            await reading.close()
+            throw error
+        }
+        await reading.close()
+    }
+
+    /// The script, its definitions and rows read through `reading`.
+    private static func generate(_ targets: [RelationalDefinitionTarget], options: RelationalScriptOptions, server: MySQLServerInfo?,
+                                 session: any RelationalSession, reading: MySQLScriptReading, progress: @escaping @Sendable (TransferProgress) -> Void,
+                                 write: @escaping @Sendable (String) async throws -> Void) async throws {
+        let subjects = Text.unique(targets.compactMap { MySQLScriptSubject($0, defaultDatabase: session.defaultDatabase) })
         guard !subjects.isEmpty else { return }
         let reader = MySQLCatalogReader(server: server)
         let out = MySQLScriptOutput(write)
@@ -35,7 +59,7 @@ enum MySQLScriptingGenerator {
         let expected = (wantsSchema ? subjects.count : 0) + (wantsData ? tableCount : 0)
         let counter = MySQLScriptProgress(expected: expected, report: progress)
 
-        var mode = MySQLScriptModes(sessionMode: server?.sqlMode)
+        var settings = MySQLScriptSettings()
         let groups = group(subjects)
         let usesDatabases = options.includeUse || groups.filter { $0.database != nil }.count > 1
 
@@ -43,7 +67,7 @@ enum MySQLScriptingGenerator {
         if let serverGroup = groups.first(where: { $0.database == nil }), wantsSchema {
             for subject in serverGroup.subjects {
                 try Task.checkCancellation()
-                try await out.write(await scriptOrComment(subject, options: options, server: server, reader: reader, session: session, mode: &mode))
+                try await out.write(await scriptOrComment(subject, options: options, server: server, reader: reader, session: session, reading: reading, settings: &settings))
                 counter.done(subject.displayName)
             }
         }
@@ -60,7 +84,7 @@ enum MySQLScriptingGenerator {
             if wantsSchema {
                 for subject in order.tables {
                     try Task.checkCancellation()
-                    try await out.write(await scriptOrComment(subject, options: options, server: server, reader: reader, session: session, mode: &mode))
+                    try await out.write(await scriptOrComment(subject, options: options, server: server, reader: reader, session: session, reading: reading, settings: &settings))
                     counter.done(subject.displayName)
                 }
             }
@@ -68,9 +92,11 @@ enum MySQLScriptingGenerator {
                 for subject in order.tables {
                     guard case .table(let ref) = subject else { continue }
                     try Task.checkCancellation()
-                    if let restore = mode.set("NO_AUTO_VALUE_ON_ZERO") { try await out.write(restore) }
                     do {
-                        try await MySQLScriptingData.write(ref, rowsPerInsert: options.rowsPerInsert, server: server, reader: reader, session: session) {
+                        let columns = try await reader.columnsWithFacts(of: ref, session: session)
+                        let sets = [settings.set(.sqlMode, neutralMode), columns.contains { $0.facts.dataType == "timestamp" } ? settings.set(.timeZone, utc) : nil]
+                        try await out.write(sets.compactMap { $0 }.joined(separator: "\n"))
+                        try await MySQLScriptingData.write(ref, columns: columns, rowsPerInsert: options.rowsPerInsert, server: server, session: reading) {
                             try await out.write($0)
                         }
                     } catch let error as MySQLCatalogError {
@@ -80,21 +106,16 @@ enum MySQLScriptingGenerator {
                 }
             }
             if turnsOffForeignKeys { try await out.write("SET FOREIGN_KEY_CHECKS = @puggledb_foreign_key_checks;") }
+            if let restore = settings.restore(.timeZone) { try await out.write(restore) }
             if wantsSchema {
                 for subject in order.rest {
                     try Task.checkCancellation()
-                    try await out.write(await scriptOrComment(subject, options: options, server: server, reader: reader, session: session, mode: &mode))
+                    try await out.write(await scriptOrComment(subject, options: options, server: server, reader: reader, session: session, reading: reading, settings: &settings))
                     counter.done(subject.displayName)
                 }
             }
         }
-        if let restore = mode.restore() { try await out.write(restore) }
-    }
-
-    /// The subjects without repeats, in the order first given.
-    static func unique(_ subjects: [MySQLScriptSubject]) -> [MySQLScriptSubject] {
-        var seen: Set<MySQLScriptSubject> = []
-        return subjects.filter { seen.insert($0).inserted }
+        try await out.write([settings.restore(.sqlMode), settings.restore(.timeZone)].compactMap { $0 }.joined(separator: "\n"))
     }
 
     /// Subjects grouped by database: the server’s (accounts and databases, nil) first, then databases in the order they
@@ -112,9 +133,9 @@ enum MySQLScriptingGenerator {
         return groups.sorted { ($0.database == nil ? 0 : 1) < ($1.database == nil ? 0 : 1) }
     }
 
-    /// One object’s CREATE, after the `SET sql_mode` it needs; a comment saying why when it can’t be scripted.
+    /// One object’s CREATE, after the settings it needs; a comment saying why when it can’t be scripted.
     static func scriptOrComment(_ subject: MySQLScriptSubject, options: RelationalScriptOptions, server: MySQLServerInfo?, reader: MySQLCatalogReader,
-                                session: any RelationalSession, mode: inout MySQLScriptModes) async throws -> String {
+                                session: any RelationalSession, reading: MySQLScriptReading, settings: inout MySQLScriptSettings) async throws -> String {
         var scriptOptions = options
         scriptOptions.includeTriggers = false
         scriptOptions.includeUse = false
@@ -123,9 +144,12 @@ enum MySQLScriptingGenerator {
                 return try await MySQLScriptingBuilder.createScripts(subject, options: scriptOptions, server: server, reader: reader, session: session)
                     .joined(separator: "\n")
             }
-            let statement = try await reader.createStatement(for: subject.target, session: session)
+            let statement = try await reader.createStatement(for: subject.target, session: reading)
             var lines: [String] = []
-            if subject.keepsSQLMode, let objectMode = statement.sqlMode, let set = mode.set(objectMode) { lines.append(set) }
+            let mode = subject.keepsSQLMode ? statement.sqlMode : statement.dependsOnSQLMode ? neutralMode : nil
+            if let mode, let set = settings.set(.sqlMode, mode) { lines.append(set) }
+            let zone = isEvent(subject) ? statement.timeZone : statement.hasTimestampDefault ? utc : nil
+            if let zone, let set = settings.set(.timeZone, zone) { lines.append(set) }
             // With checkExistence a CREATE runs only when the object isn’t there: IF NOT EXISTS (OR REPLACE for a view), or
             // a guarded DROP first where the server takes neither (routines and triggers before 8.0.29). Indexes and
             // constraints, which MySQL can’t guard, are written as they are.
@@ -150,6 +174,11 @@ enum MySQLScriptingGenerator {
         if case .view = subject { true } else { false }
     }
 
+    /// Whether a subject is an event, whose schedule is in a time zone of its own.
+    static func isEvent(_ subject: MySQLScriptSubject) -> Bool {
+        if case .event = subject { true } else { false }
+    }
+
     /// Whether a subject is part of a table (an index or constraint), which MySQL can’t guard with IF NOT EXISTS.
     static func isPart(_ subject: MySQLScriptSubject) -> Bool {
         switch subject {
@@ -160,7 +189,7 @@ enum MySQLScriptingGenerator {
 
     /// The order the targets would be scripted in, database by database, with notes on what the order can’t honor.
     static func order(_ targets: [RelationalDefinitionTarget], session: any RelationalSession) async throws -> (targets: [RelationalDefinitionTarget], notes: [String]) {
-        let subjects = unique(targets.compactMap { MySQLScriptSubject($0, defaultDatabase: session.defaultDatabase) })
+        let subjects = Text.unique(targets.compactMap { MySQLScriptSubject($0, defaultDatabase: session.defaultDatabase) })
         var ordered: [RelationalDefinitionTarget] = []
         var notes: [String] = []
         for group in group(subjects) {
@@ -182,13 +211,14 @@ enum MySQLScriptingGenerator {
 struct MySQLScriptingOrder {
     /// Tables, each after the tables it points at (as far as cycles allow).
     var tables: [MySQLScriptSubject]
-    /// Functions, views in the order they use each other, procedures, indexes and constraints, triggers, events.
+    /// Functions, views in the order they use each other, procedures, indexes and constraints, triggers in the order they
+    /// fire, events.
     var rest: [MySQLScriptSubject]
     /// The tables’ foreign keys form a cycle, so the script turns foreign key checks off while it makes them.
     var hasCycle: Bool
     var notes: [String]
 
-    /// Orders a database’s subjects, reading the foreign keys and view usage they need (two or three queries).
+    /// Orders a database’s subjects, reading the foreign keys, view usage and trigger order they need (up to three queries).
     static func make(_ subjects: [MySQLScriptSubject], database: String, session: any RelationalSession) async throws -> MySQLScriptingOrder {
         var tables: [RelationalObjectRef] = []
         var views: [RelationalObjectRef] = []
@@ -240,6 +270,17 @@ struct MySQLScriptingOrder {
             orderedViews = sorted
             if cycle { notes.append("Some views use each other in a circle, which MySQL doesn’t allow; they’re in name order.") }
         }
+        // Triggers of one timing and event fire in the order they’re made.
+        if triggers.count > 1 {
+            let rows = try await session.query(MySQLCatalogSQL.triggers(in: database), in: database).mySQLCatalogRows
+            let order = rows.compactMap { $0.optional("name") }
+            func rank(_ subject: MySQLScriptSubject) -> Int {
+                guard case .trigger(_, let name, _) = subject else { return order.count }
+                return order.firstIndex { $0.utf8.elementsEqual(name.utf8) } ?? order.count
+            }
+            let ranked = triggers.enumerated().map { (rank: rank($1), given: $0, subject: $1) }
+            triggers = ranked.sorted { ($0.rank, $0.given) < ($1.rank, $1.given) }.map(\.subject)
+        }
         let rest = databases + functions + orderedViews.map { MySQLScriptSubject.view($0) } + procedures + parts + triggers + events
         return MySQLScriptingOrder(tables: orderedTables.map { .table($0) }, rest: rest, hasCycle: hasCycle, notes: notes)
     }
@@ -269,34 +310,93 @@ struct MySQLScriptingOrder {
 
 // MARK: Writing
 
-/// The `sql_mode` a script has set, so it’s set only when an object needs another, and put back at the end.
-struct MySQLScriptModes {
-    /// The mode the session had when the script began; nil when unknown.
-    let sessionMode: String?
-    private var current: String?
-    private var saved = false
+/// The session settings a script has set, so each is set only when an object needs another value, and put back after. What
+/// the session a script is run in has isn’t known, so a setting’s first value is always set.
+struct MySQLScriptSettings {
+    /// A session variable a script sets.
+    enum Setting: String { case sqlMode = "sql_mode", timeZone = "time_zone" }
 
-    init(sessionMode: String?) {
-        self.sessionMode = sessionMode
-        current = sessionMode
+    private var current: [Setting: String] = [:]
+
+    /// The statements that set `setting` to `value`, saving the session’s own first; nil when it’s set already.
+    mutating func set(_ setting: Setting, _ value: String) -> String? {
+        guard value != current[setting] else { return nil }
+        let name = setting.rawValue
+        let saving = current[setting] == nil ? "SET @puggledb_\(name) = @@SESSION.\(name);\n" : ""
+        current[setting] = value
+        return saving + "SET SESSION \(name) = " + MySQLCatalogText.literal(value) + ";"
     }
 
-    /// The statements that set `mode`, saving the session’s first; nil when it’s set already.
-    mutating func set(_ mode: String) -> String? {
-        guard mode != current else { return nil }
-        var statement = ""
-        if !saved {
-            statement = "SET @puggledb_sql_mode = @@SESSION.sql_mode;\n"
-            saved = true
+    /// The statement that puts the session’s own value back; nil when the script hasn’t changed it (since).
+    mutating func restore(_ setting: Setting) -> String? {
+        current.removeValue(forKey: setting).map { _ in "SET SESSION \(setting.rawValue) = @puggledb_\(setting.rawValue);" }
+    }
+}
+
+/// The session a script’s definitions and rows are read through: a connection of its own, to one database at a time, whose
+/// settings aren’t the session’s. Names come in backticks, whatever `sql_mode` says, and TIMESTAMPs in UTC, whatever the time
+/// zone. Everything else is the session’s.
+final class MySQLScriptReading: RelationalSession, @unchecked Sendable {
+    // Unchecked: `current` is only touched under `lock`.
+    private let base: any RelationalSession
+    private let lock = NSLock()
+    private var current: (database: String, connection: any RelationalConnection)?
+
+    /// What its connections are set up with.
+    static let setup = "SET SESSION sql_mode = '', time_zone = '\(MySQLScriptingGenerator.utc)', sql_quote_show_create = 1"
+
+    init(_ base: any RelationalSession) {
+        self.base = base
+    }
+
+    var kind: DatabaseKind { base.kind }
+    var dialect: any RelationalDialect { base.dialect }
+    var serverDescription: String { base.serverDescription }
+    var serverVersion: String { base.serverVersion }
+    var user: String { base.user }
+    var isReadOnly: Bool { base.isReadOnly }
+    var defaultDatabase: String { base.defaultDatabase }
+
+    func databases() async throws -> [RelationalDatabase] { try await base.databases() }
+
+    /// Its connection for `body`, which the next call to the same database gets too. After an error it’s closed, so the next
+    /// call opens another.
+    func withConnection<T: Sendable>(to database: String, _ body: @Sendable (any RelationalConnection) async throws -> T) async throws -> T {
+        let connection = try await connection(to: database)
+        do {
+            return try await body(connection)
+        } catch {
+            await close()
+            throw error
         }
-        current = mode
-        return statement + "SET SESSION sql_mode = " + MySQLCatalogText.literal(mode) + ";"
     }
 
-    /// The statement that puts the session’s mode back; nil when the script never changed it.
-    func restore() -> String? {
-        saved ? "SET SESSION sql_mode = @puggledb_sql_mode;" : nil
+    private func connection(to database: String) async throws -> any RelationalConnection {
+        if let current = lock.withLock({ current }), current.database == database { return current.connection }
+        await close()
+        let connection = try await base.openConnection(to: database)
+        do {
+            _ = try await connection.execute(Self.setup)
+        } catch {
+            await connection.close()
+            throw error
+        }
+        lock.withLock { current = (database, connection) }
+        return connection
     }
+
+    func openConnection(to database: String) async throws -> any RelationalConnection { try await base.openConnection(to: database) }
+
+    /// Closes the connection it has open.
+    func close() async {
+        let open = lock.withLock { () -> (any RelationalConnection)? in
+            defer { current = nil }
+            return current?.connection
+        }
+        await open?.close()
+    }
+
+    func disconnect() async { await close() }
 }
 
 /// Hands a script over a piece at a time: each piece trimmed, a blank line between pieces, empty ones left out.

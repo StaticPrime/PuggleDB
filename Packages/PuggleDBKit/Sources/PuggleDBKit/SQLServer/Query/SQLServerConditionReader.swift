@@ -210,10 +210,10 @@ struct SQLServerConditionReader {
     /// or ends with, and so is `CONCAT(N'%', x, N'%')` and its halves.
     private func like(_ column: String, negated: Bool, _ range: Range<Int>) -> RelationalCondition? {
         var patternRange = range
-        var escape: Character?
+        var escape: Unicode.Scalar?
         if let escapeWord = range.first(where: { list.isWord($0, "escape") && list.depth(from: range.lowerBound, to: $0) == 0 }) {
-            guard let written = value((escapeWord + 1)..<range.upperBound), !written.isExpression, written.text.count == 1 else { return nil }
-            escape = written.text.first
+            guard let written = value((escapeWord + 1)..<range.upperBound), !written.isExpression, written.text.unicodeScalars.count == 1 else { return nil }
+            escape = written.text.unicodeScalars.first
             patternRange = range.lowerBound..<escapeWord
         }
         if !negated, escape == nil, let shape = concatShape(patternRange) {
@@ -249,28 +249,28 @@ struct SQLServerConditionReader {
     /// The text a LIKE pattern matches when it’s that text with `%` before it, after it or both, and no other wildcard:
     /// `%50[%]%` contains "50%". Without an ESCAPE character, `[%]`, `[_]` and `[[]` are the characters; with one, the
     /// character it comes before is.
-    static func likeShape(_ pattern: String, escape: Character? = nil) -> (op: RelationalConditionOperator, value: String)? {
-        var characters: [(Character, isWildcard: Bool)] = []
-        var rest = Array(pattern)[...]
-        while let character = rest.popFirst() {
-            if let escape, character == escape {
+    static func likeShape(_ pattern: String, escape: Unicode.Scalar? = nil) -> (op: RelationalConditionOperator, value: String)? {
+        var scalars: [(Unicode.Scalar, isWildcard: Bool)] = []
+        var rest = Array(pattern.unicodeScalars)[...]
+        while let scalar = rest.popFirst() {
+            if let escape, scalar == escape {
                 guard let escaped = rest.popFirst() else { return nil }
-                characters.append((escaped, false))
-            } else if escape == nil, character == "[" {
+                scalars.append((escaped, false))
+            } else if escape == nil, scalar == "[" {
                 // `[%]`, `[_]` and `[[]` are the characters; any other bracket is a character class.
-                guard rest.count >= 2, let inner = rest.first, "%_[".contains(inner), rest.dropFirst().first == "]" else { return nil }
-                characters.append((inner, false))
+                guard rest.count >= 2, let inner = rest.first, inner == "%" || inner == "_" || inner == "[", rest.dropFirst().first == "]" else { return nil }
+                scalars.append((inner, false))
                 rest = rest.dropFirst(2)
             } else {
-                characters.append((character, character == "%" || character == "_"))
+                scalars.append((scalar, scalar == "%" || scalar == "_"))
             }
         }
-        guard characters.count >= 2 else { return nil }
-        let starts = characters.first.map { $0.0 == "%" && $0.isWildcard } ?? false
-        let ends = characters.last.map { $0.0 == "%" && $0.isWildcard } ?? false
-        let middle = characters.dropFirst(starts ? 1 : 0).dropLast(ends ? 1 : 0)
+        guard scalars.count >= 2 else { return nil }
+        let starts = scalars.first.map { $0.0 == "%" && $0.isWildcard } ?? false
+        let ends = scalars.last.map { $0.0 == "%" && $0.isWildcard } ?? false
+        let middle = scalars.dropFirst(starts ? 1 : 0).dropLast(ends ? 1 : 0)
         guard starts || ends, !middle.contains(where: \.isWildcard) else { return nil }
-        let text = String(middle.map(\.0))
+        let text = String(String.UnicodeScalarView(middle.map(\.0)))
         switch (starts, ends) {
         case (true, true): return (.contains, text)
         case (false, true): return text.isEmpty ? nil : (.startsWith, text)
@@ -312,19 +312,19 @@ struct SQLServerConditionReader {
     static func key(inJSONPath path: String) -> String? {
         var text = path.trimmingCharacters(in: .whitespaces)
         if text.lowercased().hasPrefix("lax ") { text = String(text.dropFirst(4)).trimmingCharacters(in: .whitespaces) }
-        guard text.hasPrefix("$.") else { return nil }
-        let rest = text.dropFirst(2)
-        if rest.hasPrefix("\"") {
-            var key = ""
-            var characters = Array(rest.dropFirst())[...]
-            while let character = characters.popFirst() {
-                if character == "\\" {
-                    guard let escaped = characters.popFirst() else { return nil }
+        guard text.unicodeScalars.starts(with: "$.".unicodeScalars) else { return nil }
+        var rest = text.unicodeScalars.dropFirst(2)
+        if rest.first == "\"" {
+            rest.removeFirst()
+            var key = String.UnicodeScalarView()
+            while let scalar = rest.popFirst() {
+                if scalar == "\\" {
+                    guard let escaped = rest.popFirst() else { return nil }
                     key.append(escaped)
-                } else if character == "\"" {
-                    return characters.isEmpty ? key : nil
+                } else if scalar == "\"" {
+                    return rest.isEmpty ? String(key) : nil
                 } else {
-                    key.append(character)
+                    key.append(scalar)
                 }
             }
             return nil
@@ -368,10 +368,10 @@ struct SQLServerConditionReader {
 
     /// A string literal’s text: `'…'` or `N'…'`, with `''` made `'`; nil for anything else.
     static func stringLiteral(_ text: String) -> String? {
-        var body = Substring(text)
-        if body.first == "N" || body.first == "n" { body = body.dropFirst() }
-        guard body.count >= 2, body.hasPrefix("'"), body.hasSuffix("'") else { return nil }
-        return body.dropFirst().dropLast().replacingOccurrences(of: "''", with: "'")
+        var body = text.unicodeScalars[...]
+        if body.first == "N" || body.first == "n" { body.removeFirst() }
+        guard body.count >= 2, body.first == "'", body.last == "'" else { return nil }
+        return ScalarText.undoubling("'", in: String(body.dropFirst().dropLast()))
     }
 
     // MARK: Helpers

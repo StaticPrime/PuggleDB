@@ -5,7 +5,7 @@ import Testing
 /// Encryption against real servers: a server that forces encryption with the test CA’s certificate (name checks,
 /// HostNameInCertificate, pinning, the profile’s CA), a strict-only server (TDS 8.0), and Optional encryption.
 @Suite("Live: SQL Server encryption", .enabled(if: SQLServerLive.isAvailable || SQLServerLive.isTLSAvailable || SQLServerLive.isStrictAvailable),
-       .timeLimit(.minutes(5)))
+       .oneAtATime, .timeLimit(.minutes(15)))
 struct LiveSQLServerEncryptionTests {
     private func connects(_ profile: SQLServerProfile) async throws -> SQLServerServerInfo {
         let session = try await SQLServerLive.connector().connect(profile, secrets: SQLServerLive.secrets)

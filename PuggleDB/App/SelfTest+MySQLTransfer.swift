@@ -12,31 +12,33 @@ extension SelfTest {
     /// and the commands waiting for a connection, in a MySQL window whose connections never connect.
     static func checkMySQLTransferOffline(app: AppModel, controller: MySQLWindowController) async {
         let choices = RelationalTransferChoices.choices(for: .auroraMySQL)
-        check("mysql transfer: Amazon Aurora MySQL connections get MySQL's transfer choices: its types, no schemas, its scripting's groups and its own import, restore and copy words",
-              choices.columnTypes.contains("datetime(6)") && choices.columnTypes.contains("json") && choices.defaultSchema.isEmpty && choices.serverDatabase.isEmpty
-                  && choices.generateScriptsSource is MySQLGenerateScriptsSource && choices.importSupport is MySQLImportSupport
+        let mySQLChoices = RelationalTransferChoices.choices(for: .mySQL)
+        check("mysql transfer: MySQL and Amazon Aurora MySQL connections get MySQL's transfer choices: its types, no schemas, its scripting's groups and its own import, restore and copy words",
+              mySQLChoices.columnTypes == choices.columnTypes && mySQLChoices.importSupport is MySQLTableImportSupport && choices.columnTypes.contains("datetime(6)") && choices.columnTypes.contains("json") && choices.defaultSchema.isEmpty && choices.serverDatabase.isEmpty
+                  && choices.generateScriptsSource is MySQLGenerateScriptsSource && choices.importSupport is MySQLTableImportSupport
                   && choices.scriptFileRunner is MySQLScriptFileRunner && choices.identityName == "AUTO_INCREMENT"
                   && choices.copyNote?.contains("triggers aren’t copied") == true && choices.transactionNote?.contains("commits") == true,
               choices.columnTypes.joined(separator: ", "))
 
-        let loads = MySQLImportSupport.methodNote(serverAllows: true, connectionAllows: true, isAurora: true)
-        let serverOff = MySQLImportSupport.methodNote(serverAllows: false, connectionAllows: true, isAurora: true)
-        let connectionOff = MySQLImportSupport.methodNote(serverAllows: true, connectionAllows: false, isAurora: true)
+        let loads = MySQLTableImportSupport.methodNote(serverAllows: true, connectionAllows: true, isManagedByAWS: true)
+        let serverOff = MySQLTableImportSupport.methodNote(serverAllows: false, connectionAllows: true, isManagedByAWS: true)
+        let connectionOff = MySQLTableImportSupport.methodNote(serverAllows: true, connectionAllows: false, isManagedByAWS: true)
+        let mySQLServerOff = MySQLTableImportSupport.methodNote(serverAllows: false, connectionAllows: true, isManagedByAWS: false)
         check("mysql transfer: Import says the bulk load uses LOAD DATA LOCAL INFILE when the server and the connection allow local files, else INSERTs and what to turn on",
               loads.contains("with LOAD DATA LOCAL INFILE") && serverOff.contains("multi-row INSERT") && serverOff.contains("instance’s DB parameter group")
                   && connectionOff.contains("“Let PuggleDB’s imports send local files”"), [loads, serverOff, connectionOff].joined(separator: " | "))
+        check("mysql transfer: …on MySQL, turning local_infile on is SET PERSIST, with no parameter group",
+              mySQLServerOff.contains("SET PERSIST local_infile = ON") && !mySQLServerOff.contains("parameter group") && !mySQLServerOff.contains("Aurora"),
+              mySQLServerOff)
 
-        let report = TransferReport(documents: 4)
-        let loaded = MySQLImportSupport.outcome(method: .bulkLoad, results: [MySQLBulkLoader.Result(rows: 3, method: .loadData), MySQLBulkLoader.Result(
-            rows: 1, method: .loadData, notes: [RelationalMessage(severity: .notice, number: 1265, message: "Data truncated for column 'price'")])], report: report)
-        let inserted = MySQLImportSupport.outcome(method: .bulkLoad, results: [MySQLBulkLoader.Result(rows: 4, method: .inserts)], report: report)
-        let unwritable = MySQLImportSupport.outcome(method: .bulkLoad, results: [], report: report)
-        check("mysql transfer: an import's report names the load method that ran and the server's notes",
-              loaded == ["4 rows went in with LOAD DATA LOCAL INFILE.", "The server noted: Data truncated for column 'price'."]
-                  && inserted.first?.hasPrefix("4 rows went in as multi-row INSERT statements") == true
-                  && unwritable.first?.contains("can’t write one of the table’s columns") == true
-                  && MySQLImportSupport.outcome(method: .bulkLoad, results: [], report: TransferReport()).isEmpty,
-              (loaded + inserted + unwritable).joined(separator: " | "))
+        var run = TaskRun(taskID: UUID(), started: Date(), finished: Date(), outcome: .succeeded, wasScheduled: false, documents: 4, issues: ["row 3: Duplicate entry"])
+        run.notes = MySQLLoadNotes.sentences([MySQLBulkLoader.ImportedRows(loaded: 4, inserted: 0, notes: [
+            RelationalMessage(severity: .notice, number: 1265, message: "Data truncated for column 'price'"),
+        ])])
+        let silent = TaskRun(taskID: UUID(), started: Date(), finished: Date(), outcome: .succeeded, wasScheduled: false, documents: 4)
+        check("mysql transfer: a task's run shows in Details… how its import's rows went in, what the server noted, and the refused rows, and has no Details… with nothing to say",
+              run.details == "4 rows went in with LOAD DATA LOCAL INFILE, which the server and the connection allow.\nThe server noted: Data truncated for column 'price'.\nrow 3: Duplicate entry"
+                  && silent.details == nil, run.details ?? "none")
 
         var dumpOptions = MySQLDatabaseDumpOptions(data: .none, dropsExisting: true, createsDatabase: true, includesTriggers: false, keepsDefiners: true,
                                                    rowsPerInsert: 500)
@@ -78,9 +80,12 @@ extension SelfTest {
 }
 
 /// The live checks: commands on the explorer's rows; an export to INSERTs and CSV; an import of the CSV into a new
-/// table (saying which load method ran) and of a file with a row the server refuses; MySQL's dump of a scratch database
-/// restored by Run SQL File into a new one, with its summary; a failing script's summary; a paste of tables into
-/// another database; Generate Scripts' MySQL groups; and a dump saved as a task and run.
+/// table (saying which load method ran and why), of a file with a row the server refuses, and of several files at once
+/// into tables that refer to one another; an import saved as a task, its run saying how its rows went in; files dropped
+/// on the explorer; MySQL's dump of a scratch database restored by Run SQL File into a new one, with its summary; a
+/// failing script's summary; a paste of tables into another database, and tables dragged from one connection to another
+/// of the same server and, with `-DBMySQLSecondPort <port>` (a second server, with the same account and password), of
+/// another server; Generate Scripts' MySQL groups; and a dump saved as a task and run.
 @MainActor
 private struct MySQLTransferLiveChecks {
     let app: AppModel
@@ -90,6 +95,7 @@ private struct MySQLTransferLiveChecks {
     private let database = "puggledb_t_transfer"
     private let restored = "puggledb_t_transfer_restored"
     private let copied = "puggledb_t_transfer_copy"
+    private let dragged = "puggledb_t_transfer_dragged"
 
     private func check(_ name: String, _ condition: Bool, _ detail: @autoclosure () -> String = "") {
         SelfTest.check("mysql transfer: " + name, condition, detail())
@@ -100,8 +106,8 @@ private struct MySQLTransferLiveChecks {
     }
 
     /// The first value a query gives, as text; nil when it fails.
-    private func value(_ sql: String, in database: String? = nil) async -> String? {
-        guard let session = connection.session, let result = try? await session.query(sql, in: database ?? self.database) else { return nil }
+    private func value(_ sql: String, in database: String? = nil, on other: RelationalOpenConnection? = nil) async -> String? {
+        guard let session = (other ?? connection).session, let result = try? await session.query(sql, in: database ?? self.database) else { return nil }
         return result.rows.first?.first ?? nil
     }
 
@@ -155,7 +161,7 @@ private struct MySQLTransferLiveChecks {
         defer { try? FileManager.default.removeItem(at: folder) }
         workspace.closeTabs { _ in true }
         await SelfTest.endTransferSheets(on: window)
-        for name in [database, restored, copied] { await drop(name) }
+        for name in [database, restored, copied, dragged] { await drop(name) }
         do {
             try await makeScratch()
         } catch {
@@ -171,9 +177,13 @@ private struct MySQLTransferLiveChecks {
         await checkCommands(window: window, pets: pets)
         let csv = await checkExport(window: window, folder: folder, pets: pets)
         await checkImport(window: window, csv: csv, folder: folder, localInfile: localInfile)
+        await checkImportTask(csv: csv, localInfile: localInfile)
+        await checkSeveralFiles(window: window, folder: folder, localInfile: localInfile)
+        await checkDroppedFiles(window: window, folder: folder)
         let dumpFile = await checkDump(window: window, folder: folder, pets: pets)
         await checkRunScript(window: window, dumpFile: dumpFile, folder: folder)
         await checkPaste(window: window, pets: pets, owners: owners)
+        await checkDraggedTables(window: window)
 
         if let scripts = RelationalGenerateScriptsSheet.show(connection: connection, database: database, chosen: [.object(pets, .table)], over: window) {
             _ = await SelfTest.waitFor(30) { !scripts.isLoading && !scripts.items.isEmpty }
@@ -182,6 +192,8 @@ private struct MySQLTransferLiveChecks {
                   && scripts.targets == [.object(pets, .table)], scripts.loadProblem ?? groups.sorted().joined(separator: ", "))
             await checkGenerateScriptsTask(scripts, folder: folder)
             await SelfTest.endTransferSheets(on: window)
+        } else {
+            check("Generate Scripts opens on the scratch database", false)
         }
 
         workspace.closeTabs { _ in true }
@@ -269,15 +281,22 @@ private struct MySQLTransferLiveChecks {
             let exported = await SelfTest.finishTransfer(csvExport.start(to: .file(csv)))
             check("a real table is exported to CSV", exported?.documents == 4 && FileManager.default.fileExists(atPath: csv.path))
             await SelfTest.endTransferSheets(on: window)
+        } else {
+            check("the Export sheet opens on a real table again", false)
         }
         return csv
     }
 
     // MARK: Import
 
+    /// How rows went in, as a report's note says it, for a bulk load (or for what Import offers where there's none).
+    private func loadNote(_ rows: String, localInfile: Bool) -> String {
+        localInfile ? "\(rows) went in with LOAD DATA LOCAL INFILE, which the server and the connection allow."
+            : "\(rows) went in as INSERT statements: the server’s local_infile is OFF, so it takes no LOAD DATA LOCAL INFILE. "
+                + (connection.isAurora ? "It’s turned on in the instance’s DB parameter group." : "An administrator can turn it on with SET PERSIST local_infile = ON.")
+    }
+
     private func checkImport(window: NSWindow, csv: URL, folder: URL, localInfile: Bool) async {
-        // A server without local files offers no bulk load (the dialect's capabilities), so the rows go in as INSERTs.
-        let method = localInfile ? "with LOAD DATA LOCAL INFILE" : "as INSERT statements"
         if let importing = RelationalImportSheet.show(connection: connection, database: database, schema: "", table: "puggledb_t_pets_csv", file: csv, over: window) {
             _ = await SelfTest.waitFor(20) { !importing.isReading && importing.columns.count == 7 && importing.tableNames.contains("puggledb_t_pets") }
             _ = await SelfTest.waitFor(10) { importing.bulkLoadNote != nil }
@@ -294,7 +313,7 @@ private struct MySQLTransferLiveChecks {
             let name = await value("SELECT name FROM puggledb_t_pets_csv WHERE id = 3")
             check("the CSV goes into a new table made from it, every value as it was", report?.documents == 4 && report?.failed == 0 && count == "4"
                   && name == "Pépé “the pug”, again", "\(report?.documents ?? -1) rows, \(count ?? "?") there, \(name ?? "?"), \(report?.issues.first?.message ?? "")")
-            check("…and its report says which load method ran", importing.outcomeNotes.first == "4 rows went in \(method).",
+            check("…and its report says which load method ran, and why", importing.outcomeNotes.first == loadNote("4 rows", localInfile: localInfile),
                   importing.outcomeNotes.joined(separator: " | "))
             await SelfTest.endTransferSheets(on: window)
         } else {
@@ -309,12 +328,174 @@ private struct MySQLTransferLiveChecks {
             let issue = report?.issues.first
             check("a row the server refuses is reported by its row with the server's words, and the rest go in, their method said",
                   report?.documents == 2 && report?.failed == 1 && issue?.location == "row 3" && issue?.message.contains("foreign key constraint fails") == true
-                      && failing.outcomeNotes.first == "2 rows went in \(method).",
+                      && failing.outcomeNotes.first == loadNote("2 rows", localInfile: localInfile) && report?.notes == failing.outcomeNotes,
                   "\(report?.documents ?? -1) in, \(issue.map { "\($0.location): \($0.message)" } ?? "no issue"); \(failing.outcomeNotes.joined(separator: " | "))")
             check("…in the report that opens over the window", await SelfTest.transferSheetTitle(on: window) == "Import bad pets.csv")
             await SelfTest.endTransferSheets(on: window)
+        } else {
+            check("the Import sheet opens on a file with a row the server refuses", false)
         }
         _ = try? await connection.session?.execute("DELETE FROM puggledb_t_pets WHERE id > 4", in: database)
+    }
+
+    /// Saves an import with the bulk load as a task and runs it: the run's details, and the report Operations keeps, say
+    /// how its rows went in and why.
+    private func checkImportTask(csv: URL, localInfile: Bool) async {
+        let name = "an import saved as a task says in its run's details, and in its report, how its rows went in and why"
+        guard let source = try? TaskLocation(url: csv, isFolder: false) else {
+            check(name, false, "no file")
+            return
+        }
+        let task = TaskDefinition(name: "Self-test MySQL import", job: .relationalImport(RelationalImportTask(
+            connectionID: connection.id, source: source, format: .csv(delimiter: "", hasHeader: true, nullText: ""), target: ref("puggledb_t_pets_csv"),
+            method: .bulkLoad, truncatesFirst: true)))
+        app.tasks.save(task)
+        app.tasks.run(task)
+        _ = await SelfTest.waitFor(90) { app.tasks.library.lastRun(of: task.id) != nil }
+        let run = app.tasks.library.lastRun(of: task.id)
+        let note = loadNote("4 rows", localInfile: localInfile)
+        let report = app.operations.operations.first { $0.title == task.name }?.report
+        let count = await value("SELECT COUNT(*) FROM puggledb_t_pets_csv")
+        check(name, run?.outcome == .succeeded && run?.notes == [note] && run?.details == note && report?.notes == [note] && count == "4",
+              "\(String(describing: run?.outcome)): \(run?.details ?? "no details"); \(report?.notes.joined(separator: " | ") ?? "no report"); \(count ?? "?") rows")
+        app.tasks.edit { $0.remove([task.id]) }
+    }
+
+    // MARK: Several files
+
+    /// Imports three files at once, named for their tables: owners, and the largest of them pets of those owners, into
+    /// tables that are there, and visits into a new one.
+    private func checkSeveralFiles(window: NSWindow, folder: URL, localInfile: Bool) async {
+        let files = folder.appendingPathComponent("several", isDirectory: true)
+        try? FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        func write(_ name: String, _ lines: [String]) -> URL {
+            let url = files.appendingPathComponent(name)
+            try? Data((lines.joined(separator: "\n") + "\n").utf8).write(to: url)
+            return url
+        }
+        let pets = write("puggledb_t_pets.csv", ["id,owner_id,name"] + (1...3000).map { "\(1000 + $0),\(100 + $0 % 500),Pet \($0)" })
+        let owners = write("puggledb_t_owners.csv", ["id,name"] + (0..<500).map { "\(100 + $0),Owner \($0)" })
+        let visits = write("puggledb_t_visits.csv", ["pet,day"] + (1...50).map { "\(1000 + $0),2026-11-\(String(format: "%02d", 1 + $0 % 28))" })
+        guard let several = RelationalImportSheet.show(connection: connection, database: database, schema: "", table: nil, files: [pets, owners, visits], over: window) else {
+            check("the Import sheet opens with several files", false)
+            return
+        }
+        check("several files open in the Import sheet as a list, each going into the table named for it",
+              several.isMany && several.fileRows.map(\.target) == ["puggledb_t_pets", "puggledb_t_owners", "puggledb_t_visits"],
+              several.fileRows.map(\.target).joined(separator: ", "))
+        let planned = await SelfTest.waitFor(20) {
+            !several.isReading && !several.columns.isEmpty && several.tableNames.contains("puggledb_t_owners") && !several.tableColumns.isEmpty && !several.precedents.isEmpty
+        }
+        check("…the plan holds the pets back for the owners they refer to, and says so", planned
+              && several.planItems.map(\.after) == [["\(database).puggledb_t_owners"], [], []] && several.planExplanation.contains("wait for that table’s files")
+              && several.canImport, several.planItems.map { $0.after.joined(separator: "+") }.joined(separator: " | ") + " " + (several.manyProblem ?? ""))
+        several.truncatesFirst = true
+        check("…and with the tables emptied first, has the owners’ file empty both that are there, and says so",
+              several.planItems.map(\.preparedBy) == ["\(database).puggledb_t_owners", "\(database).puggledb_t_owners", nil]
+                  && several.planExplanation.contains("emptied together"), several.planItems.map { $0.preparedBy ?? "its own" }.joined(separator: " | "))
+        several.truncatesFirst = false
+        let report = await SelfTest.finishTransfer(await several.start(), seconds: 120)
+        let counts = await value("SELECT CONCAT((SELECT COUNT(*) FROM puggledb_t_pets WHERE id > 1000), '/', (SELECT COUNT(*) FROM puggledb_t_owners WHERE id >= 100), '/', "
+                                 + "(SELECT COUNT(*) FROM puggledb_t_visits WHERE day >= '2026-11-01'))")
+        check("files imported at once into tables that refer to one another all go in, whole, and the report says how",
+              report?.documents == 3550 && report?.failed == 0 && report?.parts.map(\.documents) == [3000, 500, 50] && counts == "3000/500/50"
+                  && report?.notes == [loadNote("3,550 rows", localInfile: localInfile)],
+              "\(report?.documents ?? -1) in, \(report?.failed ?? -1) failed, \(counts ?? "?"): \(report?.issues.first.map { "\($0.location): \($0.message)" } ?? "") "
+                  + (report?.notes.joined(separator: " | ") ?? ""))
+        check("…in the report that opens over the window", await SelfTest.transferSheetTitle(on: window) == "Import 3 files")
+        await SelfTest.endTransferSheets(on: window)
+        for sql in ["DROP TABLE IF EXISTS puggledb_t_visits", "DELETE FROM puggledb_t_pets WHERE id > 1000", "DELETE FROM puggledb_t_owners WHERE id >= 100"] {
+            _ = try? await connection.session?.execute(sql, in: database)
+        }
+    }
+
+    // MARK: Drops on the explorer
+
+    /// The explorer's row for a node, read and shown.
+    private func row(_ node: RelationalExplorerNode, on other: RelationalOpenConnection) async -> RelationalExplorerItem? {
+        guard await controller.explorer.reveal(node, in: other) else { return nil }
+        return controller.explorer.item(for: node.id, in: other.id)
+    }
+
+    /// A database's node on a connection.
+    private func databaseNode(_ name: String, on other: RelationalOpenConnection) async -> RelationalExplorerNode? {
+        await other.refreshDatabases()
+        await other.loadExplorerRoots()
+        guard let databases = other.explorerRoots?.first(where: { $0.kind == "databases" }) else { return nil }
+        other.forgetChildren(of: databases.id)
+        await other.loadChildren(of: databases)
+        return other.explorerChildren[databases.id]?.first { $0.title == name }
+    }
+
+    /// Drags what's on the pasteboard over a row of the explorer and drops it there, as the outline hears of it; false when
+    /// the row doesn't take it.
+    private func drop(_ pasteboard: NSPasteboard, on item: RelationalExplorerItem) -> Bool {
+        let explorer = controller.explorer
+        let drag = SelfTestExplorerDrag(pasteboard)
+        guard explorer.outlineView(explorer.outline, validateDrop: drag, proposedItem: item, proposedChildIndex: NSOutlineViewDropOnItemIndex) == .copy else { return false }
+        return explorer.outlineView(explorer.outline, acceptDrop: drag, item: item, childIndex: NSOutlineViewDropOnItemIndex)
+    }
+
+    /// Drops files on the scratch database in the explorer: one imported into a new table, two as an import of several,
+    /// and a script run on it.
+    private func checkDroppedFiles(window: NSWindow, folder: URL) async {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("PuggleDB self-test files \(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        func put(_ urls: [URL]) {
+            pasteboard.clearContents()
+            pasteboard.writeObjects(urls.map { $0 as NSURL })
+        }
+        let toys = folder.appendingPathComponent("puggledb_t_toys.csv")
+        try? Data("toy,price\nRope,4.50\nDuck,6.25\n".utf8).write(to: toys)
+        let treats = folder.appendingPathComponent("puggledb_t_treats.json")
+        try? Data(#"[{"treat": "Bone", "price": 1.5}]"#.utf8).write(to: treats)
+        guard let node = await databaseNode(database, on: connection), let item = await row(node, on: connection) else {
+            check("the explorer shows the scratch database", false)
+            return
+        }
+        put([toys])
+        let dropped = drop(pasteboard, on: item)
+        let opened = await SelfTest.transferSheetTitle(on: window) == "Import"
+        guard dropped, opened, let importing = RelationalImportSheet.shown else {
+            check("a file dropped on a MySQL database in the explorer opens Import there", false, "dropped \(dropped), \(window.attachedSheet?.title ?? "no sheet")")
+            await SelfTest.endTransferSheets(on: window)
+            return
+        }
+        _ = await SelfTest.waitFor(20) { !importing.isReading && importing.columns.count == 2 && importing.tableNames.contains("puggledb_t_pets") }
+        check("a file dropped on a MySQL database in the explorer opens Import there, into a new table named for the file",
+              importing.database == database && importing.table == "puggledb_t_toys" && importing.isNewTable && importing.canImport
+                  && controller.workspace.treeSelection == .node(connection.id, node),
+              "\(importing.database).\(importing.table), \(importing.setupProblem ?? "")")
+        let report = await SelfTest.finishTransfer(await importing.start())
+        let count = await value("SELECT COUNT(*) FROM puggledb_t_toys")
+        check("…and imports it", report?.documents == 2 && count == "2", "\(report?.documents ?? -1) rows, \(count ?? "?")")
+        await SelfTest.endTransferSheets(on: window)
+
+        put([toys, treats])
+        _ = drop(pasteboard, on: item)
+        _ = await SelfTest.transferSheetTitle(on: window)
+        let several = RelationalImportSheet.shown
+        check("several files dropped on it open as an import of several", several?.isMany == true && several?.fileRows.map(\.target) == ["puggledb_t_toys", "puggledb_t_treats"],
+              several?.fileRows.map(\.target).joined(separator: ", ") ?? "no sheet")
+        await SelfTest.endTransferSheets(on: window)
+
+        if let tables = await nodes(), let petsRow = await row(tables.pets, on: connection) {
+            put([toys])
+            _ = drop(pasteboard, on: petsRow)
+            _ = await SelfTest.transferSheetTitle(on: window)
+            check("a file dropped on a table opens Import into it", RelationalImportSheet.shown?.table == "puggledb_t_pets" && RelationalImportSheet.shown?.database == database,
+                  RelationalImportSheet.shown?.table ?? "no sheet")
+            await SelfTest.endTransferSheets(on: window)
+        } else {
+            check("a file dropped on a table opens Import into it", false, "no row")
+        }
+
+        let script = folder.appendingPathComponent("dropped.sql")
+        try? Data("SELECT 1;\n".utf8).write(to: script)
+        put([script])
+        _ = drop(pasteboard, on: item)
+        check("a script dropped on it opens Run SQL File there", await SelfTest.transferSheetTitle(on: window) == "Run SQL File")
+        await SelfTest.endTransferSheets(on: window)
     }
 
     // MARK: Dump
@@ -327,6 +508,10 @@ private struct MySQLTransferLiveChecks {
             return file
         }
         dump.options.dropsExisting = true
+        dump.options.keepsDefiners = true
+        check("the dump sheet says what keeping definers needs, naming Aurora only on Aurora", dump.definersNote.contains("SET_ANY_DEFINER")
+              && dump.definersNote.contains("Aurora") == connection.isAurora, dump.definersNote)
+        dump.options.keepsDefiners = false
         let job = try? dump.taskJob(in: folder)
         if case .relationalDump(let task)? = job {
             check("a dump saves as a task with its scope and MySQL's options", task.scope == .database(database) && task.options.checkExistence
@@ -354,6 +539,8 @@ private struct MySQLTransferLiveChecks {
             check("a table's dump can hold its definition alone, with its trigger", tableReport != nil && text.contains("CREATE TABLE `puggledb_t_pets`")
                   && !text.contains("INSERT INTO") && text.contains("puggledb_t_pets_trim") && tables.fileName == "puggledb_t_pets", String(text.prefix(160)))
             await SelfTest.endTransferSheets(on: window)
+        } else {
+            check("MySQL's dump sheet opens on a table", false)
         }
 
         if case .relationalDump? = job, let job {
@@ -386,6 +573,8 @@ private struct MySQLTransferLiveChecks {
                       && restore.summary?.hasSuffix(" statements ran.") == true && counts == "4/3/1/4",
                   "\(restore.phase), \(restore.summary ?? "no summary"), \(counts ?? "?"): \(restore.entries.first { $0.error != nil }?.error ?? "")")
             await SelfTest.endTransferSheets(on: window)
+        } else {
+            check("Run SQL File opens on the dump", false)
         }
         let failing = folder.appendingPathComponent("failing.sql")
         try? Data("SELECT 1;\nSELECT * FROM puggledb_t_missing;\nSELECT 2;\n".utf8).write(to: failing)
@@ -396,6 +585,8 @@ private struct MySQLTransferLiveChecks {
                   stopping.summary?.hasPrefix("Stopped at line 2") == true && stopping.summary?.contains("puggledb_t_missing") == true
                       && stopping.ran == 1 && stopping.failed == 1, stopping.summary ?? "\(stopping.phase)")
             await SelfTest.endTransferSheets(on: window)
+        } else {
+            check("Run SQL File opens on a script that fails", false)
         }
     }
 
@@ -404,6 +595,7 @@ private struct MySQLTransferLiveChecks {
     private func checkPaste(window: NSWindow, pets: RelationalObjectRef, owners: RelationalObjectRef) async {
         _ = try? await connection.session?.execute("CREATE DATABASE `\(copied)`", in: "")
         await connection.refreshDatabases()
+        await checkEmptyFolder(window: window)
         let clipboard = RelationalTableClipboard(connection: connection, tables: [pets, owners])
         guard let paste = RelationalPasteTablesSheet.show(clipboard, into: connection, database: copied, schema: nil, over: window) else {
             check("the Paste Tables sheet opens", false)
@@ -420,12 +612,163 @@ private struct MySQLTransferLiveChecks {
         await SelfTest.endTransferSheets(on: window)
     }
 
+    /// Dump to SQL File… on the Tables folder of a database that has no tables yet.
+    private func checkEmptyFolder(window: NSWindow) async {
+        let name = "Dump to SQL File on an empty folder says there's nothing to dump, instead of dumping the whole database"
+        guard let node = await databaseNode(copied, on: connection) else {
+            check(name, false, "no database")
+            return
+        }
+        await connection.loadChildren(of: node)
+        guard let tables = connection.explorerChildren[node.id]?.first(where: { $0.kind == "tables" }) else {
+            check(name, false, "no Tables folder")
+            return
+        }
+        controller.workspace.treeSelection = .node(connection.id, tables)
+        controller.dumpToSQLFile(nil)
+        _ = await SelfTest.waitFor(10) { window.attachedSheet != nil }
+        func texts(in view: NSView?) -> [String] {
+            guard let view else { return [] }
+            return ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap { texts(in: $0) }
+        }
+        let words = texts(in: window.attachedSheet?.contentView)
+        check(name, words.contains("There’s nothing to dump.") && words.contains { $0.contains("The Tables folder of \(copied)") },
+              words.isEmpty ? window.attachedSheet?.title ?? "no sheet" : words.joined(separator: " | "))
+        await SelfTest.endTransferSheets(on: window)
+        controller.workspace.treeSelection = .connection(connection.id)
+    }
+
+    // MARK: Tables dragged between connections
+
+    /// Drags the scratch tables from this connection onto a database of a second connection to the same server, and (with
+    /// `-DBMySQLSecondPort`) of a connection to another server, and pastes them there.
+    private func checkDraggedTables(window: NSWindow) async {
+        guard var profile = connection.mySQLProfile, let password = DebugLaunchOptions.rawArgument("DBMySQLPassword") else {
+            check("the sample connection's settings are there to copy", false)
+            return
+        }
+        let workspace = controller.workspace
+        profile.database = ""
+        await checkDraggedTables(to: profile, named: "the same server", password: password, window: window)
+        let second = UserDefaults.standard.integer(forKey: "DBMySQLSecondPort")
+        if second > 0 {
+            profile.port = second
+            await checkDraggedTables(to: profile, named: "another server", password: password, window: window)
+        }
+        workspace.treeSelection = .connection(connection.id)
+    }
+
+    private func checkDraggedTables(to settings: MySQLProfile, named place: String, password: String, window: NSWindow) async {
+        var profile = settings
+        profile.id = MySQLProfile.ID(UUID())
+        profile.name = "Pug Shop (\(place))"
+        let saved = SavedConnection(mySQL: profile)
+        try? await app.library.save(saved, secrets: ConnectionSecrets(password: password))
+        let workspace = controller.workspace
+        let other = workspace.connect(saved)
+        let connected = await SelfTest.waitFor(60) { other.session != nil && other.databases != nil }
+        if connected, let session = other.session {
+            _ = try? await session.execute("DROP DATABASE IF EXISTS `\(dragged)`", in: "")
+            _ = try? await session.execute("CREATE DATABASE `\(dragged)`", in: "")
+            await checkDrag(to: other, place: place, window: window)
+            _ = try? await session.execute("DROP DATABASE IF EXISTS `\(dragged)`", in: "")
+        } else {
+            check("a second connection, to \(place), connects beside the first", false, other.databasesError ?? "\(other.state)")
+        }
+        workspace.disconnect(other.id)
+        await app.library.delete([saved.id])
+    }
+
+    private func checkDrag(to other: RelationalOpenConnection, place: String, window: NSWindow) async {
+        let explorer = controller.explorer
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("PuggleDB self-test tables \(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        guard let found = await nodes(), let ownersNode = connection.explorerChildren[found.tables.id]?.first(where: { $0.object == ref("puggledb_t_owners") }),
+              let petsRow = await row(found.pets, on: connection), let ownersRow = explorer.item(for: ownersNode.id, in: connection.id) else {
+            check("the explorer shows the tables to drag to \(place)", false)
+            return
+        }
+        explorer.select([.node(connection.id, found.pets), .node(connection.id, ownersNode)])
+        let writers = [ownersRow, petsRow].compactMap { explorer.outlineView(explorer.outline, pasteboardWriterForItem: $0) }
+        pasteboard.clearContents()
+        pasteboard.writeObjects(writers)
+        let clipboard = RelationalTableClipboard.read(from: pasteboard)
+        check("two tables selected drag out of the explorer as one drag (to \(place))", writers.count == 1 && Set(clipboard?.tables.map(\.name) ?? []) == ["puggledb_t_pets", "puggledb_t_owners"]
+              && clipboard?.connectionID == connection.id, "\(writers.count): \(clipboard?.tables.map(\.name).joined(separator: ", ") ?? "no tables")")
+        guard let target = await databaseNode(dragged, on: other), let targetRow = await row(target, on: other) else {
+            check("the explorer shows the database to drop on (\(place))", false)
+            return
+        }
+        let dropped = drop(pasteboard, on: targetRow)
+        let opened = await SelfTest.transferSheetTitle(on: window) == "Paste Tables"
+        guard dropped, opened, let paste = RelationalPasteTablesSheet.shown else {
+            check("tables dropped on a database of another MySQL connection (\(place)) open Paste Tables there", false, "dropped \(dropped), \(window.attachedSheet?.title ?? "no sheet")")
+            await SelfTest.endTransferSheets(on: window)
+            return
+        }
+        check("tables dropped on a database of another MySQL connection (\(place)) open Paste Tables there, under their own names",
+              paste.source.id == connection.id && paste.target.id == other.id && paste.database == dragged && paste.setupProblem == nil
+                  && Set(paste.rows.map(\.name)) == ["puggledb_t_pets", "puggledb_t_owners"], "\(paste.target.name) \(paste.database): \(paste.setupProblem ?? "")")
+        let report = await SelfTest.finishTransfer(paste.run(), seconds: 90)
+        let sums = "SELECT CONCAT((SELECT COUNT(*) FROM puggledb_t_pets), '/', (SELECT COUNT(*) FROM puggledb_t_owners), '/', (SELECT SUM(CRC32(CONCAT_WS('|', id, owner_id, name, born, "
+            + "weight, seen, name_length))) FROM puggledb_t_pets), '/', (SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE()))"
+        let here = await value(sums)
+        let there = await value(sums, in: dragged, on: other)
+        check("…and copy there with every value and the foreign key between them", report?.documents == 7 && report?.failed == 0 && there != nil && there == here,
+              "\(report?.documents ?? -1) rows, \(there ?? "?") there, \(here ?? "?") here, \(report?.issues.first?.message ?? "")")
+        await SelfTest.endTransferSheets(on: window)
+        guard place == "the same server" else { return }
+        // Dropped on their own database, through the other connection, they'd be pasted onto themselves.
+        if let own = await databaseNode(database, on: other), let ownRow = await row(own, on: other), drop(pasteboard, on: ownRow) {
+            _ = await SelfTest.transferSheetTitle(on: window)
+            let onto = RelationalPasteTablesSheet.shown
+            onto?.existing = .truncate
+            let operation = onto?.run()
+            _ = await SelfTest.waitFor(60) { operation?.isRunning != true }
+            var message = ""
+            if case .failed(let words)? = operation?.state { message = words }
+            let rows = await value("SELECT COUNT(*) FROM puggledb_t_pets")
+            check("tables dropped on their own database through another connection aren't pasted onto themselves", message.contains("reached another way") && rows == "4",
+                  "\(message), \(rows ?? "?") rows")
+        } else {
+            check("tables dropped on their own database through another connection aren't pasted onto themselves", false, "not dropped")
+        }
+        await SelfTest.endTransferSheets(on: window)
+    }
+
     private func cleanUp() async {
-        for name in [restored, copied, database] { await drop(name) }
+        for name in [restored, copied, dragged, database] { await drop(name) }
         await connection.refreshDatabases()
         check("the scratch databases are dropped afterwards",
               await value("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'puggledb\\_t\\_transfer%'", in: "") == "0")
         controller.workspace.treeSelection = .connection(connection.id)
     }
+}
+
+/// A drag over the explorer's outline, as AppKit tells its data source of one, holding what's on a pasteboard.
+private final class SelfTestExplorerDrag: NSObject, NSDraggingInfo {
+    let draggingPasteboard: NSPasteboard
+
+    init(_ pasteboard: NSPasteboard) {
+        draggingPasteboard = pasteboard
+    }
+
+    var draggingDestinationWindow: NSWindow? { nil }
+    var draggingSourceOperationMask: NSDragOperation { .copy }
+    var draggingLocation: NSPoint { .zero }
+    var draggedImageLocation: NSPoint { .zero }
+    var draggedImage: NSImage? { nil }
+    var draggingSource: Any? { nil }
+    var draggingSequenceNumber: Int { 1 }
+    var draggingFormation = NSDraggingFormation.default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
 }
 #endif

@@ -280,36 +280,43 @@ extension PGDDLWriter {
     /// "work_mem=64MB" → `work_mem TO '64MB'`; a list setting's elements each as a literal ("search_path=a, \"B\"" →
     /// `search_path TO 'a', 'B'`).
     static func settingAssignment(_ assignment: String) -> String {
-        let parts = assignment.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-        let name = String(parts[0])
-        let value = parts.count > 1 ? String(parts[1]) : ""
-        guard listSettings.contains(name.lowercased()) else { return name + " TO " + PGValues.literal(value) }
+        let (name, value) = nameAndValue(assignment)
+        guard listSettings.contains(name.lowercased()) else { return settingName(name) + " TO " + PGValues.literal(value) }
         let elements = splitNameList(value)
         return name + " TO " + (elements.isEmpty ? "''" : elements.map(PGValues.literal).joined(separator: ", "))
+    }
+
+    /// A setting's name as it is (`DateStyle`, `auto_explain.log_min_duration`), or in quotes when it holds anything but
+    /// letters, digits, `_`, `$` and dots: before PostgreSQL 14 a setting of one's own could be named anything.
+    private static func settingName(_ name: String) -> String {
+        let isPlain = name.unicodeScalars.allSatisfy {
+            ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || $0 == "_" || $0 == "$" || $0 == "."
+        }
+        return isPlain ? name : quote(name)
     }
 
     /// A comma-separated list of names, double-quoted ones unquoted.
     static func splitNameList(_ text: String) -> [String] {
         var elements: [String] = []
-        var current = ""
+        var current = String.UnicodeScalarView()
         var inQuotes = false
-        var characters = Array(text)[...]
-        while let character = characters.popFirst() {
-            if character == "\"" {
-                if inQuotes, characters.first == "\"" {
+        var scalars = text.unicodeScalars[...]
+        while let scalar = scalars.popFirst() {
+            if scalar == "\"" {
+                if inQuotes, scalars.first == "\"" {
                     current.append("\"")
-                    characters.removeFirst()
+                    scalars.removeFirst()
                 } else {
                     inQuotes.toggle()
                 }
-            } else if character == ",", !inQuotes {
-                elements.append(current.trimmingCharacters(in: .whitespaces))
-                current = ""
+            } else if scalar == ",", !inQuotes {
+                elements.append(String(current).trimmingCharacters(in: .whitespaces))
+                current = String.UnicodeScalarView()
             } else {
-                current.append(character)
+                current.append(scalar)
             }
         }
-        let last = current.trimmingCharacters(in: .whitespaces)
+        let last = String(current).trimmingCharacters(in: .whitespaces)
         if !last.isEmpty || !elements.isEmpty { elements.append(last) }
         return elements
     }

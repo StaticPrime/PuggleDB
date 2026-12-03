@@ -87,7 +87,7 @@ struct RelationalPendingEditsBar: View {
             ForEach(Array(model.edits.enumerated()), id: \.offset) { place, edit in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text("\(place + 1).").font(.db(11.5)).foregroundStyle(Theme.textTertiary).monospacedDigit()
-                    Text(RelationalStructureWords.describe(edit)).font(.db(12)).fixedSize(horizontal: false, vertical: true)
+                    Text(RelationalStructureWords.describe(edit, words: model.formWords)).font(.db(12)).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
                     IconButton(symbol: "xmark.circle", help: "Take back this change", size: 20, iconSize: 11) { model.removeEdit(at: place) }
                 }

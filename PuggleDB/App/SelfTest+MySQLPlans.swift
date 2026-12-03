@@ -4,8 +4,8 @@ import PuggleDBKit
 
 /// The Plans area's self-test checks in a MySQL window: estimated and actual plans from a real server in the shared plan
 /// views, their steps' warnings, icons and descriptions, plan files, comparing two plans, a console's own EXPLAIN, and
-/// what EXPLAIN doesn't take; offline, a saved plan read back. Check names start "mysql plans: ". Leave the window as it
-/// was found (tabs closed, the explorer's selection back on the connection).
+/// what EXPLAIN doesn't take; offline, a saved plan read back, and rows found against those expected. Check names start
+/// "mysql plans: ". Leave the window as it was found (tabs closed, the explorer's selection back on the connection).
 extension SelfTest {
     /// The main self-test's checks (`-DBSelfTest YES`, or `-DBSelfTestOnly mysql`), with no server: an EXPLAIN ANALYZE
     /// tree read into steps with their icons, descriptions and warnings, a plan file read back, and what MySQL's plans
@@ -35,6 +35,26 @@ extension SelfTest {
               dialect.storedPlansName == nil && [#selector(RelationalWindowController.toggleActualPlan(_:)),
                                                  #selector(RelationalWindowController.toggleLiveQueryStatistics(_:))]
                   .allSatisfy { MySQLWindowController.unusedSharedCommands.contains($0) && !controller.canPerform($0) })
+        checkMySQLPlanRows(dialect)
+    }
+
+    /// Rows found against those expected: MySQL's loops count on both sides, and a step it gives no estimate for, or one
+    /// that never ran, isn't compared.
+    private static func checkMySQLPlanRows(_ dialect: MySQLDialect) {
+        let tree = """
+            -> Sort: n DESC  (actual time=0.0633..0.0634 rows=31 loops=1)
+                -> Nested loop inner join  (cost=54.2 rows=120) (actual time=0.0384..0.0927 rows=115 loops=1)
+                    -> Table scan on o  (cost=12.2 rows=120) (actual time=0.0143..0.0186 rows=115 loops=1)
+                    -> Single-row index lookup on c using PRIMARY (id=o.customer_id)  (cost=0.251 rows=1) (actual time=368e-6..384e-6 rows=1 loops=115)
+                    -> Index lookup on i using fk (order_id=o.id)  (cost=0.26 rows=25) (never executed)
+            """
+        let nodes = (try? dialect.plan(fromText: tree))?.nodes ?? []
+        let rows = nodes.map { RelationalPlanNodeText.actualOfEstimated($0, live: nil) ?? "nothing" }
+        let flagged = nodes.compactMap(RelationalPlanText.misestimate)
+        let other = RelationalPlanNode(id: 1, operation: "Clustered Index Seek", estimatedRows: 1, estimatedExecutions: 10, actualRows: 1, actualExecutions: 12)
+        check("mysql plans: rows found and expected both count every loop; a step without an estimate, or that never ran, says only its rows and isn’t a warning (SQL Server’s plans count the executions they estimated)",
+              rows == ["31 rows", "115 of 120 (95%)", "115 of 120 (95%)", "115 of 115 (100%)", "0 rows"] && flagged.isEmpty
+                  && RelationalPlanNodeText.actualOfEstimated(other, live: nil) == "12 of 10 (120%)", rows.joined(separator: " · ") + " / " + flagged.joined(separator: " "))
     }
 
     /// The MySQL self-test's checks (`-DBSelfTestMySQL YES`), against a real server, on the window's connected
@@ -87,6 +107,34 @@ extension SelfTest {
         check("mysql plans: a console's own EXPLAIN stays in its results, where its cell opens as a plan",
               console.results.count == 1 && cell.map(support.isPlanText) == true && (cell.flatMap { try? support.plan(fromText: $0) })?.nodes.isEmpty == false,
               mySQLConsoleTexts(console).joined(separator: " | "))
+
+        // A plain EXPLAIN writes the session's explain_format: a tree where it's TREE (MySQL 9's sessions), whose one
+        // cell opens as a plan through its Open Plan, as JSON's does; the traditional table elsewhere, kept as rows.
+        let format = await mySQLValue("SELECT @@SESSION.explain_format", session: session)?.uppercased() ?? "TRADITIONAL"
+        print("SELFTEST NOTE a plain EXPLAIN writes explain_format \(format)")
+        await setMySQLScript(console, "EXPLAIN SELECT * FROM customers WHERE country = 'US';")
+        await runMySQLConsole(console) { $0.runAll() }
+        let plain = console.results.first
+        if let plain, plain.columns.count == 1 {
+            let earlier = Set(workspace.tabs.compactMap { $0.model as? RelationalPlanTabModel }.map(ObjectIdentifier.init))
+            console.openPlan(inCellOf: plain, row: 0, column: 0)
+            var opened: RelationalPlanTabModel?
+            _ = await waitFor(10) {
+                opened = workspace.tabs.compactMap { $0.model as? RelationalPlanTabModel }.first { !earlier.contains(ObjectIdentifier($0)) }
+                return opened?.document.plan != nil
+            }
+            let steps = opened?.document.plan?.nodes ?? []
+            let text = plain.rows.first?.first ?? nil
+            let lines = (text ?? "").split(whereSeparator: \.isNewline).filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("->") }.count
+            check("mysql plans: a plain EXPLAIN in a tree or JSON gives one cell that its Open Plan opens in a plan tab, every step kept",
+                  format != "TRADITIONAL" && text.map(support.isPlanText) == true && !steps.isEmpty && (format != "TREE" || steps.count == lines)
+                      && steps.contains { $0.object == "customers" },
+                  "explain_format \(format): \(steps.count) steps for \(lines) lines · " + (opened == nil ? "no plan tab · " : "") + mySQLConsoleTexts(console).joined(separator: " | "))
+        } else {
+            check("mysql plans: a plain EXPLAIN in the traditional format gives its table, kept in the console’s results as rows",
+                  format == "TRADITIONAL" && plain.map { support.isPlanColumns($0.columns) && $0.rowCount > 0 } == true,
+                  "explain_format \(format): " + (plain.map { $0.columns.map(\.name).joined(separator: ", ") } ?? mySQLConsoleTexts(console).joined(separator: " | ")))
+        }
         closeMySQLTabs(controller, connection)
     }
 }

@@ -121,9 +121,7 @@ struct RelationalFormSheet<Fields: View>: View {
                 HStack {
                     Spacer()
                     if flow.running?.isRunning == true { ProgressView().controlSize(.small) }
-                    Button("Cancel") { flow.close() }
-                        .keyboardShortcut(.cancelAction)
-                        .disabled(flow.running?.isRunning == true)
+                    RelationalCancelButton(running: flow.running) { flow.close() }
                     if let preview {
                         Button(preview.action) { Task { await flow.runNow() } }
                             .keyboardShortcut(.defaultAction)

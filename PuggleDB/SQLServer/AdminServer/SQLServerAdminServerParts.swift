@@ -178,8 +178,9 @@ enum SQLServerAdminScript {
         return changes.map { change in
             let body = redacted ? change.redactedScript : change.script
             guard let database = change.database else { return body }
-            let quoted = "[" + database.replacingOccurrences(of: "]", with: "]]") + "]"
-            return (azure ? "-- In \(database):\n" : "USE \(quoted);\nGO\n") + body
+            // A line break in the name would end the comment.
+            let named = database.components(separatedBy: .newlines).joined(separator: " ")
+            return (azure ? "-- In \(named):\n" : "USE \(SQLServerDialect.bracketed(database));\nGO\n") + body
         }
         .joined(separator: "\nGO\n")
     }

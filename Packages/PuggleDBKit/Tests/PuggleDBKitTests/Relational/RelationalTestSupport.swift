@@ -30,17 +30,19 @@ final class ScriptedRelationalSession: RelationalSession, @unchecked Sendable {
     let user: String
     let isReadOnly: Bool
     let defaultDatabase: String
+    private let cancelsAfter: Int?
     private let respond: Responder
     private let lock = NSLock()
     private var log: [Call] = []
     private var connections: [ScriptedRelationalConnection] = []
     private var databaseList: [RelationalDatabase]
 
+    /// `cancelsAfter`: see `ScriptedRelationalConnection`.
     init(kind: DatabaseKind = .sqlServer, dialect: any RelationalDialect = SQLServerDialect(server: nil),
          serverDescription: String = "SQL Server 2022 (16.0.4135.4), Developer Edition (64-bit)", serverVersion: String = "16.0.4135.4",
          user: String = "sa", isReadOnly: Bool = false, defaultDatabase: String = "master",
          databases: [RelationalDatabase] = [RelationalDatabase(name: "master", isSystem: true, state: "ONLINE"), RelationalDatabase(name: "shop", state: "ONLINE")],
-         respond: @escaping Responder) {
+         cancelsAfter: Int? = nil, respond: @escaping Responder) {
         self.kind = kind
         self.dialect = dialect
         self.serverDescription = serverDescription
@@ -49,6 +51,7 @@ final class ScriptedRelationalSession: RelationalSession, @unchecked Sendable {
         self.isReadOnly = isReadOnly
         self.defaultDatabase = defaultDatabase
         databaseList = databases
+        self.cancelsAfter = cancelsAfter
         self.respond = respond
     }
 
@@ -89,7 +92,7 @@ final class ScriptedRelationalSession: RelationalSession, @unchecked Sendable {
     }
 
     private func connection(to database: String, isDedicated: Bool) -> ScriptedRelationalConnection {
-        let connection = ScriptedRelationalConnection(database: database) { [weak self] sql, parameters, options in
+        let connection = ScriptedRelationalConnection(database: database, cancelsAfter: cancelsAfter) { [weak self] sql, parameters, options in
             guard let self else { throw DatabaseError.connection(message: "The session is closed.") }
             self.lock.withLock {
                 self.log.append(Call(sql: sql, parameters: parameters, database: database, options: options, isDedicated: isDedicated))
@@ -104,11 +107,15 @@ final class ScriptedRelationalSession: RelationalSession, @unchecked Sendable {
 /// A connection from a `ScriptedRelationalSession`, or made on its own: runs go to `respond`, and the stream applies the
 /// options as a client does (at most `maxRows` rows of each result set, values cut at `maxValueLength` and marked).
 /// Messages go to the message handler as they’re sent, and transaction events update `transactionStatus`.
+///
+/// With `cancelsAfter`, runs are read an event at a time as they’re iterated, as a client’s are, and the task reading one
+/// is cancelled once it has been handed that many events: the stream then ends there, without an error.
 final class ScriptedRelationalConnection: RelationalConnection, @unchecked Sendable {
     // Unchecked: mutable state is only touched under `lock`.
     typealias Responder = @Sendable (_ sql: String, _ parameters: [RelationalParameter], _ options: RelationalExecuteOptions) throws -> [RelationalEvent]
 
     let database: String
+    private let cancelsAfter: Int?
     private let respond: Responder
     private let lock = NSLock()
     private var status = RelationalTransactionStatus.idle
@@ -116,8 +123,9 @@ final class ScriptedRelationalConnection: RelationalConnection, @unchecked Senda
     private var cancels = 0
     private var handler: (@Sendable (RelationalMessage) -> Void)?
 
-    init(database: String, respond: @escaping Responder) {
+    init(database: String, cancelsAfter: Int? = nil, respond: @escaping Responder) {
         self.database = database
+        self.cancelsAfter = cancelsAfter
         self.respond = respond
     }
 
@@ -130,7 +138,8 @@ final class ScriptedRelationalConnection: RelationalConnection, @unchecked Senda
     var cancelCount: Int { lock.withLock { cancels } }
 
     func run(_ sql: String, parameters: [RelationalParameter], options: RelationalExecuteOptions) -> AsyncThrowingStream<RelationalEvent, any Error> {
-        AsyncThrowingStream { continuation in
+        if let cancelsAfter { return stepped(sql, parameters: parameters, options: options, cancelsAfter: cancelsAfter) }
+        return AsyncThrowingStream { continuation in
             guard !isClosed else {
                 continuation.finish(throwing: DatabaseError.connection(message: "The connection is closed."))
                 return
@@ -149,6 +158,24 @@ final class ScriptedRelationalConnection: RelationalConnection, @unchecked Senda
                 continuation.finish(throwing: error)
             }
         }
+    }
+
+    /// A run read an event at a time, whose task is cancelled once it has been handed `cancelsAfter` of them.
+    private func stepped(_ sql: String, parameters: [RelationalParameter], options: RelationalExecuteOptions,
+                         cancelsAfter: Int) -> AsyncThrowingStream<RelationalEvent, any Error> {
+        let events = LockedValue<[RelationalEvent]?>(nil)
+        let handed = LockedValue(0)
+        let respond = respond
+        return AsyncThrowingStream(unfolding: {
+            if events.value == nil { events.set(Self.applying(options, to: try respond(sql, parameters, options))) }
+            let index = handed.withLock { count -> Int in
+                defer { count += 1 }
+                return count
+            }
+            guard let all = events.value, index < all.count else { return nil }
+            if index + 1 == cancelsAfter { withUnsafeCurrentTask { $0?.cancel() } }
+            return all[index]
+        })
     }
 
     func cancel() async {

@@ -213,4 +213,14 @@ struct SQLServerRestoreTests {
     func recover() {
         #expect(SQLServerRestore.recoverSQL("sh]op") == "RESTORE DATABASE [sh]]op] WITH RECOVERY;")
     }
+
+    @Test("Every line of a step’s description is a comment in the script: catches a database whose name holds a line break and runs its rest when the script is run")
+    func descriptionsWithLineBreaks() {
+        for lineBreak in ["\n", "\r", "\r\n"] {
+            let script = SQLServerRestoreScript(database: "shop", batches: [
+                .init(sql: "RESTORE DATABASE [shop]", description: "Restore x" + lineBreak + "GO" + lineBreak + "DROP DATABASE y", stepIndex: 0),
+            ])
+            #expect(script.text == "-- Restore x\n-- GO\n-- DROP DATABASE y\nRESTORE DATABASE [shop]\nGO\n")
+        }
+    }
 }

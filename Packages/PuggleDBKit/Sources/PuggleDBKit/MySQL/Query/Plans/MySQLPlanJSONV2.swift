@@ -5,21 +5,33 @@ import Foundation
 /// (the tree’s words, read the same way), its `inputs`, and fields of its own (`table_name`, `alias`, `index_name`,
 /// `access_type`, `condition`, `estimated_rows`, `estimated_total_cost`…, and from EXPLAIN ANALYZE `actual_rows`,
 /// `actual_loops`, `actual_first_row_ms` and `actual_last_row_ms`). The top object also holds the query as the optimizer
-/// rewrote it (`query`) and its kind (`query_type`). Every field is kept in the step’s properties.
+/// rewrote it (`query`), its kind (`query_type`) and the JSON’s version (`json_schema_version`): on MySQL 8.3 and 8.4
+/// beside the first step’s fields, from 9.0 with the steps under `query_plan`. Every field is kept in the step’s
+/// properties.
 enum MySQLPlanJSONV2 {
     /// The fields that become the node’s own numbers and names rather than plain properties.
     private static let structural: Set<String> = ["inputs", "operation"]
 
-    /// Whether a JSON plan is this version: its top is a step (it has an `operation`) and no `query_block`.
+    /// Whether a JSON plan is this version: no `query_block`, and a step at its top (an `operation`), or under its
+    /// `query_plan`.
     static func isVersion2(_ value: RelationalJSONValue) -> Bool {
-        value.planMember("query_block") == nil && value.planMember("operation") != nil
+        value.planMember("query_block") == nil && firstStep(of: value) != nil
+    }
+
+    /// The plan’s first step: the top object itself (MySQL 8.3 and 8.4), or its `query_plan` (9.0 and later).
+    static func firstStep(of value: RelationalJSONValue) -> RelationalJSONValue? {
+        if value.planMember("operation") != nil { return value }
+        if let plan = value.planMember("query_plan"), plan.planIsObject, plan.planMember("operation") != nil { return plan }
+        return nil
     }
 
     /// The plan the JSON says, as one statement.
     static func plan(from value: RelationalJSONValue, source: String, statement: String, kind: String) throws -> RelationalPlan {
-        guard isVersion2(value) else { throw MySQLPlanError("This isn’t a MySQL plan: its top has no operation.") }
-        let isActual = containsActuals(value)
-        var root = node(value, isActual: isActual)
+        guard value.planMember("query_block") == nil, let first = firstStep(of: value) else {
+            throw MySQLPlanError("This isn’t a MySQL plan: its top has no operation.")
+        }
+        let isActual = containsActuals(first)
+        var root = node(first, isActual: isActual)
         var next = 1
         root = MySQLPlanJSON.numbered(root, next: &next)
         let rewritten = value.planMember("query")?.columnText
@@ -27,8 +39,8 @@ enum MySQLPlanJSONV2 {
         var properties: [RelationalPlanProperty] = []
         if let rewritten { properties.append(RelationalPlanProperty(name: "Rewritten query", value: rewritten)) }
         if let version = value.planMember("json_schema_version")?.columnText { properties.append(RelationalPlanProperty(name: "JSON version", value: version)) }
-        let executionTime = isActual ? MySQLPlanSteps.double(value.planMember("actual_last_row_ms")?.columnText)
-            .map { $0 * max(MySQLPlanSteps.double(value.planMember("actual_loops")?.columnText) ?? 1, 1) } : nil
+        let executionTime = isActual ? MySQLPlanSteps.double(first.planMember("actual_last_row_ms")?.columnText)
+            .map { $0 * max(MySQLPlanSteps.double(first.planMember("actual_loops")?.columnText) ?? 1, 1) } : nil
         let planStatement = RelationalPlanStatement(id: 1, text: statement.isEmpty ? (rewritten ?? "") : statement, kind: kind.isEmpty ? (queryKind ?? "") : kind,
                                                     root: root, estimatedCost: root.estimatedCost, costShare: 1, executionTime: executionTime,
                                                     properties: properties)

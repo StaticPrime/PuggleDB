@@ -4,8 +4,8 @@ import Foundation
 // Shared by the MySQL catalog suites; add to it rather than writing another.
 
 /// A scripted MySQL server for catalog tests: each run is answered by the first rule whose marker the SQL contains (in
-/// the rule’s database, when it names one). Anything else gets MySQL’s syntax error, as a server refusing it would, so a
-/// test sees which query it forgot.
+/// the rule’s database, when it names one). A SET of the session’s settings succeeds, and anything else gets MySQL’s syntax
+/// error, as a server refusing it would, so a test sees which query it forgot.
 enum MySQLCatalogFake {
     /// One answer: the events for SQL that contains `marker`, optionally only in `database`.
     struct Rule: Sendable {
@@ -47,7 +47,7 @@ enum MySQLCatalogFake {
             for rule in rules where sql.contains(rule.marker) && (rule.database == nil || rule.database == database) {
                 return try rule.events(sql, database)
             }
-            return error(1064, "Not scripted: \(sql.prefix(200))", sqlState: "42000")
+            return sql.hasPrefix("SET SESSION ") ? ok : error(1064, "Not scripted: \(sql.prefix(200))", sqlState: "42000")
         }
     }
 

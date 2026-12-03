@@ -71,9 +71,10 @@ enum RelationalConsoleSheets {
 
     /// Execute Procedure: what each parameter gets, by name; nil when cancelled.
     static func executeProcedure(_ routine: RelationalRoutine, parameters: [RelationalProcedureParameter], support: any RelationalConsoleSupport,
-                                 over window: NSWindow?) async -> [String: RelationalProcedureArgument]? {
+                                 words: RelationalConsoleWords, over window: NSWindow?) async -> [String: RelationalProcedureArgument]? {
         await present("Execute Procedure", over: window, resizable: true) { finish in
-            RelationalExecuteProcedureView(state: RelationalExecuteProcedureState(routine: routine, parameters: parameters, support: support), finish: finish)
+            RelationalExecuteProcedureView(state: RelationalExecuteProcedureState(routine: routine, parameters: parameters, support: support, words: words),
+                                           finish: finish)
         }
     }
 }
@@ -338,11 +339,15 @@ final class RelationalExecuteProcedureState {
 
     let routine: RelationalRoutine
     let support: any RelationalConsoleSupport
+    /// The kind's words.
+    let words: RelationalConsoleWords
     var rows: [Row]
 
-    init(routine: RelationalRoutine, parameters: [RelationalProcedureParameter], support: any RelationalConsoleSupport) {
+    init(routine: RelationalRoutine, parameters: [RelationalProcedureParameter], support: any RelationalConsoleSupport,
+         words: RelationalConsoleWords = .sqlServer) {
         self.routine = routine
         self.support = support
+        self.words = words
         rows = parameters.map { Row(parameter: $0, usesDefault: $0.hasDefault) }
     }
 
@@ -372,9 +377,8 @@ private struct RelationalExecuteProcedureView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Execute \(state.routine.schema).\(state.routine.name)").font(.db(15, .bold))
-            Text(state.rows.isEmpty ? "The procedure takes no parameters." : "Values are written as each parameter’s type needs. Output parameters "
-                + "and the return value show after the call.")
+            Text("Execute \(RelationalConsoleModel.name(of: state.routine))").font(.db(15, .bold))
+            Text(state.rows.isEmpty ? "The procedure takes no parameters." : state.words.procedureValues)
                 .font(.db(12))
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -385,7 +389,7 @@ private struct RelationalExecuteProcedureView: View {
                             GridRow {
                                 VStack(alignment: .trailing, spacing: 1) {
                                     Text(row.parameter.name).font(.code(12, .semibold))
-                                    Text(row.parameter.typeName + (row.parameter.isOutput ? " OUTPUT" : "")).font(.code(10.5)).foregroundStyle(Theme.textTertiary)
+                                    Text(row.parameter.declaration).font(.code(10.5)).foregroundStyle(Theme.textTertiary)
                                 }
                                 .gridColumnAlignment(.trailing)
                                 TextField(row.parameter.isReadOnly ? "Rows are added in the script" : (row.usesDefault ? "The procedure’s default" : "Value"),
@@ -418,11 +422,11 @@ private struct RelationalExecuteProcedureView: View {
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("The batch it runs").font(.db(11.5, .semibold)).foregroundStyle(Theme.textSecondary)
+            Text(state.words.procedureScript).font(.db(11.5, .semibold)).foregroundStyle(Theme.textSecondary)
             RelationalSQLPreview(text: state.script, syntax: (state.support as? any RelationalSyntax) ?? RelationalConsolePlainSyntax.shared, fontSize: 11.5)
                 .frame(minHeight: 120)
                 .background(RoundedRectangle(cornerRadius: 6).fill(Theme.canvas))
-                .accessibilityLabel("The batch it runs")
+                .accessibilityLabel(state.words.procedureScript)
             HStack {
                 Button("Copy SQL") {
                     NSPasteboard.general.clearContents()

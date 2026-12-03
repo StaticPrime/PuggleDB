@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import os
 
 /// The packets a connection’s reader has received and its current operation hasn’t taken yet. When they add up to
@@ -172,12 +173,73 @@ final class MySQLOperationLock: Sendable {
     }
 }
 
+/// The stop asked for one running statement: a `KILL QUERY` for its connection, on a side connection. Until that goes out
+/// the stop can be withdrawn (the statement ended by itself), and from then on its answer must be waited for, since it
+/// could otherwise stop the connection’s next statement.
+final class MySQLStatementStop: Sendable {
+    private enum Phase {
+        case preparing
+        case sent
+        case withdrawn
+    }
+
+    /// The connection the statement runs on: its ID, its server’s identity and the address it reached, when they’re known.
+    let connectionID: UInt32
+    let server: String?
+    let remote: NWEndpoint?
+    private let phase = OSAllocatedUnfairLock(initialState: Phase.preparing)
+
+    init(connectionID: UInt32, server: String? = nil, remote: NWEndpoint? = nil) {
+        self.connectionID = connectionID
+        self.server = server
+        self.remote = remote
+    }
+
+    /// Whether it has been withdrawn.
+    var isWithdrawn: Bool { phase.withLock { $0 == .withdrawn } }
+
+    /// Marks the `KILL QUERY` as going out; false when the stop has been withdrawn, and it must not.
+    func send() -> Bool {
+        phase.withLock { phase in
+            guard phase != .withdrawn else { return false }
+            phase = .sent
+            return true
+        }
+    }
+
+    /// Withdraws the stop; false when the `KILL QUERY` has gone out already.
+    func withdraw() -> Bool {
+        phase.withLock { phase in
+            guard phase != .sent else { return false }
+            phase = .withdrawn
+            return true
+        }
+    }
+
+    /// Waits until `request` ends or `limit` passes, whichever is first, even when the waiting task is cancelled. The
+    /// request goes on either way.
+    static func wait(for request: Task<Void, Never>, atMost limit: Duration) async {
+        let (ended, continuation) = AsyncStream<Void>.makeStream()
+        let timer = Task {
+            try? await Task.sleep(for: limit)
+            continuation.finish()
+        }
+        Task {
+            await request.value
+            timer.cancel()
+            continuation.finish()
+        }
+        // A task of its own, which the caller’s cancellation doesn’t reach.
+        await Task { for await _ in ended {} }.value
+    }
+}
+
 /// Reads packets straight from a stream while a connection signs in, before its reader takes over.
 ///
 /// `@unchecked Sendable`: one task at a time uses it, while a connection signs in.
 final class MySQLDirectPackets: @unchecked Sendable {
     let stream: any MySQLByteStream
-    private var assembler = MySQLPacketAssembler()
+    private var assembler = MySQLPacketAssembler(limit: MySQLPackets.largestSignInPayload)
 
     init(stream: any MySQLByteStream) {
         self.stream = stream

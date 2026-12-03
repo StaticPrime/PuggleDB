@@ -16,8 +16,9 @@ public struct MongoClientConnector: MongoConnector {
     /// Kerberos, AWS and OIDC sign-in's parts, kept for the connector's life: its OIDC tokens and agreements live as long
     /// as the app keeps the connector. Tests replace them (a scripted Kerberos, a free port for the OIDC redirect).
     var signInServices = SignInServices()
-    /// Opens the byte stream to an SSH server: TCP through Network.framework, or an in-process server in tests.
-    var sshStreamOpener: SSHTunnel.StreamOpener = SSHTunnel.networkStreams
+    /// Opens the byte stream to an SSH server: TCP through Network.framework (with PuggleDB’s own SOCKS5 handshake,
+    /// which keeps the server’s version line), or an in-process server in tests.
+    var sshStreamOpener: SSHTunnel.StreamOpener = SSHTunnel.networkStreamsWithOwnSOCKS
     /// The SSH algorithms offered; tests narrow them.
     var sshAlgorithms = SSHAlgorithmPreferences()
 

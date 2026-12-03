@@ -45,9 +45,14 @@ final class ScriptedRedisServer: Sendable {
         /// `SENTINEL MASTERS`' entries, for a sentinel.
         var sentinelMasters: [[String: String]] = []
         var offersTLS = false
+        /// The newest TLS version it takes; nil for the newest the Mac has. Under TLS 1.2 it hands out sessions, as Redis
+        /// does.
+        var tlsMaximumVersion: tls_protocol_version_t?
         var requestsClientCertificate = false
         /// Accepts connections and never answers anything, as a server that hangs.
         var hangs = false
+        /// Asked at each `HELLO`: an error refuses the connection, as a server at its `maxclients` does.
+        var refusal: @Sendable () -> String? = { nil }
         /// Answers commands; nil leaves them to the server's own handling (which ends with "unknown command").
         var respond: @Sendable (_ command: RedisCommand, _ client: ScriptedRedisClient) async -> Reply? = { _, _ in nil }
     }
@@ -105,7 +110,10 @@ final class ScriptedRedisServer: Sendable {
             let tls = NWProtocolTLS.Options()
             let security = tls.securityProtocolOptions
             sec_protocol_options_set_min_tls_protocol_version(security, .TLSv12)
+            if let maximum = settings.tlsMaximumVersion { sec_protocol_options_set_max_tls_protocol_version(security, maximum) }
             if let secIdentity = sec_identity_create(identity) { sec_protocol_options_set_local_identity(security, secIdentity) }
+            sec_protocol_options_set_tls_resumption_enabled(security, true)
+            sec_protocol_options_set_tls_tickets_enabled(security, true)
             if settings.requestsClientCertificate {
                 sec_protocol_options_set_peer_authentication_required(security, true)
                 sec_protocol_options_set_verify_block(security, { _, _, complete in complete(true) }, DispatchQueue.global())
@@ -449,6 +457,7 @@ final class ScriptedRedisClient: @unchecked Sendable {
         // Sign-in comes first.
         switch name {
         case "HELLO":
+            if let refusal = settings.refusal() { return error(refusal) }
             return hello(arguments, settings: settings)
         case "AUTH":
             return auth(arguments, settings: settings)

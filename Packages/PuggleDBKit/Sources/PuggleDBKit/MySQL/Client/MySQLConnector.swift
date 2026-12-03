@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// What a connection is doing while it connects, for the connecting sheet and the explorer’s status line.
 public enum MySQLConnectProgress: Hashable, Sendable {
@@ -37,14 +38,18 @@ public enum MySQLConnectProgress: Hashable, Sendable {
 
 /// PuggleDB’s own MySQL client: the MySQL protocol over Network.framework, with TLS, `caching_sha2_password`,
 /// `mysql_native_password` and IAM tokens (`mysql_clear_password`, only over TLS), AWS Secrets Manager, SSH tunnels and
-/// proxies, for Amazon Aurora MySQL 3 and 8.4 and MySQL 8.0 and 8.4. It’s the app’s `RelationalConnecting` for Amazon
-/// Aurora MySQL and MySQL connections.
+/// proxies, for MySQL 8.0 and later (8.4, 9.7, 26.10…) and Amazon Aurora MySQL 3 and 8.4. It’s the app’s
+/// `RelationalConnecting` for Amazon Aurora MySQL and MySQL connections.
 ///
+/// - MariaDB and servers older than MySQL 8.0 are refused right after their greeting, before signing in, with a
+///   sentence (`MySQLServerSupport`): Test Connection’s Connecting step fails with it.
 /// - A paused serverless instance is waited for (`MySQLConnectProgress.waitingForServer`) rather than given up on.
 /// - After a failover (a lost connection, or a write refused as read-only on what should be the writer;
 ///   `AuroraFailover`), connections are opened again to the cluster’s writer.
 /// - A refused sign-in throws `DatabaseError.configuration` with a sentence; an unreachable or busy server throws
 ///   `DatabaseError.connection`.
+/// - An account whose password has expired is refused with `MySQLPasswordExpired`; `changeExpiredPassword` and
+///   `connect(_:secrets:changingPasswordTo:)` give it a new one.
 public struct MySQLConnector: RelationalConnecting {
     /// PuggleDB’s version, sent with the connection attributes.
     public let appVersion: String
@@ -52,10 +57,14 @@ public struct MySQLConnector: RelationalConnecting {
     public let sshHostKeys: (any SSHHostKeyVerifier)?
     /// A read-only profile’s check of each statement before it’s sent, given the session’s `sql_mode`; tests replace it.
     var readOnlyRefusal: @Sendable (_ sql: String, _ sqlMode: String) -> String? = { MySQLStatementSafety.refusal(forStatement: $0, sqlMode: $1) }
-    /// Opens the byte stream to an SSH server: TCP through Network.framework, or an in-process server in tests.
-    var sshStreamOpener: SSHTunnel.StreamOpener = SSHTunnel.networkStreams
+    /// Opens the byte stream to an SSH server: TCP through Network.framework (with PuggleDB’s own SOCKS5 handshake,
+    /// which keeps the server’s version line), or an in-process server in tests.
+    var sshStreamOpener: SSHTunnel.StreamOpener = SSHTunnel.networkStreamsWithOwnSOCKS
     /// The SSH algorithms offered; tests narrow them.
     var sshAlgorithms = SSHAlgorithmPreferences()
+    /// The newest TLS version offered; nil for the newest the Mac has. Tests set TLS 1.2 to try it against servers that
+    /// also offer 1.3.
+    var tlsMaximumVersion: tls_protocol_version_t?
     /// Pooled connections per database, and how long an idle one is kept (and how often they’re looked at); tests and
     /// the app’s self-tests shorten them (a serverless instance pauses only once every connection has closed).
     var poolSize = MySQLClientSession.poolSize
@@ -66,6 +75,10 @@ public struct MySQLConnector: RelationalConnecting {
     /// Reads AWS Secrets Manager’s secrets; tests replace it.
     var readSecret: @Sendable (String, String, AWSCredentials) async throws -> RDSSecret = { id, region, credentials in
         try await AWSSecretsManager().secret(id, region: region, credentials: credentials)
+    }
+    /// Looks up a host’s addresses on this Mac within a time limit (`MySQLHostLookup`); tests replace it.
+    var hostLookup: @Sendable (String, Duration?) async throws -> [String] = { host, limit in
+        try await MySQLHostLookup.addresses(of: host, within: limit)
     }
     /// Where `.environment` AWS keys come from; tests replace it.
     var environment: @Sendable () -> [String: String] = { ProcessInfo.processInfo.environment }
@@ -80,7 +93,8 @@ public struct MySQLConnector: RelationalConnecting {
     }
 
     /// Connects with settings that may not be saved yet, reporting each step as it goes (`tunneling`, the AWS steps
-    /// `awsCredentials`, `awsSecret` and `iamToken` when the sign-in needs them, `connecting` with TLS,
+    /// `awsCredentials`, `awsSecret` and `iamToken` when the sign-in needs them, `resolving` when this Mac looks the host
+    /// up, `connecting` with TLS,
     /// `authenticating`, `serverVersion`, `listingDatabases`; steps that don’t apply are skipped), and disconnects.
     /// Throws the failing step’s error after reporting it.
     public func test(_ profile: MySQLProfile, secrets: ConnectionSecrets, progress: @escaping @Sendable (ConnectionTestStep) -> Void) async throws
@@ -105,8 +119,8 @@ public struct MySQLConnector: RelationalConnecting {
     }
 
     /// A live session, reporting what it’s doing to `progress`. Throws `DatabaseError` with a sentence when the server
-    /// can’t be reached or refuses the sign-in (or AWS refuses the keys), and the server’s error for anything it refuses
-    /// later.
+    /// can’t be reached or refuses the sign-in (or AWS refuses the keys), `MySQLPasswordExpired` when the account’s
+    /// password has expired, and the server’s error for anything it refuses later.
     public func connect(_ profile: MySQLProfile, secrets: ConnectionSecrets, progress: (@Sendable (MySQLConnectProgress) -> Void)? = nil) async throws
         -> any MySQLSession {
         try await establish(profile, secrets: secrets, steps: StepReporter(nil), progress: progress)
@@ -137,22 +151,77 @@ extension MySQLConnector {
         async throws -> MySQLClientSession {
         var tunnel: SSHTunnel?
         do {
-            let host = profile.host.trimmingCharacters(in: .whitespaces)
-            let plan: MySQLTLSPlan
+            let factory: MySQLConnectionFactory
+            (factory, tunnel) = try await makeFactory(profile, secrets: secrets, steps: steps, progress: progress)
+            let first = try await factory.open(database: profile.database.trimmingCharacters(in: .whitespaces), steps: steps, progress: progress)
+            steps.skipped(.discovering, "Not needed: a MySQL connection works with one server.")
+            steps.running(.serverVersion, "Asking for the server’s version…")
+            var server: MySQLServerInfo
             do {
-                guard !host.isEmpty else { throw DatabaseError.configuration(message: "Enter the server’s host name.") }
-                guard (1...65_535).contains(profile.effectivePort) else {
-                    throw DatabaseError.configuration(message: "\(profile.effectivePort) isn’t a valid port for \(host). Use a number from 1 to 65535.")
-                }
-                if case .awsIAM = profile.authentication, profile.tlsMode == .disabled {
-                    throw DatabaseError.configuration(message: "An IAM token goes only over TLS. Choose a TLS mode other than Disabled.")
-                }
-                plan = try MySQLTLSPlan(profile: profile, secrets: secrets)
+                server = try await MySQLServerFacts.read(on: first, timeout: Self.connectTimeout(profile))
             } catch {
-                // Settings that can't work fail the connecting step, before anything is sent.
-                steps.running(.connecting, "Connecting to \(profile.serverDescription)…")
+                await first.close()
+                // A server that lets an account with an expired password in (disconnect_on_expired_password is off) says so
+                // with the first statement.
+                if let error = error as? MySQLServerError, MySQLPasswordExpired.codes.contains(error.code) {
+                    throw factory.passwordExpired(usedTLS: first.tlsVersion != nil)
+                }
                 throw error
             }
+            // A server whose greeting hid what it is (behind a proxy) is refused once its facts say so.
+            if let refusal = MySQLServerSupport.refusal(server: server, kind: profile.kind) {
+                await first.close()
+                throw DatabaseError.configuration(message: refusal)
+            }
+            steps.succeeded(.serverVersion, server.serverDescription + ".")
+            server.isAmazonRDS = !server.isAurora && factory.isAmazonRDSHost
+            factory.sqlMode.set(server.sqlMode)
+            factory.isAurora.set(server.isAurora)
+            factory.account.set(server.currentUser)
+            try await factory.identify(first)
+            // Aurora’s instance and topology, read once; a failure here leaves them to be read when they’re first asked for.
+            let aurora = server.isAurora ? try? await AuroraTopologyReader().info(on: first) : nil
+            let user = try await factory.signIn.credentials().user
+            let session = MySQLClientSession(
+                profile: profile, server: server, user: user, first: first, factory: factory, tunnel: tunnel, aurora: aurora, poolSize: poolSize,
+                idleLimit: idleLimit, sweepInterval: sweepInterval
+            )
+            await session.adopt(first)
+            progress?(.ready)
+            return session
+        } catch {
+            await tunnel?.close()
+            let mapped: any Error = Task.isCancelled ? CancellationError() : error
+            steps.failCurrent(mapped)
+            throw mapped
+        }
+    }
+
+    /// What opens the profile’s connections, and the SSH tunnel they go through, ready for the first one: the settings are
+    /// checked, the tunnel is open, the AWS keys, secret or token the sign-in needs are read, and the host is looked up.
+    /// Throws a sentence, with the tunnel closed again.
+    func makeFactory(_ profile: MySQLProfile, secrets: ConnectionSecrets, steps: StepReporter, progress: (@Sendable (MySQLConnectProgress) -> Void)?)
+        async throws -> (factory: MySQLConnectionFactory, tunnel: SSHTunnel?) {
+        // An IPv6 address may be typed in brackets; it’s the address everywhere from here on.
+        var host = profile.host.trimmingCharacters(in: .whitespaces)
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        let plan: MySQLTLSPlan
+        do {
+            guard !host.isEmpty else { throw DatabaseError.configuration(message: "Enter the server’s host name.") }
+            guard (1...65_535).contains(profile.effectivePort) else {
+                throw DatabaseError.configuration(message: "\(profile.effectivePort) isn’t a valid port for \(host). Use a number from 1 to 65535.")
+            }
+            if case .awsIAM = profile.authentication, profile.tlsMode == .disabled {
+                throw DatabaseError.configuration(message: "An IAM token goes only over TLS. Choose a TLS mode other than Disabled.")
+            }
+            plan = try MySQLTLSPlan(profile: profile, secrets: secrets, maximumVersion: tlsMaximumVersion)
+        } catch {
+            // Settings that can't work fail the connecting step, before anything is sent.
+            steps.running(.connecting, "Connecting to \(profile.serverDescription)…")
+            throw error
+        }
+        var tunnel: SSHTunnel?
+        do {
             if profile.usesSSH, let ssh = profile.ssh {
                 tunnel = try await openTunnel(ssh, profile: profile, secrets: secrets, steps: steps)
             } else if profile.transport == .ssh {
@@ -168,33 +237,11 @@ extension MySQLConnector {
                 connectTimeout: Self.connectTimeout(profile), greetingLimit: greetingLimit(profile, host: host),
                 commandTimeout: Self.commandTimeout(profile), readOnlyRefusal: profile.isReadOnly ? readOnlyRefusal : nil, appVersion: appVersion
             )
-            let first = try await factory.open(database: profile.database.trimmingCharacters(in: .whitespaces), steps: steps, progress: progress)
-            steps.skipped(.discovering, "Not needed: a MySQL connection works with one server.")
-            steps.running(.serverVersion, "Asking for the server’s version…")
-            let server: MySQLServerInfo
-            do {
-                server = try await MySQLServerFacts.read(on: first, timeout: Self.connectTimeout(profile))
-            } catch {
-                await first.close()
-                throw error
-            }
-            steps.succeeded(.serverVersion, server.serverDescription + ".")
-            factory.sqlMode.set(server.sqlMode)
-            // Aurora’s instance and topology, read once; a failure here leaves them to be read when they’re first asked for.
-            let aurora = server.isAurora ? try? await AuroraTopologyReader().info(on: first) : nil
-            let user = try await signIn.credentials().user
-            let session = MySQLClientSession(
-                profile: profile, server: server, user: user, first: first, factory: factory, tunnel: tunnel, aurora: aurora, poolSize: poolSize,
-                idleLimit: idleLimit, sweepInterval: sweepInterval
-            )
-            await session.adopt(first)
-            progress?(.ready)
-            return session
+            try await lookUpHost(host, profile: profile, steps: steps, progress: progress)
+            return (factory, tunnel)
         } catch {
             await tunnel?.close()
-            let mapped: any Error = Task.isCancelled ? CancellationError() : error
-            steps.failCurrent(mapped)
-            throw mapped
+            throw error
         }
     }
 

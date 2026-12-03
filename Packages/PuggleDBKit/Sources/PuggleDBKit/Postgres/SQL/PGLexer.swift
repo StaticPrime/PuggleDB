@@ -82,20 +82,27 @@ struct PGSource: Sendable {
         return zip(units[token.range.location..<token.end], mark.utf16).allSatisfy { $0 == $1 }
     }
 
+    /// Whether the token is a `--` comment, which ends with its line.
+    func isLineComment(_ token: PGToken) -> Bool {
+        token.kind == .comment && units[token.range.location] == 0x2D
+    }
+
     /// The name a word or quoted name stands for: a word folded to lower case, a quoted name with its quotes taken
     /// off and doubled quotes made one (Unicode escapes in U&"…" are left as written).
     func name(_ token: PGToken) -> String? {
         switch token.kind {
         case .word: return word(token)
         case .quotedIdentifier:
-            var text = self.text(of: token)
-            if text.hasPrefix("U&") || text.hasPrefix("u&") { text.removeFirst(2) }
-            guard text.hasPrefix("\"") else { return nil }
-            text.removeFirst()
-            if text.hasSuffix("\""), !token.isUnterminated { text.removeLast() }
-            return text.replacingOccurrences(of: "\"\"", with: "\"")
+            let start = token.range.location + (units[token.range.location] == 0x22 ? 1 : 3)
+            let end = token.isUnterminated ? token.end : token.end - 1
+            return ScalarText.undoubling("\"", in: text(NSRange(location: start, length: end - start)))
         default: return nil
         }
+    }
+
+    /// Whether the token is a quoted name that may hold Unicode escapes (U&"…"), so it may be another than `name` says.
+    func mayHoldEscapes(_ token: PGToken) -> Bool {
+        token.kind == .quotedIdentifier && units[token.range.location] != 0x22
     }
 
     /// ASCII letters in lower case, as PostgreSQL folds names that aren't quoted.

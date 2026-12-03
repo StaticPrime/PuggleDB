@@ -205,6 +205,55 @@ struct AuroraClientTests {
         await session.disconnect()
     }
 
+    @Test("A console the server ends for being idle (4031) is no failover’s sign, and another connection’s transaction commits: catches one idle console failing every transaction in the window")
+    func idleConsoleEnded() async throws {
+        let server = try await ScriptedMySQLServer.start { settings in
+            settings.auroraVersion = "3.10.2"
+            settings.respond = { _ in .ok(affectedRows: 1) }
+        }
+        defer { server.stop() }
+        let session = try await server.session { $0.kind = .auroraMySQL } as! MySQLClientSession
+        let console = try await session.openConnection(database: nil)
+        let consoleID = console.connectionID
+        try await session.withConnection(to: "") { connection in
+            _ = try await connection.execute("START TRANSACTION")
+            _ = try await connection.execute("UPDATE t SET a = 1")
+            server.end(connectionID: consoleID, with: ScriptedMySQLError(code: 4031, message: "The client was disconnected by the server because of inactivity."))
+            #expect(await MySQLClientTestSupport.eventually { !(console as! MySQLClientConnection).isUsable })
+            try await Task.sleep(for: .milliseconds(300))
+            _ = try await connection.execute("COMMIT")
+        }
+        #expect(server.queries.contains("COMMIT"))
+        #expect(session.failoverCount == 0)
+        await session.disconnect()
+    }
+
+    @Test("After a failover’s sign a lent connection goes on with its transaction, which the server answers for itself, and is closed rather than lent again once it’s given back: catches a COMMIT refused on this Mac, or a connection to the old writer lent on")
+    func lentConnectionAfterFailover() async throws {
+        let server = try await ScriptedMySQLServer.start { settings in
+            settings.auroraVersion = "3.10.2"
+            settings.respond = { _ in .ok(affectedRows: 1) }
+        }
+        defer { server.stop() }
+        var connector = MySQLConnector(appVersion: "9.9.9")
+        connector.poolSize = 1
+        let session = try await server.session(connector: connector) { $0.kind = .auroraMySQL } as! MySQLClientSession
+        let console = try await session.openConnection(database: nil)
+        let consoleID = console.connectionID
+        let lent = try await session.withConnection(to: "") { connection -> UInt32 in
+            _ = try await connection.execute("START TRANSACTION")
+            server.end(connectionID: consoleID, with: ScriptedMySQLError(code: 1053, sqlState: "08S01", message: "Server shutdown in progress"))
+            #expect(await MySQLClientTestSupport.eventually { session.failoverCount == 1 })
+            try await Task.sleep(for: .milliseconds(300))
+            _ = try await connection.execute("COMMIT")
+            return (connection as! MySQLClientConnection).connectionID
+        }
+        #expect(server.queries.contains("COMMIT"))
+        let next = try await session.withConnection(to: "") { connection in (connection as! MySQLClientConnection).connectionID }
+        #expect(next != lent)
+        await session.disconnect()
+    }
+
     @Test("A write refused as read-only on the writer’s endpoint is a failover’s sign, and on the reader’s it isn’t: catches pools kept on an old writer, or dropped for every reader")
     func failoverByReadOnlyWriter() async throws {
         let server = try await ScriptedMySQLServer.start { settings in

@@ -8,14 +8,25 @@ import PuggleDBKit
 ///   `processes`, `locks`, `variables`, `innoDBStatus`, `topQueries`, `logs`, `accounts`, `privileges`, `tableHealth`,
 ///   `databaseProperties`), or `replication`; the database tools open on the selected database;
 /// - `-DBMySQLServerAdminPane <pane>`: Locks' pane (`waits`, `dataLocks`, `metadataLocks`, `transactions`), Server
-///   Logs' log (`error`, `slow`, `general`), Table Health's pane (`sizes`, `indexes`, `keys`, `autoIncrement`) or the
-///   account's pane in Accounts and Roles (`overview`, `privileges`, `grants`);
+///   Logs' log (`error`, `slow`, `general`), Table Health's pane (`sizes`, `indexes`, `keys`, `autoIncrement`), the
+///   account's pane in Accounts and Roles (`overview`, `privileges`, `grants`), or `own` in Processes (the tab's own
+///   connection selected, its details under the list);
 /// - `-DBMySQLServerAdminAccount user@host`: the account Accounts and Roles selects;
+/// - `-DBMySQLLimitedUser <user>`: (self-test) the Admin area's checks for an ordinary account;
 /// - `-DBMySQLServerAdminSheet <sheet>`: `newuser`, `newrole`, `account` (the selected account's sheet), `grants` (its
-///   Privileges sheet), `drop` (its Drop review), `variable` (Edit Value on `-DBMySQLServerAdminVariable`, else
+///   Privileges sheet), `partialrevokes` (the same, with a change that would drop the account's first partial revoke, and
+///   its warning), `drop` (its Drop review), `variable` (Edit Value on `-DBMySQLServerAdminVariable`, else
 ///   `max_connections`), `maintenance` (Optimize on the sample table), `histogram` (Analyze making the sample table's
-///   `country` histogram), `kill` (Kill Query… on another connection).
+///   `country` histogram), `kill` (Kill Query… on another connection), `turnon` (Server Logs' Turn On… for the log
+///   `-DBMySQLServerAdminPane` names, when it's off or written to a file).
 extension DebugLaunchOptions {
+    /// `-DBMySQLLimitedUser <user>` (the test servers' `puggledb_limited`): the MySQL self-test's Admin area also checks
+    /// the tools as this ordinary account, on a connection of its own that signs in with `-DBMySQLPassword`
+    /// (SelfTest+MySQLOrdinaryAccount.swift); nil when it isn't given.
+    static var mySQLLimitedUser: String? {
+        defaults.string(forKey: "DBMySQLLimitedUser").flatMap { $0.isEmpty ? nil : $0 }
+    }
+
     /// Sets up what the Admin area's launch options ask for, once the sample connection has connected (or failed) and
     /// the shared options are done; `database` is the one selected.
     static func applyMySQLServerAdminOptions(in controller: MySQLWindowController, connection: RelationalOpenConnection, database: String) async {
@@ -40,6 +51,10 @@ extension DebugLaunchOptions {
                 guard let other = model.processes.first(where: { MySQLServerActivity.killRefusal(for: $0) == nil }) else { return }
                 model.selection = [other.id]
                 model.killQuery()
+            } else if pane == "own" {
+                // The tab's own connection selected, to see its details (and, for an ordinary account, what it can't read).
+                await model.tick()
+                if let own = model.processes.first(where: \.isOwnConnection) { model.selection = [own.id] }
             }
         case .locks:
             let chosen = MySQLLocksModel.Pane.allCases.first { matches($0.rawValue, "\($0)") }
@@ -54,7 +69,11 @@ extension DebugLaunchOptions {
         case .innoDBStatus: controller.openInnoDBStatus(on: connection)
         case .topQueries: controller.openTopQueries(on: connection)
         case .logs:
-            controller.openLogs(on: connection, log: MySQLServerLogsModel.Log.allCases.first { matches($0.rawValue, "\($0)") })
+            let model = controller.openLogs(on: connection, log: MySQLServerLogsModel.Log.allCases.first { matches($0.rawValue, "\($0)") })
+            if sheet == "turnon", let model {
+                await model.load()
+                model.turnOn()
+            }
         case .accounts:
             await openAccounts(in: controller, connection: connection, sheet: sheet, pane: MySQLAccountsModel.Pane.allCases.first { matches($0.rawValue, "\($0)") })
         case .privileges: controller.openPrivileges(of: database, on: connection)
@@ -87,6 +106,12 @@ extension DebugLaunchOptions {
         case "newrole": model.newAccount(role: true)
         case "account": model.editSelected()
         case "grants": model.editPrivileges()
+        case "partialrevokes":
+            model.editPrivileges()
+            for _ in 0..<100 where MySQLGrantEditorState.shown == nil { try? await Task.sleep(for: .milliseconds(50)) }
+            if let editor = MySQLGrantEditorState.shown, let revoke = editor.revoked?.first, let index = editor.levels.firstIndex(where: { $0.level == .global }) {
+                editor.levels[index].privileges.subtract(revoke.privileges)
+            }
         case "drop": model.dropSelected()
         default: break
         }

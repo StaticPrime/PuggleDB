@@ -34,6 +34,8 @@ final class MySQLSignIn: Sendable {
     /// Reads secrets; tests replace it.
     let readSecret: @Sendable (String, String, AWSCredentials) async throws -> RDSSecret
     private let secret = OSAllocatedUnfairLock<RDSSecret?>(initialState: nil)
+    /// The password that took the place of `method`’s since the session connected.
+    private let newPassword = OSAllocatedUnfairLock<String?>(initialState: nil)
 
     init(method: Method, readSecret: @escaping @Sendable (String, String, AWSCredentials) async throws -> RDSSecret = { id, region, credentials in
         try await AWSSecretsManager().secret(id, region: region, credentials: credentials)
@@ -60,12 +62,17 @@ final class MySQLSignIn: Sendable {
         }
     }
 
+    /// The password to sign in with from now on, where the account has a password of its own.
+    func usePassword(_ password: String) {
+        newPassword.withLock { $0 = password }
+    }
+
     /// The account and password for the next connection. `refreshing` reads the secret again, or makes a new IAM
     /// token rather than reuse one.
     func credentials(refreshing: Bool = false) async throws -> MySQLCredentials {
         switch method {
         case .password(let user, let password):
-            return MySQLCredentials(user: user, password: password)
+            return MySQLCredentials(user: user, password: newPassword.withLock { $0 } ?? password)
         case .iam(let user, let host, let port, let region, let credentials):
             let token = MySQLIAMTokenCache.shared.token(host: host, port: port, user: user, region: region, credentials: credentials, fresh: refreshing)
             return MySQLCredentials(user: user, password: token, isIAMToken: true)
@@ -130,17 +137,19 @@ enum MySQLAuthenticator {
     /// The most packets a sign-in exchanges before PuggleDB gives up on it.
     static let maximumRounds = 8
 
-    /// Signs in; returns the server’s OK. Throws `MySQLServerError` for the server’s refusal, `MySQLAuthError` for one
-    /// the client makes (a clear-text password without TLS), and `MySQLProtocolError`.
-    static func signIn(_ packets: MySQLDirectPackets, credentials: MySQLCredentials, database: String?, attributes: [(String, String)]) async throws
-        -> MySQLOK {
+    /// Signs in; returns the server’s OK. Without TLS the server’s RSA key is asked for, or used, only with
+    /// `mayFetchPublicKey`. Throws `MySQLServerError` for the server’s refusal, `MySQLAuthError` for one the client makes
+    /// (a clear-text password without TLS, or a key it may not fetch), and `MySQLProtocolError`.
+    static func signIn(_ packets: MySQLDirectPackets, credentials: MySQLCredentials, database: String?, attributes: [(String, String)],
+                       mayFetchPublicKey: Bool) async throws -> MySQLOK {
         let stream = packets.stream
         let greeting = stream.greeting
         let capabilities = stream.capabilities
         let isSecure = stream.tlsVersion != nil
         var scramble = greeting.scramble
         var plugin = MySQLAuthPlugin(rawValue: greeting.authPlugin) ?? .nativePassword
-        if plugin == .clearPassword, !isSecure { plugin = .nativePassword }
+        // The greeting’s plug-in is only the server’s default: one this connection can’t use waits until the account needs it.
+        if plugin == .clearPassword || (plugin == .sha256Password && !mayFetchPublicKey), !isSecure { plugin = .nativePassword }
         var awaitingKey = false
         let first = try answer(plugin, credentials: credentials, scramble: scramble, isSecure: isSecure, awaitingKey: &awaitingKey)
         let response = MySQLHandshakeResponse.packet(capabilities: capabilities, collation: greeting.handshakeCollation, user: credentials.user,
@@ -171,6 +180,7 @@ enum MySQLAuthenticator {
                         ? "The server asked for the IAM token in clear text without TLS, and PuggleDB sends it only over TLS. Choose a TLS mode other than Disabled."
                         : "The server asked for the password in clear text (mysql_clear_password) without TLS, and PuggleDB sends it only over TLS. Choose a TLS mode other than Disabled.")
                 }
+                if next == .sha256Password, !isSecure, !mayFetchPublicKey, !credentials.password.isEmpty { throw publicKeyRefusal }
                 plugin = next
                 scramble = data
                 awaitingKey = false
@@ -180,6 +190,7 @@ enum MySQLAuthenticator {
                 let data = Array(packet.payload.dropFirst())
                 if awaitingKey {
                     awaitingKey = false
+                    guard mayFetchPublicKey else { throw publicKeyRefusal }
                     let encrypted = try MySQLAuthPlugin.rsaEncrypted(password: credentials.password, scramble: scramble, publicKeyPEM: data)
                     sequence = try await packets.send(encrypted, sequenceID: sequence)
                     continue
@@ -191,11 +202,13 @@ enum MySQLAuthenticator {
                     if isSecure {
                         sequence = try await packets.send(MySQLAuthPlugin.clearText(credentials.password), sequenceID: sequence)
                     } else {
+                        guard mayFetchPublicKey else { throw publicKeyRefusal }
                         awaitingKey = true
                         sequence = try await packets.send([MySQLAuthPlugin.requestPublicKey], sequenceID: sequence)
                     }
                 case .cachingSHA2Password, .sha256Password:
                     // The server sent its RSA key without being asked (sha256_password does).
+                    guard mayFetchPublicKey else { throw publicKeyRefusal }
                     let encrypted = try MySQLAuthPlugin.rsaEncrypted(password: credentials.password, scramble: scramble, publicKeyPEM: data)
                     sequence = try await packets.send(encrypted, sequenceID: sequence)
                 case .nativePassword, .clearPassword:
@@ -207,6 +220,9 @@ enum MySQLAuthenticator {
         }
         throw MySQLAuthError("The sign-in went back and forth more than \(maximumRounds) times without finishing, so PuggleDB stopped it.")
     }
+
+    /// The client’s refusal to take whichever RSA key answers.
+    static let publicKeyRefusal = MySQLAuthError("The server can’t check the password without TLS unless PuggleDB fetches its public key to encrypt it with, and the connection doesn’t allow that: someone able to change the traffic could send a key of their own and read the password. Use TLS, or allow fetching the server’s public key in the connection’s TLS settings.")
 
     /// A plug-in’s answer to the scramble: the hashed password, the password in clear over TLS, or a request for the
     /// server’s RSA key (`awaitingKey` set) to encrypt it with.
@@ -233,7 +249,8 @@ enum MySQLAuthenticator {
 
 // MARK: Sentences
 
-/// The sentences for a refused connection or sign-in.
+/// The sentences for a refused connection or sign-in (an expired password has an error of its own,
+/// `MySQLPasswordExpired`).
 enum MySQLSignInWords {
     /// What the person needs to know about the server’s refusal: a sentence for the errors people meet (wrong password,
     /// TLS required, unknown database, too many connections…), the server’s own message otherwise. Account problems
@@ -249,6 +266,11 @@ enum MySQLSignInWords {
                 return .configuration(message: "\(place) refused the user name and password in the secret for \(user). Check that the secret holds this cluster’s account.")
             }
             return .configuration(message: "\(place) refused the sign-in as \(user): the password is wrong, or the account can’t sign in from this Mac.")
+        case 1698:
+            return .configuration(message: "\(place) refused the sign-in as \(user): the account signs in as the operating system’s user on the server itself "
+                + "(the auth_socket plug-in, as root does on several Linux systems), through the server’s own socket and with no password, so it can’t sign in over "
+                + "the network. Sign in as an account with a password. Someone who can sign in on the server can make one, or give this one a password with "
+                + "ALTER USER '\(user)'@'…' IDENTIFIED WITH caching_sha2_password BY '…'.")
         case 1044:
             return .configuration(message: "\(user) may not use the database “\(database ?? "")” on \(place). Choose another database, or ask for access to it.")
         case 1049:
@@ -258,7 +280,7 @@ enum MySQLSignInWords {
         case 1040, 1203:
             return .connection(message: "\(place) has too many connections open. Close some, or try again in a moment.")
         case 1129:
-            return .connection(message: "\(place) has blocked this Mac after too many failed connections. An administrator can unblock it with FLUSH HOSTS.")
+            return .connection(message: "\(place) has blocked this Mac after too many failed connections. An administrator can unblock it with TRUNCATE TABLE performance_schema.host_cache.")
         case 1130:
             return .configuration(message: "\(place) doesn’t let this Mac connect: \(error.message)")
         case 1251:
@@ -267,9 +289,13 @@ enum MySQLSignInWords {
             if signIn?.usesIAM == true {
                 return .configuration(message: "\(place) can’t check IAM tokens: \(error.message). Turn on IAM database authentication for the cluster.")
             }
+            if MySQLAdvice.plugin(in: error.message) == "mysql_native_password" {
+                return .configuration(message: "\(place) can’t sign \(user) in: the account uses mysql_native_password, which this server doesn’t load "
+                    + "(MySQL 8.4 turns it off by default, and MySQL 9.0 removed it). An administrator can move the account to caching_sha2_password with "
+                    + "ALTER USER '\(user)'@'…' IDENTIFIED WITH caching_sha2_password BY '…', or on MySQL 8.4 load the plug-in again with "
+                    + "mysql_native_password=ON in the server’s options.")
+            }
             return .configuration(message: "\(place) doesn’t have the plug-in \(user) signs in with: \(error.message)")
-        case 1820, 1862:
-            return .configuration(message: "The password for \(user) has expired. An administrator can set a new one with ALTER USER.")
         case 3118:
             return .configuration(message: "The account \(user) is locked on \(place).")
         case 1226:
@@ -283,21 +309,22 @@ enum MySQLSignInWords {
 }
 
 /// Splits init statements into single statements at semicolons outside quotes, backticks and comments; empty pieces,
-/// and pieces that are only comments (which the server would refuse as an empty query), are dropped.
+/// and pieces that are only comments (which the server would refuse as an empty query), are dropped. It reads scalar by
+/// scalar, as the server does: a quote with a combining mark after it is still a quote.
 enum MySQLInitStatements {
     static func split(_ text: String) -> [String] {
         var statements: [String] = []
-        var current = ""
+        var current = String.UnicodeScalarView()
         var hasCode = false
-        var quote: Character?
+        var quote: Unicode.Scalar?
         var lineComment = false
         var blockComment = false
-        let characters = Array(text)
+        let characters = Array(text.unicodeScalars)
         var index = 0
         func end() {
-            let statement = current.trimmingCharacters(in: .whitespacesAndNewlines)
+            let statement = String(current).trimmingCharacters(in: .whitespacesAndNewlines)
             if hasCode, !statement.isEmpty { statements.append(statement) }
-            current = ""
+            current = String.UnicodeScalarView()
             hasCode = false
         }
         while index < characters.count {
@@ -336,7 +363,7 @@ enum MySQLInitStatements {
             case "#":
                 lineComment = true
                 current.append(character)
-            case "-" where next == "-" && (index + 1 >= characters.count || characters[index + 1].isWhitespace):
+            case "-" where next == "-" && (index + 1 >= characters.count || characters[index + 1].properties.isWhitespace):
                 lineComment = true
                 current.append(character)
             case "/" where next == "*":
@@ -347,7 +374,7 @@ enum MySQLInitStatements {
             case ";":
                 end()
             default:
-                if !character.isWhitespace { hasCode = true }
+                if !character.properties.isWhitespace { hasCode = true }
                 current.append(character)
             }
         }

@@ -132,6 +132,23 @@ struct RelationalModelTests {
         #expect(RelationalRowsText.text(columns: columns, rows: [["1", "0", "{}", "a,b"]], format: .csv, includesHeader: false) == "1,0,{},\"a,b\"")
         #expect(RelationalRowsText.kind(of: .integer) == .number && RelationalRowsText.kind(of: .uuid) == .text)
     }
+
+    @Test("A mark that joins the character before it hides nothing that copied rows escape: catches a quote that ends its CSV cell, or a pipe its Markdown cell, with a combining mark after it")
+    func rowsTextCombiningMarks() {
+        let columns = [RelationalColumn(name: "note", type: RelationalTestTypes.nvarchar)]
+        func copied(_ value: String, _ format: RelationalRowsText.Format) -> [Unicode.Scalar] {
+            Array(RelationalRowsText.text(columns: columns, rows: [[value]], format: format, includesHeader: false).unicodeScalars)
+        }
+        for mark in ["\u{300}", "\u{301}", "\u{FE0F}", "\u{200C}", "\u{20E3}", "\u{1F3FB}"] {
+            #expect(copied("a\"" + mark + ",b", .csv) == Array(("\"a\"\"" + mark + ",b\"").unicodeScalars))
+            #expect(copied("a\"" + mark + "\tb", .tsv) == Array(("\"a\"\"" + mark + "\tb\"").unicodeScalars))
+            #expect(copied("a|" + mark + "b", .markdown) == Array(("| note |\n| --- |\n| a\\|" + mark + "b |").unicodeScalars))
+            #expect(copied("<" + mark + "&" + mark, .html) == Array(("<table>\n  <tbody>\n    <tr><td>&lt;" + mark + "&amp;" + mark + "</td></tr>\n  </tbody>\n</table>").unicodeScalars))
+        }
+        for format in [RelationalRowsText.Format.html, .markdown] {
+            #expect(RelationalRowsText.text(columns: columns, rows: [["a\r\nb\rc\n\nd"]], format: format).contains("a<br>b<br>c<br><br>d"))
+        }
+    }
 }
 
 /// A dialect’s clause writing, enough for the builder’s helpers: names in brackets, values as string literals.

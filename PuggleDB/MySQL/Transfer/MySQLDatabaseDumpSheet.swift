@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 /// makes them again (`MySQLDatabaseDump`): each table's definition and its rows as multi-row INSERTs, then functions and
 /// procedures, views, triggers and events, every table's rows read from one consistent snapshot. Its options are MySQL's
 /// own: which kinds of object it holds, definitions and rows, DROP … IF EXISTS first, CREATE DATABASE and USE, and
-/// whether definers are kept. It runs in Operations, and Run SQL File… restores it on any Amazon Aurora MySQL or MySQL
+/// whether definers are kept. It runs in Operations, and Run SQL File… restores it on any MySQL or Amazon Aurora MySQL
 /// server. Saved as a task it runs as the shared dump task, which keeps every option but leaving out views, functions,
 /// procedures or events.
 @MainActor
@@ -114,6 +114,13 @@ final class MySQLDatabaseDumpState {
 
     /// Whether functions, procedures and events can be in it: only a whole database's (or several) dump holds them.
     var holdsRoutinesAndEvents: Bool { scopeKind != .tables }
+
+    /// What keeping definers, or leaving them out, means for the account that restores the script.
+    var definersNote: String {
+        guard options.keepsDefiners else { return "Left out, whoever restores the script becomes the definer of its views, routines, triggers and events." }
+        return "Restoring then needs SET_ANY_DEFINER (SET_USER_ID before MySQL 8.2\(connection.isAurora ? ", as on Aurora MySQL 3" : "")) when a definer "
+            + "isn’t the account restoring it, and every definer must be on that server."
+    }
 
     /// Whether a task can run it: a task's dump always holds views, functions, procedures and events.
     var canSaveAsTask: Bool {
@@ -234,7 +241,7 @@ private struct MySQLDatabaseDumpView: View {
             holds
             restoring
             VStack(alignment: .leading, spacing: 4) {
-                RelationalTransferNote("Every table’s rows are read from one consistent snapshot (START TRANSACTION WITH CONSISTENT SNAPSHOT), so they’re as they were at one moment, and no table is locked. Run SQL File… restores the script on any Amazon Aurora MySQL or MySQL server.")
+                RelationalTransferNote("Every table’s rows are read from one consistent snapshot (START TRANSACTION WITH CONSISTENT SNAPSHOT), so they’re as they were at one moment, and no table is locked. Run SQL File… restores the script on any MySQL or Amazon Aurora MySQL server.")
                 Toggle("Saved as a task, each run writes its own file, with the date in its name", isOn: $state.datesTaskFiles)
                     .toggleStyle(.checkbox).font(.db(11.5))
             }
@@ -329,9 +336,7 @@ private struct MySQLDatabaseDumpView: View {
                 .disabled(state.scopeKind == .databases)
             Toggle("Keep each object’s DEFINER", isOn: $state.options.keepsDefiners)
                 .disabled(!state.includesDefinitions)
-            RelationalTransferNote(state.options.keepsDefiners
-                ? "Restoring then needs SET_USER_ID (Aurora MySQL 3) or SET_ANY_DEFINER (8.4) when a definer isn’t the account restoring it, and every definer must be on that server."
-                : "Left out, whoever restores the script becomes the definer of its views, routines, triggers and events.")
+            RelationalTransferNote(state.definersNote)
                 .padding(.leading, 20)
         }
         .toggleStyle(.checkbox)

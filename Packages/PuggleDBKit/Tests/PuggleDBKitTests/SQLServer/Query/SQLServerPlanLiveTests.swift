@@ -3,7 +3,7 @@ import Testing
 @testable import PuggleDBKit
 
 /// Plans asked for and read from real servers, each test in a scratch database of its own.
-@Suite("Live: SQL Server plans", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server plans", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerPlanLiveTests {
     /// Customers and their orders, enough of them for the optimizer to want an index.
     static let setup = """
@@ -111,7 +111,7 @@ struct SQLServerPlanLiveTests {
 }
 
 /// Live Query Statistics watching a real query run.
-@Suite("Live: SQL Server live query statistics", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server live query statistics", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerLiveQueryStatisticsLiveTests {
     /// A query that runs far longer than the test watches it. The condition on every row keeps the optimizer from
     /// counting the cross join by multiplying each side’s count, which answers in a fraction of a second.

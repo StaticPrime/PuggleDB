@@ -158,16 +158,16 @@ struct PGConditionWriter {
         case .json?:
             return jsonbColumn(column, type) + " @> " + literal + "::jsonb"
         case .array?:
-            if trimmed.hasPrefix("{") { return column + " @> " + literal }
+            if trimmed.unicodeScalars.first == "{" { return column + " @> " + literal }
             let cast = type.map { $0.name == "text[]" ? "" : "::" + PGCastTypes.castName($0.name) } ?? ""
             return column + " @> ARRAY[" + literal + "]" + cast
         case .range?:
-            if let first = trimmed.first, "[(".contains(first) || trimmed.lowercased() == "empty" { return column + " @> " + literal }
+            if let first = trimmed.unicodeScalars.first, first == "[" || first == "(" || trimmed.lowercased() == "empty" { return column + " @> " + literal }
             guard let element = type.flatMap({ PGCastTypes.rangeElement($0.name) }) else { return column + " @> " + literal }
             return column + " @> " + literal + "::" + element
         default:
             if Self.isJSONContainer(trimmed) { return column + " @> " + literal + "::jsonb" }
-            if trimmed.hasPrefix("{") { return column + " @> " + literal }
+            if trimmed.unicodeScalars.first == "{" { return column + " @> " + literal }
             return column + " @> ARRAY[" + literal + "]"
         }
     }
@@ -185,14 +185,9 @@ struct PGConditionWriter {
 
     // MARK: Text
 
-    /// A LIKE pattern matching `text` exactly: `\`, `%` and `_` escaped with a backslash.
+    /// A LIKE pattern matching `text` exactly: `\`, `%` and `_` escaped with a backslash, whatever mark joins them.
     static func escapedForLike(_ text: String) -> String {
-        var result = ""
-        for character in text {
-            if character == "\\" || character == "%" || character == "_" { result.append("\\") }
-            result.append(character)
-        }
-        return result
+        ScalarText.rewriting(text) { $0 == "\\" || $0 == "%" || $0 == "_" ? "\\" + String($0) : nil }
     }
 
     /// A number SQL reads as one: `42`, `-3.5`, `.5`, `1e10`.
@@ -238,18 +233,18 @@ enum PGCastTypes {
     /// `numeric(10,2)` → `numeric`), with `character(n)` as `bpchar` and `bit(n)` as `bit varying` (the plain names
     /// mean a length of one).
     static func castName(_ typeName: String) -> String {
-        var result = ""
+        var result = String.UnicodeScalarView()
         var depth = 0
         var inQuotes = false
-        for character in typeName {
-            if character == "\"" { inQuotes.toggle() }
+        for scalar in typeName.unicodeScalars {
+            if scalar == "\"" { inQuotes.toggle() }
             if !inQuotes {
-                if character == "(" { depth += 1; continue }
-                if character == ")" { depth = max(depth - 1, 0); continue }
+                if scalar == "(" { depth += 1; continue }
+                if scalar == ")" { depth = max(depth - 1, 0); continue }
             }
-            if depth == 0 { result.append(character) }
+            if depth == 0 { result.append(scalar) }
         }
-        var base = result.trimmingCharacters(in: .whitespaces)
+        var base = String(result).trimmingCharacters(in: .whitespaces)
         var suffix = ""
         while base.hasSuffix("[]") {
             suffix += "[]"

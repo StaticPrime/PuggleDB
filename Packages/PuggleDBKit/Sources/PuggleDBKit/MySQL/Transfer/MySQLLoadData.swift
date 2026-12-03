@@ -2,8 +2,9 @@ import Foundation
 
 /// `LOAD DATA LOCAL INFILE`’s side of a bulk load: the statement for a table’s columns, and rows written in the text
 /// format it names (a tab between fields, a line feed after each row, `\` before a tab, line break, NUL or backslash in
-/// a value, `\N` for NULL). Bytes travel as hex turned back with `UNHEX`, and BIT values as binary digits turned into
-/// their number with `CONV`, so nothing depends on the file’s character set.
+/// a value, `\N` for NULL). Bytes travel as hex turned back with `UNHEX`, BIT values as binary digits turned into their
+/// number with `CONV`, and vectors as their text turned back with `STRING_TO_VECTOR` (a VECTOR column takes no text), so
+/// nothing depends on the file’s character set.
 struct MySQLLoadDataPlan: Sendable {
     /// How a column’s values travel in the file.
     enum Field: Hashable, Sendable {
@@ -15,6 +16,8 @@ struct MySQLLoadDataPlan: Sendable {
         case bits
         /// true and false as 1 and 0.
         case boolean
+        /// A vector’s text (`[1,2.5]`), turned into the vector with `STRING_TO_VECTOR`.
+        case vector
     }
 
     let table: RelationalObjectRef
@@ -37,6 +40,7 @@ struct MySQLLoadDataPlan: Sendable {
         switch column.type.category {
         case .binary, .spatial: return .hex
         case .boolean: return .boolean
+        case .vector: return .vector
         default: return .text
         }
     }
@@ -57,6 +61,9 @@ struct MySQLLoadDataPlan: Sendable {
             case .bits:
                 list.append("@puggledb_v\(index)")
                 sets.append("\(name) = CAST(CONV(@puggledb_v\(index), 2, 10) AS UNSIGNED)")
+            case .vector:
+                list.append("@puggledb_v\(index)")
+                sets.append("\(name) = STRING_TO_VECTOR(@puggledb_v\(index))")
             }
         }
         var sql = "LOAD DATA LOCAL INFILE '\(fileName)' INTO TABLE \(MySQLTransferSQL.qualifiedName(table)) CHARACTER SET utf8mb4"
@@ -75,7 +82,7 @@ struct MySQLLoadDataPlan: Sendable {
                 continue
             }
             switch fields[index] {
-            case .text: Self.appendEscaped(value, into: &buffer)
+            case .text, .vector: Self.appendEscaped(value, into: &buffer)
             case .hex: buffer += Array(Self.hexDigits(of: value).utf8)
             case .bits: buffer += Array(Self.binaryDigits(of: value).utf8)
             case .boolean: Self.appendEscaped(Self.booleanDigit(value) ?? value, into: &buffer)

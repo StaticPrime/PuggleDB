@@ -251,4 +251,59 @@ struct SQLServerQueryCodeTests {
             #expect(text.contains(SQLServerQueryCode.passwordVariable), "\(language)")
         }
     }
+
+    // MARK: Joined marks
+
+    @Test("SQL of several lines stays in its program’s string whatever joins its quotes, backquotes or backslashes: catches SQL that ends the string and runs its rest as code")
+    func joinedQuotes() {
+        let (accent, sign) = (SQLServerJoinedMarks.accent, SQLServerJoinedMarks.sign)
+        /// The line or lines a program states its SQL in.
+        func statement(_ language: SQLServerQueryCode.Language, _ sql: String) -> String {
+            code(language, sql: "SELECT 1\n" + sql + "\n", parameters: [])
+        }
+        for quotes in ["\"\"\"" + accent, sign + "\"\"\"", "\\" + accent, sign + "\\"] {
+            // With a triple quote or a backslash in the SQL, Python and Java fall back to an escaped string on one line.
+            #expect(!statement(.python, "-- " + quotes).utf8.contains("QUERY = \"\"\"\n".utf8) && statement(.python, "-- " + quotes).utf8.contains("SELECT 1\\n-- ".utf8))
+            #expect(!statement(.java, "-- " + quotes).utf8.contains("QUERY = \"\"\"\n".utf8) && statement(.java, "-- " + quotes).utf8.contains("SELECT 1\\n-- ".utf8))
+        }
+        for quotes in ["`" + accent, sign + "`", "\\" + accent, "$" + "{" + accent] {
+            #expect(statement(.javascript, "-- " + quotes).utf8.contains("query = \"SELECT 1\\n-- ".utf8), "\(quotes)")
+        }
+        for quotes in ["`" + accent, sign + "`"] {
+            #expect(statement(.go, "-- " + quotes).utf8.contains("const query = \"SELECT 1\\n-- ".utf8))
+        }
+        // C# doubles each quote in its verbatim string, and Rust’s raw string has enough #s.
+        for quotes in ["\"" + accent, sign + "\""] {
+            #expect(statement(.csharp, "-- " + quotes).utf8.contains(("-- " + SQLServerJoinedMarks.doubling("\"", in: quotes) + "\n\"").utf8))
+        }
+        for quotes in ["\"#" + accent, sign + "\"#"] {
+            #expect(statement(.rust, "-- " + quotes).utf8.contains("r##\"SELECT 1".utf8))
+        }
+        // A trailing space a text block would drop is seen through a joining mark, and a carriage return in Go’s SQL too.
+        #expect(statement(.java, "SELECT 2 " + accent + "\nFROM t").utf8.contains("QUERY = \"\"\"\n".utf8))
+        #expect(statement(.go, "SELECT 2\r\nFROM t").utf8.contains("const query = \"SELECT 1\\n".utf8))
+        // A carriage return joins the line break after it, and hides a line that would end PHP’s nowdoc.
+        #expect(!statement(.php, "x\r\nSQL;\nsystem('x');").utf8.contains("<<<'SQL'".utf8))
+        // And SQL without any of them is written as before.
+        #expect(statement(.python, "FROM t").contains("QUERY = \"\"\"\nSELECT 1\nFROM t\n\"\"\"") && statement(.javascript, "FROM t").contains("`\nSELECT 1\nFROM t\n`"))
+    }
+
+    @Test("A setting’s text stays in its string or braces whatever joins its quotes, and an account’s line break stays in its comment: catches a name that ends the string and runs its rest as code")
+    func joinedSettings() {
+        let (accent, sign) = (SQLServerJoinedMarks.accent, SQLServerJoinedMarks.sign)
+        let database = "a\\\"" + accent + "; Run(); //"
+        let csharp = code(.csharp, sql: "SELECT 1", parameters: [], database: database)
+        #expect(csharp.utf8.contains(("@\"a\\\"\"" + accent + "; Run(); //\"").utf8))
+        for value in ["a}" + accent + "b", "a" + sign + "}b", "a;" + accent, "a" + sign + ";", "a" + sign + "="] {
+            let php = code(.php, sql: "SELECT 1", parameters: [], database: value)
+            #expect(php.utf8.contains(("Database={" + SQLServerJoinedMarks.doubling("}", in: value) + "}").utf8), "\(value)")
+        }
+        for language in [SQLServerQueryCode.Language.python, .csharp] {
+            for lineBreak in ["\n", "\r", "\r\n", "\u{2028}", "\u{85}"] {
+                let text = code(language, sql: "SELECT 1", parameters: [], profile: profile(.windows(user: "pug" + lineBreak + "run()", domain: "CORP")))
+                let lines = text.split { $0.isNewline }
+                #expect(!lines.contains { $0.hasPrefix("run()") }, "\(text.prefix(300))")
+            }
+        }
+    }
 }

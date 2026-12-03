@@ -288,7 +288,7 @@ private struct RelationalRunScriptView: View {
                 case .running:
                     Button("Stop") { state.stop() }
                         .disabled(state.operation?.isStopping == true)
-                        .help("Stop before the next batch; what ran is kept")
+                        .help("Stop before the next \(state.runsBatches ? "batch" : "statement"); what ran is kept")
                     Button("Close") { state.closer.close() }
                         .help("Close this sheet: the script goes on running, in Operations")
                 case .finished, .failed:

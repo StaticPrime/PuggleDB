@@ -37,8 +37,10 @@ final class SSHTunnel: Sendable {
     /// an in-process server in tests.
     typealias StreamOpener = @Sendable (_ host: String, _ port: Int, _ proxy: ProxyOptions?, _ timeout: Duration?) async throws -> any SSHByteStream
 
-    static let networkStreams: StreamOpener = { host, port, proxy, timeout in
-        try await SSHNetworkStream.open(host: host, port: port, proxy: proxy, timeout: timeout)
+    /// TCP through Network.framework, making a SOCKS5 proxy’s handshake itself (`SOCKS5Handshake`): Network.framework’s
+    /// sometimes drops the SSH server’s version line when it comes right after the proxy’s reply.
+    static let networkStreamsWithOwnSOCKS: StreamOpener = { host, port, proxy, timeout in
+        try await SSHNetworkStream.open(host: host, port: port, proxy: proxy, timeout: timeout, ownSOCKS: true)
     }
 
     /// Connects to the SSH server, checks its host key with `hostKeys`, signs in, and starts listening on
@@ -52,7 +54,7 @@ final class SSHTunnel: Sendable {
         connectTimeout: Duration?,
         appVersion: String,
         algorithms: SSHAlgorithmPreferences = SSHAlgorithmPreferences(),
-        openStream: StreamOpener = networkStreams
+        openStream: StreamOpener = networkStreamsWithOwnSOCKS
     ) async throws -> SSHTunnel {
         let host = settings.host.trimmingCharacters(in: .whitespaces)
         let username = settings.username.trimmingCharacters(in: .whitespaces)

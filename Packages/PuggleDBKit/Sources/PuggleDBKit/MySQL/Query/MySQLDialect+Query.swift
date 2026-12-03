@@ -8,6 +8,10 @@ extension MySQLDialect {
     /// (`ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`); MySQL’s defaults before connecting.
     var builderMode: MySQLBuilderTokens.Mode { MySQLBuilderTokens.Mode(sqlMode: server?.sqlMode) }
 
+    /// Whether the server has what compares values exactly, `CAST(… AS FLOAT)`, `CAST(… AS DOUBLE)` and the
+    /// `utf8mb4_0900_bin` collation, all of which MySQL 8.0.17 added; true before connecting.
+    var comparesExactly: Bool { server.map { $0.version >= MySQLVersion(major: 8, minor: 0, patch: 17) } ?? true }
+
     // MARK: The builder
 
     /// What MySQL can compare, in menu order: the comparisons, LIKE and its contains, starts with and ends with, regular
@@ -39,7 +43,7 @@ extension MySQLDialect {
 
     /// The builder’s WHERE condition in MySQL: see `MySQLConditionWriter` for how each operator and value is written.
     public func whereClause(_ root: RelationalConditionGroup, types: [String: RelationalColumnType]) -> String {
-        MySQLConditionWriter(types: types, mode: builderMode).whereClause(root)
+        MySQLConditionWriter(types: types, mode: builderMode, castsToFloat: comparesExactly).whereClause(root)
     }
 
     /// The ORDER BY list: names quoted as needed, DESC, and NULLs placed with a `column IS NULL` key where MySQL wouldn’t
@@ -82,7 +86,7 @@ extension MySQLDialect {
     /// a changed row can’t be found by anything.
     public func rowChangeStatements(_ changes: RelationalRowChanges, table: RelationalTableDetails, literals: Bool) throws
         -> [(sql: String, parameters: [RelationalParameter])] {
-        try MySQLRowChangeStatements(changes: changes, table: table, literals: literals).statements()
+        try MySQLRowChangeStatements(changes: changes, table: table, literals: literals, comparesExactly: comparesExactly).statements()
     }
 
     /// INSERTs of at most `rowsPerStatement` rows each, with literals of the columns’ types that read the same in every

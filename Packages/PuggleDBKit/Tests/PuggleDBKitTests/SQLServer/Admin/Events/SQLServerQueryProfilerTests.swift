@@ -87,4 +87,15 @@ struct SQLServerQueryProfilerTests {
                                                             fields: [SQLServerXEValue(name: "options_text", value: "set ansi_nulls on")]))
         #expect(login.eventClass == "Login" && login.text == "set ansi_nulls on" && login.result == nil)
     }
+
+    @Test("The text a profiler looks for matches itself whatever joins its wildcards: catches a filter that lets every statement through")
+    func joinedMarks() throws {
+        for mark in ["%", "_", "["] {
+            for text in ["a" + mark + SQLServerJoinedMarks.accent, "a" + SQLServerJoinedMarks.sign + mark] {
+                let session = SQLServerQueryProfiler.definition(.tsql, filter: SQLServerQueryProfiler.Filter(textContains: text), name: "p", scope: .database, excludingSession: nil)
+                let escaped = text.unicodeScalars.map { String($0) == mark ? "[" + mark + "]" : String($0) }.joined()
+                #expect(session.events[0].predicate?.sql.utf8.contains("N'%\(escaped)%'".utf8) == true, "\(SQLServerJoinedMarks.scalars(text) ?? [])")
+            }
+        }
+    }
 }

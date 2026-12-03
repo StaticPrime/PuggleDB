@@ -4,8 +4,8 @@ import PuggleDBKit
 
 /// The Console area's self-test checks in a MySQL window: a console on a real server (its own connection and session
 /// settings, Run All with DELIMITER, Run Statement at the cursor, MySQL's warnings and errors, parameters, the database
-/// picker's USE, manual transactions, Stop, Explain, Query Code, Execute Procedure, completions), and offline the
-/// console support's own reading. Check names start "mysql console: ". Make only objects named `puggledb_t_…` (in a
+/// picker's USE, manual transactions, Stop, Explain, Query Code, Execute Procedure, completions, Parameter Info with the
+/// server's own help), and offline the console support's own reading. Check names start "mysql console: ". Make only objects named `puggledb_t_…` (in a
 /// scratch database of that name), and remove them; leave the window as it was found (tabs closed, the explorer's
 /// selection back on the connection).
 extension SelfTest {
@@ -37,11 +37,18 @@ extension SelfTest {
                   && dialect.describe(syntax, place: place)?.header == "Error 1064 (42000), Line 5"
                   && dialect.describe(RelationalMessage(severity: .info, message: "Hello"), place: place)?.header == nil,
               [error, warning, syntax].compactMap { dialect.describe($0, place: place)?.header }.joined(separator: " | "))
+        var refused = RelationalMessage(severity: .error, code: "HY000", number: 1419, message: "You do not have the SUPER privilege and binary logging is enabled")
+        refused.hint = "PuggleDB’s advice for it."
+        check("mysql console: an error the Kit has advice for shows the advice on its own line, under the server's message",
+              dialect.describe(refused, place: place)?.text == refused.message + "\nHint: PuggleDB’s advice for it."
+                  && dialect.describe(error, place: place)?.text == error.message, dialect.describe(refused, place: place)?.text ?? "")
         check("mysql console: structure changes and transaction statements don't get a manual commit's START TRANSACTION first; temporary tables and rows do",
               dialect.mustRunOutsideTransaction("CREATE TABLE t (id INT)") && dialect.mustRunOutsideTransaction("/* x */ ALTER TABLE t ADD c INT")
                   && dialect.mustRunOutsideTransaction("COMMIT") && dialect.mustRunOutsideTransaction("GRANT SELECT ON *.* TO u")
                   && !dialect.mustRunOutsideTransaction("CREATE TEMPORARY TABLE t (id INT)") && !dialect.mustRunOutsideTransaction("UPDATE t SET a = 1")
-                  && !dialect.mustRunOutsideTransaction("ROLLBACK TO SAVEPOINT s"))
+                  && !dialect.mustRunOutsideTransaction("ROLLBACK TO SAVEPOINT s")
+                  && ["STOP REPLICA", "CHANGE REPLICATION SOURCE TO SOURCE_HOST = 'x'", "START REPLICA", "RESET REPLICA"].allSatisfy(dialect.mustRunOutsideTransaction)
+                  && !dialect.mustRunOutsideTransaction("RESET PERSIST IF EXISTS max_connections"))
         let refusal = dialect.readOnlyRefusal(forBatch: "SELECT 1; DELETE FROM t")
         check("mysql console: a read-only connection's refusal names the statement and points at it", refusal?.message.contains("DELETE") == true
                   && refusal?.range.location == 10 && dialect.readOnlyRefusal(forBatch: "SELECT * FROM t; SHOW TABLES") == nil,
@@ -83,6 +90,64 @@ extension SelfTest {
         check("mysql console: new consoles take MySQL's settings: warnings fetched as Settings says, and Query Code's language",
               MySQLConsoleOptions.fetchesWarnings(in: preferences.sessionOptions) == app.settings.mySQL.consoleFetchesWarnings
                   && preferences.queryCodeLanguage == app.settings.mySQL.queryCodeLanguage.rawValue)
+        await checkMySQLParameterInfoOffline(dialect)
+    }
+
+    /// Parameter Info without a server, and with one that has no help or is slow to answer.
+    private static func checkMySQLParameterInfoOffline(_ dialect: MySQLDialect) async {
+        let catalog = RelationalCompletionCatalog(database: "shop", routines: [
+            RelationalRoutine(database: "shop", schema: "", name: "order_total", kind: .function, arguments: "wanted int unsigned, rate decimal(10,2)",
+                              result: "decimal(12,2)", comment: "What an order costs."),
+            RelationalRoutine(database: "shop", schema: "", name: "top_products", kind: .procedure, arguments: "IN how_many int, OUT n bigint"),
+        ])
+        /// Parameter Info at the end of a script, and its argument in bold.
+        func info(_ script: String) -> (label: String, bold: String?, summary: String?)? {
+            guard let help = dialect.signatureHelp(in: script, cursor: (script as NSString).length, catalog: catalog) else { return nil }
+            return (help.label, help.activeParameter.map { (help.label as NSString).substring(with: help.parameterRanges[$0]) }, help.summary)
+        }
+        let function = info("SELECT order_total(1, ")
+        let procedure = info("CALL top_products(5, ")
+        check("mysql console: Parameter Info shows a stored routine's parameters from the catalog, the one being typed in bold, and its comment",
+              function?.label == "order_total(wanted int unsigned, rate decimal(10,2)) → decimal(12,2)" && function?.bold == "rate decimal(10,2)"
+                  && function?.summary == "What an order costs." && procedure?.label == "top_products(IN how_many int, OUT n bigint)" && procedure?.bold == "OUT n bigint",
+              "\(function?.label ?? "none") / \(procedure?.label ?? "none")")
+        check("mysql console: without a server, Parameter Info shows a built-in function's arguments from PuggleDB's own list, and nothing for what isn't a call",
+              info("SELECT CONCAT('a', ")?.bold == "str2" && info("SELECT SUBSTRING(name, 2, ")?.bold == "len" && info("SELECT CAST(a AS ")?.bold == "type"
+                  && info("SELECT CONCAT('a', 'b')") == nil && info("INSERT INTO orders (id, ") == nil && info("SELECT 1 WHERE a IN (1, ") == nil
+                  && info("SELECT missing(") == nil, "\(info("SELECT CONCAT('a', ")?.label ?? "none")")
+
+        let call = { (script: String) in MySQLSignatures.call(in: script, cursor: (script as NSString).length) ?? MySQLCall(name: "") }
+        let silent = MySQLHelpSession { _ in RelationalResult() }
+        let without = MySQLFunctionHelpCache()
+        let first = await without.signatures(for: call("SELECT CONCAT("), catalog: catalog, session: silent)
+        let asked = silent.sent
+        let second = await without.signatures(for: call("SELECT UPPER("), catalog: catalog, session: silent)
+        check("mysql console: a server whose help tables are empty is asked once, then PuggleDB's own list is all there is",
+              first.map(\.text) == ["CONCAT(str1, str2, …)"] && second.map(\.text) == ["UPPER(str)"] && without.isUnavailable
+                  && asked == ["HELP 'CONCAT'", "HELP 'CONCAT FUNCTION'", "HELP 'CONCAT()'", "HELP 'contents'"] && silent.sent == asked,
+              silent.sent.joined(separator: " | "))
+        let refusing = MySQLHelpSession { _ in throw RelationalStatementError(RelationalMessage(severity: .error, code: "42S02", number: 1146, message: "gone")) }
+        let refused = MySQLFunctionHelpCache()
+        let third = await refused.signatures(for: call("SELECT CONCAT("), catalog: catalog, session: refusing)
+        check("mysql console: a server without its help tables is asked once too", third.map(\.text) == ["CONCAT(str1, str2, …)"] && refused.isUnavailable
+                  && refusing.sent == ["HELP 'CONCAT'"], refusing.sent.joined(separator: " | "))
+        let slow = MySQLHelpSession { sql in
+            try await Task.sleep(for: .milliseconds(250))
+            guard sql == "HELP 'CONCAT'" else { return RelationalResult() }
+            let columns = ["name", "description", "example"].map { RelationalColumn(name: $0, type: RelationalColumnType(name: "text", category: .text)) }
+            return RelationalResult(columns: columns, rows: [["CONCAT", "Syntax:\nCONCAT(str1,str2,...)\n\nPuts its arguments together.\n", ""]])
+        }
+        let patient = MySQLFunctionHelpCache()
+        patient.patience = .milliseconds(40)
+        let early = await patient.signatures(for: call("SELECT CONCAT("), catalog: catalog, session: slow)
+        let answered = await waitFor(5) { patient.functions["CONCAT"] != nil }
+        let late = await patient.signatures(for: call("SELECT concat("), catalog: catalog, session: slow)
+        check("mysql console: Parameter Info doesn't wait long for a slow server, whose answer is there the next time without asking again",
+              early.map(\.text) == ["CONCAT(str1, str2, …)"] && answered && late.map(\.text) == ["CONCAT(str1,str2,...)"]
+                  && late.first?.summary == "Puts its arguments together." && slow.sent == ["HELP 'CONCAT'"], slow.sent.joined(separator: " | "))
+        let another = MySQLHelpSession { _ in RelationalResult() }
+        _ = await patient.signatures(for: call("SELECT CONCAT("), catalog: catalog, session: another)
+        check("mysql console: another session on the connection is asked afresh", another.sent.first == "HELP 'CONCAT'")
     }
 
     /// The MySQL self-test's checks (`-DBSelfTestMySQL YES`), against a real server, on the window's connected
@@ -174,6 +239,19 @@ extension SelfTest {
         await runMySQLConsole(console) { $0.runAll() }
         check("mysql console: with manual commits a change waits in a transaction, and Roll Back undoes it",
               opened && rolledBack && console.results.first?.rows.first?.first == "2", mySQLConsoleTexts(console).joined(separator: " | "))
+        await setMySQLScript(console, "INSERT INTO puggledb_t_console VALUES (3, 'three');")
+        await runMySQLConsole(console) { $0.runAll() }
+        await setMySQLScript(console, "SELECT * FROM puggledb_t_console;")
+        await runMySQLConsole(console) { $0.explain(analyze: true) }
+        let made = console.plan?.phase == .made && console.plan?.plan?.isActual == true && console.plan?.rolledBack == true
+        let stillOpen = console.transactionStatus == .inTransaction
+        await setMySQLScript(console, "SELECT COUNT(*) FROM puggledb_t_console;")
+        await runMySQLConsole(console) { $0.runAll() }
+        let kept = console.results.first?.rows.first?.first ?? nil
+        console.rollBack()
+        _ = await waitFor(10) { console.transactionStatus == .idle && !console.isBusy }
+        check("mysql console: Explain Analyze in an open transaction runs behind a savepoint, leaving the transaction and its change as they were",
+              made && stillOpen && kept == "3", "\(console.plan.map { "\($0.phase)" } ?? "no plan") \(stillOpen ? "open" : "ended") \(kept ?? "?") rows")
         console.setAutoCommit(true)
 
         await setMySQLScript(console, "SELECT SLEEP(30);")
@@ -224,8 +302,62 @@ extension SelfTest {
         let completions = console.completions(cursor: ("SELECT * FROM cust" as NSString).length)
         check("mysql console: completions offer the database's tables", completions.items.contains { $0.text == "customers" },
               completions.items.prefix(8).map(\.text).joined(separator: ", "))
+        await checkMySQLParameterInfo(console, controller: controller, connection: connection)
 
         closeMySQLTabs(controller, connection)
+    }
+
+    /// Parameter Info in a console on a real server: the server's own help on its functions, stored routines from the
+    /// catalog, another database's from the server, and no more asking than that.
+    private static func checkMySQLParameterInfo(_ console: RelationalConsoleModel, controller: MySQLWindowController, connection: RelationalOpenConnection) async {
+        let cache = MySQLFunctionHelpCache.of(connection)
+        /// Types a script with the caret at its end (or before `rest`) and gives the Parameter Info shown, and its
+        /// argument in bold.
+        func info(_ script: String, rest: String = "") async -> (label: String, bold: String?, summary: String?)? {
+            console.signatureHelp = nil
+            await setMySQLScript(console, script + rest, selection: NSRange(location: (script as NSString).length, length: 0))
+            console.scheduleSignatureHelp()
+            _ = await waitFor(3) { console.signatureHelp != nil }
+            guard let help = console.signatureHelp else { return nil }
+            return (help.label, help.activeParameter.map { (help.label as NSString).substring(with: help.parameterRanges[$0]) }, help.summary)
+        }
+        let concat = await info("SELECT CONCAT('a', ")
+        check("mysql console: Parameter Info shows a function as the server's own help has it, the argument being typed in bold, with its first sentence",
+              concat?.label == "CONCAT(str1,str2,...)" && concat?.bold == "str2" && concat?.summary?.hasSuffix(".") == true && !cache.isUnavailable,
+              "\(concat?.label ?? "none") \(concat?.bold ?? "none") \(concat?.summary ?? "no summary")")
+        let date = await info("SELECT DATE(")
+        let replace = await info("SELECT REPLACE(name, 'a', ", rest: ") FROM customers")
+        let nested = await info("SELECT CONCAT(UPPER(name), LEFT(city, ")
+        let substring = await info("SELECT SUBSTRING(name FROM 2 FOR ")
+        let cast = await info("SELECT CAST(loyalty_points AS ")
+        check("mysql console: a function that shares its name with a type or a statement, a nested one, and the form that fits what's typed",
+              date?.label == "DATE(expr)" && replace?.label == "REPLACE(str,from_str,to_str)" && replace?.bold == "to_str" && nested?.label == "LEFT(str,len)"
+                  && nested?.bold == "len" && substring?.label == "SUBSTRING(str FROM pos FOR len)" && substring?.bold == "len" && cast?.bold?.hasPrefix("type") == true,
+              [date, replace, nested, substring, cast].map { "\($0?.label ?? "none") [\($0?.bold ?? "none")]" }.joined(separator: " | "))
+        let tier = await info("SELECT loyalty_tier(")
+        let procedure = await info("CALL top_products(")
+        check("mysql console: stored functions and procedures show their parameters from the catalog, with their comments",
+              tier?.label == "loyalty_tier(points int unsigned) → varchar(6)" && tier?.summary?.hasPrefix("Gold") == true
+                  && procedure?.label == "top_products(IN how_many int)" && procedure?.bold == "IN how_many int",
+              "\(tier?.label ?? "none") | \(procedure?.label ?? "none")")
+        let elsewhere = await info("USE sys;\nSELECT pugshop.order_total(")
+        let system = await info("SELECT sys.extract_schema_from_file_name(")
+        check("mysql console: another database's routine shows its parameters, asked of the server's catalog",
+              elsewhere?.label.hasPrefix("order_total(wanted_order int unsigned)") == true && system?.label.hasPrefix("extract_schema_from_file_name(") == true,
+              "\(elsewhere?.label ?? "none") | \(system?.label ?? "none")")
+        let unread = await cache.signatures(for: MySQLSignatures.call(in: "SELECT loyalty_tier(", cursor: 20) ?? MySQLCall(name: ""),
+                                            catalog: RelationalCompletionCatalog(database: "pugshop"), session: connection.session)
+        check("mysql console: a routine the console's catalog hasn't read (yet) is asked of the server",
+              unread.map(\.text) == ["loyalty_tier(points int unsigned) → varchar(6)"], unread.map(\.text).joined(separator: ", "))
+        let before = cache.functions.keys.sorted()
+        _ = await info("SELECT CONCAT('a', 'b', ")
+        let list = await info("INSERT INTO customers (id, ")
+        console.signatureHelp = nil
+        await setMySQLScript(console, "SELECT CONCAT('a')", selection: NSRange(location: 18, length: 0))
+        console.scheduleSignatureHelp()
+        try? await Task.sleep(for: .milliseconds(400))
+        check("mysql console: the server is asked about a function once, and a column list or a closed call shows nothing",
+              cache.functions.keys.sorted() == before && before.contains("CONCAT") && list == nil && console.signatureHelp == nil, before.joined(separator: ", "))
     }
 
     // MARK: Shared by the MySQL areas' checks
@@ -289,10 +421,9 @@ extension SelfTest {
         await connection.refreshDatabases()
     }
 
-    /// Makes sure the server has the sample database (`pugshop`) the areas' checks read: `live-run.sh` loads
-    /// `Tools/mysql-sample.sql` on each start from the main repository, which doesn't have it until phase 8 merges, so a
-    /// run may pass the file's text instead (`-DBMySQLSampleSQL <base64>`), loaded here statement by statement on one
-    /// connection when the database is missing.
+    /// Makes sure the server has the sample database (`pugshop`, Tools/mysql-sample.sql) the areas' checks read: when it's
+    /// missing, a run may pass the file's text (`-DBMySQLSampleSQL <base64>`), loaded here statement by statement on one
+    /// connection.
     static func ensureMySQLSample(_ connection: RelationalOpenConnection) async {
         guard connection.database("pugshop") == nil, let session = connection.session,
               let encoded = DebugLaunchOptions.rawArgument("DBMySQLSampleSQL"), let data = Data(base64Encoded: encoded),
@@ -312,5 +443,45 @@ extension SelfTest {
     static func mySQLValue(_ sql: String, session: any RelationalSession) async -> String? {
         (try? await session.query(sql, in: ""))?.rows.first.flatMap { $0.first ?? nil }
     }
+}
+
+/// A session for the Parameter Info checks: every statement is answered by `respond`, and kept.
+private nonisolated final class MySQLHelpSession: RelationalSession, @unchecked Sendable {
+    // Unchecked: `log` is only touched under `lock`.
+    private let lock = NSLock()
+    private var log: [String] = []
+    private let respond: @Sendable (String) async throws -> RelationalResult
+
+    init(respond: @escaping @Sendable (String) async throws -> RelationalResult) {
+        self.respond = respond
+    }
+
+    /// What was sent, in order.
+    var sent: [String] { lock.withLock { log } }
+
+    let kind = DatabaseKind.mySQL
+    var dialect: any RelationalDialect { MySQLDialect(server: nil) }
+    let serverDescription = "MySQL 8.4.13"
+    let serverVersion = "8.4.13"
+    let user = "admin"
+    let isReadOnly = false
+    let defaultDatabase = ""
+
+    func databases() async throws -> [RelationalDatabase] { [] }
+
+    func execute(_ sql: String, parameters: [RelationalParameter], in database: String, options: RelationalExecuteOptions) async throws -> [RelationalResult] {
+        lock.withLock { log.append(sql) }
+        return [try await respond(sql)]
+    }
+
+    func withConnection<T: Sendable>(to database: String, _ body: @concurrent @Sendable (any RelationalConnection) async throws -> T) async throws -> T {
+        throw DatabaseError.connection(message: "The made-up session has no connections.")
+    }
+
+    func openConnection(to database: String) async throws -> any RelationalConnection {
+        throw DatabaseError.connection(message: "The made-up session has no connections.")
+    }
+
+    func disconnect() async {}
 }
 #endif

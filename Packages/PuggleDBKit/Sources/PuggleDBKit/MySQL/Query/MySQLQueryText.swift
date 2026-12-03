@@ -7,7 +7,7 @@ enum MySQLQueryText {
 
     /// A name in backticks, with backticks doubled: `` `Order Lines` ``.
     static func backticked(_ name: String) -> String {
-        "`" + name.replacingOccurrences(of: "`", with: "``") + "`"
+        MySQLQuoting.name(name)
     }
 
     /// A name as it is when MySQL reads it bare (ASCII letters, digits, `_` and `$`, not starting with a digit, and not a
@@ -25,7 +25,7 @@ enum MySQLQueryText {
 
     /// An object’s name with its database, always in backticks: `` `shop`.`orders` `` (`` `orders` `` without a database).
     static func qualified(_ object: RelationalObjectRef) -> String {
-        object.database.isEmpty ? backticked(object.name) : backticked(object.database) + "." + backticked(object.name)
+        MySQLQuoting.name(object.name, in: object.database)
     }
 
     // MARK: String literals
@@ -35,16 +35,14 @@ enum MySQLQueryText {
     /// UTF-8 bytes instead: `_utf8mb4 X'…'`, which both modes read alike.
     static func literal(_ text: String) -> String {
         if text.unicodeScalars.contains(where: { $0 == "\\" || $0 == "\0" }) { return hexStringLiteral(text) }
-        return "'" + text.replacingOccurrences(of: "'", with: "''") + "'"
+        return MySQLQuoting.string(text, backslashEscapes: false)
     }
 
     /// A string literal for text meant to be read (the filter bar’s WHERE): quotes doubled, and backslashes doubled too
     /// unless the session has `NO_BACKSLASH_ESCAPES`. Text holding a NUL character is written as its bytes.
     static func readableLiteral(_ text: String, backslashEscapes: Bool) -> String {
         if text.unicodeScalars.contains("\0") { return hexStringLiteral(text) }
-        var body = text.replacingOccurrences(of: "'", with: "''")
-        if backslashEscapes { body = body.replacingOccurrences(of: "\\", with: "\\\\") }
-        return "'" + body + "'"
+        return MySQLQuoting.string(text, backslashEscapes: backslashEscapes)
     }
 
     /// Text as a hex literal of its UTF-8 bytes in the utf8mb4 character set: `_utf8mb4 X'616263'` (`''` for nothing).
@@ -193,7 +191,10 @@ enum MySQLQueryText {
         case signedInteger
         case unsignedInteger
         case decimal(precision: Int, scale: Int)
+        /// FLOAT.
         case float
+        /// FLOAT(M,D), whose values are their D decimals.
+        case fixedFloat
         case double
         case boolean
         case bit(width: Int)
@@ -214,7 +215,7 @@ enum MySQLQueryText {
         switch base {
         case "bit": return .bit(width: bitWidth(type))
         case "json": return .json
-        case "float": return .float
+        case "float": return type.name.contains(",") ? .fixedFloat : .float
         case "double", "real": return .double
         case "year": return .signedInteger
         case "tinyint" where type.name.lowercased().hasPrefix("tinyint(1)"):

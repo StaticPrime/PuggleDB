@@ -22,6 +22,7 @@ final class RelationalConnectionChangeRunner: RelationalChangeRunning {
     var isProduction: Bool { connection.isProduction }
     var isConnected: Bool { connection.session != nil }
     var changeSyntax: any RelationalSyntax { syntax }
+    var stopsChanges: Bool { syntax is any RelationalChangeLocking }
 
     func runChange(_ change: RelationalChange) async throws {
         guard let session = connection.session else { throw DatabaseError.connection(message: "“\(name)” isn’t connected.") }
@@ -29,7 +30,7 @@ final class RelationalConnectionChangeRunner: RelationalChangeRunning {
             try await change.run(on: session)
         } catch let failure as RelationalChange.Failure {
             if let cause = failure.cause { connection.noteFailure(cause) }
-            throw failure
+            throw failure.advised(by: syntax)
         } catch {
             connection.noteFailure(error)
             throw error

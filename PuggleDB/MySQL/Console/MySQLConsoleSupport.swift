@@ -5,6 +5,7 @@ import PuggleDBKit
 /// server's errors, warnings and notes in MySQL's own words ("Error 1146 (42S02), Line 3"), read-only refusals
 /// (`MySQLStatementSafety`), `USE` for the database chooser, the session settings a console runs with (isolation level,
 /// safe updates, time limits, checks, `sql_mode`, time zone, and whether warnings are fetched after each statement),
+/// Parameter Info (`MySQLParameterInfo`: stored routines' parameters, and the server's own help on its functions),
 /// templates and snippets, Execute Procedure (`CALL` with user variables for OUT parameters) and Query Code
 /// (`MySQLQueryCode`).
 ///
@@ -102,8 +103,17 @@ nonisolated extension MySQLDialect: RelationalConsoleSupport {
 
     // MARK: Editing help
 
-    /// MySQL's functions aren't described one by one, so there's no Parameter Info.
-    func signatureHelp(in text: String, cursor: Int, catalog: RelationalCompletionCatalog) -> RelationalSignatureHelp? { nil }
+    /// Parameter Info from what the console knows by itself (`MySQLParameterInfo`).
+    func signatureHelp(in text: String, cursor: Int, catalog: RelationalCompletionCatalog) -> RelationalSignatureHelp? {
+        MySQLParameterInfo.help(in: text, cursor: cursor, catalog: catalog, sqlMode: server?.sqlMode ?? "")
+    }
+
+    /// Parameter Info with the server's own help on its functions, and other databases' routines from its catalog.
+    @MainActor
+    func signatureHelp(in text: String, cursor: Int, catalog: RelationalCompletionCatalog, connection: RelationalOpenConnection) async
+        -> RelationalSignatureHelp? {
+        await MySQLParameterInfo.help(in: text, cursor: cursor, catalog: catalog, sqlMode: server?.sqlMode ?? "", connection: connection)
+    }
 
     /// Template parameters are written `<name, type, default>`, as the catalog's scripts and every SQL kind's templates
     /// write them (the syntax is read by the same reader as SQL Server's).
@@ -143,6 +153,7 @@ nonisolated extension MySQLDialect: RelationalConsoleSupport {
     func procedureParameters(of routine: RelationalRoutine, session: any RelationalSession) async throws -> [RelationalProcedureParameter] {
         try await MySQLCatalogReader(server: server).parameters(of: routine, session: session).filter { !$0.isReturnValue }.map { parameter in
             RelationalProcedureParameter(name: parameter.name ?? "p\(parameter.position)", typeName: parameter.type, isOutput: parameter.isOutput,
+                                         outputMode: parameter.isOutput ? parameter.mode : nil,
                                          acceptsEmptyValue: MySQLConsoleScripts.acceptsEmptyValue(parameter.type))
         }
     }
@@ -181,6 +192,21 @@ nonisolated extension MySQLDialect: RelationalConsoleSupport {
     }
 }
 
+// MARK: - Words
+
+extension RelationalConsoleWords {
+    /// MySQL's, Amazon Aurora MySQL's too: every statement is sent on its own, and the server numbers connections.
+    static let mySQL = RelationalConsoleWords(
+        unit: "statement", units: "statements", session: "Connection", sessionHelp: "The server’s number for the console’s connection (CONNECTION_ID())",
+        templateParameter: "<table_name, , orders>",
+        procedureValues: "Values are written as each parameter’s type needs. What OUT and INOUT parameters hold after the call shows with its results.",
+        procedureScript: "The statements it runs", planMenu: "Explain",
+        planHelp: "Explain the Selection, or the Statement at the Cursor (⇧⌘E), or Run It and Measure Each Step (Explain Analyze, ⌥⇧⌘E)",
+        noPlan: "Explain the selection or the statement at the cursor (⇧⌘E), or run it and measure each step (Explain Analyze, ⌥⇧⌘E).",
+        noPlanYet: "Explain a statement (⇧⌘E), or run it and measure each step (Explain Analyze, ⌥⇧⌘E), to see how the server runs it.",
+        estimatedPlan: "Explain", actualPlan: "Explain Analyze")
+}
+
 // MARK: - Scripts
 
 /// Reads console scripts with `MySQLScript`: one batch per statement, its delimiter left off, and its errors as the
@@ -203,9 +229,9 @@ nonisolated enum MySQLConsoleScripts {
         return RelationalConsoleScriptError(message: error.message, range: error.range, line: error.line)
     }
 
-    /// Statements MySQL commits around by itself (structure changes, accounts, locking tables, the maintenance
-    /// statements) and those that begin or end a transaction: a manual commit's START TRANSACTION doesn't go before
-    /// them, since it would be committed at once. Temporary tables don't commit.
+    /// Statements MySQL commits around by itself (structure changes, accounts, locking tables, the maintenance and
+    /// replication statements) and those that begin or end a transaction: a manual commit's START TRANSACTION doesn't go
+    /// before them, since it would be committed at once. Temporary tables and RESET PERSIST don't commit.
     static func mustRunOutsideTransaction(_ batch: String, dialect: MySQLDialect) -> Bool {
         let text = batch as NSString
         let leading = Array(dialect.tokens(in: batch).lazy.filter { $0.kind != .comment }.prefix(3).map { text.substring(with: $0.range).uppercased() })
@@ -214,9 +240,11 @@ nonisolated enum MySQLConsoleScripts {
         switch first {
         case "CREATE", "DROP":
             return second != "TEMPORARY"
-        case "ALTER", "RENAME", "TRUNCATE", "GRANT", "REVOKE", "LOCK", "UNLOCK", "START", "BEGIN", "COMMIT", "ANALYZE", "OPTIMIZE", "REPAIR", "FLUSH",
-             "RESET", "INSTALL", "UNINSTALL", "XA", "CACHE":
+        case "ALTER", "RENAME", "TRUNCATE", "GRANT", "REVOKE", "LOCK", "UNLOCK", "START", "STOP", "CHANGE", "BEGIN", "COMMIT", "ANALYZE", "OPTIMIZE",
+             "REPAIR", "FLUSH", "INSTALL", "UNINSTALL", "XA", "CACHE":
             return true
+        case "RESET":
+            return second != "PERSIST"
         case "ROLLBACK":
             return !leading.contains("TO")
         case "CHECK":
@@ -248,10 +276,14 @@ nonisolated enum MySQLConsoleScripts {
 // MARK: - Messages
 
 /// MySQL's messages as the console shows them: errors, warnings and notes with their number (and an error's SQLSTATE)
-/// and the script's line of the statement; the client's own notes as their text.
+/// and the script's line of the statement, then PuggleDB's advice on a line of its own ("Hint: …", as the sheets and
+/// PostgreSQL's console show theirs) where the Kit has some (a privilege the account lacks, the binary log refusing a
+/// function, local files turned off); the client's own notes as their text.
 nonisolated enum MySQLConsoleMessages {
     static func describe(_ message: RelationalMessage, place: RelationalConsoleMessagePlace) -> (header: String?, text: String)? {
-        guard let number = message.number else { return (nil, message.message) }
+        var text = message.message
+        if let hint = message.hint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty, !text.contains(hint) { text += "\nHint: " + hint }
+        guard let number = message.number else { return (nil, text) }
         let kind = switch message.severity {
         case .error: "Error"
         case .warning: "Warning"
@@ -261,7 +293,7 @@ nonisolated enum MySQLConsoleMessages {
         if message.isError, !message.code.isEmpty, message.code != String(number) { header += " (\(message.code))" }
         let line = statementLine(of: message).map { place.batchStartLine + $0 - 1 } ?? place.scriptLine ?? place.batchStartLine
         header += ", Line \(line)"
-        return (header, message.message)
+        return (header, text)
     }
 
     /// The line a syntax error points at in its statement ("… near 'FRM t' at line 2"), from 1.

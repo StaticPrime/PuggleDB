@@ -379,7 +379,7 @@ struct RelationalConsoleQueryCodeView: View {
                 CodeEditor(text: .constant(code), isEditable: false, wraps: false, highlights: false)
             } else {
                 EmptyStateView(symbol: "chevron.left.forwardslash.chevron.right", title: "No Statement",
-                               message: "Query Code writes out the statement at the cursor, or the selection’s first batch.")
+                               message: "Query Code writes out the statement at the cursor, or the selection’s first \(model.words.unit).")
             }
         }
     }

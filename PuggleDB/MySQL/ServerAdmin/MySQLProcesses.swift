@@ -6,10 +6,12 @@ import SwiftUI
 /// The Processes tab of a MySQL connection: what each connection is running (`performance_schema.processlist`), on a
 /// visible interval, with the selected connection's details under the list (its attributes, the statement it runs in
 /// full and the last ten it ran, its transaction and locks), and Kill Query and Kill Connection, each shown as its
-/// statement first: `KILL` on MySQL, `mysql.rds_kill_query` and `mysql.rds_kill` on Amazon Aurora.
+/// statement first: `KILL` on MySQL, `mysql.rds_kill_query` and `mysql.rds_kill` on Amazon Aurora. The window's own
+/// connections (the ones it reads with and its consoles') are marked, and aren't stopped from here.
 ///
 /// The list's statements are cut at 10,000 characters (`MySQLServerActivity.statementLength`); the details read the
-/// selected one in full.
+/// selected one in full. An account without PROCESS sees only its own connections: the tab lists them and says what's
+/// missing (`limitation`), as the details do for what they couldn't read.
 @Observable
 final class MySQLProcessesModel: MySQLServerTool {
     static let identity = MySQLToolKind.processes.identity()
@@ -18,9 +20,10 @@ final class MySQLProcessesModel: MySQLServerTool {
     @ObservationIgnored weak var hostWindow: NSWindow? { didSet { polling.window = hostWindow } }
     let polling = MySQLServerPolling(interval: 2)
     private(set) var processes: [MySQLProcess] = []
-    private(set) var hasLoaded = false
-    private(set) var problem: String?
-    private(set) var isRefreshing = false
+    /// What the account couldn't read of the list, in the Kit's sentence naming the privilege that shows it (an
+    /// ordinary account sees only its own connections); nil when it read everything.
+    private(set) var limitation: String?
+    let reading = MySQLServerReading()
     var notice: (text: String, isError: Bool)?
     var showsSleeping = true
     var showsSystem = false
@@ -77,36 +80,42 @@ final class MySQLProcessesModel: MySQLServerTool {
     var waitingCount: Int { processes.filter(\.isWaitingForLock).count }
 
     /// Why the selected connection can't be stopped from here (none selected, PuggleDB's own, one of the server's
-    /// threads, or a read-only connection); nil when it can.
+    /// threads, a list from before a reconnect, or a read-only connection); nil when it can.
     var killRefusal: String? {
         guard let process = selected else { return "Select a connection to stop." }
+        return killRefusal(for: process)
+    }
+
+    /// Why the selected connection's statement can't be stopped from here (as `killRefusal`, or it isn't running one); nil
+    /// when it can.
+    var killQueryRefusal: String? {
+        guard let process = selected else { return "Select a connection to stop." }
+        return killQueryRefusal(for: process)
+    }
+
+    /// Why a listed connection's statement can't be stopped from here; nil when it can.
+    func killQueryRefusal(for process: MySQLProcess) -> String? {
+        killRefusal(for: process) ?? MySQLServerActivity.killQueryRefusal(for: process)
+    }
+
+    /// Why a connection listed can't be stopped from here; nil when it can.
+    func killRefusal(for process: MySQLProcess) -> String? {
         if isReadOnly { return "The connection is read-only: PuggleDB changes nothing on it." }
+        if reading.isFromBefore(connection) { return MySQLProcessKill.listFromBefore }
         return MySQLServerActivity.killRefusal(for: process)
     }
 
+    var hasLoaded: Bool { reading.hasFinished }
+    var problem: String? { reading.problem }
+    var isRefreshing: Bool { reading.isReading }
+
     /// One refresh: the list, then the selected connection's details.
     func tick() async {
-        guard let session else {
-            problem = mySQLServerNotConnected
-            return
-        }
-        while isRefreshing { try? await Task.sleep(for: .milliseconds(20)) }
-        isRefreshing = true
-        defer {
-            isRefreshing = false
-            hasLoaded = true
-            polling.noteRefreshed()
-        }
-        do {
-            processes = try await MySQLServerActivity.processes(session: session)
-            problem = nil
-        } catch {
-            if error is CancellationError { return }
-            if connection.noteFailure(error) { return }
-            problem = MySQLServerText.message(error)
-            return
-        }
-        if let process = selected { await loadDetails(of: process.id, session: session) }
+        guard let list = await reading.read(on: connection, { try await MySQLServerActivity.processList(session: $0) }) else { return }
+        polling.noteRefreshed()
+        processes = list.processes
+        limitation = list.limitation
+        if let process = selected, let session { await loadDetails(of: process.id, session: session) }
     }
 
     private func selectionChanged() {
@@ -134,7 +143,7 @@ final class MySQLProcessesModel: MySQLServerTool {
 
     /// Kill Query…: the selected connection's statement stops, the connection stays.
     func killQuery() {
-        guard let process = selected else { return }
+        guard let process = selected, !reading.isFromBefore(connection) else { return }
         MySQLProcessKill.review(process, query: true, connection: connection, over: hostWindow) { [weak self] text in
             self?.notice = (text, false)
             self?.refresh()
@@ -143,7 +152,7 @@ final class MySQLProcessesModel: MySQLServerTool {
 
     /// Kill Connection…: the selected connection closes, its transaction rolled back.
     func killConnection() {
-        guard let process = selected else { return }
+        guard let process = selected, !reading.isFromBefore(connection) else { return }
         MySQLProcessKill.review(process, query: false, connection: connection, over: hostWindow) { [weak self] text in
             self?.notice = (text, false)
             self?.selection = []
@@ -162,10 +171,15 @@ final class MySQLProcessesModel: MySQLServerTool {
 /// `mysql.rds_kill`), shared by Processes and Locks.
 @MainActor
 enum MySQLProcessKill {
-    /// Shows the review; `done` gets the sentence to show once the server stopped it.
+    /// Why nothing in a list read before the connection was made anew can be stopped.
+    static let listFromBefore = "PuggleDB has reconnected since it read this list, so these connections’ IDs may be others’ now. Refresh the list first."
+
+    /// Shows the review; `done` gets the sentence to show once the server stopped it. It's of the connection as the session
+    /// now lists it, so it stops nothing once the session is another.
     static func review(_ process: MySQLProcess, query: Bool, connection: RelationalOpenConnection, over window: NSWindow?,
                        done: @escaping (String) -> Void) {
-        guard let server = connection.mySQLServerInfo else { return }
+        guard let session = connection.mySQLSession else { return }
+        let server = session.server
         let change = query ? MySQLServerActivity.killQuery(process.id, server: server) : MySQLServerActivity.kill(process.id, server: server)
         let who = process.user.isEmpty ? "" : " (\(process.user)\(process.host.isEmpty ? "" : "@" + process.host))"
         let review = MySQLServerChangeReview(
@@ -173,8 +187,9 @@ enum MySQLProcessKill {
             message: query ? "The statement connection \(process.id)\(who) is running stops, and what it changed is rolled back."
                 : "Connection \(process.id)\(who) closes, and any transaction it has open is rolled back.",
             actionTitle: query ? "Kill Query" : "Kill Connection", isDestructive: true, risk: .delete, connection: connection, area: nil,
-            change: change, problems: [MySQLServerActivity.killRefusal(for: process)].compactMap { $0 })
-        review.apply = { session in
+            change: change, problems: [query ? MySQLServerActivity.killQueryRefusal(for: process) : MySQLServerActivity.killRefusal(for: process)].compactMap { $0 })
+        review.apply = { [weak listed = session] session in
+            guard session === listed else { throw DatabaseError.configuration(message: listFromBefore) }
             if query { try await MySQLServerActivity.stopQuery(process, session: session) } else { try await MySQLServerActivity.stop(process, session: session) }
             return []
         }
@@ -196,31 +211,36 @@ struct MySQLProcessesView: View {
             RelationalToolHeader(connection: MySQLServerConnectionDisplay(model.connection), tool: "Processes") { EmptyView() }
             Divider()
             RelationalToolFilterBar {
-                Toggle("Sleeping", isOn: $model.showsSleeping).help("Show connections waiting for their next statement")
-                Toggle("Server’s own", isOn: $model.showsSystem).help("Show the server’s background threads")
-                RelationalSearchField(text: $model.search, placeholder: "Search connections", width: 190)
-                Spacer()
+                MySQLServerFilterToggles(title: "Show") {
+                    Toggle("Sleeping", isOn: $model.showsSleeping).help("Show connections waiting for their next statement")
+                    Toggle("Server’s own", isOn: $model.showsSystem).help("Show the server’s background threads")
+                }
+                RelationalSearchField(text: $model.search, placeholder: "Search connections", width: 150)
+                Spacer(minLength: 0)
                 BarButton(symbol: "arrow.clockwise", help: "Refresh now") { model.refresh() }
                 BarDivider()
-                BarButton(title: "Kill Query…", symbol: "stop.circle", help: model.killRefusal ?? "Stop the selected connection’s statement",
-                          isDisabled: model.killRefusal != nil) { model.killQuery() }
+                BarButton(title: "Kill Query…", symbol: "stop.circle", help: model.killQueryRefusal ?? "Stop the selected connection’s statement",
+                          isDisabled: model.killQueryRefusal != nil) { model.killQuery() }
                 BarButton(title: "Kill Connection…", symbol: "xmark.octagon", help: model.killRefusal ?? "Close the selected connection",
                           isDisabled: model.killRefusal != nil) { model.killConnection() }
             }
             Divider()
+            if let limitation = model.limitation {
+                MySQLServerReadOnlyBar(text: limitation, symbol: "eye.slash")
+                Divider()
+            }
             if let notice = model.notice {
                 NoticeBar(text: notice.text, isError: notice.isError) { model.notice = nil }
                 Divider()
             }
             if let problem = model.problem {
-                NoticeBar(text: problem) { model.refresh() }
+                MySQLServerRetryBar(text: problem) { model.refresh() }
                 Divider()
             }
-            VSplitView {
+            MySQLServerDetailSplit(placeholder: detailPlaceholder, detailHeight: 230) {
                 table
-                    .frame(minHeight: 180, idealHeight: 340)
+            } detail: {
                 MySQLProcessDetailView(model: model)
-                    .frame(minHeight: 150, idealHeight: 230)
             }
             Divider()
             RelationalStatusBar {
@@ -238,50 +258,54 @@ struct MySQLProcessesView: View {
         .onDisappear { model.disappeared() }
     }
 
+    private var detailPlaceholder: (title: String, message: String)? {
+        guard model.selected == nil else { return nil }
+        return (model.selection.count > 1 ? "Select One Connection" : "Select a Connection", "What it’s running, its transaction and its locks show here.")
+    }
+
     private var table: some View {
         Table(model.shown, selection: $model.selection) {
             TableColumn("ID") { process in
                 HStack(spacing: 4) {
                     Text(String(process.id)).font(.code(11)).foregroundStyle(Theme.textSecondary)
                     if process.isOwnConnection {
-                        Image(systemName: "person.crop.circle").foregroundStyle(Theme.accent).help("PuggleDB’s own connection")
-                            .accessibilityLabel("PuggleDB’s own connection")
+                        Image(systemName: "person.crop.circle").foregroundStyle(Theme.accent).help("One of PuggleDB’s own connections, which this window uses")
+                            .accessibilityLabel("One of PuggleDB’s own connections")
                     }
                 }
             }
-            .width(min: 45, ideal: 60)
+            .width(min: 45, ideal: 48, max: 70)
             TableColumn("User") { process in Text(process.user).lineLimit(1) }
-                .width(min: 50, ideal: 90)
+                .width(min: 50, ideal: 54, max: 110)
             TableColumn("Host") { process in Text(process.host).foregroundStyle(Theme.textSecondary).lineLimit(1) }
-                .width(min: 60, ideal: 120)
+                .width(min: 60, ideal: 70, max: 140)
             TableColumn("Database") { process in Text(process.database ?? "").lineLimit(1) }
-                .width(min: 50, ideal: 80)
+                .width(min: 50, ideal: 54, max: 110)
             TableColumn("Command") { process in
                 Text(process.command).foregroundStyle(process.isSleeping ? Theme.textTertiary : Theme.textPrimary).lineLimit(1)
             }
-            .width(min: 50, ideal: 70)
+            .width(min: 50, ideal: 54, max: 90)
             TableColumn("Time") { process in
-                Text(MySQLServerText.duration(seconds: Double(process.seconds))).monospacedDigit().foregroundStyle(Theme.textSecondary)
+                Text(MySQLServerText.wholeSeconds(process.seconds)).monospacedDigit().foregroundStyle(Theme.textSecondary)
             }
-            .width(min: 40, ideal: 60)
+            .width(min: 40, ideal: 44, max: 70)
             TableColumn("State") { process in
                 Text(process.state ?? "").foregroundStyle(process.isWaitingForLock ? Theme.warning : Theme.textSecondary).lineLimit(1)
             }
-            .width(min: 60, ideal: 130)
+            .width(min: 55, ideal: 62, max: 150)
             TableColumn("Statement") { process in
                 Text(MySQLServerText.oneLine(process.statement)).font(.code(11)).lineLimit(1).truncationMode(.tail)
                     .help(process.statement ?? "")
             }
-            .width(min: 120, ideal: 320)
+            .width(min: 110, ideal: 110)
         }
         .font(.db(12))
         .contextMenu(forSelectionType: UInt64.self) { ids in
             if let process = model.processes.first(where: { ids.contains($0.id) }) {
-                let refusal = MySQLServerActivity.killRefusal(for: process) ?? (model.isReadOnly ? "read-only" : nil)
                 Button("Kill Query \(process.id)…") { model.selection = [process.id]; model.killQuery() }
-                    .disabled(refusal != nil)
+                    .disabled(model.killQueryRefusal(for: process) != nil)
                 Button("Kill Connection \(process.id)…") { model.selection = [process.id]; model.killConnection() }
-                    .disabled(refusal != nil)
+                    .disabled(model.killRefusal(for: process) != nil)
                 Divider()
                 Button("Copy Connection ID") { MySQLServerText.copy(String(process.id)) }
                 if let statement = process.statement {
@@ -290,7 +314,7 @@ struct MySQLProcessesView: View {
             }
         }
         .overlay {
-            MySQLServerLoadOverlay(isLoading: !model.hasLoaded, isEmpty: model.shown.isEmpty, problem: model.problem,
+            MySQLServerLoadOverlay(isLoading: !model.hasLoaded && model.problem == nil, isEmpty: model.shown.isEmpty, problem: model.problem,
                                    emptySymbol: "bolt.horizontal", emptyTitle: "No Connections",
                                    emptyMessage: "No connection matches the search and filters.")
         }
@@ -320,6 +344,10 @@ private struct MySQLProcessDetailView: View {
                         if let problem = model.detailsProblem {
                             MySQLServerProblemBox(text: problem, symbol: "exclamationmark.triangle.fill", color: Theme.warning)
                         }
+                        // What the account couldn't read of this connection, and the privilege that shows it.
+                        ForEach(model.details?.limitations ?? [], id: \.self) { limitation in
+                            MySQLServerProblemBox(text: limitation, symbol: "eye.slash", color: Theme.textSecondary)
+                        }
                         statement(process)
                         facts(process)
                         if let details = model.details {
@@ -331,9 +359,6 @@ private struct MySQLProcessDetailView: View {
                     }
                     .padding(12)
                 }
-            } else {
-                Text(model.selection.count > 1 ? "Select one connection to see its details." : "Select a connection to see what it’s doing.")
-                    .font(.db(12)).foregroundStyle(Theme.textTertiary).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .background(Theme.canvas)
@@ -345,7 +370,8 @@ private struct MySQLProcessDetailView: View {
         let text = full ?? process.statement ?? ""
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Statement").font(.db(11, .semibold)).foregroundStyle(Theme.textSecondary)
+                // The server keeps a sleeping connection's last statement.
+                Text(process.isSleeping ? "Last statement" : "Statement").font(.db(11, .semibold)).foregroundStyle(Theme.textSecondary)
                 if full == nil, (process.statement?.count ?? 0) >= MySQLServerActivity.statementLength {
                     Text("cut at \(MySQLServerActivity.statementLength.formatted()) characters").font(.db(11)).foregroundStyle(Theme.textTertiary)
                 }
@@ -356,7 +382,8 @@ private struct MySQLProcessDetailView: View {
                         .help("Copy the statement")
                 }
             }
-            MySQLServerCodeBox(text: text, placeholder: "Not running a statement.", accessibilityLabel: "The connection’s statement")
+            MySQLServerCodeBox(text: text, placeholder: "Not running a statement.",
+                               accessibilityLabel: process.isSleeping ? "The connection’s last statement" : "The connection’s statement")
                 .frame(height: 70)
         }
     }
@@ -366,7 +393,7 @@ private struct MySQLProcessDetailView: View {
             MySQLServerFactRow(label: "Database", value: process.database ?? "", labelWidth: 110)
             MySQLServerFactRow(label: "Command", value: process.command, labelWidth: 110)
             MySQLServerFactRow(label: "State", value: process.state ?? "", labelWidth: 110)
-            MySQLServerFactRow(label: "Time", value: MySQLServerText.duration(seconds: Double(process.seconds)), labelWidth: 110)
+            MySQLServerFactRow(label: "Time", value: MySQLServerText.wholeSeconds(process.seconds), labelWidth: 110)
             MySQLServerFactRow(label: "Thread", value: process.threadID.map(String.init) ?? "", labelWidth: 110)
             MySQLServerFactRow(label: "Connection type", value: process.connectionType ?? "", labelWidth: 110)
             MySQLServerFactRow(label: "Program", value: process.program ?? "", labelWidth: 110)

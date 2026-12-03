@@ -603,17 +603,20 @@ struct MySQLTypeName {
 
     /// The parts of a type name; nil for text that isn’t one.
     init?(_ text: String) {
-        let characters = Array(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        // Scalar by scalar, as MySQL reads it: a quote with a combining mark after it is still a quote.
+        let characters = Array(text.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars)
         var index = 0
         var words: [String] = []
         // The type’s words, up to its parentheses or an attribute. An attribute’s word starts a type when it comes first
         // (`binary(16)`, `character varying(10)`), and `character` goes on `national character`.
         while index < characters.count {
-            while index < characters.count, characters[index].isWhitespace { index += 1 }
+            while index < characters.count, characters[index].properties.isWhitespace { index += 1 }
             let start = index
-            while index < characters.count, characters[index].isLetter || characters[index].isNumber || characters[index] == "_" { index += 1 }
+            while index < characters.count, characters[index].properties.isAlphabetic || characters[index].properties.numericType != nil || characters[index] == "_" {
+                index += 1
+            }
             guard index > start else { break }
-            let word = String(characters[start..<index]).lowercased()
+            let word = String(String.UnicodeScalarView(characters[start..<index])).lowercased()
             if !words.isEmpty, MySQLTypeName.attributeWords.contains(word), !(word == "character" && words == ["national"]) {
                 index = start
                 break
@@ -624,14 +627,14 @@ struct MySQLTypeName {
         guard !words.isEmpty else { return nil }
         base = words.joined(separator: " ")
         arguments = []
-        while index < characters.count, characters[index].isWhitespace { index += 1 }
+        while index < characters.count, characters[index].properties.isWhitespace { index += 1 }
         if index < characters.count, characters[index] == "(" {
             guard let (parts, end) = MySQLTypeName.arguments(characters, from: index + 1) else { return nil }
             arguments = parts
             index = end
         }
         // The attributes after it.
-        let rest = String(characters[index...]).lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        let rest = String(String.UnicodeScalarView(characters[index...])).lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         var position = 0
         while position < rest.count {
             let word = rest[position]
@@ -660,7 +663,7 @@ struct MySQLTypeName {
 
     /// The comma-separated arguments from just inside an opening parenthesis to its closing one, quotes honored, and
     /// the index after the closing parenthesis; nil when it never closes.
-    private static func arguments(_ characters: [Character], from start: Int) -> ([String], Int)? {
+    private static func arguments(_ characters: [Unicode.Scalar], from start: Int) -> ([String], Int)? {
         var parts: [String] = []
         var current = ""
         var index = start
@@ -684,7 +687,7 @@ struct MySQLTypeName {
                 parts.append(quoted ? current : current.trimmingCharacters(in: .whitespaces))
                 return (parts.count == 1 && parts[0].isEmpty && !quoted ? [] : parts, index + 1)
             default:
-                if !quoted { current.append(character) }
+                if !quoted { current.unicodeScalars.append(character) }
             }
             index += 1
         }
@@ -693,9 +696,9 @@ struct MySQLTypeName {
 
     /// A quoted label’s text (`''` and the backslash escapes MySQL writes read back) and the index after its closing
     /// quote.
-    private static func unquoted(_ characters: [Character], from start: Int) -> (String, Int)? {
+    private static func unquoted(_ characters: [Unicode.Scalar], from start: Int) -> (String, Int)? {
         let quote = characters[start]
-        var text = ""
+        var text = String.UnicodeScalarView()
         var index = start + 1
         while index < characters.count {
             let character = characters[index]
@@ -705,7 +708,7 @@ struct MySQLTypeName {
                     index += 2
                     continue
                 }
-                return (text, index + 1)
+                return (String(text), index + 1)
             }
             if character == "\\", index + 1 < characters.count {
                 let next = characters[index + 1]
@@ -728,17 +731,6 @@ struct MySQLTypeName {
 
     /// A label quoted as MySQL writes it in a type: quotes doubled, backslashes, line breaks and NUL escaped.
     static func quoted(_ label: String) -> String {
-        var text = "'"
-        for character in label {
-            switch character {
-            case "'": text += "''"
-            case "\\": text += "\\\\"
-            case "\n": text += "\\n"
-            case "\r": text += "\\r"
-            case "\0": text += "\\0"
-            default: text.append(character)
-            }
-        }
-        return text + "'"
+        MySQLQuoting.string(label, onOneLine: true)
     }
 }

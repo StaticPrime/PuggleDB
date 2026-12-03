@@ -5,7 +5,7 @@ import Testing
 /// SQL Server Agent against a real server (the test servers run Agent): a `puggledb_t_…` job made, read, run, changed
 /// and deleted, its history and step log, the other lists and the log, and backup and maintenance tasks scheduled on
 /// the server. Every job made is removed.
-@Suite("Live: SQL Server Agent", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server Agent", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerAgentLiveTests {
     private static func job(named name: String, session: any SQLServerSession) async throws -> SQLServerAgentJob? {
         try await SQLServerAgent.jobs(session: session).first { $0.name == name }

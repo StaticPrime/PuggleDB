@@ -304,13 +304,13 @@ extension RelationalStructureModel {
 /// The structure area’s words for objects and edits.
 enum RelationalStructureWords {
     /// What an edit does, in a sentence fragment for lists: “Add the column “Note” (nvarchar(200), allows NULL)”.
-    static func describe(_ edit: RelationalTableEdit) -> String {
+    static func describe(_ edit: RelationalTableEdit, words: RelationalStructureFormWords) -> String {
         switch edit {
         case .addColumn(let draft):
-            return "Add the column “\(draft.name)” (\(columnSummary(draft)))"
+            return "Add the column “\(draft.name)” (\(columnSummary(draft, words: words)))"
         case .alterColumn(let name, let draft):
-            return draft.name == name ? "Change the column “\(name)” (\(columnSummary(draft)))"
-                : "Change the column “\(name)” into “\(draft.name)” (\(columnSummary(draft)))"
+            return draft.name == name ? "Change the column “\(name)” (\(columnSummary(draft, words: words)))"
+                : "Change the column “\(name)” into “\(draft.name)” (\(columnSummary(draft, words: words)))"
         case .dropColumn(let name):
             return "Drop the column “\(name)”"
         case .renameColumn(let name, let newName):
@@ -341,10 +341,12 @@ enum RelationalStructureWords {
     }
 
     /// A column’s type and nullability, and what else it has: “int, NOT NULL, identity”.
-    static func columnSummary(_ draft: RelationalColumnDraft) -> String {
-        if let expression = draft.computedExpression, !expression.isEmpty { return "computed" + (draft.isPersisted ? ", persisted" : "") }
+    static func columnSummary(_ draft: RelationalColumnDraft, words: RelationalStructureFormWords) -> String {
+        let computed = draft.computedExpression?.isEmpty == false ? (draft.isPersisted ? words.storedColumn : words.computedColumn) : nil
+        if let computed, !words.computedColumnsHaveTypes { return computed }
         var parts = [draft.type, draft.isNullable ? "allows NULL" : "NOT NULL"]
-        if draft.identity != nil { parts.append("identity") }
+        if let computed { parts.append(computed) }
+        if draft.identity != nil { parts.append(words.numberedColumn) }
         if let value = draft.defaultExpression, !value.isEmpty { parts.append("default " + value) }
         return parts.joined(separator: ", ")
     }

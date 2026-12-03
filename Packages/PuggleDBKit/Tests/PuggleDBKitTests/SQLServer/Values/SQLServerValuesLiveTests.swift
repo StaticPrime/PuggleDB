@@ -4,7 +4,7 @@ import Testing
 
 /// SQL Server’s values against real servers: every type’s edge values as the server sends them, parameters sent in each
 /// type and read back, and rows written and read through a table in each type, all in scratch databases of their own.
-@Suite("Live: SQL Server values", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server values", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerValuesLiveTests {
     /// What the server sends for a T-SQL expression, as canonical text.
     private func value(_ expression: String, _ session: any SQLServerSession, _ database: String) async throws -> String? {

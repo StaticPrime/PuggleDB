@@ -41,20 +41,33 @@ struct MySQLTableCopyTests {
                        ["total", "decimal", "decimal(10,2)", "NO", "", nil], ["doubled", "decimal", "decimal(11,2)", "YES", "VIRTUAL GENERATED", nil]],
             "recent": [["id", "int", "int", "NO", "", nil], ["name", "varchar", "varchar(40)", "YES", "", "utf8mb4_0900_ai_ci"]],
         ]
-        var rows: [String: [RelationalRow]] = ["customers": [["1", "Ann"], ["2", "Bob"]], "orders": [["10", "1", "0x0A0B", "12.50"], ["11", "2", nil, "0.00"]],
+        var rows: [String: [RelationalRow]] = ["customers": [["1", "Ann"], ["2", "Bob"]], "orders": [["10", "1", "0A0B", "12.50"], ["11", "2", nil, "0.00"]],
                                                "recent": [["1", "Ann"]]]
-        /// The identity row every table gives.
-        var identity: RelationalRow = ["server-a", "1001", "2026-12-01 10:00:00"]
+        /// What tells the server from others, and (on Aurora) when the tables were made.
+        var identity: RelationalRow = ["server-a", "host-a", "3306"]
+        var made = "2026-12-01 10:00:00"
+        /// Refuses what only PROCESS lets an account read, as a server does for an ordinary account.
+        var lacksProcess = false
         /// LOAD DATA keeps every row unless the file holds this value.
         var refusedValue: String?
+        /// A table whose structure changed after the snapshot.
+        var changedTable: String?
+        /// The engine the server says has no transactions.
+        var engine: String?
 
         func respond(_ sql: String, _ loaded: [UInt8]?, _ connectionDatabase: String) throws -> [RelationalEvent] {
             func rows(_ list: [[String?]], _ names: [String]) -> [RelationalEvent] { Scripted.resultSet(names, list) }
             let quoted = sql.components(separatedBy: "'")
+            if sql.contains("information_schema.ENGINES") { return rows(engine.map { [[$0]] } ?? [], ["ENGINE"]) }
+            if sql.hasPrefix("SELECT CONVERT(CREATE_TIME") { return rows([[made]], ["made"]) }
             if sql.contains("information_schema.SCHEMATA") { return rows(databases.contains(quoted[1]) ? [[quoted[1]]] : [], ["SCHEMA_NAME"]) }
             if sql.contains("information_schema.TABLES WHERE TABLE_SCHEMA") { return rows((objects[quoted[1]] ?? []).map { [$0.0, $0.1] }, ["TABLE_NAME", "TABLE_TYPE"]) }
             if sql.contains("information_schema.COLUMNS") { return rows(columns[quoted[3]] ?? [], ["COLUMN_NAME", "DATA_TYPE", "COLUMN_TYPE", "IS_NULLABLE", "EXTRA", "COLLATION_NAME"]) }
-            if sql.contains("INNODB_TABLES") { return rows([identity], ["a", "b", "c"]) }
+            if sql.contains("INNODB_TABLES") {
+                if lacksProcess { return [.message(MySQLTransferTest.error("Access denied; you need (at least one of) the PROCESS privilege(s) for this operation", number: 1227, state: "42000"))] }
+                return rows([identity], ["a", "b", "c"])
+            }
+            if sql.hasPrefix("SELECT @@server_uuid") || sql.contains("REPLICA_HOST_STATUS") { return rows([identity], ["a", "b", "c"]) }
             if sql.hasPrefix("SHOW CREATE TABLE") {
                 let name = sql.components(separatedBy: "`")[3]
                 return rows([[name, definitions[name]]], ["Table", "Create Table"])
@@ -71,6 +84,9 @@ struct MySQLTableCopyTests {
             if sql.hasPrefix("SELECT "), let range = sql.range(of: " FROM `\(database)`.`") {
                 // The columns the SELECT names, in its order, from the table’s rows.
                 let table = String(sql[range.upperBound...].prefix { $0 != "`" })
+                if table == changedTable {
+                    return [.message(MySQLTransferTest.error("Table definition has changed, please retry transaction", number: 1412, state: "HY000"))]
+                }
                 let names = (columns[table] ?? []).compactMap { $0.first ?? nil }
                 let selected = sql[..<range.lowerBound].components(separatedBy: "`").enumerated().filter { $0.offset % 2 == 1 }.map(\.element)
                 let list = (self.rows[table] ?? []).map { row in selected.map { name in names.firstIndex(of: name).flatMap { $0 < row.count ? row[$0] : nil } } }
@@ -117,8 +133,11 @@ struct MySQLTableCopyTests {
         #expect(loads.map { MySQLTransferTest.rows(ofLoadFile: $0.bytes) } == [[["1", "Ann"], ["2", "Bob"]], [["10", "1", "0A0B", "12.50"], ["11", "2", nil, "0.00"]]])
         #expect(loads[1].statement.contains("(`id`, `customer_id`, @puggledb_v2, `total`) SET `photo` = UNHEX(@puggledb_v2)"))
         let read = try #require(source.sentSQL.first { $0.contains("FROM `shop`.`orders`") && !$0.hasPrefix("SELECT COUNT") })
-        #expect(read == "SELECT CAST(`id` AS CHAR), CAST(`customer_id` AS CHAR), CONCAT('0x', HEX(`photo`)), CAST(`total` AS CHAR) FROM `shop`.`orders`")
-        #expect(source.dedicatedSQL.first == "SET SESSION sql_mode = '', time_zone = '+00:00', sql_quote_show_create = 1")
+        // Bytes are read as plain HEX: a CONCAT around it would give NULL past max_allowed_packet.
+        #expect(read == "SELECT CAST(`id` AS CHAR), CAST(`customer_id` AS CHAR), HEX(`photo`), CAST(`total` AS CHAR) FROM `shop`.`orders`")
+        // Every table is read in one snapshot, started before anything is read.
+        #expect(Array(source.dedicatedSQL.prefix(3)) == ["SET SESSION sql_mode = '', time_zone = '+00:00', sql_quote_show_create = 1",
+                                                         "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY"])
         #expect(target.dedicatedSQL.first == "SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO', time_zone = '+00:00'")
     }
 
@@ -152,7 +171,7 @@ struct MySQLTableCopyTests {
         var targetServer = Server()
         targetServer.database = "archive"
         targetServer.objects["archive"] = [("customers", "BASE TABLE")]
-        targetServer.identity = ["server-b", "77", "2026-01-01 00:00:00"]
+        targetServer.identity = ["server-b", "host-b", "3306"]
         let source = Self.session(Server())
         let truncating = Self.session(targetServer)
         _ = try await RelationalTableCopy(sources: [Self.ref("customers")], targetDatabase: "archive", targetSchema: "", existing: .truncate).run(from: source, to: truncating)
@@ -199,6 +218,37 @@ struct MySQLTableCopyTests {
         }
     }
 
+    @Test("A table whose structure changed after the copy’s snapshot is reported in a sentence and the rest go on: catches a raw “retry transaction”")
+    func changedTable() async throws {
+        var sourceServer = Server()
+        sourceServer.changedTable = "customers"
+        var targetServer = Server()
+        targetServer.database = "archive"
+        let target = Self.session(targetServer)
+        let report = try await RelationalTableCopy(sources: [Self.ref("customers"), Self.ref("recent")], targetDatabase: "archive", targetSchema: "")
+            .run(from: Self.session(sourceServer), to: target)
+        #expect(report.documents == 1 && report.failed == 1)
+        #expect(report.issues == [TransferIssue(location: "shop.customers", message: "shop.customers changed while the copy was reading, so its rows can’t be read from the "
+                                                + "copy’s snapshot. Copy it again when no one is changing its structure.")])
+    }
+
+    @Test("Rows copied into a table without transactions that’s there already stay when a later one is refused, and the report says so: catches a failed copy into a MyISAM table said to keep nothing")
+    func targetWithoutTransactions() async throws {
+        var targetServer = Server()
+        targetServer.database = "archive"
+        targetServer.objects["archive"] = [("customers", "BASE TABLE")]
+        targetServer.refusedValue = "Bob"
+        targetServer.engine = "MyISAM"
+        let report = try await RelationalTableCopy(sources: [Self.ref("customers")], targetDatabase: "archive", targetSchema: "").run(from: Self.session(Server()),
+                                                                                                                                     to: Self.session(targetServer))
+        #expect(report.failed == 1 && report.issues == [TransferIssue(location: "shop.customers", message: "Duplicate entry 'Bob' for key 'PRIMARY'. Rows that went into "
+            + "archive.customers stay there, as its storage engine, MyISAM, has no transactions.")], "\(report.issues)")
+        targetServer.engine = nil
+        let undone = try await RelationalTableCopy(sources: [Self.ref("customers")], targetDatabase: "archive", targetSchema: "").run(from: Self.session(Server()),
+                                                                                                                                     to: Self.session(targetServer))
+        #expect(undone.issues == [TransferIssue(location: "shop.customers", message: "Duplicate entry 'Bob' for key 'PRIMARY'")])
+    }
+
     @Test("A target that the servers say is the source itself, reached through another connection, is refused before anything changes: catches an Aurora writer’s table emptied while its reader is read")
     func sameTableAnotherWay() async throws {
         var targetServer = Server()
@@ -209,6 +259,61 @@ struct MySQLTableCopyTests {
             _ = try await copy.run(from: Self.session(Server()), to: target)
         }
         #expect(Self.changes(target).isEmpty)
+    }
+
+    @Test("Without PROCESS (an ordinary account, a partitioned table, a view) a copy onto the table itself through another connection is refused all the same, and so is a copy onto a table that’s being copied too; another server’s tables of the same names are copied onto: catches a source dropped by its own replacement")
+    func ontoItselfWithoutProcess() async throws {
+        var sourceServer = Server()
+        sourceServer.lacksProcess = true
+        var targetServer = sourceServer
+        for (name, existing) in [("orders", RelationalExistingTablePolicy.replace), ("orders", .truncate), ("orders", .append), ("recent", .replace)] {
+            let target = Self.session(targetServer)
+            let copy = RelationalTableCopy(sources: [Self.ref(name)], targetDatabase: "shop", targetSchema: "", existing: existing)
+            await #expect(throws: TransferError("shop.\(name) is shop.\(name) itself, reached another way, so it can’t be copied onto. Choose another name for the copy.")) {
+                _ = try await copy.run(from: Self.session(sourceServer), to: target)
+            }
+            #expect(Self.changes(target).isEmpty)
+        }
+        // Onto another of the sources, under its name.
+        let target = Self.session(targetServer)
+        let onto = RelationalTableCopy(sources: [Self.ref("orders"), Self.ref("customers")], targetDatabase: "shop", targetSchema: "",
+                                       renames: [Self.ref("orders"): "customers", Self.ref("customers"): "customers_old"], existing: .replace)
+        await #expect(throws: TransferError("shop.orders can’t be pasted as shop.customers, which is being copied too. Give it another name.")) {
+            _ = try await onto.run(from: Self.session(sourceServer), to: target)
+        }
+        #expect(Self.changes(target).isEmpty)
+        // A name in another case is the same table where the server says so.
+        var folding = MySQLTransferTestDialect()
+        folding.server = MySQLServerInfo(versionString: "8.0.42", lowerCaseTableNames: 1)
+        targetServer.databases.insert("SHOP")
+        targetServer.objects["SHOP"] = targetServer.objects["shop"]
+        let folded = Self.session(targetServer, dialect: folding)
+        await #expect(throws: TransferError.self) {
+            _ = try await RelationalTableCopy(sources: [Self.ref("orders")], targetDatabase: "SHOP", targetSchema: "", existing: .replace).run(from: Self.session(sourceServer), to: folded)
+        }
+        #expect(Self.changes(folded).isEmpty)
+        // The same names on another server are other tables.
+        var elsewhere = targetServer
+        elsewhere.identity = ["server-b", "host-b", "3306"]
+        let other = Self.session(elsewhere)
+        let report = try await RelationalTableCopy(sources: [Self.ref("customers")], targetDatabase: "shop", targetSchema: "", existing: .replace).run(from: Self.session(sourceServer), to: other)
+        #expect(report.documents == 2 && Self.changes(other).first == "DROP TABLE `shop`.`customers`")
+    }
+
+    @Test("On Aurora, two clusters whose writers share a name aren’t taken for one when the tables were made at different times, and one cluster’s table reached through its writer and a reader is refused: catches a copy between two accounts’ clusters refused for their instances’ names")
+    func auroraClusters() async throws {
+        var dialect = MySQLTransferTestDialect()
+        dialect.server = MySQLServerInfo(versionString: "8.0.42", flavor: .auroraMySQL(auroraVersion: "3.10.2"))
+        var server = Server()
+        server.identity = ["shop-instance-1"]
+        let copy = RelationalTableCopy(sources: [Self.ref("customers")], targetDatabase: "shop", targetSchema: "", existing: .replace)
+        let reader = Self.session(server, dialect: dialect)
+        await #expect(throws: TransferError.self) { _ = try await copy.run(from: Self.session(server, dialect: dialect), to: reader) }
+        #expect(Self.changes(reader).isEmpty)
+        var staging = server
+        staging.made = "2026-12-02 09:00:00"
+        let other = Self.session(staging, dialect: dialect)
+        #expect(try await copy.run(from: Self.session(server, dialect: dialect), to: other).documents == 2)
     }
 
     @Test("Spatial values read as their own bytes are written as bytes, BIT values as bits and the rest as their own type, through MySQL’s INSERT writer: catches a geometry’s bytes passed to ST_GeomFromText as WKT")

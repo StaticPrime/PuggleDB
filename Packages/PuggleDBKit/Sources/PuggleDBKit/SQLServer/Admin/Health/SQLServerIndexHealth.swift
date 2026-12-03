@@ -410,24 +410,24 @@ enum SQLServerIndexStatements {
     static func columnNames(_ text: String?) -> [String] {
         guard let text else { return [] }
         var names: [String] = []
-        var current = ""
+        var current = String.UnicodeScalarView()
         var inside = false
-        var characters = Array(text)[...]
-        while let character = characters.popFirst() {
+        var scalars = text.unicodeScalars[...]
+        while let scalar = scalars.popFirst() {
             if inside {
-                if character == "]" {
-                    if characters.first == "]" {
+                if scalar == "]" {
+                    if scalars.first == "]" {
                         current.append("]")
-                        characters.removeFirst()
+                        scalars.removeFirst()
                     } else {
                         inside = false
-                        names.append(current)
-                        current = ""
+                        names.append(String(current))
+                        current = String.UnicodeScalarView()
                     }
                 } else {
-                    current.append(character)
+                    current.append(scalar)
                 }
-            } else if character == "[" {
+            } else if scalar == "[" {
                 inside = true
             }
         }

@@ -415,6 +415,20 @@ struct SQLServerCatalogReaderTests {
         await #expect(throws: SQLServerCatalogError.self) { _ = try await reader.definition(of: certificate, session: session) }
     }
 
+    @Test("A sequence of an alias type names the type as T-SQL reads it back: catches a type’s name that runs as SQL in the sequence’s script")
+    func craftedSequenceType() async throws {
+        for (name, written) in [("Quantity", "Quantity"), ("x; DROP TABLE prod --", "[x; DROP TABLE prod --]")] {
+            let session = CatalogFake.session(rules: [
+                .init("FROM sys.sequences AS sq", CatalogFake.rows(["schema_name", "name", "type_name", "system_type_name", "precision", "scale", "start_value",
+                                                                    "increment", "minimum_value", "maximum_value", "is_cycling", "is_cached", "cache_size"],
+                                                                   [["dbo", "s", name, "int", "10", "0", "1", "1", nil, nil, "0", "1", nil]])),
+            ])
+            let sequence = RelationalObjectRef(database: "shop", schema: "dbo", name: "s")
+            let definition = try await reader.definition(of: .object(sequence, .sequence), session: session)
+            #expect(definition.hasPrefix("CREATE SEQUENCE [dbo].[s] AS \(written)\n    START WITH 1"), "\(definition)")
+        }
+    }
+
     @Test("A table’s definition writes its columns, period, constraints, system versioning, other indexes and triggers in order: catches a temporal table recreated without its history")
     func tableDefinition() async throws {
         let session = CatalogFake.session(rules: [.init("DECLARE @id int = OBJECT_ID(@name);", Self.ordersDetails())])

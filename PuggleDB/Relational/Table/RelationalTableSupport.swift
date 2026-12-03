@@ -85,6 +85,14 @@ nonisolated struct RelationalTableRowStatement: Sendable {
     var parameters: [RelationalParameter]
 }
 
+/// A dialect some of whose tables keep each change as it’s made, whatever transaction it’s made in (MySQL’s storage
+/// engines without transactions). Optional: in other kinds a rollback undoes every change.
+nonisolated protocol RelationalChangeKeeping: Sendable {
+    /// Why a rollback leaves the changes to a table’s rows, for a sentence (“MyISAM has no transactions”); nil when it
+    /// undoes them.
+    func keepsChanges(in table: RelationalTableDetails) -> String?
+}
+
 /// Why a submit was rolled back: the statement (its position) the server refused, or one that didn’t touch exactly one
 /// row.
 nonisolated struct RelationalTableSubmitFailure: Error {
@@ -95,6 +103,8 @@ nonisolated struct RelationalTableSubmitFailure: Error {
 
     var position: Int
     var reason: Reason
+    /// What the statements before it returned: a table that keeps each change as it’s made has those.
+    var done: [[RelationalResult]] = []
 
     /// An error’s sentence.
     static func text(of error: any Error) -> String {
@@ -114,6 +124,27 @@ nonisolated struct RelationalTableSubmitFailure: Error {
                 return "Nothing was saved. \(rowNumber) wasn’t found: it may have been changed or deleted since the page was read. Refresh, then try again."
             }
             return "Nothing was saved. \(rowNumber) would have \(verb) \(count) rows rather than one, so the changes were rolled back."
+        }
+    }
+
+    /// Whether a table that keeps each change as it’s made has any of the submit’s: those of the statements before this
+    /// one, or the several rows this one touched.
+    var keptSomething: Bool {
+        if case .rowCount(let count, _) = reason, count > 1 { return true }
+        return !done.isEmpty
+    }
+
+    /// The notice for the failure in a table that keeps each change as it’s made, and why it does: what the statements
+    /// before it saved (`saved`, in words; nil for nothing), and what it did itself.
+    func message(rowNumber: String, keeping why: String, saved: String?) -> String {
+        let stays = saved.map { " What was sent before it stays, as \(why): " + $0 } ?? ""
+        switch reason {
+        case .server(let text):
+            return "\(rowNumber) wasn’t saved: \(text)\(text.hasSuffix(".") ? "" : ".")\(stays)"
+        case .rowCount(0, _):
+            return "\(rowNumber) wasn’t found: it may have been changed or deleted since the page was read. Refresh, then try again.\(stays)"
+        case .rowCount(let count, let kind):
+            return "\(rowNumber) \(kind == .delete ? "deleted" : "changed") \(count) rows rather than one, and that stays, as \(why).\(stays)"
         }
     }
 }

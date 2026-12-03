@@ -45,6 +45,17 @@ struct RelationalScriptRunnerTests {
         #expect(going.documents == 2 && going.failed == 1 && all.count == 3)
     }
 
+    @Test("A script whose task is cancelled while a batch runs isn’t reported as run: catches its last batch counted as done though it was cut short")
+    func cancelled() async {
+        let session = Self.session { sql in
+            // Cancelled just as the last batch’s answer arrives.
+            if sql.hasPrefix("UPDATE") { withUnsafeCurrentTask { $0?.cancel() } }
+            return nil
+        }
+        let script = Task { try await Self.run("SELECT 1\nGO\nUPDATE t SET a = 1\n", session: session) }
+        await #expect(throws: CancellationError.self) { _ = try await script.value }
+    }
+
     @Test("An error from inside a procedure points at the batch, and one that gives a character points at its line: catches a line number from somewhere else")
     func errorLines() {
         let batch = RelationalBatch(text: "SELECT 1\nEXEC p\n", range: NSRange(location: 0, length: 0), startLine: 10)

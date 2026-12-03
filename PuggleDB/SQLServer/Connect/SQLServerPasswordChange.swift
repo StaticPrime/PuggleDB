@@ -85,12 +85,11 @@ enum SQLServerPasswordChange {
         await keep(newPassword, for: id, in: app.library)
     }
 
-    /// Keeps a connection's new password in a library's secrets, with its other secrets as they were.
+    /// Keeps a connection's new password in a library's secrets, with its other secrets as they are, whether or not they
+    /// can be read.
     static func keep(_ newPassword: String, for id: ConnectionProfile.ID, in library: LibraryModel) async {
         guard let saved = library[id] else { return }
-        var secrets = (try? await library.secrets(for: id)) ?? ConnectionSecrets()
-        secrets.password = newPassword
-        try? await library.save(saved, secrets: secrets)
+        try? await library.save(saved, secrets: ConnectionSecrets(password: newPassword), keeping: Set(SecretKind.allCases))
     }
 }
 

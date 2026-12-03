@@ -136,9 +136,14 @@ final class RelationalPlanDocument {
         nodeIndex = Dictionary((statement?.nodes ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
-    /// The words the tree view uses, with the kind's note about a rolled-back run.
+    /// What the plan's kind runs at a time: "batch", "statement".
+    var unit: String { RelationalConsoleWords.words(for: connection?.kind ?? .sqlServer).unit }
+
+    /// The words the tree view uses, with the kind's note about a rolled-back run, and nothing expected of MySQL's steps
+    /// without an estimate.
     var words: RelationalPlanView.Words {
-        RelationalPlanView.Words(rolledBack: support?.rolledBackNote ?? RelationalPlanView.Words().rolledBack)
+        RelationalPlanView.Words(rolledBack: support?.rolledBackNote ?? RelationalPlanView.Words().rolledBack,
+                                 countsNoEstimateAsZero: connection?.kind.windowKind != .mySQL)
     }
 
     /// Shows another statement of the batch, with nothing chosen in it.
@@ -168,8 +173,9 @@ final class RelationalPlanDocument {
     }
 
     /// Makes the plan of one batch (no GO lines) on a connection the caller keeps, such as a console's own: estimated,
-    /// or actual (it runs, inside a transaction that's rolled back). What goes wrong is shown, and an estimated plan
-    /// that fails for a temporary table the batch makes offers the actual plan instead.
+    /// or actual (it runs, inside a transaction that's rolled back, so not in one the connection has open unless the kind
+    /// can leave that as it was). What goes wrong is shown, and an estimated plan that fails for a temporary table the batch
+    /// makes offers the actual plan instead.
     func make(_ batch: String, analyze: Bool, on connection: any RelationalConnection) async {
         guard let support else {
             fail("This kind of server doesn’t show plans.")
@@ -179,8 +185,8 @@ final class RelationalPlanDocument {
         live = nil
         self.batch = batch
         madeOn = connection
-        if analyze, await connection.transactionStatus != .idle {
-            fail("A transaction is open on this connection, and an actual plan runs the batch in a transaction of its own that’s then rolled back, "
+        if analyze, !support.explainsInsideTransactions, await connection.transactionStatus != .idle {
+            fail("A transaction is open on this connection, and an actual plan runs the \(unit) in a transaction of its own that’s then rolled back, "
                 + "which would roll back yours too. Commit or roll back first, then show the actual plan.")
             return
         }

@@ -160,12 +160,13 @@ extension RelationalExplorerController: NSMenuDelegate, NSMenuItemValidation {
         menu.command(isSeveral ? "Drop…" : "Drop \(kindName)…", #selector(Q.dropTable(_:)), symbol: "trash", in: .remove)
     }
 
-    /// New ▸ Table…, View… and the other kinds of object (`newObjectKinds`).
+    /// New ▸ Table…, View… and the other kinds of object (`newObjectKinds`) the window's kind has, in its words.
     private func newObjectSubmenu(to menu: RelationalExplorerMenu) {
         var items = [RelationalExplorerMenu.item("Table…", #selector(Q.newTable(_:)), "tablecells"),
                      RelationalExplorerMenu.item("View…", #selector(Q.addView(_:)), "eye"), .separator()]
-        for kind in RelationalWindowController.newObjectKinds {
-            let item = RelationalExplorerMenu.item(kind.title, #selector(Q.newObject(_:)))
+        let unused = menu.window.map { type(of: $0).unusedNewObjectKinds } ?? []
+        for kind in RelationalWindowController.newObjectKinds where !unused.contains(kind.id) {
+            let item = RelationalExplorerMenu.item(menu.window.map { MenuBuilder.title(kind.title, in: $0.kind) } ?? kind.title, #selector(Q.newObject(_:)))
             item.representedObject = kind.id
             items.append(item)
         }

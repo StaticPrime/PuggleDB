@@ -12,8 +12,14 @@ enum PostgresColumnTypes {
     static func load(in schema: String, database: String, connection: PostgresOpenConnection) async -> [String] {
         guard let session = connection.session else { return common }
         let own = (try? await PostgresCatalog.types(in: schema, database: database, session: session)) ?? []
-        let names = own.filter { $0.kind != .base }.map { $0.schema == "public" ? $0.name : PostgresSQL.quoteIdentifier($0.schema) + "." + $0.name }
+        let names = own.filter { $0.kind != .base }.map(name)
         return common + names.filter { !common.contains($0) }
+    }
+
+    /// A user type as a column's definition writes it: `mood`, `"Order Status"`, `sales.mood`.
+    static func name(of type: PGUserType) -> String {
+        let name = PostgresSQL.quoteIdentifier(type.name)
+        return type.schema == "public" ? name : PostgresSQL.quoteIdentifier(type.schema) + "." + name
     }
 
     /// The server's roles that can own things (not PostgreSQL's own pg_ roles), the session's user first.

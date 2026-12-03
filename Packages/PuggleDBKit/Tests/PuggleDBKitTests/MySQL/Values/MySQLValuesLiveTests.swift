@@ -2,48 +2,50 @@ import Foundation
 import Testing
 @testable import PuggleDBKit
 
-/// MySQL’s values against MySQL 8.0, set up like Aurora MySQL 3.
-@Suite("Live: MySQL values 8.0", .enabled(if: MySQLLive.isAvailable), .timeLimit(.minutes(5)))
-struct LiveMySQLValues80Tests {
-    @Test("A row of every type reads the same through text rows, binary rows and the catalog’s types: catches a type the two protocols read differently")
-    func everyType() async throws { try await MySQLValuesLiveChecks.everyType(on: .mysql80) }
+/// MySQL’s values against every live server the run started.
+@Suite("Live: MySQL values", .enabled(if: MySQLLive.isAvailable), .inTurns, .timeLimit(.minutes(5)))
+struct LiveMySQLValuesTests {
+    @Test("A row of every type reads the same through text rows, binary rows and the catalog’s types: catches a type the two protocols read differently",
+          arguments: MySQLLive.Server.allCases)
+    func everyType(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await MySQLValuesLiveChecks.everyType(on: server)
+    }
 
-    @Test("A row of every type written with typed parameters reads back exactly, spatial axis order included: catches a parameter type the server reads differently")
-    func parameters() async throws { try await MySQLValuesLiveChecks.parameters(on: .mysql80) }
+    @Test("A row of every type written with typed parameters reads back exactly, spatial axis order included: catches a parameter type the server reads differently",
+          arguments: MySQLLive.Server.allCases)
+    func parameters(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await MySQLValuesLiveChecks.parameters(on: server)
+    }
 
-    @Test("Edge values read the same through text rows and binary rows, as the server writes them: catches DOUBLE, TIME or spatial text that differs between protocols")
-    func edges() async throws { try await MySQLValuesLiveChecks.edges(on: .mysql80) }
+    @Test("Edge values read the same through text rows and binary rows, as the server writes them: catches DOUBLE, TIME or spatial text that differs between protocols",
+          arguments: MySQLLive.Server.allCases)
+    func edges(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await MySQLValuesLiveChecks.edges(on: server)
+    }
 
-    @Test("Text the server sends in each column’s own character set reads the same as converted text, and long values are cut whole: catches latin1 or utf16 read as UTF-8")
-    func characterSetsAndCuts() async throws { try await MySQLValuesLiveChecks.characterSetsAndCuts(on: .mysql80) }
+    @Test("Text the server sends in each column’s own character set reads the same as converted text, and long values are cut whole: catches latin1 or utf16 read as UTF-8",
+          arguments: MySQLLive.Server.allCases)
+    func characterSetsAndCuts(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await MySQLValuesLiveChecks.characterSetsAndCuts(on: server)
+    }
 
-    @Test("What problem refuses, the server refuses, and what it allows, the server stores: catches a check that lets a value through for the server to clamp")
-    func problemsMatchTheServer() async throws { try await MySQLValuesLiveChecks.problemsMatchTheServer(on: .mysql80) }
+    @Test("What problem refuses, the server refuses, and what it allows, the server stores: catches a check that lets a value through for the server to clamp",
+          arguments: MySQLLive.Server.allCases)
+    func problemsMatchTheServer(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await MySQLValuesLiveChecks.problemsMatchTheServer(on: server)
+    }
 
-    @Test("The collation table and the spatial reference systems’ axis orders match the server’s own: catches a collation ID read in the wrong character set")
-    func tablesMatchTheServer() async throws { try await MySQLValuesLiveChecks.tablesMatchTheServer(on: .mysql80) }
-}
-
-/// MySQL’s values against MySQL 8.4, set up like Aurora MySQL 8.4.
-@Suite("Live: MySQL values 8.4", .enabled(if: MySQLLive.is84Available), .timeLimit(.minutes(5)))
-struct LiveMySQLValues84Tests {
-    @Test("A row of every type reads the same through text rows, binary rows and the catalog’s types on 8.4: catches a type 8.4 sends differently")
-    func everyType() async throws { try await MySQLValuesLiveChecks.everyType(on: .mysql84) }
-
-    @Test("A row of every type written with typed parameters reads back exactly on 8.4: catches a parameter type 8.4 reads differently")
-    func parameters() async throws { try await MySQLValuesLiveChecks.parameters(on: .mysql84) }
-
-    @Test("Edge values read the same through both protocols on 8.4: catches text that differs between protocols on 8.4")
-    func edges() async throws { try await MySQLValuesLiveChecks.edges(on: .mysql84) }
-
-    @Test("Text in each column’s own character set and long values read right on 8.4: catches character sets read as UTF-8 on 8.4")
-    func characterSetsAndCuts() async throws { try await MySQLValuesLiveChecks.characterSetsAndCuts(on: .mysql84) }
-
-    @Test("What problem refuses, 8.4 refuses: catches a check that lets a value through for 8.4 to clamp")
-    func problemsMatchTheServer() async throws { try await MySQLValuesLiveChecks.problemsMatchTheServer(on: .mysql84) }
-
-    @Test("The collation table and the spatial reference systems match 8.4’s: catches a collation or spatial system 8.4 added")
-    func tablesMatchTheServer() async throws { try await MySQLValuesLiveChecks.tablesMatchTheServer(on: .mysql84) }
+    @Test("The collation table and the spatial reference systems’ axis orders match the server’s own: catches a collation ID read in the wrong character set, or one a newer server added",
+          arguments: MySQLLive.Server.allCases)
+    func tablesMatchTheServer(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await MySQLValuesLiveChecks.tablesMatchTheServer(on: server)
+    }
 }
 
 /// The live checks, run against each server in scratch databases of their own.
@@ -298,7 +300,8 @@ enum MySQLValuesLiveChecks {
     }
 
     /// Values a column can’t hold and ones it can, by column, and what the server makes of the first: nil when it
-    /// refuses it, else the value it clamps it to without a word (a binary TIME past 838:59:59, even in strict mode).
+    /// refuses it, else the value MySQL 8 clamps it to without a word (a binary TIME past 838:59:59, even in strict mode;
+    /// MySQL 9 refuses it).
     static let fits: [(column: String, definition: String, refused: String, stored: String, clampedTo: String?)] = [
         ("ti", "TINYINT", "300", "-128", nil), ("v5", "VARCHAR(5)", "abcdef", "abcde", nil), ("e", "ENUM('a','b')", "q", "B", nil),
         ("d52", "DECIMAL(5,2)", "1234.5", "999.99", nil), ("tm", "TIME", "839:00:00", "-838:59:59", "838:59:59"),
@@ -332,7 +335,9 @@ enum MySQLValuesLiveChecks {
                         Issue.record("\(fit.definition) stored \(fit.refused)")
                     }
                 } catch {
-                    #expect(fit.clampedTo == nil, "\(fit.definition) refused \(fit.refused), which it used to clamp to \(fit.clampedTo ?? "")")
+                    // MySQL 9 refuses what 8.0 and 8.4 clamp; both mean the check is right to refuse it first.
+                    #expect(fit.clampedTo == nil || session.server.isAtLeast(9, 0),
+                            "\(fit.definition) refused \(fit.refused), which \(session.server.serverDescription) used to clamp to \(fit.clampedTo ?? "")")
                 }
                 _ = try await session.execute(sql, parameters: [RelationalParameter(value: fit.stored, type: type)], in: database)
             }

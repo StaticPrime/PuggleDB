@@ -17,7 +17,7 @@ struct RelationalStructureView: View {
                 }
                 BarButton(title: "DDL", symbol: "chevron.left.forwardslash.chevron.right", help: "Show the SQL that creates it") { model.showDDL() }
                 if !model.isView {
-                    BarButton(symbol: "point.3.connected.trianglepath.dotted", help: "Show the diagram of its schema") { model.showDiagram() }
+                    BarButton(symbol: "point.3.connected.trianglepath.dotted", help: "Show the diagram of its \(model.object.schema.isEmpty ? "database" : "schema")") { model.showDiagram() }
                 }
                 BarDivider()
                 BarButton(symbol: "arrow.clockwise", help: "Read it again") { model.load() }
@@ -43,23 +43,35 @@ struct RelationalStructureView: View {
 
     // MARK: Sections and their commands
 
+    /// The sections and the chosen one's commands; in a narrow tab the sections lose their counts, then become a menu, so
+    /// the commands stay whole.
     private var sectionBar: some View {
-        HStack(spacing: 8) {
-            Picker("Show", selection: $model.section) {
-                ForEach(model.sections) { section in
-                    Text(count(section).map { "\(section.rawValue) \($0)" } ?? section.rawValue).tag(section)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .fixedSize()
-            .accessibilityLabel("Section")
-            Spacer(minLength: 8)
-            sectionCommands
+        ViewThatFits(in: .horizontal) {
+            sectionBar(sectionPicker(counts: true).pickerStyle(.segmented))
+            sectionBar(sectionPicker(counts: false).pickerStyle(.segmented))
+            sectionBar(sectionPicker(counts: true).pickerStyle(.menu))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(Theme.bar)
+    }
+
+    private func sectionBar(_ picker: some View) -> some View {
+        HStack(spacing: 8) {
+            picker.fixedSize()
+            Spacer(minLength: 8)
+            sectionCommands
+        }
+    }
+
+    private func sectionPicker(counts: Bool) -> some View {
+        Picker("Show", selection: $model.section) {
+            ForEach(model.sections) { section in
+                Text((counts ? count(section) : nil).map { "\(section.rawValue) \($0)" } ?? section.rawValue).tag(section)
+            }
+        }
+        .labelsHidden()
+        .accessibilityLabel("Section")
     }
 
     private func count(_ section: RelationalStructureModel.Section) -> Int? {
@@ -87,8 +99,9 @@ struct RelationalStructureView: View {
                 if let row = selectedColumn { model.dropColumn(row.id) }
             }
             BarDivider()
-            BarButton(symbol: "arrow.triangle.2.circlepath", help: "Rebuild Table…: put the columns in a new order, which rebuilds the table",
-                      isDisabled: cannotChange) { model.showRebuildSheet() }
+            // In MySQL windows it doesn't look like the Refresh over it.
+            BarButton(symbol: model.connection.kind.windowKind == .mySQL ? "arrow.up.arrow.down" : "arrow.triangle.2.circlepath",
+                      help: "Rebuild Table…: put the columns in a new order, which rebuilds the table", isDisabled: cannotChange) { model.showRebuildSheet() }
         case .keys where model.isTable:
             Menu {
                 Button("Primary Key…") { model.showKeyForm(.primaryKey) }
@@ -137,14 +150,21 @@ struct RelationalStructureView: View {
                 if let row = selectedConstraint { model.dropConstraint(row.name) }
             }
         case .triggers:
-            BarButton(title: "New Trigger", symbol: "plus", help: "Start a trigger for it in a console, from a template",
-                      isDisabled: model.connection.session == nil || model.structureKind?.template("trigger", schema: model.object.schema, table: model.object) == nil) {
+            BarButton(title: "New Trigger", symbol: "plus",
+                      help: model.makesTriggersInSheet ? "Make a trigger for it" : "Start a trigger for it in a console, from a template",
+                      isDisabled: model.makesTriggersInSheet ? !model.canRunChanges
+                          : model.connection.session == nil || model.structureKind?.template("trigger", schema: model.object.schema, table: model.object) == nil) {
                 model.newTrigger()
             }
-            BarButton(symbol: "power", help: selectedTrigger?.isEnabled == false ? "Enable the selected trigger" : "Disable the selected trigger",
-                      isDisabled: !model.canRunChanges || selectedTrigger == nil
-                          || model.structureKind?.triggerStatements(model.object.name, of: model.object, enable: true) == nil) {
-                if let name = model.selectedTrigger { model.toggleTrigger(name) }
+            if let name = model.selectedTrigger, model.editsTrigger(name) {
+                BarButton(symbol: "pencil", help: "Edit the selected trigger", isDisabled: !model.canRunChanges) { model.editTrigger(name) }
+            }
+            if model.togglesTriggers {
+                BarButton(symbol: "power", help: selectedTrigger?.isEnabled == false ? "Enable the selected trigger" : "Disable the selected trigger",
+                          isDisabled: !model.canRunChanges || selectedTrigger == nil
+                              || model.structureKind?.triggerStatements(model.object.name, of: model.object, enable: true) == nil) {
+                    if let name = model.selectedTrigger { model.toggleTrigger(name) }
+                }
             }
             BarButton(symbol: "chevron.left.forwardslash.chevron.right", help: "Show the selected trigger’s SQL", isDisabled: model.selectedTrigger == nil) {
                 if let name = model.selectedTrigger { model.showDDL(.trigger(model.object, name)) }
@@ -609,8 +629,13 @@ struct RelationalStructureView: View {
             .accessibilityLabel("Triggers")
             .contextMenu(forSelectionType: String.self) { names in
                 if let name = names.first, let trigger = details.triggers.first(where: { $0.name == name }) {
+                    if model.editsTrigger(name) {
+                        Button("Edit Trigger…") { model.editTrigger(name) }.disabled(!model.canRunChanges)
+                    }
                     Button("Show DDL") { model.showDDL(.trigger(model.object, name)) }
-                    Button(trigger.isEnabled ? "Disable Trigger" : "Enable Trigger") { model.toggleTrigger(name) }.disabled(!model.canRunChanges)
+                    if model.togglesTriggers {
+                        Button(trigger.isEnabled ? "Disable Trigger" : "Enable Trigger") { model.toggleTrigger(name) }.disabled(!model.canRunChanges)
+                    }
                     Button("Copy Name") { model.copy(name) }
                     Divider()
                     Button("Drop Trigger") { model.dropTrigger(name) }.disabled(!model.canRunChanges)

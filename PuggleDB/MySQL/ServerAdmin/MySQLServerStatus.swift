@@ -17,8 +17,7 @@ final class MySQLServerStatusModel: MySQLServerTool {
     let polling = MySQLServerPolling(interval: 2)
     private(set) var latestSample: MySQLStatusSample?
     private(set) var latestRates: MySQLStatusRates?
-    private(set) var problem: String?
-    private(set) var isRefreshing = false
+    let reading = MySQLServerReading()
     /// How many readings were taken, for the self-tests.
     private(set) var readings = 0
     private(set) var threadsChart = MySQLServerChartSeries()
@@ -62,27 +61,14 @@ final class MySQLServerStatusModel: MySQLServerTool {
         Task { await tick() }
     }
 
+    var problem: String? { reading.problem }
+    var isRefreshing: Bool { reading.isReading }
+
     /// One reading: the server's counters, added to the charts.
     func tick() async {
-        guard let session else {
-            problem = mySQLServerNotConnected
-            return
-        }
-        while isRefreshing { try? await Task.sleep(for: .milliseconds(20)) }
-        isRefreshing = true
-        defer {
-            isRefreshing = false
-            polling.noteRefreshed()
-        }
-        do {
-            let sample = try await MySQLServerActivity.sample(session: session)
-            problem = nil
-            record(sample)
-        } catch {
-            if error is CancellationError { return }
-            if connection.noteFailure(error) { return }
-            problem = MySQLServerText.message(error)
-        }
+        guard let sample = await reading.read(on: connection, { try await MySQLServerActivity.sample(session: $0) }) else { return }
+        polling.noteRefreshed()
+        record(sample)
     }
 
     /// Adds a reading to the charts: the rates since the reading before, or a gap when there's nothing to compare. The
@@ -145,7 +131,7 @@ struct MySQLServerStatusView: View {
             }
             Divider()
             if let problem = model.problem {
-                NoticeBar(text: problem)
+                MySQLServerRetryBar(text: problem) { model.refresh() }
                 Divider()
             }
             ScrollView {

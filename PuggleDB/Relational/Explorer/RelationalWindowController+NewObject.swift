@@ -7,7 +7,8 @@ import PuggleDBKit
 /// in a console for code objects) and claims them in `canPerformStructureCommand`.
 extension RelationalWindowController {
     /// The kinds of object New Object ▸ makes, in its order: each item's `representedObject` is the kind's ID, which
-    /// `newObject` reads. (Tables and views have New Table… and New View… of their own.)
+    /// `newObject` reads. (Tables and views have New Table… and New View… of their own.) A kind's window leaves out those
+    /// its databases don't have (`unusedNewObjectKinds`), and makes some in sheets of its own (`ownNewObjectKinds`).
     static let newObjectKinds: [(id: String, title: String)] = [
         ("index", "Index…"), ("statistics", "Statistics…"), ("sequence", "Sequence…"), ("synonym", "Synonym…"), ("schema", "Schema…"), ("type", "Type…"),
         ("procedure", "Stored Procedure…"), ("function", "Function…"), ("trigger", "Trigger…"),

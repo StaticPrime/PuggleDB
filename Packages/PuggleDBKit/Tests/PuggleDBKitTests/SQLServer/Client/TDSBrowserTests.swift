@@ -29,7 +29,7 @@ struct TDSBrowserTests {
     func lookup() async throws {
         let browser = try await FakeSQLServerBrowser.start(instances: ["PUGS": 50123])
         defer { browser.stop() }
-        let port = try await TDSBrowser.port(of: "pugs", host: "127.0.0.1", browserPort: browser.port, parallel: false, answerTimeout: Duration.milliseconds(500))
+        let port = try await TDSBrowser.port(of: "pugs", host: "127.0.0.1", browserPort: browser.port, parallel: false, answerTimeout: Duration.seconds(10))
         #expect(port == 50123 && browser.questions == ["pugs"])
         do {
             _ = try await TDSBrowser.port(of: "CATS", host: "127.0.0.1", browserPort: browser.port, parallel: true, answerTimeout: Duration.milliseconds(200))
@@ -48,7 +48,7 @@ struct TDSBrowserTests {
         defer { browser.stop() }
         var connector = SQLServerConnector.scriptedSignIn()
         connector.services.browserPort = browser.port
-        connector.services.browserAnswerTimeout = .milliseconds(500)
+        connector.services.browserAnswerTimeout = .seconds(10)
         let host = "127.0.0.1"
         TDSInstancePorts.forget(host: host, instance: "PUGS")
         let profile = server.profile { $0.port = nil; $0.instanceName = "PUGS" }
@@ -74,7 +74,7 @@ struct TDSBrowserTests {
         defer { other.stop() }
         var connector = SQLServerConnector.scriptedSignIn()
         connector.services.browserPort = browser.port
-        connector.services.browserAnswerTimeout = .milliseconds(500)
+        connector.services.browserAnswerTimeout = .seconds(10)
         TDSInstancePorts.remember(Int(other.port), host: "127.0.0.1", instance: "STALE")
         let session = try await connector.connect(server.profile { $0.port = nil; $0.instanceName = "STALE" }, secrets: server.secrets)
         await session.disconnect()

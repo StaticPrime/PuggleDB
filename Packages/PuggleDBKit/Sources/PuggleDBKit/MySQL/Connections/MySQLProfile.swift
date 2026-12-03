@@ -92,6 +92,13 @@ public enum MySQLTLSMode: String, Hashable, Sendable, Codable, CaseIterable {
     public var verifiesHostName: Bool { self == .verifyIdentity }
 }
 
+extension MySQLTLSMode: Comparable {
+    /// The modes in order, from Disabled to Verify Identity: each asks for all that the ones before it do.
+    public static func < (first: MySQLTLSMode, second: MySQLTLSMode) -> Bool {
+        (allCases.firstIndex(of: first) ?? 0) < (allCases.firstIndex(of: second) ?? 0)
+    }
+}
+
 /// Which certificate authorities a connection trusts when it checks the server’s certificate.
 public enum MySQLCertificateAuthorities: Hashable, Sendable {
     /// The Amazon RDS root authorities built into PuggleDB (`AmazonRDSCertificates.roots`), the ones Aurora’s
@@ -190,6 +197,11 @@ public struct MySQLProfile: Hashable, Sendable, Codable, Identifiable {
     /// Lets PuggleDB’s own imports use `LOAD DATA LOCAL INFILE`. The client only ever sends the one file PuggleDB chose
     /// for that statement; any other file the server asks for is refused.
     public var allowsLocalFiles: Bool
+    /// Whether a sign-in without TLS may ask the server for its RSA public key and send the password encrypted with it, as
+    /// `caching_sha2_password` and `sha256_password` accounts may need: someone able to change the traffic could send a key
+    /// of their own and read the password. Nil means only when the server is on this Mac (or is the SSH server a tunnel
+    /// ends on).
+    public var allowsPublicKeyRetrieval: Bool?
     /// SQL run on every new connection, after the session’s settings: one statement or several.
     public var initStatements: String
     public var environment: MySQLEnvironment
@@ -208,7 +220,7 @@ public struct MySQLProfile: Hashable, Sendable, Codable, Identifiable {
                 certificateAuthorities: MySQLCertificateAuthorities? = nil, tls: TLSSettings = TLSSettings(), aws: MySQLAWSSettings? = nil,
                 transport: Transport = .direct, ssh: SSHSettings? = nil, proxy: ProxySettings? = nil, applicationName: String = "PuggleDB",
                 connectTimeoutSeconds: Int? = nil, commandTimeoutSeconds: Int? = nil, sessionTimeZone: String? = nil, sqlMode: String? = nil,
-                allowsLocalFiles: Bool = true, initStatements: String = "", environment: MySQLEnvironment = .unspecified, isReadOnly: Bool = false,
+                allowsLocalFiles: Bool = true, allowsPublicKeyRetrieval: Bool? = nil, initStatements: String = "", environment: MySQLEnvironment = .unspecified, isReadOnly: Bool = false,
                 lastConnectedAt: Date? = nil, extraParameters: [String: String] = [:]) {
         let isAurora = kind == .auroraMySQL
         self.id = id
@@ -234,6 +246,7 @@ public struct MySQLProfile: Hashable, Sendable, Codable, Identifiable {
         self.sessionTimeZone = sessionTimeZone
         self.sqlMode = sqlMode
         self.allowsLocalFiles = allowsLocalFiles
+        self.allowsPublicKeyRetrieval = allowsPublicKeyRetrieval
         self.initStatements = initStatements
         self.environment = environment
         self.isReadOnly = isReadOnly
@@ -244,7 +257,7 @@ public struct MySQLProfile: Hashable, Sendable, Codable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, name, color, kind, host, port, database, showsAllDatabases, showsSystemDatabases, authentication, tlsMode, certificateAuthorities
         case tls, aws, transport, ssh, proxy, applicationName, connectTimeoutSeconds, commandTimeoutSeconds, sessionTimeZone, sqlMode
-        case allowsLocalFiles, initStatements, environment, isReadOnly, lastConnectedAt, extraParameters
+        case allowsLocalFiles, allowsPublicKeyRetrieval, initStatements, environment, isReadOnly, lastConnectedAt, extraParameters
     }
 
     /// Fields missing from older files decode with the kind’s defaults, so a field added later never hides a connection.
@@ -277,6 +290,7 @@ public struct MySQLProfile: Hashable, Sendable, Codable, Identifiable {
         sessionTimeZone = try container.decodeIfPresent(String.self, forKey: .sessionTimeZone)
         sqlMode = try container.decodeIfPresent(String.self, forKey: .sqlMode)
         allowsLocalFiles = try container.decodeIfPresent(Bool.self, forKey: .allowsLocalFiles) ?? defaults.allowsLocalFiles
+        allowsPublicKeyRetrieval = try container.decodeIfPresent(Bool.self, forKey: .allowsPublicKeyRetrieval)
         initStatements = try container.decodeIfPresent(String.self, forKey: .initStatements) ?? defaults.initStatements
         environment = try container.decodeIfPresent(MySQLEnvironment.self, forKey: .environment) ?? defaults.environment
         isReadOnly = try container.decodeIfPresent(Bool.self, forKey: .isReadOnly) ?? defaults.isReadOnly

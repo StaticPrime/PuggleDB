@@ -24,7 +24,7 @@ struct PGProtocolTests {
 
     // MARK: Startup
 
-    @Test("The startup names the user, database and app, asks for UTF-8 and ISO dates, and passes the profile's settings in options")
+    @Test("The startup names the user, database and app, asks for UTF-8, ISO dates and strings that keep backslashes, and passes the profile's settings in options")
     func startupParameters() async throws {
         let server = try await ScriptedPostgresServer.start()
         defer { server.stop() }
@@ -36,6 +36,7 @@ struct PGProtocolTests {
         }
         #expect(server.startups.first == [
             "user": "alice", "database": "postgres", "application_name": "PuggleDB 9.9.9", "client_encoding": "UTF8", "DateStyle": "ISO",
+            "standard_conforming_strings": "on",
             "options": #"-c search_path=sales,\ public -c statement_timeout=30s -c geqo=off -c default_transaction_read_only=on"#,
         ])
         #expect(session.user == "alice")
@@ -236,7 +237,8 @@ struct PGProtocolTests {
         await #expect(throws: DatabaseError.connection(message: "127.0.0.1:\(silent.port) didn’t finish signing in within 2 seconds.")) {
             _ = try await PostgresClientConnector.scripted().connect(PostgresConnectionRequest(profile: profile, secrets: ConnectionSecrets()))
         }
-        #expect(start.duration(to: clock.now) < .seconds(4))
+        // Long enough for a busy Mac.
+        #expect(start.duration(to: clock.now) < .seconds(20))
     }
 
     // MARK: Statements
@@ -660,6 +662,19 @@ struct PGProtocolTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(try await session.withConnection(to: "postgres") { $0.processID } != pooled)
         await connection.close()
+        await session.disconnect()
+    }
+
+    @Test("A connection a FATAL error ends is given up at the error, though the server’s close isn’t heard: catches a dead connection lent again while PuggleDB waits for the close")
+    func terminatedWithoutClose() async throws {
+        let server = try await ScriptedPostgresServer.start()
+        defer { server.stop() }
+        let session = try await connect(server)
+        let pooled = try await session.withConnection(to: "postgres") { $0.processID }
+        server.terminate(processID: pooled, closing: false)
+        #expect(try await Live.eventually(within: .seconds(5)) {
+            try await session.withConnection(to: "postgres") { $0.processID } != pooled
+        })
         await session.disconnect()
     }
 

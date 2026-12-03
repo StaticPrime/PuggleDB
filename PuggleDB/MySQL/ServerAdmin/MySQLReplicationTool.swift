@@ -21,9 +21,7 @@ final class MySQLReplicationModel: MySQLServerTool {
     private(set) var filesProblem: String?
     private(set) var channels: [MySQLReplicaChannel] = []
     private(set) var auroraSettings: [AuroraConfigurationSetting] = []
-    private(set) var hasLoaded = false
-    private(set) var isLoading = false
-    private(set) var problem: String?
+    let reading = MySQLServerReading()
     var notice: (text: String, isError: Bool)?
 
     init(connection: RelationalOpenConnection) {
@@ -42,20 +40,16 @@ final class MySQLReplicationModel: MySQLServerTool {
         Task { await load() }
     }
 
+    var hasLoaded: Bool { reading.hasFinished }
+    var isLoading: Bool { reading.isReading }
+    var problem: String? { reading.problem }
+
+    /// Reads each part in turn, keeping those read before one the server refuses.
     func load() async {
-        guard let session else {
-            problem = mySQLServerNotConnected
-            return
-        }
-        isLoading = true
-        defer {
-            isLoading = false
-            hasLoaded = true
-        }
-        do {
+        await reading.read(on: connection) { session in
             channels = try await MySQLReplication.replicaChannels(session: session)
             status = try await MySQLReplication.binaryLogStatus(session: session)
-            if let server, let reason = MySQLReplication.binaryLogsUnavailableReason(server: server) {
+            if let reason = MySQLReplication.binaryLogsUnavailableReason(server: session.server) {
                 files = []
                 filesProblem = reason
             } else {
@@ -63,16 +57,47 @@ final class MySQLReplicationModel: MySQLServerTool {
                 filesProblem = nil
             }
             auroraSettings = isAurora ? (try await MySQLReplication.auroraConfiguration(session: session)) : []
-            problem = nil
-        } catch {
-            if error is CancellationError { return }
-            if connection.noteFailure(error) { return }
-            problem = MySQLServerText.message(error)
         }
     }
 
     /// Whether anything applies: a binary log, replica channels, or Aurora's settings.
     var hasAnything: Bool { status?.isOn == true || !channels.isEmpty || !auroraSettings.isEmpty }
+
+    /// What the tab says of a server that replicates from no other.
+    var notAReplica: String {
+        isAurora ? "This Aurora instance replicates from no server outside its cluster, whose readers are in the Aurora Cluster view."
+            : "This server isn’t a replica of another server."
+    }
+
+    /// How many of the binary log's files are listed, the newest.
+    static let listedFiles = 20
+
+    /// The binary log's files in words: how many there are, their size, and how many are listed when not all.
+    var filesSummary: String {
+        "\(MySQLServerText.plural(files.count, "file")), \(MySQLServerText.bytes(files.reduce(0) { $0 + $1.sizeBytes }))"
+            + (files.count > Self.listedFiles ? "; the newest \(Self.listedFiles) are listed" : "")
+    }
+
+    /// `gtid_mode` in words; what the server says when it isn't one of MySQL's modes.
+    static func gtids(_ mode: String) -> String {
+        switch mode.uppercased() {
+        case "ON": "On"
+        case "OFF": "Off"
+        case "ON_PERMISSIVE": "On for new transactions; replicated ones may have none"
+        case "OFF_PERMISSIVE": "Off for new transactions; replicated ones may have them"
+        default: mode
+        }
+    }
+
+    /// `enforce_gtid_consistency` in words.
+    static func gtidConsistency(_ value: String) -> String {
+        switch value.uppercased() {
+        case "ON", "1": "Enforced: statements that can’t be logged with GTIDs are refused"
+        case "OFF", "0": "Not enforced"
+        case "WARN", "2": "Not enforced: statements that can’t be logged with GTIDs get a warning"
+        default: value
+        }
+    }
 
     /// How long Aurora keeps binary logs, in hours; nil for Aurora's default.
     var retentionHours: Int? { MySQLReplication.binlogRetentionHours(in: auroraSettings) }
@@ -164,6 +189,8 @@ struct MySQLRetentionSheet: View {
                         Text("\(MySQLServerText.plural(state.hours, "hour"))\(state.hours >= 24 ? " (\(String(format: "%.1f", Double(state.hours) / 24)) days)" : "")")
                             .monospacedDigit()
                     }
+                    .accessibilityLabel("Hours to keep binary logs")
+                    .accessibilityValue(MySQLServerText.plural(state.hours, "hour"))
                 }
                 MySQLServerScriptPreview(change: change, connection: state.connection)
                 MySQLServerChangeStatus(change: change, problems: [], runner: state.runner, areaRefusal: state.areaRefusal)
@@ -194,13 +221,16 @@ struct MySQLReplicationView: View {
                 NoticeBar(text: notice.text, isError: notice.isError) { model.notice = nil }
                 Divider()
             }
-            if let problem = model.problem, model.hasLoaded {
-                NoticeBar(text: problem) { model.refresh() }
+            if let problem = model.problem, model.hasAnything {
+                MySQLServerRetryBar(text: problem) { model.refresh() }
                 Divider()
             }
-            if !model.hasLoaded {
+            if !model.hasLoaded, model.problem == nil {
                 ProgressView("Asking the server…").controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.canvas)
-            } else if !model.hasAnything && model.problem == nil {
+            } else if !model.hasAnything, let problem = model.problem {
+                // Nothing could be read (an account without REPLICATION CLIENT, say): the sentence says what's needed.
+                MySQLServerUnavailableView(symbol: "exclamationmark.triangle", title: "Couldn’t Read Replication", reason: problem)
+            } else if !model.hasAnything {
                 MySQLServerUnavailableView(symbol: MySQLReplicationModel.symbol, title: "Nothing Replicates Here",
                                            reason: model.isAurora ? "This Aurora instance keeps no binary log and replicates from no other server. Its cluster’s readers are in the Aurora Cluster view."
                                                : "This server keeps no binary log and isn’t a replica of another server.")
@@ -208,6 +238,9 @@ struct MySQLReplicationView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(model.channels) { channel in channelSection(channel) }
+                        if model.channels.isEmpty {
+                            MySQLServerSection(title: "Replica") { Text(model.notAReplica).font(.db(12)).foregroundStyle(Theme.textSecondary) }
+                        }
                         if let status = model.status, status.isOn { binaryLog(status) }
                         if model.isAurora, !model.auroraSettings.isEmpty { auroraSection }
                     }
@@ -228,7 +261,7 @@ struct MySQLReplicationView: View {
                 RelationalBadge(text: channel.isRunning ? "Running" : "Stopped", color: channel.isRunning ? Theme.success : Theme.warning)
                 if channel.hasError { RelationalBadge(text: "Error", color: Theme.danger) }
             }
-            MySQLServerFactRow(label: "Behind the source", value: channel.secondsBehindSource.map { MySQLServerText.duration(seconds: Double($0)) } ?? "Unknown")
+            MySQLServerFactRow(label: "Behind the source", value: channel.secondsBehindSource.map { MySQLServerText.wholeSeconds($0) } ?? "Unknown")
             MySQLServerFactRow(label: "Receiving", value: "\(channel.receiverRunning)\(channel.receiverState.map { ": \($0)" } ?? "")")
             MySQLServerFactRow(label: "Applying", value: "\(channel.applierRunning)\(channel.applierState.map { ": \($0)" } ?? "")")
             if let error = channel.lastReceiverError, !error.isEmpty {
@@ -239,14 +272,16 @@ struct MySQLReplicationView: View {
             }
             MySQLServerFactRow(label: "Positions", value: channel.usesAutoPosition ? "By GTID" : "By file and position")
             if let gtids = channel.executedGTIDSet, !gtids.isEmpty { MySQLServerFactRow(label: "Applied GTIDs", value: gtids, isCode: true) }
-            if channel.delay > 0 { MySQLServerFactRow(label: "Delay", value: MySQLServerText.duration(seconds: Double(channel.delay))) }
+            if channel.delay > 0 { MySQLServerFactRow(label: "Delay", value: MySQLServerText.wholeSeconds(channel.delay)) }
         }
     }
 
     private func binaryLog(_ status: MySQLBinaryLogStatus) -> some View {
         MySQLServerSection(title: "Binary Log") {
             MySQLServerFactRow(label: "Format", value: status.format ?? "")
-            MySQLServerFactRow(label: "GTIDs", value: [status.gtidMode, status.enforcesGTIDConsistency.map { "consistency \($0)" }].compactMap { $0 }.joined(separator: ", "))
+            MySQLServerFactRow(label: "GTIDs", value: status.gtidMode.map(MySQLReplicationModel.gtids) ?? "", help: "gtid_mode = \(status.gtidMode ?? "")")
+            MySQLServerFactRow(label: "GTID consistency", value: status.enforcesGTIDConsistency.map(MySQLReplicationModel.gtidConsistency) ?? "",
+                               help: "enforce_gtid_consistency = \(status.enforcesGTIDConsistency ?? "")")
             MySQLServerFactRow(label: "Kept for", value: status.expireSeconds.map { $0 == 0 ? "Until purged" : MySQLServerText.duration(seconds: Double($0)) } ?? "")
             MySQLServerFactRow(label: "Writing", value: [status.currentFile, status.currentPosition.map { "at \($0)" }].compactMap { $0 }.joined(separator: " "),
                                isCode: true)
@@ -256,9 +291,8 @@ struct MySQLReplicationView: View {
                 Text(problem).font(.db(11.5)).foregroundStyle(Theme.textSecondary)
             } else if !model.files.isEmpty {
                 Divider()
-                Text("\(MySQLServerText.plural(model.files.count, "file")), \(MySQLServerText.bytes(model.files.reduce(0) { $0 + $1.sizeBytes }))")
-                    .font(.db(11, .semibold)).foregroundStyle(Theme.textSecondary)
-                ForEach(model.files.suffix(20)) { file in
+                Text(model.filesSummary).font(.db(11, .semibold)).foregroundStyle(Theme.textSecondary)
+                ForEach(model.files.suffix(MySQLReplicationModel.listedFiles)) { file in
                     HStack {
                         Text(file.name).font(.code(11.5))
                         Spacer()

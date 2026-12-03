@@ -73,6 +73,51 @@ extension RelationalBulkLoading {
     }
 }
 
+/// What a kind adds to the shared imports: what it does around each one, how each one’s rows go in, and its words for a row
+/// the server refuses. MySQL’s has the server refuse what it would otherwise change, keeps rows from going in twice into a
+/// table without transactions, and notes how the rows went in. Optional: without it, an import’s rows go in with the
+/// kind’s bulk load when it has one and the import asks for it, else as INSERT statements.
+protocol RelationalKindImporting: Sendable {
+    /// Runs an import (`run`, the shared one, from its start each time) and returns its report, with what the kind adds
+    /// to it.
+    func importing(_ job: RelationalImportJob, session: any RelationalSession, run: () async throws -> TransferReport) async throws -> TransferReport
+
+    /// Runs an import of several files (`run`, which runs each through `importing`) and returns their report, with what
+    /// the kind adds about them together.
+    func importingSeveral(session: any RelationalSession, run: () async throws -> TransferReport) async throws -> TransferReport
+
+    /// For each of the tables an import of several files goes into, the others among them its rows refer to, whose files
+    /// go first; none for a table left out.
+    func importPrecedents(of targets: [RelationalObjectRef], session: any RelationalSession) async -> [RelationalObjectRef: Set<RelationalObjectRef>]
+
+    /// Why rows that went into a table stay when its import fails after them, in a clause; nil when the import’s transaction
+    /// undoes them, or it can’t be told.
+    func importRowsStay(in table: RelationalObjectRef, session: any RelationalSession) async -> String?
+
+    /// Empties the import’s tables in its transaction: in order, those whose rows refer to others before them.
+    func importEmptying(_ tables: [RelationalObjectRef], on connection: any RelationalConnection) async throws
+
+    /// How an import’s rows go in, asked on the import’s connection once its table is there, before any row is sent;
+    /// `columns` are the ones written.
+    func importSending(_ job: RelationalImportJob, columns: [RelationalColumnInfo], session: any RelationalSession,
+                       on connection: any RelationalConnection) async throws -> RelationalImportSending
+}
+
+/// How an import’s rows go in.
+struct RelationalImportSending: Sendable {
+    /// The bulk loader they go through; nil for the import’s own INSERT statements.
+    var loader: (any RelationalBulkLoading)?
+    /// The most rows one INSERT statement holds.
+    var rowsPerStatement = RelationalImportRunner.maxRowsPerStatement
+    /// The server’s words for a row it refuses, as the report shows them.
+    var message: @Sendable (String) -> String = { $0 }
+    /// Whether an error of the server’s ends the whole transaction with it (a deadlock in MySQL), which the connection may
+    /// not say.
+    var endsTransaction: @Sendable (any Error) -> Bool = { _ in false }
+    /// Why rows that went in stay when the import fails after them, in a clause; nil when its transaction undoes them.
+    var rowsStayBecause: String?
+}
+
 // MARK: Columns
 
 extension RelationalColumnInfo {

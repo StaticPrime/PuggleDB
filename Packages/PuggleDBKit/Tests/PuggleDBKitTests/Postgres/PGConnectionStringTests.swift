@@ -316,4 +316,34 @@ struct PGConnectionStringTests {
         #expect(PGStartupOptions.wholeSeconds("250ms") == nil)
         #expect(PGStartupOptions.wholeSeconds("five") == nil)
     }
+
+    @Test("Startup options and key=value settings are escaped and read a scalar at a time: catches a space or a backslash a mark joins, where the server splits its options", arguments: PGJoiner.all)
+    func joinedMarks(joiner: PGJoiner) throws {
+        let scalars = PGServerReading.scalars
+        /// As the server splits its options: at ASCII white space, a backslash keeping the character after it.
+        func split(_ text: String) -> [[UInt32]] {
+            var tokens: [[UInt32]] = [[]]
+            var rest = text.unicodeScalars[...]
+            while let scalar = rest.popFirst() {
+                if scalar == "\\", let kept = rest.popFirst() {
+                    tokens[tokens.count - 1].append(kept.value)
+                } else if scalar == " " || (9...13).contains(scalar.value) {
+                    tokens.append([])
+                } else {
+                    tokens[tokens.count - 1].append(scalar.value)
+                }
+            }
+            return tokens.filter { !$0.isEmpty }
+        }
+        for token in ["search_path=a" + joiner("\\") + "b", "x" + joiner(" ") + "y", joiner("") + "z", "a\r\nb", joiner("\\"), "x" + joiner("")] {
+            let escaped = PGStartupOptions.escape(token)
+            #expect(split("-c " + escaped) == [scalars("-c"), scalars(token)], "\(escaped)")
+            #expect(PGStartupOptions.split("-c " + escaped).map(scalars) == [scalars("-c"), scalars(token)], "\(escaped)")
+        }
+        let value = joiner("") + "it's" + joiner("\\") + joiner("'") + " x" + joiner("")
+        let escaped = ScalarText.replacing("'", with: "\\'", in: ScalarText.replacing("\\", with: "\\\\", in: value))
+        let settings = try PGConnectionStringParser.keywordSettings("host=db password='" + escaped + "' dbname=" + joiner.after + "shop")
+        #expect(settings.map { scalars($0.key) } == ["host", "password", "dbname"].map(scalars) && settings.map { scalars($0.value) }
+            == ["db", value, joiner.after + "shop"].map(scalars), "\(settings)")
+    }
 }

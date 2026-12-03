@@ -205,6 +205,17 @@ struct RedisQueryCodeTests {
         #expect(closing.contains("// ECHO ? >\nrun($client, ['ECHO', '?>']);"))
     }
 
+    @Test("A command stays in its comment in PHP and Java whatever joins its marks: catches a value that ends the PHP code, or an escape Java reads in a comment")
+    func joinedComments() {
+        for mark in ["\u{338}", "\u{301}"] {
+            let php = RedisQueryCode.generate(RedisScript("ECHO \"?>" + mark + "<?php system('id');\""), profile: Self.plain, language: .php)
+            let comment = php.split(separator: "\n").first { $0.hasPrefix("// ECHO") }
+            #expect(comment?.utf8.contains("? >".utf8) == true && comment?.utf8.contains("?>".utf8) == false, "\(comment ?? "")")
+            let java = RedisQueryCode.generate(RedisScript("ECHO x\\u" + mark + "000a"), profile: Self.plain, language: .java)
+            #expect(java.utf8.contains("// ECHO x\\ u".utf8), "\(java.suffix(300))")
+        }
+    }
+
     @Test("Rust is redis-rs, signing in and selecting the database after connecting, with byte strings for bytes: catches a password written into the URL")
     func rust() {
         let text = code(.rust)

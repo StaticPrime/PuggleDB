@@ -2,14 +2,15 @@ import Foundation
 import Testing
 @testable import PuggleDBKit
 
-/// The catalog against the live MySQL 8.0 and 8.4 servers (set up like Aurora MySQL 3 and 8.4), as `admin`, in scratch
-/// databases of its own: everything made is read back, the explorer walks it, `scriptObjects` remakes it with its rows in
-/// a fresh database, and every ALTER algorithm the planner picks is run (after checking that the next faster one is
-/// refused). Each test runs on every server `live-run.sh` started.
+/// The catalog against every live server the run started, as `admin`, in scratch databases of its own: everything made
+/// is read back, the explorer walks it, `scriptObjects` remakes it with its rows in a fresh database, and every ALTER
+/// algorithm the planner picks is run (after checking that the next faster one is refused).
 ///
-/// The test servers keep a binary log and `admin` has no SUPER, so MySQL refuses stored functions there (1419), and
-/// triggers too on 8.4; those parts are left out when the server refuses them (Aurora keeps no binary log by default).
-@Suite("Live: MySQL catalog", .enabled(if: MySQLLive.isAvailable || MySQLLive.is84Available), .timeLimit(.minutes(5)))
+/// A server with the binary log on refuses stored functions (1419), and triggers too on some versions, to an account
+/// without SUPER unless `log_bin_trust_function_creators` is on; those parts are left out when the server refuses them.
+/// The test servers’ `admin` may make them everywhere: the Aurora-like servers keep no binary log, as Aurora doesn’t,
+/// and the community servers’ `admin` has SUPER.
+@Suite("Live: MySQL catalog", .enabled(if: MySQLLive.isAvailable), .inTurns, .timeLimit(.minutes(5)))
 struct LiveMySQLCatalogTests {
     static let servers = MySQLLive.Server.allCases
 
@@ -200,9 +201,13 @@ struct LiveMySQLCatalogTests {
             #expect(events.first?.isDimmed == true && events.first?.detail == "Every 1 day")
             let users = try await tree.children(of: roots[1], session: session)
             #expect(users.contains { $0.title == "admin@%" })
+            // The Roles folder holds roles and never a user (the Aurora-like servers have Aurora’s rds_superuser_role).
             let roles = try await tree.children(of: roots[2], session: session)
-            #expect(roles.contains { $0.title == "rds_superuser_role@%" && $0.target == .other(kind: "role", database: nil, schema: nil,
-                                                                                            name: "`rds_superuser_role`@`%`", parent: nil) })
+            #expect(!roles.contains { $0.title == "admin@%" })
+            if server.isAuroraLike {
+                #expect(roles.contains { $0.title == "rds_superuser_role@%" && $0.target == .other(kind: "role", database: nil, schema: nil,
+                                                                                                name: "`rds_superuser_role`@`%`", parent: nil) })
+            }
 
             let found = try await tree.search("kid", session: session, limit: 50)
             let table = try #require(found.first { $0.kind == "table" && $0.title == "kid" && $0.database == database })

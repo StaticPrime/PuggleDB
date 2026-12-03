@@ -201,7 +201,7 @@ public final class SQLServerQueryProfiler: Sendable {
             var parts = [notSystem] + common
             if finishes, let minimum = filter.minimumDurationMS, minimum > 0 { parts.append(.compare(field: "duration", .greaterOrEqual, .number(String(minimum * 1000)))) }
             if let text = filter.textContains, !text.isEmpty {
-                let pattern = "%" + text.replacingOccurrences(of: "[", with: "[[]").replacingOccurrences(of: "%", with: "[%]").replacingOccurrences(of: "_", with: "[_]") + "%"
+                let pattern = "%" + SQLServerConditionWriter.escapedForLike(text) + "%"
                 parts.append(.function("sqlserver.like_i_sql_unicode_string", field: textField, .text(pattern)))
             }
             return SQLServerXEEventSpec(name: name, actions: actions, predicate: predicate(parts))

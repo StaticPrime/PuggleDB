@@ -192,7 +192,7 @@ enum RedisQueryCodePrograms {
         for step in input.steps {
             let call = "run(jedis, " + step.arguments.map(javaArgument).joined(separator: ", ") + ");"
             // Java reads \u escapes even in comments.
-            lines.append("            // " + step.comment.replacingOccurrences(of: "\\u", with: "\\ u"))
+            lines.append("            // " + step.comment.replacingOccurrences(of: "\\u", with: "\\ u", options: .literal))
             if step.repeatCount > 1 {
                 lines += ["            for (int i = 0; i < \(step.repeatCount); i++) {", "                " + call, "            }"]
             } else {
@@ -467,7 +467,7 @@ enum RedisQueryCodePrograms {
         for step in input.steps {
             let call = "run($client, [" + step.arguments.map(phpArgument).joined(separator: ", ") + "]);"
             // `?>` would end the PHP code, even in a comment.
-            lines.append("// " + step.comment.replacingOccurrences(of: "?>", with: "? >"))
+            lines.append("// " + step.comment.replacingOccurrences(of: "?>", with: "? >", options: .literal))
             if step.repeatCount > 1 {
                 lines += ["for ($i = 0; $i < \(step.repeatCount); $i++) {", "    " + call, "}"]
             } else {

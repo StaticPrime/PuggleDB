@@ -56,6 +56,21 @@ struct MySQLClientWireTests {
         #expect(throws: MySQLProtocolError.self) { _ = try assembler.next() }
     }
 
+    @Test("While signing in, a packet that says it’s larger than a megabyte is refused as soon as it says so, before its bytes come, and so is one put together from pieces: catches a hostile server filling the Mac’s memory before anyone signed in")
+    func refusesLargeSignInPackets() throws {
+        var signIn = MySQLPacketAssembler(limit: MySQLPackets.largestSignInPayload)
+        signIn.append([0x01, 0x00, 0x10, 2])
+        #expect(throws: MySQLProtocolError("a packet is larger than 1 MB")) { _ = try signIn.next() }
+        var fits = MySQLPacketAssembler(limit: MySQLPackets.largestSignInPayload)
+        fits.append([0x00, 0x00, 0x10, 2] + [UInt8](repeating: 7, count: 1 << 20))
+        #expect(try fits.next()?.payload.count == 1 << 20)
+        var pieces = MySQLPacketAssembler(limit: MySQLPackets.maximumPayload + 10)
+        pieces.append([0xFF, 0xFF, 0xFF, 1] + [UInt8](repeating: 7, count: MySQLPackets.maximumPayload))
+        #expect(try pieces.next() == nil)
+        pieces.append([11, 0, 0, 2])
+        #expect(throws: MySQLProtocolError.self) { _ = try pieces.next() }
+    }
+
     @Test("Length-encoded integers round-trip at every width boundary, and 0xFB reads as NULL: catches a wrong prefix")
     func lengthEncodedIntegers() throws {
         for value: UInt64 in [0, 250, 251, 65_535, 65_536, 16_777_215, 16_777_216, UInt64.max] {
@@ -294,20 +309,40 @@ struct MySQLClientWireTests {
         #expect(MySQLInitStatements.split("SET @a = 1 -- note") == ["SET @a = 1 -- note"])
     }
 
+    @Test("A quote or a backslash is escaped whatever joins it: catches a time zone, SQL mode or password whose quote a combining mark hides")
+    func quoting() {
+        let mark = "\u{301}"
+        let quote = "a'" + mark + "b", backslash = "a" + "\\" + mark + "b"
+        #expect(MySQLConnectionFactory.literal(quote).unicodeScalars.elementsEqual(("'a''" + mark + "b'").unicodeScalars))
+        #expect(MySQLConnectionFactory.literal(backslash).unicodeScalars.elementsEqual(("'a" + "\\" + "\\" + mark + "b'").unicodeScalars))
+        #expect(MySQLConnectionFactory.literal(backslash, backslashEscapes: false).unicodeScalars.elementsEqual(("'" + backslash + "'").unicodeScalars))
+        let zone = MySQLSessionOptions(timeZone: quote).setStatements.last ?? ""
+        #expect(zone.unicodeScalars.elementsEqual(("SET time_zone = 'a''" + mark + "b'").unicodeScalars))
+    }
+
+    @Test("Init statements split where the server would end them: at a semicolon after a quote a combining mark follows, and after a comment that ends in a Windows line break: catches statements run together or lost")
+    func initStatements() {
+        let mark = "\u{301}"
+        #expect(MySQLInitStatements.split("SET @a = 'x'" + mark + "; SET @b = 1").count == 2)
+        #expect(MySQLInitStatements.split("-- note\r\nSET @a = 1;\r\nSET @b = 2") == ["-- note\r\nSET @a = 1", "SET @b = 2"])
+    }
+
     @Test("Session settings join into one SET, with the isolation level apart: catches a SET the server can’t read")
     func combinesSessionSettings() {
         let statements = MySQLClientConnection.combined(MySQLSessionOptions(isolationLevel: .readCommitted, sqlMode: "ANSI").setStatements)
         #expect(statements == ["SET autocommit = 1, sql_safe_updates = 0, foreign_key_checks = 1, unique_checks = 1, sql_mode = 'ANSI'",
                                "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED"])
+        let start = MySQLClientSignInTests.setUp
+        #expect(MySQLConnectionFactory.setupStatements(MySQLProfile()) == [start])
         #expect(MySQLConnectionFactory.setupStatements(MySQLProfile(sessionTimeZone: "+00:00", sqlMode: "it's", initStatements: "SET @x = 1; SET @y = 2"))
-            == ["SET time_zone = '+00:00', sql_mode = 'it''s'", "SET @x = 1", "SET @y = 2"])
+            == [start + ", time_zone = '+00:00', sql_mode = 'it''s'", "SET @x = 1", "SET @y = 2"])
         let backslash = MySQLSessionOptions(sqlMode: "ANSI", timeZone: "a\\b")
         #expect(backslash.setStatements.last == "SET time_zone = 'a\\\\b'")
         #expect(backslash.setStatements(backslashEscapes: false).last == "SET time_zone = 'a\\b'", "NO_BACKSLASH_ESCAPES keeps one backslash")
-        #expect(MySQLConnectionFactory.setupStatements(MySQLProfile(isReadOnly: true)) == ["SET transaction_read_only = ON"])
+        #expect(MySQLConnectionFactory.setupStatements(MySQLProfile(isReadOnly: true)) == [start + ", transaction_read_only = ON"])
         let zone = MySQLProfile(sessionTimeZone: "a\\b")
-        #expect(MySQLConnectionFactory.setupStatements(zone) == ["SET time_zone = 'a\\\\b'"])
-        #expect(MySQLConnectionFactory.setupStatements(zone, backslashEscapes: false) == ["SET time_zone = 'a\\b'"], "NO_BACKSLASH_ESCAPES")
+        #expect(MySQLConnectionFactory.setupStatements(zone) == [start + ", time_zone = 'a\\\\b'"])
+        #expect(MySQLConnectionFactory.setupStatements(zone, backslashEscapes: false) == [start + ", time_zone = 'a\\b'"], "NO_BACKSLASH_ESCAPES")
     }
 
     @Test("Refused sign-ins read as sentences: a wrong password, an IAM token, a missing database, TLS required, too many connections: catches raw server errors")
@@ -323,21 +358,68 @@ struct MySQLClientWireTests {
         #expect(words(1049) == .configuration(message: "The database “shop” doesn’t exist on db:3306. Check the connection’s database."))
         guard case .configuration(let tls) = words(3159) else { Issue.record("3159"); return }
         #expect(tls.contains("takes only TLS connections"))
+        guard case .connection(let blocked) = words(1129) else { Issue.record("1129"); return }
+        #expect(blocked.contains("TRUNCATE TABLE performance_schema.host_cache") && !blocked.contains("FLUSH HOSTS"), "MySQL 8.4 has no FLUSH HOSTS")
         guard case .connection = words(1040) else { Issue.record("1040 is the server being busy"); return }
         guard case .connection(let other) = words(9999) else { Issue.record("other"); return }
         #expect(other.contains("raw (error 9999)"))
     }
 
-    @Test("Errors people get stuck on carry advice: local files off (in the instance’s DB parameter group), a privilege Aurora’s master user lacks: catches raw refusals, or local_infile sent to the cluster’s parameter group")
-    func explainedErrors() {
-        let localFiles = MySQLRunOperation.explained(MySQLErrorPacket(code: 3948, sqlState: "42000", message: "Loading local data is disabled"), allowsLocalFiles: true)
+    @Test("Errors people get stuck on carry advice on Aurora: local files off (in the instance’s DB parameter group), a privilege Aurora’s master user lacks: catches raw refusals, or local_infile sent to the cluster’s parameter group")
+    func explainedErrorsOnAurora() {
+        let localFiles = MySQLRunOperation.explained(MySQLErrorPacket(code: 3948, sqlState: "42000", message: "Loading local data is disabled"), allowsLocalFiles: true,
+                                                     isAurora: true)
         #expect(localFiles.hint?.contains("local_infile") == true && localFiles.hint?.contains("instance’s DB parameter group") == true)
         #expect(localFiles.hint?.contains("cluster") == false)
-        let off = MySQLRunOperation.explained(MySQLErrorPacket(code: 3948, message: "x"), allowsLocalFiles: false)
+        let off = MySQLRunOperation.explained(MySQLErrorPacket(code: 3948, message: "x"), allowsLocalFiles: false, isAurora: true)
         #expect(off.hint?.contains("connection’s settings") == true)
-        let privilege = MySQLRunOperation.explained(MySQLErrorPacket(code: 1227, sqlState: "42000", message: "Access denied; you need SUPER"), allowsLocalFiles: true)
+        let privilege = MySQLRunOperation.explained(MySQLErrorPacket(code: 1227, sqlState: "42000", message: "Access denied; you need SUPER"), allowsLocalFiles: true,
+                                                    isAurora: true)
         #expect(privilege.hint?.contains("parameter group") == true)
-        #expect(MySQLRunOperation.explained(MySQLErrorPacket(code: 1146, message: "x"), allowsLocalFiles: true).hint == nil)
+        #expect(MySQLRunOperation.explained(MySQLErrorPacket(code: 1146, message: "x"), allowsLocalFiles: true, isAurora: true).hint == nil)
+    }
+
+    @Test("Errors a fresh MySQL install trips over carry MySQL’s own advice and never Aurora’s: local files (SET PERSIST), the privilege 1227 names, another account’s connection, functions under the binary log, a plug-in that isn’t loaded: catches Aurora’s parameter groups offered on MySQL")
+    func explainedErrorsOnMySQL() {
+        func hint(_ code: Int, _ message: String, allowsLocalFiles: Bool = true) -> String {
+            MySQLRunOperation.explained(MySQLErrorPacket(code: code, sqlState: "HY000", message: message), allowsLocalFiles: allowsLocalFiles, account: "jane@%",
+                                        isAurora: false).hint ?? ""
+        }
+        let words = [
+            hint(3948, "Loading local data is disabled; this must be enabled on both the client and server sides"),
+            hint(1227, "Access denied; you need (at least one of) the SUPER or SYSTEM_VARIABLES_ADMIN privilege(s) for this operation"),
+            hint(1095, "You are not owner of thread 42"),
+            hint(1418, "This function has none of DETERMINISTIC, NO SQL, or READS SQL DATA in its declaration and binary logging is enabled"),
+            hint(1419, "You do not have the SUPER privilege and binary logging is enabled (you *might* want to use the less safe log_bin_trust_function_creators variable)"),
+            hint(1524, "Plugin 'mysql_native_password' is not loaded"),
+            hint(1290, "The MySQL server is running with the --super-read-only option so it cannot execute this statement"),
+        ]
+        #expect(words[0] == "The server doesn’t take LOAD DATA LOCAL INFILE: its local_infile setting is off, as it is by default. An administrator can turn it on with SET PERSIST local_infile = ON (which needs SYSTEM_VARIABLES_ADMIN).")
+        #expect(words[1] == "The account lacks SYSTEM_VARIABLES_ADMIN (or SUPER), which this statement needs. An administrator can grant it with GRANT SYSTEM_VARIABLES_ADMIN ON *.* TO `jane`@`%`.")
+        #expect(words[2].contains("CONNECTION_ADMIN (or SUPER)") && words[2].hasSuffix("with GRANT CONNECTION_ADMIN ON *.* TO `jane`@`%`."))
+        #expect(words[3].contains("DETERMINISTIC, NO SQL or READS SQL DATA") && words[3].contains("SET PERSIST log_bin_trust_function_creators = ON"))
+        #expect(words[4].hasPrefix("The binary log is on, so making or changing a stored function or trigger needs SUPER, which this account doesn’t have."))
+        #expect(words[4].contains("SET PERSIST log_bin_trust_function_creators = ON") && words[4].contains("DETERMINISTIC, NO SQL or READS SQL DATA"))
+        #expect(words[5].contains("MySQL 8.4 turns it off by default, and MySQL 9.0 removed it") && words[5].contains("caching_sha2_password"))
+        #expect(words[6].contains("read_only or super_read_only"))
+        for word in words {
+            #expect(!word.contains("Aurora") && !word.contains("parameter group") && !word.contains("rds_"), "\(word)")
+        }
+        #expect(hint(1227, "Access denied; you need (at least one of) the RELOAD privilege(s) for this operation")
+            == "The account lacks RELOAD, which this statement needs. An administrator can grant it with GRANT RELOAD ON *.* TO `jane`@`%`.")
+        #expect(hint(1524, "Plugin 'authentication_ldap_sasl' is not loaded").contains("authentication_ldap_sasl"))
+        #expect(MySQLAdvice.privileges(in: "Access denied; you need (at least one of) the SUPER, SYSTEM_VARIABLES_ADMIN or SESSION_VARIABLES_ADMIN privilege(s) for this operation")
+            == ["SUPER", "SYSTEM_VARIABLES_ADMIN", "SESSION_VARIABLES_ADMIN"])
+        // An option of a role’s grant isn’t a privilege to grant, and an account that isn’t known yet isn’t named.
+        #expect(hint(1227, "Access denied; you need (at least one of) the WITH ADMIN, ROLE_ADMIN, SUPER privilege(s) for this operation")
+            == "The account lacks ROLE_ADMIN (or SUPER), which this statement needs. An administrator can grant it with GRANT ROLE_ADMIN ON *.* TO `jane`@`%`.")
+        #expect(MySQLAdvice.missingPrivilege("Access denied; you need (at least one of) the RELOAD privilege(s) for this operation", account: "", isAurora: false)
+            == "The account lacks RELOAD, which this statement needs. An administrator can grant it.")
+        #expect(MySQLAdvice.grant("PROCESS", to: "o`connor@work@10.0.%") == " with GRANT PROCESS ON *.* TO `o``connor@work`@`10.0.%`")
+        // On Aurora the same errors name its own ways.
+        let aurora1419 = MySQLRunOperation.explained(MySQLErrorPacket(code: 1419, message: "You do not have the SUPER privilege and binary logging is enabled"),
+                                                     allowsLocalFiles: true, isAurora: true).hint ?? ""
+        #expect(aurora1419.contains("Amazon Aurora’s master user") && aurora1419.contains("parameter group"))
     }
 
     @Test("Aurora connections wait longer for a greeting than plain MySQL ones: catches a serverless wake-up cut off by the connect timeout")

@@ -5,12 +5,18 @@ import Testing
 /// Extended Events against a real server: a `puggledb_t_…` session made from a template, watched live, read back,
 /// changed and dropped; the event library; and the Query Profiler from start to clean-up. Every session made is
 /// removed (ring buffers only, so no files are left).
-@Suite("Live: SQL Server Extended Events", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server Extended Events", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerXELiveTests {
     private static func drop(_ name: String, session: any SQLServerSession) async {
         guard name.hasPrefix("puggledb_") else { return }
         _ = try? await session.execute("IF EXISTS (SELECT 1 FROM sys.server_event_sessions WHERE name = \(AdminDataSQL.literal(name))) DROP EVENT SESSION \(AdminDataSQL.name(name)) ON SERVER;",
                                        in: "master")
+    }
+
+    /// The session a profiler’s name says its connection is (`puggledb_profiler_<session ID>_<login time>`).
+    private static func owner(of profiler: SQLServerQueryProfiler) throws -> (sessionID: Int, loginTime: String) {
+        let parts = profiler.sessionName.dropFirst(SQLServerQueryProfiler.namePrefix.count).split(separator: "_")
+        return (try #require(parts.first.flatMap { Int($0) }), String(try #require(parts.last)))
     }
 
     @Test("A session from a template starts, its new events are read live without repeats, it reads back as defined, changes and drops: catches events watched twice", arguments: [SQLServerLive.Server.sql2022, .sql2025])
@@ -87,20 +93,29 @@ struct SQLServerXELiveTests {
         let profiler = try await SQLServerQueryProfiler.start(.standard, session: session)
         let other = try await session.openConnection(database: "master")
         do {
+            let otherID = other.processID
+            let own = try Self.owner(of: profiler).sessionID
             _ = try await other.query("SELECT 'puggledb profiled' AS marker")
             let rows = LockedValue<[SQLServerProfilerEvent]>([])
             #expect(try await AdminDataLive.eventually(within: 30) {
                 let reading = try await profiler.read()
                 rows.withLock { $0 += reading.events }
-                return rows.value.contains { $0.text?.contains("puggledb profiled") == true && $0.eventName == "sql_batch_completed" }
+                return rows.value.contains { $0.sessionID == otherID && $0.text?.contains("puggledb profiled") == true && $0.eventName == "sql_batch_completed" }
             })
-            #expect(!rows.value.contains { $0.text?.contains("dm_xe_session_targets") == true })
+            // Other profilers’ reads, and whatever else the server is sent meanwhile, may be among them; its own aren’t.
+            #expect(!rows.value.contains { $0.sessionID == own })
             await profiler.stop()
             #expect(try await SQLServerXESessions.sessions(session: session).contains { $0.name == profiler.sessionName } == false)
-            // A profiler whose connection went away without stopping it, as after a crash.
+            // A profiler whose connection went away without stopping it, as after a crash. Another connection may have its
+            // session’s number by the time it’s killed, so it’s killed by its login time too.
             let orphan = try await SQLServerQueryProfiler.start(.tsql, session: session)
             let orphanName = orphan.sessionName
-            _ = try? await session.execute("KILL \(orphanName.split(separator: "_")[2])", in: "master")
+            let (orphanID, loginTime) = try Self.owner(of: orphan)
+            _ = try await session.execute("""
+                IF EXISTS (SELECT 1 FROM sys.dm_exec_sessions WHERE session_id = \(orphanID)
+                           AND REPLACE(REPLACE(REPLACE(REPLACE(CONVERT(varchar(23), login_time, 121), '-', ''), ' ', ''), ':', ''), '.', '') = '\(loginTime)')
+                    EXEC (N'KILL \(orphanID);');
+                """, in: "master")
             try await Task.sleep(for: .seconds(1))
             let cleaned = try await SQLServerQueryProfiler.cleanUpLeftovers(session: session)
             #expect(cleaned.contains(orphanName))

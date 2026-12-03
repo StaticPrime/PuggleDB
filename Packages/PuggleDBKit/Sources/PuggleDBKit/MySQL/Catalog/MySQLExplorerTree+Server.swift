@@ -63,7 +63,7 @@ extension MySQLExplorerTree {
             guard isRole == roles else { return nil }
             if Self.isMySQLAccount(user), !context.showsSystem { return nil }
             let isLocked = (row.optional("account_locked") ?? "N").uppercased() == "Y"
-            let account = MySQLCatalogText.quote(user) + "@" + MySQLCatalogText.quote(host)
+            let account = MySQLCatalogText.account(user: user, host: host)
             let kind: MySQLExplorerKind = isRole ? .role : .user
             return MySQLExplorerNodes.item(kind, [user, host], under: node, title: user + "@" + host, detail: isRole ? nil : row.optional("plugin"),
                                            badges: isLocked && !isRole ? [RelationalExplorerBadge("Locked", style: .warning)] : [],

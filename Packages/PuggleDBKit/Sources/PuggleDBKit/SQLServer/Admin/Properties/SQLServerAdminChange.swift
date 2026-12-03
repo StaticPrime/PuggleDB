@@ -107,6 +107,8 @@ extension SQLServerAdminChange {
                         }
                         said.append(message)
                     }
+                    // Stopped between its events, a run ends without an error, and the next one wouldn’t be sent.
+                    try Task.checkCancellation()
                     guard deadlocked else {
                         messages += said
                         break

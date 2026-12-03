@@ -420,7 +420,7 @@ struct PGFormatter {
         for comment in comments[position] ?? [] {
             let text = source.text(of: comment)
             writer.append(text, space: !writer.lineIsEmpty)
-            if text.hasPrefix("--") { writer.breaksLine = true }
+            if source.isLineComment(comment) { writer.breaksLine = true }
         }
         comments[position] = nil
         var text = source.text(of: token)
@@ -431,7 +431,7 @@ struct PGFormatter {
         for comment in trailingComments[position] ?? [] {
             let text = source.text(of: comment)
             writer.append(text, space: true)
-            if text.hasPrefix("--") { writer.breaksLine = true }
+            if source.isLineComment(comment) { writer.breaksLine = true }
         }
         trailingComments[position] = nil
     }

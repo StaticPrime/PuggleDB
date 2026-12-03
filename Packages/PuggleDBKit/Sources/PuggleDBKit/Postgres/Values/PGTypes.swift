@@ -118,10 +118,10 @@ public enum PGValues {
         PGArrayText.elements(text)
     }
 
-    /// A string literal for SQL: 'it''s', or E'…' when it holds a backslash and backslashes are escapes. Always safe
-    /// to put in a statement.
+    /// A string literal for SQL, any quote in it doubled, whatever mark joins it: `'it''s'`. A backslash is plain text,
+    /// as it is to the server while `standard_conforming_strings` is on, which every connection starts with.
     public static func literal(_ text: String) -> String {
-        "'" + text.replacingOccurrences(of: "'", with: "''") + "'"
+        "'" + ScalarText.doubling("'", in: text) + "'"
     }
 
     /// A value written for SQL with its type: `'42'::integer`, `NULL`, `'{1,2}'::integer[]`. What generated

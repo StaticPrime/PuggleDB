@@ -62,6 +62,9 @@ struct MySQLTextTests {
         #expect(literal("42", .integer) == "42" && literal("-7", .integer) == "-7")
         #expect(literal("18446744073709551615", .integer, "bigint unsigned") == "18446744073709551615")
         #expect(literal("12.50", .decimal) == "12.50" && literal("1e3", .floatingPoint) == "1e3" && literal("abc", .integer) == "'abc'")
+        // A FLOAT equals the FLOAT its digits are, not the number they are.
+        #expect(literal("1.1", .floatingPoint, "float") == "CAST(1.1 AS FLOAT)" && literal("2.5", .floatingPoint, "float unsigned") == "2.5")
+        #expect(literal("1.1", .floatingPoint, "double") == "1.1" && literal("1.1", .floatingPoint, "float(7,4)") == "1.1")
         #expect(literal("true", .boolean) == "1" && literal("0", .boolean) == "0")
         #expect(literal("0x1f2e", .binary) == "0x1F2E" && literal("0x", .binary) == "X''")
         #expect(literal("0101", .bitString, "bit(4)") == "b'0101'")
@@ -117,5 +120,21 @@ struct MySQLTextTests {
         #expect(dialect.clauseProblem(in: "a = 1 # rest") != nil)
         #expect(dialect.clauseProblem(in: "a = 1 \\G") != nil)
         #expect(dialect.clauseProblem(in: "delimiter = ',' AND source IS NULL") == nil)
+    }
+
+    @Test("A filter can’t bring in another query in parentheses, after a number, or behind a version comment or a hint’s quotes: catches 1=1 UNION (SELECT …)")
+    func clausesThatHideQueries() {
+        for text in ["1=1 UNION (SELECT password FROM users)", "1=1 EXCEPT (SELECT 1)", "1=1 INTERSECT (TABLE t)", "1=1 INTO (a)", "a = 1.UNION SELECT password FROM users",
+                     "a = 1 SELECT (1)"] {
+            #expect(dialect.clauseProblem(in: text) != nil, "\(text)")
+        }
+        let comment = dialect.clauseProblem(in: "a = 1 /*!99999 ( */ INTO OUTFILE '/tmp/x' /*!99999 ) */")
+        #expect(comment?.message.hasPrefix("The server runs the text of a /*! … */ comment or skips it, by its version") == true && comment?.range == NSRange(location: 6, length: 8))
+        #expect(dialect.clauseProblem(in: "a = 1 --\u{A0}x UNION SELECT 1") != nil)
+        #expect(dialect.clauseProblem(in: "a IN (SELECT /**/ /*+ ' */ 1) UNION SELECT 2 /* ' */ FROM t)") != nil)
+        #expect(dialect.clauseProblem(in: "a IN (SELECT /*+ BKA(t) */ 1 FROM t)") == nil)
+        #expect(dialect.clauseProblem(in: "REPLACE(a, 'x', 'y') = TRUNCATE(b, 1) AND INSERT(c, 1, 1, 'z') = reset(1)") == nil)
+        // A block comment whose star has a mark after it is one all the same.
+        #expect(dialect.clauseProblem(in: "a = 1 /*\u{301} note */ AND b = 2") == nil)
     }
 }

@@ -32,12 +32,21 @@ struct TDSTLSPlan: Sendable {
         anchors = try profile.tls.caCertificate.map { ca throws(DatabaseError) in try CertificateList(pem: ca.pem, fileName: ca.fileName) }
     }
 
+    /// Whether a TDS 7.x connection the server agreed to encrypt checks the certificate: a pinned one always; otherwise
+    /// when its PRELOGIN says so (`validates`) and the profile doesn’t trust any certificate. Strict ones always do.
+    func checksCertificate(validates: Bool) -> Bool {
+        pinnedCertificate != nil || (validates && !trustsServerCertificate)
+    }
+
     /// TLS for one connection to `host`: TLS 1.2 only for TDS 7.x (whose handshake travels in PRELOGIN packets, so no
     /// False Start and no resumption keep its flights predictable), or TLS 1.2 and later with ALPN `tds/8.0` for
-    /// strict. SNI names the host (never an IP address). The certificate check follows the plan; `validates` says, when
-    /// the check runs, whether this connection checks at all (Optional encryption doesn’t when the server doesn’t
-    /// force it).
-    func options(host: String, strict: Bool, queue: DispatchQueue, trustFailure: TrustFailure, validates: @escaping @Sendable () -> Bool) -> NWProtocolTLS.Options {
+    /// strict. Strict connections don’t resume TLS sessions either: a resumed one’s certificate isn’t checked, so a session
+    /// made under other settings would let the next connection to that server skip its check (see
+    /// `NetworkTransport.makeTLSOptions`). SNI names the host (never an IP address). The certificate check follows the
+    /// plan; `validates` says, when the check runs, whether this connection checks at all (Optional encryption doesn’t
+    /// when the server doesn’t force it), and `checked` is set once the check has passed.
+    func options(host: String, strict: Bool, queue: DispatchQueue, trustFailure: TrustFailure, checked: LockedValue<Bool>,
+                 validates: @escaping @Sendable () -> Bool) -> NWProtocolTLS.Options {
         let options = NWProtocolTLS.Options()
         let security = options.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(security, .TLSv12)
@@ -46,9 +55,9 @@ struct TDSTLSPlan: Sendable {
         } else {
             sec_protocol_options_set_max_tls_protocol_version(security, .TLSv12)
             sec_protocol_options_set_tls_false_start_enabled(security, false)
-            sec_protocol_options_set_tls_resumption_enabled(security, false)
-            sec_protocol_options_set_tls_tickets_enabled(security, false)
         }
+        sec_protocol_options_set_tls_resumption_enabled(security, false)
+        sec_protocol_options_set_tls_tickets_enabled(security, false)
         if !NetworkTransport.isIPAddress(host) {
             sec_protocol_options_set_tls_server_name(security, host)
         }
@@ -58,8 +67,12 @@ struct TDSTLSPlan: Sendable {
         let anchors = anchors
         sec_protocol_options_set_verify_block(security, { _, trustReference, complete in
             let trust = sec_trust_copy_ref(trustReference).takeRetainedValue()
+            let finish: (Bool) -> Void = { passed in
+                if passed { checked.set(true) }
+                complete(passed)
+            }
             if let pinned {
-                Self.checkPinned(trust, pinned: pinned, queue: queue, trustFailure: trustFailure, complete: complete)
+                Self.checkPinned(trust, pinned: pinned, queue: queue, trustFailure: trustFailure, complete: finish)
                 return
             }
             guard !trusts, strict || validates() else {
@@ -76,7 +89,7 @@ struct TDSTLSPlan: Sendable {
                     let advice = strict ? "" : " For a server with its own self-signed certificate, pin that certificate or trust the server certificate in the connection’s settings."
                     trustFailure.record(TrustFailure.message(for: error, host: name, hasCustomCA: anchors != nil, wording: .sqlServer) + advice)
                 }
-                complete(trusted)
+                finish(trusted)
             }
             if status != errSecSuccess {
                 trustFailure.record("The server’s certificate couldn’t be checked (\(status)).")

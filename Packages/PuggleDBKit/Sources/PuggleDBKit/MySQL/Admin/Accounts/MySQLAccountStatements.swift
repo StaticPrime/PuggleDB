@@ -9,8 +9,8 @@ enum MySQLAccountStatements {
     // MARK: Reading accounts
 
     /// Every account in `mysql.user`, without its authentication string (only whether it has one). Columns a version
-    /// doesn’t have yet are read as NULL: `User_attributes` from 8.0.14 (failed-login locking from 8.0.19, comments from
-    /// 8.0.21) and `Password_require_current` from 8.0.13.
+    /// doesn’t have yet are read as NULL: `User_attributes` from 8.0.14 (partial revokes from 8.0.16, failed-login locking
+    /// from 8.0.19, comments from 8.0.21) and `Password_require_current` from 8.0.13.
     static func accountsQuery(server: MySQLServerInfo) -> String {
         let attributes = server.isAtLeast(8, 0, 14)
         let requireCurrent = server.isAtLeast(8, 0, 13)
@@ -26,9 +26,41 @@ enum MySQLAccountStatements {
             \(attributes ? "JSON_EXTRACT(u.User_attributes, '$.Password_locking.password_lock_time_days')" : "NULL") AS lock_days,
             \(attributes ? "JSON_CONTAINS_PATH(u.User_attributes, 'one', '$.additional_password')" : "NULL") AS has_secondary,
             \(attributes ? "JSON_UNQUOTE(JSON_EXTRACT(u.User_attributes, '$.metadata.comment'))" : "NULL") AS comment,
-            \(attributes ? "JSON_REMOVE(JSON_EXTRACT(u.User_attributes, '$.metadata'), '$.comment')" : "NULL") AS attributes
+            \(attributes ? "JSON_REMOVE(JSON_EXTRACT(u.User_attributes, '$.metadata'), '$.comment')" : "NULL") AS attributes,
+            \(hasPartialRevokes(server) ? restrictionsColumn : "NULL") AS restrictions
             FROM mysql.user u ORDER BY u.User, u.Host
             """
+    }
+
+    /// Whether the server’s version has partial revokes: MySQL 8.0.16 and later.
+    static func hasPartialRevokes(_ server: MySQLServerInfo) -> Bool { server.isAtLeast(8, 0, 16) }
+
+    /// What an account’s attributes in `mysql.user` say about its partial revokes; NULL when it has none.
+    private static let restrictionsColumn = "JSON_EXTRACT(u.User_attributes, '$.Restrictions')"
+
+    /// One account’s partial revokes, from its attributes; nil for a version without partial revokes.
+    static func partialRevokesQuery(for account: MySQLAccountName, server: MySQLServerInfo) -> String? {
+        guard hasPartialRevokes(server) else { return nil }
+        return "SELECT \(restrictionsColumn) AS restrictions FROM mysql.user u WHERE u.User = \(Admin.literal(account.user, server: server))"
+            + " AND u.Host = \(Admin.literal(account.host, server: server))"
+    }
+
+    /// The partial revokes in an account’s attributes, by database. MySQL keeps them as JSON, `[{"Database": "mysql",
+    /// "Privileges": ["INSERT", "UPDATE"]}]`; anything else in the text is left out.
+    static func partialRevokes(of account: MySQLAccountName, restrictions json: String?) -> [MySQLPartialRevoke] {
+        guard let json, let items = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [Any] else { return [] }
+        return sorted(items.compactMap { item in
+            guard let item = item as? [String: Any], let database = item["Database"] as? String, let privileges = item["Privileges"] as? [String],
+                  !privileges.isEmpty else { return nil }
+            return MySQLPartialRevoke(account: account, database: database, privileges: MySQLPrivileges.ordered(privileges))
+        })
+    }
+
+    /// Partial revokes by account, then database.
+    static func sorted(_ revokes: [MySQLPartialRevoke]) -> [MySQLPartialRevoke] {
+        revokes.sorted { lhs, rhs in
+            lhs.account == rhs.account ? lhs.database.localizedStandardCompare(rhs.database) == .orderedAscending : lhs.account < rhs.account
+        }
     }
 
     /// Which roles are granted to which accounts.
@@ -38,7 +70,7 @@ enum MySQLAccountStatements {
     static let defaultRolesQuery = "SELECT USER, HOST, DEFAULT_ROLE_USER, DEFAULT_ROLE_HOST FROM mysql.default_roles"
 
     /// An account from a row of `accountsQuery`, without its roles (`assemble` adds those).
-    static func account(from row: Row, server: MySQLServerInfo) -> MySQLAccount {
+    static func account(from row: Row, server: MySQLServerInfo, isAmazonRDS: Bool = false) -> MySQLAccount {
         let name = MySQLAccountName(user: row.string("user"), host: row.string("host"))
         let plugin = MySQLAuthenticationPlugin(pluginName: row.string("plugin"))
         let lifetime: MySQLPasswordLifetime
@@ -77,7 +109,9 @@ enum MySQLAccountStatements {
                             limits: MySQLResourceLimits(queriesPerHour: row.int("max_questions") ?? 0, updatesPerHour: row.int("max_updates") ?? 0,
                                                         connectionsPerHour: row.int("max_connections") ?? 0,
                                                         userConnections: row.int("max_user_connections") ?? 0),
-                            tls: tls, comment: comment, attributes: attributes, reservation: MySQLPrivileges.reservation(of: name, server: server))
+                            tls: tls, comment: comment, attributes: attributes,
+                            reservation: MySQLPrivileges.reservation(of: name, server: server, isAmazonRDS: isAmazonRDS),
+                            partialRevokes: partialRevokes(of: name, restrictions: row.text("restrictions")))
     }
 
     /// The accounts with their roles, default roles and members filled in, in name order. An account made with CREATE
@@ -127,8 +161,12 @@ enum MySQLAccountStatements {
     /// The password validation component’s settings, when it’s installed.
     static let passwordValidationQuery = "SHOW GLOBAL VARIABLES LIKE 'validate\\_password%'"
 
+    /// The authentication plug-ins the server has active.
+    static let activePluginsQuery = "SELECT PLUGIN_NAME AS name FROM information_schema.PLUGINS WHERE PLUGIN_TYPE = 'AUTHENTICATION' AND PLUGIN_STATUS = 'ACTIVE'"
+
     /// The settings from their rows. An `authentication_policy` of `*` (or `*,,`) means `caching_sha2_password`.
-    static func settings(from row: Row?, validation: [Row]) -> MySQLAccountSettings {
+    /// `plugins` are `activePluginsQuery`’s rows, nil when they weren’t read.
+    static func settings(from row: Row?, validation: [Row], plugins: [Row]? = nil) -> MySQLAccountSettings {
         var pluginName = row?.string("default_plugin") ?? ""
         if let first = pluginName.split(separator: ",", omittingEmptySubsequences: false).first.map(String.init) {
             pluginName = first.hasPrefix("*:") ? String(first.dropFirst(2)) : first
@@ -145,7 +183,13 @@ enum MySQLAccountStatements {
                                     passwordReuseInterval: row?.int("reuse") ?? 0, passwordRequireCurrent: row?.flag("require_current") ?? false,
                                     mandatoryRoles: row?.string("mandatory_roles") ?? "", activatesAllRolesOnLogin: row?.flag("all_roles") ?? false,
                                     defaultPlugin: MySQLAuthenticationPlugin(pluginName: pluginName), partialRevokes: row?.flag("partial_revokes") ?? false,
-                                    validatesPasswords: validates, minimumPasswordLength: validates ? length : nil)
+                                    validatesPasswords: validates, minimumPasswordLength: validates ? length : nil,
+                                    passwordPolicy: MySQLPasswordPolicy(variables: variables(validation)), activePlugins: plugins.map { Set($0.map { $0.string("name") }.filter { !$0.isEmpty }) })
+    }
+
+    /// SHOW VARIABLES’ rows, by name.
+    static func variables(_ rows: [Row]) -> [String: String] {
+        Dictionary(rows.map { ($0.string("Variable_name"), $0.string("Value")) }, uniquingKeysWith: { first, _ in first })
     }
 
     // MARK: Reading grants
@@ -210,14 +254,19 @@ enum MySQLAccountStatements {
         }
         switch level {
         case nil, .procedure?, .function?:
-            var routineCondition: String?
+            func named(_ column: String, _ name: String, length: Int = 64) -> String {
+                let written = routineTableName(name, length: length)
+                return written == name ? "\(column) = \(literal(name))" : "\(column) IN (\(literal(name)), \(literal(written)))"
+            }
+            var conditions: [String] = []
+            if case .account(let name) = filter { conditions += [named("User", name.user, length: 32), "Host = \(literal(name.host))"] }
             if let level, case .procedure(let database, let name) = level {
-                routineCondition = "Db = \(literal(database)) AND Routine_name = \(literal(name)) AND Routine_type = 'PROCEDURE'"
+                conditions += [named("Db", database), named("Routine_name", name), "Routine_type = 'PROCEDURE'"]
             } else if let level, case .function(let database, let name) = level {
-                routineCondition = "Db = \(literal(database)) AND Routine_name = \(literal(name)) AND Routine_type = 'FUNCTION'"
+                conditions += [named("Db", database), named("Routine_name", name), "Routine_type = 'FUNCTION'"]
             }
             queries.append((.routine, "SELECT User, Host, Db, Routine_name, Routine_type, Grantor, Proc_priv FROM mysql.procs_priv"
-                + whereClause([accountCondition("User", "Host"), routineCondition]) + " ORDER BY Db, Routine_name, User, Host"))
+                + whereClause(conditions) + " ORDER BY Db, Routine_name, User, Host"))
         default:
             break
         }
@@ -234,10 +283,10 @@ enum MySQLAccountStatements {
         MySQLPrivileges.databasePrivileges.contains($0.privilege)
     }
 
-    /// The grants in one privilege table’s rows. `mysql.user` and `mysql.db` rows give one grant each (USAGE WITH GRANT
-    /// OPTION when only the option is set; nothing when nothing is); `global_grants` rows are gathered into the
-    /// dynamic privileges with the option and those without; a table’s `Grant` is its grant’s option.
-    static func grants(from rows: [Row], source: GrantSource) -> [MySQLGrant] {
+    /// The grants in one privilege table’s rows, read for `filter`. `mysql.user` and `mysql.db` rows give one grant each
+    /// (USAGE WITH GRANT OPTION when only the option is set; nothing when nothing is); `global_grants` rows are gathered
+    /// into the dynamic privileges with the option and those without; a table’s `Grant` is its grant’s option.
+    static func grants(from rows: [Row], source: GrantSource, filter: GrantFilter = .all) -> [MySQLGrant] {
         func grantee(_ row: Row, user: String = "User", host: String = "Host") -> MySQLAccountName {
             MySQLAccountName(user: row.string(user), host: row.string(host))
         }
@@ -296,16 +345,46 @@ enum MySQLAccountStatements {
                                   privileges: privileges)
             }
         case .routine:
+            // The names asked for are known, though a row may have them cut short.
+            var asked: (user: String?, database: String?, routine: String?) = (nil, nil, nil)
+            switch filter {
+            case .account(let name): asked.user = name.user
+            case .level(.procedure(let database, let name)), .level(.function(let database, let name)): (asked.database, asked.routine) = (database, name)
+            default: break
+            }
+            func named(_ written: String, _ asked: String?, length: Int = 64) -> String {
+                if let asked, routineTableName(asked, length: length) == written { return asked }
+                return name(fromRoutineTable: written)
+            }
             return rows.compactMap { row in
                 let (privileges, option) = MySQLPrivileges.privileges(fromSet: row.text("Proc_priv"))
                 guard !privileges.isEmpty || option else { return nil }
-                let database = row.string("Db")
-                let name = row.string("Routine_name")
-                let level: MySQLPrivilegeLevel = row.string("Routine_type").uppercased() == "FUNCTION" ? .function(database: database, name: name)
-                    : .procedure(database: database, name: name)
-                return MySQLGrant(grantee: grantee(row), level: level, privileges: privileges, withGrantOption: option, grantor: row.trimmed("Grantor"))
+                let database = named(row.string("Db"), asked.database)
+                let routine = named(row.string("Routine_name"), asked.routine)
+                let level: MySQLPrivilegeLevel = row.string("Routine_type").uppercased() == "FUNCTION" ? .function(database: database, name: routine)
+                    : .procedure(database: database, name: routine)
+                let account = MySQLAccountName(user: named(row.string("User"), asked.user, length: 32), host: row.string("Host"))
+                return MySQLGrant(grantee: account, level: level, privileges: privileges, withGrantOption: option,
+                                  grantor: row.trimmed("Grantor").map(name(fromRoutineTable:)))
             }
         }
+    }
+
+    /// A name as MySQL writes it in `mysql.procs_priv`: its UTF-8 bytes taken for latin1 (`café` as `cafÃ©`), and cut to
+    /// its column’s length (an account’s 32 characters, a database’s and a routine’s 64). The other privilege tables have
+    /// names as they are.
+    static func routineTableName(_ name: String, length: Int = 64) -> String {
+        String(String.UnicodeScalarView(Array(name.utf8).withUnsafeBytes { MySQLText.latin1($0) }.unicodeScalars.prefix(length)))
+    }
+
+    /// The name a row of `mysql.procs_priv` means; one that isn’t written that way is as it stands.
+    static func name(fromRoutineTable written: String) -> String {
+        var bytes: [UInt8] = []
+        for scalar in written.unicodeScalars {
+            guard let byte = MySQLText.latin1Byte(scalar) else { return written }
+            bytes.append(byte)
+        }
+        return String(bytes: bytes, encoding: .utf8) ?? written
     }
 
     // MARK: SHOW GRANTS
@@ -323,16 +402,21 @@ enum MySQLAccountStatements {
             if scanner.keyword("GRANT") {
                 if !parseGrant(&scanner, into: &parsed) { parsed.unread.append(statement) }
             } else if scanner.keyword("REVOKE") {
-                guard let (items, level) = privilegeList(&scanner), scanner.keyword("FROM"), let grantee = scanner.accountName() else {
+                // A partial revoke: privileges held on the whole server, taken back in one database.
+                guard let (items, level) = privilegeList(&scanner), scanner.keyword("FROM"), let grantee = scanner.accountName(),
+                      case .database(let database) = level else {
                     parsed.unread.append(statement)
                     continue
                 }
-                parsed.partialRevokes += grants(items, level: level, grantee: grantee, withGrantOption: false)
+                let privileges = grants(items, level: level, grantee: grantee, withGrantOption: false).flatMap(\.privileges)
+                guard !privileges.isEmpty else { continue }
+                parsed.partialRevokes.append(MySQLPartialRevoke(account: grantee, database: database, privileges: MySQLPrivileges.ordered(privileges)))
             } else {
                 parsed.unread.append(statement)
             }
         }
         parsed.grants = normalized(parsed.grants)
+        parsed.partialRevokes = sorted(parsed.partialRevokes)
         return parsed
     }
 
@@ -502,7 +586,7 @@ enum MySQLAccountStatements {
     // MARK: Problems
 
     /// What’s wrong with an account draft, each in a sentence.
-    static func problems(_ draft: MySQLAccountDraft, existing: MySQLAccount?, server: MySQLServerInfo) -> [String] {
+    static func problems(_ draft: MySQLAccountDraft, existing: MySQLAccount?, server: MySQLServerInfo, settings: MySQLAccountSettings? = nil) -> [String] {
         var problems: [String] = []
         if let existing, let reservation = existing.reservation {
             return [reservation.explanation(for: existing.name)]
@@ -528,12 +612,20 @@ enum MySQLAccountStatements {
                 } else if let existing, existing.plugin != plugin, newPassword == nil {
                     problems.append("Changing how the account signs in needs a new password.")
                 }
+                if let newPassword, plugin.usesPassword, plugin != .native, newPassword.utf8.count > MySQLPasswordChange.longestPassword {
+                    problems.append("\(plugin.pluginName) takes passwords of at most \(MySQLPasswordChange.longestPassword) bytes. Choose a shorter one.")
+                }
+                let setsPlugin = existing == nil || newPassword != nil || existing?.plugin != plugin
+                if plugin == .native, setsPlugin, !MySQLAccounts.hasNativePassword(server: server, settings: settings) {
+                    problems.append("This server doesn’t have mysql_native_password (MySQL 8.4 turns it off by default, and MySQL 9.0 removed it). "
+                        + "Choose caching_sha2_password.")
+                }
             case .awsIAM:
                 if !server.isAurora {
                     problems.append("IAM database authentication is Amazon Aurora’s; this MySQL server doesn’t have AWSAuthenticationPlugin.")
                 }
             case .none:
-                if existing == nil { problems.append("Choose how the new account signs in: a password, or IAM database authentication on Amazon Aurora.") }
+                if existing == nil { problems.append(chooseSignIn(server)) }
             }
             if draft.retainsCurrentPassword {
                 if !server.isAtLeast(8, 0, 14) {
@@ -554,8 +646,9 @@ enum MySQLAccountStatements {
         if case .days(let days) = options.lifetime, !(1...65_535).contains(days) {
             problems.append("A password lifetime is a number of days from 1 to 65,535.")
         }
-        if let history = options.history, history < 0 { problems.append("Password history can’t be negative.") }
-        if let days = options.reuseIntervalDays, days < 0 { problems.append("The password reuse interval can’t be negative.") }
+        // MySQL keeps 65,535 in place of more, without a word, and 0 in place of 4,294,967,296.
+        if let history = options.history, !(0...65_535).contains(history) { problems.append("Password history is a number of passwords from 0 to 65,535.") }
+        if let days = options.reuseIntervalDays, !(0...65_535).contains(days) { problems.append("A password reuse interval is a number of days from 0 to 65,535.") }
         if options.requiresCurrent != (existing?.passwordOptions.requiresCurrent ?? .serverDefault), !server.isAtLeast(8, 0, 13) {
             problems.append("Asking for the current password needs MySQL 8.0.13 or later.")
         }
@@ -586,9 +679,12 @@ enum MySQLAccountStatements {
 
     /// CREATE USER with every option the draft sets (or CREATE ROLE), then its roles and default roles, then `PASSWORD
     /// EXPIRE` when asked. The password is one of the change’s secrets.
-    static func create(_ draft: MySQLAccountDraft, server: MySQLServerInfo) -> MySQLServerAdminChange {
+    static func create(_ draft: MySQLAccountDraft, server: MySQLServerInfo, settings: MySQLAccountSettings? = nil) -> MySQLServerAdminChange {
         let account = draft.name.sqlName
-        var change = MySQLServerAdminChange(privilegeAdvice: accountAdvice(server))
+        var change = MySQLServerAdminChange(privilegeAdvice: accountAdvice(server), errorAdvice: [
+            operationFailed: "The server already has a user or role named \(draft.name.description). Give the new one another name or host, or change that one in Accounts and Roles.",
+            passwordRefused: passwordRefusal(settings),
+        ])
         if draft.kind == .role {
             change.statements.append("CREATE ROLE " + account)
             if let comment = draft.comment, !comment.isEmpty, server.isAtLeast(8, 0, 21) {
@@ -610,7 +706,7 @@ enum MySQLAccountStatements {
                 clauses.append("IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'")
                 change.notes.append(iamNote)
             case .none:
-                change.refusal = "Choose how the new account signs in: a password, or IAM database authentication on Amazon Aurora."
+                change.refusal = chooseSignIn(server)
             }
             if draft.tls != .none { clauses.append(tlsClause(draft.tls, server: server)) }
             let limits = limitsClause(draft.limits, from: MySQLResourceLimits())
@@ -629,9 +725,12 @@ enum MySQLAccountStatements {
     /// (how it signs in or a new password, with REPLACE and RETAIN CURRENT PASSWORD as asked, TLS, limits, password
     /// rules, the lock, the comment), DISCARD OLD PASSWORD, the roles and default roles, and PASSWORD EXPIRE last. Empty
     /// when nothing changed.
-    static func alter(_ account: MySQLAccount, to draft: MySQLAccountDraft, server: MySQLServerInfo) -> MySQLServerAdminChange {
-        var change = MySQLServerAdminChange(privilegeAdvice: accountAdvice(server))
+    static func alter(_ account: MySQLAccount, to draft: MySQLAccountDraft, server: MySQLServerInfo, settings: MySQLAccountSettings? = nil) -> MySQLServerAdminChange {
+        var change = accountChange(account.name, server: server)
+        change.errorAdvice[passwordRefused] = passwordRefusal(settings)
         if draft.name != account.name {
+            change.errorAdvice[operationFailed] = "The server couldn’t rename \(account.name.description): it isn’t there any more (dropped or renamed since the list was read), "
+                + "or there’s already a user or role named \(draft.name.description)."
             change.statements.append("RENAME USER \(account.name.sqlName) TO \(draft.name.sqlName)")
             change.notes.append("Views, routines, triggers and events whose DEFINER is \(account.name.description) keep that name, so they stop working until their DEFINER is changed.")
         }
@@ -683,17 +782,30 @@ enum MySQLAccountStatements {
         change.statements += roleStatements(for: draft.name, from: account.roles, to: draft.roles, defaults: account.defaultRoles, to: draft.defaultRoles,
                                             isRole: draft.kind == .role)
         if draft.kind == .user, draft.expiresPasswordNow { change.statements.append("ALTER USER \(name) PASSWORD EXPIRE") }
+        if !change.isEmpty {
+            var consequences: [String] = []
+            if draft.name.user != account.name.user {
+                consequences.append("once it’s renamed, new consoles and connecting again are refused until the connection’s settings have the user name \(draft.name.user).")
+            } else if draft.name != account.name {
+                consequences.append("once it’s renamed, new consoles and connecting again are refused unless \(draft.name.description) may connect from this Mac.")
+            }
+            if draft.isLocked, !account.isLocked { consequences.append(lockedConsequence) }
+            if draft.kind == .user, draft.expiresPasswordNow { consequences.append(expiredConsequence) }
+            change.warnings = signedInWarnings(account.name, consequences.isEmpty ? ["the change applies to this connection too."] : consequences, server: server)
+        }
         return change
     }
 
     /// DROP USER, or DROP ROLE for a role.
-    static func drop(_ account: MySQLAccount) -> MySQLServerAdminChange {
-        var change = MySQLServerAdminChange(statements: [(account.isRole ? "DROP ROLE " : "DROP USER ") + account.name.sqlName])
+    static func drop(_ account: MySQLAccount, server: MySQLServerInfo? = nil) -> MySQLServerAdminChange {
+        var change = MySQLServerAdminChange(statements: [(account.isRole ? "DROP ROLE " : "DROP USER ") + account.name.sqlName],
+                                            errorAdvice: [operationFailed: goneAdvice(account.name)])
         if account.isRole {
             if !account.members.isEmpty {
                 change.notes.append("The role is taken from the \(account.members.count == 1 ? "account" : "\(account.members.count) accounts") it’s granted to.")
             }
         } else {
+            if let server { change.warnings = signedInWarnings(account.name, ["once it’s dropped, new consoles and connecting again are refused."], server: server) }
             change.notes.append("Objects the account made stay. If it’s the DEFINER of views, routines, triggers or events, MySQL refuses to drop it unless this account may set any definer (SET_USER_ID, or SET_ANY_DEFINER from MySQL 8.2), and those objects stop working.")
         }
         return change
@@ -701,14 +813,36 @@ enum MySQLAccountStatements {
 
     /// `ALTER USER … ACCOUNT LOCK` or `ACCOUNT UNLOCK`.
     static func lock(_ name: MySQLAccountName, locked: Bool, server: MySQLServerInfo) -> MySQLServerAdminChange {
-        MySQLServerAdminChange(statements: ["ALTER USER \(name.sqlName) ACCOUNT \(locked ? "LOCK" : "UNLOCK")"], privilegeAdvice: accountAdvice(server))
+        var change = accountChange(name, server: server)
+        change.statements = ["ALTER USER \(name.sqlName) ACCOUNT \(locked ? "LOCK" : "UNLOCK")"]
+        if locked { change.warnings = signedInWarnings(name, [lockedConsequence], server: server) }
+        return change
     }
 
     /// `ALTER USER … PASSWORD EXPIRE`.
     static func expirePassword(_ name: MySQLAccountName, server: MySQLServerInfo) -> MySQLServerAdminChange {
-        MySQLServerAdminChange(statements: ["ALTER USER \(name.sqlName) PASSWORD EXPIRE"],
-                         notes: ["The account can sign in only to change its password until it does."], privilegeAdvice: accountAdvice(server))
+        var change = accountChange(name, server: server)
+        change.statements = ["ALTER USER \(name.sqlName) PASSWORD EXPIRE"]
+        change.notes = ["The account can sign in only to change its password until it does."]
+        change.warnings = signedInWarnings(name, [expiredConsequence], server: server)
+        return change
     }
+
+    // MARK: The account signed in
+
+    /// Whether an account is the one PuggleDB is signed in as.
+    static func isSignedIn(as name: MySQLAccountName, server: MySQLServerInfo) -> Bool {
+        MySQLAccountName(currentUser: server.currentUser) == name
+    }
+
+    /// What a change of the account PuggleDB is signed in as means for the connection, each in a sentence; none for any other
+    /// account.
+    private static func signedInWarnings(_ name: MySQLAccountName, _ consequences: [String], server: MySQLServerInfo) -> [String] {
+        isSignedIn(as: name, server: server) ? consequences.map { "You’re signed in as \(name.description): " + $0 } : []
+    }
+
+    private static let lockedConsequence = "once it’s locked, new consoles and connecting again are refused until another account unlocks it."
+    private static let expiredConsequence = "once its password has expired, new consoles are refused until you disconnect, connect again and choose a new one."
 
     /// The REQUIRE clause.
     static func tlsClause(_ requirement: MySQLTLSRequirement, server: MySQLServerInfo) -> String {
@@ -799,8 +933,39 @@ enum MySQLAccountStatements {
         return statements
     }
 
+    /// The sentence for a new user without a way to sign in: a password, and on Amazon Aurora IAM database
+    /// authentication too.
+    static func chooseSignIn(_ server: MySQLServerInfo) -> String {
+        server.isAurora
+            ? "Choose how the new account signs in: a password, or IAM database authentication on Amazon Aurora."
+            : "Choose how the new account signs in, and enter its password."
+    }
+
     /// The note an IAM user’s change carries.
     static let iamNote = "The account signs in only with IAM tokens, over TLS: an IAM policy must allow rds-db:connect for this user name on the cluster."
+
+    /// A change of an account that’s there, with nothing in it yet but what it says when the server refuses it.
+    private static func accountChange(_ name: MySQLAccountName, server: MySQLServerInfo) -> MySQLServerAdminChange {
+        MySQLServerAdminChange(privilegeAdvice: accountAdvice(server), errorAdvice: [operationFailed: goneAdvice(name)])
+    }
+
+    /// 1396, “Operation CREATE USER failed for …” (or ALTER, RENAME, DROP), which doesn’t say why: the account is there
+    /// already, or isn’t any more.
+    static let operationFailed = 1396
+
+    /// 1819: the password doesn’t meet the server’s password policy, whatever that is.
+    static let passwordRefused = 1819
+
+    /// The sentence for a change of an account that isn’t there any more.
+    private static func goneAdvice(_ name: MySQLAccountName) -> String {
+        "The server has no user or role named \(name.description) any more: it was dropped or renamed since the list was read. Refresh the list."
+    }
+
+    /// The sentence for a password the server’s policy refuses, with what it asks for when that was read.
+    private static func passwordRefusal(_ settings: MySQLAccountSettings?) -> String {
+        "The server refused the password: it doesn’t meet the server’s password policy. "
+            + (settings?.passwordPolicy?.summary ?? "Choose a longer or more varied one.")
+    }
 
     /// The sentence for an account statement the server refuses for want of a privilege.
     static func accountAdvice(_ server: MySQLServerInfo) -> String {
@@ -844,8 +1009,10 @@ enum MySQLAccountStatements {
     /// GRANT and REVOKE statements that take an account’s privileges from `old` to `new` (both may hold other accounts’
     /// grants, which are ignored): REVOKEs first (privileges taken away, then grant options), then GRANTs, level by
     /// level, column privileges together per table. A dynamic privilege losing its grant option is revoked and granted
-    /// again without it, since MySQL keeps that option per privilege. A privilege an account keeps isn’t touched.
-    static func grantChanges(for grantee: MySQLAccountName, from old: [MySQLGrant], to new: [MySQLGrant], server: MySQLServerInfo) -> MySQLServerAdminChange {
+    /// again without it, since MySQL keeps that option per privilege. A privilege an account keeps isn’t touched. The
+    /// change warns of the account’s `partialRevokes` its statements would drop.
+    static func grantChanges(for grantee: MySQLAccountName, from old: [MySQLGrant], to new: [MySQLGrant], server: MySQLServerInfo,
+                             partialRevokes: [MySQLPartialRevoke] = []) -> MySQLServerAdminChange {
         let before = FlatGrants(old, grantee: grantee)
         let after = FlatGrants(new, grantee: grantee)
         let account = grantee.sqlName
@@ -915,7 +1082,74 @@ enum MySQLAccountStatements {
         if !plain.isEmpty { statements.append("GRANT " + plain.sorted().joined(separator: ", ") + " ON *.* TO \(account)") }
         if !grantable.isEmpty { statements.append("GRANT " + grantable.sorted().joined(separator: ", ") + " ON *.* TO \(account) WITH GRANT OPTION") }
 
-        return MySQLServerAdminChange(statements: statements, privilegeAdvice: grantAdvice(server))
+        var warnings = partialRevokeWarnings(partialRevokes.filter { $0.account == grantee }, from: before, to: after, server: server)
+        if statements.contains(where: { $0.hasPrefix("REVOKE ") }) {
+            warnings += signedInWarnings(grantee, ["what’s taken away here you can’t do any more, nor give back yourself."], server: server)
+        }
+        let grantsRoutineWrittenWrongly = levels.contains { level in
+            guard let names = routineNames(level), ([grantee.user] + names).contains(where: { routineTableName($0) != $0 }) else { return false }
+            let grantsOption = after.grantOption.contains(level) && !before.grantOption.contains(level)
+            return grantsOption || !(after.privileges[level] ?? []).subtracting(before.privileges[level] ?? []).isEmpty
+        }
+        if grantsRoutineWrittenWrongly {
+            warnings.append("MySQL writes down privileges on a routine wrongly when the routine’s name, its database’s or the account’s has characters "
+                + "outside ASCII: it forgets them when it restarts or privileges are flushed. Grant them again then.")
+        }
+        return MySQLServerAdminChange(statements: statements, warnings: warnings, privilegeAdvice: grantAdvice(server))
+    }
+
+    /// A routine level’s database and routine; nil for the other levels.
+    private static func routineNames(_ level: MySQLPrivilegeLevel) -> [String]? {
+        switch level {
+        case .procedure(let database, let name), .function(let database, let name): [database, name]
+        default: nil
+        }
+    }
+
+    /// What a change of an account’s grants does to its partial revokes, each in a sentence. MySQL drops one in two ways:
+    /// - REVOKE of the privilege on the whole server takes its partial revokes with it, so granting it again later covers
+    ///   their databases too;
+    /// - GRANT of the privilege on the database itself ends the partial revoke there. The privilege on the whole server
+    ///   then covers the database again, and MySQL adds no grant of its own on it.
+    ///
+    /// Grant options, other privileges and grants on tables, columns and routines leave partial revokes as they are.
+    static func partialRevokeWarnings(_ revokes: [MySQLPartialRevoke], from before: FlatGrants, to after: FlatGrants, server: MySQLServerInfo) -> [String] {
+        var warnings: [String] = []
+        let takenAway = (before.privileges[.global] ?? []).subtracting(after.privileges[.global] ?? [])
+        // The databases each set of privileges is taken back in, so that one sentence names them all.
+        var databases: [[String]: [String]] = [:]
+        var order: [[String]] = []
+        for revoke in revokes {
+            let lost = revoke.privileges.filter(takenAway.contains)
+            guard !lost.isEmpty else { continue }
+            if databases[lost] == nil { order.append(lost) }
+            databases[lost, default: []].append(revoke.database)
+        }
+        for lost in order {
+            let names = databases[lost] ?? []
+            let (its, it) = lost.count == 1 ? ("its", "it") : ("their", "them")
+            let revokeWord = names.count == 1 ? "partial revoke" : "partial revokes"
+            warnings.append("Taking \(Admin.list(lost)) away on the whole server also drops \(its) \(revokeWord) in \(Admin.list(names)): "
+                + "granting \(it) on the whole server again would cover \(names.count == 1 ? "that database" : "those databases") too.")
+        }
+        for level in orderedLevels(Set(after.privileges.keys)) {
+            guard case .database(let name) = level else { continue }
+            let granted = (after.privileges[level] ?? []).subtracting(before.privileges[level] ?? []).subtracting(takenAway)
+            for revoke in revokes where isSameDatabase(revoke.database, name, server: server) {
+                let ended = revoke.privileges.filter(granted.contains)
+                guard !ended.isEmpty else { continue }
+                let one = ended.count == 1
+                warnings.append("Granting \(Admin.list(ended)) on \(revoke.database) ends \(one ? "its" : "their") partial revoke there: "
+                    + "\(Admin.list(ended)) on the whole server \(one ? "covers" : "cover") \(revoke.database) again, "
+                    + "and MySQL adds no \(one ? "grant" : "grants") on \(revoke.database) itself.")
+            }
+        }
+        return warnings
+    }
+
+    /// Whether two database names are the same to the server, which may not tell cases apart.
+    private static func isSameDatabase(_ lhs: String, _ rhs: String, server: MySQLServerInfo) -> Bool {
+        lhs == rhs || (server.lowerCaseTableNames != 0 && lhs.lowercased() == rhs.lowercased())
     }
 
     /// `SELECT (a, b), UPDATE (a)`: each privilege with the columns it applies to, in MySQL’s order.
@@ -990,7 +1224,7 @@ enum MySQLAccountStatements {
 // MARK: Parsed grants
 
 /// What SHOW GRANTS’ statements say: the account’s privileges as grants, the roles granted to it, PROXY grants, and the
-/// partial revokes `partial_revokes` allows (privileges taken back from one database).
+/// partial revokes `partial_revokes` allows (privileges taken back in one database).
 public struct MySQLParsedGrants: Hashable, Sendable {
     /// A role granted to an account, as a GRANT statement names both.
     public struct RoleGrant: Hashable, Sendable {
@@ -1001,8 +1235,9 @@ public struct MySQLParsedGrants: Hashable, Sendable {
     public var grants: [MySQLGrant] = []
     public var roles: [RoleGrant] = []
     public var proxies: [MySQLProxyGrant] = []
-    /// `REVOKE … ON db.* FROM …` lines: privileges held globally but taken back from one database.
-    public var partialRevokes: [MySQLGrant] = []
+    /// `REVOKE … ON db.* FROM …` lines: privileges held on the whole server but taken back in one database, by account and
+    /// database, as `MySQLAccount.partialRevokes` has them.
+    public var partialRevokes: [MySQLPartialRevoke] = []
     /// Statements PuggleDB couldn’t read, as they were.
     public var unread: [String] = []
 

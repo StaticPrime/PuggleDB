@@ -15,7 +15,8 @@ import PuggleDBKit
 /// Properties, Accounts and Roles (Security), Privileges, Table Health and Server Logs (Error Logs) share the other
 /// kinds' selectors, so one menu item serves every window; the menu bar names them in MySQL's words. The toolbar's
 /// Status and Processes buttons are the area's too. The commands act on what the explorer has selected, else the
-/// selected tab's connection and database. When Amazon Aurora refuses something (`SET GLOBAL`, `KILL` of another
+/// selected tab's connection and database; the Table menu's act on tables, on the connection those tables are on
+/// (`maintenanceTarget`). When Amazon Aurora refuses something (`SET GLOBAL`, `KILL` of another
 /// account's thread), the tools say what to do instead (the cluster's parameter group, `mysql.rds_kill`).
 ///
 /// The explorer's Users and Roles open Accounts and Roles: `showSecurity` selects the account an explorer node stands
@@ -31,11 +32,11 @@ extension MySQLWindowController {
         case #selector(showDatabaseProperties(_:)), #selector(showPrivileges(_:)), #selector(showTableHealth(_:)):
             return adminConnection != nil && adminDatabase != nil
         case #selector(analyzeTables(_:)), #selector(optimizeTables(_:)):
-            return adminConnection.map { !$0.isReadOnly } == true && !maintenanceTables.isEmpty
+            return maintenanceTarget.map { !$0.connection.isReadOnly } ?? false
         case #selector(checkTables(_:)), #selector(checksumTables(_:)):
-            return adminConnection != nil && !maintenanceTables.isEmpty
+            return maintenanceTarget != nil
         case #selector(killMySQLQuery(_:)):
-            return frontProcesses.map { $0.killRefusal == nil } ?? false
+            return frontProcesses.map { $0.killQueryRefusal == nil } ?? false
         case #selector(killMySQLConnection(_:)):
             if let processes = frontProcesses { return processes.killRefusal == nil }
             if let locks = frontLocks { return locks.pane == .waits && locks.killRefusal == nil }
@@ -54,7 +55,7 @@ extension MySQLWindowController {
         switch action {
         case #selector(killMySQLQuery(_:)):
             menuItem.title = frontProcesses?.selected.map { "Kill Query \($0.id)…" } ?? "Kill Query…"
-            menuItem.toolTip = frontProcesses?.killRefusal
+            menuItem.toolTip = frontProcesses?.killQueryRefusal
         case #selector(killMySQLConnection(_:)):
             if let processes = frontProcesses {
                 menuItem.title = processes.selected.map { "Kill Connection \($0.id)…" } ?? "Kill Connection…"
@@ -90,24 +91,34 @@ extension MySQLWindowController {
         return selectedDatabase
     }
 
-    /// The tables Table ▸ Analyze, Optimize, Check and Checksum act on: the explorer's selected tables (or a column,
-    /// index or partition of one), else the selected tab's table, else the tables selected in a Table Health tab.
-    var maintenanceTables: [RelationalObjectRef] {
-        let kinds: Set<String> = ["table", "column", "columns", "index", "indexes", "partition", "partitions", "foreignKey", "checkConstraint", "trigger"]
-        let selections = workspace.treeSelections.isEmpty ? workspace.treeSelection.map { [$0] } ?? [] : workspace.treeSelections
-        var tables: [RelationalObjectRef] = []
-        if !isTabContentFocused || workspace.selectedTab == nil {
-            for selection in selections {
-                guard let node = selection.node, kinds.contains(node.kind), let object = node.object, !tables.contains(object) else { continue }
+    /// What Table ▸ Analyze, Optimize, Check and Checksum act on: tables, with the connection they're on, which the
+    /// statement runs on. They're the explorer's selected tables (or a column, index or partition of one), else the
+    /// selected tab's table, else the tables selected in a Table Health tab. Nil with none (a view and its columns aren't
+    /// one), while their connection isn't connected, and with rows of several connections selected, as a statement runs on one.
+    var maintenanceTarget: (connection: RelationalOpenConnection, tables: [RelationalObjectRef])? {
+        func target(_ connection: RelationalOpenConnection, _ tables: [RelationalObjectRef]) -> (connection: RelationalOpenConnection, tables: [RelationalObjectRef])? {
+            tables.isEmpty || connection.mySQLSession == nil ? nil : (connection, tables)
+        }
+        if !isTabContentFocused || workspace.selectedTab == nil, !explorerNodes.isEmpty {
+            guard let (connection, nodes) = explorerTargets else { return nil }
+            let kinds: Set<String> = ["table", "column", "columns", "index", "indexes", "partition", "partitions", "foreignKey", "checkConstraint", "trigger"]
+            var tables: [RelationalObjectRef] = []
+            for node in nodes where kinds.contains(node.kind) && !Self.isViews(node) {
+                guard let object = node.object, !tables.contains(object) else { continue }
                 tables.append(object)
             }
+            if !tables.isEmpty { return target(connection, tables) }
         }
-        if tables.isEmpty, workspace.treeSelection?.node == nil || isTabContentFocused, let tab = workspace.selectedTab {
-            if let table = tab.table, table.details?.viewDefinition == nil { return [table.object] }
-            if let structure = tab.structure { return [structure.object] }
-            if let health = tab.model as? MySQLTableHealthModel { return health.tablesForMaintenance }
-        }
-        return tables
+        guard workspace.treeSelection?.node == nil || isTabContentFocused, let tab = workspace.selectedTab else { return nil }
+        if let table = tab.table, table.details?.viewDefinition == nil { return target(tab.connection, [table.object]) }
+        if let structure = tab.structure { return structure.isView ? nil : target(tab.connection, [structure.object]) }
+        if let health = tab.model as? MySQLTableHealthModel { return target(tab.connection, health.tablesForMaintenance) }
+        return nil
+    }
+
+    /// Whether a node of the explorer is a view or one of its own (its Columns folder, a column), by the path its ID is.
+    private static func isViews(_ node: RelationalExplorerNode) -> Bool {
+        node.id.split(separator: "/").contains { $0.hasPrefix("view:") }
     }
 
     /// The Processes tab in front, for the Tools menu's commands.
@@ -318,12 +329,10 @@ extension MySQLWindowController {
     /// Table ▸ Checksum Table…: `CHECKSUM TABLE` on the selected tables.
     @objc func checksumTables(_ sender: Any?) { openMaintenance(.checksum) }
 
-    /// The Table Maintenance sheet on the selected tables.
+    /// The Table Maintenance sheet on the selected tables, on their connection.
     @discardableResult
     func openMaintenance(_ operation: MySQLMaintenanceState.Operation) -> MySQLMaintenanceState? {
-        guard let connection = adminConnection else { return nil }
-        let tables = maintenanceTables
-        guard !tables.isEmpty else { return nil }
+        guard let (connection, tables) = maintenanceTarget else { return nil }
         let state = MySQLMaintenanceState(connection: connection, tables: tables, operation: operation)
         state.present(over: window)
         return state

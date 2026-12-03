@@ -373,19 +373,24 @@ final class RelationalExportState {
     /// (one that changes data isn't run), rows at hand as they are.
     static func firstRows(of source: RelationalExportSource, session: any RelationalSession, limit: Int) async throws -> ([RelationalColumn], [RelationalRow]) {
         let dialect = session.dialect
+        // As the export reads them: with every digit of their numbers.
+        let exactNumbers = dialect.asksForExactNumbers()
+        func firstPage(_ query: RelationalTableQuery, in database: String) async throws -> ([RelationalColumn], [RelationalRow]) {
+            let sql = dialect.pageSQL(query, offset: 0, limit: limit, identity: [])
+            let options = RelationalExecuteOptions(exactNumbers: exactNumbers)
+            let result = try await session.execute(sql, parameters: [], in: database, options: options).last ?? RelationalResult()
+            return (result.columns, Array(result.rows.prefix(limit)))
+        }
         switch source {
         case .object(let ref, let query):
-            let sql = dialect.pageSQL(query ?? RelationalTableQuery(object: ref), offset: 0, limit: limit, identity: [])
-            let result = try await session.query(sql, in: ref.database)
-            return (result.columns, Array(result.rows.prefix(limit)))
+            return try await firstPage(query ?? RelationalTableQuery(object: ref), in: ref.database)
         case .objects(let refs):
             guard let first = refs.first else { return ([], []) }
-            let result = try await session.query(dialect.pageSQL(RelationalTableQuery(object: first), offset: 0, limit: limit, identity: []), in: first.database)
-            return (result.columns, Array(result.rows.prefix(limit)))
+            return try await firstPage(RelationalTableQuery(object: first), in: first.database)
         case .query(let sql, let database):
             if dialect.changesData(sql) { throw PreviewSkipped.changesData }
             let results = try await session.execute(sql, parameters: [], in: database.isEmpty ? session.defaultDatabase : database,
-                                                    options: RelationalExecuteOptions(maxRows: limit, timeout: .seconds(5)))
+                                                    options: RelationalExecuteOptions(maxRows: limit, timeout: .seconds(5), exactNumbers: exactNumbers))
             let result = results.first(where: \.hasResultSet) ?? RelationalResult()
             return (result.columns, Array(result.rows.prefix(limit)))
         case .rows(let columns, let rows, _):
@@ -640,13 +645,16 @@ private struct RelationalExportView: View {
             case .jsonLines:
                 RelationalTransferNote("One JSON object per line, what log tools and streaming loaders read.")
             case .sql:
-                RelationalTransferNote("INSERT statements that add the rows to a table of the same columns, values written as typed literals. Columns the server fills in are left out, and identity values are kept.")
+                RelationalTransferNote("INSERT statements that add the rows to a table of the same columns, values written as typed literals. Columns the server fills in are left out, and "
+                    + "\(RelationalTransferChoices.choices(for: state.connection.kind).identityName) values are kept.")
                 if !state.isSeveral {
                     FieldRow("Into the table") {
                         HStack(spacing: 4) {
-                            TextField("schema", text: $state.insertSchema).textFieldStyle(.roundedBorder).frame(width: 90)
-                                .accessibilityLabel("Schema")
-                            Text(".").foregroundStyle(Theme.textTertiary)
+                            if state.dialect.capabilities.contains(.schemas) {
+                                TextField("schema", text: $state.insertSchema).textFieldStyle(.roundedBorder).frame(width: 90)
+                                    .accessibilityLabel("Schema")
+                                Text(".").foregroundStyle(Theme.textTertiary)
+                            }
                             TextField(state.sourceObject?.name ?? "table", text: $state.insertTable)
                                 .textFieldStyle(.roundedBorder)
                                 .accessibilityLabel("Table")

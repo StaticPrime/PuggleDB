@@ -91,6 +91,59 @@ struct MySQLPrivilegeTests {
         #expect(MySQLAccountStatements.grantQueries(.level(.global), server: MySQLServerAdminTest.mysql80).map(\.source) == [.user, .globalGrants])
     }
 
+    @Test("A routine’s privileges are asked for and read by the names MySQL means, which it writes in procs_priv as if they were latin1: catches a grant on café shown on cafÃ©, or never found, and lost when the routine is edited")
+    func routineNamesOutsideASCII() async throws {
+        func scalars(_ text: String) -> [UInt32] { text.unicodeScalars.map(\.value) }
+        #expect(scalars(MySQLAccountStatements.routineTableName("café")) == scalars("caf\u{C3}\u{A9}"))
+        #expect(scalars(MySQLAccountStatements.routineTableName("p\u{301}")) == scalars("p\u{CC}\u{81}"))
+        for name in ["plain_1", "café", "prix_été", "日本語", "p\u{301}`\u{301}", "x€‚ƒ„…†‡", "😀", ""] {
+            let written = MySQLAccountStatements.routineTableName(name)
+            #expect(scalars(MySQLAccountStatements.name(fromRoutineTable: written)) == scalars(name), "\(name)")
+        }
+        // Names that aren’t written that way stay as they are.
+        for name in ["café", "日本語", "naïve"] { #expect(scalars(MySQLAccountStatements.name(fromRoutineTable: name)) == scalars(name), "\(name)") }
+
+        let server = MySQLServerAdminTest.mysql80
+        let routine = MySQLAccountStatements.grantQueries(.level(.procedure(database: "café", name: "prix_été")), server: server)
+        #expect(routine.count == 1 && routine[0].sql.contains("Db IN ('café', 'cafÃ©') AND Routine_name IN ('prix_été', 'prix_Ã©tÃ©') AND Routine_type = 'PROCEDURE'"),
+                "\(routine)")
+        let account = MySQLAccountName(user: "zoé")
+        let ofAccount = MySQLAccountStatements.grantQueries(.account(account), server: server)
+        #expect(ofAccount.last?.sql.contains("User IN ('zoé', 'zoÃ©') AND Host = '%'") == true && ofAccount.dropLast().allSatisfy { $0.sql.contains("= 'zoé'") })
+
+        let session = MySQLServerAdminTestSession(replies: [
+            ("FROM mysql.procs_priv", MySQLServerAdminTest.rows(["User", "Host", "Db", "Routine_name", "Routine_type", "Grantor", "Proc_priv"],
+                                                                [["zoÃ©", "%", "cafÃ©", "prix_Ã©tÃ©", "PROCEDURE", "rÃ©my@%", "Execute,Grant"]])),
+        ])
+        let level = MySQLPrivilegeLevel.procedure(database: "café", name: "prix_été")
+        let read = try await MySQLAccounts.grants(on: level, session: session)
+        #expect(read == [MySQLGrant(grantee: account, level: level, privileges: ["EXECUTE"], withGrantOption: true, grantor: "rémy@%")], "\(read)")
+
+        // Names too long for their columns once they’re written that way are cut there, and known by what was asked for.
+        let long = MySQLPrivilegeLevel.function(database: "été", name: String(repeating: "é", count: 40))
+        let cut = String(repeating: "Ã©", count: 32)
+        #expect(MySQLAccountStatements.grantQueries(.level(long), server: server)[0].sql.contains("Routine_name IN ('\(String(repeating: "é", count: 40))', '\(cut)')"))
+        let longUser = MySQLAccountName(user: String(repeating: "é", count: 20)), cutUser = String(repeating: "Ã©", count: 16)
+        #expect(MySQLAccountStatements.grantQueries(.account(longUser), server: server).last?.sql.contains("User IN ('\(longUser.user)', '\(cutUser)')") == true)
+        let cutRows = MySQLServerAdminTestSession(replies: [
+            ("FROM mysql.procs_priv", MySQLServerAdminTest.rows(["User", "Host", "Db", "Routine_name", "Routine_type", "Grantor", "Proc_priv"],
+                                                                [["app", "%", "Ã©tÃ©", cut, "FUNCTION", "", "Execute"]])),
+        ])
+        #expect(try await MySQLAccounts.grants(on: long, session: cutRows) == [MySQLGrant(grantee: Self.app, level: long, privileges: ["EXECUTE"])])
+
+        // Granting one says that MySQL forgets it; taking it away, or granting one with plain names, doesn’t.
+        func warnings(_ grants: [MySQLGrant], from old: [MySQLGrant] = [], for grantee: MySQLAccountName) -> [String] {
+            MySQLAccounts.grantChanges(for: grantee, from: old, to: grants, server: server).warnings.filter { $0.contains("outside ASCII") }
+        }
+        let plain = MySQLPrivilegeLevel.procedure(database: "shop", name: "p")
+        #expect(warnings(read, for: account).count == 1)
+        #expect(warnings([MySQLGrant(grantee: Self.app, level: level, privileges: ["EXECUTE"])], for: Self.app).count == 1)
+        #expect(warnings([MySQLGrant(grantee: account, level: plain, privileges: ["EXECUTE"])], for: account).count == 1)
+        #expect(warnings([MySQLGrant(grantee: Self.app, level: plain, privileges: ["EXECUTE"])], for: Self.app).isEmpty)
+        #expect(warnings([MySQLGrant(grantee: account, level: .table(database: "café", table: "t"), privileges: ["SELECT"])], for: account).isEmpty)
+        #expect(warnings([], from: read, for: account).isEmpty && warnings(read, from: read, for: account).isEmpty)
+    }
+
     // MARK: SHOW GRANTS
 
     @Test("SHOW GRANTS’ statements read into the same grants the tables give, with roles, PROXY and partial revokes: catches column privileges read as the table’s")
@@ -104,7 +157,10 @@ struct MySQLPrivilegeTests {
             "GRANT EXECUTE, ALTER ROUTINE ON FUNCTION `shop`.`total` TO `app`@`%`",
             "GRANT `reader`@`%`,`ops`@`10.0.%` TO `app`@`%` WITH ADMIN OPTION",
             "GRANT PROXY ON ``@`` TO `app`@`%` WITH GRANT OPTION",
+            "REVOKE SELECT, PROCESS ON `pugshop`.* FROM `app`@`%`",
+            "REVOKE DELETE ON `Odd \"name\" ``x`.* FROM `app`@`%`",
             "REVOKE INSERT ON `mysql`.* FROM `app`@`%`",
+            "REVOKE INSERT ON `mysql`.`user` FROM `app`@`%`",
             "GRANT USAGE ON *.* TO `app`@`%`",
             "SOMETHING ELSE",
         ])
@@ -120,8 +176,10 @@ struct MySQLPrivilegeTests {
         #expect(parsed.roles.map(\.grant) == [MySQLRoleGrant(role: MySQLAccountName(user: "reader"), withAdminOption: true),
                                               MySQLRoleGrant(role: MySQLAccountName(user: "ops", host: "10.0.%"), withAdminOption: true)])
         #expect(parsed.proxies == [MySQLProxyGrant(grantee: app, proxiedAccount: MySQLAccountName(user: "", host: ""), withGrantOption: true)])
-        #expect(parsed.partialRevokes == [MySQLGrant(grantee: app, level: .database("mysql"), privileges: ["INSERT"])])
-        #expect(parsed.unread == ["SOMETHING ELSE"])
+        #expect(parsed.partialRevokes == [MySQLPartialRevoke(account: app, database: "mysql", privileges: ["INSERT"]),
+                                          MySQLPartialRevoke(account: app, database: "Odd \"name\" `x", privileges: ["DELETE"]),
+                                          MySQLPartialRevoke(account: app, database: "pugshop", privileges: ["SELECT", "PROCESS"])])
+        #expect(parsed.unread == ["REVOKE INSERT ON `mysql`.`user` FROM `app`@`%`", "SOMETHING ELSE"])
         #expect(parsed.grants.count == 8)
     }
 
@@ -152,6 +210,68 @@ struct MySQLPrivilegeTests {
             "GRANT SELECT (`qty`), INSERT (`qty`) ON `shop`.`items` TO `app`@`%`",
         ])
         #expect(MySQLAccounts.grantChanges(for: Self.app, from: old, to: old, server: MySQLServerAdminTest.mysql80).isEmpty)
+    }
+
+    @Test("A change warns of each partial revoke MySQL drops with it, and of no other: catches a database opened again by a grant nobody meant that way")
+    func partialRevokeWarnings() {
+        let server = MySQLServerAdminTest.mysql80
+        let app = Self.app
+        let revokes = [
+            MySQLPartialRevoke(account: app, database: "mysql", privileges: ["INSERT", "UPDATE"]),
+            MySQLPartialRevoke(account: app, database: "my_db", privileges: ["DELETE"]),
+            MySQLPartialRevoke(account: app, database: "old_db", privileges: ["DELETE"]),
+            MySQLPartialRevoke(account: MySQLAccountName(user: "other"), database: "shop", privileges: ["SELECT"]),
+        ]
+        let old = [
+            MySQLGrant(grantee: app, level: .global, privileges: ["SELECT", "INSERT", "UPDATE", "DELETE"]),
+            MySQLGrant(grantee: app, level: .global, privileges: ["BACKUP_ADMIN"]),
+            MySQLGrant(grantee: app, level: .database("shop"), privileges: ["SELECT"]),
+        ]
+        func warnings(_ new: [MySQLGrant], server: MySQLServerInfo = server) -> [String] {
+            MySQLAccounts.grantChanges(for: app, from: old, to: new, server: server, partialRevokes: revokes).warnings
+        }
+        func global(_ privileges: [String], option: Bool = false) -> MySQLGrant {
+            MySQLGrant(grantee: app, level: .global, privileges: privileges, withGrantOption: option)
+        }
+        let all = global(["SELECT", "INSERT", "UPDATE", "DELETE"])
+
+        // Taken away on the whole server: its partial revokes go too.
+        #expect(warnings([global(["SELECT", "INSERT", "UPDATE"])] + old.dropFirst()) == [
+            "Taking DELETE away on the whole server also drops its partial revokes in my_db and old_db: granting it on the whole server again would cover those databases too.",
+        ])
+        #expect(warnings([global(["SELECT", "DELETE"])] + old.dropFirst()) == [
+            "Taking INSERT and UPDATE away on the whole server also drops their partial revoke in mysql: granting them on the whole server again would cover that database too.",
+        ])
+        #expect(warnings([global(["SELECT", "UPDATE"])] + old.dropFirst()).count == 2, "INSERT’s in mysql, DELETE’s in two databases")
+
+        // Granted on the database: the partial revoke there ends.
+        #expect(warnings(old + [MySQLGrant(grantee: app, level: .database("mysql"), privileges: ["INSERT", "SELECT"])]) == [
+            "Granting INSERT on mysql ends its partial revoke there: INSERT on the whole server covers mysql again, and MySQL adds no grant on mysql itself.",
+        ])
+        #expect(warnings(old + [MySQLGrant(grantee: app, level: .database("mysql"), privileges: ["INSERT", "UPDATE"])]) == [
+            "Granting INSERT and UPDATE on mysql ends their partial revoke there: INSERT and UPDATE on the whole server cover mysql again, and MySQL adds no grants on mysql itself.",
+        ])
+        // Both at once: the privilege is no longer on the whole server, so the grant on the database is its own.
+        #expect(warnings([global(["SELECT", "UPDATE", "DELETE"])] + old.dropFirst() + [MySQLGrant(grantee: app, level: .database("mysql"), privileges: ["INSERT"])])
+            == ["Taking INSERT away on the whole server also drops its partial revoke in mysql: granting it on the whole server again would cover that database too."])
+
+        // What leaves them as they are: other privileges and databases, grant options, tables, columns and dynamic privileges.
+        #expect(warnings(old).isEmpty)
+        #expect(warnings([global(["SELECT", "INSERT", "UPDATE", "DELETE", "RELOAD"], option: true)] + old.dropFirst()).isEmpty)
+        #expect(warnings([all]).isEmpty, "BACKUP_ADMIN and the grant on shop go; no partial revoke is of theirs")
+        #expect(warnings(old + [MySQLGrant(grantee: app, level: .database("shop"), privileges: ["SELECT", "INSERT", "DELETE"], withGrantOption: true),
+                                MySQLGrant(grantee: app, level: .database("mysql"), privileges: ["SELECT", "DELETE"]),
+                                MySQLGrant(grantee: app, level: .database("MySQL"), privileges: ["INSERT"]),
+                                MySQLGrant(grantee: app, level: .table(database: "mysql", table: "user"), privileges: ["INSERT"]),
+                                MySQLGrant(grantee: app, level: .column(database: "mysql", table: "user", column: "Host"), privileges: ["UPDATE"]),
+                                MySQLGrant(grantee: app, level: .procedure(database: "mysql", name: "p"), privileges: ["EXECUTE"])]).isEmpty)
+        // A server that keeps names without their case (as on Windows and macOS) sees MySQL and mysql as one database.
+        let folding = MySQLServerInfo(versionString: "8.0.42", lowerCaseTableNames: 1)
+        #expect(warnings(old + [MySQLGrant(grantee: app, level: .database("MySQL"), privileges: ["INSERT"])], server: folding).count == 1)
+        // Without the account’s partial revokes nothing is known of them, and the statements are the same either way.
+        let change = MySQLAccounts.grantChanges(for: app, from: old, to: [global(["SELECT"])], server: server)
+        #expect(change.warnings.isEmpty)
+        #expect(change.statements == MySQLAccounts.grantChanges(for: app, from: old, to: [global(["SELECT"])], server: server, partialRevokes: revokes).statements)
     }
 
     @Test("A dynamic privilege losing its grant option is revoked and granted again, and gaining it is granted with it: catches the option left on")

@@ -88,6 +88,17 @@ actor MySQLPool {
         }
     }
 
+    /// Takes back a connection whose borrower was cancelled, which couldn’t run the statements that put the session back as
+    /// it was: it’s reset first, without the borrower waiting for it.
+    func checkInAfterReset(_ connection: MySQLClientConnection) {
+        Task {
+            if connection.isReusable {
+                do { try await connection.reset() } catch { connection.closeNow() }
+            }
+            await checkIn(connection)
+        }
+    }
+
     /// Takes a connection opened outside the pool (the session’s first) as an idle one, or closes it when there’s no
     /// room.
     func adopt(_ connection: MySQLClientConnection) async {
@@ -130,11 +141,20 @@ actor MySQLPool {
         let line = waiters
         waiters = []
         for waiter in line { waiter.continuation.resume(throwing: CancellationError()) }
-        for connection in connections { await connection.close() }
+        // All at once: each stops what it runs on the server first.
+        await withTaskGroup(of: Void.self) { group in
+            for connection in connections { group.addTask { await connection.close() } }
+        }
     }
+
+    /// Whether a lent connection runs a statement.
+    var isRunning: Bool { lent.values.contains(where: \.isRunning) }
 
     /// Connections lent and idle, for tests.
     var counts: (lent: Int, idle: Int) { (lent.count, idle.count) }
+
+    /// The server’s IDs of the connections it has open, lent or idle.
+    var connectionIDs: [UInt32] { (idle.map(\.connection) + Array(lent.values)).filter(\.isUsable).map(\.connectionID) }
 
     // MARK: Waiting
 
@@ -201,6 +221,8 @@ final class MySQLClientSession: MySQLSession {
         var pools: [String: MySQLPool] = [:]
         var dedicated: [Int: WeakConnection] = [:]
         var isDisconnected = false
+        /// The disconnect, once it has been asked for: everyone who asks again waits for it too.
+        var disconnecting: Task<Void, Never>?
         var sweeper: Task<Void, Never>?
         var aurora: AuroraInstanceInfo?
         var auroraRead = false
@@ -242,6 +264,7 @@ final class MySQLClientSession: MySQLSession {
             }
         }
         state.withLock { $0.sweeper = sweeper }
+        MySQLLiveSessions.add(self)
         let expectsWriter = expectsWriter
         let watchesFailovers = server.isAurora || profile.kind == .auroraMySQL
         factory.watch.set(MySQLFailoverWatch(sign: { [weak self] sign in
@@ -321,30 +344,52 @@ final class MySQLClientSession: MySQLSession {
         await pool.adopt(connection)
     }
 
+    // MARK: Signing in
+
+    func usePassword(_ password: String) {
+        factory.signIn.usePassword(password)
+    }
+
     // MARK: Events
 
     func setEventHandler(_ handler: (@Sendable (MySQLSessionEvent) -> Void)?) {
         state.withLock { $0.events = handler }
     }
 
-    /// Opens one of the session’s later connections, telling the event handler (when there is one) how it goes.
+    /// Opens one of the session’s later connections, telling the event handler (when there is one) how it goes. When the
+    /// password has expired since the session connected, its sentence says to connect again, which asks for a new one.
     private static func openTelling(_ factory: MySQLConnectionFactory, database: String?,
                                     state: OSAllocatedUnfairLock<State>) async throws -> MySQLClientConnection {
         let (id, events) = state.withLock { state -> (Int, (@Sendable (MySQLSessionEvent) -> Void)?) in
             state.openings += 1
             return (state.openings, state.events)
         }
-        guard let events else { return try await factory.open(database: database) }
-        defer { events(.opened(id: id)) }
-        return try await factory.open(database: database, progress: { events(.opening(id: id, $0)) })
+        defer { events?(.opened(id: id)) }
+        var progress: (@Sendable (MySQLConnectProgress) -> Void)?
+        if let events { progress = { events(.opening(id: id, $0)) } }
+        do {
+            return try await factory.open(database: database, progress: progress)
+        } catch let expired as MySQLPasswordExpired where expired.canChange {
+            throw DatabaseError.configuration(message: "The password for \(expired.user) on \(expired.server) has expired. Disconnect, then connect again to choose a new one.")
+        }
+    }
+
+    /// Opens one more connection. One that can’t be opened while others of the session’s are open isn’t a lost connection
+    /// (the server takes no more, or the account may have no more): what’s open goes on.
+    private func openOneMore(in database: String) async throws -> MySQLClientConnection {
+        do {
+            return try await Self.openTelling(factory, database: database, state: state)
+        } catch let error as DatabaseError where error.isConnectionFailure {
+            guard await !openConnectionIDs.isEmpty else { throw error }
+            throw DatabaseError.configuration(message: error.errorDescription ?? "")
+        }
     }
 
     /// The pool for `database` ("" for none), made on first use.
     private func pool(for database: String) throws -> MySQLPool {
-        let factory = factory
-        let state = state
-        let made = MySQLPool(database: database, maxSize: poolSize) {
-            try await Self.openTelling(factory, database: database, state: state)
+        let made = MySQLPool(database: database, maxSize: poolSize) { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await openOneMore(in: database)
         }
         let pool = state.withLock { state -> MySQLPool? in
             guard !state.isDisconnected else { return nil }
@@ -365,12 +410,16 @@ final class MySQLClientSession: MySQLSession {
         let connection = try await pool.checkOut()
         do {
             let value = try await body(connection)
-            await pool.checkIn(connection)
+            await Self.giveBack(connection, to: pool)
             return value
         } catch {
-            await pool.checkIn(connection)
+            await Self.giveBack(connection, to: pool)
             throw error
         }
+    }
+
+    private static func giveBack(_ connection: MySQLClientConnection, to pool: MySQLPool) async {
+        if Task.isCancelled { await pool.checkInAfterReset(connection) } else { await pool.checkIn(connection) }
     }
 
     func openConnection(to database: String) async throws -> any RelationalConnection {
@@ -380,7 +429,7 @@ final class MySQLClientSession: MySQLSession {
     func openConnection(database: String?) async throws -> any MySQLConnection {
         guard !state.withLock({ $0.isDisconnected }) else { throw CancellationError() }
         let name = (database ?? defaultDatabase).trimmingCharacters(in: .whitespaces)
-        let connection = try await Self.openTelling(factory, database: name, state: state)
+        let connection = try await openOneMore(in: name)
         let kept = state.withLock { state -> Bool in
             guard !state.isDisconnected else { return false }
             state.dedicated = state.dedicated.filter { $0.value.connection != nil }
@@ -394,20 +443,50 @@ final class MySQLClientSession: MySQLSession {
         return connection
     }
 
-    func disconnect() async {
-        let (pools, dedicated, sweeper) = state.withLock { state -> ([MySQLPool], [MySQLClientConnection], Task<Void, Never>?) in
-            state.isDisconnected = true
-            defer {
-                state.pools = [:]
-                state.dedicated = [:]
-                state.sweeper = nil
-            }
-            return (Array(state.pools.values), state.dedicated.values.compactMap(\.connection), state.sweeper)
+    var openConnectionIDs: Set<UInt32> {
+        get async {
+            let (pools, dedicated) = state.withLock { state in (Array(state.pools.values), state.dedicated.values.compactMap(\.connection)) }
+            var ids = Set(dedicated.filter(\.isUsable).map(\.connectionID))
+            for pool in pools { ids.formUnion(await pool.connectionIDs) }
+            return ids
         }
-        sweeper?.cancel()
-        for pool in pools { await pool.close() }
-        for connection in dedicated { await connection.close() }
-        await tunnel?.close()
+    }
+
+    func disconnect() async {
+        let disconnecting = state.withLock { state -> Task<Void, Never> in
+            if let disconnecting = state.disconnecting { return disconnecting }
+            state.isDisconnected = true
+            let pools = Array(state.pools.values)
+            let dedicated = state.dedicated.values.compactMap(\.connection)
+            state.sweeper?.cancel()
+            state.pools = [:]
+            state.dedicated = [:]
+            state.sweeper = nil
+            let tunnel = tunnel
+            let disconnecting = Task {
+                // All at once: each stops what it runs on the server first, which goes through the tunnel too.
+                await withTaskGroup(of: Void.self) { group in
+                    for pool in pools { group.addTask { await pool.close() } }
+                    for connection in dedicated { group.addTask { await connection.close() } }
+                }
+                await tunnel?.close()
+            }
+            state.disconnecting = disconnecting
+            return disconnecting
+        }
+        await disconnecting.value
+    }
+
+    /// Whether one of its connections runs a statement, or a disconnect is stopping one.
+    var isRunning: Bool {
+        get async {
+            let (pools, dedicated, isDisconnecting) = state.withLock { state in
+                (Array(state.pools.values), state.dedicated.values.compactMap(\.connection), state.disconnecting != nil)
+            }
+            if isDisconnecting || dedicated.contains(where: \.isRunning) { return true }
+            for pool in pools where await pool.isRunning { return true }
+            return false
+        }
     }
 
     /// The pools, for tests.
@@ -439,6 +518,49 @@ final class MySQLClientSession: MySQLSession {
         """
 }
 
+// MARK: Quitting
+
+/// The process’s live sessions, held weakly, so the app can stop what they run as it quits.
+enum MySQLLiveSessions {
+    private struct WeakSession: @unchecked Sendable {
+        weak var session: MySQLClientSession?
+    }
+
+    private static let sessions = OSAllocatedUnfairLock<[WeakSession]>(initialState: [])
+
+    static func add(_ session: MySQLClientSession) {
+        sessions.withLock { sessions in
+            sessions.removeAll { $0.session == nil }
+            sessions.append(WeakSession(session: session))
+        }
+    }
+
+    static var all: [MySQLClientSession] { sessions.withLock { $0.compactMap(\.session) } }
+}
+
+extension MySQLConnector {
+    /// Stops what MySQL sessions still run on their servers, as the app quits: disconnects the ones with a statement running,
+    /// which stops it first (it would otherwise run on there, and commit), and waits for that, at most `limit`. Returns at
+    /// once when nothing runs. It blocks the calling thread, and needs nothing of the main thread.
+    public static func stopRunningStatements(within limit: Duration) {
+        stopRunningStatements(of: MySQLLiveSessions.all, within: limit)
+    }
+
+    static func stopRunningStatements(of sessions: [MySQLClientSession], within limit: Duration) {
+        guard !sessions.isEmpty else { return }
+        let stopped = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            await withTaskGroup(of: Void.self) { group in
+                for session in sessions {
+                    group.addTask { if await session.isRunning { await session.disconnect() } }
+                }
+            }
+            stopped.signal()
+        }
+        _ = stopped.wait(timeout: .now() + limit.inSeconds)
+    }
+}
+
 // MARK: The server’s facts
 
 /// Reads what a server says about itself, once per session, on its first connection.
@@ -458,8 +580,9 @@ enum MySQLServerFacts {
         'require_secure_transport', 'local_infile', 'performance_schema')
         """
 
-    /// Aurora’s version; a server that isn’t Aurora refuses it as an unknown variable (1193).
-    static let auroraSQL = "SELECT @@aurora_version"
+    /// Aurora’s version; a server that isn’t Aurora has no such variable, so it answers with no rows. (Selecting it would
+    /// fail there, and show among the connection’s statements as an error.)
+    static let auroraSQL = "SHOW VARIABLES LIKE 'aurora_version'"
 
     /// The server’s facts, from the connection’s greeting and two queries, each within `timeout`.
     static func read(on connection: MySQLClientConnection, timeout: Duration? = nil) async throws -> MySQLServerInfo {
@@ -484,12 +607,7 @@ enum MySQLServerFacts {
             }
             currentUser = (try? await connection.runInternal("SELECT CURRENT_USER()", options: options).last?.rows.first?.first ?? nil) ?? ""
         }
-        var auroraVersion: String?
-        do {
-            auroraVersion = try await connection.runInternal(auroraSQL, options: options).last?.rows.first?.first ?? nil
-        } catch let error as MySQLServerError where error.code == 1193 {
-            auroraVersion = nil
-        }
+        let auroraVersion = try await connection.runInternal(auroraSQL, options: options).last(where: \.hasResultSet)?.rows.first?.last ?? nil
         return info(values: values, currentUser: currentUser, auroraVersion: auroraVersion, connection: connection)
     }
 
@@ -504,7 +622,8 @@ enum MySQLServerFacts {
         let flavor: MySQLFlavor
         if let auroraVersion, !auroraVersion.isEmpty {
             flavor = .auroraMySQL(auroraVersion: auroraVersion)
-        } else if greeting.isMariaDB || versionString.localizedCaseInsensitiveContains("mariadb") {
+        } else if greeting.isMariaDB || versionString.localizedCaseInsensitiveContains("mariadb")
+                    || (values["version_comment"] ?? "").localizedCaseInsensitiveContains("mariadb") {
             flavor = .mariaDB
         } else {
             flavor = .mysql

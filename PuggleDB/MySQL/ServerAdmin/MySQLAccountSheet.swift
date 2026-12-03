@@ -9,7 +9,9 @@ import SwiftUI
 /// kept as a second one while applications move over, or the old one discarded); its password rules (expiry,
 /// history, reuse, the current password to change it, locking after failed sign-ins); its limits; the TLS it must
 /// use; its roles and default roles. The SQL is shown under the form, its passwords hidden; Copy SQL copies it as it
-/// runs.
+/// runs. When the server refuses a change part way, the sheet goes on from what it took: a new account is edited from then
+/// on. A new password for the account the connection signs in as is used by the window's next connections, and kept in the
+/// connection unless that's turned off.
 @MainActor
 @Observable
 final class MySQLAccountSheetState {
@@ -42,7 +44,8 @@ final class MySQLAccountSheetState {
     /// The sheet being shown, for the self-tests.
     static weak var shown: MySQLAccountSheetState?
 
-    let existing: MySQLAccount?
+    /// The account as the server has it; nil for a new one.
+    private(set) var existing: MySQLAccount?
     let connection: RelationalOpenConnection
     let settings: MySQLAccountSettings?
     let availableRoles: [MySQLAccount]
@@ -50,9 +53,13 @@ final class MySQLAccountSheetState {
     var password = ""
     var confirmation = ""
     var showsPassword = false
+    /// A new password for the connection's own account is kept in the connection, too.
+    var keepsPassword = true
     var section: Section = .general
     let runner = MySQLServerChangeRunner()
     @ObservationIgnored var onDone: ((MySQLAccountName, String) -> Void)?
+    /// After a change the server took part of, before refusing the rest.
+    @ObservationIgnored var onPartlyApplied: ((MySQLAccountName) -> Void)?
     @ObservationIgnored var close: () -> Void = {}
     @ObservationIgnored weak var window: NSWindow?
 
@@ -88,13 +95,17 @@ final class MySQLAccountSheetState {
 
     var change: MySQLServerAdminChange {
         guard let server else { return MySQLServerAdminChange() }
-        if let existing { return MySQLAccounts.alter(existing, to: effectiveDraft, server: server) }
-        return MySQLAccounts.create(effectiveDraft, server: server)
+        guard let existing else { return MySQLAccounts.create(effectiveDraft, server: server, settings: settings) }
+        var change = MySQLAccounts.alter(existing, to: effectiveDraft, server: server, settings: settings)
+        if let passwordWarning { change.warnings.append(passwordWarning) }
+        return change
     }
 
+    /// What stops Apply: the Kit's problems with the draft (given the server's account settings, so a sign-in plug-in
+    /// the server doesn't load is refused), and passwords that don't match.
     var problems: [String] {
         guard let server else { return [mySQLServerNotConnected] }
-        var problems = MySQLAccounts.problems(effectiveDraft, existing: existing, server: server)
+        var problems = MySQLAccounts.problems(effectiveDraft, existing: existing, server: server, settings: settings)
         if usesPassword, !password.isEmpty, !showsPassword, password != confirmation { problems.append("The two passwords don’t match.") }
         return problems
     }
@@ -110,6 +121,12 @@ final class MySQLAccountSheetState {
     var title: String {
         if let existing { return "Edit \(existing.name)" }
         return isRole ? "New Role" : "New User"
+    }
+
+    /// The button that runs the change.
+    var actionTitle: String {
+        guard isNew else { return "Apply" }
+        return isRole ? "Create Role" : "Create User"
     }
 
     // MARK: Signing in
@@ -147,6 +164,37 @@ final class MySQLAccountSheetState {
     /// Whether the server can keep the current password as a second one (MySQL 8.0.14 and later).
     var offersRetainedPassword: Bool { !isNew && (server?.isAtLeast(8, 0, 14) ?? false) }
 
+    /// Whether the account is the one PuggleDB is signed in as.
+    private var isSignedIn: Bool {
+        guard let existing, let server else { return false }
+        return MySQLAccounts.isSignedIn(as: existing.name, server: server)
+    }
+
+    /// Whether a new password was typed for the account the connection itself signs in as, with a password of its own.
+    private var setsConnectionsPassword: Bool {
+        guard isSignedIn, usesPassword, !password.isEmpty, case .password(let user)? = connection.mySQLProfile?.authentication else { return false }
+        return user.trimmingCharacters(in: .whitespaces) == existing?.name.user
+    }
+
+    /// Whether the new password can be kept in the connection: it's the connection's own account's, as saved now too.
+    var offersToKeepPassword: Bool {
+        setsConnectionsPassword && MySQLExpiredPassword.isSameAccount(connection.workspace?.app?.library[connection.id]?.mySQL, connection.mySQLProfile)
+    }
+
+    /// What a new password for the account PuggleDB is signed in as means for the connection when it isn't kept there.
+    private var passwordWarning: String? {
+        guard isSignedIn, usesPassword, !password.isEmpty, !draft.retainsCurrentPassword, let existing, let profile = connection.mySQLProfile else { return nil }
+        switch profile.authentication {
+        case .password:
+            if offersToKeepPassword, keepsPassword { return nil }
+            return "You’re signed in as \(existing.name): connecting again is refused until the connection’s settings have the new password."
+        case .secretsManager:
+            return "You’re signed in as \(existing.name): the connection reads its password from AWS Secrets Manager, so give the secret the new one too."
+        case .awsIAM:
+            return nil
+        }
+    }
+
     /// Makes up a password and shows it, so it can be read and copied.
     func generatePassword() {
         password = MySQLAccounts.generatePassword()
@@ -175,7 +223,7 @@ final class MySQLAccountSheetState {
 
     var lifetimeDays: Int {
         get { if case .days(let days) = draft.passwordOptions.lifetime { days } else { 90 } }
-        set { draft.passwordOptions.lifetime = .days(min(max(newValue, 1), 65_535)) }
+        set { draft.passwordOptions.lifetime = .days(newValue) }
     }
 
     var followsHistoryDefault: Bool {
@@ -185,7 +233,7 @@ final class MySQLAccountSheetState {
 
     var history: Int {
         get { draft.passwordOptions.history ?? settings?.passwordHistory ?? 0 }
-        set { draft.passwordOptions.history = max(newValue, 0) }
+        set { draft.passwordOptions.history = newValue }
     }
 
     var followsReuseDefault: Bool {
@@ -195,7 +243,7 @@ final class MySQLAccountSheetState {
 
     var reuseDays: Int {
         get { draft.passwordOptions.reuseIntervalDays ?? settings?.passwordReuseInterval ?? 0 }
-        set { draft.passwordOptions.reuseIntervalDays = max(newValue, 0) }
+        set { draft.passwordOptions.reuseIntervalDays = newValue }
     }
 
     var locksUntilUnlocked: Bool {
@@ -205,7 +253,7 @@ final class MySQLAccountSheetState {
 
     var lockDays: Int {
         get { if case .days(let days) = draft.passwordOptions.lockTime { days } else { 1 } }
-        set { draft.passwordOptions.lockTime = .days(min(max(newValue, 0), 32_767)) }
+        set { draft.passwordOptions.lockTime = .days(newValue) }
     }
 
     // MARK: TLS
@@ -284,12 +332,59 @@ final class MySQLAccountSheetState {
 
     func apply() async -> Bool {
         guard canApply else { return false }
-        let name = draft.name
-        guard await runner.run(change, on: connection, area: .accounts, risk: .edit, title: isNew ? "Make \(name)?" : "Change \(name)?",
-                               action: "Apply", window: window) else { return false }
+        let change = change, name = draft.name
+        let newPassword = setsConnectionsPassword ? password : nil, keeps = offersToKeepPassword && keepsPassword
+        // What's said after it is about this try, not one before.
+        runner.problem = nil
+        guard await runner.run(change, on: connection, area: .accounts, risk: .edit, title: isNew ? "Create \(name)?" : "Change \(name)?",
+                               action: actionTitle, window: window) else {
+            await goOn(after: change, newPassword: newPassword, keeps: keeps)
+            return false
+        }
         close()
-        onDone?(name, isNew ? "\(name) was made." : "\(name) was changed.")
+        var text = isNew ? "\(name) was made." : "\(name) was changed."
+        if let newPassword {
+            let problem = await use(newPassword, keeps: keeps)
+            if let problem {
+                tell("The new password isn’t in your keychain", problem, over: window)
+            } else if keeps {
+                text += " Its new password is in your keychain for “\(connection.name)”."
+            }
+        }
+        onDone?(name, text)
         return true
+    }
+
+    /// The connection's account has a new password on the server: the window's next connections sign in with it, and it's
+    /// kept in the keychain when that was asked for. Why it couldn't be, in a sentence.
+    private func use(_ newPassword: String, keeps: Bool) async -> String? {
+        connection.mySQLSession?.usePassword(newPassword)
+        guard keeps, let library = connection.workspace?.app?.library else { return nil }
+        return await MySQLExpiredPassword.keep(newPassword, for: connection.saved, in: library)
+    }
+
+    /// After a change that failed or was stopped part way: reads the account as the server has it now, so that the sheet
+    /// applies only what's left. An account that was made is edited from here on; a password that was set isn't set again.
+    private func goOn(after change: MySQLServerAdminChange, newPassword: String?, keeps: Bool) async {
+        let applied = runner.applied.count
+        // What a stopped change had applied isn't known, so a new account isn't taken for made.
+        guard runner.problem != nil, applied > 0 || (existing != nil && change.statements.count > 1), let session = connection.mySQLSession else { return }
+        // A statement that holds a password shows hidden.
+        if zip(change.statements, change.redactedStatements).prefix(applied).contains(where: { $0 != $1 }) {
+            password = ""
+            confirmation = ""
+            draft.retainsCurrentPassword = false
+            if let newPassword, let problem = await use(newPassword, keeps: keeps) { runner.problem = [runner.problem, problem].compactMap { $0 }.joined(separator: " ") }
+        }
+        // Made or renamed, it has the draft's name; MySQL keeps hosts in lower case.
+        guard let accounts = try? await MySQLAccounts.accounts(session: session),
+              let account = accounts.first(where: { $0.name == existing?.name })
+                ?? accounts.first(where: { $0.name.user == draft.name.user && $0.name.host == draft.name.host.lowercased() }) else { return }
+        if account.name != existing?.name { draft.name = account.name }
+        if let existing { draft.follow(account, from: existing) }
+        if !account.hasSecondaryPassword { draft.discardsOldPassword = false }
+        existing = account
+        onPartlyApplied?(account.name)
     }
 
     func present(over window: NSWindow?) {
@@ -344,7 +439,8 @@ struct MySQLAccountSheet: View {
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(height: 250)
+                // Tall enough for all of New User's General section.
+                .frame(height: 320)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bar))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.divider))
                 MySQLServerScriptPreview(change: change, connection: state.connection, height: 70)
@@ -353,7 +449,7 @@ struct MySQLAccountSheet: View {
             .padding(18)
             Divider()
             MySQLServerChangeButtons(change: change, problems: problems, runner: state.runner, connection: state.connection,
-                                     actionTitle: state.isNew ? "Make" : "Apply", canApply: state.canApply, cancel: { state.close() },
+                                     actionTitle: state.actionTitle, canApply: state.canApply, cancel: { state.close() },
                                      apply: { Task { await state.apply() } })
                 .padding(14)
         }
@@ -397,7 +493,7 @@ struct MySQLAccountSheet: View {
                     ForEach(state.pluginChoices, id: \.self) { plugin in Text(plugin.displayName).tag(plugin) }
                 }
                 .labelsHidden()
-                .frame(width: 260)
+                .frame(width: 260, alignment: .leading)
             }
             if state.plugin == .awsIAM {
                 row("") {
@@ -433,6 +529,12 @@ struct MySQLAccountSheet: View {
                             .help("RETAIN CURRENT PASSWORD: applications can move to the new password one by one")
                     }
                 }
+                if state.offersToKeepPassword {
+                    row("") {
+                        Toggle("Save the new password in this connection", isOn: $state.keepsPassword).toggleStyle(.checkbox)
+                            .help("“\(state.connection.name)” signs in as this account: its password in your keychain is replaced once the server has the new one")
+                    }
+                }
                 if state.existing?.hasSecondaryPassword == true {
                     row("") { Toggle("Stop the previous password working", isOn: $state.draft.discardsOldPassword).toggleStyle(.checkbox).help("DISCARD OLD PASSWORD") }
                 }
@@ -454,9 +556,9 @@ struct MySQLAccountSheet: View {
                     ForEach(MySQLAccountSheetState.LifetimeChoice.allCases) { choice in Text(choice.rawValue).tag(choice) }
                 }
                 .labelsHidden()
-                .frame(width: 190)
+                .frame(width: 190, alignment: .leading)
                 if state.lifetimeChoice == .days {
-                    Stepper(MySQLServerText.plural(state.lifetimeDays, "day"), value: $state.lifetimeDays, in: 1...65_535).monospacedDigit()
+                    number($state.lifetimeDays, in: 1...65_535, "Days until the password expires", unit: state.lifetimeDays == 1 ? "day" : "days")
                 }
             }
         }
@@ -464,16 +566,20 @@ struct MySQLAccountSheet: View {
         row("Can’t reuse the last") {
             HStack(spacing: 8) {
                 Toggle("The server’s default", isOn: $state.followsHistoryDefault).toggleStyle(.checkbox)
+                    .accessibilityLabel("Can’t reuse the last: the server’s default")
                 if !state.followsHistoryDefault {
-                    Stepper(MySQLServerText.plural(state.history, "password"), value: $state.history, in: 0...4_294_967_295).monospacedDigit()
+                    number($state.history, in: 0...65_535, "Passwords that can’t be reused",
+                           unit: state.history == 0 ? "(no limit)" : state.history == 1 ? "password" : "passwords")
                 }
             }
         }
         row("Can’t reuse for") {
             HStack(spacing: 8) {
                 Toggle("The server’s default", isOn: $state.followsReuseDefault).toggleStyle(.checkbox)
+                    .accessibilityLabel("Can’t reuse for: the server’s default")
                 if !state.followsReuseDefault {
-                    Stepper(MySQLServerText.plural(state.reuseDays, "day"), value: $state.reuseDays, in: 0...4_294_967_295).monospacedDigit()
+                    number($state.reuseDays, in: 0...65_535, "Days before a password can be reused",
+                           unit: state.reuseDays == 0 ? "(no limit)" : state.reuseDays == 1 ? "day" : "days")
                 }
             }
         }
@@ -484,24 +590,34 @@ struct MySQLAccountSheet: View {
                 Text("No").tag(MySQLPasswordRequireCurrent.optional)
             }
             .labelsHidden()
-            .frame(width: 190)
+            .frame(width: 190, alignment: .leading)
         }
         heading("Failed Sign-Ins")
         row("Lock after") {
-            Stepper(state.draft.passwordOptions.failedLoginAttempts == 0 ? "Never"
-                        : "\(MySQLServerText.plural(state.draft.passwordOptions.failedLoginAttempts, "failure")) in a row",
-                    value: $state.draft.passwordOptions.failedLoginAttempts, in: 0...32_767)
-                .monospacedDigit()
+            let attempts = state.draft.passwordOptions.failedLoginAttempts
+            number($state.draft.passwordOptions.failedLoginAttempts, in: 0...32_767, "Failed sign-ins in a row that lock the account",
+                   unit: attempts == 0 ? "(never)" : attempts == 1 ? "failure" : "failures in a row")
         }
         if state.draft.passwordOptions.failedLoginAttempts > 0 {
             row("For") {
                 HStack(spacing: 8) {
                     Toggle("Until it’s unlocked", isOn: $state.locksUntilUnlocked).toggleStyle(.checkbox)
                     if !state.locksUntilUnlocked {
-                        Stepper(MySQLServerText.plural(state.lockDays, "day"), value: $state.lockDays, in: 1...32_767).monospacedDigit()
+                        number($state.lockDays, in: 1...32_767, "Days it stays locked", unit: state.lockDays == 1 ? "day" : "days")
                     }
                 }
             }
+        }
+    }
+
+    /// A whole number to type, with arrows that step it, and what it counts. One the server wouldn't take stays as typed,
+    /// and the sheet's problems say so.
+    private func number(_ value: Binding<Int>, in range: ClosedRange<Int>, _ label: String, unit: String) -> some View {
+        HStack(spacing: 4) {
+            TextField(label, value: value, format: .number).labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
+                .multilineTextAlignment(.trailing).frame(width: 70).accessibilityLabel(label)
+            Stepper(label, value: value, in: range).labelsHidden()
+            Text(unit).fixedSize()
         }
     }
 
@@ -523,18 +639,22 @@ struct MySQLAccountSheet: View {
 
     @ViewBuilder
     private var tls: some View {
-        row("It must sign in with") {
+        row("TLS") {
             Picker("TLS", selection: $state.tlsChoice) {
                 ForEach(MySQLAccountSheetState.TLSChoice.allCases) { choice in Text(choice.rawValue).tag(choice) }
             }
             .labelsHidden()
-            .frame(width: 260)
+            .frame(width: 260, alignment: .leading)
         }
         if state.tlsChoice == .specified {
-            row("Issuer") { TextField("", text: $state.tlsIssuer, prompt: Text("/C=US/O=Example/CN=CA")).textFieldStyle(.roundedBorder).frame(width: 360) }
-            row("Subject") { TextField("", text: $state.tlsSubject, prompt: Text("/C=US/O=Example/CN=client")).textFieldStyle(.roundedBorder).frame(width: 360) }
-            row("Cipher") { TextField("", text: $state.tlsCipher, prompt: Text("ECDHE-RSA-AES256-GCM-SHA384")).textFieldStyle(.roundedBorder).frame(width: 360) }
+            row("Issuer") { tlsField("Issuer", $state.tlsIssuer, prompt: "/C=US/O=Example/CN=CA") }
+            row("Subject") { tlsField("Subject", $state.tlsSubject, prompt: "/C=US/O=Example/CN=client") }
+            row("Cipher") { tlsField("Cipher", $state.tlsCipher, prompt: "ECDHE-RSA-AES256-GCM-SHA384") }
         }
+    }
+
+    private func tlsField(_ label: String, _ text: Binding<String>, prompt: String) -> some View {
+        TextField("", text: text, prompt: Text(prompt)).textFieldStyle(.roundedBorder).frame(width: 360).accessibilityLabel(label)
     }
 
     @ViewBuilder
@@ -557,9 +677,11 @@ struct MySQLAccountSheet: View {
                         Toggle("Can grant", isOn: Binding(get: { state.hasAdminOption(role.name) }, set: { state.setAdminOption(role.name, $0) }))
                             .disabled(!state.hasRole(role.name))
                             .help("WITH ADMIN OPTION: it may give the role to others")
+                            .accessibilityLabel("Can grant \(role.name.description)")
                         if !state.isRole {
                             Toggle("On at sign-in", isOn: Binding(get: { state.isDefault(role.name) }, set: { state.setDefault(role.name, $0) }))
                                 .help("A default role")
+                                .accessibilityLabel("\(role.name.description) on at sign-in")
                         }
                     }
                 }

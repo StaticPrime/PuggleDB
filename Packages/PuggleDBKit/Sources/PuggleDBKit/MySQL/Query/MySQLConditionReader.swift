@@ -10,7 +10,8 @@ import Foundation
 /// patterns of the form `'%x%'`, `'x%'` and `'%x'`, with the escape character (ESCAPE’s, else a backslash unless the
 /// session has `NO_BACKSLASH_ESCAPES`) before a `%` or `_` that’s meant as itself, are contains, starts with and ends
 /// with, and so are LIKE `CONCAT('%', …, '%')` and its halves. A value is a literal (a string with or without `N` or a
-/// character set, a number, `0x…`, `X'…'`, `b'…'`, `0b…`, `CAST('…' AS JSON)`) or else an expression, kept as written.
+/// character set, a number, `0x…`, `X'…'`, `b'…'`, `0b…`, `CAST('…' AS JSON)`, a number cast as the writer casts one a
+/// FLOAT shows, `CAST(1.1 AS FLOAT)`) or else an expression, kept as written.
 /// Anything else is a custom row holding its SQL as written.
 struct MySQLConditionReader {
     /// The clause’s tokens.
@@ -160,9 +161,15 @@ struct MySQLConditionReader {
     private typealias Column = (name: String, isText: Bool, next: Int)
 
     /// A column at `position`: a name that isn’t a reserved word, not a function’s, a variable or a qualified one; or
-    /// `LPAD(BIN(column), n, '0')` and `CONCAT('0x', HEX(column))`, as the writer reads a BIT or binary column as text.
+    /// `LPAD(BIN(column), n, '0')`, `CONCAT('0x', HEX(column))` and `VECTOR_TO_STRING(column)`, as the writer reads a BIT,
+    /// binary or vector column as text.
     private func column(at position: Int, end: Int) -> Column? {
         guard position < end, let token = list.token(position) else { return nil }
+        if list.isWord(position, "vector_to_string"), list.isMark(position + 1, "("), let name = plainName(position + 2),
+           list.isMark(position + 3, ")"), position + 3 < end {
+            // VECTOR_TO_STRING ( column )
+            return (name, true, position + 4)
+        }
         if list.isWord(position, "lpad"), let close = list.closing(position + 1, limit: end) {
             // LPAD ( BIN ( column ) , n , '0' )
             let arguments = list.elements((position + 2)..<close)
@@ -242,11 +249,11 @@ struct MySQLConditionReader {
     /// or ends with, and so is `CONCAT('%', x, '%')` and its halves.
     private func like(_ column: String, negated: Bool, _ range: Range<Int>) -> RelationalCondition? {
         var patternRange = range
-        var escape: Character? = mode.backslashEscapes ? "\\" : nil
+        var escape: Unicode.Scalar? = mode.backslashEscapes ? "\\" : nil
         var hasEscapeClause = false
         if let escapeWord = range.first(where: { list.isWord($0, "escape") && list.depth(from: range.lowerBound, to: $0) == 0 }) {
-            guard let written = value((escapeWord + 1)..<range.upperBound), !written.isExpression, written.text.count <= 1 else { return nil }
-            escape = written.text.first
+            guard let written = value((escapeWord + 1)..<range.upperBound), !written.isExpression, written.text.unicodeScalars.count <= 1 else { return nil }
+            escape = written.text.unicodeScalars.first
             hasEscapeClause = true
             patternRange = range.lowerBound..<escapeWord
         }
@@ -281,24 +288,25 @@ struct MySQLConditionReader {
     }
 
     /// The text a LIKE pattern matches when it’s that text with `%` before it, after it or both, and no other wildcard:
-    /// `%50!%%` with `!` as its escape character contains "50%". The escape character makes the one after it itself.
-    static func likeShape(_ pattern: String, escape: Character?) -> (op: RelationalConditionOperator, value: String)? {
-        var characters: [(Character, isWildcard: Bool)] = []
-        var rest = Array(pattern)[...]
-        while let character = rest.popFirst() {
-            if let escape, character == escape {
+    /// `%50!%%` with `!` as its escape character contains "50%". The escape character makes the one after it itself. Each is
+    /// a character of its own, as MySQL reads them, whatever combining mark follows it.
+    static func likeShape(_ pattern: String, escape: Unicode.Scalar?) -> (op: RelationalConditionOperator, value: String)? {
+        var scalars: [(scalar: Unicode.Scalar, isWildcard: Bool)] = []
+        var rest = Array(pattern.unicodeScalars)[...]
+        while let scalar = rest.popFirst() {
+            if let escape, scalar == escape {
                 guard let escaped = rest.popFirst() else { return nil }
-                characters.append((escaped, false))
+                scalars.append((escaped, false))
             } else {
-                characters.append((character, character == "%" || character == "_"))
+                scalars.append((scalar, scalar == "%" || scalar == "_"))
             }
         }
-        guard characters.count >= 2 else { return nil }
-        let starts = characters.first.map { $0.0 == "%" && $0.isWildcard } ?? false
-        let ends = characters.last.map { $0.0 == "%" && $0.isWildcard } ?? false
-        let middle = characters.dropFirst(starts ? 1 : 0).dropLast(ends ? 1 : 0)
+        guard scalars.count >= 2 else { return nil }
+        let starts = scalars.first.map { $0.scalar == "%" && $0.isWildcard } ?? false
+        let ends = scalars.last.map { $0.scalar == "%" && $0.isWildcard } ?? false
+        let middle = scalars.dropFirst(starts ? 1 : 0).dropLast(ends ? 1 : 0)
         guard starts || ends, !middle.contains(where: \.isWildcard) else { return nil }
-        let text = String(middle.map(\.0))
+        let text = String(String.UnicodeScalarView(middle.map(\.scalar)))
         switch (starts, ends) {
         case (true, true): return (.contains, text)
         case (false, true): return text.isEmpty ? nil : (.startsWith, text)
@@ -337,34 +345,32 @@ struct MySQLConditionReader {
         return nil
     }
 
-    /// The key a JSON path names when it names one key at the top: `$.name`, `$."first name"`; nil otherwise.
+    /// The key a JSON path names when it names one key at the top: `$.name`, `$."first name"` (with JSON’s escapes); nil
+    /// otherwise.
     static func key(inJSONPath path: String) -> String? {
-        let text = path.trimmingCharacters(in: .whitespaces)
-        guard text.hasPrefix("$.") else { return nil }
-        let rest = text.dropFirst(2)
-        if rest.hasPrefix("\"") {
-            var key = ""
-            var characters = Array(rest.dropFirst())[...]
-            while let character = characters.popFirst() {
-                if character == "\\" {
-                    guard let escaped = characters.popFirst() else { return nil }
-                    key.append(escaped)
-                } else if character == "\"" {
-                    return characters.isEmpty ? key : nil
-                } else {
-                    key.append(character)
-                }
-            }
-            return nil
+        var rest = Array(path.trimmingCharacters(in: .whitespaces).unicodeScalars)[...]
+        guard rest.popFirst() == "$", rest.popFirst() == "." else { return nil }
+        guard rest.first == "\"" else {
+            guard !rest.isEmpty, !rest.contains(where: { [".", "[", " ", "\"", "*"].contains($0) }) else { return nil }
+            return String(String.UnicodeScalarView(rest))
         }
-        guard !rest.isEmpty, !rest.contains(where: { $0 == "." || $0 == "[" || $0 == " " || $0 == "\"" || $0 == "*" }) else { return nil }
-        return String(rest)
+        // The quoted key is a JSON string, up to its closing quote, which ends the path.
+        rest.removeFirst()
+        var isEscaped = false
+        guard let close = rest.firstIndex(where: { scalar in
+            defer { isEscaped = scalar == "\\" && !isEscaped }
+            return scalar == "\"" && !isEscaped
+        }), close == rest.endIndex - 1 else { return nil }
+        let written = "\"" + String(String.UnicodeScalarView(rest[..<close])) + "\""
+        guard case .string(let key)? = try? RelationalJSONParser.parse(written) else { return nil }
+        return key
     }
 
     // MARK: Values
 
     /// A literal’s text (a string with its quotes and escapes resolved, a number, `0x…` for bytes, the digits of a bit
-    /// literal, the JSON of `CAST('…' AS JSON)`), or else an expression’s SQL as written.
+    /// literal, the JSON of `CAST('…' AS JSON)`, the vector of `STRING_TO_VECTOR('[…]')`, the number of a
+    /// `CAST(1.1 AS FLOAT)` the writer writes), or else an expression’s SQL as written.
     func value(_ range: Range<Int>) -> (text: String, isExpression: Bool)? {
         guard !range.isEmpty, let first = list.token(range.lowerBound) else { return nil }
         if range.count == 1 {
@@ -391,6 +397,19 @@ struct MySQLConditionReader {
         if range.count == 2, list.isMark(range.lowerBound, "-") || list.isMark(range.lowerBound, "+"),
            let number = list.token(range.lowerBound + 1), number.kind == .number, number.range.location == first.end {
             return (list.source.text(of: first) + list.source.text(of: number), false)
+        }
+        // STRING_TO_VECTOR ( '[…]' )
+        if range.count == 4, list.isWord(range.lowerBound, "string_to_vector"), list.isMark(range.lowerBound + 1, "("),
+           list.isMark(range.lowerBound + 3, ")"), let string = list.token(range.lowerBound + 2), string.kind == .string,
+           let literal = list.source.stringValue(string) {
+            return (literal, false)
+        }
+        // CAST ( 1.1 AS FLOAT ), with or without a sign.
+        if range.count == 6 || range.count == 7, list.isWord(range.lowerBound, "cast"), list.isMark(range.lowerBound + 1, "("),
+           list.isWord(range.upperBound - 3, "as"), list.isWord(range.upperBound - 2, "float"), list.isMark(range.upperBound - 1, ")"),
+           let number = value((range.lowerBound + 2)..<(range.upperBound - 3)), !number.isExpression, MySQLQueryText.isNumber(number.text),
+           MySQLNumberText.floatOperand(number.text) != number.text {
+            return number
         }
         // CAST ( 'json' AS JSON )
         if range.count == 6, list.isWord(range.lowerBound, "cast"), list.isMark(range.lowerBound + 1, "("), list.isWord(range.lowerBound + 3, "as"),

@@ -95,7 +95,7 @@ struct MySQLVariablesTests {
             try await MySQLVariables.setGlobal("max_connections", to: "500", server: MySQLServerAdminTest.mysql80).apply(session: mysql)
             Issue.record("The change should have failed.")
         } catch let error as MySQLServerAdminChangeError {
-            #expect(error.errorDescription == "Changing global settings needs SYSTEM_VARIABLES_ADMIN (or SUPER), which this account doesn’t have. On a server Amazon RDS manages, change max_connections in its DB parameter group instead.")
+            #expect(error.errorDescription == "Changing global settings needs SYSTEM_VARIABLES_ADMIN (or SUPER), which this account doesn’t have. An administrator can grant it with GRANT SYSTEM_VARIABLES_ADMIN ON *.* TO `admin`@`%`, or change max_connections themselves.")
         }
     }
 
@@ -106,7 +106,10 @@ struct MySQLVariablesTests {
         #expect(MySQLVariables.valueLiteral("0.5", server: server) == "0.5")
         #expect(MySQLVariables.valueLiteral("18446744073709551615", server: server) == "18446744073709551615")
         #expect(MySQLVariables.valueLiteral("default", server: server) == "DEFAULT")
-        #expect(MySQLVariables.valueLiteral("ON", server: server) == "'ON'")
+        #expect(MySQLVariables.valueLiteral("ON", server: server) == "ON" && MySQLVariables.valueLiteral("off", server: server) == "OFF")
+        #expect(MySQLVariables.valueLiteral("TABLE", server: server) == "'TABLE'")
+        #expect(MySQLVariables.setPersist("slow_query_log", to: "ON", server: server).statements == ["SET PERSIST slow_query_log = ON"])
+        #expect(MySQLVariables.setPersist("log_output", to: "TABLE", server: server).statements == ["SET PERSIST log_output = 'TABLE'"])
         #expect(MySQLVariables.valueLiteral("STRICT_TRANS_TABLES,NO_ZERO_DATE", server: server) == "'STRICT_TRANS_TABLES,NO_ZERO_DATE'")
         #expect(MySQLVariables.valueLiteral("1e5", server: server) == "'1e5'")
         #expect(MySQLVariables.valueLiteral("it's", server: server) == "'it''s'")
@@ -114,8 +117,21 @@ struct MySQLVariablesTests {
         #expect(MySQLVariables.identifier("odd name") == "`odd name`")
     }
 
-    @Test("SET PERSIST_ONLY and RESET PERSIST write their statements, with sentences for a read-only setting and the privileges they need: catches RESET PERSIST of every setting by mistake")
-    func persistence() {
+    @Test("SET PERSIST_ONLY and RESET PERSIST write their statements, with sentences for a read-only setting and the privileges they need (SET PERSIST_ONLY refuses with 3630): catches RESET PERSIST of every setting by mistake, or the server’s own words for 3630")
+    func persistence() async throws {
+        let refusing = MySQLServerAdminTestSession { _, _ in
+            MySQLServerAdminTest.refused("Access denied; you need SYSTEM_VARIABLES_ADMIN and PERSIST_RO_VARIABLES_ADMIN privileges for this operation", number: 3630,
+                                         sqlState: "42000")
+        }
+        do {
+            try await MySQLVariables.setPersistOnly("innodb_log_buffer_size", to: "67108864", server: MySQLServerAdminTest.mysql84).apply(session: refusing)
+            Issue.record("The change should have failed.")
+        } catch let error as MySQLServerAdminChangeError {
+            #expect(error.errorDescription
+                == "Saving a setting for the next start needs SYSTEM_VARIABLES_ADMIN and PERSIST_RO_VARIABLES_ADMIN, which this account doesn’t have.")
+            // SET GLOBAL may still work for it.
+            #expect(error.isPrivilegeError && !error.isServerPrivilegeError)
+        }
         let only = MySQLVariables.setPersistOnly("innodb_log_buffer_size", to: "67108864", server: MySQLServerAdminTest.mysql84)
         #expect(only.statements == ["SET PERSIST_ONLY innodb_log_buffer_size = 67108864"] && only.privilegeAdvice?.contains("PERSIST_RO_VARIABLES_ADMIN") == true)
         #expect(MySQLVariables.resetPersist("max_connections", server: MySQLServerAdminTest.mysql80).statements == ["RESET PERSIST IF EXISTS max_connections"])

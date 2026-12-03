@@ -121,7 +121,7 @@ struct SQLServerModuleHeader: Hashable, Sendable {
             }
             var value: String?
             if let defaultStart, let defaultEnd, defaultStart < defaultEnd {
-                value = String(text[defaultStart..<defaultEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+                value = String(text.unicodeScalars[defaultStart..<defaultEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
             }
             parameters.append(Parameter(name: name.text, defaultValue: value))
             if ended { break }
@@ -132,7 +132,8 @@ struct SQLServerModuleHeader: Hashable, Sendable {
     // MARK: Tokens
 
     /// Reads T-SQL tokens one at a time, skipping white space and comments (`--` to the line’s end, and `/* */`, which
-    /// nest).
+    /// nest). It reads scalar by scalar, as the server does: a mark joined to a bracket, a quote or a comment’s end is a
+    /// character of its own.
     struct Scanner {
         struct Token {
             enum Kind { case word, quotedName, string, number, symbol }
@@ -148,11 +149,11 @@ struct SQLServerModuleHeader: Hashable, Sendable {
             var isName: Bool { (kind == .word && !text.hasPrefix("@")) || kind == .quotedName }
         }
 
-        private let text: String
+        private let text: String.UnicodeScalarView
         private var index: String.Index
 
         init(_ text: String) {
-            self.text = text
+            self.text = text.unicodeScalars
             index = text.startIndex
         }
 
@@ -161,11 +162,11 @@ struct SQLServerModuleHeader: Hashable, Sendable {
             skipSpaceAndComments()
             guard index < text.endIndex else { return nil }
             let start = index
-            let character = text[index]
-            if character == "[" { return delimited(close: "]", from: start, kind: .quotedName) }
-            if character == "\"" { return delimited(close: "\"", from: start, kind: .quotedName) }
-            if character == "'" { return delimited(close: "'", from: start, kind: .string) }
-            if character == "N" || character == "n", let after = text.index(index, offsetBy: 1, limitedBy: text.endIndex), after < text.endIndex,
+            let scalar = text[index]
+            if scalar == "[" { return delimited(close: "]", from: start, kind: .quotedName) }
+            if scalar == "\"" { return delimited(close: "\"", from: start, kind: .quotedName) }
+            if scalar == "'" { return delimited(close: "'", from: start, kind: .string) }
+            if scalar == "N" || scalar == "n", let after = text.index(index, offsetBy: 1, limitedBy: text.endIndex), after < text.endIndex,
                text[after] == "'" {
                 index = after
                 guard var token = delimited(close: "'", from: after, kind: .string) else { return nil }
@@ -173,48 +174,57 @@ struct SQLServerModuleHeader: Hashable, Sendable {
                 token.text = String(text[token.range])
                 return token
             }
-            if character.isNumber || (character == "." && peekIsDigit(after: index)) {
-                while index < text.endIndex, text[index].isLetter || text[index].isNumber || text[index] == "." || text[index] == "+" && isExponent(before: index)
-                        || text[index] == "-" && isExponent(before: index) {
+            if Self.isNumber(scalar) || (scalar == "." && peekIsDigit(after: index)) {
+                while index < text.endIndex, text[index].properties.isAlphabetic || Self.isNumber(text[index]) || text[index] == "."
+                        || text[index] == "+" && isExponent(before: index) || text[index] == "-" && isExponent(before: index) {
                     index = text.index(after: index)
                 }
                 return Token(kind: .number, text: String(text[start..<index]), range: start..<index)
             }
-            if character.isLetter || character == "_" || character == "@" || character == "#" {
-                while index < text.endIndex, text[index].isLetter || text[index].isNumber || "_@#$".contains(text[index]) {
-                    index = text.index(after: index)
-                }
+            if Self.isWordPart(scalar), scalar != "$" {
+                while index < text.endIndex, Self.isWordPart(text[index]) { index = text.index(after: index) }
                 return Token(kind: .word, text: String(text[start..<index]), range: start..<index)
             }
             index = text.index(after: index)
-            return Token(kind: .symbol, text: String(character), range: start..<index)
+            return Token(kind: .symbol, text: String(scalar), range: start..<index)
+        }
+
+        /// Whether a scalar can be part of a word: a letter, a digit, `_ @ # $`, and beyond ASCII anything that isn’t white
+        /// space (an accent may be a scalar of its own).
+        static func isWordPart(_ scalar: Unicode.Scalar) -> Bool {
+            guard scalar.isASCII else { return !scalar.properties.isWhitespace }
+            return scalar.properties.isAlphabetic || isNumber(scalar) || scalar == "_" || scalar == "@" || scalar == "#" || scalar == "$"
+        }
+
+        private static func isNumber(_ scalar: Unicode.Scalar) -> Bool {
+            scalar.properties.numericType != nil
         }
 
         /// A quoted name or string from `start` (at its opening quote) to its closing one; a doubled closing quote is
         /// one character of the content.
-        private mutating func delimited(close: Character, from start: String.Index, kind: Token.Kind) -> Token? {
+        private mutating func delimited(close: Unicode.Scalar, from start: String.Index, kind: Token.Kind) -> Token? {
             index = text.index(after: start)
-            var content = ""
+            var content = String.UnicodeScalarView()
             while index < text.endIndex {
-                let character = text[index]
+                let scalar = text[index]
                 index = text.index(after: index)
-                if character == close {
+                if scalar == close {
                     if index < text.endIndex, text[index] == close {
                         content.append(close)
                         index = text.index(after: index)
                         continue
                     }
                     let range = start..<index
-                    return Token(kind: kind, text: kind == .string ? String(text[range]) : content, range: range)
+                    return Token(kind: kind, text: kind == .string ? String(text[range]) : String(content), range: range)
                 }
-                content.append(character)
+                content.append(scalar)
             }
             return nil
         }
 
         private func peekIsDigit(after position: String.Index) -> Bool {
             let next = text.index(after: position)
-            return next < text.endIndex && text[next].isNumber
+            return next < text.endIndex && Self.isNumber(text[next])
         }
 
         /// Whether the sign at `position` follows a number’s exponent (`1.5e-3`).
@@ -226,18 +236,17 @@ struct SQLServerModuleHeader: Hashable, Sendable {
 
         private mutating func skipSpaceAndComments() {
             while index < text.endIndex {
-                let character = text[index]
-                if character.isWhitespace {
+                if text[index].properties.isWhitespace {
                     index = text.index(after: index)
-                } else if text[index...].hasPrefix("--") {
-                    while index < text.endIndex, !text[index].isNewline { index = text.index(after: index) }
-                } else if text[index...].hasPrefix("/*") {
+                } else if isAt("--") {
+                    while index < text.endIndex, text[index] != "\n", text[index] != "\r" { index = text.index(after: index) }
+                } else if isAt("/*") {
                     var depth = 0
                     while index < text.endIndex {
-                        if text[index...].hasPrefix("/*") {
+                        if isAt("/*") {
                             depth += 1
                             index = text.index(index, offsetBy: 2)
-                        } else if text[index...].hasPrefix("*/") {
+                        } else if isAt("*/") {
                             depth -= 1
                             index = text.index(index, offsetBy: 2)
                             if depth == 0 { break }
@@ -249,6 +258,11 @@ struct SQLServerModuleHeader: Hashable, Sendable {
                     return
                 }
             }
+        }
+
+        /// Whether the text goes on with `mark`.
+        private func isAt(_ mark: String) -> Bool {
+            text[index...].starts(with: mark.unicodeScalars)
         }
     }
 }

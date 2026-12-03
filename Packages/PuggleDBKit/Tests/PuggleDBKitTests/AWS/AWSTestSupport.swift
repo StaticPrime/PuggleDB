@@ -50,24 +50,28 @@ enum AWSTestHooks {
     }
 }
 
-/// A lock for async code that lets one holder in at a time, the others in the order they came.
+/// A lock for async code that lets one holder in at a time (or a few), the others in the order they came.
 actor AsyncGate {
-    private var isHeld = false
+    private var places: Int
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
-    /// Waits until the gate is free, and holds it.
+    init(places: Int = 1) {
+        self.places = places
+    }
+
+    /// Waits until the gate has a place free, and holds it.
     func enter() async {
-        guard isHeld else {
-            isHeld = true
+        guard places == 0 else {
+            places -= 1
             return
         }
         await withCheckedContinuation { waiting.append($0) }
     }
 
-    /// Lets the next one in, or frees the gate.
+    /// Lets the next one in, or frees the place.
     func leave() {
         if waiting.isEmpty {
-            isHeld = false
+            places += 1
         } else {
             waiting.removeFirst().resume()
         }

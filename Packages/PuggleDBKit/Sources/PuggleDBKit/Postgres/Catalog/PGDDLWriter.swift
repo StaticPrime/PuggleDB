@@ -72,20 +72,21 @@ enum PGDDLWriter {
         return ["COMMENT ON \(what) IS \(PGValues.literal(text));"]
     }
 
+    /// The name and the value of a `name=value` option: what comes before the first equals sign, whatever mark joins it,
+    /// and what comes after.
+    static func nameAndValue(_ option: String) -> (name: String, value: String) {
+        let parts = option.unicodeScalars.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+        return (String(parts[0]), parts.count > 1 ? String(parts[1]) : "")
+    }
+
     /// `name 'value'` pairs from `key=value` options (foreign servers', tables' and columns' options).
     static func optionList(_ options: [String]) -> String {
-        options.map { option in
-            let parts = option.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            return quote(String(parts[0])) + " " + PGValues.literal(parts.count > 1 ? String(parts[1]) : "")
-        }.joined(separator: ", ")
+        options.map(nameAndValue).map { quote($0.name) + " " + PGValues.literal($0.value) }.joined(separator: ", ")
     }
 
     /// `name='value'` storage parameters (`WITH (…)`), as `reloptions` holds them.
     static func storageParameters(_ options: [String]) -> String {
-        options.map { option in
-            let parts = option.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            return String(parts[0]) + "=" + PGValues.literal(parts.count > 1 ? String(parts[1]) : "")
-        }.joined(separator: ", ")
+        options.map(nameAndValue).map { $0.name + "=" + PGValues.literal($0.value) }.joined(separator: ", ")
     }
 
     /// The text a definition function wrote, without its last semicolon and line break.

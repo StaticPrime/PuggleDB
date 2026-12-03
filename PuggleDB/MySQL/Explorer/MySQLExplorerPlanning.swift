@@ -14,6 +14,7 @@ nonisolated extension MySQLDialect: RelationalExplorerPlanning {
     var explorerServerDatabase: String { "" }
 
     func explorerRenamePlan(_ target: RelationalDefinitionTarget, to name: String, session: any RelationalSession) async throws -> RelationalChangePlan {
+        if let problem = MySQLQuoting.nameProblem(name) { throw MySQLExplorerProblem(problem) }
         let laterUses = "Views, procedures, functions, triggers and events that name it by its old name stop working until they’re changed."
         switch target {
         case .object(let ref, let kind) where kind == .table || kind == .view || kind == .partitionedTable:
@@ -49,9 +50,11 @@ nonisolated extension MySQLDialect: RelationalExplorerPlanning {
             }
         case .routine(let routine):
             let what = routine.kind == .procedure ? "procedure" : "function"
-            throw MySQLExplorerProblem("MySQL can’t rename a \(what). Script it with Script As ▸ Drop and Create, change its name in the script, and run it.")
+            throw MySQLExplorerProblem("MySQL can’t rename a \(what). Change its name with Edit \(what.capitalized)…, which makes it under the new name and then "
+                + "drops the old one, or script it with Script As ▸ Drop and Create.")
         case .trigger:
-            throw MySQLExplorerProblem("MySQL can’t rename a trigger. Script it with Script As ▸ Drop and Create, change its name in the script, and run it.")
+            throw MySQLExplorerProblem("MySQL can’t rename a trigger. Change its name with Edit Trigger…, which drops it and makes it again under the new name, "
+                + "or script it with Script As ▸ Drop and Create.")
         default:
             break
         }
@@ -91,7 +94,10 @@ nonisolated extension MySQLDialect: RelationalExplorerPlanning {
         if dropping.contains(where: { if case .other(let kind, _, _, _, _) = $0 { kind == "database" } else { false } }) {
             plan.notes.append("Everything in it goes too: its tables and their rows, views, procedures, functions, triggers and events.")
         } else if !tables.isEmpty {
-            plan.notes.append("Its rows, indexes and triggers go with it. MySQL commits a drop at once: it can’t be rolled back.")
+            // A view has nothing of its own to lose.
+            let losesRows = dropping.contains { if case .object(_, let kind) = $0 { kind != .view } else { false } }
+            plan.notes.append((losesRows ? (dropping.count == 1 ? "Its" : "A table’s") + " rows, indexes and triggers go with it. " : "")
+                + "MySQL commits a drop at once: it can’t be rolled back.")
         }
         if dropping.contains(where: { if case .other(let kind, _, _, _, _) = $0 { kind == "partition" } else { false } }) {
             plan.notes.append("Dropping a partition deletes the rows in it.")
@@ -126,8 +132,27 @@ nonisolated extension MySQLDialect: RelationalExplorerPlanning {
     }
 }
 
+/// Changes wait only so long for another session's locks. MySQL has one wait for every open transaction that has read
+/// the table (its metadata lock), a year unless told otherwise, and holds up everyone else on the table meanwhile.
+nonisolated extension MySQLDialect: RelationalChangeLocking {
+    var changeLockSetup: [String] { ["SET SESSION lock_wait_timeout = \(MySQLChangeRunning.lockWaitSeconds)"] }
+
+    func changeLockAdvice(_ error: any Error) -> String? {
+        guard (error as? any RelationalServerError)?.serverMessage.number == MySQLChangeRunning.lockWaitTimeout else { return nil }
+        return "Another session holds a lock the change needs: most often a transaction left open, a console’s say, that has read the table. "
+            + "Connection ▸ Locks shows which session it is. End its transaction, or stop it there, then run the change again."
+    }
+}
+
 /// Runs MySQL changes the way MySQL takes them (the explorer's and the structure area's).
 nonisolated enum MySQLChangeRunning {
+    /// How long a change waits for a lock, in seconds (`lock_wait_timeout`): as long as a busy table's statements take to
+    /// give theirs up, also at the end of a long rebuild, which needs the table to itself for a moment.
+    static let lockWaitSeconds = 30
+
+    /// ER_LOCK_WAIT_TIMEOUT: a lock wasn't given up in time.
+    static let lockWaitTimeout = 1205
+
     /// Whether a statement only changes rows, so it can run in a transaction that's rolled back when another fails.
     static func changesRowsOnly(_ statement: String) -> Bool {
         let word = statement.trimmingCharacters(in: .whitespacesAndNewlines).prefix { $0.isLetter }.uppercased()
@@ -139,16 +164,17 @@ nonisolated enum MySQLChangeRunning {
         let count = change.statements.count
         let together = change.mode == .together && count > 1 && change.statements.allSatisfy(changesRowsOnly)
         do {
+            for statement in change.setup { _ = try await connection.execute(statement) }
             if together { _ = try await connection.execute("START TRANSACTION") }
             for (index, statement) in change.statements.enumerated() {
                 do {
                     _ = try await connection.execute(statement)
                 } catch {
-                    if together { _ = try? await connection.execute("ROLLBACK") }
+                    if together { try? await RelationalChange.finish("ROLLBACK", on: connection) }
                     throw RelationalExplorerChangeFailure(error, statement: index, of: count, together: together)
                 }
             }
-            if together { _ = try await connection.execute("COMMIT") }
+            if together { try await RelationalChange.finish("COMMIT", on: connection) }
         } catch {
             await connection.close()
             throw error
@@ -188,12 +214,12 @@ nonisolated enum MySQLExplorerReading {
 /// inside doubled, so every review reads alike.
 nonisolated enum MySQLNames {
     static func quote(_ name: String) -> String {
-        "`" + name.replacingOccurrences(of: "`", with: "``") + "`"
+        MySQLQuoting.name(name)
     }
 
     /// `` `database`.`name` ``, or the name alone when there's no database.
     static func qualified(_ ref: RelationalObjectRef) -> String {
-        ref.database.isEmpty ? quote(ref.name) : quote(ref.database) + "." + quote(ref.name)
+        MySQLQuoting.name(ref.name, in: ref.database)
     }
 }
 

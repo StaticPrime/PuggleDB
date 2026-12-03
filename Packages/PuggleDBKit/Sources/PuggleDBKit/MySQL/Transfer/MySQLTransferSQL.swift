@@ -8,20 +8,19 @@ enum MySQLTransferSQL {
 
     /// `` `name` ``, with backticks doubled.
     static func quote(_ name: String) -> String {
-        "`" + name.replacingOccurrences(of: "`", with: "``") + "`"
+        MySQLQuoting.name(name)
     }
 
     /// `` `database`.`name` `` (the name alone without a database).
     static func qualifiedName(_ object: RelationalObjectRef) -> String {
-        object.database.isEmpty ? quote(object.name) : quote(object.database) + "." + quote(object.name)
+        MySQLQuoting.name(object.name, in: object.database)
     }
 
     /// A string literal that reads the same whether or not backslashes are escapes (`NO_BACKSLASH_ESCAPES`): `'text'`
-    /// with quotes doubled, or for text holding a backslash, its UTF-8 bytes in hex with a character set
-    /// (`_utf8mb4 X'…'`).
+    /// with quotes doubled, or for text holding a backslash or a control character, its UTF-8 bytes in hex with a
+    /// character set (`_utf8mb4 X'…'`).
     static func literal(_ text: String) -> String {
-        guard text.contains("\\") else { return "'" + text.replacingOccurrences(of: "'", with: "''") + "'" }
-        return "_utf8mb4 X'" + hex(Array(text.utf8)) + "'"
+        MySQLQuoting.portableString(text)
     }
 
     /// A string value as a dump writes it, for a session whose `sql_mode` keeps backslash escapes (a dump’s header sets
@@ -118,6 +117,11 @@ enum MySQLTransferSQL {
         modeParts(mode).contains { $0.caseInsensitiveCompare(flag) == .orderedSame }
     }
 
+    /// Whether `sql_mode` has the server refuse a value a column can’t hold (in an InnoDB table), rather than change it.
+    static func isStrict(_ mode: String) -> Bool {
+        ["STRICT_TRANS_TABLES", "STRICT_ALL_TABLES", "TRADITIONAL"].contains { sqlMode(mode, has: $0) }
+    }
+
     private static func modeParts(_ mode: String) -> [String] {
         mode.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
@@ -129,26 +133,80 @@ enum MySQLTransferSQL {
          ["SET SESSION sql_mode = @\(variable)"])
     }
 
+    /// Puts a session that reads definitions and rows in settings of its own, whatever the connection’s: names quoted with
+    /// backticks (no ANSI_QUOTES), CHAR values unpadded, TIMESTAMP values and defaults in UTC.
+    static let plainSession = "SET SESSION sql_mode = '', time_zone = '+00:00', sql_quote_show_create = 1"
+
+    /// Start a transaction whose reads, of every InnoDB table, are all of one moment, whatever the session’s own isolation
+    /// (`SET TRANSACTION` is for the next transaction only, so nothing may come between the two).
+    static let startSnapshot = ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY"]
+    /// The server ended the whole transaction to break a deadlock (ER_LOCK_DEADLOCK).
+    static let deadlock = 1213
+    /// A lock wait timed out (ER_LOCK_WAIT_TIMEOUT): the statement is undone, or with `innodb_rollback_on_timeout` the whole
+    /// transaction.
+    static let lockTimeout = 1205
+
+    /// Whether the server rolled the whole transaction back with an error. The error’s packet doesn’t say: a deadlock always
+    /// does, a lock wait that timed out only where `innodb_rollback_on_timeout` is on.
+    static func endsTransaction(_ number: Int?, rollsBackOnTimeout: Bool) -> Bool {
+        number == deadlock || (number == lockTimeout && rollsBackOnTimeout)
+    }
+
+    /// A read refused because the table’s structure changed after the snapshot (ER_TABLE_DEF_CHANGED).
+    static let changedTable = 1412
+    /// A read of a table that isn’t there (ER_NO_SUCH_TABLE): dropped or renamed since it was listed.
+    static let missingTable = 1146
+
+    /// Has the session refuse a value a column can’t hold, rather than change it with a warning.
+    static let refusingChangedValues = "SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'STRICT_ALL_TABLES')"
+    /// Has the session keep an AUTO_INCREMENT column’s value 0, for a connection of its own that’s closed afterwards.
+    static let keepingZeroIdentityForGood = "SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_AUTO_VALUE_ON_ZERO')"
+
+    // MARK: Comments
+
+    /// Text as a `--` comment holds it: on one line, every line break (a name may hold one) made a space, so nothing in it
+    /// can end the comment and run as SQL.
+    static func commentText(_ text: String) -> String {
+        text.components(separatedBy: .newlines).joined(separator: " ")
+    }
+
     // MARK: Statements
 
     /// A delimiter for a statement written between `DELIMITER` lines: the first of `;;`, `$$`, `//`… that the
     /// statement’s text doesn’t hold anywhere.
     static func delimiter(for statement: String) -> String {
-        for candidate in [";;", "$$", "//", ";;;", "$$$", "///", "@@@@"] where !statement.contains(candidate) {
+        // Byte by byte, as a splitter looks for it: a mark after a semicolon doesn’t hide it.
+        let bytes = Array(statement.utf8)
+        for candidate in [";;", "$$", "//", ";;;", "$$$", "///", "@@@@"] where !bytes.contains(Array(candidate.utf8)) {
             return candidate
         }
         var candidate = "$$$$"
-        while statement.contains(candidate) { candidate += "$" }
+        while bytes.contains(Array(candidate.utf8)) { candidate += "$" }
         return candidate
     }
 
     /// A statement as a script holds it: with `;` after it, or between `DELIMITER` lines when its text holds a `;` (a
-    /// routine’s, trigger’s or event’s body), so a DELIMITER-aware splitter reads it whole.
+    /// routine’s, trigger’s or event’s body), so a DELIMITER-aware splitter reads it whole. What ends the text before its
+    /// delimiter is the first of these that PuggleDB’s own splitter reads back as that one statement: nothing, a line break
+    /// (after a comment at its end), or a comment holding a quote (after a string that ends only in the `sql_mode` the body
+    /// was made in, NO_BACKSLASH_ESCAPES, and is still open to a splitter that takes `\` as an escape).
     static func scriptStatement(_ statement: String, compound: Bool = false) -> String {
         let text = trimmedStatement(statement)
-        guard compound || text.contains(";") else { return text + ";\n" }
+        guard compound || MySQLQuoting.contains(";", in: text) else { return text + ";\n" }
         let delimiter = delimiter(for: text)
-        return "DELIMITER " + delimiter + "\n" + text + delimiter + "\nDELIMITER ;\n"
+        func script(_ ending: String) -> String { "DELIMITER " + delimiter + "\n" + text + ending + delimiter + "\nDELIMITER ;\n" }
+        for ending in ["", "\n", " /*'*/", " /*\"*/", " /*`*/"] {
+            let script = script(ending)
+            if let read = try? MySQLDialect(server: nil).batches(in: script), read.count == 1, isWhole(read[0].text, of: text + ending) { return script }
+        }
+        return script("")
+    }
+
+    /// Whether a statement read from a script is all of `text`, the comments and white space at its end aside (a splitter
+    /// leaves them out).
+    private static func isWhole(_ read: String, of text: String) -> Bool {
+        guard text.utf8.starts(with: read.utf8), !read.isEmpty else { return false }
+        return MySQLTransferTokens(String(decoding: text.utf8.dropFirst(read.utf8.count), as: UTF8.self)).significant.isEmpty
     }
 
     /// The statement without the white space and semicolons around it.

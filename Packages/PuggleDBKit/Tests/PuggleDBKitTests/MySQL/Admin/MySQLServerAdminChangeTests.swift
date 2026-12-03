@@ -53,8 +53,9 @@ struct MySQLServerAdminChangeTests {
         let change = MySQLServerAdminChange(statements: ["CREATE USER `a`@`%` IDENTIFIED BY 'Secret1!'", "GRANT SELECT ON *.* TO `a`@`%`"], secrets: ["'Secret1!'"])
         #expect(change.script == "CREATE USER `a`@`%` IDENTIFIED BY 'Secret1!';\nGRANT SELECT ON *.* TO `a`@`%`;")
         #expect(change.redactedScript == "CREATE USER `a`@`%` IDENTIFIED BY '••••••••';\nGRANT SELECT ON *.* TO `a`@`%`;")
-        let combined = change.appending(MySQLServerAdminChange(statements: ["SET DEFAULT ROLE NONE TO `a`@`%`"], notes: ["n"], refusal: "no"))
+        let combined = change.appending(MySQLServerAdminChange(statements: ["SET DEFAULT ROLE NONE TO `a`@`%`"], notes: ["n"], warnings: ["w"], refusal: "no"))
         #expect(combined.statements.count == 3 && combined.notes == ["n"] && combined.refusal == "no" && combined.secrets == ["'Secret1!'"])
+        #expect(change.warnings.isEmpty && combined.warnings == ["w"] && combined.appending(combined).warnings == ["w"])
     }
 
     @Test("Applying runs each statement in order on one pooled connection with no database: catches account statements sent to the profile’s database")
@@ -64,6 +65,18 @@ struct MySQLServerAdminChangeTests {
         #expect(session.sentSQL == ["A", "B"])
         #expect(session.calls.allSatisfy { $0.database == "" && !$0.isDedicated })
         #expect(session.connections.count == 1)
+    }
+
+    @Test("A change that’s stopped sends nothing after the statement it stopped at, and isn’t reported as applied: catches the rest counted as made though nothing was sent")
+    func applyIsStopped() async {
+        let session = MySQLServerAdminTestSession { sql, _ in
+            // Stopped just as the answer arrives.
+            if sql == "B" { withUnsafeCurrentTask { $0?.cancel() } }
+            return MySQLServerAdminTest.ok
+        }
+        let applying = Task { try await MySQLServerAdminChange(statements: ["A", "B", "C"]).apply(session: session) }
+        await #expect(throws: CancellationError.self) { try await applying.value }
+        #expect(session.sentSQL == ["A", "B"])
     }
 
     @Test("Applying stops at the refused statement and says how many ran before it: catches a half-applied change reported as nothing applied")
@@ -101,6 +114,28 @@ struct MySQLServerAdminChangeTests {
         } catch {
             Issue.record("Unexpected error: \(error)")
         }
+    }
+
+    @Test("Only a missing privilege on the whole server is one for every change of its kind, not one on a database, table or role, nor one about the account, role or privilege a change names: catches Lock… on rdsadmin, or ALTER DATABASE on one database, taken for an account that can change none")
+    func serverPrivileges() {
+        func error(_ number: Int, _ message: String) -> MySQLServerAdminChangeError {
+            MySQLServerAdminChangeError(serverMessage: MySQLServerAdminTest.error(message, number: number, sqlState: "42000"), failedStatement: 0, statementCount: 1)
+        }
+        func denied(_ privileges: String) -> MySQLServerAdminChangeError {
+            error(1227, "Access denied; you need (at least one of) the \(privileges) privilege(s) for this operation")
+        }
+        for privileges in ["SUPER or SYSTEM_VARIABLES_ADMIN", "CREATE USER", "SUPER", "SYSTEM_VARIABLES_ADMIN and PERSIST_RO_VARIABLES_ADMIN"] {
+            #expect(denied(privileges).isServerPrivilegeError && denied(privileges).isPrivilegeError)
+        }
+        for privileges in ["SYSTEM_USER", "WITH ADMIN, ROLE_ADMIN, SUPER", "GRANT OPTION"] {
+            #expect(!denied(privileges).isServerPrivilegeError && denied(privileges).isPrivilegeError)
+        }
+        for (number, message) in [(1044, "Access denied for user 'app'@'%' to database 'crm'"), (1142, "INDEX command denied to user 'app'@'%' for table 'leads'"),
+                                  (1143, "UPDATE command denied to user 'app'@'%' for column 'name' in table 'leads'"),
+                                  (1370, "execute command denied to user 'app'@'%' for routine 'mysql.rds_set_configuration'"), (3530, "`ops`@`%` is not granted to `app`@`%`")] {
+            #expect(!error(number, message).isServerPrivilegeError && error(number, message).isPrivilegeError)
+        }
+        #expect(!error(1064, "You have an error in your SQL syntax").isServerPrivilegeError)
     }
 
     @Test("A change with a refusal, or on a read-only connection, sends nothing: catches SET GLOBAL sent to Aurora only to fail")

@@ -3,15 +3,18 @@ import AppKit
 import PuggleDBKit
 
 /// The Aurora workflow's steps once its connection is open in a MySQL window (see SelfTest+AuroraWorkflow.swift), through
-/// the Aurora stand-in: the explorer; the Aurora view with the writer and the reader; a console query; a table edit
-/// saved; Fail Over… from the view, after which the window reconnects to the new writer by itself and a console's open
-/// transaction says it was rolled back; a pause and its wake-ups (Test Connection, connecting, a console's first run);
-/// Set Up IAM Sign-In…; and a second connection to the reader endpoint (by the managed secret when the cluster has
-/// one), which refuses a write with the read-only sentence.
+/// the Aurora stand-in: the explorer; the Aurora view with the writer and the reader; a console query; AWS refusing the
+/// connection's keys, and Edit AWS Keys… to put them right; a table edit saved; Fail Over… from the view, after which the
+/// window reconnects to the new writer by itself and a console's open transaction says it was rolled back; a pause and its
+/// wake-ups (Test Connection, connecting, a console's first run);
+/// Set Up IAM Sign-In…; a second connection to the reader endpoint (by the managed secret when the cluster has one),
+/// which refuses a write with the read-only sentence; a MySQL connection to the writer endpoint, made an Amazon Aurora
+/// MySQL one from its cluster view; and a `mysql://` link pasted on Aurora's tile, which keeps Aurora's TLS and passes
+/// Test Connection.
 ///
 /// Wake-ups need the stand-in's serverless cluster (puggledb-test) with a short auto-pause and a wake-up of 4 seconds
-/// or more, and pooled connections that close soon (`-DBMySQLPoolIdleSeconds`): aurora-e2e.sh passes them. Objects are
-/// named `puggledb_t_…` and dropped.
+/// or more, and pooled connections that close soon (`-DBMySQLPoolIdleSeconds`), as README.md (Tests) runs them. Objects
+/// are named `puggledb_t_…` and dropped.
 extension SelfTest {
     static func checkAuroraWorkflowConnected(app: AppModel, controller: MySQLWindowController, connection: RelationalOpenConnection,
                                              cluster: AuroraCluster) async {
@@ -22,6 +25,7 @@ extension SelfTest {
         await checkAuroraExplorer(controller: controller, connection: connection)
         guard let model = await checkAuroraView(controller: controller, connection: connection, cluster: cluster, window: window) else { return }
         await checkAuroraConsoleQuery(workspace: workspace, connection: connection)
+        await checkAuroraRefusedKeys(app: app, controller: controller, connection: connection, model: model, window: window)
         let made = await checkAuroraTableEdit(workspace: workspace, connection: connection, cluster: cluster, table: table)
         await checkAuroraFailover(controller: controller, connection: connection, model: model, window: window)
         await checkAuroraIAMSetup(controller: controller, connection: connection, window: window, user: "puggledb_t_iam_" + stamp)
@@ -33,6 +37,109 @@ extension SelfTest {
         }
         await checkAuroraWakeUps(app: app, controller: controller, connection: connection, cluster: cluster, window: window)
         await checkAuroraReader(app: app, window: window, cluster: cluster, stamp: stamp)
+        await checkAuroraFromMySQLConnection(app: app, window: window, cluster: cluster)
+        await checkAuroraConnectionString(app: app, window: window, cluster: cluster)
+    }
+
+    // MARK: A MySQL connection whose server is Aurora
+
+    /// A MySQL connection (the MySQL tile's kind) to the cluster's writer endpoint, signing in with a password over TLS
+    /// verified against the stand-in's CA: its server says it's Aurora, so the window shows the badge and the topology,
+    /// but the cluster view says it's a MySQL connection, with no AWS keys to ask Amazon RDS with. Make It an Aurora
+    /// Connection… makes it an Amazon Aurora MySQL one (AWS settings in its host's region) and opens Aurora's editor at
+    /// the keys; once they're saved and the settings close, the view reads the cluster from Amazon RDS.
+    private static func checkAuroraFromMySQLConnection(app: AppModel, window: NSWindow, cluster: AuroraCluster) async {
+        guard let keys = DebugLaunchOptions.auroraTestKeys, let ca = DebugLaunchOptions.auroraTestCA,
+              let password = DebugLaunchOptions.rawArgument("DBMySQLPassword") else { return }
+        let profile = MySQLProfile(id: MySQLProfile.ID(UUID()), name: "Self-Test MySQL to Aurora", kind: .mySQL, host: cluster.endpoint,
+                                   authentication: .password(user: cluster.masterUsername), tlsMode: .verifyIdentity, certificateAuthorities: .custom(ca))
+        let saved = SavedConnection(mySQL: profile)
+        try? await app.library.save(saved, secrets: ConnectionSecrets(password: password))
+        guard let controller = app.connect(saved, from: window, inNewWindow: true) as? MySQLWindowController,
+              let connection = controller.workspace.connection(saved.id) else {
+            check("aurora workflow: a MySQL connection to the writer endpoint opens in a MySQL window", false)
+            await app.library.delete([saved.id])
+            return
+        }
+        let connected = await waitFor(90) { connection.session != nil }
+        _ = await waitFor(20) { controller.mySQL.auroraInstance(of: connection) != nil }
+        check("aurora workflow: a MySQL connection to the writer endpoint finds its server is Aurora, and shows the badge and the topology",
+              connected && connection.isAurora && connection.isSavedAsMySQL && controller.mySQL.auroraInstance(of: connection)?.isWriter == true,
+              connection.databasesError ?? "\(connection.state)")
+        controller.workspace.treeSelection = .connection(connection.id)
+        guard connected, let model = controller.openAuroraCluster() else {
+            check("aurora workflow: …and its cluster view opens", false)
+            controller.window?.close()
+            await app.library.delete([saved.id])
+            return
+        }
+        await model.readAWSAndWait()
+        check("aurora workflow: its cluster view says it’s a MySQL connection, with no AWS keys, and offers to make it an Aurora one",
+              model.isMySQLConnection && model.missingKeys == AuroraConnectionSettings.noKeysSentence(saved.name) && model.cluster == nil
+                  && model.actionUnavailableReason?.contains("is a MySQL connection") == true,
+              model.missingKeys ?? model.awsProblem ?? "no sentence")
+        model.makeAuroraConnection()
+        var shown: MySQLConnectionEditorState?
+        _ = await waitFor(10) {
+            if case .mySQLEditor(let editor)? = ConnectionManager.shownState?.page { shown = editor }
+            return shown?.tab == .cluster && shown?.draft.password == password
+        }
+        let switched = app.library[saved.id]?.mySQL
+        check("aurora workflow: Make It an Aurora Connection… makes it Amazon Aurora MySQL’s, with AWS settings in its host’s region, and opens Aurora’s editor at the AWS keys",
+              switched?.kind == .auroraMySQL && switched?.aws?.region == "us-east-1" && shown?.draft.isAurora == true && shown?.tab == .cluster,
+              "\(switched?.kind.rawValue ?? "gone") \(switched?.aws?.region ?? "no AWS"); editor: \(shown.map { "\($0.draft.profile.kind.rawValue) on \($0.tab.rawValue)" } ?? "none")")
+        var resaved: SavedConnection?
+        if let editor = shown {
+            editor.draft.accessKeyID = keys.accessKeyID
+            editor.draft.awsSecretAccessKey = keys.secretAccessKey
+            resaved = await editor.save()
+            editor.close()
+            ConnectionManager.shownState?.finishEditing(resaved, connect: false)
+        }
+        ConnectionManager.closeIfOpen()
+        _ = await waitFor { controller.window?.attachedSheet == nil }
+        let described = await waitFor(30) { model.cluster != nil }
+        check("aurora workflow: once its AWS keys are saved and its settings close, the cluster view reads the cluster from Amazon RDS",
+              resaved != nil && described && model.missingKeys == nil && model.cluster?.identifier == cluster.identifier && !model.isMySQLConnection,
+              model.missingKeys ?? model.awsProblem ?? (shown?.problem ?? "not read"))
+        controller.window?.close()
+        await app.library.delete([saved.id])
+    }
+
+    // MARK: A connection string
+
+    /// The old README's example, a `mysql://` link to the writer endpoint with `ssl-mode=VERIFY_IDENTITY`, pasted on
+    /// Aurora's tile: it keeps Aurora's TLS, Verify Identity against Amazon RDS's authorities (which, in a debug build
+    /// talking to the stand-in, trust its CA beside Amazon RDS's roots), and Test Connection reaches the writer with
+    /// nothing changed but the password.
+    private static func checkAuroraConnectionString(app: AppModel, window: NSWindow, cluster: AuroraCluster) async {
+        guard let password = DebugLaunchOptions.rawArgument("DBMySQLPassword") else { return }
+        ConnectionManager.show(app: app, over: window, startingWith: .newConnection)
+        _ = await waitFor { window.attachedSheet != nil }
+        let state = ConnectionManager.shownState
+        state?.choosePasteOrManual(.auroraMySQL)
+        state?.usesPastedString = true
+        state?.pastedString = "mysql://\(cluster.masterUsername)@\(cluster.endpoint)/pugshop?ssl-mode=VERIFY_IDENTITY"
+        state?.continueFromPaste(.auroraMySQL)
+        guard case .mySQLEditor(let editor)? = state?.page else {
+            check("aurora workflow: a mysql:// link pasted on Aurora’s tile opens the Aurora editor", false, state?.pasteProblem ?? "")
+            ConnectionManager.closeIfOpen()
+            return
+        }
+        let profile = editor.draft.profile
+        check("aurora workflow: a mysql:// link pasted on Aurora’s tile keeps Aurora’s TLS: Verify Identity against Amazon RDS’s authorities",
+              profile.kind == .auroraMySQL && profile.host == cluster.endpoint && profile.tlsMode == .verifyIdentity && profile.certificateAuthorities == .amazonRDS,
+              "\(profile.kind.rawValue) \(profile.host) \(profile.tlsMode.sslModeName) \(profile.certificateAuthorities.displayName)")
+        editor.draft.password = password
+        editor.test()
+        _ = await waitFor(90) { !editor.isTesting }
+        check("aurora workflow: …and Test Connection reaches the writer with nothing changed but the password",
+              editor.testFailure == nil && editor.testResult?.serverDescription.contains("Aurora") == true,
+              editor.testFailure ?? editor.testResult?.serverDescription ?? "still testing")
+        editor.showsTest = false
+        editor.close()
+        ConnectionManager.closeIfOpen()
+        _ = await waitFor { window.attachedSheet == nil }
     }
 
     // MARK: The explorer
@@ -102,6 +209,96 @@ extension SelfTest {
             check("aurora workflow: a console query runs on Aurora’s writer (over the console’s own connection: the console’s MySQL support isn’t in this build)",
                   console.connectionState == .ready && Int(count ?? "") ?? 0 > 0, "\(console.connectionState)")
         }
+    }
+
+    // MARK: Refused AWS keys
+
+    /// AWS refusing the connection's keys, through the stand-in's AWS endpoint, which checks every request as AWS does.
+    /// With a wrong secret access key saved, the cluster view says in AWS's sentence that the signature was refused; its
+    /// Edit AWS Keys… opens the connection's settings on the Cluster tab with that sentence, and once the right key is
+    /// saved there and the settings close, the view reads the cluster again. A failover started with an access key ID
+    /// AWS doesn't know is refused the same way: the bar over the view says so and has Edit AWS Keys…, and nothing fails
+    /// over. The right keys are saved again at the end.
+    private static func checkAuroraRefusedKeys(app: AppModel, controller: MySQLWindowController, connection: RelationalOpenConnection,
+                                               model: AuroraClusterModel, window: NSWindow) async {
+        guard let keys = DebugLaunchOptions.auroraTestKeys, let saved = app.library[connection.id], let profile = saved.mySQL,
+              let secrets = try? await app.library.secrets(for: connection.id), let target = model.failoverTargets.first?.id else {
+            check("aurora workflow: the connection has AWS keys and a reader, to see what happens when AWS refuses the keys", false)
+            return
+        }
+
+        // A wrong secret access key, saved: the cluster view.
+        var wrong = secrets
+        wrong.awsSecretAccessKey = "PuggleDBWrongSecretAccessKey000000000001"
+        try? await app.library.save(saved, secrets: wrong)
+        await model.readAWSAndWait()
+        let refusal = model.awsProblem ?? ""
+        check("aurora workflow: with a wrong secret access key, the cluster view says AWS refused the signature, and that the keys are why",
+              model.awsProblemIsKeys && model.missingKeys == nil && refusal.contains("the secret access key doesn’t belong to the access key ID"),
+              refusal.isEmpty ? "no refusal" : refusal)
+        let opened = await openAuroraKeys(of: connection, model: model, saying: refusal) { $0.awsSecretAccessKey == wrong.awsSecretAccessKey }
+        check("aurora workflow: …Edit AWS Keys… opens the connection’s settings on the Cluster tab, with what AWS said by the key fields",
+              opened?.tab == .cluster && opened?.awsKeyProblem == refusal && opened?.draft.accessKeyID == keys.accessKeyID,
+              "\(opened.map { "\($0.tab.rawValue), \($0.awsKeyProblem ?? "no sentence")" } ?? "no editor")")
+        let fixed = await saveAuroraKeys(in: opened, over: window) { $0.awsSecretAccessKey = keys.secretAccessKey }
+        let readAgain = await waitFor(30) { model.awsProblem == nil && !model.isReadingAWS && model.cluster != nil }
+        check("aurora workflow: …and once the right key is saved and the settings close, the view reads the cluster again", fixed && readAgain
+              && !model.awsProblemIsKeys, model.awsProblem ?? "not saved")
+
+        // An access key ID AWS doesn't know: a failover that's refused.
+        var unknown = saved
+        var changed = profile
+        changed.aws?.credentials = .accessKey(accessKeyID: "AKIAPUGGLEDBUNKNOWN1")
+        unknown.settings = .mySQL(changed)
+        try? await app.library.save(unknown, secrets: secrets)
+        let writer = model.instance?.serverID
+        await model.startFailover(to: target)
+        let note = model.actionNote ?? ""
+        check("aurora workflow: a failover with an access key ID AWS doesn’t know is refused, saying so, and nothing is under way",
+              model.action == nil && model.actionFailed && model.actionProblemIsKeys && note.contains("AWS doesn’t recognize the access key ID"),
+              note.isEmpty ? "no note" : note)
+        let reopened = await openAuroraKeys(of: connection, model: model, saying: note) { $0.accessKeyID == "AKIAPUGGLEDBUNKNOWN1" }
+        check("aurora workflow: …its Edit AWS Keys… opens the settings at the keys too", reopened?.tab == .cluster && reopened?.awsKeyProblem == note,
+              "\(reopened.map { "\($0.tab.rawValue), \($0.awsKeyProblem ?? "no sentence")" } ?? "no editor")")
+        let refixed = await saveAuroraKeys(in: reopened, over: window) { $0.accessKeyID = keys.accessKeyID }
+        model.dismissActionNote()
+        _ = await waitFor(30) { model.awsProblem == nil && !model.isReadingAWS }
+        await model.readSQL()
+        check("aurora workflow: …and with the right one saved again, the cluster is as it was: the same writer, nothing failed over",
+              refixed && model.actionNote == nil && model.awsProblem == nil && model.instance?.serverID == writer && model.instance?.isWriter == true
+                  && model.cluster?.writerInstanceID == writer && !controller.mySQL.follower.isFollowing(connection),
+              model.awsProblem ?? model.actionNote ?? "\(model.instance?.serverID ?? "unread"), was \(writer ?? "unread")")
+        // However it went, the next steps have the keys they began with.
+        let left = try? await app.library.secrets(for: connection.id)
+        if left != secrets || app.library[connection.id]?.mySQL?.aws != profile.aws { try? await app.library.save(saved, secrets: secrets) }
+    }
+
+    /// The view's Edit AWS Keys…, after AWS said `problem` about the keys: the connection's editor, once it shows that
+    /// sentence and has read the keys from the keychain (`isRead`); nil when it doesn't open.
+    private static func openAuroraKeys(of connection: RelationalOpenConnection, model: AuroraClusterModel, saying problem: String,
+                                       isRead: @escaping (MySQLConnectionDraft) -> Bool) async -> MySQLConnectionEditorState? {
+        model.editAWSKeys(problem: problem)
+        var shown: MySQLConnectionEditorState?
+        _ = await waitFor(10) {
+            if case .mySQLEditor(let editor)? = ConnectionManager.shownState?.page, editor.draft.profile.id == connection.id { shown = editor }
+            return shown.map { $0.awsKeyProblem == problem && isRead($0.draft) } ?? false
+        }
+        return shown
+    }
+
+    /// Changes the keys in the editor, saves it, and closes the settings; true once they're saved and the sheet is gone.
+    private static func saveAuroraKeys(in editor: MySQLConnectionEditorState?, over window: NSWindow,
+                                       change: (inout MySQLConnectionDraft) -> Void) async -> Bool {
+        var resaved: SavedConnection?
+        if let editor {
+            change(&editor.draft)
+            resaved = await editor.save()
+            editor.close()
+            ConnectionManager.shownState?.finishEditing(resaved, connect: false)
+        }
+        ConnectionManager.closeIfOpen()
+        let closed = await waitFor { window.attachedSheet == nil }
+        return resaved != nil && closed
     }
 
     // MARK: A table edit

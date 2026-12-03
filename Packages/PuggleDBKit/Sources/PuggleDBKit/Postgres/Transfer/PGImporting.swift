@@ -441,10 +441,7 @@ enum PGImportArrayText {
         switch value {
         case .null: return "NULL"
         case .array(let items): return text(items)
-        default:
-            let text = value.columnText ?? ""
-            let escaped = text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-            return "\"" + escaped + "\""
+        default: return PGArrayText.quoted(value.columnText ?? "")
         }
     }
 }

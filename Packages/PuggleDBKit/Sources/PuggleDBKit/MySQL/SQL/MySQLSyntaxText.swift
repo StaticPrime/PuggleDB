@@ -9,7 +9,7 @@ enum MySQLSyntaxText {
     /// backticks with any backtick doubled: `orders`, `` `Order Lines` ``, `` `order` ``, `` `2024` ``. Backticks quote
     /// names whatever the SQL mode.
     static func quoteIdentifier(_ name: String) -> String {
-        isPlainIdentifier(name) ? name : "`" + name.replacingOccurrences(of: "`", with: "``") + "`"
+        isPlainIdentifier(name) ? name : MySQLQuoting.name(name)
     }
 
     /// Whether `name` can be written without backticks.
@@ -40,25 +40,16 @@ enum MySQLSyntaxText {
     /// written `\\` and a NUL `\0`, so the server reads the text back exactly; with it on, a backslash is plain text and
     /// stays one.
     static func stringLiteral(_ text: String, backslashEscapes: Bool = true) -> String {
-        var result = "'"
-        result.unicodeScalars.reserveCapacity(text.unicodeScalars.count + 2)
-        for scalar in text.unicodeScalars {
-            switch scalar {
-            case "'": result += "''"
-            case "\\" where backslashEscapes: result += "\\\\"
-            case "\u{0}" where backslashEscapes: result += "\\0"
-            default: result.unicodeScalars.append(scalar)
-            }
-        }
-        return result + "'"
+        MySQLQuoting.string(text, backslashEscapes: backslashEscapes)
     }
 
-    /// A value written for MySQL with its type: numbers as they are (`42`, `12.50`, `18446744073709551615`), `1` or `0`
-    /// for booleans, `0x…` for binary (`X''` when empty), `b'…'` for bit strings, `CAST('…' AS JSON)` for JSON,
+    /// A value written for MySQL with its type: numbers as they are (`42`, `12.50`, `18446744073709551615`; one a FLOAT
+    /// doesn’t hold exactly as the FLOAT it is, `CAST(1.1 AS FLOAT)`, so it equals the column’s value), `1` or `0` for
+    /// booleans, `0x…` for binary (`X''` when empty), `b'…'` for bit strings, `CAST('…' AS JSON)` for JSON,
     /// `ST_GeomFromText('…', srid)` for spatial values (WKT, with an `SRID=n;` prefix when it has one, in the axis order
     /// `ST_AsText` writes), `NULL`, and anything else (dates, times, text, ENUM and SET labels) as a string literal,
     /// which MySQL converts to the column’s type.
-    static func typedLiteral(_ text: String?, type: RelationalColumnType, backslashEscapes: Bool = true) -> String {
+    static func typedLiteral(_ text: String?, type: RelationalColumnType, backslashEscapes: Bool = true, castsToFloat: Bool = true) -> String {
         guard let text else { return "NULL" }
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         func literal() -> String { stringLiteral(text, backslashEscapes: backslashEscapes) }
@@ -74,11 +65,14 @@ enum MySQLSyntaxText {
         case .decimal, .money:
             return isDecimal(trimmed) ? trimmed : literal()
         case .floatingPoint:
-            return isFloat(trimmed) ? trimmed : literal()
+            guard isFloat(trimmed) else { return literal() }
+            return MySQLQueryText.valueKind(type) == .float ? MySQLNumberText.floatLiteral(trimmed, castsToFloat: castsToFloat) : trimmed
         case .binary:
             if trimmed.hasPrefix("0x") || trimmed.hasPrefix("0X") {
                 let digits = trimmed.dropFirst(2)
-                if digits.allSatisfy(\.isHexDigit), digits.count.isMultiple(of: 2) { return digits.isEmpty ? "X''" : "0x" + digits.uppercased() }
+                if digits.unicodeScalars.allSatisfy(\.properties.isASCIIHexDigit), digits.count.isMultiple(of: 2) {
+                    return digits.isEmpty ? "X''" : "0x" + digits.uppercased()
+                }
             }
             return literal()
         case .bitString:
@@ -225,10 +219,16 @@ enum MySQLSyntaxText {
 
     /// The first thing in a WHERE or ORDER BY clause’s text that keeps it from being sent: an unclosed string, name or
     /// comment, an unbalanced parenthesis, a semicolon or a delimiter, a comment to the line’s end (which would hide
-    /// what PuggleDB adds after the filter), a client command, or a word that would start a statement of its own or
-    /// bring in another query.
+    /// what PuggleDB adds after the filter), a version comment (whose text runs or not by the server’s version), a client
+    /// command, or a word that would start a statement of its own or bring in another query. The text is read as it’s
+    /// typed, and exactly as the server reads it.
     static func clauseProblem(in text: String, mode: MySQLSyntaxMode) -> (message: String, range: NSRange)? {
-        let split = MySQLSplit(text, mode: mode, clientCommands: false)
+        let problems = clauseProblems(MySQLSplit(text, mode: mode, clientCommands: false)) + clauseProblems(MySQLSplit(text, mode: mode, reading: MySQLServerReading()))
+        return problems.min { $0.1.location < $1.1.location }.map { (message: $0.0, range: $0.1) }
+    }
+
+    /// What keeps a clause from being sent, as one way of reading it finds it.
+    private static func clauseProblems(_ split: MySQLSplit) -> [(String, NSRange)] {
         let source = split.source
         var problems: [(String, NSRange)] = []
         for token in source.tokens {
@@ -249,13 +249,15 @@ enum MySQLSyntaxText {
                 }
             }
             switch token.kind {
-            case .comment where !source.text(of: token).hasPrefix("/*"):
+            case .comment where !source.isBlockComment(token):
                 problems.append(("A comment to the end of the line would hide what PuggleDB adds after the filter: use /* … */ instead.", token.range))
             case .delimiter:
                 problems.append(("A delimiter would end the statement here.", token.range))
             case .directive:
                 problems.append(("“\(source.text(of: token))” is a client command, which a filter can’t hold.", token.range))
-            case .conditionalStart, .hintStart:
+            case .conditionalStart:
+                problems.append(("The server runs the text of a /*! … */ comment or skips it, by its version: write the condition itself.", token.range))
+            case .hintStart:
                 if !source.tokens.contains(where: { $0.kind == .commentEnd && $0.range.location > token.range.location }) {
                     problems.append(("This comment isn’t closed: it needs */ at its end.", NSRange(location: token.range.location, length: 2)))
                 }
@@ -273,7 +275,8 @@ enum MySQLSyntaxText {
                 if open.popLast() == nil { problems.append(("This parenthesis closes nothing.", token.range)) }
             } else if list.isMark(position, ";") {
                 problems.append(("A semicolon would end the statement here.", token.range))
-            } else if open.isEmpty, let word = list.word(position), foreignWords.contains(word), !list.isMark(position + 1, "("), !list.isMark(position - 1, ".") {
+            } else if open.isEmpty, let word = list.word(position), foreignWords.contains(word), !(list.isMark(position + 1, "(") && callsFunction(word)),
+                      !list.isMark(position - 1, ".") {
                 let what = source.text(of: token)
                 if ["union", "intersect", "except"].contains(word) {
                     problems.append(("“\(what)” would bring in another query here: the filter can only hold a condition or an order.", token.range))
@@ -287,6 +290,12 @@ enum MySQLSyntaxText {
         for position in open {
             if let token = list.token(position) { problems.append(("This parenthesis isn’t closed.", token.range)) }
         }
-        return problems.min { $0.1.location < $1.1.location }.map { (message: $0.0, range: $0.1) }
+        return problems
+    }
+
+    /// Whether a word right before `(` calls a function: one of MySQL’s (REPLACE, INSERT, TRUNCATE), or a stored one, which
+    /// no reserved word names (UNION, SELECT).
+    private static func callsFunction(_ word: String) -> Bool {
+        MySQLVocabulary.functionsByName[word] != nil || !MySQLVocabulary.reservedKeywords.contains(word)
     }
 }

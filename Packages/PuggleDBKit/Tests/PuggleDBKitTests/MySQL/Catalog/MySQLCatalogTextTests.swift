@@ -15,7 +15,7 @@ struct MySQLCatalogTextTests {
         #expect(Text.quote("order`s") == "`order``s`")
         #expect(Text.qualified(RelationalObjectRef(database: "shop", schema: "", name: "orders")) == "`shop`.`orders`")
         #expect(Text.qualified("", "orders") == "`orders`")
-        #expect(Text.account(user: "jane", host: "%") == "'jane'@'%'")
+        #expect(Text.account(user: "jane", host: "%") == "`jane`@`%`")
     }
 
     @Test("Catalog literals double quotes and write text with a backslash as hexadecimal: catches a name that reads differently under NO_BACKSLASH_ESCAPES")
@@ -112,6 +112,75 @@ struct MySQLCatalogTextTests {
         #expect(MySQLCreateStatement.scripted("CREATE PROCEDURE `p`() BEGIN SELECT 1; END") == "DELIMITER //\nCREATE PROCEDURE `p`() BEGIN SELECT 1; END//\nDELIMITER ;")
         #expect(MySQLCreateStatement.scripted("CREATE PROCEDURE `p`() BEGIN SELECT '//'; END") == "DELIMITER $$\nCREATE PROCEDURE `p`() BEGIN SELECT '//'; END$$\nDELIMITER ;")
         #expect(MySQLCreateStatement.scripted("CREATE PROCEDURE `p`() BEGIN SELECT 1; END -- done") == "DELIMITER //\nCREATE PROCEDURE `p`() BEGIN SELECT 1; END -- done\n//\nDELIMITER ;")
+    }
+
+    @Test("Definitions are read past names that hold quotes, marks, line breaks and SQL’s own words: catches a definition cut, or rebuilt with another name, at a crafted one")
+    func craftedNames() throws {
+        // A mark right after a name’s backtick joins it.
+        let procedure = MySQLCreateStatement(text: "CREATE DEFINER=`\u{301}view``\u{301} PROCEDURE `@`%` PROCEDURE `p`()\nBEGIN SELECT 1; END")
+        #expect(procedure.withoutDefiner == "CREATE PROCEDURE `p`()\nBEGIN SELECT 1; END")
+        #expect(procedure.ifNotExists(server: nil)?.hasSuffix(" PROCEDURE IF NOT EXISTS `p`()\nBEGIN SELECT 1; END") == true)
+        let view = MySQLCreateStatement(text: "CREATE ALGORITHM=MERGE DEFINER=`a`@`%` SQL SECURITY INVOKER VIEW `\u{301}v` (`a)`,`b``\u{301} AS `) AS select 1 AS `a)`,2 AS `x`")
+        #expect(view.viewQuery == "select 1 AS `a)`,2 AS `x`" && view.viewAlgorithm == "MERGE")
+        #expect(view.viewColumns.map { Array($0.unicodeScalars) } == ["a)", "b`\u{301} AS "].map { Array($0.unicodeScalars) })
+        // From a session with ANSI_QUOTES, whose names are in double quotes and whose header has no ALGORITHM.
+        let ansi = MySQLCreateStatement(text: "CREATE VIEW \"my view\" (\"a b\") AS select 'ALGORITHM=x' AS \"a b\"")
+        #expect(ansi.viewQuery == "select 'ALGORITHM=x' AS \"a b\"" && ansi.viewColumns == ["a b"] && ansi.viewAlgorithm == nil)
+
+        let table = MySQLCreateStatement(text: """
+            CREATE TABLE `t` (
+              `id` int NOT NULL,
+              `a
+            ) ENGINE=x, KEY ` int DEFAULT NULL COMMENT ') , KEY',
+              `\u{301}b` varchar(9) DEFAULT '\u{301}AUTO_INCREMENT=9',
+              KEY `k
+              x` (`id`),
+              CONSTRAINT `c` CHECK ((`\u{301}b` <> _utf8mb4' FOREIGN KEY '))
+            ) /*!50100 TABLESPACE `a``\u{301}b` */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AUTO_INCREMENT=5'
+            """)
+        var parts = try #require(table.tableParts)
+        #expect(parts.definitions.count == 5 && parts.definitions[1] == "`a\n) ENGINE=x, KEY ` int DEFAULT NULL COMMENT ') , KEY'")
+        #expect(MySQLCreateStatement.table(parts) == table.text)
+        #expect(table.autoIncrement == nil && table.tablespace.map { Array($0.unicodeScalars) } == Array("a`\u{301}b".unicodeScalars))
+        #expect(parts.definitions.filter(MySQLCreateStatement.isForeignKey).isEmpty)
+        parts.definitions.removeAll(where: MySQLCreateStatement.isSecondaryIndex)
+        #expect(MySQLCreateStatement.table(parts).contains("KEY ` int DEFAULT NULL") && !MySQLCreateStatement.table(parts).contains("`k\n"))
+    }
+
+    @Test("A body’s delimiter is one it doesn’t hold, after whatever comment or string ends the body, whatever marks join them: catches a delimiter swallowed by the body")
+    func craftedBodies() {
+        let comment = "CREATE PROCEDURE `p`() BEGIN SELECT 1; END #\u{301}"
+        #expect(MySQLCreateStatement.scripted(comment) == "DELIMITER //\n" + comment + "\n//\nDELIMITER ;")
+        let slashes = "CREATE PROCEDURE `p`() BEGIN SELECT '//\u{301}', '$$', ';;', '@@', '///'; END"
+        #expect(MySQLCreateStatement.scripted(slashes) == "DELIMITER ////\n" + slashes + "////\nDELIMITER ;")
+        // A string that ends only where the routine’s own NO_BACKSLASH_ESCAPES ends it is open to whoever splits the script.
+        let plain = "CREATE PROCEDURE `p`() BEGIN SELECT 'C:\\'; END"
+        let script = MySQLCreateStatement.scripted(plain)
+        #expect(script.hasPrefix("DELIMITER //\n" + plain) && script.hasSuffix("//\nDELIMITER ;"))
+        #expect(MySQLSplit(script + "\nSELECT 2;").statements.count == 2)
+        // Unicode takes U+037E for a semicolon, and MySQL doesn’t: it’s a letter of the last name.
+        #expect(MySQLCreateStatement.withoutSemicolon("SELECT a\u{37E}").unicodeScalars.last == "\u{37E}")
+    }
+
+    @Test("Defaults, labels and prefix parts are read past quotes a mark joins: catches ON UPDATE found inside a default, or a literal put in parentheses")
+    func craftedLiterals() {
+        let value = "'" + "''" + "\u{301} ON UPDATE x'"
+        #expect(MySQLDDLStatements.splitOnUpdate(value) == (value, nil))
+        #expect(MySQLDDLStatements.defaultClause(value) == "DEFAULT " + value)
+        #expect(MySQLDDLStatements.splitOnUpdate("'\u{301}' ON UPDATE CURRENT_TIMESTAMP") == ("'\u{301}'", "CURRENT_TIMESTAMP"))
+        #expect(MySQLDDLStatements.isLiteral("'\u{301}a'") && !MySQLDDLStatements.isLiteral("'a' or '\u{301}b'") && !MySQLDDLStatements.isLiteral("'a\\'"))
+        #expect(MySQLDDLStatements.isPrefixPart("`\u{301}a``b`(5)") && !MySQLDDLStatements.isPrefixPart("`a`) , (`b`(5)"))
+        #expect(MySQLCatalogTypeNames.labels(in: "enum('a','\u{301}b,c','it''\u{301}s')").map { Array($0.unicodeScalars) }
+                == ["a", "\u{301}b,c", "it'\u{301}s"].map { Array($0.unicodeScalars) })
+        #expect(MySQLCatalogReader.createOptions("COMPRESSION=\"" + "\u{301}zlib x\" partitioned").map(\.0) == ["COMPRESSION", "PARTITIONED"])
+        #expect(MySQLExplorerNodes.escape("a/\u{301}b.c%:").unicodeScalars.map(\.value) == "a%2F\u{301}b%2Ec%25%3A".unicodeScalars.map(\.value))
+    }
+
+    @Test("A password’s hash is left out of an account’s statement whatever the account is called: catches a hash kept in a script")
+    func craftedAccounts() {
+        let statement = "CREATE USER `x IDENTIFIED WITH 'mysql_native_password' AS 'y'`@`%` IDENTIFIED WITH 'caching_sha2_password' AS '$A$005$secret' REQUIRE NONE"
+        #expect(MySQLScriptingAccounts.withoutPasswordHash(statement)
+                == "CREATE USER `x IDENTIFIED WITH 'mysql_native_password' AS 'y'`@`%` IDENTIFIED WITH 'caching_sha2_password' BY '<password, text,>' REQUIRE NONE")
     }
 
     @Test("SHOW CREATE replies give their statement and settings, and a hidden definition throws a sentence: catches a NULL definition read as an empty procedure")

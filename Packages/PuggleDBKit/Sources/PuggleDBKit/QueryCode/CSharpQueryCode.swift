@@ -198,7 +198,7 @@ enum CSharpQueryCode {
     static func string(_ text: String) -> String {
         let scalars = text.unicodeScalars
         if scalars.contains("\\"), !scalars.contains(where: QueryCodeText.needsEscape) {
-            return "@\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            return "@\"" + ScalarText.doubling("\"", in: text) + "\""
         }
         var result = "\""
         for scalar in scalars {

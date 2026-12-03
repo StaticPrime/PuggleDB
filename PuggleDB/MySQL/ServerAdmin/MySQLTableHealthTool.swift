@@ -30,9 +30,9 @@ final class MySQLTableHealthModel: MySQLServerTool, RelationalDatabaseTabModel {
     private(set) var indexProblem: String?
     private(set) var withoutKey: [MySQLTableWithoutPrimaryKey] = []
     private(set) var autoIncrement: [MySQLAutoIncrementUsage] = []
+    /// The panes read so far.
     private(set) var loaded: Set<Pane> = []
-    private(set) var isLoading = false
-    private(set) var problem: String?
+    let reading = MySQLServerReading()
     var notice: (text: String, isError: Bool)?
     var selectedTables: Set<MySQLTableSize.ID> = []
     var selectedIndex: String?
@@ -55,45 +55,54 @@ final class MySQLTableHealthModel: MySQLServerTool, RelationalDatabaseTabModel {
         Task { await load() }
     }
 
+    var isLoading: Bool { reading.isReading }
+    var problem: String? { reading.problem }
+
+    /// The pane in front waits for an answer: it's being read, or hasn't been read yet and nothing went wrong.
+    var isPending: Bool { isLoading || (!loaded.contains(pane) && problem == nil) }
+
+    /// What a pane shows, as read.
+    private enum Contents {
+        case sizes([MySQLTableSize])
+        /// The problem is why they couldn't be read (the sys schema is missing, say).
+        case indexes(unused: [MySQLUnusedIndex], redundant: [MySQLRedundantIndex], problem: String?)
+        case keys([MySQLTableWithoutPrimaryKey])
+        case autoIncrement([MySQLAutoIncrementUsage])
+    }
+
+    private func contents(of pane: Pane, session: any MySQLSession) async throws -> Contents {
+        switch pane {
+        case .sizes:
+            return .sizes(try await MySQLSchemaHealth.tableSizes(in: database, fresh: fresh, session: session))
+        case .indexes:
+            do {
+                let unused = try await MySQLSchemaHealth.unusedIndexes(in: database, session: session)
+                return .indexes(unused: unused, redundant: try await MySQLSchemaHealth.redundantIndexes(in: database, session: session), problem: nil)
+            } catch let error as DatabaseError where !error.isConnectionFailure {
+                return .indexes(unused: [], redundant: [], problem: MySQLServerText.message(error))
+            }
+        case .keys:
+            return .keys(try await MySQLSchemaHealth.tablesWithoutPrimaryKey(in: database, session: session))
+        case .autoIncrement:
+            return .autoIncrement(try await MySQLSchemaHealth.autoIncrementUsage(in: database, fresh: fresh, session: session)
+                .sorted { $0.usedPercent > $1.usedPercent })
+        }
+    }
+
     /// Reads what the pane in front shows.
     func load() async {
-        guard let session else {
-            problem = mySQLServerNotConnected
-            return
-        }
-        isLoading = true
         let pane = pane
-        defer {
-            isLoading = false
-            loaded.insert(pane)
+        guard let read = await reading.read(on: connection, { try await contents(of: pane, session: $0) }) else { return }
+        switch read {
+        case .sizes(let sizes): self.sizes = sizes
+        case .indexes(let unused, let redundant, let problem):
+            self.unused = unused
+            self.redundant = redundant
+            indexProblem = problem
+        case .keys(let tables): withoutKey = tables
+        case .autoIncrement(let usage): autoIncrement = usage
         }
-        do {
-            switch pane {
-            case .sizes:
-                sizes = try await MySQLSchemaHealth.tableSizes(in: database, fresh: fresh, session: session)
-            case .indexes:
-                do {
-                    unused = try await MySQLSchemaHealth.unusedIndexes(in: database, session: session)
-                    redundant = try await MySQLSchemaHealth.redundantIndexes(in: database, session: session)
-                    indexProblem = nil
-                } catch let error as DatabaseError {
-                    if connection.noteFailure(error) { return }
-                    indexProblem = MySQLServerText.message(error)
-                    unused = []
-                    redundant = []
-                }
-            case .keys:
-                withoutKey = try await MySQLSchemaHealth.tablesWithoutPrimaryKey(in: database, session: session)
-            case .autoIncrement:
-                autoIncrement = try await MySQLSchemaHealth.autoIncrementUsage(in: database, fresh: fresh, session: session)
-                    .sorted { $0.usedPercent > $1.usedPercent }
-            }
-            problem = nil
-        } catch {
-            if error is CancellationError { return }
-            if connection.noteFailure(error) { return }
-            problem = MySQLServerText.message(error)
-        }
+        loaded.insert(pane)
     }
 
     /// The tables selected in Sizes, for maintenance.
@@ -156,13 +165,7 @@ struct MySQLTableHealthView: View {
     var body: some View {
         VStack(spacing: 0) {
             RelationalToolHeader(connection: MySQLServerConnectionDisplay(model.connection), database: model.database, tool: "Table Health") {
-                Picker("Show", selection: $model.pane) {
-                    ForEach(MySQLTableHealthModel.Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
-                .accessibilityLabel("Table Health pane")
+                MySQLServerPanePicker(label: "Table Health pane", selection: $model.pane)
             }
             Divider()
             RelationalToolFilterBar {
@@ -196,7 +199,7 @@ struct MySQLTableHealthView: View {
                 Divider()
             }
             if let problem = model.problem {
-                NoticeBar(text: problem) { model.refresh() }
+                MySQLServerRetryBar(text: problem) { model.refresh() }
                 Divider()
             }
             Group {
@@ -216,7 +219,7 @@ struct MySQLTableHealthView: View {
             }
         }
         .background(Theme.surface)
-        .task { if model.loaded.isEmpty { await model.load() } }
+        .task { if !model.loaded.contains(model.pane) { await model.load() } }
     }
 
     private var summary: String {
@@ -232,34 +235,34 @@ struct MySQLTableHealthView: View {
     }
 
     private func overlay(isEmpty: Bool, symbol: String, title: String, message: String) -> some View {
-        MySQLServerLoadOverlay(isLoading: !model.loaded.contains(model.pane), isEmpty: isEmpty, problem: model.problem, emptySymbol: symbol,
+        MySQLServerLoadOverlay(isLoading: model.isPending, isEmpty: isEmpty, problem: model.problem, emptySymbol: symbol,
                                emptyTitle: title, emptyMessage: message)
     }
 
     private var sizes: some View {
         Table(model.sizes, selection: $model.selectedTables) {
             TableColumn("Table") { size in Text(size.table).lineLimit(1) }
-                .width(min: 100, ideal: 180)
+                .width(min: 90, ideal: 110)
             TableColumn("Engine") { size in Text(size.engine ?? "").foregroundStyle(size.engine == "InnoDB" ? Theme.textSecondary : Theme.warning) }
-                .width(min: 50, ideal: 70)
+                .width(min: 50, ideal: 52, max: 85)
             TableColumn("Rows") { size in Text(size.estimatedRows.map { "~" + $0.formatted() } ?? "").monospacedDigit() }
-                .width(min: 50, ideal: 80)
+                .width(min: 45, ideal: 52, max: 95)
             TableColumn("Data") { size in Text(MySQLServerText.bytes(size.dataBytes)).monospacedDigit() }
-                .width(min: 50, ideal: 80)
+                .width(min: 50, ideal: 54, max: 90)
             TableColumn("Indexes") { size in Text(MySQLServerText.bytes(size.indexBytes)).monospacedDigit() }
-                .width(min: 50, ideal: 80)
+                .width(min: 50, ideal: 54, max: 90)
             TableColumn("Free") { size in
                 Text("\(MySQLServerText.bytes(size.freeBytes)) (\(MySQLServerText.percent(size.freePercent)))").monospacedDigit()
                     .foregroundStyle(size.freePercent >= 20 && size.freeBytes > 10_485_760 ? Theme.warning : Theme.textSecondary)
                     .help(size.freePercent >= 20 ? "Optimize reclaims this space" : "")
             }
-            .width(min: 70, ideal: 120)
+            .width(min: 60, ideal: 66, max: 130)
             TableColumn("Row Format") { size in Text(size.rowFormat ?? "").foregroundStyle(Theme.textSecondary) }
-                .width(min: 50, ideal: 80)
+                .width(min: 50, ideal: 54, max: 95)
             TableColumn("Next ID") { size in Text(size.autoIncrement.map { $0.formatted() } ?? "").monospacedDigit().foregroundStyle(Theme.textSecondary) }
-                .width(min: 50, ideal: 80)
+                .width(min: 45, ideal: 48, max: 95)
             TableColumn("Changed") { size in Text(MySQLServerText.when(size.updated)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
-                .width(min: 60, ideal: 110)
+                .width(min: 55, ideal: 58, max: 140)
         }
         .font(.db(12))
         .contextMenu(forSelectionType: MySQLTableSize.ID.self) { ids in
@@ -282,7 +285,7 @@ struct MySQLTableHealthView: View {
             List(selection: $model.selectedIndex) {
                 Section("Not used since the server started") {
                     if model.unused.isEmpty {
-                        Text(model.loaded.contains(.indexes) ? "None." : "Asking the server…").foregroundStyle(Theme.textTertiary)
+                        Text(model.loaded.contains(.indexes) ? "None." : model.isPending ? "Asking the server…" : "Not read.").foregroundStyle(Theme.textTertiary)
                     }
                     ForEach(model.unused) { index in
                         HStack(spacing: 8) {
@@ -296,7 +299,7 @@ struct MySQLTableHealthView: View {
                 }
                 Section("Covered by another index") {
                     if model.redundant.isEmpty {
-                        Text(model.loaded.contains(.indexes) ? "None." : "Asking the server…").foregroundStyle(Theme.textTertiary)
+                        Text(model.loaded.contains(.indexes) ? "None." : model.isPending ? "Asking the server…" : "Not read.").foregroundStyle(Theme.textTertiary)
                     }
                     ForEach(model.redundant) { index in
                         VStack(alignment: .leading, spacing: 2) {
@@ -320,16 +323,16 @@ struct MySQLTableHealthView: View {
     private var keys: some View {
         Table(model.withoutKey) {
             TableColumn("Table") { table in Text(table.table).lineLimit(1) }
-                .width(min: 100, ideal: 200)
+                .width(min: 90, ideal: 130)
             TableColumn("Engine") { table in Text(table.engine ?? "").foregroundStyle(Theme.textSecondary) }
-                .width(min: 50, ideal: 80)
+                .width(min: 50, ideal: 60, max: 100)
             TableColumn("Rows") { table in Text(table.estimatedRows.map { "~" + $0.formatted() } ?? "").monospacedDigit() }
-                .width(min: 50, ideal: 90)
+                .width(min: 50, ideal: 60, max: 110)
             TableColumn("Unique Key") { table in
                 Text(table.hasUniqueNotNullKey ? "A unique key on columns that can’t be empty stands in for one" : "None: InnoDB adds a hidden row ID")
                     .foregroundStyle(table.hasUniqueNotNullKey ? Theme.textSecondary : Theme.warning).lineLimit(1)
             }
-            .width(min: 160, ideal: 380)
+            .width(min: 140, ideal: 200)
         }
         .font(.db(12))
         .overlay { overlay(isEmpty: model.withoutKey.isEmpty, symbol: "key", title: "Every Table Has a Primary Key", message: "Nothing to fix here.") }
@@ -338,13 +341,13 @@ struct MySQLTableHealthView: View {
     private var autoIncrement: some View {
         Table(model.autoIncrement) {
             TableColumn("Table") { usage in Text(usage.table).lineLimit(1) }
-                .width(min: 100, ideal: 170)
+                .width(min: 80, ideal: 110)
             TableColumn("Column") { usage in Text(usage.column).font(.code(11.5)).lineLimit(1) }
-                .width(min: 60, ideal: 110)
+                .width(min: 55, ideal: 75, max: 190)
             TableColumn("Type") { usage in
                 Text(usage.dataType + (usage.isUnsigned ? " unsigned" : "")).font(.code(11)).foregroundStyle(Theme.textSecondary)
             }
-            .width(min: 60, ideal: 110)
+            .width(min: 55, ideal: 75, max: 140)
             TableColumn("Used") { usage in
                 HStack(spacing: 6) {
                     ProgressView(value: min(usage.usedPercent, 100), total: 100)
@@ -355,11 +358,11 @@ struct MySQLTableHealthView: View {
                 }
                 .accessibilityElement(children: .combine)
             }
-            .width(min: 100, ideal: 130)
+            .width(min: 100, ideal: 118, max: 140)
             TableColumn("Next Value") { usage in Text(usage.nextValue.formatted()).monospacedDigit() }
-                .width(min: 60, ideal: 110)
+                .width(min: 55, ideal: 68, max: 150)
             TableColumn("Left") { usage in Text(usage.remaining.formatted()).monospacedDigit().foregroundStyle(Theme.textSecondary) }
-                .width(min: 60, ideal: 140)
+                .width(min: 55, ideal: 75, max: 190)
         }
         .font(.db(12))
         .overlay {

@@ -54,7 +54,7 @@ enum SQLServerScriptLiterals {
     static func binary(_ text: String) -> String? {
         var digits = Substring(text)
         if digits.hasPrefix("0x") || digits.hasPrefix("0X") { digits = digits.dropFirst(2) }
-        guard digits.allSatisfy(\.isHexDigit) else { return nil }
+        guard digits.utf8.allSatisfy(SQLServerQueryText.isHexDigit) else { return nil }
         return "0x" + digits.uppercased()
     }
 
@@ -72,11 +72,14 @@ enum SQLServerScriptLiterals {
     // MARK: Templates
 
     /// A template parameter, `<name, type, default>`, which Specify Values fills in. Commas end its fields, so a type
-    /// that has one (`decimal(10, 2)`) is written by its name alone.
+    /// that has one (`decimal(10, 2)`) is written by its name alone, and a comma, a `>` or a line break of a name is a
+    /// space (a line break could start a `GO` line).
     static func templateParameter(_ name: String, type: String, defaultValue: String = "") -> String {
-        let cleanName = name.replacingOccurrences(of: ",", with: " ").replacingOccurrences(of: ">", with: " ")
+        func field(_ text: String) -> String {
+            ScalarText.rewriting(text) { $0 == "," || $0 == ">" || Character($0).isNewline ? " " : nil }
+        }
         let cleanType = type.contains(",") ? String(type.prefix { $0 != "(" }) : type
-        return "<\(cleanName), \(cleanType.replacingOccurrences(of: ">", with: " ")),\(defaultValue.isEmpty ? "" : " " + defaultValue)>"
+        return "<\(field(name)), \(field(cleanType)),\(defaultValue.isEmpty ? "" : " " + defaultValue)>"
     }
 
     // MARK: Reading numbers

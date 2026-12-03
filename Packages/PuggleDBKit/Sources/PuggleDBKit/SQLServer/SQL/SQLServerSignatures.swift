@@ -78,10 +78,8 @@ public enum SQLServerSignatures {
     /// The signature of a function or procedure by name (built-in, or one of the catalog’s routines, by its name or
     /// schema-qualified name), in any case; nil when none is known.
     public static func signature(named name: String, catalog: RelationalCompletionCatalog = RelationalCompletionCatalog()) -> SQLServerSignature? {
-        let parts = name.split(separator: ".", omittingEmptySubsequences: false).map { part -> String in
-            var text = String(part)
-            if text.hasPrefix("["), text.hasSuffix("]") { text = String(text.dropFirst().dropLast()).replacingOccurrences(of: "]]", with: "]") }
-            return text
+        let parts = name.unicodeScalars.split(separator: ".", omittingEmptySubsequences: false).map { part -> String in
+            part.first == "[" && part.last == "]" ? ScalarText.unquoted(String(part), open: "[", close: "]") : String(part)
         }
         guard let last = parts.last?.lowercased(), !last.isEmpty else { return nil }
         let schema = parts.count >= 2 ? parts[parts.count - 2].lowercased() : nil

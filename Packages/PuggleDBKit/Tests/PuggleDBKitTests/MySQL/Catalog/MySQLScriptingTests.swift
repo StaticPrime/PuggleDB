@@ -144,6 +144,36 @@ struct MySQLScriptingTests {
             == ["SET @total = NULL", "CALL `shop`.`p`(7, 'it''s', @total)", "SELECT @total AS `total`"])
     }
 
+    @Test("Template parameters and variables hold nothing of a name but letters, digits and spaces, each its own: catches a column’s name that ends the script’s statement")
+    func craftedTemplates() {
+        #expect(MySQLScriptingBuilder.templateParameter("a\n, int,>); DROP TABLE t; -- ", type: "int") == "<a   int     DROP TABLE t  -, int,>")
+        #expect(MySQLScriptingBuilder.templateParameter("it's #1 /* \\", type: "varchar(20)") == "<it s  1, varchar(20),>")
+        #expect(MySQLScriptingBuilder.templateParameter("Größe", type: "enum('a;''b')") == "<Größe, enum,>")
+        #expect(MySQLScriptingBuilder.templateParameter("2024", type: "decimal(10,2)") == "<value 2024, decimal,>" && MySQLScriptingBuilder.templateParameter("`", type: "") == "<value, ,>")
+        #expect(MySQLScriptingBuilder.templateParameters([("a'b", "int"), ("a`b", "int"), ("A b", "text")]) == ["<a b, int,>", "<a b 2, int,>", "<A b 3, text,>"])
+        for name in ["it's", "a\"b", "x`; DROP TABLE t", "a--b", "a/*b", "a#b", "a\\", "\u{D4E}'"] {
+            let template = MySQLScriptingBuilder.templateParameter(name, type: "enum('x')")
+            #expect(SQLServerTemplates.parameters(in: template).count == 1, "\(template)")
+            #expect(MySQLSplit("SELECT " + template).statements.count == 1)
+            #expect(!MySQLSplit(template).source.tokens.contains { $0.kind == .string || $0.kind == .quotedName || $0.kind == .comment }, "\(template)")
+        }
+        // A letter that joins the quote after it is one character with it.
+        #expect(MySQLScriptingBuilder.variableName("\u{D4E}' x").unicodeScalars.map(\.value) == "\u{D4E}__x".unicodeScalars.map(\.value))
+        #expect(MySQLScriptingBuilder.variableName("prénom$1-a") == "prénom$1_a")
+    }
+
+    @Test("An edit of a view keeps the column names it was given and the account it runs as: catches a column renamed, or a definer changed, by an edit")
+    func viewDraft() {
+        let ref = Self.ref("v")
+        let details = MySQLTableDetails(details: RelationalTableDetails(object: RelationalObject(ref: ref, kind: .view), columns: []),
+                                        view: MySQLViewInfo(definer: "o`b@x@10.0.%", query: "select 1 AS `1` WITH LOCAL CHECK OPTION"),
+                                        createStatement: "CREATE ALGORITHM=UNDEFINED DEFINER=`o``b@x`@`10.0.%` SQL SECURITY DEFINER VIEW `v` (`first one`) AS select 1 AS `1` WITH LOCAL CHECK OPTION")
+        let draft = MySQLViewDraft(details)
+        #expect(draft.columns == ["first one"] && draft.definer == "o`b@x@10.0.%" && draft.checkOption == "LOCAL")
+        #expect(draft.statement == "CREATE OR REPLACE ALGORITHM = UNDEFINED DEFINER = `o``b@x`@`10.0.%` SQL SECURITY DEFINER VIEW `shop`.`v` (`first one`) AS select 1 AS `1` WITH LOCAL CHECK OPTION")
+        #expect(MySQLViewDraft(view: ref, query: "SELECT 1").statement.hasPrefix("CREATE ALGORITHM = UNDEFINED DEFINER = CURRENT_USER "))
+    }
+
     // MARK: Generate Scripts
 
     /// A database with two tables in a foreign key cycle, a parent and child, a view on a view, a function a view uses,
@@ -227,6 +257,82 @@ struct MySQLScriptingTests {
         #expect(last.documents == 8 && last.expectedDocuments == 8)
     }
 
+    @Test("A routine made in the session’s own sql_mode is scripted with it all the same, once: catches a routine made again in another session’s mode")
+    func sessionModeRoutines() async throws {
+        let mode = Fake.mysql80.sqlMode
+        let session = Fake.session(rules: [
+            .init("SHOW CREATE PROCEDURE `shop`.`p`", Fake.showCreateRoutine("p", "CREATE DEFINER=`admin`@`%` PROCEDURE `p`() SELECT 1", sqlMode: mode)),
+            .init("SHOW CREATE FUNCTION `shop`.`f`", Fake.showCreateRoutine("f", kind: "Function", "CREATE DEFINER=`admin`@`%` FUNCTION `f`() RETURNS int RETURN 1", sqlMode: mode)),
+        ])
+        let script = try await Self.dialect.scriptObjects([.routine(Self.procedure("p")), .routine(Self.function("f"))], options: RelationalScriptOptions(),
+                                                          session: session) { _ in }
+        #expect(script == """
+            SET @puggledb_sql_mode = @@SESSION.sql_mode;
+            SET SESSION sql_mode = '\(mode)';
+            CREATE FUNCTION `f`() RETURNS int RETURN 1;
+
+            CREATE PROCEDURE `p`() SELECT 1;
+
+            SET SESSION sql_mode = @puggledb_sql_mode;
+
+            """)
+    }
+
+    @Test("Objects whose names are canonically equivalent are each scripted: catches one of two tables left out of a script")
+    func equivalentNames() async throws {
+        let names = ["\u{E9}", "e\u{301}"]
+        let session = Fake.session(rules: names.map { name in
+            .init("SHOW CREATE VIEW `shop`.`\(name)`", respond: { sql, _ in
+                // The scalars asked for, which the marker's comparison doesn't tell apart.
+                let asked = names.first { Array(sql.utf8).suffix($0.utf8.count + 1) == Array(($0 + "`").utf8)[...] } ?? name
+                return Fake.showCreateView(asked, "CREATE VIEW `\(asked)` AS select 1 AS `one`")
+            })
+        } + [.init("VIEW_TABLE_USAGE", Fake.empty())])
+        let targets = names.map { RelationalDefinitionTarget.object(Self.ref($0), .view) }
+        let script = try await Self.dialect.scriptObjects(targets + targets, options: RelationalScriptOptions(), session: session) { _ in }
+        #expect(Array(script.utf8) == Array(names.map { "CREATE VIEW `\($0)` AS select 1 AS `one`;\n" }.joined(separator: "\n").utf8), "\(script.debugDescription)")
+        #expect(try await MySQLScripting.order(targets + targets, session: session).targets.count == 2)
+    }
+
+    /// Three triggers on one table in the order they fire (c, a, b), another on it, and one on another table.
+    static func triggerSession() -> ScriptedRelationalSession {
+        func trigger(_ name: String, _ order: Int, table: String = "t", timing: String = "BEFORE") -> [String: String?] {
+            ["name": name, "table_name": table, "event": "INSERT", "timing": timing, "action_order": String(order), "sql_mode": "ANSI_QUOTES"]
+        }
+        let names = ["c", "a", "b", "late", "x"]
+        return Fake.session(rules: names.map { name in
+            .init("SHOW CREATE TRIGGER `shop`.`\(name)`", Fake.showCreateTrigger(name, "CREATE DEFINER=`o`@`%` TRIGGER `\(name)` BEFORE INSERT ON `t` FOR EACH ROW BEGIN SET @\"FOR EACH ROW\" = 1; END", sqlMode: "ANSI_QUOTES"))
+        } + [.init("FROM information_schema.TRIGGERS", Fake.table([trigger("c", 1), trigger("a", 2), trigger("b", 3), trigger("late", 1, timing: "AFTER"),
+                                                                  trigger("x", 1, table: "u")]))])
+    }
+
+    @Test("Generate Scripts makes triggers in the order they fire, whatever order they’re chosen in: catches triggers that fire by name after a script is run")
+    func triggerOrder() async throws {
+        let targets = ["x", "a", "late", "b", "c"].map { RelationalDefinitionTarget.trigger(Self.ref($0 == "x" ? "u" : "t"), $0) }
+        let script = try await Self.dialect.scriptObjects(targets, options: RelationalScriptOptions(), session: Self.triggerSession()) { _ in }
+        let made = script.components(separatedBy: "TRIGGER `").dropFirst().map { String($0.prefix { $0 != "`" }) }
+        #expect(made == ["c", "a", "b", "late", "x"])
+        #expect(try await MySQLScripting.order(targets, session: Self.triggerSession()).targets
+            == ["c", "a", "b", "late", "x"].map { .trigger(Self.ref($0 == "x" ? "u" : "t"), $0) })
+    }
+
+    @Test("DROP and CREATE of a trigger keeps its place among the ones that fire with it, and CREATE alone names none: catches a trigger made again that fires last")
+    func triggerPlace() async throws {
+        func script(_ name: String, _ kind: RelationalScriptKind = .dropAndCreate) async throws -> String {
+            try await Self.dialect.script(kind, for: .trigger(Self.ref("t"), name), options: RelationalScriptOptions(), session: Self.triggerSession())
+        }
+        func made(_ name: String, _ place: String) -> String {
+            "DROP TRIGGER IF EXISTS `\(name)`;\n\nDELIMITER //\nCREATE TRIGGER `\(name)` BEFORE INSERT ON `t` FOR EACH ROW\(place) BEGIN SET @\"FOR EACH ROW\" = 1; END//\nDELIMITER ;\n"
+        }
+        #expect(try await script("c") == made("c", " PRECEDES `a`"))
+        #expect(try await script("a") == made("a", " FOLLOWS `c`"))
+        #expect(try await script("b") == made("b", " FOLLOWS `a`"))
+        #expect(try await script("late") == made("late", ""))
+        #expect(!(try await script("a", .create)).contains("FOLLOWS"))
+        let unnamed = RelationalDefinitionTarget.other(kind: "trigger", database: "shop", schema: nil, name: "a", parent: nil)
+        #expect(try await Self.dialect.script(.dropAndCreate, for: unnamed, options: RelationalScriptOptions(), session: Self.triggerSession()) == made("a", " FOLLOWS `c`"))
+    }
+
     @Test("Tables whose foreign keys form a cycle are made with foreign key checks off, the session’s setting put back after: catches a CREATE TABLE refused for a table not made yet")
     func cycles() async throws {
         let session = Fake.session(rules: [
@@ -269,6 +375,90 @@ struct MySQLScriptingTests {
             SET FOREIGN_KEY_CHECKS = @puggledb_foreign_key_checks;
 
             SET SESSION sql_mode = @puggledb_sql_mode;
+
+            """)
+    }
+
+    @Test("Rows from a server with NO_BACKSLASH_ESCAPES are written for the mode the script sets, and so are definitions with backslashes or zero dates: catches a value that ends its string early and runs the rest")
+    func backslashes() async throws {
+        let server = MySQLServerInfo(versionString: "8.4.13", sqlMode: "STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES")
+        let session = Fake.session(server: server, rules: [
+            .init("SHOW CREATE TABLE `shop`.`kid`", Fake.showCreateTable("kid", "CREATE TABLE `kid` (\n  `id` int NOT NULL,\n  `note` varchar(20) DEFAULT 'C:\\\\x'\n)")),
+            .init("SHOW CREATE TABLE `shop`.`old`", Fake.showCreateTable("old", "CREATE TABLE `old` (\n  `made` datetime NOT NULL DEFAULT '0000-00-00 00:00:00'\n)")),
+            .init("SHOW CREATE VIEW `shop`.`v`", Fake.showCreateView("v", "CREATE VIEW `v` AS select 1 AS `one`")),
+            .init("JOIN information_schema.REFERENTIAL_CONSTRAINTS", Fake.empty()),
+            .init("FROM information_schema.COLUMNS", Fake.table([Fake.column("note", table: "kid", position: 1, type: "varchar(20)", collation: "utf8mb4_0900_ai_ci")])),
+            .init("SELECT `note` FROM `shop`.`kid`", Fake.rows(["note"], [["C:\\new\\' OR 1=1"], ["it's"]])),
+        ])
+        let dialect = MySQLDialect(server: server)
+        let rows = try await dialect.scriptObjects([.object(Self.ref("kid"), .table)], options: RelationalScriptOptions(data: .dataOnly), session: session) { _ in }
+        #expect(rows.contains("SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';") && rows.contains("('C:\\\\new\\\\'' OR 1=1'),\n('it''s');"))
+        let schema = try await dialect.scriptObjects([.object(Self.ref("kid"), .table), .object(Self.ref("v"), .view)], options: RelationalScriptOptions(), session: session) { _ in }
+        #expect(schema.hasPrefix("SET @puggledb_sql_mode = @@SESSION.sql_mode;\nSET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';\nCREATE TABLE `kid` ("))
+        let old = try await dialect.scriptObjects([.object(Self.ref("old"), .table)], options: RelationalScriptOptions(), session: session) { _ in }
+        #expect(old.contains("SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';\nCREATE TABLE `old` ("))
+        let plain = try await dialect.scriptObjects([.object(Self.ref("v"), .view)], options: RelationalScriptOptions(), session: session) { _ in }
+        #expect(plain == "CREATE VIEW `v` AS select 1 AS `one`;\n")
+    }
+
+    @Test("Definitions and rows are read in UTC with backtick names, on connections of the script’s own, and the script sets time_zone around TIMESTAMPs: catches a TIMESTAMP, or its default, moved by the difference between two sessions’ time zones")
+    func timeZones() async throws {
+        let session = Fake.session(rules: [
+            .init("SHOW CREATE TABLE `shop`.`log`", Fake.showCreateTable("log", "CREATE TABLE `log` (\n  `at` timestamp NOT NULL DEFAULT '2038-01-19 03:14:07',\n  `d` datetime DEFAULT '2038-01-19 03:14:07'\n)")),
+            .init("SHOW CREATE TABLE `shop`.`plain`", Fake.showCreateTable("plain", "CREATE TABLE `plain` (\n  ` timestamp` varchar(9) DEFAULT ' timestamp DEFAULT ',\n  `at` timestamp NULL DEFAULT CURRENT_TIMESTAMP\n)")),
+            .init("JOIN information_schema.REFERENTIAL_CONSTRAINTS", Fake.empty()),
+            .init("FROM information_schema.COLUMNS", Fake.table([Fake.column("at", table: "log", position: 1, type: "timestamp", nullable: false)])),
+            .init("SELECT `at` FROM `shop`.`log`", Fake.rows(["at"], [["2026-11-01 05:30:00"]])),
+        ])
+        let script = try await Self.dialect.scriptObjects([.object(Self.ref("log"), .table)], options: RelationalScriptOptions(data: .schemaAndData), session: session) { _ in }
+        #expect(script == """
+            SET @puggledb_foreign_key_checks = @@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS = 0;
+
+            SET @puggledb_time_zone = @@SESSION.time_zone;
+            SET SESSION time_zone = '+00:00';
+            CREATE TABLE `log` (
+              `at` timestamp NOT NULL DEFAULT '2038-01-19 03:14:07',
+              `d` datetime DEFAULT '2038-01-19 03:14:07'
+            );
+
+            SET @puggledb_sql_mode = @@SESSION.sql_mode;
+            SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
+
+            INSERT INTO `log` (`at`) VALUES
+            ('2026-11-01 05:30:00');
+
+            SET FOREIGN_KEY_CHECKS = @puggledb_foreign_key_checks;
+
+            SET SESSION time_zone = @puggledb_time_zone;
+
+            SET SESSION sql_mode = @puggledb_sql_mode;
+
+            """)
+        #expect(session.sentSQL.filter { $0 == MySQLScriptReading.setup }.count == 1)
+        #expect(MySQLStatementSafety.refusal(forStatement: MySQLScriptReading.setup) == nil)
+        let place = try #require(session.sentSQL.firstIndex(of: MySQLScriptReading.setup))
+        #expect(place < session.sentSQL.firstIndex { $0.hasPrefix("SHOW CREATE TABLE") } ?? -1)
+        let plain = try await Self.dialect.scriptObjects([.object(Self.ref("plain"), .table)], options: RelationalScriptOptions(), session: session) { _ in }
+        #expect(plain.hasPrefix("CREATE TABLE `plain` (") && !plain.contains("time_zone"))
+    }
+
+    @Test("An event is made in its own time zone, put back after: catches a schedule moved by the session the script is run in")
+    func eventTimeZones() async throws {
+        let session = Fake.session(rules: [
+            .init("SHOW CREATE EVENT `shop`.`e`", Fake.rows(["Event", "sql_mode", "time_zone", "Create Event", "character_set_client", "collation_connection", "Database Collation"],
+                                                        [["e", "ANSI", "America/New_York", "CREATE DEFINER=`a`@`%` EVENT `e` ON SCHEDULE EVERY 1 DAY STARTS '2030-01-01 00:00:00' DO DELETE FROM t",
+                                                          "utf8mb4", "utf8mb4_0900_ai_ci", "utf8mb4_0900_ai_ci"]])),
+        ])
+        let script = try await Self.dialect.scriptObjects([.other(kind: "event", database: "shop", schema: nil, name: "e", parent: nil)], options: RelationalScriptOptions(), session: session) { _ in }
+        #expect(script == """
+            SET @puggledb_sql_mode = @@SESSION.sql_mode;
+            SET SESSION sql_mode = 'ANSI';
+            SET @puggledb_time_zone = @@SESSION.time_zone;
+            SET SESSION time_zone = 'America/New_York';
+            CREATE EVENT `e` ON SCHEDULE EVERY 1 DAY STARTS '2030-01-01 00:00:00' DO DELETE FROM t;
+
+            SET SESSION sql_mode = @puggledb_sql_mode;
+            SET SESSION time_zone = @puggledb_time_zone;
 
             """)
     }

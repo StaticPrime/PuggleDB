@@ -99,7 +99,7 @@ struct SQLServerScriptModuleHeader: Sendable {
         enum Kind: Equatable {
             case word(String)
             case quoted(String)
-            case punctuation(Character)
+            case punctuation(Unicode.Scalar)
         }
 
         var kind: Kind
@@ -107,13 +107,14 @@ struct SQLServerScriptModuleHeader: Sendable {
     }
 
     /// Reads the header’s tokens, skipping white space and comments (`--` to the line’s end, and `/* */`, which nest in
-    /// T-SQL).
+    /// T-SQL). It reads scalar by scalar, as the server does: a mark joined to a bracket, a quote or a comment’s end is a
+    /// character of its own.
     private struct Reader {
-        let text: String
+        let text: String.UnicodeScalarView
         var index: String.Index
 
         init(text: String) {
-            self.text = text
+            self.text = text.unicodeScalars
             index = text.startIndex
         }
 
@@ -121,10 +122,10 @@ struct SQLServerScriptModuleHeader: Sendable {
             skipTrivia()
             guard index < text.endIndex else { return nil }
             let start = index
-            let character = text[index]
-            if character == "[" || character == "\"" {
-                let closing: Character = character == "[" ? "]" : "\""
-                var value = ""
+            let scalar = text[index]
+            if scalar == "[" || scalar == "\"" {
+                let closing: Unicode.Scalar = scalar == "[" ? "]" : "\""
+                var value = String.UnicodeScalarView()
                 index = text.index(after: index)
                 while index < text.endIndex {
                     let current = text[index]
@@ -136,21 +137,19 @@ struct SQLServerScriptModuleHeader: Sendable {
                             continue
                         }
                         index = after
-                        return Token(kind: .quoted(value), range: start..<index)
+                        return Token(kind: .quoted(String(value)), range: start..<index)
                     }
                     value.append(current)
                     index = text.index(after: index)
                 }
-                return Token(kind: .quoted(value), range: start..<index)
+                return Token(kind: .quoted(String(value)), range: start..<index)
             }
-            if character.isLetter || character == "_" || character == "@" || character == "#" {
-                while index < text.endIndex, text[index].isLetter || text[index].isNumber || "_@#$".contains(text[index]) {
-                    index = text.index(after: index)
-                }
+            if SQLServerModuleHeader.Scanner.isWordPart(scalar), scalar != "$", !("0"..."9").contains(scalar) {
+                while index < text.endIndex, SQLServerModuleHeader.Scanner.isWordPart(text[index]) { index = text.index(after: index) }
                 return Token(kind: .word(String(text[start..<index])), range: start..<index)
             }
             index = text.index(after: index)
-            return Token(kind: .punctuation(character), range: start..<index)
+            return Token(kind: .punctuation(scalar), range: start..<index)
         }
 
         /// A name of one to four parts separated by dots, any part possibly empty (`db..name`), and its span.
@@ -192,20 +191,19 @@ struct SQLServerScriptModuleHeader: Sendable {
 
         private mutating func skipTrivia() {
             while index < text.endIndex {
-                let character = text[index]
-                if character.isWhitespace {
+                if text[index].properties.isWhitespace {
                     index = text.index(after: index)
-                } else if text[index...].hasPrefix("--") {
-                    while index < text.endIndex, !text[index].isNewline {
+                } else if isAt("--") {
+                    while index < text.endIndex, text[index] != "\n", text[index] != "\r" {
                         index = text.index(after: index)
                     }
-                } else if text[index...].hasPrefix("/*") {
+                } else if isAt("/*") {
                     var depth = 0
                     while index < text.endIndex {
-                        if text[index...].hasPrefix("/*") {
+                        if isAt("/*") {
                             depth += 1
                             index = text.index(index, offsetBy: 2)
-                        } else if text[index...].hasPrefix("*/") {
+                        } else if isAt("*/") {
                             depth -= 1
                             index = text.index(index, offsetBy: 2)
                             if depth == 0 { break }
@@ -217,6 +215,11 @@ struct SQLServerScriptModuleHeader: Sendable {
                     return
                 }
             }
+        }
+
+        /// Whether the text goes on with `mark`.
+        private func isAt(_ mark: String) -> Bool {
+            text[index...].starts(with: mark.unicodeScalars)
         }
     }
 }

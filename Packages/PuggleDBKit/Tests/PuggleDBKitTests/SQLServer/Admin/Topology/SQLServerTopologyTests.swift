@@ -85,4 +85,15 @@ struct SQLServerTopologyTests {
         #expect(SQLServerTopology.linkedServersUnavailableReason(server: ServerAdminTest.azure) != nil)
         #expect(SQLServerTopology.alwaysOnUnavailableReason(server: ServerAdminTest.azure) != nil)
     }
+
+    @Test("A linked server’s test whose task is cancelled finds nothing out: catches a test cut short reported as reaching the server")
+    func cancelledLinkedServerTest() async {
+        let session = ServerAdminSession { _, _ in
+            // Cancelled just as the answer arrives.
+            withUnsafeCurrentTask { $0?.cancel() }
+            return []
+        }
+        let test = Task { try await SQLServerTopology.testLinkedServer(named: "REPORTS", session: session) }
+        await #expect(throws: CancellationError.self) { _ = try await test.value }
+    }
 }

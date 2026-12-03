@@ -103,8 +103,10 @@ public struct PostgresDialect: RelationalSyntax, RelationalQueryWriting, Relatio
     /// numbered after the statement’s own `$n`, and the values in that order (positional ones without a name).
     public func prepare(_ sql: String, values: [String: String?]) -> (sql: String, parameters: [RelationalParameter]) {
         var identifiers: [String: String] = [:]
-        for (key, value) in values where key.hasPrefix(":\"") && key.hasSuffix("\"") && key.count > 3 {
-            if let value, !value.isEmpty { identifiers[String(key.dropFirst(2).dropLast())] = value }
+        for (key, value) in values {
+            let scalars = key.unicodeScalars
+            guard scalars.starts(with: ":\"".unicodeScalars), scalars.last == "\"", scalars.count > 3 else { continue }
+            if let value, !value.isEmpty { identifiers[String(scalars.dropFirst(2).dropLast())] = value }
         }
         let named = PostgresSQL.substitutingIdentifierParameters(sql, values: identifiers)
         let numbered = PostgresSQL.numberingNamedParameters(named)

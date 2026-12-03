@@ -2,10 +2,9 @@ import Foundation
 import Testing
 @testable import PuggleDBKit
 
-/// Plans from the live servers (8.0, and 8.4 when it’s running), each test in a scratch database of its own: every
-/// form EXPLAIN gives read without losing a step or a table, actual plans that change nothing, and the session put back
-/// as it was.
-@Suite("Live: MySQL plans", .enabled(if: MySQLLive.isAvailable), .timeLimit(.minutes(5)))
+/// Plans from every live server the run started, each test in a scratch database of its own: every form EXPLAIN gives
+/// read without losing a step or a table, actual plans that change nothing, and the session put back as it was.
+@Suite("Live: MySQL plans", .enabled(if: MySQLLive.isAvailable), .inTurns, .timeLimit(.minutes(5)))
 struct LiveMySQLPlanTests {
     static let schema = [
         "CREATE TABLE customers (id INT NOT NULL PRIMARY KEY, name VARCHAR(40) NOT NULL, KEY idx_name (name))",
@@ -31,9 +30,8 @@ struct LiveMySQLPlanTests {
         "SELECT 1",
     ]
 
-    static var servers: [MySQLLive.Server] {
-        MySQLLive.Server.allCases.filter(MySQLLive.isAvailable)
-    }
+    /// The servers to run on: every one the run started.
+    static var servers: [MySQLLive.Server] { MySQLLive.servers }
 
     /// Runs the schema in a scratch database, then `body` with a connection of its own and the dialect.
     static func withPlans(_ suite: String, on server: MySQLLive.Server,
@@ -66,10 +64,13 @@ struct LiveMySQLPlanTests {
         return names
     }
 
-    @Test("Estimated plans of every shape read without losing a table (8.0’s version-1 JSON) or a step (8.4’s version-2 JSON): catches a server’s plan read with parts missing")
+    @Test("Estimated plans of every shape read without losing a table (8.0’s version-1 JSON) or a step (version-2 JSON, as 8.4 writes it and as 9.x nests it): catches a server’s plan read with parts missing")
     func estimated() async throws {
         for server in Self.servers {
             try await Self.withPlans("plan_estimated", on: server) { _, _, connection, dialect in
+                // 8.3 and 8.4 start sessions on version 1 of the JSON, 9.x on version 2.
+                let version = dialect.server?.supportsJSONExplainV2 == true
+                    ? try await connection.query("SELECT @@SESSION.explain_json_format_version").rows.first?.first ?? nil : nil
                 for sql in Self.shapes {
                     let explanation = try await MySQLExplain.explain(sql, analyze: false, dialect: dialect, on: connection)
                     let plan = explanation.plan
@@ -84,9 +85,9 @@ struct LiveMySQLPlanTests {
                     #expect(plan.nodes.allSatisfy { !$0.operation.isEmpty && !$0.symbol.isEmpty }, "\(server): \(sql)")
                     #expect(plan.nodes.allSatisfy { MySQLExplain.description(ofSymbol: $0.symbol) != nil }, "\(server): \(sql)\n\(plan.nodes.map(\.symbol))")
                 }
-                // The session’s JSON version is put back after a version-2 plan.
+                // The session’s JSON version is put back as it was after a version-2 plan.
                 if dialect.server?.supportsJSONExplainV2 == true {
-                    #expect(try await connection.query("SELECT @@SESSION.explain_json_format_version, @puggledb_explain_format").rows.first == ["1", nil])
+                    #expect(try await connection.query("SELECT @@SESSION.explain_json_format_version, @puggledb_explain_format").rows.first == [version, nil])
                 }
             }
         }

@@ -130,11 +130,7 @@ struct TSQLSource: Sendable {
         case .word:
             return text(of: token)
         case .bracketed, .quoted:
-            let close: Character = token.kind == .bracketed ? "]" : "\""
-            var text = self.text(of: token)
-            text.removeFirst()
-            if !token.isUnterminated, text.last == close { text.removeLast() }
-            return text.replacingOccurrences(of: String(repeating: close, count: 2), with: String(close))
+            return contents(of: token, opening: 1, close: token.kind == .bracketed ? "]" : "\"")
         default:
             return nil
         }
@@ -143,11 +139,15 @@ struct TSQLSource: Sendable {
     /// The value of a string token: without its quotes (and `N`), a doubled quote made one; nil for any other token.
     func stringValue(_ token: TSQLToken) -> String? {
         guard token.kind == .string || token.kind == .nationalString else { return nil }
-        var text = self.text(of: token)
-        if token.kind == .nationalString { text.removeFirst() }
-        text.removeFirst()
-        if !token.isUnterminated, text.last == "'" { text.removeLast() }
-        return text.replacingOccurrences(of: "''", with: "'")
+        return contents(of: token, opening: token.kind == .nationalString ? 2 : 1, close: "'")
+    }
+
+    /// What a token’s text stands for: without its first `opening` scalars and, when it’s closed, its last one, each
+    /// doubled `close` made one. Scalar by scalar, as the server reads it: a combining mark would join the first or the
+    /// last scalar to the character beside it, and hide a doubled one.
+    private func contents(of token: TSQLToken, opening: Int, close: Unicode.Scalar) -> String {
+        let written = text(of: token).unicodeScalars.dropFirst(opening)
+        return ScalarText.undoubling(close, in: String(token.isUnterminated ? written : written.dropLast()))
     }
 
     /// ASCII letters in lower case, as T-SQL compares keywords.

@@ -4,16 +4,19 @@ import Foundation
 ///
 /// Names go in backticks only when MySQL needs them. A value is a string literal, which MySQL converts to the column’s
 /// type, except that a number stays bare for a numeric column, `1` or `0` for a boolean, `0x…` for a binary column and
-/// `b'…'` for a BIT one; a JSON column compares with `CAST('…' AS JSON)`, so `{"a": 1}` equals `{"a":1}`. String literals
-/// double their quotes, and their backslashes unless the session has `NO_BACKSLASH_ESCAPES`.
+/// `b'…'` for a BIT one; a FLOAT column compares a number it shows but doesn’t hold exactly as a FLOAT
+/// (`CAST(1.1 AS FLOAT)`), since no FLOAT equals the number 1.1; a JSON column compares with `CAST('…' AS JSON)`, so
+/// `{"a": 1}` equals `{"a":1}`, and a VECTOR column (MySQL 9) with `STRING_TO_VECTOR('[…]')`, since it takes no text.
+/// String literals double their quotes, and their backslashes unless the session has `NO_BACKSLASH_ESCAPES`.
 ///
 /// Contains, starts with and ends with are LIKE with `%` around the value; a value holding `%`, `_` or `!` escapes them
 /// with `!` and says so (`LIKE '%50!%%' ESCAPE '!'`), which reads the same in every `sql_mode`, and so does a value with a
 /// backslash, which LIKE then reads as itself. Text operators read a BIT
-/// column as its binary digits and a binary one as `0x…`, as PuggleDB shows them; MySQL reads numbers and dates as text by
-/// itself. Regular expressions are `REGEXP` (as the column’s collation compares, usually ignoring case) and
-/// `REGEXP_LIKE(…, 'i')`; JSON contains is `JSON_CONTAINS(…)` and has key `JSON_CONTAINS_PATH(…, 'one', '$.key')`. IS TRUE
-/// and IS FALSE are MySQL’s own. Groups go in parentheses (so reading the text back finds the same groups), a none group
+/// column as its binary digits and a binary one as `0x…`, as PuggleDB shows them, and a vector through
+/// `VECTOR_TO_STRING` (which writes each number as `2.50000e+00`); MySQL reads numbers and dates as text by itself (a
+/// FLOAT with 6 significant digits). Regular expressions are `REGEXP` (as the column’s collation compares, usually
+/// ignoring case) and `REGEXP_LIKE(…, 'i')`; JSON contains is `JSON_CONTAINS(…)` and has key
+/// `JSON_CONTAINS_PATH(…, 'one', '$.key')`. IS TRUE and IS FALSE are MySQL’s own. Groups go in parentheses (so reading the text back finds the same groups), a none group
 /// as `NOT (… OR …)`, a custom row as written (in parentheses when it holds an AND or OR of its own). MySQL has no NULLS
 /// FIRST or LAST, so a sort that wants NULLs where MySQL doesn’t put them (first going up, last going down) sorts by
 /// `column IS NULL` first.
@@ -22,6 +25,8 @@ struct MySQLConditionWriter {
     var types: [String: RelationalColumnType]
     /// How the session reads quotes and backslashes.
     var mode = MySQLBuilderTokens.Mode()
+    /// Whether the server has `CAST(… AS FLOAT)` (`MySQLDialect.comparesExactly`).
+    var castsToFloat = true
     /// For comparing rows rather than sending them: no types, a literal written as an expression written as the literal,
     /// and a custom row written as what its SQL reads back as, so two rows that say the same thing write the same text.
     var isCanonical = false
@@ -32,7 +37,7 @@ struct MySQLConditionWriter {
     }
 
     /// The character contains, starts with and ends with escape `%` and `_` with.
-    static let likeEscape: Character = "!"
+    static let likeEscape: Unicode.Scalar = "!"
 
     // MARK: Clauses
 
@@ -132,7 +137,7 @@ struct MySQLConditionWriter {
             let escaped = Self.escapedForLike(values[0])
             let pattern = literal(before + escaped + after)
             // With its own ESCAPE character, LIKE reads a backslash as itself whatever the mode.
-            let needsEscape = escaped != values[0] || values[0].contains("\\")
+            let needsEscape = escaped != values[0] || MySQLQuoting.contains("\\", in: values[0])
             let escape = needsEscape ? " ESCAPE '" + String(Self.likeEscape) + "'" : ""
             return textColumn(column, type) + " LIKE " + pattern + escape
         case .matchesRegex:
@@ -157,14 +162,16 @@ struct MySQLConditionWriter {
     }
 
     /// A value: an expression as written (in parentheses when it holds an AND or OR of its own), or a literal: bare for a
-    /// number in a numeric column, `1` or `0` for a boolean, `0x…` in a binary column, `b'…'` in a BIT one,
-    /// `CAST('…' AS JSON)` in a JSON one, otherwise a string literal.
+    /// number in a numeric column (cast for a FLOAT that shows it), `1` or `0` for a boolean, `0x…` in a binary column,
+    /// `b'…'` in a BIT one, `CAST('…' AS JSON)` in a JSON one, otherwise a string literal.
     private func value(_ text: String, _ condition: RelationalCondition, _ type: RelationalColumnType?) -> String {
         if condition.valuesAreExpressions { return expression(text) }
         guard let type else { return literal(text) }
         switch MySQLQueryText.valueKind(type) {
-        case .signedInteger, .unsignedInteger, .decimal, .float, .double:
+        case .signedInteger, .unsignedInteger, .decimal, .fixedFloat, .double:
             return MySQLQueryText.isNumber(text) ? text : literal(text)
+        case .float:
+            return MySQLQueryText.isNumber(text) ? MySQLNumberText.floatOperand(text, castsToFloat: castsToFloat) : literal(text)
         case .boolean:
             return MySQLQueryText.booleanLiteral(text) ?? (MySQLQueryText.isNumber(text) ? text : literal(text))
         case .binary:
@@ -174,6 +181,8 @@ struct MySQLConditionWriter {
             return MySQLQueryText.isInteger(text) ? text : literal(text)
         case .json:
             return "CAST(" + literal(text) + " AS JSON)"
+        case .vector:
+            return "STRING_TO_VECTOR(" + literal(text) + ")"
         default:
             return literal(text)
         }
@@ -201,12 +210,14 @@ struct MySQLConditionWriter {
     }
 
     /// A column LIKE and REGEXP can read as PuggleDB shows it: as it is (MySQL reads numbers, dates and JSON as text by
-    /// itself), a BIT column as its binary digits, a binary one as `0x…`.
+    /// itself), a BIT column as its binary digits, a binary one as `0x…`, a vector as `VECTOR_TO_STRING` writes it (MySQL
+    /// reads no vector as text by itself).
     private func textColumn(_ column: String, _ type: RelationalColumnType?) -> String {
         guard let type else { return column }
         switch MySQLQueryText.valueKind(type) {
         case .bit(let width): return "LPAD(BIN(" + column + "), \(width), '0')"
         case .binary: return "CONCAT('0x', HEX(" + column + "))"
+        case .vector: return "VECTOR_TO_STRING(" + column + ")"
         default: return column
         }
     }
@@ -215,12 +226,7 @@ struct MySQLConditionWriter {
 
     /// A LIKE pattern matching `text` exactly, with `%`, `_` and the escape character itself escaped by `!`.
     static func escapedForLike(_ text: String) -> String {
-        var result = ""
-        for character in text {
-            if character == "%" || character == "_" || character == likeEscape { result.append(likeEscape) }
-            result.append(character)
-        }
-        return result
+        MySQLQuoting.escapedForLike(text, escape: likeEscape)
     }
 
     /// The JSON document JSON_CONTAINS looks for: the text as it is when it’s JSON (`"red"`, `[1, 2]`, `{"a": 1}`, `42`),
@@ -236,8 +242,7 @@ struct MySQLConditionWriter {
     static func jsonPath(forKey key: String) -> String {
         let plain = !key.isEmpty && key.unicodeScalars.allSatisfy { $0 == "_" || $0 == "$" || ($0.isASCII && ($0.properties.isAlphabetic || ("0"..."9").contains($0))) }
             && !(key.unicodeScalars.first.map { ("0"..."9").contains($0) } ?? true)
-        if plain { return "$." + key }
-        return "$.\"" + key.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        return "$." + (plain ? key : MySQLQuoting.jsonPathKey(key))
     }
 
     /// SQL with its tokens one space apart and its comments left out, for comparing.

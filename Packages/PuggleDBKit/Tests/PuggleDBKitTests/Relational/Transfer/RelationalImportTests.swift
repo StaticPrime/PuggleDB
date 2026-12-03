@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import PuggleDBKit
 
@@ -138,6 +139,72 @@ struct RelationalImportTests {
                 return [.message(Scripted.error("Transaction ended.", number: 3998)), .transactionStatus(.idle)]
             })
         }
+    }
+
+    @Test("A deadlock that ends the transaction stops the import before another row is sent, and says nothing was imported: catches the rows after it going in on their own, and a report that counts the undone ones")
+    func deadlock() async throws {
+        let sent = OSAllocatedUnfairLock<[String]>(initialState: [])
+        var problem = ""
+        do {
+            _ = try await Self.run("id,name\n1,Ann\n2,Bob\n3,victim\n4,Dee\n", configure: { $0.batchSize = 2 }, respond: { sql, _ in
+                sent.withLock { $0.append(sql) }
+                guard sql.contains("N'victim'") else { return nil }
+                return [.message(Scripted.error("Deadlock found when trying to get lock; try restarting transaction", number: 1213)), .transactionStatus(.idle)]
+            })
+        } catch {
+            problem = (error as? TransferError)?.message ?? "\(error)"
+        }
+        #expect(problem == "The server ended the import’s transaction when a row failed, so nothing was imported: "
+            + "Deadlock found when trying to get lock; try restarting transaction")
+        #expect(sent.withLock { $0.filter { $0.hasPrefix("INSERT") }.count } == 2)
+        #expect(sent.withLock { $0.last }?.hasPrefix("COMMIT") == false)
+    }
+
+    @Test("A bulk load’s deadlock that ends the transaction stops the import before a smaller load is tried: catches the halves after it going in on their own")
+    func bulkLoadDeadlock() async throws {
+        let bulk = TransferTestBulkLoads(refusing: { $0.first == "3" })
+        // The connection learns of the transaction’s end from the load’s failure.
+        bulk.endsTransactions = true
+        var problem = ""
+        do {
+            _ = try await Self.run("id,name\n1,Ann\n2,Bob\n3,Cy\n4,Dee\n", configure: { $0.method = .bulkLoad; $0.batchSize = 2 }, dialect: Self.dialect(bulk: bulk))
+        } catch {
+            problem = (error as? TransferError)?.message ?? "\(error)"
+        }
+        #expect(problem.hasPrefix("The server ended the import’s transaction when a row failed, so nothing was imported: "))
+        #expect(bulk.loads.count == 1 && bulk.rows.map { $0.first ?? nil } == ["1", "2"])
+    }
+
+    @Test("Rows that go in after the transaction ended unnoticed stop the import, which says exactly which they are: catches an import that counts undone rows as imported")
+    func transactionEndedUnnoticed() async throws {
+        func problem(_ configure: @escaping (inout RelationalImportJob) -> Void = { _ in }, dialect: TransferTestDialect = Self.dialect(), ending name: String) async throws
+            -> (message: String, inserts: Int) {
+            let inserts = OSAllocatedUnfairLock(initialState: 0)
+            do {
+                _ = try await Self.run("id,name\n1,Ann\n2,Bob\n3,Cy\n4,Dee\n5,Eve\n6,Flo\n", configure: { job in
+                    job.batchSize = 2
+                    configure(&job)
+                }, dialect: dialect, respond: { sql, _ in
+                    if sql.hasSuffix("WHERE 1 = 0") { return Scripted.resultSet(["id", "name"], [], types: [RelationalTestTypes.int, RelationalTestTypes.nvarchar]) }
+                    guard sql.hasPrefix("INSERT") else { return nil }
+                    inserts.withLock { $0 += 1 }
+                    return sql.contains(name) ? [Scripted.affected(2), .transactionStatus(.idle)] : [Scripted.affected(2)]
+                })
+                return ("it didn’t stop", inserts.withLock { $0 })
+            } catch {
+                return ((error as? TransferError)?.message ?? "\(error)", inserts.withLock { $0 })
+            }
+        }
+        let two = try await problem(ending: "Cy")
+        #expect(two.message == "The server ended the import’s transaction part way: nothing before row 4 was kept, and the 2 rows from row 4 to row 5 went in on their own and stay.")
+        #expect(two.inserts == 2)
+        let one = try await problem({ $0.batchSize = 1 }, ending: "Bob")
+        #expect(one.message == "The server ended the import’s transaction part way: nothing before row 3 was kept, and row 3 went in on its own and stays.")
+        // A kind whose structure changes commit drops the table the import made, and what went into it.
+        var committing = Self.dialect()
+        committing.capabilities.remove(.transactionalDDL)
+        let made = try await problem({ $0.createsTable = true; $0.target.name = "imported" }, dialect: committing, ending: "Cy")
+        #expect(made.message == "The server ended the import’s transaction part way, so nothing was imported.")
     }
 
     @Test("Bulk loads take the rows when the kind has them, splitting a refused load until the refused row is found: catches a bulk import that drops a whole batch for one row")

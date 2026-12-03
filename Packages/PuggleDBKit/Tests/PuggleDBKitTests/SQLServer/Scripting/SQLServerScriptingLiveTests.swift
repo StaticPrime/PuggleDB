@@ -5,7 +5,7 @@ import Testing
 /// Scripting against real SQL Servers: a rich schema scripted from one scratch database and run into another must
 /// script the same again; rows must come back exact; change plans, renames and deletes must run and leave what they
 /// say. Every suite works in scratch databases of its own, and drops anything server-level it makes.
-@Suite("Live: SQL Server scripting", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server scripting", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerScriptingLiveTests {
     // MARK: Helpers
 

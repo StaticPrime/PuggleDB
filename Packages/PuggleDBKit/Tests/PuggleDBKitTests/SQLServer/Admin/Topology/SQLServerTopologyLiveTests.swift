@@ -4,7 +4,7 @@ import Testing
 
 /// The topology views and Azure’s tools against a real SQL Server: Resource Governor, Always On turned off, a linked
 /// server made, tested and dropped, automatic tuning, and Azure’s tools refused with a sentence.
-@Suite("Live: SQL Server topology", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server topology", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerTopologyLiveTests {
     @Test("Resource Governor shows its built-in pools, Always On says it’s off, and a linked server is listed, tested and dropped: catches a topology view failing on a plain server")
     func topology() async throws {

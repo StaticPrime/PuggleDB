@@ -6,6 +6,9 @@ import Testing
 struct MySQLClientSignInTests {
     private static let connector = MySQLConnector(appVersion: "9.9.9")
 
+    /// What every connection of a session starts with, whatever the server’s defaults are.
+    static let setUp = "SET NAMES utf8mb4 COLLATE utf8mb4_0900_ai_ci, autocommit = 1, session_track_schema = ON"
+
     private func signedIn(_ server: ScriptedMySQLServer) -> Bool {
         server.events.contains { if case .signedIn = $0 { true } else { false } }
     }
@@ -151,11 +154,33 @@ struct MySQLClientSignInTests {
         }
     }
 
+    @Test("An account that signs in through the operating system’s socket plug-in (1698) is refused with a sentence that says so, what it means over a network and what to use instead, as a setting to change: catches a raw error shown as a lost connection")
+    func socketAccount() async throws {
+        let server = try await ScriptedMySQLServer.start { settings in
+            settings.accounts[0].user = "root"
+            settings.accounts[0].signsInThroughSocket = true
+        }
+        defer { server.stop() }
+        let error = await #expect(throws: DatabaseError.self) {
+            _ = try await MySQLClientSignInTests.connector.connect(server.profile(user: "root"), secrets: ConnectionSecrets(password: "any"))
+        }
+        guard case .configuration(let message) = error else {
+            Issue.record("\(String(describing: error))")
+            return
+        }
+        #expect(message.hasPrefix("127.0.0.1:\(server.port) refused the sign-in as root: the account signs in as the operating system’s user on the server itself (the auth_socket plug-in"))
+        #expect(message.contains("can’t sign in over the network") && message.contains("IDENTIFIED WITH caching_sha2_password") && !message.contains("1698"))
+        let steps = MySQLStepRecorder()
+        await #expect(throws: DatabaseError.self) {
+            _ = try await MySQLClientSignInTests.connector.test(server.profile(user: "root"), secrets: ConnectionSecrets(password: "any"), progress: steps.progress)
+        }
+        #expect(steps.last(.authenticating)?.outcome == .failed && steps.last(.authenticating)?.detail == message)
+    }
+
     @Test("Verify Identity refuses a certificate that doesn’t name the host, the verifying modes refuse an authority the Mac doesn’t trust, Required takes it without checks, and Disabled never asks for TLS: catches TLS checks that are off")
     func tlsModes() async throws {
-        // The fixture’s certificate is valid for a century, which macOS’s TLS policy never accepts for a trusted chain,
-        // so a verifying mode can only refuse it here; the live suites check that Verify CA and Verify Identity accept
-        // the test servers’ certificates.
+        // The fixture’s certificate is valid for a century and names only localhost: MySQLNetworkTLSTests checks that the
+        // verifying modes accept it where they should; here only the refusals.
         let server = try await ScriptedMySQLServer.start { $0.offersTLS = true }
         defer { server.stop() }
         let authority = try ScriptedMySQLServer.certificateAuthority()
@@ -215,9 +240,10 @@ struct MySQLClientSignInTests {
         #expect(result.serverDescription == "MySQL 8.0.42")
         #expect(result.databases == ["information_schema", "mysql", "performance_schema", "pugshop", "sys"])
         let outcomes = steps.outcomes
-        #expect(outcomes.map(\.0) == [.tunneling, .awsCredentials, .awsSecret, .iamToken, .connecting, .authenticating, .discovering, .serverVersion,
-                                      .listingDatabases])
-        #expect(outcomes.map(\.1) == [.skipped, .skipped, .skipped, .skipped, .succeeded, .succeeded, .skipped, .succeeded, .succeeded])
+        #expect(outcomes.map(\.0) == [.tunneling, .awsCredentials, .awsSecret, .iamToken, .resolving, .connecting, .authenticating, .discovering,
+                                      .serverVersion, .listingDatabases])
+        #expect(outcomes.map(\.1) == [.skipped, .skipped, .skipped, .skipped, .skipped, .succeeded, .succeeded, .skipped, .succeeded, .succeeded])
+        #expect(steps.last(.resolving)?.detail == "Not needed: 127.0.0.1 is an IP address.")
         #expect(steps.last(.connecting)?.detail == "Connected to 127.0.0.1:\(server.port) without TLS.")
 
         let failing = MySQLStepRecorder()
@@ -262,7 +288,7 @@ struct MySQLClientSignInTests {
             profile.sqlMode = "ANSI"
             profile.initStatements = "SET @a = 1; SET @b = 'x;y'"
         }
-        #expect(server.queries.contains("SET time_zone = '+00:00', sql_mode = 'ANSI'"))
+        #expect(server.queries.contains(Self.setUp + ", time_zone = '+00:00', sql_mode = 'ANSI'"))
         #expect(server.queries.contains("SET @a = 1"))
         #expect(server.queries.contains("SET @b = 'x;y'"))
         await session.disconnect()
@@ -272,5 +298,64 @@ struct MySQLClientSignInTests {
             guard case .configuration(let message) = error as? DatabaseError else { return false }
             return message.contains("session settings failed") && message.contains("SET @broken = (")
         }
+    }
+
+    @Test("Every connection of a session starts by setting the character set, autocommit and schema tracking, before the profile’s statements, and does so again after a reset; a side connection doesn’t: catches text garbled, or a change rolled back, under a server’s defaults or init_connect")
+    func characterSetAndAutocommit() async throws {
+        let server = try await ScriptedMySQLServer.start { settings in
+            settings.variables = ["character_set_connection": "latin1", "collation_connection": "latin1_swedish_ci"]
+            settings.respond = { $0.sql == "slow" ? .delay(.seconds(30), then: .ok()) : .ok() }
+        }
+        defer { server.stop() }
+        let session = try await server.session { $0.initStatements = "SET @a = 1" }
+        let connection = try await session.openConnection(database: nil)
+        _ = try await session.query("SELECT 1", in: "pugshop")
+        func statements(of id: UInt32) -> [String] { server.requests.filter { $0.connectionID == id }.map(\.sql) }
+        let ids = server.signIns.compactMap { if case .signIn(_, _, _, _, _, let id) = $0 { id } else { nil } }
+        #expect(ids.count == 3)
+        for id in ids { #expect(Array(statements(of: id).prefix(2)) == [Self.setUp, "SET @a = 1"]) }
+        try await connection.reset()
+        #expect(Array(statements(of: connection.connectionID).suffix(2)) == [Self.setUp, "SET @a = 1"])
+        let run = Task { try await connection.execute("slow") }
+        _ = await MySQLClientTestSupport.eventually { server.queries.contains("slow") }
+        await connection.cancel()
+        _ = try? await run.value
+        let side = try #require(server.requests.first { $0.sql.hasPrefix("KILL QUERY") })
+        #expect(!statements(of: side.connectionID).contains { $0.hasPrefix("SET ") })
+        await session.disconnect()
+    }
+
+    @Test("Without TLS the server’s RSA key is asked for only when the connection allows it, as a string’s allowPublicKeyRetrieval says, or the server is on this Mac: catches a password encrypted with whichever key answers, or a string’s refusal ignored",
+          arguments: [MySQLAuthPlugin.cachingSHA2Password, .sha256Password])
+    func publicKeyRetrieval(plugin: MySQLAuthPlugin) async throws {
+        let server = try await ScriptedMySQLServer.start { settings in
+            settings.authPlugin = plugin
+            settings.accounts = [.init(user: "admin", password: ScriptedMySQLServer.password, plugin: plugin),
+                                 .init(user: "native", password: "old-pass", plugin: .nativePassword)]
+        }
+        defer { server.stop() }
+        func connect(_ host: String, _ option: String = "", user: String = "admin", password: String = ScriptedMySQLServer.password) async -> String? {
+            do {
+                var profile = try MySQLConnectionString.parse("mysql://\(user)@\(host):\(server.port)/?ssl-mode=disabled\(option)").profile
+                profile.connectTimeoutSeconds = 30
+                let session = try await Self.connector.connect(profile, secrets: ConnectionSecrets(password: password))
+                await session.disconnect()
+                return nil
+            } catch {
+                return (error as? DatabaseError)?.errorDescription ?? "\(error)"
+            }
+        }
+        func keyRequests() -> Int { server.events.filter { $0 == .publicKeyRequest }.count }
+        let refusal = "The server can’t check the password without TLS unless PuggleDB fetches its public key to encrypt it with, and the connection doesn’t allow that: someone able to change the traffic could send a key of their own and read the password. Use TLS, or allow fetching the server’s public key in the connection’s TLS settings."
+        try await AWSTestHooks.withOverrides(hosts: ["db.plain.test": ("127.0.0.1", Int(server.port))]) {
+            #expect(await connect("db.plain.test") == refusal)
+            #expect(await connect("127.0.0.1", "&allowPublicKeyRetrieval=false") == refusal)
+            #expect(await connect("db.plain.test", "&get-server-public-key=0") == refusal)
+            #expect(keyRequests() == 0)
+            #expect(await connect("db.plain.test", user: "native", password: "old-pass") == nil, "an account that needs no key signs in, whatever the server’s own plug-in is")
+            #expect(await connect("db.plain.test", "&allowPublicKeyRetrieval=true") == nil)
+            #expect(keyRequests() == 1)
+        }
+        #expect(await connect("127.0.0.1") == nil, "this Mac’s own traffic goes nowhere")
     }
 }

@@ -157,6 +157,7 @@ struct TaskJobResult {
     var issues: [String] = []
     var output: String?
     var outputPath: String?
+    var notes: [String]?
     var outcome = TaskRun.Outcome.succeeded
 
     init() {}
@@ -170,6 +171,7 @@ struct TaskJobResult {
         failed = report.failed
         issues = report.issues.prefix(TaskRun.maxIssues).map(Self.text)
         outputPath = report.output?.path
+        notes = report.notes.isEmpty ? nil : report.notes
         if report.wasStopped {
             outcome = .stopped
         } else if let verb, report.failed > 0 {
@@ -197,6 +199,7 @@ struct TaskJobResult {
         run.issues = issues
         run.output = output
         run.outputPath = outputPath
+        run.notes = notes
         run.outcome = outcome
     }
 }

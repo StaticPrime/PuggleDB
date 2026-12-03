@@ -16,12 +16,14 @@ extension MySQLDialect {
     /// CREATE TABLE with the columns and comment. An AUTO_INCREMENT column (a draft with `identity`) must be a key, so
     /// the first one becomes the primary key; `createTable(_ draft: MySQLTableDraft)` writes a whole table at once.
     public func createTable(_ object: RelationalObjectRef, columns: [RelationalColumnDraft], comment: String) -> [String] {
-        MySQLDDLStatements.createTable(object, columns: columns, comment: comment, server: server)
+        MySQLDDLStatements.naming([object.name] + columns.map(\.name)) {
+            MySQLDDLStatements.createTable(object, columns: columns, comment: comment, server: server)
+        }
     }
 
     /// ALTER TABLE … ADD COLUMN, letting MySQL pick the fastest way. An AUTO_INCREMENT column gets a unique key.
     public func addColumn(_ column: RelationalColumnDraft, to object: RelationalObjectRef) -> [String] {
-        MySQLDDLStatements.addColumn(column, to: object, server: server)
+        MySQLDDLStatements.naming(column.name) { MySQLDDLStatements.addColumn(column, to: object, server: server) }
     }
 
     /// The ALTER TABLE that changes one column to the draft: MODIFY (or CHANGE, for a new name) with the whole column
@@ -92,7 +94,7 @@ extension MySQLDialect {
 
     /// One CREATE TABLE with every column, key, index, foreign key, check, option and partition the draft has.
     public func createTable(_ draft: MySQLTableDraft) -> [String] {
-        [draft.createStatement(server: server)]
+        MySQLDDLStatements.naming(draft.names) { [draft.createStatement(server: server)] }
     }
 
     // MARK: Scripting

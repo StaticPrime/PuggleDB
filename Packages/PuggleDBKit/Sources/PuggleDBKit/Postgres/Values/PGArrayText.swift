@@ -1,12 +1,17 @@
 import Foundation
 
 /// Reads the text forms of arrays (`{1,2,NULL}`, `{"a b",c}`, `[0:1]={x,y}`) and ranges (`[1,5)`, `empty`), as the
-/// server writes them and as it reads them back (spaces around elements, backslash escapes).
+/// server writes them and as it reads them back (spaces around elements, backslash escapes), and writes their elements.
 enum PGArrayText {
     private static let openBrace = UInt8(ascii: "{")
     private static let closeBrace = UInt8(ascii: "}")
     private static let quote = UInt8(ascii: "\"")
     private static let backslash = UInt8(ascii: "\\")
+
+    /// An element in double quotes, its quotes and backslashes escaped, whatever mark joins them: `"say \"hi\""`.
+    static func quoted(_ element: String) -> String {
+        "\"" + ScalarText.rewriting(element) { $0 == "\"" || $0 == "\\" ? "\\" + String($0) : nil } + "\""
+    }
 
     /// The top-level elements of an array's text, nil for NULL elements; a nested array is one element, as its text.
     /// Nil when the text isn't an array.

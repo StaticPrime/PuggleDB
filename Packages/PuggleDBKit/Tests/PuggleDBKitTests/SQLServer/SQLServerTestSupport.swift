@@ -1,11 +1,13 @@
 import Foundation
+import Testing
 @testable import PuggleDBKit
 
 // Shared by the SQL Server suites; add to it rather than writing another.
 
 /// Live tests against real SQL Servers, gated by environment variables (each suite:
-/// `.enabled(if: SQLServerLive.isAvailable)`). They need these variables, naming servers the tests can reach, and the
-/// `sa` login’s password (the README describes setting the servers up in Docker); a suite whose server isn’t named skips:
+/// `.enabled(if: SQLServerLive.isAvailable), .oneAtATime`). They need these variables, naming servers the tests can reach,
+/// and the `sa` login’s password (the README describes setting the servers up in Docker); a suite whose server isn’t named
+/// skips:
 ///
 /// - `PUGGLEDB_LIVE_SQLSERVER`: `host:port` of SQL Server 2022, encrypted with its own self-signed certificate;
 /// - `PUGGLEDB_LIVE_SQLSERVER_2025`: `host:port` of SQL Server 2025, likewise;
@@ -168,4 +170,31 @@ enum SQLServerLive {
         guard let colon = address.lastIndex(of: ":") else { return (address, SQLServerProfile.defaultPort) }
         return (String(address[..<colon]), Int(address[address.index(after: colon)...]) ?? SQLServerProfile.defaultPort)
     }
+}
+
+// MARK: - Turns
+
+/// SQL Server’s live tests run one at a time, whichever suite they’re in: they share what belongs to the whole server
+/// (event sessions, the error log, Agent’s history, the plan cache, the session numbers of connections that ended), so
+/// beside one another they fail each other. The suites’ time limits leave room for the wait.
+struct SQLServerLiveTurns: SuiteTrait, TestTrait, TestScoping {
+    private static let gate = AsyncGate()
+
+    var isRecursive: Bool { true }
+
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
+        await Self.gate.enter()
+        do {
+            try await function()
+        } catch {
+            await Self.gate.leave()
+            throw error
+        }
+        await Self.gate.leave()
+    }
+}
+
+extension Trait where Self == SQLServerLiveTurns {
+    /// The suite’s tests run one at a time, and not beside those of any other suite that says so.
+    static var oneAtATime: Self { Self() }
 }

@@ -103,11 +103,13 @@ extension RelationalWindowController {
 
     /// Whether New Object ▸ can make a kind of object here now.
     private func canMakeObject(_ kind: String, on connection: RelationalOpenConnection) -> Bool {
+        if Self.unusedNewObjectKinds.contains(kind) { return false }
+        if Self.ownNewObjectKinds.contains(kind) { return true }
         if kind == "schema" { return canPerform(#selector(newSchema(_:))) }
         guard let structureKind = RelationalStructureKind(connection), structureKind.makes(kind) else { return false }
         if RelationalNewObjectKind.onTable.contains(kind) {
             guard let object = structureObject else { return false }
-            return kind == "trigger" || !object.schema.isEmpty
+            return kind == "trigger" || !object.schema.isEmpty || !structureKind.capabilities.contains(.schemas)
         }
         return true
     }
@@ -309,6 +311,10 @@ extension RelationalWindowController {
               let database = selectedDatabase else { return }
         if kind == "schema" {
             newSchema(sender)
+            return
+        }
+        if Self.ownNewObjectKinds.contains(kind) {
+            makeOwnObject(kind, in: database, table: structureObject, on: connection)
             return
         }
         RelationalNewObjects.newObject(kind, in: database, schema: structureSchema, table: structureObject, on: connection, workspace: workspace,

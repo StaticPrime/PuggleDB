@@ -99,6 +99,12 @@ nonisolated protocol RelationalConsoleSupport: Sendable {
     /// Parameter Info at `cursor`: the call being typed and the parameter the cursor is on; nil anywhere else.
     func signatureHelp(in text: String, cursor: Int, catalog: RelationalCompletionCatalog) -> RelationalSignatureHelp?
 
+    /// Parameter Info for a console on `connection`, for kinds whose servers describe their own functions (MySQL's
+    /// `HELP`): it may ask the server, on the session's pooled connections, but not wait long for it. What
+    /// `signatureHelp(in:cursor:catalog:)` says, worked out off the main thread, unless the kind says otherwise.
+    @MainActor func signatureHelp(in text: String, cursor: Int, catalog: RelationalCompletionCatalog, connection: RelationalOpenConnection) async
+        -> RelationalSignatureHelp?
+
     /// The template parameters in `text` (`<name, type, default>`), one for each name in order.
     func templateParameters(in text: String) -> [RelationalTemplateParameter]
 
@@ -144,6 +150,13 @@ nonisolated protocol RelationalConsoleSupport: Sendable {
 nonisolated extension RelationalConsoleSupport {
     /// Check Syntax works: the server checks a script without running it.
     var syntaxCheckRefusal: String? { nil }
+
+    /// What the kind says by itself.
+    @MainActor
+    func signatureHelp(in text: String, cursor: Int, catalog: RelationalCompletionCatalog, connection: RelationalOpenConnection) async
+        -> RelationalSignatureHelp? {
+        await Task.detached(priority: .userInitiated) { signatureHelp(in: text, cursor: cursor, catalog: catalog) }.value
+    }
 }
 
 // MARK: Scripts
@@ -366,6 +379,8 @@ nonisolated struct RelationalProcedureParameter: Hashable, Sendable, Identifiabl
     var typeName: String
     /// Its value comes back after the call.
     var isOutput = false
+    /// How the kind's SQL says so before its type (MySQL's OUT and INOUT); nil for an OUTPUT after it.
+    var outputMode: String?
     /// It takes rows (a table-valued parameter), which the script leaves for the person to add.
     var isReadOnly = false
     /// The procedure declares a default, so it may be left out.
@@ -377,6 +392,9 @@ nonisolated struct RelationalProcedureParameter: Hashable, Sendable, Identifiabl
     var acceptsEmptyValue = true
 
     var id: String { name }
+
+    /// The type as the sheet shows it, with how its value comes back: "int OUTPUT", "OUT bigint".
+    var declaration: String { outputMode.map { $0 + " " + typeName } ?? typeName + (isOutput ? " OUTPUT" : "") }
 }
 
 /// What a parameter gets when a procedure runs.

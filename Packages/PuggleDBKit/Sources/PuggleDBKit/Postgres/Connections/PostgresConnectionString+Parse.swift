@@ -134,49 +134,50 @@ enum PGConnectionStringParser {
     /// single-quoted string; in both, a backslash makes the next character literal (`\'`, `\\`, `\ `).
     static func keywordSettings(_ text: String) throws(ConnectionStringError) -> [(key: String, value: String)] {
         var settings: [(key: String, value: String)] = []
-        var characters = Array(text)[...]
+        var scalars = Array(text.unicodeScalars)[...]
         func skipWhitespace() {
-            while let first = characters.first, first.isWhitespace { characters.removeFirst() }
+            while let first = scalars.first, first.properties.isWhitespace { scalars.removeFirst() }
         }
         while true {
             skipWhitespace()
-            guard !characters.isEmpty else { break }
-            var key = ""
-            while let first = characters.first, first != "=", !first.isWhitespace {
-                key.append(first)
-                characters.removeFirst()
+            guard !scalars.isEmpty else { break }
+            var name = String.UnicodeScalarView()
+            while let first = scalars.first, first != "=", !first.properties.isWhitespace {
+                name.append(first)
+                scalars.removeFirst()
             }
+            let key = String(name)
             skipWhitespace()
-            guard characters.first == "=" else { throw .incompleteOption(key) }
-            characters.removeFirst()
+            guard scalars.first == "=" else { throw .incompleteOption(key) }
+            scalars.removeFirst()
             skipWhitespace()
-            var value = ""
-            if characters.first == "'" {
-                characters.removeFirst()
+            var value = String.UnicodeScalarView()
+            if scalars.first == "'" {
+                scalars.removeFirst()
                 var closed = false
-                while let character = characters.popFirst() {
-                    if character == "\\" {
-                        if let escaped = characters.popFirst() { value.append(escaped) }
-                    } else if character == "'" {
+                while let scalar = scalars.popFirst() {
+                    if scalar == "\\" {
+                        if let escaped = scalars.popFirst() { value.append(escaped) }
+                    } else if scalar == "'" {
                         closed = true
                         break
                     } else {
-                        value.append(character)
+                        value.append(scalar)
                     }
                 }
                 guard closed else { throw .unterminatedQuote(key) }
             } else {
-                while let character = characters.first, !character.isWhitespace {
-                    characters.removeFirst()
-                    if character == "\\" {
-                        if let escaped = characters.popFirst() { value.append(escaped) }
+                while let scalar = scalars.first, !scalar.properties.isWhitespace {
+                    scalars.removeFirst()
+                    if scalar == "\\" {
+                        if let escaped = scalars.popFirst() { value.append(escaped) }
                     } else {
-                        value.append(character)
+                        value.append(scalar)
                     }
                 }
             }
             guard !key.isEmpty else { throw .notPostgres }
-            settings.append((key, value))
+            settings.append((key, String(value)))
         }
         return settings
     }
@@ -353,34 +354,29 @@ struct PGStartupOptions: Hashable, Sendable {
     /// Splits at unescaped whitespace, removing the escapes.
     static func split(_ text: String) -> [String] {
         var tokens: [String] = []
-        var current = ""
+        var current = String.UnicodeScalarView()
         var hasToken = false
-        var characters = text[...]
-        while let character = characters.popFirst() {
-            if character == "\\" {
-                if let escaped = characters.popFirst() { current.append(escaped) }
+        var scalars = text.unicodeScalars[...]
+        while let scalar = scalars.popFirst() {
+            if scalar == "\\" {
+                if let escaped = scalars.popFirst() { current.append(escaped) }
                 hasToken = true
-            } else if character.isWhitespace {
-                if hasToken { tokens.append(current) }
-                current = ""
+            } else if scalar.properties.isWhitespace {
+                if hasToken { tokens.append(String(current)) }
+                current = String.UnicodeScalarView()
                 hasToken = false
             } else {
-                current.append(character)
+                current.append(scalar)
                 hasToken = true
             }
         }
-        if hasToken { tokens.append(current) }
+        if hasToken { tokens.append(String(current)) }
         return tokens
     }
 
-    /// A backslash before whitespace and backslashes, so the server reads one switch.
+    /// A backslash before whitespace and backslashes, whatever mark joins them, so the server reads one switch.
     static func escape(_ token: String) -> String {
-        var output = ""
-        for character in token {
-            if character == "\\" || character.isWhitespace { output.append("\\") }
-            output.append(character)
-        }
-        return output
+        ScalarText.rewriting(token) { $0 == "\\" || $0.properties.isWhitespace ? "\\" + String($0) : nil }
     }
 
     /// `statement_timeout`'s value in whole seconds, when it's a whole number of them: a number of milliseconds

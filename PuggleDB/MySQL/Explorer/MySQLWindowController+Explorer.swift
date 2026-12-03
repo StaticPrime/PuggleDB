@@ -9,9 +9,11 @@ import SwiftUI
 /// sheet that shows the SQL) work as they do for every SQL kind, planned the MySQL way (`MySQLExplorerPlanning.swift`).
 ///
 /// MySQL's own items join the explorer's context menus (`RelationalExplorerKindSupport`): the server's tools on the
-/// connection, a database's properties, privileges and table health, a table's maintenance, Accounts and Roles on users
-/// and roles, the Aurora cluster on its instances, "New …" on the folders of code objects, and turning an event on or
-/// off. Each is a menu-bar command, enabled as its area says (the administration and Aurora areas build theirs).
+/// connection, a database's properties, privileges and table health, a table's maintenance and New Trigger…, Edit… on a
+/// procedure, function or trigger, Accounts and Roles on users and roles, the Aurora cluster on its instances, "New …" on
+/// the folders of code objects, and turning an event on or off. Each is a menu-bar command, enabled as its area says (the
+/// administration and Aurora areas build theirs). The Details pane is MySQL's too: its properties in MySQL's words
+/// (`MySQLExplorerFacts`), and its sections (`MySQLExplorerDetails`: lists, SQL, comments, the server's facts).
 extension MySQLWindowController: RelationalExplorerKindSupport {
     typealias M = MySQLWindowController
 
@@ -39,8 +41,9 @@ extension MySQLWindowController: RelationalExplorerKindSupport {
 
     // MARK: RelationalExplorerKindSupport
 
-    /// MySQL's comments are the shared Description section's to edit.
-    var explorerEditsDescriptions: Bool { false }
+    /// MySQL's comments are its own sections' to edit: only tables, columns, routines and events have one to change, and
+    /// a column's is changed with its whole definition.
+    var explorerEditsDescriptions: Bool { true }
 
     /// A user or role opens Accounts and Roles at that account (the Users and Roles folders open it filtered), and the
     /// Aurora cluster or one of its instances opens the cluster view, when those tools can open.
@@ -56,7 +59,30 @@ extension MySQLWindowController: RelationalExplorerKindSupport {
         return true
     }
 
-    func explorerDetailsSections(for selection: RelationalTreeSelection, connection: RelationalOpenConnection) -> AnyView? { nil }
+    func explorerDetailsSections(for selection: RelationalTreeSelection, connection: RelationalOpenConnection) -> AnyView? {
+        MySQLExplorerDetails(selection: selection, connection: connection, window: self).map { AnyView($0) }
+    }
+
+    func explorerProperties(for selection: RelationalTreeSelection, connection: RelationalOpenConnection) -> [(String, String)]? {
+        let model = MySQLExplorerDetailsModel.of(workspace)
+        return selection.node.flatMap { MySQLExplorerFacts.properties(of: $0, subject: model.subject(for: selection), problem: model.problem(for: selection)) }
+    }
+
+    func readExplorerDetails(for selection: RelationalTreeSelection, connection: RelationalOpenConnection) async throws -> RelationalTableDetails? {
+        try await MySQLExplorerDetailsModel.of(workspace).load(selection, connection: connection)
+    }
+
+    /// Shows one of a table's or view's parts (a column, an index, a key…) in the sidebar, under its folder. False when it
+    /// isn't there.
+    @discardableResult
+    func revealDetail(_ target: RelationalDefinitionTarget, in folder: MySQLExplorerKind, of node: RelationalExplorerNode,
+                      connection: RelationalOpenConnection) async -> Bool {
+        if connection.explorerChildren[node.id] == nil { await connection.loadChildren(of: node) }
+        guard let folderNode = connection.explorerChildren[node.id]?.first(where: { $0.kind == folder.rawValue }) else { return false }
+        if connection.explorerChildren[folderNode.id] == nil { await connection.loadChildren(of: folderNode) }
+        guard let item = connection.explorerChildren[folderNode.id]?.first(where: { $0.target == target }) else { return false }
+        return await explorer.reveal(item, in: connection)
+    }
 
     func addExplorerItems(for selection: RelationalTreeSelection, connection: RelationalOpenConnection, to menu: RelationalExplorerMenu) {
         guard let node = selection.node else {
@@ -68,16 +94,22 @@ extension MySQLWindowController: RelationalExplorerKindSupport {
             if !menu.contains(#selector(addDatabase(_:))) { menu.command("New Database…", #selector(addDatabase(_:)), symbol: "cylinder", in: .create) }
         case .database?:
             menu.command("New Event…", #selector(M.newEvent(_:)), symbol: "calendar.badge.clock", in: .create)
-            menu.command("Database Properties", #selector(M.showDatabaseProperties(_:)), symbol: "slider.horizontal.3", in: .manage)
-            menu.command("Privileges", #selector(M.showPrivileges(_:)), symbol: "lock.shield", in: .manage)
-            menu.command("Table Health", #selector(M.showTableHealth(_:)), symbol: "stethoscope", in: .manage)
+            tool(.databaseProperties, #selector(M.showDatabaseProperties(_:)), to: menu)
+            tool(.privileges, #selector(M.showPrivileges(_:)), to: menu)
+            tool(.tableHealth, #selector(M.showTableHealth(_:)), to: menu)
         case .table?:
+            menu.command("New Trigger…", #selector(newObject(_:)), symbol: "plus", in: .create, representedObject: "trigger")
             menu.command("Analyze Table…", #selector(M.analyzeTables(_:)), symbol: "chart.bar", in: .manage)
             menu.command("Optimize Table…", #selector(M.optimizeTables(_:)), symbol: "arrow.triangle.2.circlepath", in: .manage)
             menu.command("Check Table…", #selector(M.checkTables(_:)), symbol: "checkmark.shield", in: .manage)
-            menu.command("Privileges", #selector(M.showPrivileges(_:)), symbol: "lock.shield", in: .manage)
-        case .view?, .storedProcedure?, .function?:
-            menu.command("Privileges", #selector(M.showPrivileges(_:)), symbol: "lock.shield", in: .manage)
+            tool(.privileges, #selector(M.showPrivileges(_:)), to: menu)
+        case .storedProcedure?, .function?:
+            editItem(node, to: menu)
+            tool(.privileges, #selector(M.showPrivileges(_:)), to: menu)
+        case .view?:
+            tool(.privileges, #selector(M.showPrivileges(_:)), to: menu)
+        case .trigger?:
+            editItem(node, to: menu)
         case .storedProcedures?:
             menu.command("New Procedure…", #selector(newObject(_:)), symbol: "plus", in: .create, representedObject: "procedure")
         case .functions?:
@@ -90,21 +122,36 @@ extension MySQLWindowController: RelationalExplorerKindSupport {
             menu.command("Enable Event", #selector(M.enableEvent(_:)), symbol: "play.circle", in: .change)
             menu.command("Disable Event", #selector(M.disableEvent(_:)), symbol: "pause.circle", in: .change)
         case .users?, .user?, .roles?, .role?:
-            menu.command("Accounts and Roles", #selector(M.showSecurity(_:)), symbol: "person.2", in: .manage)
+            tool(.accounts, #selector(M.showSecurity(_:)), to: menu)
         case .cluster?, .instance?:
-            if connection.isAurora { menu.command("Aurora Cluster", #selector(M.showAuroraCluster(_:)), symbol: "server.rack", in: .manage) }
+            if connection.isAurora { tool(.auroraCluster, #selector(M.showAuroraCluster(_:)), to: menu) }
         default:
             break
         }
     }
 
-    /// The connection's items: the server's tools, and on Aurora its cluster.
+    /// Edit Procedure…, Edit Function… or Edit Trigger…, for one of them.
+    private func editItem(_ node: RelationalExplorerNode, to menu: RelationalExplorerMenu) {
+        guard let target = node.target else { return }
+        menu.command(Self.editTitle(of: target), #selector(M.editStoredProgram(_:)), symbol: "square.and.pencil", in: .open)
+    }
+
+    /// One of the window's tools, with its tab's name and icon.
+    private func tool(_ kind: MySQLToolKind, _ action: Selector, to menu: RelationalExplorerMenu) {
+        menu.command(kind.title, action, symbol: kind.symbol, in: .manage)
+    }
+
+    /// The connection's items: the server's tools, as the Connection menu has them, and on Aurora its cluster.
     private func serverItems(_ connection: RelationalOpenConnection, to menu: RelationalExplorerMenu) {
-        menu.command("Server Status", #selector(M.showServerStatus(_:)), symbol: "gauge.with.dots.needle.33percent", in: .manage)
-        menu.command("Processes", #selector(M.showServerActivity(_:)), symbol: "list.bullet.rectangle", in: .manage)
-        menu.command("Server Variables", #selector(M.showServerSettings(_:)), symbol: "slider.horizontal.3", in: .manage)
-        menu.command("Accounts and Roles", #selector(M.showSecurity(_:)), symbol: "person.2", in: .manage)
-        menu.command("Server Logs", #selector(M.showErrorLogs(_:)), symbol: "doc.text.magnifyingglass", in: .manage)
-        if connection.isAurora { menu.command("Aurora Cluster", #selector(M.showAuroraCluster(_:)), symbol: "server.rack", in: .manage) }
+        tool(.serverStatus, #selector(M.showServerStatus(_:)), to: menu)
+        tool(.processes, #selector(M.showServerActivity(_:)), to: menu)
+        tool(.locks, #selector(M.showServerLocks(_:)), to: menu)
+        tool(.variables, #selector(M.showServerSettings(_:)), to: menu)
+        tool(.innoDBStatus, #selector(M.showInnoDBStatus(_:)), to: menu)
+        tool(.topQueries, #selector(M.showTopQueries(_:)), to: menu)
+        tool(.logs, #selector(M.showErrorLogs(_:)), to: menu)
+        menu.command(MySQLReplicationModel.title, #selector(M.showReplication(_:)), symbol: MySQLReplicationModel.symbol, in: .manage)
+        tool(.accounts, #selector(M.showSecurity(_:)), to: menu)
+        if connection.isAurora { tool(.auroraCluster, #selector(M.showAuroraCluster(_:)), to: menu) }
     }
 }

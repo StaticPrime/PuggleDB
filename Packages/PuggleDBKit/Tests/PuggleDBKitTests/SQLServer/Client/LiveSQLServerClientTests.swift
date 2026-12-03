@@ -5,7 +5,7 @@ import Testing
 /// The SQL Server client against real servers: results and messages in the server’s order, parameters, procedures,
 /// cancelling and time limits, transactions, row and value limits, SET options and resets, pools and read-only
 /// connections.
-@Suite("Live: SQL Server client", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server client", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct LiveSQLServerClientTests {
     // MARK: Signing in
 

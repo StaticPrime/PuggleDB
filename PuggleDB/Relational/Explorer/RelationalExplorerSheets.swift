@@ -195,7 +195,7 @@ extension RelationalWindowController {
         let name = RelationalExplorerNames.plain(first)
         let title = nodes.count == 1 ? "Drop the \(kindName.lowercased()) “\(name)”?" : "Drop \(nodes.count) \(isTable ? "tables" : "objects")?"
         let message: String = if isDatabase {
-            "Every schema, table and row in it is deleted from \(connection.name). This can’t be undone."
+            "Every \(dialect.capabilities.contains(.schemas) ? "schema, table" : "table") and row in it is deleted from \(connection.name). This can’t be undone."
         } else if isSchema {
             "SQL Server, like most databases, drops only an empty schema: what’s in it must be moved or dropped first. This can’t be undone."
         } else if isTable {
@@ -290,7 +290,8 @@ extension RelationalWindowController {
               let session = connection.session, let runner = RelationalExplorerChangeRunner(connection) else { return }
         let identity = (dialect as? any RelationalExplorerPlanning)?.explorerIdentityInsert(for: RelationalObjectRef(database: ref.database, schema: ref.schema,
                                                                                                                        name: ref.name + "_copy"))
-        let form = RelationalDuplicateForm(source: ref, maxLength: dialect.ddlOptions.maxIdentifierLength, keepsIdentityAvailable: identity != nil)
+        let form = RelationalDuplicateForm(source: ref, maxLength: dialect.ddlOptions.maxIdentifierLength, keepsIdentityAvailable: identity != nil,
+                                           identityName: RelationalTransferChoices.choices(for: connection.kind).identityName)
         let flow = RelationalFormFlow()
         flow.makeChange = { [weak self, weak form] in
             guard let form, form.problem == nil else { return nil }
@@ -467,7 +468,8 @@ extension RelationalExplorerNames {
     static func describe(_ target: RelationalDefinitionTarget) -> String {
         switch target {
         case .object(let ref, let kind): "\(ref.displayName) (\(kind.displayName.lowercased()))"
-        case .routine(let routine): "\(routine.schema).\(routine.name) (\(routine.kind == .procedure ? "procedure" : "function"))"
+        case .routine(let routine):
+            "\(routine.schema.isEmpty ? "" : routine.schema + ".")\(routine.name) (\(routine.kind == .procedure ? "procedure" : "function"))"
         case .schema(_, let name): "\(name) (schema)"
         case .index(let ref, let name): "\(name) on \(ref.displayName) (index)"
         case .trigger(let ref, let name): "\(name) on \(ref.displayName) (trigger)"
@@ -588,16 +590,22 @@ final class RelationalDuplicateForm {
     let maxLength: Int
     /// The kind lets INSERTs give identity values.
     let keepsIdentityAvailable: Bool
+    /// What the kind calls a column that numbers rows: "identity", "AUTO_INCREMENT".
+    let identityName: String
     var name: String
     var copiesRows = true
     var keepsIdentity = true
 
-    init(source: RelationalObjectRef, maxLength: Int, keepsIdentityAvailable: Bool) {
+    init(source: RelationalObjectRef, maxLength: Int, keepsIdentityAvailable: Bool, identityName: String = "identity") {
         self.source = source
         self.maxLength = maxLength
         self.keepsIdentityAvailable = keepsIdentityAvailable
+        self.identityName = identityName
         name = source.name + "_copy"
     }
+
+    /// Where the copy goes: the table's schema, where it has one, and its database.
+    var place: String { "The copy goes beside it, in " + (source.schema.isEmpty ? "" : source.schema + ", in ") + source.database + "." }
 
     var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
 
@@ -677,14 +685,13 @@ private struct RelationalDuplicateView: View {
     let syntax: any RelationalSyntax
 
     var body: some View {
-        RelationalFormSheet(title: "Duplicate “\(form.source.displayName)”", subtitle: "The copy goes beside it, in \(form.source.schema), in \(form.source.database).",
-                            flow: flow, syntax: syntax, problem: form.problem, width: 500) {
+        RelationalFormSheet(title: "Duplicate “\(form.source.displayName)”", subtitle: form.place, flow: flow, syntax: syntax, problem: form.problem, width: 500) {
             FieldRow("Name", width: 80) {
                 TextField(form.source.name + "_copy", text: $form.name).textFieldStyle(.roundedBorder).font(.code(12)).accessibilityLabel("Name of the copy")
             }
             Toggle("Copy its rows", isOn: $form.copiesRows).toggleStyle(.checkbox)
             if form.keepsIdentityAvailable {
-                Toggle("Keep the rows’ identity values", isOn: $form.keepsIdentity).toggleStyle(.checkbox).disabled(!form.copiesRows)
+                Toggle("Keep the rows’ \(form.identityName) values", isOn: $form.keepsIdentity).toggleStyle(.checkbox).disabled(!form.copiesRows)
                     .help("Otherwise the copy numbers its rows itself.")
             }
         }

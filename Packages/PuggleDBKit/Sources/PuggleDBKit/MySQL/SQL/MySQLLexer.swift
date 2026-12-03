@@ -25,6 +25,18 @@ struct MySQLSyntaxMode: Hashable, Sendable {
     }
 }
 
+/// Text as the server reads it once it’s sent, rather than as PuggleDB reads a script: no client commands and no delimiter,
+/// white space only where the server takes it (ASCII’s), `:` and `\` punctuation, and version comments run or skipped as a
+/// server of one version would. What the read-only checks and the filter bar read with, so what they see is what runs.
+struct MySQLServerReading: Hashable, Sendable {
+    /// Version comments (`/*!80023 … */`) of this version and later are skipped, as a server older than it skips them; nil
+    /// runs the text of every one.
+    var skippedVersion: Int?
+    /// Six digits and white space after `/*!` are a version, as MySQL 8.4 and later read them; MySQL 8.0 takes five, and
+    /// the sixth is the text’s.
+    var readsSixDigitVersions = true
+}
+
 // MARK: Tokens
 
 /// One token of MySQL text: what it is and where it is.
@@ -37,7 +49,7 @@ struct MySQLToken: Hashable, Sendable {
         /// `` `Order Lines` `` (a backtick doubled inside), or `"Order Lines"` under `ANSI_QUOTES`.
         case quotedName
         /// `'text'`, or `"text"` without `ANSI_QUOTES`: a quote doubled inside, and backslash escapes unless
-        /// `NO_BACKSLASH_ESCAPES`.
+        /// `NO_BACKSLASH_ESCAPES`. Also `$tag$ … $tag$`, the code of a routine or library that isn’t SQL.
         case string
         /// `N'text'`.
         case nationalString
@@ -111,6 +123,11 @@ struct MySQLSource: Sendable {
     /// The text of a token, as written.
     func text(of token: MySQLToken) -> String { text(token.range) }
 
+    /// Whether a comment is a `/* … */` one, rather than one to its line’s end.
+    func isBlockComment(_ token: MySQLToken) -> Bool {
+        units[token.range.location] == 0x2F
+    }
+
     /// A bare word with its ASCII letters in lower case, as keywords are compared; nil for any other token.
     func word(_ token: MySQLToken) -> String? {
         token.kind == .word ? MySQLLexer.folded(units[token.range.location..<token.end]) : nil
@@ -140,11 +157,7 @@ struct MySQLSource: Sendable {
         case .word:
             return text(of: token)
         case .quotedName:
-            var text = self.text(of: token)
-            guard let close = text.first else { return nil }
-            text.removeFirst()
-            if !token.isUnterminated, text.last == close { text.removeLast() }
-            return text.replacingOccurrences(of: String([close, close]), with: String(close))
+            return MySQLQuoting.unquoted(text(of: token), isClosed: !token.isUnterminated)
         default:
             return nil
         }
@@ -154,6 +167,10 @@ struct MySQLSource: Sendable {
     /// `NO_BACKSLASH_ESCAPES`, backslash escapes read; nil for any other token.
     func stringValue(_ token: MySQLToken) -> String? {
         guard token.kind == .string || token.kind == .nationalString else { return nil }
+        if let tag = dollarTag(token) {
+            let end = token.isUnterminated ? token.end : token.end - tag.count
+            return String(decoding: units[(token.range.location + tag.count)..<end], as: UTF16.self)
+        }
         var units = Array(self.units[token.range.location..<token.end])
         if token.kind == .nationalString { units.removeFirst() }
         guard let quote = units.first else { return nil }
@@ -176,6 +193,13 @@ struct MySQLSource: Sendable {
             }
         }
         return String(decoding: value, as: UTF16.self)
+    }
+
+    /// The `$tag$` that starts (and ends) a string written with one; nil for other strings.
+    private func dollarTag(_ token: MySQLToken) -> ArraySlice<UInt16>? {
+        let start = token.range.location
+        guard units[start] == 0x24, let close = units[(start + 1)..<token.end].firstIndex(of: 0x24) else { return nil }
+        return units[start...close]
     }
 
     /// The character a backslash escape stands for: `\n` a line feed, `\t` a tab, `\0` a NUL, `\Z` Control-Z, and any
@@ -202,10 +226,12 @@ struct MySQLSource: Sendable {
 /// - `'…'` strings (and `"…"` ones unless `ANSI_QUOTES`), a quote doubled inside, and backslash escapes unless
 ///   `NO_BACKSLASH_ESCAPES`; `N'…'`, `X'…'` and `b'…'` literals, and character set introducers (`_utf8mb4'…'`);
 /// - `` `…` `` names (and `"…"` under `ANSI_QUOTES`), the quote doubled inside;
-/// - `#` and `-- ` comments (the dashes followed by white space or a control character), and `/* … */`, which doesn’t
-///   nest; `/*!` and `/*!80023` comments, whose text is code; `/*+ … */` optimizer hints after SELECT, INSERT, REPLACE,
-///   UPDATE and DELETE;
-/// - numbers, `0x…` and `0b…` (lower case only: `0X1F` is a name), and names that start with digits (`2024_sales`);
+/// - `#` and `-- ` comments (the dashes followed by ASCII white space or a control character) to the line feed (a carriage
+///   return alone doesn’t end one), and `/* … */`, which doesn’t nest; `/*!` and `/*!80023` comments, whose text is code,
+///   and one of which inside another ends both; `/*+ … */` optimizer hints right after SELECT, INSERT, REPLACE, UPDATE and
+///   DELETE, which end at the first `*/`, whatever their quotes;
+/// - numbers (digits with a dot after them are one, whatever follows), `0x…` and `0b…` (lower case only: `0X1F` is a name),
+///   names that start with digits (`2024_sales`), and anything right after a dot as a name (`t.5col`, `t.x'…'`);
 /// - `@variables` (also `@'…'`, `@"…"` and `` @`…` ``), `@@system_variables` with their scope, `?` and `:name`
 ///   parameters, and the `@` of an account written `'jane'@'%'`.
 ///
@@ -233,13 +259,18 @@ struct MySQLLexer {
     /// Whether to look for `DELIMITER` and the client’s named commands where a statement starts (in a script), or not (in a
     /// fragment of a statement, such as a filter).
     let clientCommands: Bool
+    /// The server’s own reading of the text, when it’s text the server gets; nil for a script.
+    let reading: MySQLServerReading?
+    /// Where the hint being read ends, at its `*/`; nil outside hints.
+    private var hintEnd: Int?
 
     /// A lexer for `units`, starting with `delimiter` in effect.
-    init(_ units: [UInt16], mode: MySQLSyntaxMode, delimiter: String = ";", clientCommands: Bool = true) {
+    init(_ units: [UInt16], mode: MySQLSyntaxMode, delimiter: String = ";", clientCommands: Bool = true, reading: MySQLServerReading? = nil) {
         self.units = units
         self.mode = mode
-        self.clientCommands = clientCommands
-        setDelimiter(delimiter)
+        self.clientCommands = clientCommands && reading == nil
+        self.reading = reading
+        setDelimiter(reading == nil ? delimiter : ";")
     }
 
     /// The statement delimiter in effect, as written: `;` unless a `DELIMITER` command changed it.
@@ -257,7 +288,11 @@ struct MySQLLexer {
 
     /// Moves past white space and line breaks.
     mutating func skipSpace() {
-        while index < units.count, Self.isSpace(units[index]) || Self.isLineBreak(units[index]) { index += 1 }
+        while index < units.count, isWhiteSpace(units[index]) { index += 1 }
+    }
+
+    private func isWhiteSpace(_ unit: UInt16) -> Bool {
+        Self.isASCIISpace(unit) || (reading == nil && Self.isSpace(unit))
     }
 
     /// Whether only spaces and tabs come before `index` on its line.
@@ -377,7 +412,7 @@ struct MySQLLexer {
         let unit = units[position]
         if unit == 0x23 { return true }
         if unit == 0x2D, position + 1 < units.count, units[position + 1] == 0x2D {
-            return position + 2 >= units.count || Self.isSpaceOrControl(units[position + 2])
+            return position + 2 >= units.count || Self.isASCIISpaceOrControl(units[position + 2])
         }
         return unit == 0x2F && position + 1 < units.count && units[position + 1] == 0x2A
     }
@@ -396,6 +431,26 @@ struct MySQLLexer {
         return token
     }
 
+    /// The `$tag$ … $tag$` string at `index`, which the splitter asks for where the code of a routine or library that isn’t SQL
+    /// may be (elsewhere `$` is a name’s): nothing in it is read until its tag comes again. Nil (nothing read) when there’s none,
+    /// or when it starts with the delimiter in effect.
+    mutating func dollarString() -> MySQLToken? {
+        guard index < units.count, units[index] == ascii("$"), delimiterEnd(at: index) == nil else { return nil }
+        var close = index + 1
+        while close < units.count, units[close] != ascii("$"), Self.isASCIIAlphanumeric(units[close]) || units[close] == ascii("_") || units[close] >= 0x80 { close += 1 }
+        guard close < units.count, units[close] == ascii("$") else { return nil }
+        let start = index
+        let tag = units[start...close]
+        index = close + 1
+        while index + tag.count <= units.count, units[index..<(index + tag.count)] != tag { index += 1 }
+        let isTerminated = index + tag.count <= units.count
+        index = isTerminated ? index + tag.count : units.count
+        let token = emit(.string, from: start, unterminated: !isTerminated)
+        previous = token
+        previousWord = nil
+        return token
+    }
+
     private mutating func lexToken() -> MySQLToken {
         let start = index
         let unit = units[index]
@@ -406,16 +461,25 @@ struct MySQLLexer {
         if inConditional || inHint, unit == ascii("*"), peek(1) == ascii("/") {
             index += 2
             let token = emit(.commentEnd, from: start)
-            inConditional = false
-            inHint = false
+            if inHint {
+                inHint = false
+                hintEnd = nil
+            } else {
+                inConditional = false
+            }
             return token
         }
+        // Right after a dot comes a name, whatever it’s spelled like.
+        if let previous, previous.kind == .punctuation, previous.end == start, units[previous.range.location] == ascii("."), continuesName(unit) {
+            identifierCharacters()
+            return emit(.word, from: start)
+        }
         switch unit {
-        case ascii("#"):
+        case ascii("#") where !inHint:
             return lineComment()
-        case ascii("-") where peek(1) == ascii("-") && (peek(2).map(Self.isSpaceOrControl) ?? true):
+        case ascii("-") where !inHint && peek(1) == ascii("-") && (peek(2).map(Self.isASCIISpaceOrControl) ?? true):
             return lineComment()
-        case ascii("/") where peek(1) == ascii("*"):
+        case ascii("/") where !inHint && peek(1) == ascii("*"):
             return blockComment()
         case ascii("'"):
             return quoted(from: start, close: ascii("'"), escapes: mode.backslashEscapes, kind: .string)
@@ -444,15 +508,16 @@ struct MySQLLexer {
             return emit(.punctuation, from: start)
         case ascii("x") where peek(1) == ascii("'"), ascii("X") where peek(1) == ascii("'"):
             index += 1
-            return quoted(from: start, close: ascii("'"), escapes: false, kind: .hexLiteral)
+            // Only its digits’ own quotes matter: anything else in it is an error, or a name before a string.
+            return quoted(from: start, close: ascii("'"), escapes: mode.backslashEscapes, kind: .hexLiteral)
         case ascii("b") where peek(1) == ascii("'"), ascii("B") where peek(1) == ascii("'"):
             index += 1
-            return quoted(from: start, close: ascii("'"), escapes: false, kind: .bitLiteral)
+            return quoted(from: start, close: ascii("'"), escapes: mode.backslashEscapes, kind: .bitLiteral)
         case ascii("n") where peek(1) == ascii("'"), ascii("N") where peek(1) == ascii("'"):
             index += 1
             return quoted(from: start, close: ascii("'"), escapes: mode.backslashEscapes, kind: .nationalString)
         default:
-            if Self.isIdentifierStart(unit) {
+            if startsName(unit) {
                 identifierCharacters()
                 return emit(isIntroducer(from: start) ? .introducer : .word, from: start)
             }
@@ -464,28 +529,31 @@ struct MySQLLexer {
 
     // MARK: Comments
 
+    /// A comment to the line feed that ends its line (a carriage return just before it left out), or to a NUL, which ends
+    /// the server’s reading.
     private mutating func lineComment() -> MySQLToken {
         let start = index
-        while index < units.count, !Self.isLineBreak(units[index]) { index += 1 }
+        while index < units.count, units[index] != 0x0A, units[index] != 0 { index += 1 }
+        if index < units.count, units[index] == 0x0A, units[index - 1] == 0x0D { index -= 1 }
         return emit(.comment, from: start)
     }
 
-    /// `/* … */` (which doesn’t nest), `/*!` with its version (a conditional comment, whose text follows as code), or
-    /// `/*+` after SELECT, INSERT, REPLACE, UPDATE or DELETE (an optimizer hint, whose words follow).
+    /// `/* … */` (which doesn’t nest), `/*!` with its version (a conditional comment, whose text follows as code, also
+    /// inside another one), or `/*+` right after SELECT, INSERT, REPLACE, UPDATE or DELETE (an optimizer hint, whose words
+    /// follow).
     private mutating func blockComment() -> MySQLToken {
         let start = index
-        if peek(2) == ascii("!"), !inConditional, !inHint {
-            index += 3
-            var digits = 0
-            while index + digits < units.count, Self.isDigit(units[index + digits]) { digits += 1 }
-            // A version has five digits, or six from MySQL 10 on.
-            if digits >= 5 { index += digits == 6 ? 6 : 5 }
+        if peek(2) == ascii("!") {
+            let digits = Self.versionDigits(units, at: start + 3, readsSix: reading?.readsSixDigitVersions ?? true)
+            if let skipped = reading?.skippedVersion, digits > 0, Self.version(units, at: start + 3, digits: digits) >= skipped { return skippedComment() }
+            index += 3 + digits
             inConditional = true
             return emit(.conditionalStart, from: start)
         }
-        if peek(2) == ascii("+"), !inHint, let word = previousWord, ["select", "insert", "replace", "update", "delete"].contains(word) {
+        if peek(2) == ascii("+"), followsHintedWord(at: start) {
             index += 3
             inHint = true
+            hintEnd = Self.commentEnd(units, from: index)
             return emit(.hintStart, from: start)
         }
         index += 2
@@ -499,20 +567,80 @@ struct MySQLLexer {
         return emit(.comment, from: start, unterminated: true)
     }
 
+    /// A version comment the server skips: to its `*/`, with one level of comments inside it skipped whole, and its quotes
+    /// not read.
+    private mutating func skippedComment() -> MySQLToken {
+        let start = index
+        index += 3
+        while index < units.count {
+            if units[index] == ascii("/"), peek(1) == ascii("*") {
+                index = min(Self.commentEnd(units, from: index + 2) + 2, units.count)
+            } else if units[index] == ascii("*"), peek(1) == ascii("/") {
+                index += 2
+                return emit(.comment, from: start)
+            } else {
+                index += 1
+            }
+        }
+        return emit(.comment, from: start, unterminated: true)
+    }
+
+    /// Whether a word that takes an optimizer hint comes right before `position`, with nothing but white space between.
+    private func followsHintedWord(at position: Int) -> Bool {
+        guard let previous, let word = previousWord, ["select", "insert", "replace", "update", "delete"].contains(word) else { return false }
+        return units[previous.end..<position].allSatisfy(Self.isASCIISpace)
+    }
+
+    /// Where the first `*/` at `position` or after it is; the text’s end when there’s none.
+    private static func commentEnd(_ units: [UInt16], from position: Int) -> Int {
+        var index = position
+        while index + 1 < units.count {
+            if units[index] == ascii("*"), units[index + 1] == ascii("/") { return index }
+            index += 1
+        }
+        return units.count
+    }
+
+    /// How many digits of the text at `position`, after a `/*!`, are its version: five, or with `readsSix` the six of
+    /// `/*!100000 ` (exactly six, with white space after them); none when it has no version.
+    private static func versionDigits(_ units: [UInt16], at position: Int, readsSix: Bool) -> Int {
+        var digits = 0
+        while digits < 7, position + digits < units.count, isDigit(units[position + digits]) { digits += 1 }
+        guard digits >= 5 else { return 0 }
+        return readsSix && digits == 6 && position + 6 < units.count && isASCIISpace(units[position + 6]) ? 6 : 5
+    }
+
+    private static func version(_ units: [UInt16], at position: Int, digits: Int) -> Int {
+        units[position..<(position + digits)].reduce(0) { $0 * 10 + Int($1 - 0x30) }
+    }
+
+    /// The versions of a text’s version comments, as servers that take six digits for one do or don’t: 80023 for
+    /// `/*!80023`.
+    static func versions(in units: [UInt16], readsSix: Bool) -> Set<Int> {
+        var versions: Set<Int> = []
+        for position in units.indices.dropLast(2) where units[position] == ascii("/") && units[position + 1] == ascii("*") && units[position + 2] == ascii("!") {
+            let digits = versionDigits(units, at: position + 3, readsSix: readsSix)
+            if digits > 0 { versions.insert(version(units, at: position + 3, digits: digits)) }
+        }
+        return versions
+    }
+
     // MARK: Strings and names
 
     /// A string, name or literal from `start` (its `N`, `X` or `b` included) to the `close` that ends it, a doubled
     /// `close` standing for one and, with `escapes`, a backslash escaping the character after it.
+    /// In a hint, nothing runs past the hint’s end.
     private mutating func quoted(from start: Int, close: UInt16, escapes: Bool, kind: MySQLToken.Kind) -> MySQLToken {
+        let limit = hintEnd ?? units.count
         index += 1
-        while index < units.count {
+        while index < limit {
             let unit = units[index]
             if escapes, unit == 0x5C {
-                index = min(index + 2, units.count)
+                index = min(index + 2, limit)
                 continue
             }
             if unit == close {
-                if peek(1) == close {
+                if index + 1 < limit, units[index + 1] == close {
                     index += 2
                     continue
                 }
@@ -530,7 +658,7 @@ struct MySQLLexer {
         guard units[start] == ascii("_"), index - start > 1 else { return false }
         guard MySQLVocabulary.characterSets.contains(Self.folded(units[(start + 1)..<index])) else { return false }
         var position = index
-        while position < units.count, Self.isSpace(units[position]) || Self.isLineBreak(units[position]) { position += 1 }
+        while position < units.count, isWhiteSpace(units[position]) { position += 1 }
         guard position < units.count else { return false }
         let unit = units[position]
         if unit == ascii("'") || (unit == ascii("\"") && !mode.ansiQuotes) { return true }
@@ -564,11 +692,11 @@ struct MySQLLexer {
         }
         if next == ascii("'") || next == ascii("\"") || next == ascii("`") {
             index += 1
-            let escapes = next != ascii("`") && mode.backslashEscapes
+            let escapes = (next == ascii("'") || (next == ascii("\"") && !mode.ansiQuotes)) && mode.backslashEscapes
             let inner = quoted(from: index, close: next, escapes: escapes, kind: .userVariable)
             return MySQLToken(kind: .userVariable, range: NSRange(location: start, length: index - start), isUnterminated: inner.isUnterminated, isInHint: inHint)
         }
-        if Self.isIdentifierCharacter(next) {
+        if continuesName(next) {
             index += 1
             dottedIdentifier()
             return emit(.userVariable, from: start)
@@ -584,6 +712,11 @@ struct MySQLLexer {
             index += 2
             return emit(.operator, from: start)
         }
+        // To the server a name after a colon is a name of its own.
+        guard reading == nil else {
+            index += 1
+            return emit(.punctuation, from: start)
+        }
         let before = start > 0 ? units[start - 1] : 0x20
         let follows = Self.isIdentifierCharacter(before) || [ascii("'"), ascii("\""), ascii("`"), ascii(")")].contains(before)
         if !follows, let next = peek(1), Self.isASCIILetter(next) || next == ascii("_") || next >= 0x80 {
@@ -598,7 +731,7 @@ struct MySQLLexer {
     /// `\G`, `\g` and the client’s other backslash commands (`\d //` with its delimiter), or a stray backslash.
     private mutating func backslash() -> MySQLToken {
         let start = index
-        guard let next = peek(1), Self.isASCIILetter(next) || [ascii("."), ascii("!"), ascii("#"), ascii("?")].contains(next) else {
+        guard reading == nil, let next = peek(1), Self.isASCIILetter(next) || [ascii("."), ascii("!"), ascii("#"), ascii("?")].contains(next) else {
             index += 1
             return emit(.unknown, from: start)
         }
@@ -627,7 +760,7 @@ struct MySQLLexer {
         if units[index] == ascii("0"), let marker = peek(1), marker == ascii("x") || marker == ascii("b") {
             var end = index + 2
             while end < units.count, marker == ascii("x") ? Self.isHexDigit(units[end]) : (units[end] == ascii("0") || units[end] == ascii("1")) { end += 1 }
-            if end > index + 2, end == units.count || !Self.isIdentifierCharacter(units[end]) || delimiterEnd(at: end) != nil {
+            if end > index + 2, end == units.count || !continuesName(units[end]) || delimiterEnd(at: end) != nil {
                 index = end
                 return emit(marker == ascii("x") ? .hexLiteral : .bitLiteral, from: start)
             }
@@ -639,14 +772,11 @@ struct MySQLLexer {
             isNumber = true
         }
         while index < units.count, Self.isDigit(units[index]) { index += 1 }
-        if !isNumber, index < units.count, units[index] == ascii(".") {
-            // `3.5` and `5.`, and `1.e5`; not `1.abc`.
-            let after = peek(1)
-            if after.map({ Self.isDigit($0) || !Self.isIdentifierCharacter($0) }) ?? true || exponentLength(at: index + 1) > 0 {
-                index += 1
-                isNumber = true
-                while index < units.count, Self.isDigit(units[index]) { index += 1 }
-            }
+        if !isNumber, index < units.count, units[index] == ascii("."), delimiterEnd(at: index) == nil {
+            // `3.5`, `5.`, `1.e5`, and in `1.abc` `1.`: a dot after digits is always the number’s.
+            index += 1
+            isNumber = true
+            while index < units.count, Self.isDigit(units[index]) { index += 1 }
         }
         let exponent = exponentLength(at: index)
         if exponent > 0 {
@@ -654,7 +784,7 @@ struct MySQLLexer {
             isNumber = true
         }
         // Digits that run on into a name’s characters make a name: `2024_sales`.
-        if !isNumber, index < units.count, Self.isIdentifierCharacter(units[index]), delimiterEnd(at: index) == nil {
+        if !isNumber, index < units.count, continuesName(units[index]), delimiterEnd(at: index) == nil {
             identifierCharacters()
             return emit(.word, from: start)
         }
@@ -681,7 +811,7 @@ struct MySQLLexer {
 
     /// Moves past a name’s characters, stopping where the delimiter starts (`END$$`).
     private mutating func identifierCharacters() {
-        while index < units.count, Self.isIdentifierCharacter(units[index]) {
+        while index < units.count, continuesName(units[index]) {
             if index > 0, !delimiter.isEmpty, delimiterEnd(at: index) != nil { break }
             index += 1
         }
@@ -690,7 +820,7 @@ struct MySQLLexer {
     /// A name’s characters and the dots between its parts (`@a.b`, `@@global.max_connections`).
     private mutating func dottedIdentifier() {
         identifierCharacters()
-        while index + 1 < units.count, units[index] == ascii("."), Self.isIdentifierCharacter(units[index + 1]) {
+        while index + 1 < units.count, units[index] == ascii("."), continuesName(units[index + 1]) {
             index += 1
             identifierCharacters()
         }
@@ -731,6 +861,10 @@ struct MySQLLexer {
 
     // MARK: Characters
 
+    /// Whether a word may start with a unit, and go on with it: to the server, anything outside ASCII is a letter.
+    private func startsName(_ unit: UInt16) -> Bool { Self.isIdentifierStart(unit) || (reading != nil && unit >= 0x80) }
+    private func continuesName(_ unit: UInt16) -> Bool { startsName(unit) || Self.isDigit(unit) }
+
     private func peek(_ offset: Int) -> UInt16? {
         let position = index + offset
         return position < units.count ? units[position] : nil
@@ -750,8 +884,11 @@ struct MySQLLexer {
         (0x41...0x5A).contains(unit) ? unit + 0x20 : unit
     }
 
-    /// White space within a line: space, tab, vertical tab, form feed, no-break space, the byte-order mark and the other
-    /// Unicode spaces.
+    /// The server’s white space, line breaks included: a space, tab, line feed, vertical tab, form feed or carriage return.
+    static func isASCIISpace(_ unit: UInt16) -> Bool { unit == 0x20 || (0x09...0x0D).contains(unit) }
+
+    /// White space within a line of a script: space, tab, vertical tab, form feed, no-break space, the byte-order mark and
+    /// the other Unicode spaces (which the server takes for letters, so they’re only left out around statements).
     static func isSpace(_ unit: UInt16) -> Bool {
         unit == 0x20 || unit == 0x09 || unit == 0x0B || unit == 0x0C || unit == 0xA0 || unit == 0xFEFF || unit == 0x2028 || unit == 0x2029 || unit == 0x85
             || unit == 0x3000 || (0x2000...0x200A).contains(unit)
@@ -759,8 +896,8 @@ struct MySQLLexer {
 
     static func isLineBreak(_ unit: UInt16) -> Bool { unit == 0x0A || unit == 0x0D }
 
-    /// What may follow `--` for it to start a comment: white space or a control character.
-    static func isSpaceOrControl(_ unit: UInt16) -> Bool { unit <= 0x20 || isSpace(unit) || unit == 0x7F }
+    /// What may follow `--` for it to start a comment: ASCII white space or a control character.
+    static func isASCIISpaceOrControl(_ unit: UInt16) -> Bool { unit <= 0x20 || unit == 0x7F }
 
     static func isDigit(_ unit: UInt16) -> Bool { (0x30...0x39).contains(unit) }
 

@@ -102,7 +102,8 @@ extension RelationalExplorerController: NSSearchFieldDelegate {
         searchField.action = #selector(searchChanged(_:))
         searchField.delegate = self
         searchField.setAccessibilityLabel("Search all databases")
-        searchField.toolTip = "Find tables, views, routines, columns, schemas and principals in every database (⌥⌘F)"
+        searchField.toolTip = workspace.kind == .mySQL ? "Find databases, tables, views, routines, events, triggers and columns in every database (⌥⌘F)"
+            : "Find tables, views, routines, columns, schemas and principals in every database (⌥⌘F)"
     }
 
     /// The bar under the tree with the selected connection's filter, kept for the connection.

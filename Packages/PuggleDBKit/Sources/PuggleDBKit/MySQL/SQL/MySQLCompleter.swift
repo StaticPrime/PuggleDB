@@ -54,7 +54,7 @@ struct MySQLCompleter {
         var inBackticks = false
         if let token = source.tokens.last(where: { $0.range.location < cursor }),
            cursor < token.end || (cursor == token.end && (token.isUnterminated || token.kind == .directive
-               || (token.kind == .comment && !source.text(of: token).hasPrefix("/*")))) {
+               || (token.kind == .comment && !source.isBlockComment(token)))) {
             switch token.kind {
             case .comment, .string, .nationalString, .number, .hexLiteral, .bitLiteral, .directive, .delimiter:
                 return empty
@@ -595,7 +595,7 @@ struct MySQLCompleter {
 
     /// A name as it’s inserted: in backticks when it must be, except inside an open backtick (with any backtick doubled).
     private func quoted(_ name: String, inBackticks: Bool) -> String {
-        inBackticks ? name.replacingOccurrences(of: "`", with: "``") : MySQLSyntaxText.quoteIdentifier(name)
+        inBackticks ? MySQLQuoting.doubling("`", in: name) : MySQLSyntaxText.quoteIdentifier(name)
     }
 
     /// The candidates that start with the partial word (ignoring backticks and case): those matching its case first, then

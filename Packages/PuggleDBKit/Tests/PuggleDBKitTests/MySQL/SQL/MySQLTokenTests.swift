@@ -50,6 +50,37 @@ struct MySQLTokenTests {
         #expect(MySQLSyntaxTesting.tokens("/*!100100 SELECT 1 */").first?.1 == "/*!100100")
     }
 
+    @Test("A line comment runs to the line feed, not to a carriage return alone, and -- needs ASCII white space or a control character after it: catches text the server runs, or skips, read the other way")
+    func lineCommentsAsTheServerReadsThem() {
+        let tokens = MySQLSyntaxTesting.tokens("SELECT 1 -- a\r, 2\n, 3 # b\r\n, 4")
+        #expect(tokens.filter { $0.0 == .comment }.map(\.1) == ["-- a\r, 2", "# b"])
+        #expect(tokens.filter { $0.0 == .number }.map(\.1) == ["1", "3", "4"])
+        #expect(MySQLSyntaxTesting.tokens("5 --\u{A0}x").map(\.0) == [.number, .operator, .operator, .word])
+        #expect(MySQLSyntaxTesting.tokens("5 --\u{1}x").map(\.0) == [.number, .comment] && MySQLSyntaxTesting.tokens("5 --").map(\.0) == [.number, .comment])
+    }
+
+    @Test("Version comments take five or six digits, start inside another and end both, and a hint directly follows its keyword, without comments inside: catches tokens the server doesn’t have")
+    func nestedConditionalCommentsAndHints() {
+        #expect(MySQLSyntaxTesting.tokens("/*!100000 x */").map(\.1) == ["/*!100000", "x", "*/"])
+        #expect(MySQLSyntaxTesting.tokens("/*!1000001 x */").map(\.1) == ["/*!10000", "01", "x", "*/"])
+        #expect(MySQLSyntaxTesting.tokens("/*!500001, x */").map(\.1) == ["/*!50000", "1", ",", "x", "*/"])
+        #expect(MySQLSyntaxTesting.tokens("/*!50001 a /*!50002 b */ c").map(\.0) == [.conditionalStart, .word, .conditionalStart, .word, .commentEnd, .word])
+        #expect(MySQLSyntaxTesting.tokens("/*!50001 SELECT /*+ BKA(t) */ 1 */ 2").map(\.1) == ["/*!50001", "SELECT", "/*+", "BKA", "(", "t", ")", "*/", "1", "*/", "2"])
+        #expect(MySQLSyntaxTesting.tokens("SELECT /* c */ /*+ BKA(t) */ 1").map(\.0) == [.word, .comment, .comment, .number])
+        let hint = MySQLSyntaxTesting.tokens("SELECT /*+ # -- /* */ 1")
+        #expect(hint.last?.1 == "1" && !hint.contains { $0.0 == .comment })
+        #expect(MySQLSyntaxTesting.tokens("SELECT /*+ ' \" `*/ 1").last?.1 == "1")
+    }
+
+    @Test("What follows a dot is a name, digits with a dot are a number, and a user variable’s double quotes follow ANSI_QUOTES: catches t.x'1' read as a hex literal")
+    func namesAfterDots() {
+        #expect(MySQLSyntaxTesting.tokens("t.x'a\\'b' t.5col t.b'1'").map(\.1) == ["t", ".", "x", "'a\\'b'", "t", ".", "5col", "t", ".", "b", "'1'"])
+        #expect(MySQLSyntaxTesting.tokens("1.UNION 2.5.x 3.").map(\.1) == ["1.", "UNION", "2.5", ".", "x", "3."])
+        let ansi = MySQLSyntaxMode(ansiQuotes: true)
+        #expect(MySQLSyntaxTesting.tokens("@\"a\\\" + 1", mode: ansi).map(\.0) == [.userVariable, .operator, .number])
+        #expect(MySQLSyntaxTesting.tokens("@\"a\\\" + 1\"").map(\.0) == [.userVariable])
+    }
+
     @Test("NO_BACKSLASH_ESCAPES makes a backslash plain, and ANSI_QUOTES makes double quotes a name: catches a string ended early or a name read as text")
     func sqlModes() {
         #expect(MySQLSyntaxTesting.tokens("'a\\'b'").map(\.0) == [.string])

@@ -48,6 +48,16 @@
 				<string>mssql</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>MySQL Connection String</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>mysql</string>
+			</array>
+		</dict>
 	</array>
 	<key>PuggleDBEntraClientID</key>
 	<string>$(PUGGLEDB_ENTRA_CLIENT_ID)</string>

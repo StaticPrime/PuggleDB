@@ -14,7 +14,7 @@ extension DebugLaunchOptions {
             + "WHERE orders.status <> 'cancelled' GROUP BY customers.name ORDER BY orders DESC"
         let analyze = mode == "actual"
         guard let explanation = try? await session.withConnection(to: database, { try await support.explain(sql, analyze: analyze, on: $0) }) else { return }
-        controller.workspace.openPlan(explanation.plan, title: analyze ? "Actual Plan" : "Estimated Plan", in: connection, rolledBack: explanation.wasRolledBack,
+        controller.workspace.openPlan(explanation.plan, title: analyze ? RelationalConsoleWords.mySQL.actualPlan : RelationalConsoleWords.mySQL.estimatedPlan, in: connection, rolledBack: explanation.wasRolledBack,
                                       batch: sql, database: database)
     }
 }

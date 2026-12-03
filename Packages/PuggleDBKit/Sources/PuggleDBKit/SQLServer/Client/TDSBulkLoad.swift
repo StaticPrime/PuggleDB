@@ -76,6 +76,8 @@ extension TDSClientConnection {
                     }
                 }
             }
+            // Rows read in a cancelled task end without an error, perhaps before the last of them.
+            try Task.checkCancellation()
             total += try await loader.commit()
         } catch {
             await loader.abort()
@@ -95,7 +97,7 @@ extension TDSClientConnection {
     }
 
     static func quote(_ name: String) -> String {
-        "[" + name.replacingOccurrences(of: "]", with: "]]") + "]"
+        "[" + ScalarText.doubling("]", in: name) + "]"
     }
 
     /// A value as a bulk load’s row carries it: what `SQLServerValueCodec.encode` writes, except that a PLP value (a

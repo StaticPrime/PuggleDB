@@ -231,4 +231,19 @@ struct SQLServerQueryStoreTests {
         #expect(SQLServerQueryStoreTimeRange.custom(custom).interval(now: Self.now) == custom)
         #expect(SQLServerQueryStoreMetric.allCases.allSatisfy { !$0.title.isEmpty } && SQLServerQueryStoreMetric.memory.unit == "KB")
     }
+
+    @Test("A search’s wildcards match themselves whatever joins them, and hints are checked where the server reads their quotes: catches a search that matches every query")
+    func joinedMarks() async throws {
+        let (accent, sign) = (SQLServerJoinedMarks.accent, SQLServerJoinedMarks.sign)
+        for mark in ["%", "_", "["] {
+            for text in ["a" + mark + accent, "a" + sign + mark] {
+                let session = AdminDataTest.session([("LIKE", AdminDataTest.table([]))])
+                _ = try await SQLServerQueryStore.findQueries(containing: text, in: "shop", session: session)
+                let escaped = text.unicodeScalars.map { String($0) == mark ? "[" + mark + "]" : String($0) }.joined()
+                #expect(session.sentSQL[0].utf8.contains("LIKE N'%\(escaped)%'".utf8), "\(SQLServerJoinedMarks.scalars(text) ?? [])")
+            }
+        }
+        #expect(SQLServerQueryStore.hintsProblem("OPTION(USE HINT('x" + sign + "'))") == nil && SQLServerQueryStore.hintsProblem("OPTION(" + accent + "RECOMPILE)") == nil)
+        #expect(SQLServerQueryStore.hintsProblem("OPTION(USE HINT('x" + sign + "')") != nil)
+    }
 }

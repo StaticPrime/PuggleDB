@@ -38,13 +38,16 @@ struct RelationalConsoleView: View {
                         let size = proxy.size
                         let anchor = model.signatureAnchor ?? (x: 10, top: size.height - 10, bottom: size.height - 10)
                         let fitsBelow = anchor.bottom + 66 < size.height
+                        let mostWidth = min(640, max(size.width - 24, 200))
+                        // A long call moves left as far as it needs to fit.
+                        let room = max(340, min(RelationalParameterInfo.width(of: help), mostWidth) + 8)
                         ZStack(alignment: .topLeading) {
                             Color.clear
                             RelationalParameterInfo(help: help)
-                                .frame(maxWidth: min(640, max(size.width - 24, 200)), alignment: .leading)
+                                .frame(maxWidth: mostWidth, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .alignmentGuide(.top) { $0[fitsBelow ? .top : .bottom] }
-                                .offset(x: min(max(anchor.x - 12, 8), max(8, size.width - 340)), y: fitsBelow ? anchor.bottom + 4 : anchor.top - 4)
+                                .offset(x: min(max(anchor.x - 12, 8), max(8, size.width - room)), y: fitsBelow ? anchor.bottom + 4 : anchor.top - 4)
                         }
                     }
                     .allowsHitTesting(false)
@@ -154,7 +157,7 @@ private struct RelationalConsoleHeader: View {
         .accessibilityLabel("Database")
     }
 
-    /// Connecting, the session's number, or why the console's connection failed with a way to try again.
+    /// Connecting, the session's (or connection's) number, or why the console's connection failed with a way to try again.
     @ViewBuilder private func connectionState(compact: Bool) -> some View {
         switch model.connectionState {
         case .connecting:
@@ -172,11 +175,11 @@ private struct RelationalConsoleHeader: View {
                 .help(message)
         case .ready:
             if let id = model.processID, !compact {
-                Text("Session \(id)")
+                Text("\(model.words.session) \(id)")
                     .font(.db(11))
                     .monospacedDigit()
                     .foregroundStyle(Theme.textTertiary)
-                    .help("The server’s number for the console’s session (@@SPID)")
+                    .help(model.words.sessionHelp)
             }
         }
     }
@@ -190,11 +193,11 @@ private struct RelationalConsoleHeader: View {
         .controlSize(.mini)
         .fixedSize()
         .disabled(model.isBusy)
-        .help(model.isAutoCommit ? "Each batch commits by itself. Turn off to run batches in a transaction, then commit or roll back."
-              : "Batches run in a transaction, begun before the first one, until Commit or Roll Back.")
+        .help(model.isAutoCommit ? "Each \(model.words.unit) commits by itself. Turn off to run \(model.words.units) in a transaction, then commit or roll back."
+              : "\(model.words.units.capitalized) run in a transaction, begun before the first one, until Commit or Roll Back.")
         .accessibilityLabel("Auto-commit")
         if !model.isAutoCommit || model.hasOpenTransaction {
-            RelationalTransactionBadge(status: model.transactionStatus, compact: compact)
+            RelationalTransactionBadge(status: model.transactionStatus, compact: compact, unit: model.words.unit)
             BarButton(title: compact ? nil : "Commit", symbol: "checkmark.circle", help: "Commit the Transaction (⌥⌘↩)",
                       isDisabled: model.transactionStatus != .inTransaction || model.isBusy) { model.commit() }
             BarButton(title: compact ? nil : "Roll Back", symbol: "arrow.uturn.backward.circle", help: "Roll Back the Transaction (⌥⌘.)",
@@ -210,14 +213,14 @@ private struct RelationalConsoleHeader: View {
         } else {
             BarButton(title: "Run", symbol: "play.fill", help: "Run the Selection, or the Statement at the Cursor (⌘↩)", isProminent: true,
                       isDisabled: model.isBusy) { model.runAtCursor() }
-            BarButton(title: compact ? nil : "Run All", symbol: "forward.fill", help: "Run Every Batch (⇧⌘↩)", isDisabled: model.isBusy) { model.runAll() }
+            BarButton(title: compact ? nil : "Run All", symbol: "forward.fill", help: "Run Every \(model.words.unit.capitalized) (⇧⌘↩)", isDisabled: model.isBusy) { model.runAll() }
         }
         if showsPlans {
             Menu {
-                Button("Show Estimated Plan") { model.explain(analyze: false) }
-                Button("Show Actual Plan") { model.explain(analyze: true) }
+                Button(MenuBuilder.title("Explain", in: model.connection.kind)) { model.explain(analyze: false) }
+                Button(MenuBuilder.title("Explain Analyze", in: model.connection.kind)) { model.explain(analyze: true) }
             } label: {
-                Label(compact ? "" : "Plan", systemImage: "point.3.connected.trianglepath.dotted")
+                Label(compact ? "" : model.words.planMenu, systemImage: "point.3.connected.trianglepath.dotted")
                     .font(.db(12))
             } primaryAction: {
                 model.explain(analyze: false)
@@ -225,8 +228,8 @@ private struct RelationalConsoleHeader: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .disabled(model.isBusy)
-            .help("Show the Estimated Plan of the Selection or the Statement at the Cursor (⇧⌘E), or Its Actual Plan (⌥⇧⌘E)")
-            .accessibilityLabel("Plan")
+            .help(model.words.planHelp)
+            .accessibilityLabel(model.words.planMenu)
         }
     }
 
@@ -298,6 +301,8 @@ private struct RelationalConsoleHeader: View {
 struct RelationalTransactionBadge: View {
     let status: RelationalTransactionStatus
     let compact: Bool
+    /// What the console sends at a time: "batch", "statement".
+    let unit: String
 
     var body: some View {
         let (title, short, color): (String, String, Color) = switch status {
@@ -319,7 +324,7 @@ struct RelationalTransactionBadge: View {
 
     private var help: String {
         switch status {
-        case .idle: "No transaction is open: the next batch starts one."
+        case .idle: "No transaction is open: the next \(unit) starts one."
         case .inTransaction: "A transaction is open: commit it to keep its changes, or roll it back."
         case .failed: "The transaction failed, and can only be rolled back."
         }
@@ -329,6 +334,13 @@ struct RelationalTransactionBadge: View {
 /// Parameter Info: the call being typed, the parameter the caret is on in bold, and what it does.
 struct RelationalParameterInfo: View {
     let help: RelationalSignatureHelp
+
+    /// How wide it is with each of its lines on one line.
+    static func width(of help: RelationalSignatureHelp) -> CGFloat {
+        let label = (help.label as NSString).size(withAttributes: [.font: Theme.codeFont(12)]).width
+        let summary = ((help.summary ?? "") as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11)]).width
+        return (max(label, summary) + 20).rounded(.up)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -442,9 +454,7 @@ private struct RelationalConsoleLowerPanes: View {
                 RelationalPlanPane(document: document, app: app, opensInTab: true)
             } else {
                 EmptyStateView(symbol: "point.3.connected.trianglepath.dotted", title: "No Plan Yet",
-                               message: "Show the estimated plan of the selection or the statement at the cursor (⇧⌘E), or its actual plan (⌥⇧⌘E). "
-                                   + "With Query ▸ Include Actual Plan on, each run’s plan shows here too.",
-                               buttonTitle: "Show Estimated Plan") { model.explain(analyze: false) }
+                               message: model.words.noPlan, buttonTitle: MenuBuilder.title("Explain", in: model.connection.kind)) { model.explain(analyze: false) }
             }
         case .statistics:
             RelationalConsoleStatisticsView(model: model)
@@ -463,8 +473,9 @@ private struct RelationalConsoleLowerPanes: View {
 
     private var empty: some View {
         EmptyStateView(symbol: "text.bubble", title: "Messages",
-                       message: "Run the selection or the statement at the cursor with ⌘↩, the batch at the cursor with ⌃⌘↩, or every batch with ⇧⌘↩. "
-                           + "What the server says shows here; each result set gets a tab of its own.")
+                       message: "Run the selection or the statement at the cursor with ⌘↩, "
+                           + (model.offers(#selector(RelationalWindowController.runBatch(_:))) ? "the batch at the cursor with ⌃⌘↩, " : "")
+                           + "or every \(model.words.unit) with ⇧⌘↩. What the server says shows here; each result set gets a tab of its own.")
     }
 
     private func paneButton(_ title: String, symbol: String, pane: RelationalConsoleModel.Pane, isError: Bool = false) -> some View {
@@ -526,7 +537,7 @@ private struct RelationalConsoleStatusBar: View {
         RelationalStatusBar {
             if let started = model.runStartedAt, model.isRunning {
                 ProgressView().controlSize(.mini)
-                Text(model.isStopping ? "Stopping: the server may be rolling back what the batch changed…"
+                Text(model.isStopping ? "Stopping: the server may be rolling back what the \(model.words.unit) changed…"
                      : (model.activity == .checking ? "Checking the syntax…" : "Executing query…"))
                 TimelineView(.periodic(from: started, by: 1)) { context in
                     Text(RelationalConsoleText.clock(.seconds(max(0, context.date.timeIntervalSince(started)))))

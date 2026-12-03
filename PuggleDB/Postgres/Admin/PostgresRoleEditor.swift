@@ -326,12 +326,17 @@ final class PostgresRoleDropState: Identifiable {
     var preview: String {
         var lines: [String] = []
         if !ownedStatements.isEmpty {
-            lines.append("-- In each database: " + (databases.isEmpty ? "…" : databases.joined(separator: ", ")))
+            lines.append(Self.note(databases: databases))
             lines += ownedStatements.map { $0 + ";" }
             lines.append("-- Then:")
         }
         lines.append(PGRoles.dropSQL(role.name) + ";")
         return lines.joined(separator: "\n")
+    }
+
+    /// The comment that names the databases, each on its one line whatever breaks its name holds.
+    static func note(databases: [String]) -> String {
+        "-- In each database: " + (databases.isEmpty ? "…" : databases.map { String($0.map { $0.isNewline ? " " : $0 }) }.joined(separator: ", "))
     }
 
     func drop() async -> Bool {

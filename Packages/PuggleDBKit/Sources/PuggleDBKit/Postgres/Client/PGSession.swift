@@ -114,6 +114,11 @@ actor PGPool {
     /// Connections lent and idle, for tests.
     var counts: (lent: Int, idle: Int) { (lent.count, idle.count) }
 
+    /// Whether one of its connections, lent or idle, is open to the server at `place`.
+    func hasOpenConnection(to place: String) -> Bool {
+        (idle.map(\.connection) + Array(lent.values)).contains { $0.isUsable && $0.place == place }
+    }
+
     // MARK: Waiting
 
     /// Waits for a connection someone gives back (returned), or for room to open one (nil).
@@ -219,10 +224,20 @@ final class PGClientSession: PostgresSession {
     }
 
     private func makePool(_ database: String) -> PGPool {
-        let selector = selector
-        return PGPool(database: database, maxSize: poolSize) {
-            try await selector.open(database: database)
+        PGPool(database: database, maxSize: poolSize) { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await selector.open(database: database, hasOpen: hasOpenConnection)
         }
+    }
+
+    /// Whether any of the session's connections, pooled or of its own, is open to `host`, as far as the client knows (it
+    /// hears when the server or the network ends one).
+    private func hasOpenConnection(to host: PostgresHost) async -> Bool {
+        let (pools, dedicated) = state.withLock { state in (Array(state.pools.values), state.dedicated.values.compactMap(\.connection)) }
+        let place = host.displayString
+        if dedicated.contains(where: { $0.isUsable && $0.place == place }) { return true }
+        for pool in pools where await pool.hasOpenConnection(to: place) { return true }
+        return false
     }
 
     /// The pool for `database`, made on first use.
@@ -281,7 +296,7 @@ final class PGClientSession: PostgresSession {
 
     func openConnection(to database: String) async throws -> any PostgresConnection {
         guard !state.withLock({ $0.isDisconnected }) else { throw CancellationError() }
-        let connection = try await selector.open(database: database)
+        let connection = try await selector.open(database: database, hasOpen: hasOpenConnection)
         let kept = state.withLock { state -> Bool in
             guard !state.isDisconnected else { return false }
             state.dedicated = state.dedicated.filter { $0.value.connection != nil }

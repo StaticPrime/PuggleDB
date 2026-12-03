@@ -35,12 +35,12 @@ extension DebugLaunchOptions {
             RelationalImportSheet.show(connection: connection, database: database, schema: "", table: screen == "import" ? object.name : nil, file: file,
                                        over: window)
         case "import-report":
-            let report = TransferReport(documents: 3, failed: 1, issues: [TransferIssue(location: "row 3", message: "Duplicate entry '2' for key 'pet_toys.PRIMARY'")],
+            var report = TransferReport(documents: 3, failed: 1, issues: [TransferIssue(location: "row 3", message: "Duplicate entry '2' for key 'pet_toys.PRIMARY'")],
                                         duration: .milliseconds(240))
-            let notes = MySQLImportSupport.outcome(method: .bulkLoad, results: [MySQLBulkLoader.Result(rows: 3, method: .loadData, notes: [
+            report.notes = MySQLLoadNotes.sentences([MySQLBulkLoader.ImportedRows(loaded: 3, inserted: 0, notes: [
                 RelationalMessage(severity: .notice, number: 1265, message: "Data truncated for column 'price'"),
-            ])], report: report)
-            TransferReportSheet.show(report, title: "Import Pet Toys.csv", unit: .rows, notes: notes)
+            ])])
+            TransferReportSheet.show(report, title: "Import Pet Toys.csv", unit: .rows)
         case "paste":
             RelationalPasteTablesSheet.show(RelationalTableClipboard(connection: connection, tables: [object, orders]), into: connection, database: database,
                                             schema: nil, over: window)

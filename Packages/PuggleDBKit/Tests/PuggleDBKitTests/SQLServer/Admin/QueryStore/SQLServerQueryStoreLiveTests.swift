@@ -4,7 +4,7 @@ import Testing
 
 /// Query Store against a real server, in a scratch database: settings applied and read back, queries captured and
 /// reported by every report, a plan forced and unforced, hints where the server has them, and a purge.
-@Suite("Live: SQL Server Query Store", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server Query Store", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerQueryStoreLiveTests {
     @Test("Settings apply, queries are captured and every report reads them, a plan is forced and unforced, and Query Store is purged: catches a report query the server refuses",
           arguments: [SQLServerLive.Server.sql2022, .sql2025])

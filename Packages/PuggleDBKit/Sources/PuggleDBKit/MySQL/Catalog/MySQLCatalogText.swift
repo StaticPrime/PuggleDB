@@ -1,19 +1,18 @@
 import Foundation
 
 /// The SQL text the catalog writes for itself: backtick-quoted names, string literals, LIKE patterns, and the
-/// expressions `information_schema` returns with their quotes escaped. The syntax layer has MySQL’s full quoting rules;
-/// these are the few the catalog’s own queries, definitions and scripts need, so the catalog never waits on it.
+/// expressions `information_schema` returns with their quotes escaped. Names and literals are quoted by `MySQLQuoting`.
 enum MySQLCatalogText {
     // MARK: Names
 
     /// `` `name` ``, with any backtick doubled, so every name is safe in a statement.
     static func quote(_ name: String) -> String {
-        "`" + name.replacingOccurrences(of: "`", with: "``") + "`"
+        MySQLQuoting.name(name)
     }
 
     /// `` `database`.`name` ``, or `` `name` `` alone when the database is empty.
     static func qualified(_ database: String, _ name: String) -> String {
-        database.isEmpty ? quote(name) : quote(database) + "." + quote(name)
+        MySQLQuoting.name(name, in: database)
     }
 
     /// An object’s `` `database`.`name` `` (MySQL has no schemas inside a database).
@@ -21,9 +20,16 @@ enum MySQLCatalogText {
         qualified(ref.database, ref.name)
     }
 
-    /// An account as MySQL writes one in statements: `'jane'@'%'`.
+    /// An account as MySQL writes one in statements: `` `jane`@`%` ``, which reads the same whatever `sql_mode` says.
     static func account(user: String, host: String) -> String {
-        literal(user) + "@" + literal(host)
+        quote(user) + "@" + quote(host)
+    }
+
+    /// Objects without repeats, in the order first given, told apart by their names’ bytes: canonically equivalent names,
+    /// the same text to Swift, are two objects’ to MySQL.
+    static func unique<Item>(_ items: [Item]) -> [Item] {
+        var seen: Set<[UInt8]> = []
+        return items.filter { seen.insert(Array(String(describing: $0).utf8)).inserted }
     }
 
     // MARK: Literals
@@ -32,29 +38,13 @@ enum MySQLCatalogText {
     /// character is written as hexadecimal with an introducer (`_utf8mb4 X'…'`), which reads the same whatever
     /// `sql_mode` says about backslashes.
     static func literal(_ text: String) -> String {
-        guard text.unicodeScalars.contains(where: { $0 == "\\" || $0.value < 0x20 || $0.value == 0x7F }) else {
-            return "'" + text.replacingOccurrences(of: "'", with: "''") + "'"
-        }
-        return "_utf8mb4 X'" + Data(text.utf8).map { String(format: "%02X", $0) }.joined() + "'"
+        MySQLQuoting.portableString(text)
     }
 
     /// A string literal for a script or a statement the person reads: quotes doubled and, unless the server’s
     /// `sql_mode` has `NO_BACKSLASH_ESCAPES`, backslashes doubled and control characters escaped.
     static func scriptLiteral(_ text: String, noBackslashEscapes: Bool = false) -> String {
-        guard !noBackslashEscapes else { return "'" + text.replacingOccurrences(of: "'", with: "''") + "'" }
-        var escaped = "'"
-        for scalar in text.unicodeScalars {
-            switch scalar {
-            case "'": escaped += "''"
-            case "\\": escaped += "\\\\"
-            case "\0": escaped += "\\0"
-            case "\n": escaped += "\\n"
-            case "\r": escaped += "\\r"
-            case "\u{1A}": escaped += "\\Z"
-            default: escaped.unicodeScalars.append(scalar)
-            }
-        }
-        return escaped + "'"
+        MySQLQuoting.string(text, backslashEscapes: !noBackslashEscapes, onOneLine: true)
     }
 
     /// Whether a server’s `sql_mode` makes backslashes ordinary characters in string literals.
@@ -66,27 +56,15 @@ enum MySQLCatalogText {
 
     /// Text made literal in a LIKE pattern that uses `ESCAPE '!'`: `!`, `%` and `_` each get a `!`.
     static func likeEscaped(_ text: String) -> String {
-        var escaped = ""
-        for character in text {
-            if character == "!" || character == "%" || character == "_" { escaped.append("!") }
-            escaped.append(character)
-        }
-        return escaped
+        MySQLQuoting.escapedForLike(text)
     }
 
     /// The lower-case LIKE pattern (for `ESCAPE '!'`) for a search field’s text: names that contain it anywhere. `*` and
     /// `%` stand for any run of characters; everything else matches itself.
     static func searchPattern(_ text: String) -> String {
-        var pattern = "%"
-        for character in text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-            switch character {
-            case "*", "%": pattern.append("%")
-            case "!", "_": pattern.append("!"); pattern.append(character)
-            default: pattern.append(character)
-            }
-        }
-        if !pattern.hasSuffix("%") { pattern.append("%") }
-        return pattern
+        let pieces = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().unicodeScalars.split(omittingEmptySubsequences: false) { $0 == "*" || $0 == "%" }
+        let pattern = "%" + pieces.map { likeEscaped(String($0)) }.joined(separator: "%")
+        return pattern.unicodeScalars.last == "%" ? pattern : pattern + "%"
     }
 
     // MARK: Expressions
@@ -95,45 +73,37 @@ enum MySQLCatalogText {
     /// index parts), with the extra level of escaping taken off: `concat(_utf8mb4\'a\')` becomes
     /// `concat(_utf8mb4'a')`. What’s left is the expression as `SHOW CREATE TABLE` writes it.
     static func unescapedExpression(_ text: String) -> String {
-        guard text.contains("\\") else { return text }
-        var result = ""
-        var iterator = text.makeIterator()
-        while let character = iterator.next() {
-            guard character == "\\" else {
-                result.append(character)
+        guard MySQLQuoting.contains("\\", in: text) else { return text }
+        var result = String.UnicodeScalarView()
+        var iterator = text.unicodeScalars.makeIterator()
+        while let scalar = iterator.next() {
+            guard scalar == "\\", let next = iterator.next() else {
+                result.append(scalar)
                 continue
             }
-            guard let next = iterator.next() else {
-                result.append(character)
-                break
-            }
-            if next == "'" || next == "\\" {
-                result.append(next)
-            } else {
-                result.append(character)
-                result.append(next)
-            }
+            if next != "'", next != "\\" { result.append(scalar) }
+            result.append(next)
         }
-        return result
+        return String(result)
     }
 
     /// Whether the whole text is one parenthesized group: `(a + b)` is, `(a) + (b)` isn’t. Quotes and backticks are
     /// skipped.
     static func isParenthesized(_ text: String) -> Bool {
-        let characters = Array(text.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard characters.first == "(", characters.last == ")" else { return false }
+        let scalars = Array(text.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars)
+        guard scalars.first == "(", scalars.last == ")" else { return false }
         var depth = 0
-        var quote: Character?
+        var quote: Unicode.Scalar?
         var index = 0
-        while index < characters.count {
-            let character = characters[index]
+        while index < scalars.count {
+            let scalar = scalars[index]
             if let open = quote {
-                if character == "\\" && open != "`" {
+                if scalar == "\\" && open != "`" {
                     index += 2
                     continue
                 }
-                if character == open {
-                    if index + 1 < characters.count && characters[index + 1] == open {
+                if scalar == open {
+                    if index + 1 < scalars.count && scalars[index + 1] == open {
                         index += 2
                         continue
                     }
@@ -142,12 +112,12 @@ enum MySQLCatalogText {
                 index += 1
                 continue
             }
-            switch character {
-            case "'", "\"", "`": quote = character
+            switch scalar {
+            case "'", "\"", "`": quote = scalar
             case "(": depth += 1
             case ")":
                 depth -= 1
-                if depth == 0 && index < characters.count - 1 { return false }
+                if depth == 0 && index < scalars.count - 1 { return false }
             default: break
             }
             index += 1

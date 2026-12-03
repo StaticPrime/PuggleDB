@@ -228,7 +228,7 @@ struct MySQLClientRunTests {
             _ = try await session.execute("UPDATE t SET a = 1", in: "")
         }
         #expect(!server.queries.contains("UPDATE t SET a = 1"))
-        #expect(server.queries.contains("SET transaction_read_only = ON"), "the server refuses writes too, stored functions’ included")
+        #expect(server.queries.contains(MySQLClientSignInTests.setUp + ", transaction_read_only = ON"), "the server refuses writes too, stored functions’ included")
         #expect(try await session.query("SELECT 1", in: "").rows == [["1"]])
         await session.disconnect()
     }
@@ -290,7 +290,23 @@ struct MySQLClientRunTests {
         _ = try await session.query("SELECT 1", in: "")
         let first = try #require(server.signIns.compactMap { if case .signIn(_, _, _, _, _, let id) = $0 { id } else { nil } }.first)
         server.end(connectionID: first, with: ScriptedMySQLError(code: 4031, message: "The client was disconnected by the server because of inactivity."))
-        #expect(await MySQLClientTestSupport.eventually { server.openSessions == 0 })
+        // Once the client has heard of it, not only once the server has closed it.
+        #expect(await MySQLClientTestSupport.eventually { await session.openConnectionIDs.isEmpty })
+        #expect(try await session.query("SELECT 1", in: "").rows == [["1"]])
+        #expect(server.acceptedConnections == 2)
+        await session.disconnect()
+    }
+
+    @Test("A connection the server ends with an error is given up at the error, though its close isn’t heard: catches a dead connection lent again while PuggleDB waits for the close")
+    func serverEndsWithoutClose() async throws {
+        let server = try await ScriptedMySQLServer.start { $0.respond = { _ in .text(["v"], [["1"]]) } }
+        defer { server.stop() }
+        let session = try await server.session()
+        _ = try await session.query("SELECT 1", in: "")
+        let first = try #require(server.signIns.compactMap { if case .signIn(_, _, _, _, _, let id) = $0 { id } else { nil } }.first)
+        server.end(connectionID: first, with: ScriptedMySQLError(code: 4031, message: "The client was disconnected by the server because of inactivity."),
+                   closing: false)
+        #expect(await MySQLClientTestSupport.eventually(within: .seconds(5)) { await session.openConnectionIDs.isEmpty })
         #expect(try await session.query("SELECT 1", in: "").rows == [["1"]])
         #expect(server.acceptedConnections == 2)
         await session.disconnect()

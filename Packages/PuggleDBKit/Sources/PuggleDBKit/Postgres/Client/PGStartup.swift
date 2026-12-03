@@ -48,8 +48,8 @@ struct PGConnectionFactory: Sendable {
     }
 
     /// A signed-in connection to `database` on `host`. Throws `DatabaseError` with a sentence (a refused sign-in by
-    /// its SQLSTATE), `PGStartupFailure` never.
-    func open(_ host: PostgresHost, database: String, steps: PGOpenSteps? = nil) async throws -> PGClientConnection {
+    /// its SQLSTATE), `PGStartupFailure` never. `refused` hears what a server that refuses the startup says.
+    func open(_ host: PostgresHost, database: String, steps: PGOpenSteps? = nil, refused: (PGNotice) -> Void = { _ in }) async throws -> PGClientConnection {
         var request = tls.first
         var retried = false
         while true {
@@ -67,6 +67,7 @@ struct PGConnectionFactory: Sendable {
                 }
                 throw failure.error
             } catch let failure as PGNegotiationError {
+                refused(failure.notice)
                 throw PGSignInErrors.describe(failure.notice, user: user, database: database, place: host.displayString)
             }
             steps?.connected(host.displayString, stream.tlsVersion)
@@ -90,6 +91,7 @@ struct PGConnectionFactory: Sendable {
                         continue
                     }
                 }
+                refused(failure.notice)
                 throw PGSignInErrors.describe(failure.notice, user: user, database: database, place: host.displayString)
             } catch {
                 stream.close()
@@ -103,8 +105,11 @@ struct PGConnectionFactory: Sendable {
         let place = host.displayString
         let credentials = try await credentials(host)
         let exchange = PGSignInExchange(credentials: credentials, usesTLS: stream.tlsVersion != nil, serverCertificate: stream.serverCertificate)
+        // With standard_conforming_strings off, whatever the server, the database or the role says, a backslash in a string
+        // PuggleDB writes could end it, and what follows run.
         var parameters: [(String, String)] = [
             ("user", user), ("database", database), ("application_name", applicationName), ("client_encoding", "UTF8"), ("DateStyle", "ISO"),
+            ("standard_conforming_strings", "on"),
         ]
         if !startupOptions.isEmpty { parameters.append(("options", startupOptions)) }
         let startupMessage = PGFrontend.startup(parameters)
@@ -181,6 +186,10 @@ struct PGConnectionFactory: Sendable {
 
 /// Sentences for a server's refusal to let a connection in, by SQLSTATE.
 enum PGSignInErrors {
+    /// Whether the server is there but has no room for the connection: too many of them (the server's, the role's, the
+    /// database's), or too little of something else it needs (SQLSTATE class 53).
+    static func isFull(_ notice: PGNotice) -> Bool { notice.code.hasPrefix("53") }
+
     static func describe(_ notice: PGNotice, user: String, database: String, place: String) -> DatabaseError {
         let message = notice.message
         switch notice.code {

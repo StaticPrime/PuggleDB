@@ -11,17 +11,14 @@ enum MySQLExplorerNodes {
 
     /// A name made safe for an id’s component.
     static func escape(_ name: String) -> String {
-        var escaped = ""
-        for character in name {
-            switch character {
-            case "%": escaped += "%25"
-            case "/": escaped += "%2F"
-            case ":": escaped += "%3A"
-            case ".": escaped += "%2E"
-            default: escaped.append(character)
+        var escaped = String.UnicodeScalarView()
+        for scalar in name.unicodeScalars {
+            switch scalar {
+            case "%", "/", ":", ".": escaped.append(contentsOf: String(format: "%%%02X", scalar.value).unicodeScalars)
+            default: escaped.append(scalar)
             }
         }
-        return escaped
+        return String(escaped)
     }
 
     static func id(_ parent: String?, _ component: String) -> String {

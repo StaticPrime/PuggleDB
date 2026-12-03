@@ -3,7 +3,7 @@ import Testing
 @testable import PuggleDBKit
 
 /// SQL Server’s bulk load against real servers: values of every common type in and back out unchanged.
-@Suite("Live: SQL Server bulk loads", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server bulk loads", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerBulkLoadLiveTests {
     /// Two rows of every common type (the second all NULL but its id), as the server writes them.
     private static let values = """
@@ -79,7 +79,7 @@ struct SQLServerBulkLoadLiveTests {
 /// The shared transfers against real SQL Servers, over the real client and bulk load, with the test dialect’s plain
 /// T-SQL: exports read back by imports, INSERT scripts restored, imports that widen, copies between databases, and
 /// scripts with batches and errors.
-@Suite("Live: SQL Server transfers", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server transfers", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerTransferLiveTests {
     private static let peopleDDL = """
         CREATE TABLE dbo.people (id int IDENTITY(1,1) NOT NULL PRIMARY KEY, name nvarchar(100) NULL, total decimal(12,2) NULL, born date NULL,
@@ -250,7 +250,7 @@ struct SQLServerTransferLiveTests {
 
 /// The transfers with SQL Server’s own dialect, catalog and Generate Scripts: a database dumped and restored elsewhere,
 /// and tables copied as the catalog describes them.
-@Suite("Live: SQL Server transfers with SQL Server’s dialect", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server transfers with SQL Server’s dialect", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerDialectTransferLiveTests {
     @Test("A dumped database restores into another with its schemas, tables, rows, view and procedure: catches a dump that can’t stand in for a backup")
     func dumpAndRestore() async throws {

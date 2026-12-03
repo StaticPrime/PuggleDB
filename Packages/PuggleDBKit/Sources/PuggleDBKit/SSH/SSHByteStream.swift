@@ -45,8 +45,10 @@ final class SSHNetworkStream: SSHByteStream {
         connection.forceCancel()
     }
 
-    /// Connects to `host:port` within `timeout`, through `proxy` when there is one.
-    static func open(host: String, port: Int, proxy: ProxyOptions?, timeout: Duration?) async throws -> SSHNetworkStream {
+    /// Connects to `host:port` within `timeout`, through `proxy` when there is one. With `ownSOCKS`, a SOCKS5 proxy’s
+    /// handshake is PuggleDB’s own (`SOCKS5Handshake`), which keeps the server’s version line when it follows the
+    /// proxy’s reply at once, as Network.framework’s handshake sometimes doesn’t.
+    static func open(host: String, port: Int, proxy: ProxyOptions?, timeout: Duration?, ownSOCKS: Bool = false) async throws -> SSHNetworkStream {
         try Task.checkCancellation()
         let address = HostAddress(host: host, port: port)
         let place = "the SSH server \(address.displayString)"
@@ -63,17 +65,28 @@ final class SSHNetworkStream: SSHByteStream {
             tcp.connectionTimeout = max(1, Int(timeout.inSeconds.rounded(.up)))
         }
         let parameters = NWParameters(tls: nil, tcp: tcp)
-        proxy?.apply(to: parameters)
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: endpointPort, using: parameters)
+        let connection: NWConnection
+        var socks: SOCKS5Handshake?
+        if ownSOCKS, let proxy, proxy.kind == .socks5 {
+            let handshake = SOCKS5Handshake(target: address, proxy: proxy)
+            handshake.install(in: parameters)
+            socks = handshake
+            connection = NWConnection(to: handshake.endpoint, using: parameters)
+        } else {
+            proxy?.apply(to: parameters)
+            connection = NWConnection(host: NWEndpoint.Host(host), port: endpointPort, using: parameters)
+        }
         let queue = DispatchQueue(label: "PuggleDB.ssh")
         do {
             try await NetworkTransport.start(connection, queue: queue, timeout: timeout)
         } catch {
+            if let refusal = socks?.error(place: place) { throw refusal }
             switch error {
             case .cancelled:
                 throw CancellationError()
             case .timedOut(let limit):
-                throw NetworkTransport.describeOpenFailure(timeout: limit, place: place, trustFailure: TrustFailure(), proxy: proxy)
+                throw await NetworkTransport.describeOpenFailure(timeout: limit, place: place, target: HostAddress(host: host, port: port), trustFailure: TrustFailure(),
+                                                                proxy: proxy)
             case .network(let failure):
                 throw NetworkTransport.describeOpenFailure(failure, place: place, host: host, trustFailure: TrustFailure(), proxy: proxy)
             }

@@ -3,14 +3,17 @@ import Foundation
 import Testing
 @testable import PuggleDBKit
 
-/// The topology reader against the live MySQL servers, which aren’t Aurora: it must say so without an error and leave
-/// the connection working. Run through `live-run.sh mysql80` (and `mysql84`).
-@Suite("Live: MySQL Aurora topology", .enabled(if: MySQLLive.isAvailable), .timeLimit(.minutes(5)))
+/// The topology reader against every live MySQL server the run started, none of which is Aurora: it must say so without
+/// an error and leave the connection working.
+@Suite("Live: MySQL Aurora topology", .enabled(if: MySQLLive.isAvailable), .inTurns, .timeLimit(.minutes(5)))
 struct LiveAuroraTopologyTests {
-    /// Reads the topology on a fresh connection to `server`, then checks the connection still answers.
-    static func readsNothing(on server: MySQLLive.Server) async throws {
+    @Test("A MySQL server isn’t Aurora: the reader gives nil without an error and the connection goes on: catches a server’s error for an unknown variable read as a failure to connect",
+          arguments: MySQLLive.Server.allCases)
+    func readsNothing(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
         let session = try await MySQLLive.session(for: server)
         do {
+            #expect(!session.server.isAurora && session.server.auroraVersion == nil)
             let connection = try await session.openConnection(database: nil)
             let info = try await AuroraTopologyReader().info(on: connection)
             #expect(info == nil)
@@ -24,22 +27,12 @@ struct LiveAuroraTopologyTests {
         }
         await session.disconnect()
     }
-
-    @Test("MySQL 8.0 isn’t Aurora: the reader gives nil without an error and the connection goes on: catches plain MySQL failing to connect")
-    func mysql80() async throws {
-        try await Self.readsNothing(on: .mysql80)
-    }
-
-    @Test("MySQL 8.4 isn’t Aurora either: catches 8.4’s error for an unknown variable read as a failure", .enabled(if: MySQLLive.is84Available))
-    func mysql84() async throws {
-        try await Self.readsNothing(on: .mysql84)
-    }
 }
 
 /// The Aurora workflow against the Aurora stand-in in front of the MySQL 8.0 server: listing clusters through the fake
 /// RDS API, reading the managed master secret through the fake Secrets Manager, and signing in with an IAM token and
-/// with the secret, then reading the instance and topology the stand-in plays. Run through `live-run.sh mysql80`.
-@Suite("Live: MySQL Aurora stand-in", .enabled(if: MySQLLive.isStandInAvailable), .timeLimit(.minutes(5)))
+/// with the secret, then reading the instance and topology the stand-in plays.
+@Suite("Live: MySQL Aurora stand-in", .enabled(if: MySQLLive.isStandInAvailable), .inTurns, .timeLimit(.minutes(5)))
 struct LiveAuroraStandInTests {
     /// Runs `body` with the stand-in started in this process, playing `clusters`, and the test hooks pointing at it;
     /// stops it afterwards.
@@ -61,7 +54,7 @@ struct LiveAuroraStandInTests {
 
     @Test("Choose Cluster lists the stand-in’s clusters (the 8.4 one too, with MySQL 8.4 running) with their instances, custom endpoint, secret and serverless range: catches a real reply misread")
     func listsClusters() async throws {
-        let clusters: [AuroraStandInConfiguration.Cluster] = MySQLLive.is84Available ? [.puggleDBTest, .puggleDBTest84] : [.puggleDBTest]
+        let clusters: [AuroraStandInConfiguration.Cluster] = MySQLLive.isAvailable(.mysql84) ? [.puggleDBTest, .puggleDBTest84] : [.puggleDBTest]
         try await Self.withStandIn(clusters: clusters) { configuration, endpoints in
             let clusters = try await AuroraClusterDirectory().clusters(region: configuration.region, credentials: endpoints.credentials)
             let cluster = try #require(clusters.first { $0.identifier == AuroraStandInConfiguration.Cluster.puggleDBTest.identifier })
@@ -75,7 +68,7 @@ struct LiveAuroraStandInTests {
             #expect(cluster.customEndpoints.map(\.name) == ["puggledb-analytics"] && cluster.customEndpoints.first?.isReaderOnly == true)
             let one = try await AuroraClusterDirectory().cluster(cluster.identifier, region: configuration.region, credentials: endpoints.credentials)
             #expect(one == cluster)
-            guard MySQLLive.is84Available else { return }
+            guard MySQLLive.isAvailable(.mysql84) else { return }
             let expected84 = AuroraStandInConfiguration.Cluster.puggleDBTest84
             let cluster84 = try #require(clusters.first { $0.identifier == expected84.identifier })
             #expect(cluster84.endpoint == configuration.writerEndpoint(of: expected84) && cluster84.engineVersion == expected84.engineVersion)

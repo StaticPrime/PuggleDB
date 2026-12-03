@@ -63,9 +63,8 @@ struct SQLServerBuilderTokens {
         case .word:
             return written
         case .quotedName:
-            guard !token.isUnterminated, written.count >= 2 else { return nil }
-            let body = String(written.dropFirst().dropLast())
-            return written.hasPrefix("[") ? body.replacingOccurrences(of: "]]", with: "]") : body.replacingOccurrences(of: "\"\"", with: "\"")
+            guard !token.isUnterminated else { return nil }
+            return written.unicodeScalars.first == "[" ? ScalarText.unquoted(written, open: "[", close: "]") : ScalarText.unquoted(written, open: "\"", close: "\"")
         default:
             return nil
         }

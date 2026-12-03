@@ -4,7 +4,7 @@ import Testing
 
 /// Health against real servers: fragmentation and maintenance statements that run, index usage, missing indexes,
 /// statistics and their updates, and an integrity check with its last good time.
-@Suite("Live: SQL Server health", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server health", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerHealthLiveTests {
     @Test("Fragmentation reads every index of a real table in each scan mode, and the REBUILD and REORGANIZE it writes run: catches maintenance statements the server refuses")
     func indexes() async throws {

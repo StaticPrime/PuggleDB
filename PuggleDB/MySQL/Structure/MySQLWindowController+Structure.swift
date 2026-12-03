@@ -8,13 +8,17 @@ import PuggleDBKit
 /// New Object ▸, Add Column…, Show Diagram) are the shared ones.
 ///
 /// MySQL's own: New Table… and New View… open MySQL's sheets (a `MySQLTableDraft` with its key, AUTO_INCREMENT, engine and
-/// collation; a view's algorithm, privileges and check option), and Table ▸ New Event…, Enable Event and Disable Event
-/// work on events, each showing its SQL first. New Object ▸ Procedure…, Function… and Trigger… open templates made for
-/// whoever runs them in a console.
+/// collation; a view's algorithm, privileges and check option); New Object ▸ Procedure…, Function… and Trigger… open theirs
+/// (`MySQLStoredProgramSheets`), as Edit Procedure…, Edit Function… and Edit Trigger… do for an existing one; and Table ▸
+/// New Event…, Enable Event and Disable Event work on events. Each shows its SQL first, and makes what it makes for whoever
+/// runs it. Modify in Console opens a procedure's, function's or trigger's DROP and CREATE, since MySQL can't alter one's
+/// body.
 extension MySQLWindowController {
     /// Whether one of MySQL's own structure commands can run now; nil for a command that isn't the area's.
     func canPerformMySQLStructureCommand(_ action: Selector) -> Bool? {
         switch action {
+        case #selector(editStoredProgram(_:)):
+            return storedProgramToEdit != nil
         case #selector(newEvent(_:)):
             return structureConnection.map { !$0.isReadOnly } == true && selectedDatabase != nil
         case #selector(enableEvent(_:)), #selector(disableEvent(_:)):
@@ -27,9 +31,12 @@ extension MySQLWindowController {
         }
     }
 
-    /// Sets one of the area's items' titles just before it shows. The title starts as the menu bar's
-    /// (`MenuBuilder.followedTitle`).
-    func updateMySQLStructureItem(_ menuItem: NSMenuItem) {}
+    /// Sets one of the area's items' titles just before it shows: Edit… names what's selected ("Edit Procedure…"). The
+    /// title starts as the menu bar's (`MenuBuilder.followedTitle`).
+    func updateMySQLStructureItem(_ menuItem: NSMenuItem) {
+        guard menuItem.action == #selector(editStoredProgram(_:)), let (_, target) = storedProgramToEdit else { return }
+        menuItem.title = Self.editTitle(of: target)
+    }
 
     /// The shared structure commands a MySQL window has no use for, hidden from its menu bar. None.
     static var mySQLStructureUnusedCommands: Set<Selector> { [] }
@@ -67,6 +74,72 @@ extension MySQLWindowController {
     @objc func newEvent(_ sender: Any?) {
         guard let connection = structureConnection, !connection.isReadOnly, let database = selectedDatabase else { return }
         MySQLObjectSheets.newEvent(in: database, on: connection, over: presentingWindow)
+    }
+
+    // MARK: Procedures, functions and triggers
+
+    /// The kinds of new object MySQL doesn't have, left out of New Object ▸ and the explorer's New ▸ (a schema is the
+    /// database, made with New Database…).
+    static var mySQLUnusedNewObjectKinds: Set<String> { ["statistics", "sequence", "synonym", "schema", "type"] }
+
+    /// The kinds of new object made in MySQL's own sheets.
+    static var mySQLOwnNewObjectKinds: Set<String> { ["procedure", "function", "trigger"] }
+
+    /// New Object ▸ Procedure…, Function… or Trigger… (and the explorer's and the structure tab's): MySQL's sheet.
+    func makeMySQLObject(_ kind: String, in database: String, table: RelationalObjectRef?, on connection: RelationalOpenConnection) {
+        guard !connection.isReadOnly else { return }
+        switch kind {
+        case "procedure": MySQLStoredProgramSheets.newRoutine(.procedure, in: database, on: connection, over: presentingWindow)
+        case "function": MySQLStoredProgramSheets.newRoutine(.function, in: database, on: connection, over: presentingWindow)
+        case "trigger": MySQLStoredProgramSheets.newTrigger(on: table, in: database, on: connection, over: presentingWindow)
+        default: break
+        }
+    }
+
+    /// Opens a procedure, function or trigger in its Edit sheet.
+    func editMySQLObject(_ target: RelationalDefinitionTarget, on connection: RelationalOpenConnection) {
+        guard !connection.isReadOnly else { return }
+        MySQLStoredProgramSheets.edit(target, on: connection, over: presentingWindow)
+    }
+
+    /// The procedure, function or trigger Edit… opens: the explorer's selected one, else the one whose definition is in
+    /// front; nil on a read-only connection.
+    var storedProgramToEdit: (connection: RelationalOpenConnection, target: RelationalDefinitionTarget)? {
+        guard let connection = structureConnection, !connection.isReadOnly, let target = structureTarget, MySQLStoredProgramSheets.edits(target) else { return nil }
+        return (connection, target)
+    }
+
+    /// "Edit Procedure…", "Edit Function…" or "Edit Trigger…".
+    static func editTitle(of target: RelationalDefinitionTarget) -> String {
+        switch target {
+        case .routine(let routine): routine.kind == .procedure ? "Edit Procedure…" : "Edit Function…"
+        default: "Edit Trigger…"
+        }
+    }
+
+    /// Table ▸ Edit Procedure… (Edit Function…, Edit Trigger…): the selected one, as the server has it, in its sheet.
+    @objc func editStoredProgram(_ sender: Any?) {
+        guard let (connection, target) = storedProgramToEdit else { return }
+        editMySQLObject(target, on: connection)
+    }
+
+    /// Table ▸ Modify in Console: a view's ALTER, as in every SQL window; a procedure's, function's or trigger's DROP and
+    /// CREATE, since MySQL can't alter its body.
+    override func modifyInConsole(_ sender: Any?) {
+        guard let (connection, node) = explorerNode, let target = node.target, MySQLStoredProgramSheets.edits(target), let session = connection.session,
+              let scripting = session.dialect as? any RelationalScripting else {
+            super.modifyInConsole(sender)
+            return
+        }
+        Task {
+            do {
+                let script = try await scripting.script(.dropAndCreate, for: target, options: RelationalScriptOptions(), session: session)
+                workspace.openConsole(in: connection, database: target.database ?? node.database, script: script)
+            } catch {
+                if connection.noteFailure(error) { return }
+                tell("\(RelationalExplorerNames.plain(node)) couldn’t be scripted for changing.", OpenConnection.message(error), over: window)
+            }
+        }
     }
 
     // MARK: Events

@@ -2,15 +2,20 @@
 import AppKit
 import PuggleDBKit
 
-/// MySQL's launch options (all `-DBMySQL…`, and `-DBAurora…` for Amazon Aurora's), for the MySQL self-test, the Aurora
-/// workflow self-test and screenshots. There's no made-up MySQL server: a MySQL window's sample connection reaches a
-/// real one (the live-test containers), or with `-DBMySQLSample waking|unreachable` a made-up connector that never
-/// connects (`MadeUpMySQLConnector`).
+/// MySQL's launch options (all `-DBMySQL…`, and `-DBAurora…` for Amazon Aurora's), for the MySQL self-test, the MySQL
+/// and Aurora workflow self-tests and screenshots. A MySQL window's sample connection reaches a real server (a test
+/// server), or with `-DBMySQLSample waking|unreachable|mariadb|expired` a made-up connector that never connects
+/// (`MadeUpMySQLConnector`); the made-up servers (`MadeUpMySQLServer`) are the checks' alone.
 ///
 /// - `-DBWindowKind mysql`: PuggleDB opens with a MySQL window. With `-DBConnect 1` it connects the sample connection
 ///   (see `sampleMySQLConnection` and `connectSampleMySQL`).
 /// - `-DBMySQLPort <port>` (13380, the MySQL 8.0 container), `-DBMySQLUser <user>` (admin), `-DBMySQLPassword <pw>`,
 ///   `-DBMySQLCA <base64 PEM>` (TLS that verifies the server against that authority; else TLS without checking it).
+/// - `-DBMySQLKind mysql|aurora` (aurora, or mysql with `-DBManager mysql-edit`): whether the sample connection is a
+///   MySQL or an Amazon Aurora MySQL one.
+/// - `-DBManager mysql-new|mysql-edit|mysql-paste`: the Connection Manager on the MySQL editor (`-DBEditorTab
+///   server|authentication|tls|ssh|proxy|advanced`, `-DBMySQLString 'mysql://…'` fills it in from a connection string,
+///   `-DBTest YES` runs Test Connection); `mysql-edit` edits the sample connection, a MySQL one, in any window.
 /// - `-DBManager aurora-new|aurora-edit|aurora-paste`: the Connection Manager on the Aurora editor (`-DBEditorTab
 ///   cluster|authentication|tls|ssh|proxy|advanced`, `-DBAuroraChooser sample` opens Choose Cluster… on made-up
 ///   clusters, `-DBTest YES` runs Test Connection).
@@ -28,10 +33,10 @@ extension DebugLaunchOptions {
         return port > 0 ? port : 13_380
     }
 
-    /// Whether the sample library has the sample Amazon Aurora MySQL connection: for the MySQL self-test and a MySQL
-    /// window's screenshots. (The main self-test makes its own.)
+    /// Whether the sample library has the sample MySQL connection: for the MySQL self-test, a MySQL window's screenshots
+    /// and the MySQL editor's (`-DBManager mysql-edit`). (The main self-test and the workflows make their own.)
     static var usesSampleMySQL: Bool {
-        defaults.bool(forKey: "DBSelfTestMySQL") || windowKind?.windowKind == .mySQL
+        defaults.bool(forKey: "DBSelfTestMySQL") || windowKind?.windowKind == .mySQL || defaults.string(forKey: "DBManager") == "mysql-edit"
     }
 
     /// The certificate authority `-DBMySQLCA` gives (base64 of its PEM): the live-test containers' test CA.
@@ -39,14 +44,23 @@ extension DebugLaunchOptions {
         decodedPEM(rawArgument("DBMySQLCA")).map { CACertificate(fileName: "PuggleDB Test CA.pem", pem: $0) }
     }
 
-    /// The sample connection: "Pug Shop (Aurora MySQL)" at 127.0.0.1:`sampleMySQLPort`, signing in as `-DBMySQLUser`
-    /// (admin) with a password, the host as typed (no AWS keys); TLS verifying the server against `-DBMySQLCA` when it's
-    /// given, else TLS without checking the certificate (both test servers take TLS; MySQL 8.4's requires it).
-    /// `-DBMySQLEnvironment production|development` and `-DBMySQLReadOnly YES` change it.
+    /// The kind of the sample connection: Amazon Aurora MySQL, or MySQL with `-DBMySQLKind mysql` (and, unless
+    /// `-DBMySQLKind` says otherwise, with `-DBManager mysql-edit`).
+    static var sampleMySQLKind: DatabaseKind {
+        let kind = defaults.string(forKey: "DBMySQLKind")?.lowercased() ?? (defaults.string(forKey: "DBManager") == "mysql-edit" ? "mysql" : "aurora")
+        return kind == "mysql" ? .mySQL : .auroraMySQL
+    }
+
+    /// The sample connection: "Pug Shop (Aurora MySQL)" at 127.0.0.1:`sampleMySQLPort` (or "Pug Shop (MySQL)" with
+    /// `-DBMySQLKind mysql`), signing in as `-DBMySQLUser` (admin) with a password, the host as typed (no AWS keys); TLS
+    /// verifying the server against `-DBMySQLCA` when it's given, else TLS without checking the certificate (every test
+    /// server takes TLS; the Aurora-like MySQL 8.4's requires it). `-DBMySQLEnvironment production|development` and
+    /// `-DBMySQLReadOnly YES` change it.
     static var sampleMySQLConnection: SavedConnection {
         let user = defaults.string(forKey: "DBMySQLUser").flatMap { $0.isEmpty ? nil : $0 } ?? "admin"
-        var profile = MySQLProfile(id: MySQLProfile.ID(UUID()), name: "Pug Shop (Aurora MySQL)", color: .teal, kind: .auroraMySQL, host: "127.0.0.1",
-                                   port: sampleMySQLPort, authentication: .password(user: user), tlsMode: .required)
+        let kind = sampleMySQLKind
+        var profile = MySQLProfile(id: MySQLProfile.ID(UUID()), name: kind == .mySQL ? "Pug Shop (MySQL)" : "Pug Shop (Aurora MySQL)", color: .teal,
+                                   kind: kind, host: "127.0.0.1", port: sampleMySQLPort, authentication: .password(user: user), tlsMode: .required)
         if let ca = mySQLTestCA {
             profile.tlsMode = .verifyIdentity
             profile.certificateAuthorities = .custom(ca)
@@ -58,8 +72,10 @@ extension DebugLaunchOptions {
         return SavedConnection(mySQL: profile)
     }
 
-    /// `-DBMySQLSample waking|unreachable`: the sample connection connects through a made-up connector instead of
-    /// PuggleDB's MySQL client, one that waits for a paused serverless instance forever, or can't reach the server.
+    /// `-DBMySQLSample waking|unreachable|mariadb|expired`: the sample connection (and the MySQL editor's Test Connection)
+    /// goes through a made-up connector instead of PuggleDB's MySQL client, one that waits for a paused serverless
+    /// instance forever, can't reach the server, refuses it as MariaDB after its greeting, or is told that the account's
+    /// password has expired.
     static var madeUpMySQLConnector: MadeUpMySQLConnector? {
         defaults.string(forKey: "DBMySQLSample").flatMap { MadeUpMySQLConnector.Behavior(rawValue: $0.lowercased()) }.map(MadeUpMySQLConnector.init)
     }
@@ -157,6 +173,7 @@ extension DebugLaunchOptions {
     /// - `-DBMySQLInspector details` (or another pane's ID, or the last part of it): the inspector, on that pane;
     /// - each area's own options, in its own file (`DebugLaunchOptions+MySQL<Area>.swift`).
     static func connectSampleMySQL(_ connect: String, in controller: MySQLWindowController, app: AppModel) {
+        applyMySQLExpiredOptions(in: controller, app: app)
         Task { @MainActor in
             let samples = app.library.connections.filter { $0.kind.windowKind == .mySQL }
             let targets = connect == "all" ? samples : Int(connect).flatMap { samples.indices.contains($0 - 1) ? [samples[$0 - 1]] : nil } ?? []
@@ -222,16 +239,17 @@ extension DebugLaunchOptions {
         }
     }
 
-    // MARK: The Aurora editor
+    // MARK: The MySQL and Aurora editor
 
-    /// `-DBManager aurora-…`'s editor, set up as the launch arguments say: `-DBEditorTab`, `-DBAuroraChooser sample`
-    /// (Choose Cluster… on made-up clusters, with made-up keys), `-DBTest YES`.
+    /// `-DBManager mysql-…` or `aurora-…`'s editor, set up as the launch arguments say: `-DBMySQLString` (a connection
+    /// string, as Paste or Copy… takes one), `-DBEditorTab` (one of the kind's tabs), `-DBAuroraChooser sample` (Aurora's
+    /// Choose Cluster… on made-up clusters, with made-up keys), `-DBTest YES`.
     static func setUpMySQLEditor(_ editor: MySQLConnectionEditorState) {
-        if let name = defaults.string(forKey: "DBEditorTab"),
-           let tab = MySQLConnectionEditorState.Tab.allCases.first(where: { $0.rawValue.lowercased() == name.lowercased() }) {
+        if let text = rawArgument("DBMySQLString") { try? editor.draft.apply(connectionString: text) }
+        if let name = defaults.string(forKey: "DBEditorTab"), let tab = editor.tabs.first(where: { $0.rawValue.lowercased() == name.lowercased() }) {
             editor.tab = tab
         }
-        if defaults.string(forKey: "DBAuroraChooser") == "sample" {
+        if editor.draft.isAurora, defaults.string(forKey: "DBAuroraChooser") == "sample" {
             editor.draft.accessKeyID = SampleAurora.accessKeyID
             editor.draft.awsSecretAccessKey = SampleAurora.secretAccessKey
             editor.clusterLoader = SampleAurora.loader
@@ -241,31 +259,76 @@ extension DebugLaunchOptions {
     }
 }
 
-/// A made-up connector for a MySQL window's sample connection (`-DBMySQLSample`) and the main self-test: it never
-/// reaches a server, so nothing of PuggleDB's MySQL client runs. One waits for a paused serverless instance to wake up,
-/// forever (until it's stopped), reporting its wait as the real one does; the other can't reach the server.
-nonisolated struct MadeUpMySQLConnector: RelationalConnecting {
+/// A made-up connector for a MySQL window's sample connection (`-DBMySQLSample`), the MySQL editor's Test Connection
+/// when that option is given, and the main self-test: it never reaches a server, so nothing of PuggleDB's MySQL client
+/// runs. One waits for a paused serverless instance to wake up, forever (until it's stopped), reporting its wait as the
+/// real one does; one can't reach the server; one is a MariaDB server, refused as PuggleDB's MySQL client refuses it; one
+/// says the account's password has expired, and refuses every new one.
+nonisolated struct MadeUpMySQLConnector: RelationalConnecting, MySQLPasswordChanging {
     enum Behavior: String {
         /// Reports `waitingForServer` and waits until it's cancelled.
         case waking
         /// Fails at once, as an unreachable server does.
         case unreachable
+        /// Refuses the server right after its greeting, as PuggleDB's MySQL client refuses MariaDB (and MySQL before
+        /// 8.0): Test Connection's Connecting step fails with the sentence, and the sign-in never runs.
+        case mariadb
+        /// Refuses the sign-in because the account's password has expired, and new passwords as a password policy does.
+        case expired
     }
 
     /// The sentence an unreachable made-up server fails with.
     static let unreachableMessage = "The made-up server can’t be reached: nothing is listening at its address."
 
+    /// The sentence the made-up MariaDB server is refused with: the one PuggleDB's MySQL client says for MariaDB 11.4.2.
+    static let mariaDBMessage = "This server is MariaDB 11.4.2, which PuggleDB doesn’t support yet. PuggleDB’s MySQL connections work with MySQL 8.0 "
+        + "and later and with Amazon Aurora MySQL."
+
+    /// The sentence a new password is refused with.
+    static let policyRefusal = "db.pugshop.example:3306 refused the new password: it doesn’t meet the server’s password policy. Choose a longer or more varied one."
+
     let behavior: Behavior
+
+    /// Where a connection goes: "db.pugshop.example:3306".
+    private static func place(_ saved: SavedConnection) -> String {
+        saved.mySQL.map { HostAddress(host: $0.host, port: $0.effectivePort).displayString } ?? "the server"
+    }
+
+    private static func passwordExpired(_ saved: SavedConnection) -> MySQLPasswordExpired {
+        MySQLPasswordExpired(user: saved.mySQL?.authentication.userName ?? "", server: place(saved), usedTLS: true)
+    }
+
+    func changeExpiredPassword(of saved: SavedConnection, secrets: ConnectionSecrets, to newPassword: String) async throws {
+        throw DatabaseError.configuration(message: Self.policyRefusal)
+    }
 
     func test(_ saved: SavedConnection, secrets: ConnectionSecrets, progress: @escaping @Sendable (ConnectionTestStep) -> Void) async throws
         -> RelationalTestResult {
-        throw DatabaseError.connection(message: Self.unreachableMessage)
+        guard behavior == .mariadb || behavior == .expired else { throw DatabaseError.connection(message: Self.unreachableMessage) }
+        // The steps the real client reports: no tunnel, no AWS keys for a password, then Connecting, which fails for a
+        // server it refuses after the greeting, before anything is sent.
+        let place = Self.place(saved)
+        progress(ConnectionTestStep(kind: .tunneling, outcome: .skipped, detail: "Not needed: the connection doesn’t use an SSH tunnel."))
+        progress(ConnectionTestStep(kind: .connecting, outcome: .running, detail: "Connecting to \(place)…"))
+        if behavior == .expired {
+            let expired = Self.passwordExpired(saved)
+            progress(ConnectionTestStep(kind: .connecting, outcome: .succeeded, detail: "Connected to \(place) with TLS 1.3."))
+            progress(ConnectionTestStep(kind: .authenticating, outcome: .running, detail: "Signing in as \(expired.user)…"))
+            progress(ConnectionTestStep(kind: .authenticating, outcome: .failed, detail: expired.errorDescription ?? ""))
+            throw expired
+        }
+        progress(ConnectionTestStep(kind: .connecting, outcome: .failed, detail: Self.mariaDBMessage))
+        throw DatabaseError.configuration(message: Self.mariaDBMessage)
     }
 
     func connect(_ saved: SavedConnection, secrets: ConnectionSecrets) async throws -> any RelationalSession {
         switch behavior {
         case .unreachable:
             throw DatabaseError.connection(message: Self.unreachableMessage)
+        case .mariadb:
+            throw DatabaseError.configuration(message: Self.mariaDBMessage)
+        case .expired:
+            return try await MySQLExpiredPassword.connecting(saved, secrets: secrets, changer: self) { _ in throw Self.passwordExpired(saved) }
         case .waking:
             let id = saved.id
             let attempt = UUID()

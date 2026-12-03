@@ -129,7 +129,8 @@ extension TDSTypeInfo {
 
 extension TDSTypeInfo {
     /// The type as T-SQL writes it: `int`, `nvarchar(50)`, `varchar(max)`, `decimal(10,2)`, `datetime2(3)`,
-    /// `rowversion`, `geography`, `vector(3)`.
+    /// `rowversion`, `geography`, `vector(3)`; a user’s type and a schema collection by their names, in brackets when they
+    /// need them (`dbo.Point3D`, `dbo.[Point 3D]`).
     public var sqlTypeName: String {
         switch type {
         case .null: "sql_variant"
@@ -170,13 +171,13 @@ extension TDSTypeInfo {
         case .text: "text"
         case .nText: "ntext"
         case .image: "image"
-        case .xml: xmlSchema.map { "xml(\($0.owningSchema.isEmpty ? "" : $0.owningSchema + ".")\($0.collection))" } ?? "xml"
+        case .xml: xmlSchema.map { "xml(" + Self.qualified($0.owningSchema, $0.collection) + ")" } ?? "xml"
         case .udt: udtName
         case .sqlVariant: "sql_variant"
         case .json: "json"
         case .vector:
             "vector(\(TDSVector.dimensions(length: length ?? 8, elementType: scale ?? 0))\(scale == 1 ? ", float16" : ""))"
-        case .tvp: udt.map { $0.schema.isEmpty ? $0.typeName : $0.schema + "." + $0.typeName } ?? "table"
+        case .tvp: udt.map { Self.qualified($0.schema, $0.typeName) } ?? "table"
         }
     }
 
@@ -184,7 +185,12 @@ extension TDSTypeInfo {
     private var udtName: String {
         guard let udt else { return "varbinary(max)" }
         if isSystemUDT { return udt.typeName.lowercased() }
-        return udt.schema.isEmpty ? udt.typeName : udt.schema + "." + udt.typeName
+        return Self.qualified(udt.schema, udt.typeName)
+    }
+
+    /// A user’s type’s or a schema collection’s name as T-SQL reads it back, each part in brackets when it needs them.
+    private static func qualified(_ schema: String, _ name: String) -> String {
+        TSQLText.qualifiedName(RelationalObjectRef(database: "", schema: schema, name: name))
     }
 
     /// One of SQL Server’s own CLR types, `geometry`, `geography` or `hierarchyid`, rather than a user’s type.
@@ -399,12 +405,12 @@ extension TDSTypeInfo {
     /// The type a `nativeID` describes; nil for text another kind made, or none.
     public init?(nativeID: String) {
         guard nativeID.hasPrefix("tds:") else { return nil }
-        let fields = nativeID.dropFirst(4).split(separator: ";", omittingEmptySubsequences: false)
-        guard let first = fields.first, let byte = UInt8(first, radix: 16), let type = TDSTypeID(rawValue: byte) else { return nil }
+        let fields = nativeID.unicodeScalars.dropFirst(4).split(separator: ";", omittingEmptySubsequences: false)
+        guard let first = fields.first, let byte = UInt8(String(first), radix: 16), let type = TDSTypeID(rawValue: byte) else { return nil }
         self.init(type: type)
         for field in fields.dropFirst() {
             guard let equals = field.firstIndex(of: "=") else { return nil }
-            let key = field[..<equals]
+            let key = String(field[..<equals])
             let value = String(field[field.index(after: equals)...])
             switch key {
             case "l": length = Int(value)
@@ -414,13 +420,13 @@ extension TDSTypeInfo {
             case "plp": isPLP = value == "1"
             case "u": userType = UInt32(value) ?? 0
             case "udt":
-                let parts = value.split(separator: ".", omittingEmptySubsequences: false).map { Self.unescape(String($0)) }
+                let parts = value.unicodeScalars.split(separator: ".", omittingEmptySubsequences: false).map { Self.unescape(String($0)) }
                 guard parts.count == 3 else { return nil }
                 udt = UDT(database: parts[0], schema: parts[1], typeName: parts[2], assemblyQualifiedName: udt?.assemblyQualifiedName ?? "")
             case "asm":
                 udt = UDT(database: udt?.database ?? "", schema: udt?.schema ?? "", typeName: udt?.typeName ?? "", assemblyQualifiedName: Self.unescape(value))
             case "xs":
-                let parts = value.split(separator: ".", omittingEmptySubsequences: false).map { Self.unescape(String($0)) }
+                let parts = value.unicodeScalars.split(separator: ".", omittingEmptySubsequences: false).map { Self.unescape(String($0)) }
                 guard parts.count == 3 else { return nil }
                 xmlSchema = XMLSchema(database: parts[0], owningSchema: parts[1], collection: parts[2])
             default: continue
@@ -450,14 +456,30 @@ extension TDSTypeInfo {
 
     /// A name with `%`, `;`, `=` and `.` written as `%25`, `%3B`, `%3D` and `%2E`.
     private static func escape(_ text: String) -> String {
-        text.replacingOccurrences(of: "%", with: "%25").replacingOccurrences(of: ";", with: "%3B").replacingOccurrences(of: "=", with: "%3D")
-            .replacingOccurrences(of: ".", with: "%2E")
+        ScalarText.rewriting(text) { scalar in
+            switch scalar {
+            case "%": "%25"
+            case ";": "%3B"
+            case "=": "%3D"
+            case ".": "%2E"
+            default: nil
+            }
+        }
     }
 
     /// A name with its escapes undone.
     private static func unescape(_ text: String) -> String {
-        text.replacingOccurrences(of: "%2E", with: ".").replacingOccurrences(of: "%3D", with: "=").replacingOccurrences(of: "%3B", with: ";")
-            .replacingOccurrences(of: "%25", with: "%")
+        var result = String.UnicodeScalarView()
+        var rest = text.unicodeScalars[...]
+        while let scalar = rest.popFirst() {
+            guard scalar == "%", let code = UInt8(String(rest.prefix(2)), radix: 16) else {
+                result.append(scalar)
+                continue
+            }
+            result.append(Unicode.Scalar(code))
+            rest = rest.dropFirst(2)
+        }
+        return String(result)
     }
 }
 

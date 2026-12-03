@@ -28,6 +28,11 @@ final class ScriptedPostgresServer: Sendable {
         var auth = Auth.trust
         /// Answers SSLRequest with `S` and does TLS (and direct TLS) with the fixture's certificate; otherwise `N`.
         var offersTLS = false
+        /// The newest TLS version it takes; nil for the newest the Mac has. Under TLS 1.2 it hands out sessions, as a load
+        /// balancer in front of a server does.
+        var tlsMaximumVersion: tls_protocol_version_t?
+        /// The identity it presents with TLS: the fixture’s name and folder.
+        var tlsIdentity = (name: "server", folder: "Fixtures/PostgresTLS")
         /// Asks for a client certificate during the TLS handshake.
         var requestsClientCertificate = false
         /// pg_hba.conf with only `hostssl` lines: a plain startup is refused.
@@ -36,6 +41,8 @@ final class ScriptedPostgresServer: Sendable {
         var refusesTLS = false
         /// Sent instead of signing in.
         var startupError: PGNotice?
+        /// Asked of each connection: a notice refuses that one, as a server that takes no more does.
+        var startupRefusal: @Sendable () -> PGNotice? = { nil }
         /// Ends SCRAM with a signature that doesn't prove the password, as an impostor would.
         var tampersServerSignature = false
         /// How long a cancel request takes to reach its connection.
@@ -140,14 +147,18 @@ final class ScriptedPostgresServer: Sendable {
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         var certificate: [UInt8]?
         if settings.offersTLS {
-            let identity = try PGTestTLS.identity("server")
+            let identity = try ClientIdentity(pkcs12: try PGTestTLS.data(settings.tlsIdentity.name + ".p12", subdirectory: settings.tlsIdentity.folder),
+                                              password: PGTestTLS.password).identity
             var reference: SecCertificate?
             SecIdentityCopyCertificate(identity, &reference)
             certificate = reference.map { [UInt8](SecCertificateCopyData($0) as Data) }
             let tls = NWProtocolTLS.Options()
             let security = tls.securityProtocolOptions
             sec_protocol_options_set_min_tls_protocol_version(security, .TLSv12)
+            if let maximum = settings.tlsMaximumVersion { sec_protocol_options_set_max_tls_protocol_version(security, maximum) }
             if let secIdentity = sec_identity_create(identity) { sec_protocol_options_set_local_identity(security, secIdentity) }
+            sec_protocol_options_set_tls_resumption_enabled(security, true)
+            sec_protocol_options_set_tls_tickets_enabled(security, true)
             if settings.requestsClientCertificate {
                 sec_protocol_options_set_peer_authentication_required(security, true)
                 sec_protocol_options_set_verify_block(security, { _, _, complete in complete(true) }, DispatchQueue.global())
@@ -231,9 +242,10 @@ final class ScriptedPostgresServer: Sendable {
         for session in sessions { session.notify(channel, payload: payload, from: 999) }
     }
 
-    /// Ends a connection as `pg_terminate_backend` does: a FATAL error, then the end.
-    func terminate(processID: Int32) {
-        state.withLock { $0.sessions[processID] }?.terminate()
+    /// Ends a connection as `pg_terminate_backend` does: a FATAL error, then the end. Without `closing` only the error
+    /// goes out, as when the client doesn’t hear the close.
+    func terminate(processID: Int32, closing: Bool = true) {
+        state.withLock { $0.sessions[processID] }?.terminate(closing: closing)
     }
 
     /// Ends every connection at once, as a crashed server would.
@@ -338,8 +350,9 @@ final class ScriptedPGSession: @unchecked Sendable {
         interrupt()
     }
 
-    func terminate() {
+    func terminate(closing: Bool) {
         error(PGNotice(severity: "FATAL", code: "57P01", message: "terminating connection due to administrator command"), severity: "FATAL")
+        guard closing else { return }
         let connection = connection
         connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in connection.cancel() })
     }
@@ -556,7 +569,7 @@ final class ScriptedPGSession: @unchecked Sendable {
             error(PGNotice(severity: "FATAL", code: "28000", message: "no pg_hba.conf entry for host \"127.0.0.1\", user \"\(user)\", database \"\(database)\", SSL encryption"), severity: "FATAL")
             return false
         }
-        if let startupError = settings.startupError {
+        if let startupError = settings.startupError ?? settings.startupRefusal() {
             error(startupError, severity: "FATAL")
             return false
         }

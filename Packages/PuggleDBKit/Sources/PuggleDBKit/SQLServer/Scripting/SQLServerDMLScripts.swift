@@ -245,24 +245,27 @@ enum SQLServerDMLScripts {
         return defaults
     }
 
-    /// Words, numbers, strings, `@names` and punctuation of a module header, comments skipped.
+    /// Words, numbers, strings, `@names` and punctuation of a module header, comments skipped; scalar by scalar, as the
+    /// server reads them.
     private static func headerTokens(_ text: String) -> [String] {
         var tokens: [String] = []
-        let characters = Array(text)
+        let scalars = Array(text.unicodeScalars)
         var index = 0
-        while index < characters.count {
-            let character = characters[index]
-            if character.isWhitespace {
+        func token(from start: Int) -> String { String(String.UnicodeScalarView(scalars[start..<index])) }
+        func isWordPart(_ scalar: Unicode.Scalar) -> Bool { scalar == "." || SQLServerModuleHeader.Scanner.isWordPart(scalar) }
+        while index < scalars.count {
+            let scalar = scalars[index]
+            if scalar.properties.isWhitespace {
                 index += 1
-            } else if character == "-", index + 1 < characters.count, characters[index + 1] == "-" {
-                while index < characters.count, !characters[index].isNewline { index += 1 }
-            } else if character == "/", index + 1 < characters.count, characters[index + 1] == "*" {
+            } else if scalar == "-", index + 1 < scalars.count, scalars[index + 1] == "-" {
+                while index < scalars.count, scalars[index] != "\n", scalars[index] != "\r" { index += 1 }
+            } else if scalar == "/", index + 1 < scalars.count, scalars[index + 1] == "*" {
                 var depth = 0
-                while index < characters.count {
-                    if characters[index] == "/", index + 1 < characters.count, characters[index + 1] == "*" {
+                while index < scalars.count {
+                    if scalars[index] == "/", index + 1 < scalars.count, scalars[index + 1] == "*" {
                         depth += 1
                         index += 2
-                    } else if characters[index] == "*", index + 1 < characters.count, characters[index + 1] == "/" {
+                    } else if scalars[index] == "*", index + 1 < scalars.count, scalars[index + 1] == "/" {
                         depth -= 1
                         index += 2
                         if depth == 0 { break }
@@ -270,38 +273,36 @@ enum SQLServerDMLScripts {
                         index += 1
                     }
                 }
-            } else if character == "'" || ((character == "N" || character == "n") && index + 1 < characters.count && characters[index + 1] == "'") {
+            } else if scalar == "'" || ((scalar == "N" || scalar == "n") && index + 1 < scalars.count && scalars[index + 1] == "'") {
                 let start = index
-                index += character == "'" ? 1 : 2
-                while index < characters.count {
-                    if characters[index] == "'" {
-                        if index + 1 < characters.count, characters[index + 1] == "'" { index += 2; continue }
+                index += scalar == "'" ? 1 : 2
+                while index < scalars.count {
+                    if scalars[index] == "'" {
+                        if index + 1 < scalars.count, scalars[index + 1] == "'" { index += 2; continue }
                         index += 1
                         break
                     }
                     index += 1
                 }
-                tokens.append(String(characters[start..<index]))
-            } else if character == "[" {
+                tokens.append(token(from: start))
+            } else if scalar == "[" {
                 let start = index
                 index += 1
-                while index < characters.count {
-                    if characters[index] == "]" {
-                        if index + 1 < characters.count, characters[index + 1] == "]" { index += 2; continue }
+                while index < scalars.count {
+                    if scalars[index] == "]" {
+                        if index + 1 < scalars.count, scalars[index + 1] == "]" { index += 2; continue }
                         index += 1
                         break
                     }
                     index += 1
                 }
-                tokens.append(String(characters[start..<index]))
-            } else if character.isLetter || character.isNumber || character == "@" || character == "_" || character == "#" || character == "." {
+                tokens.append(token(from: start))
+            } else if isWordPart(scalar), scalar != "$" {
                 let start = index
-                while index < characters.count, characters[index].isLetter || characters[index].isNumber || "@_#$.".contains(characters[index]) {
-                    index += 1
-                }
-                tokens.append(String(characters[start..<index]))
+                while index < scalars.count, isWordPart(scalars[index]) { index += 1 }
+                tokens.append(token(from: start))
             } else {
-                tokens.append(String(character))
+                tokens.append(String(scalar))
                 index += 1
             }
         }

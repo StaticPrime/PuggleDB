@@ -157,12 +157,12 @@ public struct SQLServerServerClock: Hashable, Sendable {
 enum AdminDataSQL {
     /// `[name]`, with `]` doubled.
     static func name(_ name: String) -> String {
-        "[" + name.replacingOccurrences(of: "]", with: "]]") + "]"
+        "[" + ScalarText.doubling("]", in: name) + "]"
     }
 
     /// `N'text'`, with `'` doubled.
     static func literal(_ text: String) -> String {
-        "N'" + text.replacingOccurrences(of: "'", with: "''") + "'"
+        "N'" + ScalarText.doubling("'", in: text) + "'"
     }
 
     /// `N'text'`, or NULL.

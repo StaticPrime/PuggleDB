@@ -118,6 +118,21 @@ struct MySQLPlanTests {
         #expect(nodes[7].actualRows == 0 && nodes[7].actualExecutions == 0 && nodes[7].summary.first?.value == "Impossible WHERE")
     }
 
+    @Test("EXPLAIN ANALYZE’s steps have estimates only where MySQL gives one to compare, each of one loop: catches a sort taken to have expected no rows, and a step that never ran compared with its estimate")
+    func estimatesToCompare() throws {
+        let plan = try MySQLExplain.plan(fromText: """
+            -> Limit: 5 row(s)  (actual time=0.0635..0.0637 rows=5 loops=1)
+                -> Nested loop inner join  (cost=29.3 rows=150) (actual time=0.0189..0.0493 rows=120 loops=1)
+                    -> Table scan on c  (cost=4.25 rows=40) (actual time=0.00425..0.00854 rows=40 loops=1)
+                    -> Index lookup on o using fk (customer_id=c.id)  (cost=0.26 rows=3.75) (actual time=393e-6..560e-6 rows=3 loops=40)
+                    -> Index lookup on i using fk (order_id=o.id)  (cost=0.26 rows=25) (never executed)
+            """)
+        let nodes = plan.nodes
+        #expect(nodes.map(\.estimatedRows) == [nil, 150, 40, 3.75, nil])
+        #expect(nodes[3].actualRows == 3 && nodes[3].actualExecutions == 40 && nodes[3].estimatedExecutions == nil)
+        #expect(nodes[4].actualRows == 0 && nodes[4].properties.contains { $0.name == "Estimated rows" && $0.value == "25" })
+    }
+
     @Test("Steps’ words read into an operation, a table and an index, whatever the step: catches “Filter: (a on b)” read as a table")
     func stepWords() {
         let filter = MySQLPlanSteps.step("Filter: (t.name = 'on the road')")
@@ -148,6 +163,25 @@ struct MySQLPlanTests {
         let statement = try #require(plan.statements.first)
         #expect(statement.kind == "SELECT" && statement.text.hasPrefix("/* select#1 */") && statement.estimatedCost == 4.75)
         #expect(statement.properties.first?.name == "Rewritten query")
+    }
+
+    @Test("Version-2 JSON as MySQL 9.7 and 26.10 write it, the steps under query_plan, reads as the same steps with the rewritten query, kind and JSON version: catches 9.x plans refused as not being plans")
+    func versionTwoNested() throws {
+        #expect(MySQLExplain.isPlanText(MySQLPlanFixtures.joinJSONV2Nested))
+        let plan = try MySQLExplain.plan(fromText: MySQLPlanFixtures.joinJSONV2Nested)
+        #expect(plan.sourceFormat == .json && !plan.isActual)
+        #expect(plan.nodes.map(\.operation) == ["Nested loop inner join", "Sort", "Filter", "Table scan", "Single-row index lookup"])
+        #expect(Set(plan.nodes.compactMap(\.object)) == ["o", "c"])
+        let statement = try #require(plan.statements.first)
+        #expect(statement.kind == "SELECT" && statement.text.hasPrefix("/* select#1 */") && statement.estimatedCost == 1.9499499917030336)
+        #expect(statement.properties.map(\.name) == ["Rewritten query", "JSON version"] && statement.properties.last?.value == "2.0")
+        // EXPLAIN ANALYZE’s JSON on 9.x is nested the same way, with what happened.
+        let actual = try MySQLExplain.plan(fromText: """
+            {"query": "/* select#1 */ select 1 AS `1`", "query_plan": {"operation": "Rows fetched before execution", "access_type": "rows_fetched_before_execution",
+             "actual_rows": 1.0, "actual_loops": 1, "estimated_rows": 1.0, "actual_last_row_ms": 0.000543, "actual_first_row_ms": 0.000501,
+             "estimated_total_cost": 0.0}, "query_type": "select", "json_schema_version": "2.1"}
+            """)
+        #expect(actual.isActual && actual.root?.actualRows == 1 && actual.statements.first?.executionTime == 0.000543)
     }
 
     @Test("The traditional EXPLAIN reads as a block over a join of its tables, with warnings from type and Extra: catches a plain EXPLAIN that won’t open as a plan")

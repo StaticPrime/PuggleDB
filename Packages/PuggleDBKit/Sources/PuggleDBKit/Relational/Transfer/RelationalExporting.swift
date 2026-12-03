@@ -250,8 +250,9 @@ struct RelationalExportRunner {
         let dialect = dialect
         defer { reporter = box.value.reporter }
         do {
+            let options = RelationalExecuteOptions(exactNumbers: dialect.asksForExactNumbers())
             _ = try await RelationalConnections.with(session, database: database) { connection in
-                try await connection.stream(sql, parameters: [], batchSize: batchSize, columns: { columns in
+                try await connection.stream(sql, parameters: [], options: options, batchSize: batchSize, columns: { columns in
                     var encoder = try RelationalRowEncoder(format: format, columns: columns, insertTable: insertTable, dialect: dialect)
                     encoder.keepsIdentity(of: identity)
                     encoder.start(into: &sinkBox.value.buffer)

@@ -1,7 +1,8 @@
 import Foundation
 
-/// A view as a New View or Edit View form describes it. The statement makes it for whoever runs it
-/// (`DEFINER = CURRENT_USER`), which needs no SET_USER_ID or SET_ANY_DEFINER.
+/// A view as a New View or Edit View form describes it. The statement makes a new one for whoever runs it
+/// (`DEFINER = CURRENT_USER`), which needs no SET_USER_ID or SET_ANY_DEFINER, and an existing one for its definer, whose
+/// rights it goes on running with.
 public struct MySQLViewDraft: Hashable, Sendable {
     public var view: RelationalObjectRef
     /// "UNDEFINED", "MERGE" or "TEMPTABLE".
@@ -16,9 +17,12 @@ public struct MySQLViewDraft: Hashable, Sendable {
     public var checkOption: String
     /// CREATE OR REPLACE, for an edit.
     public var replaces: Bool
+    /// The account the view is made for, which it runs as with `SQL SECURITY DEFINER`: "admin@%"; nil for whoever runs the
+    /// statement.
+    public var definer: String?
 
     public init(view: RelationalObjectRef, algorithm: String = "UNDEFINED", securityType: String = "DEFINER", columns: [String] = [], query: String,
-                checkOption: String = "NONE", replaces: Bool = false) {
+                checkOption: String = "NONE", replaces: Bool = false, definer: String? = nil) {
         self.view = view
         self.algorithm = algorithm
         self.securityType = securityType
@@ -26,9 +30,10 @@ public struct MySQLViewDraft: Hashable, Sendable {
         self.query = query
         self.checkOption = checkOption
         self.replaces = replaces
+        self.definer = definer
     }
 
-    /// A draft of an existing view, for an edit, from its details.
+    /// A draft of an existing view, for an edit, from its details: its given column names and its definer kept.
     public init(_ details: MySQLTableDetails) {
         let view = details.view ?? MySQLViewInfo()
         var query = view.query
@@ -37,13 +42,15 @@ public struct MySQLViewDraft: Hashable, Sendable {
             query = String(query.dropLast(" WITH \(option) CHECK OPTION".count))
             checkOption = option
         }
-        self.init(view: details.details.object.ref, algorithm: view.algorithm, securityType: view.securityType, query: query, checkOption: checkOption,
-                  replaces: true)
+        self.init(view: details.details.object.ref, algorithm: view.algorithm, securityType: view.securityType,
+                  columns: MySQLCreateStatement(text: details.createStatement).viewColumns, query: query, checkOption: checkOption, replaces: true,
+                  definer: view.definer.isEmpty ? nil : view.definer)
     }
 
-    /// `CREATE [OR REPLACE] ALGORITHM=… DEFINER = CURRENT_USER SQL SECURITY … VIEW … AS … [WITH … CHECK OPTION]`.
+    /// `CREATE [OR REPLACE] ALGORITHM=… DEFINER = … SQL SECURITY … VIEW … AS … [WITH … CHECK OPTION]`, made for its definer,
+    /// or for CURRENT_USER.
     public var statement: String {
-        var text = "CREATE " + (replaces ? "OR REPLACE " : "") + "ALGORITHM = " + algorithm.uppercased() + " DEFINER = CURRENT_USER SQL SECURITY "
+        var text = "CREATE " + (replaces ? "OR REPLACE " : "") + "ALGORITHM = " + algorithm.uppercased() + " DEFINER = " + definerAccount + " SQL SECURITY "
             + securityType.uppercased() + " VIEW " + MySQLCatalogText.qualified(view)
         if !columns.isEmpty { text += " (" + columns.map(MySQLCatalogText.quote).joined(separator: ", ") + ")" }
         text += " AS " + MySQLCreateStatement.withoutSemicolon(query)
@@ -51,10 +58,29 @@ public struct MySQLViewDraft: Hashable, Sendable {
         if option == "LOCAL" || option == "CASCADED" { text += " WITH \(option) CHECK OPTION" }
         return text
     }
+
+    /// The definer as a statement names it: `` `admin`@`%` `` (the host is what follows the last `@`), or CURRENT_USER.
+    private var definerAccount: String {
+        guard let definer, let at = definer.unicodeScalars.lastIndex(of: "@") else { return "CURRENT_USER" }
+        return MySQLCatalogText.account(user: String(definer.unicodeScalars[..<at]), host: String(definer.unicodeScalars[at...].dropFirst()))
+    }
 }
 
-/// A procedure or function as a New Routine form describes it, made for whoever runs the statement.
+/// A procedure or function as a New Routine or Edit Routine form describes it, made for whoever runs the statement.
 public struct MySQLRoutineDraft: Hashable, Sendable {
+    /// A parameter list as the server has it written, comments included, with the parameters it reads as.
+    public struct WrittenParameters: Hashable, Sendable {
+        /// The text between the parentheses.
+        public var text: String
+        /// What it reads as.
+        public var parameters: [MySQLRoutineParameter]
+
+        public init(text: String, parameters: [MySQLRoutineParameter]) {
+            self.text = text
+            self.parameters = parameters
+        }
+    }
+
     public var database: String
     public var name: String
     public var kind: RelationalRoutine.Kind
@@ -70,9 +96,13 @@ public struct MySQLRoutineDraft: Hashable, Sendable {
     public var comment: String
     /// The body as written: one statement, or a `BEGIN … END` block.
     public var body: String
+    /// An existing routine’s parameter list as it’s written: the statement keeps it (and its comments) as long as
+    /// `parameters` are the ones it reads as.
+    public var written: WrittenParameters?
 
     public init(database: String, name: String, kind: RelationalRoutine.Kind = .procedure, parameters: [MySQLRoutineParameter] = [], returns: String = "int",
-                isDeterministic: Bool = false, dataAccess: String = "CONTAINS SQL", securityType: String = "DEFINER", comment: String = "", body: String) {
+                isDeterministic: Bool = false, dataAccess: String = "CONTAINS SQL", securityType: String = "DEFINER", comment: String = "", body: String,
+                written: WrittenParameters? = nil) {
         self.database = database
         self.name = name
         self.kind = kind
@@ -83,23 +113,77 @@ public struct MySQLRoutineDraft: Hashable, Sendable {
         self.securityType = securityType
         self.comment = comment
         self.body = body
+        self.written = written
     }
 
     /// `CREATE DEFINER = CURRENT_USER PROCEDURE …(IN a int, …) … body` or `… FUNCTION …(a int) RETURNS … body`, one
     /// statement however many semicolons its body holds (scripts put DELIMITER lines around it).
     public func statement(server: MySQLServerInfo?) -> String {
+        header(server: server) + MySQLCreateStatement.withoutSemicolon(body)
+    }
+
+    /// The statement up to its body: its name, parameters, return type and characteristics, ending with a line break.
+    /// Body text after it reads as it does in the statement, so an editor can color and complete it.
+    public func header(server: MySQLServerInfo?) -> String {
+        header(server: server, name: name, ifNotExists: false)
+    }
+
+    /// The header of a statement that makes the routine as `name`, or makes nothing while one of that name is there.
+    func header(server: MySQLServerInfo?, name: String, ifNotExists: Bool) -> String {
         let isProcedure = kind == .procedure
-        let parameterList = parameters.sorted { $0.position < $1.position }.map { parameter in
-            [isProcedure ? (parameter.mode ?? "IN") : nil, parameter.name.map(MySQLCatalogText.quote), parameter.type].compactMap { $0 }.joined(separator: " ")
-        }.joined(separator: ", ")
-        var lines = ["CREATE DEFINER = CURRENT_USER " + (isProcedure ? "PROCEDURE " : "FUNCTION ") + MySQLCatalogText.qualified(database, name)
-            + "(" + parameterList + ")" + (isProcedure ? "" : " RETURNS " + returns)]
+        var lines = ["CREATE DEFINER = CURRENT_USER " + (isProcedure ? "PROCEDURE " : "FUNCTION ") + (ifNotExists ? "IF NOT EXISTS " : "")
+            + MySQLCatalogText.qualified(database, name) + "(" + parameterList + ")" + (isProcedure ? "" : " RETURNS " + returns)]
         if !comment.isEmpty { lines.append("COMMENT " + MySQLCatalogText.scriptLiteral(comment, noBackslashEscapes: MySQLCatalogText.noBackslashEscapes(server))) }
         lines.append(isDeterministic ? "DETERMINISTIC" : "NOT DETERMINISTIC")
         lines.append(dataAccess.uppercased())
         lines.append("SQL SECURITY " + securityType.uppercased())
-        lines.append(MySQLCreateStatement.withoutSemicolon(body))
-        return lines.joined(separator: "\n")
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// The parameters as the statement lists them: as they’re written, while they’re still the ones the list reads as
+    /// (with a line break after them when a comment could end their last line).
+    var parameterList: String {
+        if let written, written.parameters == parameters {
+            let lastLine = written.text.components(separatedBy: "\n").last ?? ""
+            return written.text + (lastLine.contains("--") || MySQLQuoting.contains("#", in: lastLine) ? "\n" : "")
+        }
+        return parameters.sorted { $0.position < $1.position }.map { parameter in
+            [kind == .procedure ? (parameter.mode ?? "IN") : nil, parameter.name.map(MySQLCatalogText.quote), parameter.type].compactMap { $0 }.joined(separator: " ")
+        }.joined(separator: ", ")
+    }
+
+    /// Why MySQL wouldn’t take the routine as drafted, in a sentence; nil when there’s nothing to say before it’s sent.
+    public func problem(server: MySQLServerInfo?) -> String? {
+        let what = kind == .procedure ? "procedure" : "function"
+        if let problem = MySQLStoredProgramText.nameProblem(name, of: what) { return problem }
+        // Names are compared as they are (forms trim what’s typed): a parameter that begins with a space is another than the one
+        // without it.
+        let names = parameters.map { $0.name ?? "" }
+        if names.contains(where: { $0.allSatisfy(\.isWhitespace) }) { return "Enter each parameter’s name." }
+        if names.contains(where: { $0.count > 64 }) { return "MySQL names are at most 64 characters long." }
+        if parameters.contains(where: { $0.type.trimmingCharacters(in: .whitespaces).isEmpty }) { return "Enter each parameter’s type." }
+        var seen: Set<String> = []
+        if let twice = names.first(where: { !seen.insert($0.lowercased()).inserted }) { return "Two parameters are named “\(twice)”." }
+        if kind != .procedure, returns.trimmingCharacters(in: .whitespaces).isEmpty { return "Enter the type of the value the function returns." }
+        return MySQLStoredProgramText.bodyProblem(body, after: "CREATE PROCEDURE p()\n", of: what, returns: kind != .procedure, server: server)
+    }
+
+    /// ALTER PROCEDURE or ALTER FUNCTION, when the draft differs from `old` only in what MySQL changes in place (the
+    /// comment, the data it says it reads or changes, and whose privileges it runs with); nil when it has to be made
+    /// again, or when nothing differs.
+    public func alterStatement(from old: MySQLRoutineDraft, server: MySQLServerInfo?) -> String? {
+        var same = old
+        same.comment = comment
+        same.dataAccess = dataAccess
+        same.securityType = securityType
+        guard same == self, old != self else { return nil }
+        var words = ["ALTER " + (kind == .procedure ? "PROCEDURE " : "FUNCTION ") + MySQLCatalogText.qualified(database, name)]
+        if comment != old.comment {
+            words.append("COMMENT " + MySQLCatalogText.scriptLiteral(comment, noBackslashEscapes: MySQLCatalogText.noBackslashEscapes(server)))
+        }
+        if dataAccess != old.dataAccess { words.append(dataAccess.uppercased()) }
+        if securityType != old.securityType { words.append("SQL SECURITY " + securityType.uppercased()) }
+        return words.joined(separator: " ")
     }
 }
 
@@ -135,14 +219,32 @@ public struct MySQLTriggerDraft: Hashable, Sendable {
 
     /// `CREATE DEFINER = CURRENT_USER TRIGGER … BEFORE INSERT ON … FOR EACH ROW [FOLLOWS …] body`.
     public var statement: String {
-        var text = "CREATE DEFINER = CURRENT_USER TRIGGER " + MySQLCatalogText.qualified(table.database, name) + " " + timing.uppercased() + " "
-            + event.uppercased() + " ON " + MySQLCatalogText.qualified(table) + " FOR EACH ROW"
+        header + MySQLCreateStatement.withoutSemicolon(body)
+    }
+
+    /// The statement up to its body, ending with a line break. Body text after it reads as it does in the statement.
+    public var header: String { header(name: name, ifNotExists: false) }
+
+    /// The header of a statement that makes the trigger as `name`, or makes nothing while one of that name is there.
+    func header(name: String, ifNotExists: Bool) -> String {
+        "CREATE DEFINER = CURRENT_USER TRIGGER " + (ifNotExists ? "IF NOT EXISTS " : "") + MySQLCatalogText.qualified(table.database, name) + " "
+            + timing.uppercased() + " " + event.uppercased() + " ON " + MySQLCatalogText.qualified(table) + " FOR EACH ROW" + orderClause + "\n"
+    }
+
+    /// ` FOLLOWS …` or ` PRECEDES …`; empty for a trigger that fires after the others.
+    var orderClause: String {
         switch order {
-        case .follows(let trigger)?: text += " FOLLOWS " + MySQLCatalogText.quote(trigger)
-        case .precedes(let trigger)?: text += " PRECEDES " + MySQLCatalogText.quote(trigger)
-        case nil: break
+        case .follows(let trigger)?: " FOLLOWS " + MySQLCatalogText.quote(trigger)
+        case .precedes(let trigger)?: " PRECEDES " + MySQLCatalogText.quote(trigger)
+        case nil: ""
         }
-        return text + "\n" + MySQLCreateStatement.withoutSemicolon(body)
+    }
+
+    /// Why MySQL wouldn’t take the trigger as drafted, in a sentence; nil when there’s nothing to say before it’s sent.
+    public func problem(server: MySQLServerInfo?) -> String? {
+        if table.name.isEmpty { return "Choose the table the trigger is on." }
+        if let problem = MySQLStoredProgramText.nameProblem(name, of: "trigger") { return problem }
+        return MySQLStoredProgramText.bodyProblem(body, after: "CREATE TRIGGER t BEFORE INSERT ON t FOR EACH ROW\n", of: "trigger", returns: false, server: server)
     }
 }
 
@@ -187,21 +289,21 @@ public struct MySQLEventDraft: Hashable, Sendable {
 extension MySQLDialect {
     /// CREATE VIEW (or CREATE OR REPLACE VIEW) for a draft.
     public func createView(_ draft: MySQLViewDraft) -> [String] {
-        [draft.statement]
+        MySQLDDLStatements.naming([draft.view.name] + draft.columns) { [draft.statement] }
     }
 
     /// CREATE PROCEDURE or CREATE FUNCTION for a draft (one statement, its body whole).
     public func createRoutine(_ draft: MySQLRoutineDraft) -> [String] {
-        [draft.statement(server: server)]
+        MySQLDDLStatements.naming(draft.name) { [draft.statement(server: server)] }
     }
 
     /// CREATE TRIGGER for a draft.
     public func createTrigger(_ draft: MySQLTriggerDraft) -> [String] {
-        [draft.statement]
+        MySQLDDLStatements.naming(draft.name) { [draft.statement] }
     }
 
     /// CREATE EVENT for a draft.
     public func createEvent(_ draft: MySQLEventDraft) -> [String] {
-        [draft.statement(server: server)]
+        MySQLDDLStatements.naming(draft.name) { [draft.statement(server: server)] }
     }
 }

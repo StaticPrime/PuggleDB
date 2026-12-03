@@ -22,8 +22,7 @@ final class MySQLInnoDBStatusModel: MySQLServerTool {
     @ObservationIgnored weak var hostWindow: NSWindow?
     private(set) var status: MySQLInnoDBStatus?
     private(set) var readAt: Date?
-    private(set) var isLoading = false
-    private(set) var problem: String?
+    let reading = MySQLServerReading()
     var page: Page = .overview
 
     init(connection: RelationalOpenConnection) {
@@ -42,25 +41,16 @@ final class MySQLInnoDBStatusModel: MySQLServerTool {
         Task { await load() }
     }
 
+    var isLoading: Bool { reading.isReading }
+    var problem: String? { reading.problem }
+
     /// Reads InnoDB's report again.
     func load() async {
-        guard let session else {
-            problem = mySQLServerNotConnected
-            return
-        }
-        isLoading = true
-        defer { isLoading = false }
-        do {
-            status = try await MySQLInnoDB.status(session: session)
-            readAt = Date()
-            problem = nil
-            if case .section(let title) = page, status?.section(title) == nil { page = .overview }
-            if page == .deadlock, status?.latestDeadlock == nil { page = .overview }
-        } catch {
-            if error is CancellationError { return }
-            if connection.noteFailure(error) { return }
-            problem = MySQLServerText.message(error)
-        }
+        guard let read = await reading.read(on: connection, { try await MySQLInnoDB.status(session: $0) }) else { return }
+        status = read
+        readAt = Date()
+        if case .section(let title) = page, read.section(title) == nil { page = .overview }
+        if page == .deadlock, read.latestDeadlock == nil { page = .overview }
     }
 }
 
@@ -80,7 +70,7 @@ struct MySQLInnoDBStatusView: View {
             }
             Divider()
             if let problem = model.problem, model.status != nil {
-                NoticeBar(text: problem) { model.refresh() }
+                MySQLServerRetryBar(text: problem) { model.refresh() }
                 Divider()
             }
             if let status = model.status {
@@ -113,7 +103,7 @@ struct MySQLInnoDBStatusView: View {
                     .background(Theme.canvas)
                 }
             } else {
-                MySQLServerLoadOverlay(isLoading: model.isLoading || model.problem == nil, isEmpty: true, problem: model.problem,
+                MySQLServerLoadOverlay(isLoading: model.reading.isPending, isEmpty: true, problem: model.problem,
                                        emptySymbol: "internaldrive", emptyTitle: "No Report", emptyMessage: "")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Theme.canvas)

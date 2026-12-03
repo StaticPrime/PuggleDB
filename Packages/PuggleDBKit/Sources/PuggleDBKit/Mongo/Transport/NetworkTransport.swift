@@ -23,11 +23,16 @@ final class NetworkTransport: MongoTransport {
     let tlsVersion: String?
     private let connection: NWConnection
     private let address: HostAddress
+    private let sends: ConnectionSends
 
     private init(connection: NWConnection, address: HostAddress, tlsVersion: String?) {
         self.connection = connection
         self.address = address
         self.tlsVersion = tlsVersion
+        let sends = ConnectionSends { NetworkTransport.describeTransferFailure($0, address: address) }
+        self.sends = sends
+        connection.stateUpdateHandler = { sends.connectionChanged($0) }
+        sends.connectionChanged(connection.state)
     }
 
     deinit {
@@ -45,7 +50,8 @@ final class NetworkTransport: MongoTransport {
         }
         let queue = DispatchQueue(label: "PuggleDB.connection")
         let trustFailure = TrustFailure()
-        let parameters = makeParameters(for: address, options: options, queue: queue, trustFailure: trustFailure)
+        let certificateChecked = LockedValue(false)
+        let parameters = makeParameters(for: address, options: options, queue: queue, trustFailure: trustFailure, checked: certificateChecked)
         let connection: NWConnection
         if let forward = options.localForward, let listenerPort = NWEndpoint.Port(rawValue: forward.listenerPort),
            let sourcePort = NWEndpoint.Port(rawValue: forward.sourcePort) {
@@ -64,12 +70,16 @@ final class NetworkTransport: MongoTransport {
             case .cancelled:
                 throw CancellationError()
             case .timedOut(let limit):
-                throw describeOpenFailure(timeout: limit, place: address.displayString, trustFailure: trustFailure, proxy: options.proxy)
+                throw await describeOpenFailure(timeout: limit, place: address.displayString, target: address, trustFailure: trustFailure, proxy: options.proxy)
             case .network(.posix(.EADDRINUSE)) where options.localForward != nil:
                 throw LocalPortInUse()
             case .network(let failure):
                 throw describeOpenFailure(failure, place: address.displayString, host: address.host, trustFailure: trustFailure, proxy: options.proxy)
             }
+        }
+        if let refusal = uncheckedCertificateRefusal(options.tls, wasChecked: certificateChecked.value, place: address.displayString) {
+            connection.forceCancel()
+            throw refusal
         }
         let version = options.tls == nil ? nil : negotiatedTLSVersion(connection)
         return NetworkTransport(connection: connection, address: address, tlsVersion: version)
@@ -111,7 +121,8 @@ final class NetworkTransport: MongoTransport {
         }
     }
 
-    private static func makeParameters(for address: HostAddress, options: TransportOptions, queue: DispatchQueue, trustFailure: TrustFailure) -> NWParameters {
+    private static func makeParameters(for address: HostAddress, options: TransportOptions, queue: DispatchQueue, trustFailure: TrustFailure,
+                                       checked: LockedValue<Bool>) -> NWParameters {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.enableKeepalive = true
@@ -122,25 +133,34 @@ final class NetworkTransport: MongoTransport {
             tcp.connectionTimeout = max(1, Int(timeout.inSeconds.rounded(.up)))
         }
         guard let tlsOptions = options.tls else { return NWParameters(tls: nil, tcp: tcp) }
-        return NWParameters(tls: makeTLSOptions(tlsOptions, host: address.host, queue: queue, trustFailure: trustFailure), tcp: tcp)
+        return NWParameters(tls: makeTLSOptions(tlsOptions, host: address.host, queue: queue, trustFailure: trustFailure, checked: checked), tcp: tcp)
     }
 
     /// TLS 1.2 or later, SNI for host names (never for IP addresses), the profile's client
     /// certificate, and a certificate check that follows the profile: its CA certificate as the only
     /// trusted authority, the host name check unless invalid host names are allowed, or no check at
-    /// all when invalid certificates are allowed. `applicationProtocols` are offered with ALPN, and
-    /// `wording` picks the advice a refused certificate's sentence gives.
+    /// all when invalid certificates are allowed. `checked` is set once the check has passed.
+    /// `applicationProtocols` are offered with ALPN, and `wording` picks the advice a refused
+    /// certificate's sentence gives.
+    ///
+    /// No connection resumes another's TLS session, whatever its settings. Network.framework keeps TLS 1.2 sessions
+    /// for the whole process, by server, and doesn't check the certificate of a connection that resumes one, so a
+    /// session made without checks (or under other authorities, or with a client certificate) would let the next
+    /// connection to that server skip its own.
     static func makeTLSOptions(
         _ tls: TLSOptions,
         host: String,
         queue: DispatchQueue,
         trustFailure: TrustFailure,
+        checked: LockedValue<Bool>,
         applicationProtocols: [String] = [],
         wording: TrustFailure.Wording = .mongoDB
     ) -> NWProtocolTLS.Options {
         let options = NWProtocolTLS.Options()
         let security = options.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(security, .TLSv12)
+        sec_protocol_options_set_tls_resumption_enabled(security, false)
+        sec_protocol_options_set_tls_tickets_enabled(security, false)
         if !isIPAddress(host) {
             sec_protocol_options_set_tls_server_name(security, host)
         }
@@ -165,7 +185,9 @@ final class NetworkTransport: MongoTransport {
                 SecTrustSetAnchorCertificatesOnly(trust, true)
             }
             let status = SecTrustEvaluateAsyncWithError(trust, queue) { _, trusted, error in
-                if !trusted {
+                if trusted {
+                    checked.set(true)
+                } else {
                     trustFailure.record(TrustFailure.message(for: error, host: host, hasCustomCA: anchors != nil, wording: wording))
                 }
                 complete(trusted)
@@ -176,6 +198,19 @@ final class NetworkTransport: MongoTransport {
             }
         }, queue)
         return options
+    }
+
+    /// Why a TLS connection isn't used although it's up: its settings check the server's certificate, and the check
+    /// never ran. PuggleDB's connections leave no session to resume, but Network.framework resumes one that anything else
+    /// in the process left, whatever the connection asks. Nil when the check ran, and for connections that don't check.
+    static func uncheckedCertificateRefusal(_ tls: TLSOptions?, wasChecked: Bool, place: String) -> DatabaseError? {
+        guard let tls, !tls.allowsInvalidCertificates, !wasChecked else { return nil }
+        return uncheckedCertificate(place: place)
+    }
+
+    /// A TLS connection that came up without the check of the server's certificate its settings ask for.
+    static func uncheckedCertificate(place: String) -> DatabaseError {
+        .configuration(message: "The secure connection to \(place) was made without checking the server’s certificate, which the connection’s settings ask for, so PuggleDB closed it.")
     }
 
     static func isIPAddress(_ host: String) -> Bool {
@@ -194,16 +229,7 @@ final class NetworkTransport: MongoTransport {
     // MARK: Messages
 
     func send(_ message: [UInt8]) async throws {
-        let address = address
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            connection.send(content: Data(message), completion: .contentProcessed { error in
-                if let error {
-                    continuation.resume(throwing: Self.describeTransferFailure(error, address: address))
-                } else {
-                    continuation.resume()
-                }
-            })
-        }
+        try await sends.send(Data(message), on: connection)
     }
 
     func receive(maxSize: Int) async throws -> [UInt8] {
@@ -256,6 +282,53 @@ final class NetworkTransport: MongoTransport {
         if let trustMessage = trustFailure.message { return .configuration(message: trustMessage) }
         let through = proxy.map { " through \($0.displayName)" } ?? ""
         return .connection(message: "Couldn’t reach \(place)\(through) within \(timeout.wholeSecondsText): the server didn’t answer.")
+    }
+
+    /// A connect that didn’t finish within `timeout`, as a sentence. An HTTP proxy that wants a user name and password
+    /// the profile doesn’t have is named as asking for them: macOS waits when such a proxy asks rather than saying so, so
+    /// PuggleDB asks the proxy itself.
+    static func describeOpenFailure(timeout: Duration, place: String, target: HostAddress, trustFailure: TrustFailure,
+                                    proxy: ProxyOptions?) async -> DatabaseError {
+        if trustFailure.message == nil, let proxy, await httpProxyWantsCredentials(proxy, target: target) {
+            return .configuration(message: proxy.credentialsNeededSentence(place: place))
+        }
+        return describeOpenFailure(timeout: timeout, place: place, trustFailure: trustFailure, proxy: proxy)
+    }
+
+    /// Whether `proxy`, an HTTP proxy the profile has no user name for, answers a CONNECT to `target` with 407, asking for
+    /// one. False for any other proxy or answer, with a user name, and when it hasn’t answered within `limit` of the check
+    /// starting, connecting included, so a proxy that never answers adds `limit` at most to the wait before the sentence.
+    static func httpProxyWantsCredentials(_ proxy: ProxyOptions, target: HostAddress, limit: Duration = .seconds(3)) async -> Bool {
+        guard proxy.kind == .httpConnect, proxy.username.isEmpty, (1...65_535).contains(proxy.port),
+              let port = NWEndpoint.Port(rawValue: UInt16(proxy.port)) else { return false }
+        let deadline = ContinuousClock.now + limit
+        let queue = DispatchQueue(label: "PuggleDB.proxy-check")
+        let connection = NWConnection(host: NWEndpoint.Host(proxy.host), port: port, using: .tcp)
+        defer { connection.forceCancel() }
+        do {
+            try await start(connection, queue: queue, timeout: limit)
+        } catch {
+            return false
+        }
+        let authority = target.displayString
+        let request = Data("CONNECT \(authority) HTTP/1.1\r\nHost: \(authority)\r\n\r\n".utf8)
+        let answer = ProxyAnswer()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                answer.wait(continuation)
+                queue.asyncAfter(deadline: .now() + max(0, ContinuousClock.now.duration(to: deadline).inSeconds)) { answer.finish(false) }
+                connection.send(content: request, completion: .contentProcessed { error in
+                    if error != nil { answer.finish(false) }
+                })
+                // The status line’s first twelve bytes: "HTTP/1.1 407".
+                connection.receive(minimumIncompleteLength: 12, maximumLength: 512) { data, _, _, _ in
+                    let start = data.map { String(decoding: $0.prefix(12), as: UTF8.self) } ?? ""
+                    answer.finish(start.hasPrefix("HTTP/1.") && start.hasSuffix(" 407"))
+                }
+            }
+        } onCancel: {
+            answer.finish(false)
+        }
     }
 
     /// A failed connect, as a sentence naming the server (`place`, with `host` for DNS failures) and the proxy.
@@ -397,6 +470,96 @@ private final class Opening: Sendable {
             return continuation
         }
         continuation?.resume(with: outcome.mapError { $0 as any Error })
+    }
+}
+
+/// The sends of one connection, each ended by Network.framework reporting it done or by the connection failing,
+/// whichever comes first. Once a connection has failed, Network.framework may never report a send in flight done (after a
+/// TLS 1.3 server refuses the client certificate, say, though the read beside it hears why), and a send that waited only
+/// for that would hold its caller until a time limit ran out. Its owner passes it the connection’s every state.
+final class ConnectionSends: Sendable {
+    private struct State: Sendable {
+        var waiting: [Int: CheckedContinuation<Void, any Error>] = [:]
+        var next = 0
+        var failure: NWError?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let describe: @Sendable (NWError) -> any Error
+
+    /// `describe` turns a failure into the error a send throws.
+    init(describe: @escaping @Sendable (NWError) -> any Error) {
+        self.describe = describe
+    }
+
+    /// Ends the sends in flight, and fails those to come, once the connection has failed.
+    func connectionChanged(_ connectionState: NWConnection.State) {
+        guard case .failed(let error) = connectionState else { return }
+        let waiting = state.withLock { state -> [CheckedContinuation<Void, any Error>] in
+            if state.failure == nil { state.failure = error }
+            defer { state.waiting = [:] }
+            return Array(state.waiting.values)
+        }
+        for continuation in waiting { continuation.resume(throwing: describe(error)) }
+    }
+
+    /// Sends `data` on `connection`; returns once Network.framework has taken it.
+    func send(_ data: Data, on connection: NWConnection) async throws {
+        try await send { done in
+            connection.send(content: data, completion: .contentProcessed { done($0) })
+        }
+    }
+
+    /// Starts a send with `start`, which calls the closure it’s given when Network.framework reports the send done.
+    func send(_ start: (@escaping @Sendable (NWError?) -> Void) -> Void) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            let placed: Result<Int, NWError> = state.withLock { state in
+                if let failure = state.failure { return .failure(failure) }
+                defer { state.next += 1 }
+                state.waiting[state.next] = continuation
+                return .success(state.next)
+            }
+            switch placed {
+            case .failure(let failure):
+                continuation.resume(throwing: describe(failure))
+            case .success(let id):
+                let describe = describe
+                start { [state] error in
+                    guard let waiting = state.withLock({ $0.waiting.removeValue(forKey: id) }) else { return }
+                    if let error { waiting.resume(throwing: describe(error)) } else { waiting.resume() }
+                }
+            }
+        }
+    }
+}
+
+/// A proxy check’s answer, given once: whichever comes first of the proxy’s answer, the time limit and a cancel, which
+/// may come before the continuation exists.
+private final class ProxyAnswer: Sendable {
+    private struct State: Sendable {
+        var continuation: CheckedContinuation<Bool, Never>?
+        var answer: Bool?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func wait(_ continuation: CheckedContinuation<Bool, Never>) {
+        let answer: Bool? = state.withLock { state in
+            if let answer = state.answer { return answer }
+            state.continuation = continuation
+            return nil
+        }
+        if let answer { continuation.resume(returning: answer) }
+    }
+
+    func finish(_ answer: Bool) {
+        let continuation: CheckedContinuation<Bool, Never>? = state.withLock { state in
+            guard state.answer == nil else { return nil }
+            state.answer = answer
+            defer { state.continuation = nil }
+            return state.continuation
+        }
+        continuation?.resume(returning: answer)
     }
 }
 

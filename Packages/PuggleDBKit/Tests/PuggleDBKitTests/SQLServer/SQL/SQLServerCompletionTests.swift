@@ -198,4 +198,33 @@ struct SQLServerCompletionTests {
         #expect(Set(procedures).count == procedures.count && procedures.contains("sp_executesql") && procedures.contains("sp_help"))
         #expect(SQLServerSignatures.signature(named: "SYS.SP_HELPTEXT")?.parameters.map(\.name) == ["@objname", "@columnname"])
     }
+
+    // MARK: Inside brackets
+
+    @Test("A name completed inside an open bracket or quote keeps its own brackets and quotes doubled: catches a table’s name that ends the brackets and runs its rest as SQL")
+    func namesInsideBrackets() {
+        let names = ["odd]name", "odd]" + SQLServerJoinedMarks.accent, "odd" + SQLServerJoinedMarks.sign + "]", "odd\"name"]
+        var catalog = Self.catalog
+        catalog.objects = names.map { RelationalObject(ref: Self.ref("dbo", $0), kind: .table) }
+        func offers(_ text: String, _ name: String) -> Bool {
+            complete(text, catalog: catalog).items.contains { SQLServerJoinedMarks.scalars($0.text) == SQLServerJoinedMarks.scalars(name) }
+        }
+        for name in names {
+            #expect(offers("SELECT * FROM [od|", SQLServerJoinedMarks.doubling("]", in: name)), "\(name)")
+            #expect(offers("SELECT * FROM \"od|", SQLServerJoinedMarks.doubling("\"", in: name)), "\(name)")
+        }
+        #expect(complete("SELECT * FROM [cust|").items.map(\.text).contains("customers"))
+        // And nothing is offered inside a comment whose first character joins its dashes.
+        #expect(complete("SELECT 1 --" + SQLServerJoinedMarks.accent + "|").items.isEmpty)
+    }
+
+    @Test("A routine’s signature is found by its quoted name whatever joins its brackets: catches Parameter Info lost for a name that ends in ]")
+    func signatureNames() {
+        let odd = "odd]" + SQLServerJoinedMarks.accent
+        let catalog = RelationalCompletionCatalog(database: "shop", routines: [
+            RelationalRoutine(database: "shop", schema: "dbo", name: odd, kind: .procedure, arguments: "@days int"),
+        ])
+        #expect(SQLServerSignatures.signature(named: "[dbo].[odd]]" + SQLServerJoinedMarks.accent + "]", catalog: catalog) != nil)
+        #expect(SQLServerSignatures.signature(named: "dbo.discount", catalog: Self.catalog) != nil)
+    }
 }

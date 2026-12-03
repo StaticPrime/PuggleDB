@@ -5,12 +5,15 @@ import SwiftUI
 
 /// Applies the administration's changes (`MySQLServerAdminChange`): the statements in order on one connection,
 /// stopping at the first the server refuses with what was applied before it. A production connection asks again
-/// before anything runs (typing its name for a bulk change); a privilege error turns the change's area read-only
-/// (`MySQLServerAccess`).
+/// before anything runs (typing its name for a bulk change); a missing privilege on the whole server turns the change's
+/// area read-only (`MySQLServerAccess`).
 @MainActor
 @Observable
 final class MySQLServerChangeRunner {
     private(set) var isRunning = false
+    /// Stop was clicked: the server is stopping the statement that’s running.
+    private(set) var isStopping = false
+    @ObservationIgnored private var applying: Task<[RelationalMessage], any Error>?
     /// Why the last run stopped, with what was applied before it.
     var problem: String?
     /// The statements applied before the one that failed (passwords hidden), for “Applied so far”.
@@ -49,35 +52,46 @@ final class MySQLServerChangeRunner {
         applied = []
         messages = []
         isRunning = true
-        defer { isRunning = false }
+        let applying = Task { if let custom { try await custom(session) } else { try await change.apply(session: session) } }
+        self.applying = applying
+        defer {
+            isRunning = false
+            isStopping = false
+            self.applying = nil
+        }
         do {
-            if let custom { messages = try await custom(session) } else { messages = try await change.apply(session: session) }
+            messages = try await applying.value
             return true
         } catch let error as MySQLServerAdminChangeError {
             problem = error.errorDescription
-            applied = Array(Self.redacted(change).prefix(error.failedStatement))
+            applied = Array(change.redactedStatements.prefix(error.failedStatement))
             MySQLServerAccess.of(connection).note(error, in: area)
             return false
         } catch {
-            if error is CancellationError { return false }
+            if error is CancellationError {
+                if isStopping {
+                    problem = RelationalChange.Failure.stopped(at: nil, of: change.statements.count, applied: nil, rolledBack: false)
+                        + (change.statements.count > 1 ? " Any statement before it stays applied." : "")
+                }
+                return false
+            }
             problem = MySQLServerText.message(error)
             connection.noteFailure(error)
             return false
         }
     }
 
+    /// Stop: the server is asked to stop the statement that’s running, and none after it runs.
+    func stop() {
+        guard isRunning, !isStopping else { return }
+        isStopping = true
+        applying?.cancel()
+    }
+
     /// What the server said, as one text for a notice; nil when it said nothing worth showing.
     var messageText: String? {
         let lines = messages.map(\.message).filter { !$0.isEmpty }
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
-    }
-
-    /// Each statement with its passwords shown as `'••••••••'`.
-    static func redacted(_ change: MySQLServerAdminChange) -> [String] {
-        let secrets = change.secrets.filter { !$0.isEmpty }.sorted { $0.count > $1.count }
-        return change.statements.map { statement in
-            secrets.reduce(statement) { $0.replacingOccurrences(of: $1, with: "'••••••••'") }
-        }
     }
 }
 
@@ -130,7 +144,7 @@ struct MySQLServerScriptPreview: View {
 
 /// What stops a change from being applied, and what went wrong when it was: its problems (each blocks Apply), the
 /// server's refusal (which replaces Apply, unless it only repeats a problem still to fix), the area's read-only sentence,
-/// and the last run's failure with the statements applied before it.
+/// what applying it would also do (its warnings), and the last run's failure with the statements applied before it.
 struct MySQLServerChangeStatus: View {
     let change: MySQLServerAdminChange
     let problems: [String]
@@ -158,6 +172,11 @@ struct MySQLServerChangeStatus: View {
             } else if change.refusal == nil, let areaRefusal {
                 MySQLServerProblemBox(text: areaRefusal, symbol: "lock.fill", color: Theme.warning)
             }
+            if change.refusal == nil {
+                ForEach(change.warnings, id: \.self) { warning in
+                    MySQLServerProblemBox(text: warning, symbol: "exclamationmark.triangle.fill", color: Theme.warning)
+                }
+            }
             if let problem = runner.problem {
                 VStack(alignment: .leading, spacing: 6) {
                     MySQLServerProblemBox(text: problem)
@@ -168,9 +187,9 @@ struct MySQLServerChangeStatus: View {
     }
 }
 
-/// A change sheet's buttons: Cancel and the action, or only Close when the server is known to refuse the change (its
-/// sentence shows above, in `MySQLServerChangeStatus`); a refusal that repeats one of the form's problems keeps them,
-/// as fixing the problem lifts it.
+/// A change sheet's buttons: Cancel (Stop, while it runs) and the action, or only Close when the server is known to
+/// refuse the change (its sentence shows above, in `MySQLServerChangeStatus`); a refusal that repeats one of the form's
+/// problems keeps them, as fixing the problem lifts it.
 struct MySQLServerChangeButtons: View {
     let change: MySQLServerAdminChange
     var problems: [String] = []
@@ -193,9 +212,7 @@ struct MySQLServerChangeButtons: View {
                 Button("Close", action: cancel)
                     .keyboardShortcut(.cancelAction)
             } else {
-                Button("Cancel", action: cancel)
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(runner.isRunning)
+                RelationalStopOrCancel(isRunning: runner.isRunning, isStopping: runner.isStopping, stop: { runner.stop() }, cancel: cancel)
                 Button(actionTitle, action: apply)
                     .keyboardShortcut(.defaultAction)
                     .tint(isDestructive ? Theme.danger : nil)

@@ -487,6 +487,6 @@ nonisolated enum SQLServerConsoleOptions {
 nonisolated enum TSQLConsoleText {
     /// A name in brackets, with `]` doubled: `[pugshop]`, `[odd]]name]`.
     static func bracketed(_ name: String) -> String {
-        "[" + name.replacingOccurrences(of: "]", with: "]]") + "]"
+        SQLServerDialect.bracketed(name)
     }
 }

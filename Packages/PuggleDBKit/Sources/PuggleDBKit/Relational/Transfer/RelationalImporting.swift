@@ -280,6 +280,11 @@ struct RelationalImportRunner {
     let chunkSize: Int
     var reporter: ProgressReporter
     var report = TransferReport()
+    /// How the rows go in, once the table is there.
+    private var sending = RelationalImportSending()
+    /// The current batch’s issues, each with its place in the file, so the report lists them in the file’s order however
+    /// they were found (a value checked before its batch is sent, a row the server refused).
+    private var batchIssues: [(place: Int, issue: TransferIssue)] = []
 
     /// The most rows one INSERT statement holds (T-SQL’s table value constructors stop at 1,000).
     static let maxRowsPerStatement = 1000
@@ -302,6 +307,8 @@ struct RelationalImportRunner {
     private struct PendingRow {
         var values: [String?]
         var location: RelationalImportLocation
+        /// Its place in the file, counted from the first.
+        var place: Int
         /// Bytes of its values, for keeping statements small.
         var size: Int
     }
@@ -356,13 +363,26 @@ struct RelationalImportRunner {
                         table = try await createdColumns(table, on: connection)
                         plan = try RelationalImportPlan.make(fileColumns: scan.columns, table: table, mapping: job.mapping, target: job.target)
                     }
-                    if job.truncatesFirst { try await empty(on: connection, inTransaction: transactionalDDL) }
-                    if !transactionalDDL { _ = try await connection.execute(dialect.transactionVerbs.begin) }
+                    if transactionalDDL {
+                        if job.truncatesFirst { try await empty(on: connection) }
+                    } else {
+                        _ = try await connection.execute(dialect.transactionVerbs.begin)
+                        // A TRUNCATE would commit, as a structure change does (MySQL): the rows are deleted in the import’s
+                        // transaction instead, so an import that fails leaves them.
+                        if job.truncatesFirst {
+                            let tables = job.emptiesTogether.isEmpty ? [job.target] : job.emptiesTogether
+                            if let kind = dialect as? any RelationalKindImporting {
+                                try await kind.importEmptying(tables, on: connection)
+                            } else {
+                                try await RelationalConnections.run(tables.map { "DELETE FROM " + dialect.qualifiedName($0) }, on: connection)
+                            }
+                        }
+                    }
                     try await load(&reader, plan: &plan, widenings: &widenings, fileColumns: scan.columns, on: connection)
                     _ = try await connection.execute(dialect.transactionVerbs.commit)
                 } catch {
                     await RelationalConnections.rollBack(connection, dialect: dialect)
-                    throw error
+                    throw staying(error)
                 }
             }
         } catch {
@@ -439,12 +459,12 @@ struct RelationalImportRunner {
         }
     }
 
-    /// Empties the table: TRUNCATE, or DELETE where a foreign key keeps TRUNCATE from it.
-    private func empty(on connection: any RelationalConnection, inTransaction: Bool) async throws {
+    /// Empties the table in the import’s transaction: TRUNCATE, or DELETE where a foreign key keeps TRUNCATE from it.
+    private func empty(on connection: any RelationalConnection) async throws {
         do {
             try await RelationalConnections.run(dialect.truncate([job.target], options: []), on: connection)
         } catch let error where RelationalTransferErrors.isServerRefusal(error) {
-            if inTransaction { try await checkTransaction(on: connection, after: error) }
+            try await checkTransaction(on: connection, after: error)
             _ = try await connection.execute("DELETE FROM " + dialect.qualifiedName(job.target))
         }
     }
@@ -461,10 +481,12 @@ struct RelationalImportRunner {
     /// sends each batch the way the job says.
     private mutating func load(_ reader: inout RelationalImportReader, plan: inout RelationalImportPlan, widenings: inout [String: Widening],
                                fileColumns: [String], on connection: any RelationalConnection) async throws {
-        var loader: (any RelationalBulkLoading)?
-        if job.method == .bulkLoad, let found = RelationalTransferKind.bulkLoader(for: session), found.transferRefusal(for: plan.infos) == nil {
-            loader = found
+        if let kind = dialect as? any RelationalKindImporting {
+            sending = try await kind.importSending(job, columns: plan.infos, session: session, on: connection)
+        } else if job.method == .bulkLoad, let found = RelationalTransferKind.bulkLoader(for: session), found.transferRefusal(for: plan.infos) == nil {
+            sending.loader = found
         }
+        let loader = sending.loader
         let identity = plan.columns.contains { $0.info.isIdentity } && loader == nil
         let identityStatements: (enable: [String], disable: [String]) = identity ? kind.identityInsertStatements(for: job.target) : ([], [])
         try await RelationalConnections.run(identityStatements.enable, on: connection)
@@ -472,6 +494,7 @@ struct RelationalImportRunner {
         if case .json = job.format { isJSON = true }
         let batchSize = max(job.batchSize, 1)
         var finished = false
+        var place = 0
         while !finished {
             var batch: [PendingRow] = []
             var changed: [Int: (old: RelationalColumnInfo, typeName: String, category: RelationalValueCategory)] = [:]
@@ -480,19 +503,18 @@ struct RelationalImportRunner {
                     finished = true
                     break
                 }
+                place += 1
                 switch item {
                 case .row(let row, let location):
                     let values = plan.values(row, json: isJSON ? reader.lastJSON : nil, fileColumns: fileColumns)
                     if let problem = check(values, plan: plan, widenings: &widenings, changed: &changed, json: isJSON ? reader.lastJSON : nil,
                                            fileColumns: fileColumns) {
-                        report.failed += 1
-                        report.record(TransferIssue(location: location.description, message: problem))
+                        fail(place, TransferIssue(location: location.description, message: problem))
                         continue
                     }
-                    batch.append(PendingRow(values: values, location: location, size: values.reduce(0) { $0 + ($1?.utf8.count ?? 4) }))
+                    batch.append(PendingRow(values: values, location: location, place: place, size: values.reduce(0) { $0 + ($1?.utf8.count ?? 4) }))
                 case .failure(let issue):
-                    report.failed += 1
-                    report.record(issue)
+                    fail(place, issue)
                 }
             }
             if !changed.isEmpty { try await widen(changed, plan: &plan, on: connection) }
@@ -503,6 +525,8 @@ struct RelationalImportRunner {
                     try await insert(batch, plan: plan, on: connection)
                 }
             }
+            for found in batchIssues.sorted(by: { $0.place < $1.place }) { report.record(found.issue) }
+            batchIssues = []
             try Task.checkCancellation()
             reporter.progress.bytes = reader.consumed
             reporter.progress.documents = report.documents + report.failed
@@ -567,7 +591,7 @@ struct RelationalImportRunner {
     /// Sends rows as INSERT statements of many rows each. When one fails, its rows go in one at a time, so only the rows
     /// the server refuses are left out, each an issue.
     private mutating func insert(_ batch: [PendingRow], plan: RelationalImportPlan, on connection: any RelationalConnection) async throws {
-        let perStatement = min(max(job.batchSize, 1), Self.maxRowsPerStatement)
+        let perStatement = min(max(job.batchSize, 1), max(sending.rowsPerStatement, 1))
         var start = 0
         while start < batch.count {
             var end = start
@@ -580,23 +604,27 @@ struct RelationalImportRunner {
             start = end
             do {
                 try await execute(chunk.map(\.values), plan: plan, on: connection)
-                report.documents += chunk.count
             } catch let error where RelationalTransferErrors.isServerRefusal(error) {
                 try await checkTransaction(on: connection, after: error)
                 guard chunk.count > 1 else {
                     fail(chunk[chunk.startIndex], error)
                     continue
                 }
-                for row in chunk {
+                for index in chunk.indices {
                     do {
-                        try await execute([row.values], plan: plan, on: connection)
-                        report.documents += 1
+                        try await execute([chunk[index].values], plan: plan, on: connection)
                     } catch let error where RelationalTransferErrors.isServerRefusal(error) {
                         try await checkTransaction(on: connection, after: error)
-                        fail(row, error)
+                        fail(chunk[index], error)
+                        continue
                     }
+                    report.documents += 1
+                    try await checkTransaction(on: connection, sent: chunk[index...index])
                 }
+                continue
             }
+            report.documents += chunk.count
+            try await checkTransaction(on: connection, sent: chunk)
         }
     }
 
@@ -622,17 +650,49 @@ struct RelationalImportRunner {
             let middle = rows.startIndex + rows.count / 2
             try await bulkLoad(rows[rows.startIndex..<middle], loader: loader, plan: plan, on: connection)
             try await bulkLoad(rows[middle..<rows.endIndex], loader: loader, plan: plan, on: connection)
+            return
         }
+        try await checkTransaction(on: connection, sent: rows)
     }
 
     private mutating func fail(_ row: PendingRow, _ error: any Error) {
+        fail(row.place, TransferIssue(location: row.location.description, message: sending.message(RelationalTransferErrors.message(error))))
+    }
+
+    private mutating func fail(_ place: Int, _ issue: TransferIssue) {
         report.failed += 1
-        report.record(TransferIssue(location: row.location.description, message: RelationalTransferErrors.message(error)))
+        batchIssues.append((place, issue))
     }
 
     /// Throws when the server ended the import’s transaction with a failure, as nothing can be kept then.
     private func checkTransaction(on connection: any RelationalConnection, after error: any Error) async throws {
-        guard await connection.transactionStatus != .inTransaction else { return }
+        let status = await connection.transactionStatus
+        guard status != .inTransaction || sending.endsTransaction(error) else { return }
         throw TransferError("The server ended the import’s transaction when a row failed, so nothing was imported: " + RelationalTransferErrors.message(error))
+    }
+
+    /// A failure that ends the import, saying how many rows stay in a table whose rows can’t be undone.
+    private func staying(_ error: any Error) -> any Error {
+        guard let why = sending.rowsStayBecause, report.documents > 0 || job.truncatesFirst, !(error is CancellationError) else { return error }
+        let rows = report.documents == 1 ? "The row" : "The \(TransferText.number(report.documents)) rows"
+        let stay = report.documents == 0 ? "" : " \(rows) that went in before it \(report.documents == 1 ? "stays" : "stay") in the table, as \(why)."
+        let gone = job.truncatesFirst ? " What the table held before the import is gone\(report.documents == 0 ? ", as \(why)" : "")." : ""
+        return TransferError(RelationalTransferErrors.message(error) + stay + gone)
+    }
+
+    /// Throws when rows that have just gone in aren’t in the import’s transaction: the server ended it earlier (undoing
+    /// what came before), as the connection learned only now, so they went in on their own. A table the import made is
+    /// dropped with them, unless its making was part of the transaction.
+    private func checkTransaction(on connection: any RelationalConnection, sent rows: ArraySlice<PendingRow>) async throws {
+        guard await connection.transactionStatus != .inTransaction, let first = rows.first?.location.description, let last = rows.last?.location.description
+        else { return }
+        // What can’t be undone stays, which `staying` says.
+        guard sending.rowsStayBecause == nil else { throw TransferError("The server ended the import’s transaction part way.") }
+        guard !job.createsTable || dialect.capabilities.contains(.transactionalDDL) else {
+            throw TransferError("The server ended the import’s transaction part way, so nothing was imported.")
+        }
+        let stayed = rows.count == 1 ? "\(first) went in on its own and stays"
+            : "the \(TransferText.number(rows.count)) rows from \(first) to \(last) went in on their own and stay"
+        throw TransferError("The server ended the import’s transaction part way: nothing before \(first) was kept, and \(stayed).")
     }
 }

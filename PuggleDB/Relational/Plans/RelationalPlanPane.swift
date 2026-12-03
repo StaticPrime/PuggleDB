@@ -37,11 +37,11 @@ struct RelationalPlanPane: View {
             switch document.phase {
             case .empty:
                 EmptyStateView(symbol: "point.3.connected.trianglepath.dotted", title: "No Plan Yet",
-                               message: "Show a statement’s estimated plan (⇧⌘E), or run it for its actual plan (⌥⇧⌘E), to see how the server runs it.")
+                               message: RelationalConsoleWords.words(for: document.connection?.kind ?? .sqlServer).noPlanYet)
             case .making(let analyze):
                 VStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text(analyze ? "Running the batch for its actual plan…" : "Asking the server for the plan…")
+                    Text(analyze ? "Running the \(document.unit) for its actual plan…" : "Asking the server for the plan…")
                         .font(.db(12.5))
                         .foregroundStyle(Theme.textSecondary)
                 }
@@ -66,7 +66,7 @@ struct RelationalPlanPane: View {
             case .diagram:
                 if document.plan?.statements.isEmpty ?? true {
                     EmptyStateView(symbol: "point.3.connected.trianglepath.dotted", title: "No Statements",
-                                   message: "The plan has no statements in it: the server planned nothing for the batch.")
+                                   message: "The plan has no statements in it: the server planned nothing for the \(document.unit).")
                 } else {
                     RelationalPlanStatementHeader(document: document)
                     Divider()
@@ -172,7 +172,7 @@ struct RelationalPlanBar: View {
 
     private var kindHelp: String {
         if document.live != nil { return "Live Query Statistics: what each operator has done so far, read every second while the query runs" }
-        return document.isActual ? "An actual plan: measured while the batch ran" : "An estimated plan: the batch didn’t run"
+        return document.isActual ? "An actual plan: measured while the \(document.unit) ran" : "An estimated plan: the \(document.unit) didn’t run"
     }
 }
 

@@ -81,8 +81,11 @@ struct LiveProxyTests {
             let refused = await #expect(throws: DatabaseError.self) {
                 _ = try await Live.connector.connect(try request(.httpConnect, proxy, password: "not-the-password"))
             }
-            #expect(refused?.errorDescription?.contains("through the HTTP proxy \(proxy.host.displayString)") == true)
-            #expect(refused?.errorDescription?.contains("Check the proxy’s user name and password too.") == true)
+            // A proxy that answers 407 is known to have refused them; one that just closes is told from no other failure.
+            let sentence = refused?.errorDescription ?? ""
+            #expect(sentence.hasSuffix("the HTTP proxy \(proxy.host.displayString) refused the user name or password.")
+                || (sentence.contains("through the HTTP proxy \(proxy.host.displayString)") && sentence.contains("Check the proxy’s user name and password too.")),
+                    "\(sentence)")
         }
     }
 

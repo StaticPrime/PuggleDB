@@ -56,22 +56,25 @@ enum KeyboardShortcutsSheet {
             ("Edit a cell", "Return, double-click, or start typing"), ("Open a value in the value editor", "⌥↩"),
             ("Move between cells / back to whole rows", "← → / Esc"), ("Delete Rows", "Delete"), ("Next page / previous page", "⌘] / ⌘["),
         ]),
-        ("Amazon Aurora MySQL windows", [
+        ("MySQL windows", [
             ("New console on the selected database", "⌥⌘N"), ("Open a script file in a new console", "⇧⌘O"),
             ("Open the selected table", "Return or ⌘T"), ("Show or hide the inspector", "⌃⌘I"), ("Server Status", "⌥⌘S"),
             ("Import / Export", "⇧⌘I / ⇧⌘X"), ("Disconnect", "⌃⌥D"), ("Find in every database (the explorer’s search)", "⌥⌘F"),
-            ("Reveal the tab’s table, or a search result, in the sidebar", "⇧⌘J"),
+            ("Reveal the tab’s table, or a search result, in the sidebar", "⇧⌘J"), ("Copy the selected tables, or other objects’ names / paste tables (in the sidebar)", "⌘C / ⌘V"),
+            ("Zoom a diagram in / out (with the diagram in front)", "⌘+ / ⌘−"), ("Pick a diagram’s next table / move it", "Tab or arrow keys / ⌥ and an arrow key"),
+            ("Open a diagram’s table’s structure", "Return or double-click"),
         ]),
-        ("Amazon Aurora MySQL consoles", [
+        ("MySQL consoles", [
             ("Run the selection, or the statement at the cursor", "⌘↩"), ("Run All", "⇧⌘↩"), ("Stop", "⌘."),
-            ("Explain / Explain Analyze", "⇧⌘E / ⌥⇧⌘E"), ("Format SQL", "⌥⇧⌘F"), ("Comment or uncomment lines", "⌥⌘/"),
-            ("Commit / roll back the transaction", "⌥⌘↩ / ⌥⌘."), ("Results as a grid / as text", "⌃⌘1 / ⌃⌘2"),
+            ("Explain / Explain Analyze", "⇧⌘E / ⌥⇧⌘E"), ("Specify a template’s values", "⇧⌘M"), ("Format SQL", "⌥⇧⌘F"),
+            ("Comment or uncomment lines", "⌥⌘/"), ("Commit / roll back the transaction", "⌥⌘↩ / ⌥⌘."), ("Results as a grid / as text", "⌃⌘1 / ⌃⌘2"),
             ("Show or hide the results", "⇧⌘R"), ("Completions", "⌃Space or Esc"),
         ]),
-        ("Amazon Aurora MySQL tables", [
+        ("MySQL tables", [
             ("Run the query", "⌘↩, or Return in the filter bar"), ("Add Row / Duplicate Row", "⌘D / ⇧⌘D"), ("Submit Changes", "⇧⌘S"),
             ("Table View / Record View", "⌥⌘2 / ⌥⌘4"), ("Show or hide the Visual Query Builder", "⌘B"),
-            ("Next page / previous page", "⌘] / ⌘["),
+            ("Edit a cell", "Return, double-click, or start typing"), ("Open a value in the value editor", "⌥↩"),
+            ("Move between cells / back to whole rows", "← → / Esc"), ("Delete Rows", "Delete"), ("Next page / previous page", "⌘] / ⌘["),
         ]),
         ("Redis windows", [
             ("Open the Browser on the selected database", "⌥⌘B"), ("New Workbench", "⌥⌘N"), ("Search Indexes", "⇧⌘F"),

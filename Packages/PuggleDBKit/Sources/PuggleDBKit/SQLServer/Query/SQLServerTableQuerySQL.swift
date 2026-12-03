@@ -98,6 +98,6 @@ enum SQLServerTableQuerySQL {
     static func endsInLineComment(_ text: String) -> Bool {
         let source = SQLServerBuilderTokens(text)
         guard let last = source.tokens.last, last.kind == .comment else { return false }
-        return source.text(of: last).hasPrefix("--")
+        return source.text(of: last).unicodeScalars.first == "-"
     }
 }

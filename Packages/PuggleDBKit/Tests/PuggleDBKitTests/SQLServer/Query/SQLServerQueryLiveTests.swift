@@ -3,7 +3,7 @@ import Testing
 @testable import PuggleDBKit
 
 /// The query writers’ T-SQL run against real servers, each test in a scratch database of its own.
-@Suite("Live: SQL Server query writing", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server query writing", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerQueryLiveTests {
     /// `dbo.Orders` with an identity key, both kinds of text, numbers, a date, bytes, a row version and a computed column.
     static let createOrders = """

@@ -272,4 +272,27 @@ struct SQLServerScriptTests {
         #expect(SQLServerScriptError(message: "Oops.", range: NSRange(location: 0, length: 1), line: 3, file: "a.sql", fileLine: 7).errorDescription
                 == "a.sql, line 7 (included on line 3): Oops.")
     }
+
+    // MARK: Joined marks
+
+    @Test("A command’s quotes, parentheses and variable names are read whatever they’re joined to: catches a file looked for with its quotes, or a variable read by half its name")
+    func joinedMarks() throws {
+        let (accent, sign) = (SQLServerJoinedMarks.accent, SQLServerJoinedMarks.sign)
+        for path in [accent + "a.sql", "a.sql" + sign] {
+            let options = SQLServerScriptOptions(readFile: { name in
+                guard SQLServerJoinedMarks.scalars(name) == SQLServerJoinedMarks.scalars(path) else { throw SQLServerScriptError(message: "No such file.", range: NSRange(), line: 1) }
+                return "SELECT 1"
+            })
+            #expect(SyntaxTesting.scriptError(":r \"" + path + "\"", options: options) == nil)
+        }
+        let folder = SQLServerScriptOptions(variables: ["dir" + sign: "/scripts"], readFile: { name in
+            guard name == "/scripts/a.sql" else { throw SQLServerScriptError(message: "No such file.", range: NSRange(), line: 1) }
+            return "SELECT 1"
+        })
+        #expect(SyntaxTesting.scriptError(":r \"$(dir" + sign + ")/a.sql\"", options: folder) == nil)
+        let exits = try SQLServerScript(":exit(SELECT @x" + sign + ")")
+        #expect(exits.batches.map { SQLServerJoinedMarks.scalars($0.text) } == [SQLServerJoinedMarks.scalars("SELECT @x" + sign)])
+        let counts = try SQLServerScript("SELECT 1\nGO $(n" + sign + ")", options: SQLServerScriptOptions(variables: ["n" + sign: "3", "n": "7"]))
+        #expect(counts.batches.map(\.repeatCount) == [3])
+    }
 }

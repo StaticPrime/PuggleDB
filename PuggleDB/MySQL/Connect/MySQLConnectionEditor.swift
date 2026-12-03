@@ -2,35 +2,58 @@ import AppKit
 import PuggleDBKit
 import SwiftUI
 
-/// The Amazon Aurora MySQL connection editor: the cluster (the endpoint's host and port, the database, AWS's region and
-/// keys, and Choose Cluster…), how it signs in (a password, an IAM token, AWS Secrets Manager), TLS, SSH, a proxy and
-/// the advanced settings, with Test Connection, the connection string, Save and Save & Connect. A host typed in works
-/// with no AWS keys at all; the keys are only for choosing the cluster, IAM and Secrets Manager sign-ins and the
-/// cluster's own actions.
+/// The MySQL and Amazon Aurora MySQL connection editor. A MySQL connection's: the server (its host and port, the
+/// database, what the explorer shows), the account and password, TLS, SSH, a proxy and the advanced settings. An Aurora
+/// connection's: the cluster (the endpoint's host and port, the database, AWS's region and keys, and Choose Cluster…),
+/// how it signs in (a password, an IAM token, AWS Secrets Manager), and the same TLS, SSH, proxy and advanced settings.
+/// Both have Test Connection, the connection string, Save and Save & Connect. An Aurora host typed in works with no AWS
+/// keys at all; the keys are only for choosing the cluster, IAM and Secrets Manager sign-ins and the cluster's own
+/// actions. A MySQL connection never has AWS settings.
 @MainActor
 @Observable
 final class MySQLConnectionEditorState {
     enum Tab: String, CaseIterable, Identifiable {
-        case cluster = "Cluster", authentication = "Authentication", tls = "TLS", ssh = "SSH", proxy = "Proxy", advanced = "Advanced"
+        case server = "Server", cluster = "Cluster", authentication = "Authentication", tls = "TLS", ssh = "SSH", proxy = "Proxy", advanced = "Advanced"
         var id: Self { self }
+
+        /// A kind's tabs, in order: MySQL's start with the Server, Amazon Aurora MySQL's with the Cluster.
+        static func tabs(for kind: DatabaseKind) -> [Tab] {
+            [kind == .auroraMySQL ? .cluster : .server, .authentication, .tls, .ssh, .proxy, .advanced]
+        }
     }
 
     let app: AppModel
     var draft: MySQLConnectionDraft
     let isNew: Bool
-    var tab: Tab = .cluster
+    /// The tab shown: the one chosen when the connection's kind has it, else the host's tab, so a MySQL connection's
+    /// editor never draws Aurora's Cluster tab (nor an Aurora one MySQL's Server tab).
+    var tab: Tab {
+        get { tabs.contains(chosenTab) ? chosenTab : hostTab }
+        set { chosenTab = newValue }
+    }
+    private var chosenTab: Tab
     /// What's missing or wrong with the settings, in a sentence.
     var problem: String?
     /// What AWS said when it refused the keys, when the editor was opened to fix them (the Aurora cluster view's Edit
     /// AWS Keys…): shown by the key fields.
     var awsKeyProblem: String?
     var isSaving = false
+    /// Whether the saved connection's secrets are being read from the keychain, which Test Connection and Save wait for.
+    private(set) var isReadingSecrets = false
+    /// Why the saved secrets couldn't be read, in a sentence; nil when they were. Saving then leaves them in the keychain
+    /// as they are, but for those typed over.
+    private(set) var secretsProblem: String?
     /// Test Connection's steps while it runs (or how it went).
     var testSteps: [ConnectionTestStep] = []
     var testResult: RelationalTestResult?
     var testFailure: String?
     var isTesting = false
     var showsTest = false
+    /// The database Open This Database made the connection's own since the last test.
+    private(set) var chosenDatabase: String?
+    /// What the server said when Test Connection found the account's password expired: Change Password… is offered,
+    /// unless it can't be changed here.
+    var expiredPassword: MySQLPasswordExpired?
     /// The connection string sheet (Paste or Copy…).
     var showsConnectionString = false
     /// Choose Cluster…'s sheet, while it shows.
@@ -42,6 +65,8 @@ final class MySQLConnectionEditorState {
     /// The environment the `AWS_*` keys are read from (a self-test gives its own).
     @ObservationIgnored let environment: [String: String]
     @ObservationIgnored private var testTask: Task<Void, Never>?
+    @ObservationIgnored private var secretsTask: Task<Void, Never>?
+    @ObservationIgnored private var isClosed = false
     /// Counts tests, so that a test that was stopped doesn't change what a newer one shows.
     @ObservationIgnored private var testGeneration = 0
     /// The settings as they were opened (with the saved secrets once they're read), to tell whether anything changed.
@@ -49,37 +74,68 @@ final class MySQLConnectionEditorState {
 
     init(app: AppModel, draft: MySQLConnectionDraft, isNew: Bool, connector: (any RelationalConnecting)? = nil,
          environment: [String: String] = ProcessInfo.processInfo.environment) {
+        var draft = draft
+        if !isNew { draft.unseenSecrets = Set(SecretKind.allCases) }
         self.app = app
         self.draft = draft
         self.isNew = isNew
-        self.connector = connector ?? app.relationalConnector(for: .auroraMySQL)
+        chosenTab = draft.isAurora ? .cluster : .server
+        self.connector = connector ?? app.relationalConnector(for: draft.profile.kind)
         self.environment = environment
         openedDraft = draft
-        if !isNew { loadSecrets() }
+        if !isNew { readSecrets() }
     }
+
+    /// The tabs the connection's kind has.
+    var tabs: [Tab] { Tab.tabs(for: draft.profile.kind) }
+
+    /// The first tab, which holds the host: MySQL's Server, or Aurora's Cluster.
+    var hostTab: Tab { draft.isAurora ? .cluster : .server }
 
     /// Whether the settings were changed since they were opened.
     var hasChanges: Bool { draft != openedDraft }
 
-    private func loadSecrets() {
+    /// Reads the saved connection's secrets from the keychain into the form (again, for Try Again), or says why they
+    /// couldn't be read.
+    func readSecrets() {
         let id = draft.profile.id
-        Task {
-            guard let secrets = try? await app.library.secrets(for: id) else { return }
-            func apply(to draft: inout MySQLConnectionDraft) {
-                draft.password = secrets.password ?? ""
-                draft.awsSecretAccessKey = secrets.awsSecretAccessKey ?? ""
-                draft.awsSessionToken = secrets.awsSessionToken ?? ""
-                draft.clientCertificate = secrets.clientCertificate
-                if secrets.clientCertificate != nil { draft.clientCertificateName = draft.clientCertificateName ?? "Saved certificate" }
-                draft.clientCertificatePassword = secrets.clientCertificatePassword ?? ""
-                draft.sshPassword = secrets.sshPassword ?? ""
-                draft.sshPrivateKey = secrets.sshPrivateKey
-                draft.sshPrivateKeyPassphrase = secrets.sshPrivateKeyPassphrase ?? ""
-                draft.proxyPassword = secrets.proxyPassword ?? ""
+        secretsProblem = nil
+        isReadingSecrets = true
+        secretsTask = Task {
+            do {
+                fillIn(try await app.library.secrets(for: id))
+            } catch {
+                secretsProblem = OpenConnection.message(error) + " Saving keeps the passwords and keys stored there, except any typed here."
             }
-            apply(to: &draft)
-            apply(to: &openedDraft)
+            isReadingSecrets = false
         }
+    }
+
+    /// Fills in the saved secrets, where nothing was typed while they were read.
+    private func fillIn(_ secrets: ConnectionSecrets) {
+        var typedOver: Set<SecretKind> = []
+        func fill<Value: Equatable>(_ kind: SecretKind, _ field: WritableKeyPath<MySQLConnectionDraft, Value>, _ saved: Value) {
+            if draft[keyPath: field] == openedDraft[keyPath: field] { draft[keyPath: field] = saved } else { typedOver.insert(kind) }
+            openedDraft[keyPath: field] = saved
+        }
+        fill(.password, \.password, secrets.password ?? "")
+        // A MySQL connection has no AWS keys.
+        if draft.isAurora {
+            fill(.awsSecretAccessKey, \.awsSecretAccessKey, secrets.awsSecretAccessKey ?? "")
+            fill(.awsSessionToken, \.awsSessionToken, secrets.awsSessionToken ?? "")
+        }
+        if secrets.clientCertificate != nil { fill(.clientCertificate, \.clientCertificateName, openedDraft.clientCertificateName ?? "Saved certificate") }
+        fill(.clientCertificate, \.clientCertificate, secrets.clientCertificate)
+        fill(.clientCertificatePassword, \.clientCertificatePassword, secrets.clientCertificatePassword ?? "")
+        fill(.sshPassword, \.sshPassword, secrets.sshPassword ?? "")
+        fill(.sshPrivateKey, \.sshPrivateKey, secrets.sshPrivateKey)
+        fill(.sshPrivateKeyPassphrase, \.sshPrivateKeyPassphrase, secrets.sshPrivateKeyPassphrase ?? "")
+        fill(.proxyPassword, \.proxyPassword, secrets.proxyPassword ?? "")
+        // A certificate's password, and a key's passphrase, go with it.
+        if typedOver.contains(.clientCertificate) { typedOver.insert(.clientCertificatePassword) }
+        if typedOver.contains(.sshPrivateKey) { typedOver.insert(.sshPrivateKeyPassphrase) }
+        draft.unseenSecrets = typedOver
+        openedDraft.unseenSecrets = typedOver
     }
 
     /// Whether the `AWS_*` environment variables hold keys: PuggleDB was opened from Terminal with them set.
@@ -88,18 +144,30 @@ final class MySQLConnectionEditorState {
     /// Whether the editor offers the environment's keys: when they're there, or the settings already use them.
     var offersEnvironmentKeys: Bool { environmentHasKeys || draft.usesEnvironmentKeys }
 
-    var canSave: Bool { !draft.profile.name.trimmingCharacters(in: .whitespaces).isEmpty && !isSaving }
+    var canSave: Bool { !isSaving }
+
+    /// The name a connection saved without one gets: the server's (an Aurora cluster's), with the database, that no other
+    /// connection has; nil while it has no host.
+    var suggestedName: String? {
+        let profile = draft.makeProfile()
+        return profile.host.isEmpty ? nil : app.library.library.unusedName(profile.suggestedName)
+    }
 
     /// Checks the settings, saves them (with the tags, and the secrets they use), and returns the saved connection. To
-    /// connect next, the settings must have all a sign-in needs (the AWS keys for IAM or a secret).
+    /// connect next, the settings must have all a sign-in needs (the AWS keys for IAM or a secret). The saved secrets are
+    /// read first, so that one that isn't in the form yet is never taken for one removed; those the form never showed are
+    /// left in the keychain as they are, unless they're typed.
     func save(connecting: Bool = false) async -> SavedConnection? {
-        guard check(connecting: connecting) else { return nil }
         isSaving = true
         defer { isSaving = false }
+        await secretsTask?.value
+        // Cancel was pressed while the keychain kept it waiting.
+        guard !isClosed, check(connecting: connecting) else { return nil }
+        if draft.profile.name.trimmingCharacters(in: .whitespaces).isEmpty, let name = suggestedName { draft.profile.name = name }
         var saved = SavedConnection(mySQL: draft.makeProfile(), folderID: draft.folderID)
         saved.tags = draft.tags
         do {
-            try await app.library.save(saved, secrets: draft.secrets)
+            try await app.library.save(saved, secrets: draft.secrets, keeping: draft.unseenSecrets)
             openedDraft = draft
             return saved
         } catch {
@@ -110,6 +178,7 @@ final class MySQLConnectionEditorState {
 
     /// Shows what's wrong, on its tab; true when nothing is.
     private func check(connecting: Bool) -> Bool {
+        draft.tidyHost()
         if let found = validation(connecting: connecting) {
             problem = found.message
             tab = found.tab
@@ -124,32 +193,47 @@ final class MySQLConnectionEditorState {
         validation(connecting: false)?.message
     }
 
-    /// What's missing or wrong, in a sentence, and the tab it's on; nil when nothing is. Connecting (Test Connection,
-    /// Save & Connect) also needs what a sign-in can't do without: the AWS keys for an IAM token or a secret.
+    /// What's missing or wrong, in a sentence, and the tab it's on; nil when nothing is. What a connection string set
+    /// that's to be looked at must be kept or removed first. Connecting an Aurora connection (Test Connection, Save &
+    /// Connect) also needs what a sign-in can't do without: the AWS keys for an IAM token or a secret.
     func validation(connecting: Bool) -> (message: String, tab: Tab)? {
         let draft = draft
-        let host = draft.profile.host.trimmingCharacters(in: .whitespaces)
-        if host.isEmpty { return ("Type the endpoint’s host name, or choose the cluster with Choose Cluster….", .cluster) }
-        if host.contains(where: \.isWhitespace) { return ("“\(host)” isn’t a host name: host names can’t hold spaces.", .cluster) }
-        if host.contains(where: { "/@;=?".contains($0) }) {
-            return ("“\(host)” isn’t a host name. To fill in the settings from a connection string, use Paste or Copy… on the Cluster tab.", .cluster)
+        let hostTab = hostTab
+        if !draft.stringCautions.isEmpty {
+            return ("Look at what the connection string sets, on the \(hostTab.rawValue) tab, and keep it or remove it first.", hostTab)
         }
-        let port = draft.port.trimmingCharacters(in: .whitespaces)
+        let server = draft.serverParts()
+        let host = server.host
+        if host.isEmpty {
+            return (draft.isAurora ? "Type the endpoint’s host name, or choose the cluster with Choose Cluster…." : "Type the server’s host name or IP address.",
+                    hostTab)
+        }
+        if host.contains(where: \.isWhitespace) { return ("“\(host)” isn’t a host name: host names can’t hold spaces.", hostTab) }
+        if host.contains(where: { "/@;=?".contains($0) }) {
+            return ("“\(host)” isn’t a host name. To fill in the settings from a connection string, use Paste or Copy… on the \(hostTab.rawValue) tab.", hostTab)
+        }
+        if host.contains(",") {
+            return ("“\(host)” is more than one host, and PuggleDB connects to one server: type one, and make a connection of its own for each of the others.", hostTab)
+        }
+        if !MySQLConnectionString.isHost(host) {
+            return ("“\(host)” isn’t a host name or an IP address. Type just the server’s name, such as db.example.com, and its port in the Port field.", hostTab)
+        }
+        let port = server.port
         if !port.isEmpty, Int(port).map({ (1...65_535).contains($0) }) != true {
-            return ("The port is a number from 1 to 65,535. Leave it empty for 3306.", .cluster)
+            return ("The port is a number from 1 to 65,535. Leave it empty for 3306.", hostTab)
         }
         if let problem = regionProblem() { return (problem, .cluster) }
         if let problem = signInProblem() { return (problem, .authentication) }
-        if draft.signIn == .awsIAM, !draft.profile.tlsMode.requiresTLS {
+        if draft.isAurora, draft.signIn == .awsIAM, !draft.profile.tlsMode.requiresTLS {
             return ("An IAM sign-in token is sent only over TLS: choose Required, Verify CA or Verify Identity.", .tls)
         }
-        if connecting, draft.signIn.usesAWS, let problem = keysProblem() { return (problem, .cluster) }
+        if connecting, draft.isAurora, draft.signIn.usesAWS, let problem = keysProblem() { return (problem, .cluster) }
         if draft.profile.transport == .ssh {
             let ssh = draft.profile.ssh ?? SSHSettings()
             if ssh.host.trimmingCharacters(in: .whitespaces).isEmpty { return ("Type the SSH server’s host name.", .ssh) }
             if !(1...65_535).contains(ssh.port) { return ("The SSH server’s port, \(ssh.port), isn’t a port number (1 to 65,535).", .ssh) }
             if ssh.username.trimmingCharacters(in: .whitespaces).isEmpty { return ("Type your user name on the SSH server.", .ssh) }
-            if ssh.authMethod == .privateKey, draft.sshPrivateKey == nil { return ("Choose your SSH private key.", .ssh) }
+            if ssh.authMethod == .privateKey, draft.sshPrivateKey == nil, !draft.unseenSecrets.contains(.sshPrivateKey) { return ("Choose your SSH private key.", .ssh) }
         }
         if let proxy = draft.profile.proxy {
             if proxy.host.trimmingCharacters(in: .whitespaces).isEmpty { return ("Type the proxy server’s host name.", .proxy) }
@@ -159,9 +243,9 @@ final class MySQLConnectionEditorState {
         return nil
     }
 
-    /// What's wrong with the region, or nil.
+    /// What's wrong with an Aurora connection's region, or nil.
     private func regionProblem() -> String? {
-        guard let region = draft.profile.aws?.region.trimmingCharacters(in: .whitespaces) else { return nil }
+        guard draft.isAurora, let region = draft.profile.aws?.region.trimmingCharacters(in: .whitespaces) else { return nil }
         if region.isEmpty { return "Choose the cluster’s AWS region." }
         let parts = region.split(separator: "-", omittingEmptySubsequences: false)
         if parts.count < 3 || !parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isLetter || $0.isNumber } }) || parts.last?.allSatisfy(\.isNumber) != true {
@@ -170,9 +254,10 @@ final class MySQLConnectionEditorState {
         return nil
     }
 
-    /// What's wrong with the sign-in's settings, or nil.
+    /// What's wrong with the sign-in's settings, or nil. A MySQL connection signs in with a password.
     private func signInProblem() -> String? {
         func isEmpty(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespaces).isEmpty }
+        guard draft.isAurora else { return isEmpty(draft.user) ? "Type the MySQL user name." : nil }
         switch draft.signIn {
         case .password:
             if isEmpty(draft.user) { return "Type the MySQL user name." }
@@ -214,28 +299,53 @@ final class MySQLConnectionEditorState {
                 if !row.value.trimmingCharacters(in: .whitespaces).isEmpty { return "Name each of the other settings." }
                 continue
             }
-            guard !key.contains(where: { $0 == "&" || $0 == "=" || $0 == ";" || $0.isWhitespace }) else {
-                return "“\(key)” isn’t a setting’s name: a name can’t hold spaces, “&”, “;” or “=”."
+            guard !key.contains(where: { $0 == "&" || $0 == "=" || $0 == ";" || $0.isNewline }) else {
+                return "“\(key)” isn’t a setting’s name: a name can’t hold “&”, “;” or “=”."
             }
-            let normalized = key.lowercased().replacingOccurrences(of: "_", with: "-")
+            // “Allow User Variables” and allow-user-variables are one setting, as a connection string's are.
+            let normalized = key.lowercased().filter { !" -_".contains($0) }
             guard seen.insert(normalized).inserted else { return "\(key) is listed twice in the other settings." }
-            if normalized == "password" || normalized == "pwd" {
+            if MySQLConnectionString.settingName(key) == "password" {
                 return "Type the password on the Authentication tab: other settings aren’t kept in your keychain."
             }
-            if let tab = Self.settingsWithFields[normalized] {
-                return "\(key) has a setting of its own, on the \(tab.rawValue) tab: set it there instead."
+            if MySQLConnectionString.mayHoldSecret(key) {
+                return "Remove \(key) from the other settings: it may hold a secret, and PuggleDB keeps secrets only in your keychain."
+            }
+            switch MySQLConnectionString.settingName(key) {
+            case "socket"?:
+                return "PuggleDB connects over TCP, so \(key) can’t be one of the other settings: type the server’s host and port on the \(hostTab.rawValue) tab."
+            case let setting?:
+                let tab = Self.settingsWithFields[setting] ?? .tls
+                return "\(key) has a setting of its own, on the \((tab == .server ? hostTab : tab).rawValue) tab: set it there instead."
+            case nil:
+                break
             }
         }
         return nil
     }
 
-    /// Connection string settings PuggleDB has a field of its own for, by the tab it's on (lower case, hyphens).
+    /// Connection string settings PuggleDB has a field of its own for, as the Kit names them however they're spelled
+    /// (`MySQLConnectionString.settingName`), by the tab it's on: `.server` is the host's tab, which is Aurora's Cluster
+    /// tab, and TLS's are the rest.
     static let settingsWithFields: [String: Tab] = [
-        "host": .cluster, "server": .cluster, "port": .cluster, "database": .cluster, "db": .cluster, "user": .authentication,
-        "uid": .authentication, "username": .authentication, "ssl-mode": .tls, "sslmode": .tls, "ssl-ca": .tls, "ssl-cert": .tls, "ssl-key": .tls,
-        "connect-timeout": .advanced, "connecttimeout": .advanced, "connection-timeout": .advanced, "time-zone": .advanced, "sql-mode": .advanced,
-        "init-command": .advanced, "local-infile": .advanced, "allowloadlocalinfile": .advanced, "program-name": .advanced,
+        "host": .server, "port": .server, "database": .server, "user": .authentication, "connect-timeout": .advanced,
+        "default-command-timeout": .advanced, "local-infile": .advanced, "application-name": .advanced, "time-zone": .advanced,
+        "sql-mode": .advanced, "init-command": .advanced,
     ]
+
+    // MARK: What a string set
+
+    /// Keep These Settings: what a connection string set has been looked at, and can be tested, saved and connected with.
+    func keepStringSettings() {
+        draft.keepStringSettings()
+        problem = nil
+    }
+
+    /// Remove Them: what a connection string set to look at goes back to what it was.
+    func removeStringSettings() {
+        draft.removeStringSettings()
+        problem = nil
+    }
 
     // MARK: Choose Cluster…
 
@@ -265,14 +375,25 @@ final class MySQLConnectionEditorState {
     // MARK: Test Connection
 
     func test() {
+        // The saved password may still be on its way from the keychain: the test waits for it.
+        guard !isReadingSecrets else {
+            testTask?.cancel()
+            testTask = Task {
+                await secretsTask?.value
+                if !Task.isCancelled { test() }
+            }
+            return
+        }
         guard check(connecting: true) else { return }
         testSteps = []
         testResult = nil
         testFailure = nil
+        expiredPassword = nil
+        chosenDatabase = nil
         isTesting = true
         showsTest = true
         guard let connector else {
-            testFailure = "This version of PuggleDB can’t connect to Amazon Aurora MySQL."
+            testFailure = "This version of PuggleDB can’t connect to \(draft.profile.kind.displayName)."
             isTesting = false
             return
         }
@@ -296,10 +417,55 @@ final class MySQLConnectionEditorState {
             guard generation == testGeneration else { return }
             switch outcome {
             case .success(let result): testResult = result
-            case .failure(let error): testFailure = error is CancellationError ? "Stopped." : OpenConnection.message(error)
+            case .failure(let error):
+                testFailure = error is CancellationError ? "Stopped." : OpenConnection.message(error)
+                expiredPassword = error as? MySQLPasswordExpired
             }
             isTesting = false
         }
+    }
+
+    // MARK: An expired password
+
+    /// Whether Test Connection offers to choose a new password: it found the account's expired, and the connector can
+    /// change it.
+    var offersNewPassword: Bool { !isTesting && expiredPassword?.canChange == true && connector is any MySQLPasswordChanging }
+
+    /// Change Password…: asks for it over Test Connection's sheet and has the server take it; then the form has it,
+    /// and Test Connection runs again.
+    func askForNewPassword() {
+        guard let expired = expiredPassword, let changer = connector as? any MySQLPasswordChanging else { return }
+        let saved = SavedConnection(mySQL: draft.makeProfile(), folderID: draft.folderID)
+        let secrets = draft.secrets
+        let name = draft.profile.name.trimmingCharacters(in: .whitespaces)
+        let model = MySQLExpiredPasswordModel(expired: expired, profile: draft.makeProfile(), connectionName: name.isEmpty ? draft.profile.suggestedName : name,
+                                              isSaved: keepsPassword(of: saved), expiredPassword: draft.password) { newPassword in
+            try await changer.changeExpiredPassword(of: saved, secrets: secrets, to: newPassword)
+        }
+        Task {
+            guard let newPassword = await MySQLExpiredPassword.ask(model, app: app, over: { DatabaseWindowController.frontmost?.presentingWindow }) else { return }
+            await passwordChanged(to: newPassword, for: saved)
+        }
+    }
+
+    /// Whether the form's password is a saved connection's, which the keychain keeps: an existing connection that still
+    /// signs in as the account it's saved with.
+    private func keepsPassword(of saved: SavedConnection) -> Bool {
+        !isNew && MySQLExpiredPassword.isSameAccount(app.library[saved.id]?.mySQL, saved.mySQL)
+    }
+
+    /// The server has taken a new password: the form has it, and a saved connection's keychain item too, at once (the
+    /// account's password has changed, whatever becomes of the form). Then it tests again.
+    private func passwordChanged(to newPassword: String, for saved: SavedConnection) async {
+        draft.password = newPassword
+        if keepsPassword(of: saved) {
+            if let problem = await MySQLExpiredPassword.keep(newPassword, for: saved, in: app.library) {
+                tell("The new password isn’t in your keychain", problem, over: DatabaseWindowController.frontmost?.presentingWindow)
+            } else {
+                openedDraft.password = newPassword
+            }
+        }
+        test()
     }
 
     private func record(_ step: ConnectionTestStep) {
@@ -325,9 +491,21 @@ final class MySQLConnectionEditorState {
 
     /// Stops what's running for the editor: it's closing.
     func close() {
+        isClosed = true
         stopTest()
         clusterChooser?.stop()
         clusterChooser = nil
+    }
+
+    /// What to check when nothing took the connection at the host and port, which the failure's sentence doesn't say; nil
+    /// for any other failure, and through an SSH tunnel or a proxy.
+    var testAdvice: String? {
+        let profile = draft.makeProfile()
+        let place = HostAddress(host: profile.host, port: profile.port ?? MySQLProfile.defaultPort).displayString
+        guard profile.transport != .ssh, profile.proxy == nil, testFailure == "Couldn’t reach \(place): connection refused." else { return nil }
+        return draft.isAurora ? "Check that the instance is available, that the port is the cluster’s, and that its security group lets this Mac in."
+            : "Nothing takes connections there. Check that the MySQL server is running, that the port is the one it listens on (its port setting), and, on "
+                + "another machine, that it listens on the network (bind_address) and no firewall is in the way."
     }
 
     /// MySQL's own names for Test Connection's steps, where the shared ones don't fit: a MySQL connection looks up its
@@ -343,9 +521,16 @@ final class MySQLConnectionEditorState {
         return (testResult?.databases ?? []).filter { !system.contains($0.lowercased()) }
     }
 
+    /// Open This Database: the one chosen of those Test Connection found is the one the connection opens.
+    func open(database: String) {
+        draft.profile.database = database
+        chosenDatabase = database
+    }
+
     // MARK: Bindings for the tabs
 
-    /// The Host field: an Aurora endpoint with its port fills in both, and sets the region.
+    /// The Host field: a host pasted with its port fills in both, a connection string the form, and an Amazon RDS name sets
+    /// an Aurora connection's region.
     var host: Binding<String> {
         Binding(get: { self.draft.profile.host }, set: { self.draft.typeHost($0) })
     }
@@ -386,10 +571,11 @@ struct MySQLConnectionEditorView: View {
             ConnectionEditorHeader(title: editor.isNew ? "New \(kindName) Connection" : "Edit \(kindName) Connection",
                                    name: $editor.draft.profile.name, color: $editor.draft.profile.color, folderID: $editor.draft.folderID,
                                    folders: editor.app.library.folders, tags: $editor.draft.tags,
-                                   tagSuggestions: ConnectionTagInput.suggestions(from: editor.app.library.connections, excluding: editor.draft.profile.id))
+                                   tagSuggestions: ConnectionTagInput.suggestions(from: editor.app.library.connections, excluding: editor.draft.profile.id),
+                                   namePlaceholder: editor.suggestedName ?? "Connection name")
             Divider()
-            Picker("", selection: $editor.tab) {
-                ForEach(MySQLConnectionEditorState.Tab.allCases) { tab in Text(tab.rawValue).tag(tab) }
+            Picker("Settings", selection: $editor.tab) {
+                ForEach(editor.tabs) { tab in Text(tab.rawValue).tag(tab) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -398,12 +584,14 @@ struct MySQLConnectionEditorView: View {
             ScrollView {
                 Group {
                     switch editor.tab {
+                    case .server: MySQLServerTab(editor: editor)
                     case .cluster: MySQLClusterTab(editor: editor)
                     case .authentication: MySQLAuthenticationTab(editor: editor)
                     case .tls: MySQLTLSTab(editor: editor)
                     case .ssh:
                         SSHTunnelForm(transport: $editor.draft.profile.transport, settings: $editor.draft.profile.ssh, password: $editor.draft.sshPassword,
-                                      privateKey: $editor.draft.sshPrivateKey, passphrase: $editor.draft.sshPrivateKeyPassphrase)
+                                      privateKey: $editor.draft.sshPrivateKey, passphrase: $editor.draft.sshPrivateKeyPassphrase,
+                                      hostTab: editor.hostTab.rawValue)
                     case .proxy:
                         ProxyForm(settings: $editor.draft.profile.proxy, password: $editor.draft.proxyPassword,
                                   throughSSH: editor.draft.profile.transport == .ssh)
@@ -413,8 +601,20 @@ struct MySQLConnectionEditorView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 12)
             }
-            // A long tab scrolls rather than making the sheet taller than its window.
-            .frame(minHeight: 330, maxHeight: 580)
+            // A long tab scrolls rather than making the sheet taller than its window, or than a small display.
+            .frame(minHeight: 330, maxHeight: 460)
+            if let problem = editor.secretsProblem {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "key.slash").foregroundStyle(Theme.warning)
+                    Text(problem).font(.db(12)).foregroundStyle(Theme.textPrimary).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Try Again") { editor.readSecrets() }
+                        .controlSize(.small)
+                        .help("Read the saved passwords and keys from your keychain again")
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 6)
+            }
             if let problem = editor.problem {
                 ConnectionEditorProblem(text: problem)
             }
@@ -437,7 +637,8 @@ struct MySQLConnectionEditorView: View {
             AuroraClusterChooserView(model: chooser) { choice in editor.finishChoosingCluster(choice) }
         }
         .sheet(isPresented: $editor.showsConnectionString) {
-            ConnectionStringSheet(placeholder: "mysql://admin@puggledb-test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com:3306/pugshop",
+            ConnectionStringSheet(placeholder: editor.draft.isAurora ? "mysql://admin@puggledb-test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com:3306/pugshop"
+                                      : "mysql://root@db.example.com:3306/shop",
                                   explanation: "Paste a connection string to fill in the settings: a mysql:// link, or Server=…;Port=…;Database=… settings. Or copy the one these settings make, which never holds a password.",
                                   current: { editor.draft.connectionString },
                                   use: { try editor.draft.apply(connectionString: $0) },
@@ -445,7 +646,7 @@ struct MySQLConnectionEditorView: View {
         }
     }
 
-    /// "Amazon Aurora MySQL 3.10.2 (MySQL 8.0.42), TLS 1.3".
+    /// "MySQL 8.4.13, TLS 1.3"; "Amazon Aurora MySQL 3.10.2 (MySQL 8.0.42), TLS 1.3".
     static func summary(_ result: RelationalTestResult) -> String {
         result.serverDescription + ", " + (result.tlsVersion ?? "without TLS")
     }
@@ -458,9 +659,9 @@ extension AuroraClusterChooserModel: Identifiable {
 
 // MARK: - Test Connection
 
-/// Test Connection's sheet for an Aurora connection: its steps (the AWS ones too: finding the keys, reading the secret,
-/// making the IAM token; and how long a paused serverless instance takes to wake up), then the server's version and
-/// TLS, and when the connection names no database, the databases found, to choose the one it opens.
+/// Test Connection's sheet: its steps (for Aurora the AWS ones too: finding the keys, reading the secret, making the IAM
+/// token; and how long a paused serverless instance takes to wake up), then the server's version and TLS, and when the
+/// connection names no database, the databases found, to choose the one it opens.
 private struct MySQLTestConnectionView: View {
     @Bindable var editor: MySQLConnectionEditorState
 
@@ -468,12 +669,49 @@ private struct MySQLTestConnectionView: View {
         ConnectionTestSheet(connectionName: editor.draft.profile.name, color: editor.draft.profile.color, isTesting: editor.isTesting,
                             steps: editor.testSteps, connected: editor.testResult.map(MySQLConnectionEditorView.summary),
                             failure: editor.testFailure, stop: { editor.stopTest() }, done: { editor.showsTest = false },
-                            accessory: accessory, stepTitle: MySQLConnectionEditorState.stepTitle)
+                            accessory: accessory, stepTitle: MySQLConnectionEditorState.stepTitle, saysFailureOnce: true, advice: editor.testAdvice)
     }
 
+    /// Change Password… when the account's password has expired, else the databases to choose from.
     private var accessory: AnyView? {
+        if editor.offersNewPassword { return AnyView(MySQLNewPasswordOffer(editor: editor)) }
+        if let database = editor.chosenDatabase { return AnyView(MySQLDatabaseChosen(database: database)) }
         let databases = editor.databasesToOffer
         return databases.isEmpty ? nil : AnyView(MySQLDatabaseOffer(editor: editor, databases: databases))
+    }
+}
+
+/// Under Test Connection's steps when the server says the account's password has expired: Change Password…, which
+/// asks for it, has the server take it, and tests again with it.
+private struct MySQLNewPasswordOffer: View {
+    @Bindable var editor: MySQLConnectionEditorState
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Label("The account’s password has expired", systemImage: "key.fill")
+                .font(.db(12.5, .semibold))
+                .foregroundStyle(Theme.accent)
+            Spacer()
+            Button("Change Password…") { editor.askForNewPassword() }
+                .help("Choose a new password for the account, and sign in with it")
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.selection.opacity(0.45)))
+    }
+}
+
+/// Under Test Connection's steps once Open This Database has set the database: which one.
+private struct MySQLDatabaseChosen: View {
+    let database: String
+
+    var body: some View {
+        Label("The connection opens “\(database)” first now. Save it to keep that.", systemImage: "checkmark.circle.fill")
+            .font(.db(12.5))
+            .foregroundStyle(Theme.success)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.selection.opacity(0.45)))
     }
 }
 
@@ -496,9 +734,7 @@ private struct MySQLDatabaseOffer: View {
                 }
                 .labelsHidden()
                 .fixedSize()
-                Button("Open This Database") {
-                    editor.draft.profile.database = chosen.isEmpty ? (databases.first ?? "") : chosen
-                }
+                Button("Open This Database") { editor.open(database: chosen.isEmpty ? (databases.first ?? "") : chosen) }
                 .help("Make the chosen database the one the connection opens")
                 Spacer()
             }

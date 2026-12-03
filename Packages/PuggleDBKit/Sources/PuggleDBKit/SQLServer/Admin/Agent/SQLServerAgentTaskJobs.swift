@@ -31,7 +31,7 @@ public enum SQLServerAgentTaskJobs {
         if let problem = SQLServerBackup.problems(sample, facts: nil, server: server).first { throw SQLServerToolsError(.invalid, problem) }
         guard let destination = sample.destinations.first else { throw SQLServerToolsError(.invalid, "Choose where the backup goes.") }
         let isURL = destination.kind == .url
-        let folder = isURL ? String(destination.path[..<(destination.path.lastIndex(of: "/") ?? destination.path.endIndex)]) + "/"
+        let folder = isURL ? String(destination.path[..<(destination.path.unicodeScalars.lastIndex(of: "/") ?? destination.path.endIndex)]) + "/"
             : SQLServerServerPath.join(SQLServerServerPath.folder(of: destination.path), "", style: folders?.style ?? SQLServerPathStyle(server: server))
         let template = task.fileNameTemplate.trimmingCharacters(in: .whitespaces).isEmpty ? "{database}_{kind}_{date}_{time}.{extension}" : task.fileNameTemplate
         let two = { (part: String) in "RIGHT(N'0' + CONVERT(nvarchar(2), DATEPART(\(part), @now)), 2)" }

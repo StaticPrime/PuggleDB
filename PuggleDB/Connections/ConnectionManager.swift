@@ -6,8 +6,8 @@ import UniformTypeIdentifiers
 /// The Connection Manager: every saved connection, in folders, as a sheet on the main window. Connect, make, edit,
 /// duplicate and delete connections, arrange them in folders (drag a connection onto a folder), find them by name,
 /// server or tag, bring one in from a connection string, and import and export Redis connections. SQL Server and Azure
-/// SQL Database connections have an editor of their own (`SQLServerConnectionEditorView`), and so do Amazon Aurora MySQL
-/// ones (`MySQLConnectionEditorView`).
+/// SQL Database connections have an editor of their own (`SQLServerConnectionEditorView`), and so do MySQL and Amazon
+/// Aurora MySQL ones (`MySQLConnectionEditorView`).
 @MainActor
 enum ConnectionManager {
     /// What the Connection Manager opens with.
@@ -73,7 +73,7 @@ final class ConnectionManagerState {
         case redisEditor(RedisConnectionEditorState)
         /// A SQL Server or Azure SQL Database connection's editor.
         case sqlServerEditor(SQLServerConnectionEditorState)
-        /// An Amazon Aurora MySQL (or MySQL) connection's editor.
+        /// A MySQL or Amazon Aurora MySQL connection's editor.
         case mySQLEditor(MySQLConnectionEditorState)
     }
 
@@ -160,13 +160,14 @@ final class ConnectionManagerState {
     }
 
     /// A new connection's editor, filled in from a connection string: PostgreSQL's for a PostgreSQL string, Redis's for
-    /// a Redis one, SQL Server's for a SQL Server one (`sqlserver://` and `mssql://` links too), Amazon Aurora MySQL's
-    /// for a `mysql://` link or an Aurora endpoint's host name, MongoDB's otherwise. A string that can't be read leaves
-    /// the editor blank. Nothing connects, and nothing is saved, until the person says.
+    /// a Redis one, SQL Server's for a SQL Server one (`sqlserver://` and `mssql://` links too), MySQL's for a MySQL
+    /// string (`mysql://` and `jdbc:mysql://` links too), Amazon Aurora MySQL's for an Aurora endpoint's host name or a
+    /// MySQL string to one, MongoDB's otherwise. A string that can't be read leaves the editor blank. Nothing connects,
+    /// and nothing is saved, until the person says.
     private func editorPage(forConnectionString text: String) -> Page {
         switch Self.kind(ofConnectionString: text) {
-        case .auroraMySQL?, .mySQL?:
-            return mySQLEditorPage(for: text)
+        case let kind? where kind.windowKind == .mySQL:
+            return mySQLEditorPage(for: text, kind: kind)
         case .sqlServer?, .azureSQL?:
             do {
                 let draft = try SQLServerConnectionDraft(parsing: text, library: library)
@@ -189,21 +190,33 @@ final class ConnectionManagerState {
         }
     }
 
-    /// Amazon Aurora MySQL's editor for pasted text: an endpoint's host name fills in the host and region, a connection
-    /// string the settings it has (read by the Kit). One that can't be read leaves the editor blank, saying why.
-    private func mySQLEditorPage(for text: String) -> Page {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if MySQLConnectionDraft.isRDSHost(trimmed) {
-            return .mySQLEditor(MySQLConnectionEditorState(app: app, draft: MySQLConnectionDraft(host: trimmed, library: library), isNew: true))
-        }
+    /// A link's or the clipboard's text in the editor of a kind (MySQL or Amazon Aurora MySQL). One that can't be read
+    /// leaves the editor blank, saying why.
+    private func mySQLEditorPage(for text: String, kind: DatabaseKind) -> Page {
         do {
-            let draft = try MySQLConnectionDraft(parsing: trimmed, library: library)
-            return .mySQLEditor(MySQLConnectionEditorState(app: app, draft: draft, isNew: true))
+            return .mySQLEditor(try mySQLEditor(for: text, kind: kind))
         } catch {
-            let editor = MySQLConnectionEditorState(app: app, draft: MySQLConnectionDraft(), isNew: true)
+            let editor = MySQLConnectionEditorState(app: app, draft: MySQLConnectionDraft(kind: kind), isNew: true)
             editor.problem = "That connection string couldn’t be read. " + OpenConnection.message(error)
             return .mySQLEditor(editor)
         }
+    }
+
+    /// The editor of a kind (MySQL or Amazon Aurora MySQL) for text: an Aurora endpoint's host name fills in the host and
+    /// region, a connection string the settings it has (read by the Kit). Throws why it can't be read.
+    private func mySQLEditor(for text: String, kind: DatabaseKind) throws -> MySQLConnectionEditorState {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if MySQLConnectionDraft.isRDSHost(trimmed) {
+            guard kind == .mySQL else {
+                return MySQLConnectionEditorState(app: app, draft: MySQLConnectionDraft(host: trimmed, library: library), isNew: true)
+            }
+            // An Amazon RDS endpoint on MySQL's tile: a MySQL connection to it, with no AWS settings.
+            var draft = MySQLConnectionDraft(kind: .mySQL)
+            draft.typeHost(trimmed)
+            draft.profile.name = library.library.unusedName(draft.profile.suggestedName)
+            return MySQLConnectionEditorState(app: app, draft: draft, isNew: true)
+        }
+        return MySQLConnectionEditorState(app: app, draft: try MySQLConnectionDraft(parsing: trimmed, kind: kind, library: library), isNew: true)
     }
 
     /// After the editor: the saved connection selected in the list, or connected to (Save & Connect).
@@ -376,7 +389,8 @@ final class ConnectionManagerState {
             case .postgreSQL(let profile): PostgresConnectionString.format(profile)
             case .redis(let profile): RedisConnectionString.format(profile)
             case .sqlServer(let profile): SQLServerConnectionString.format(profile)
-            // Amazon Aurora MySQL's `mysql://` link: its settings, never its password or other secrets.
+            // A MySQL or Amazon Aurora MySQL connection's `mysql://` link: its settings, never its password or other
+            // secrets (nor Aurora's AWS settings, which no link holds).
             case .mySQL(let profile): MySQLConnectionString.format(profile)
             }
         }
@@ -386,16 +400,18 @@ final class ConnectionManagerState {
     }
 
     /// The kind of database a connection string is for, or nil when it isn't one: MongoDB's (`mongodb://`,
-    /// `mongodb+srv://`), Redis's (`redis://`, `rediss://`), Amazon Aurora MySQL's (`mysql://`, `jdbc:mysql://`, or an
-    /// Amazon RDS endpoint's host name; MySQL's own tile is still to come, so they go to Aurora, once it can be chosen),
-    /// SQL Server's (`Server=…;…` settings, `jdbc:sqlserver://`, `sqlserver://`, `mssql://`) or PostgreSQL's (a URI or
-    /// key=value pairs). Redis's, Aurora's and SQL Server's are recognized before PostgreSQL's, whose key=value form they
-    /// could look like.
+    /// `mongodb+srv://`), Redis's (`redis://`, `rediss://`), MySQL's (`mysql://`, `jdbc:mysql://`, or `Server=…;Port=…`
+    /// settings with MySQL's keywords), Amazon Aurora MySQL's (an Amazon RDS endpoint's host name, or a MySQL string to
+    /// one), SQL Server's (`Server=…;…` settings, `jdbc:sqlserver://`, `sqlserver://`, `mssql://`) or PostgreSQL's (a URI
+    /// or key=value pairs). Redis's, MySQL's and SQL Server's are recognized before PostgreSQL's, whose key=value form
+    /// they could look like, and MySQL's before SQL Server's, which takes any `Server=` string.
     static func kind(ofConnectionString text: String) -> DatabaseKind? {
         if text.hasPrefix("mongodb://") || text.hasPrefix("mongodb+srv://") { return .mongoDB }
         if RedisConnectionString.looksLikeConnectionString(text) { return .redis }
-        // While Amazon Aurora MySQL is still to come, a paste or the clipboard never makes one of its connections.
-        if DatabaseKind.auroraMySQL.isSupported, MySQLConnectionDraft.looksLikeConnectionString(text) { return .auroraMySQL }
+        if let kind = MySQLConnectionDraft.kind(ofConnectionString: text) {
+            // A kind still to come never gets a connection from a paste or the clipboard.
+            return kind.isSupported ? kind : nil
+        }
         if SQLServerConnectionDraft.looksLikeConnectionString(text) { return .sqlServer }
         if !text.isEmpty, PostgresConnectionString.looksLikeConnectionString(text) { return .postgreSQL }
         return nil
@@ -410,9 +426,31 @@ final class ConnectionManagerState {
         return kind(ofConnectionString: text).map { (text, $0) }
     }
 
+    /// The clipboard's connection string for a tile's paste page, when it holds one the tile takes: one of the tile's
+    /// kind, or on either MySQL tile any MySQL string, since the MySQL and Amazon Aurora MySQL tiles each take the
+    /// other's.
+    static func clipboardString(for kind: DatabaseKind) -> String? {
+        guard let clipboard = clipboardConnection else { return nil }
+        let bothMySQL = clipboard.kind.windowKind == .mySQL && kind.windowKind == .mySQL
+        return clipboard.kind == kind || bothMySQL ? clipboard.text : nil
+    }
+
     func importFromClipboard() {
         guard let text = Self.clipboardConnectionString else { return }
         page = editorPage(forConnectionString: text)
+    }
+
+    /// The strings a tile's paste page takes, in a few words, for its explanation: Amazon Aurora MySQL's takes MySQL's
+    /// (`mysql://` and `jdbc:mysql://` links, `Server=…` settings) and an endpoint's host name.
+    static func pasteForms(for kind: DatabaseKind) -> String {
+        switch kind {
+        case .postgreSQL: "a postgresql:// URI or key=value pairs"
+        case .redis: "a redis:// or rediss:// URI"
+        case .sqlServer, .azureSQL: "Server=… settings, or a sqlserver:// or jdbc:sqlserver:// URL"
+        case .mySQL: "a mysql:// or jdbc:mysql:// link, or Server=… settings"
+        case .auroraMySQL: "a mysql:// or jdbc:mysql:// link, Server=… settings, or an endpoint’s host name from the cluster’s page in AWS"
+        default: "standard or SRV"
+        }
     }
 
     /// The page for pasting a new connection's string, or setting it up by hand. What was pasted for another kind of
@@ -427,15 +465,23 @@ final class ConnectionManagerState {
         page = .pasteOrManual(kind)
     }
 
+    /// What the paste page says about a string of another kind: "That’s a Redis connection string. To use it, go Back
+    /// and choose Redis."
+    static func otherKindProblem(_ kind: DatabaseKind) -> String {
+        let name = kind.displayName
+        let article = name.first.map { "AEIOU".contains($0) } == true ? "an" : "a"
+        return "That’s \(article) \(name) connection string. To use it, go Back and choose \(name)."
+    }
+
     /// The pasted string (or a blank connection) in the editor for its kind of database. A string of another kind
-    /// says which kind it is.
+    /// says which kind it is. The MySQL and Amazon Aurora MySQL tiles read the same strings, so each takes the other's
+    /// and the tile chosen decides the kind, as the Azure SQL Database tile does with SQL Server's: an Aurora cluster
+    /// behind a name of its own on Aurora's tile, an Amazon RDS for MySQL instance on MySQL's.
     func continueFromPaste(_ kind: DatabaseKind) {
         let text = pastedString.trimmingCharacters(in: .whitespacesAndNewlines)
         let pastedKind = Self.kind(ofConnectionString: text)
         func problem(_ error: any Error) -> String {
-            if let pastedKind, pastedKind != kind {
-                return "That’s a \(pastedKind.displayName) connection string. To use it, go Back and choose \(pastedKind.displayName)."
-            }
+            if let pastedKind, pastedKind != kind { return Self.otherKindProblem(pastedKind) }
             return (error as? LocalizedError)?.errorDescription ?? "That isn’t a connection string PuggleDB can read."
         }
         switch kind {
@@ -461,7 +507,7 @@ final class ConnectionManagerState {
                 return
             }
             guard pastedKind == .sqlServer else {
-                pasteProblem = pastedKind.map { "That’s a \($0.displayName) connection string. To use it, go Back and choose \($0.displayName)." }
+                pasteProblem = pastedKind.map(Self.otherKindProblem)
                     ?? "That isn’t a SQL Server connection string: it has Server= or Data Source=, or starts with sqlserver://, mssql:// or jdbc:sqlserver://."
                 return
             }
@@ -478,19 +524,27 @@ final class ConnectionManagerState {
                 page = .mySQLEditor(MySQLConnectionEditorState(app: app, draft: MySQLConnectionDraft(kind: kind), isNew: true))
                 return
             }
-            guard MySQLConnectionDraft.looksLikeConnectionString(text) else {
-                pasteProblem = pastedKind.map { "That’s a \($0.displayName) connection string. To use it, go Back and choose \($0.displayName)." }
-                    ?? "That isn’t an Amazon Aurora MySQL connection string: it’s a mysql:// link, or an endpoint’s host name ending in .rds.amazonaws.com."
+            // Server=… settings without a port, which could be SQL Server's too, are MySQL's on its tiles.
+            let takesSettings = (pastedKind == .sqlServer || pastedKind == nil) && MySQLConnectionDraft.takes(text)
+            guard pastedKind == .mySQL || pastedKind == .auroraMySQL || takesSettings else {
+                pasteProblem = pastedKind.map(Self.otherKindProblem) ?? (kind == .mySQL
+                    ? "That isn’t a MySQL connection string: it starts with mysql:// or jdbc:mysql://, or has Server=… settings."
+                    : "That isn’t an Amazon Aurora MySQL connection string: it’s a mysql:// or jdbc:mysql:// link, Server=… settings, "
+                        + "or an endpoint’s host name ending in .rds.amazonaws.com.")
                 return
             }
-            page = mySQLEditorPage(for: text)
+            do {
+                page = .mySQLEditor(try mySQLEditor(for: text, kind: kind))
+            } catch {
+                pasteProblem = OpenConnection.message(error)
+            }
         case .redis:
             guard usesPastedString else {
                 page = .redisEditor(RedisConnectionEditorState(app: app, draft: RedisConnectionDraft(), isNew: true))
                 return
             }
             guard pastedKind == .redis else {
-                pasteProblem = pastedKind.map { "That’s a \($0.displayName) connection string. To use it, go Back and choose \($0.displayName)." }
+                pasteProblem = pastedKind.map(Self.otherKindProblem)
                     ?? "That isn’t a Redis connection string: it starts with redis:// or rediss://."
                 return
             }
@@ -1014,8 +1068,8 @@ private struct ChooseKindPage: View {
     private func choose(_ kind: DatabaseKind) {
         guard kind.isSupported else { return }
         switch kind {
-        case .mongoDB, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL: state.choosePasteOrManual(kind)
-        case .mySQL, .sqlite: break
+        case .mongoDB, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mySQL: state.choosePasteOrManual(kind)
+        case .sqlite: break
         }
     }
 }
@@ -1084,7 +1138,8 @@ private struct KindTile: View {
 
 /// Paste a connection string, or set the connection up by hand: for MongoDB a standard or SRV string, for PostgreSQL a
 /// URI or key=value pairs, for Redis a redis:// or rediss:// URI, for SQL Server and Azure SQL Database `Server=…`
-/// settings or a URL, for Amazon Aurora MySQL a mysql:// link or an endpoint's host name.
+/// settings or a URL, for MySQL a mysql:// or jdbc:mysql:// link or `Server=…` settings, for Amazon Aurora MySQL the same or
+/// an endpoint's host name (`ConnectionManagerState.pasteForms(for:)`).
 private struct PasteOrManualPage: View {
     @Bindable var state: ConnectionManagerState
     let kind: DatabaseKind
@@ -1097,7 +1152,7 @@ private struct PasteOrManualPage: View {
                 .font(.db(12.5))
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Picker("", selection: $state.usesPastedString) {
+            Picker("New connection", selection: $state.usesPastedString) {
                 Text("Paste a connection string:").tag(true)
                 Text("Configure the connection by hand").tag(false)
             }
@@ -1107,6 +1162,7 @@ private struct PasteOrManualPage: View {
                 .font(.code(12))
                 .lineLimit(3...6)
                 .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Connection string")
                 .disabled(!state.usesPastedString)
                 .onChange(of: state.pastedString) { _, _ in state.pasteProblem = nil }
             if let problem = state.pasteProblem {
@@ -1131,22 +1187,15 @@ private struct PasteOrManualPage: View {
         .frame(width: 560)
         .background(WindowReader(window: $window))
         .onAppear {
-            // A string of this kind on the clipboard fills the field.
-            if state.pastedString.isEmpty, let clipboard = ConnectionManagerState.clipboardConnection, clipboard.kind == kind {
-                state.pastedString = clipboard.text
+            // A string the tile takes on the clipboard fills the field.
+            if state.pastedString.isEmpty, let text = ConnectionManagerState.clipboardString(for: kind) {
+                state.pastedString = text
             }
         }
     }
 
     private var explanation: String {
-        let forms = switch kind {
-        case .postgreSQL: "a postgresql:// URI or key=value pairs"
-        case .redis: "a redis:// or rediss:// URI"
-        case .sqlServer, .azureSQL: "Server=… settings, or a sqlserver:// or jdbc:sqlserver:// URL"
-        case .auroraMySQL, .mySQL: "a mysql:// link, or an endpoint’s host name from the cluster’s page in AWS"
-        default: "standard or SRV"
-        }
-        return "If you have a connection string (\(forms)), paste it here and PuggleDB fills in the connection’s settings for you."
+        "If you have a connection string (\(ConnectionManagerState.pasteForms(for: kind))), paste it here and PuggleDB fills in the connection’s settings for you."
     }
 
     private var placeholder: String {
@@ -1155,7 +1204,8 @@ private struct PasteOrManualPage: View {
         case .redis: "rediss://user@cache.example.com:6379/0"
         case .sqlServer: "Server=db.example.com,1433;Database=shop;User Id=user;Encrypt=True"
         case .azureSQL: "Server=tcp:shop.database.windows.net,1433;Database=shop;Encrypt=True"
-        case .auroraMySQL, .mySQL: "puggledb.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com"
+        case .mySQL: "mysql://root@db.example.com:3306/shop"
+        case .auroraMySQL: "puggledb.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com"
         default: "mongodb+srv://user@cluster0.example.net/"
         }
     }

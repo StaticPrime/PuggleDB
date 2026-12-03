@@ -1,5 +1,4 @@
 import AppKit
-import os
 import PuggleDBKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -12,6 +11,9 @@ import UniformTypeIdentifiers
 /// be saved as a task.
 @MainActor
 enum RelationalImportSheet {
+    /// The sheet opened last, while it's there: for the self-tests, which drop files on the explorer.
+    static weak var shown: RelationalImportState?
+
     /// Opens the sheet aimed at a table of `connection` (`table` in `schema` of `database`, there or to be made), with
     /// `file` read straight away, or a file chosen first.
     @discardableResult
@@ -20,6 +22,7 @@ enum RelationalImportSheet {
         guard let session = connection.session, let app = connection.workspace?.app else { return nil }
         let closer = SheetCloser()
         let state = RelationalImportState(connection: connection, session: session, database: database, schema: schema, table: table, app: app, closer: closer)
+        shown = state
         RelationalTransferSheet.present("Import", size: NSSize(width: 960, height: 660), over: window, closer: closer, content: RelationalImportView(state: state))
         state.loadTargets()
         state.loadBulkLoadNote()
@@ -114,7 +117,10 @@ final class RelationalImportState {
     /// What the kind says about how its bulk load sends rows on this connection (MySQL's: LOAD DATA LOCAL INFILE or INSERT
     /// statements, and why), once it's read.
     private(set) var bulkLoadNote: String?
-    /// What the kind said about how the last import went (MySQL's: which load method ran, the server's notes).
+    /// Why rows that go into the table stay when the import fails after them, in a clause (MySQL's tables whose storage engine
+    /// has no transactions); nil when its transaction undoes them.
+    private(set) var rowsStayBecause: String?
+    /// What the last import's report noted (MySQL's: which load method ran and why, the server's notes).
     private(set) var outcomeNotes: [String] = []
     /// A table given when the sheet opened stays the target whatever file is chosen.
     @ObservationIgnored private let givenTable: String?
@@ -122,6 +128,10 @@ final class RelationalImportState {
     @ObservationIgnored private var readTask: Task<Void, Never>?
     @ObservationIgnored private var targetTask: Task<Void, Never>?
     @ObservationIgnored private var columnsTask: Task<Void, Never>?
+    @ObservationIgnored private var precedentsTask: Task<Void, Never>?
+    /// For each table the files of an import of several go into, the others among them its rows refer to (MySQL's foreign
+    /// keys), whose files go first; empty for kinds that don't say.
+    private(set) var precedents: [RelationalObjectRef: Set<RelationalObjectRef>] = [:]
     /// The files of an import of several, when there are two or more; the one selected is in the fields above, and its
     /// slot is brought up to date when another is selected or the import starts.
     private(set) var files: [FileSlot] = []
@@ -358,6 +368,7 @@ final class RelationalImportState {
         }
         let firstAdded = UUID()
         for (index, fields) in added.enumerated() { files.append(FileSlot(id: index == 0 ? firstAdded : UUID(), fields: fields)) }
+        defer { loadPrecedents() }
         if files.count == 1 {
             let only = files[0].fields
             files = []
@@ -380,6 +391,7 @@ final class RelationalImportState {
         guard let index = files.firstIndex(where: { $0.id == id }) else { return }
         storeSelected()
         files.remove(at: index)
+        defer { loadPrecedents() }
         if files.count == 1 {
             let only = files[0].fields
             files = []
@@ -508,19 +520,47 @@ final class RelationalImportState {
 
     var concurrency: ImportConcurrency { .relational() }
 
+    /// The files' tables that are emptied together, by one of the files: those emptied first whose rows refer to one another.
+    private var emptiedTogether: [RelationalObjectRef: [RelationalObjectRef]] {
+        guard truncatesFirst, !precedents.isEmpty else { return [:] }
+        return RelationalImportJob.emptiedTogether(allFields.filter { !isNewTable($0.fields) }.map { target(of: $0.fields) }, precedents: precedents)
+    }
+
     var planItems: [ParallelImport.Item] {
         var targets: [RelationalObjectRef] = []
+        let together = emptiedTogether
         return allFields.map { _, fields in
             // Files whose tables differ only by case share their target, as the server sees one table.
             var target = target(of: fields)
             if let same = targets.first(where: { sameTable($0, target) }) { target = same } else { targets.append(target) }
             return ParallelImport.Item(name: fields.fileName, bytes: fields.fileSize ?? 0, target: target.database + "." + target.displayName,
-                                       preparesTarget: isNewTable(fields) || truncatesFirst)
+                                       preparesTarget: isNewTable(fields) || truncatesFirst,
+                                       after: Set((precedents[target] ?? []).map { $0.database + "." + $0.displayName }),
+                                       preparedBy: together[target]?.last.map { $0.database + "." + $0.displayName })
         }
     }
 
     var planExplanation: String {
         ImportPlanText.explanation(concurrency, connections: "each file is written over a connection of its own, beside the ones the window uses")
+            + (precedents.isEmpty ? "" : " Files going into a table whose rows refer to another’s (a foreign key) wait for that table’s files.")
+            + (emptiedTogether.isEmpty ? "" : " Tables emptied first whose rows refer to one another are emptied together, by the first of their files: if it fails, "
+                + "nothing is emptied and the others aren’t imported.")
+    }
+
+    /// Reads which of the files' tables refer to one another, for the plan.
+    private func loadPrecedents() {
+        precedentsTask?.cancel()
+        guard isMany else {
+            precedents = [:]
+            return
+        }
+        let targets = allFields.map { target(of: $0.fields) }
+        let session = session
+        precedentsTask = Task {
+            let found = await RelationalImportJob.precedents(of: targets, session: session)
+            guard !Task.isCancelled else { return }
+            precedents = found
+        }
     }
 
     /// A file's job as it's set up. A file never shown leaves its columns to the import: by name, or for a new table
@@ -569,9 +609,6 @@ final class RelationalImportState {
         let connection = connection
         let dialect = dialect
         let title = "Import \(plan.count) files"
-        let support = choices.importSupport
-        let method = method
-        let notes = OSAllocatedUnfairLock(initialState: [String]())
         let operation = app.operations.start(title, detail: "into \(database)", symbol: "square.and.arrow.down", connections: [connection.id], unit: .rows,
                                              partsTitle: "Files") { stop, progress in
             let jobs = plan.map { item -> (name: String, job: RelationalImportJob) in
@@ -583,16 +620,12 @@ final class RelationalImportState {
                 job.mapping = ImportFollowerMapping.mapping(columns.map(\.name), first: first)
                 return (item.name, job)
             }
-            guard let support else { return try await RelationalImportJob.run(jobs, session: session, stop: stop, progress: progress) }
-            let watched = try await support.watch(method: method) { try await RelationalImportJob.run(jobs, session: session, stop: stop, progress: progress) }
-            notes.withLock { $0 = watched.notes }
-            return watched.report
+            return try await RelationalImportJob.run(jobs, session: session, stop: stop, progress: progress)
         } finished: { [weak self] report in
             RelationalTransferRefresh.objectsChanged(in: database, on: connection)
-            let said = notes.withLock { $0 }
-            self?.outcomeNotes = said
-            if report.failed > 0 || report.parts.contains(where: { $0.problem != nil }) || !said.isEmpty {
-                TransferReportSheet.show(report, title: title, unit: .rows, partsTitle: "Files", notes: said)
+            self?.outcomeNotes = report.notes
+            if report.failed > 0 || report.parts.contains(where: { $0.problem != nil }) || !report.notes.isEmpty {
+                TransferReportSheet.show(report, title: title, unit: .rows, partsTitle: "Files")
             }
         }
         closer.close()
@@ -623,12 +656,14 @@ final class RelationalImportState {
             guard !Task.isCancelled else { return }
             tableNames = objects.filter { RelationalTransferItems.tableKinds.contains($0.kind) && !$0.traits.contains(.system) }.map(\.ref.name)
             await loadTableColumns()
+            loadPrecedents()
         }
     }
 
     func loadTableColumns() async {
         guard !isNewTable else {
             tableColumns = []
+            rowsStayBecause = nil
             return
         }
         // The table as the server names it, whatever case it was typed in.
@@ -636,6 +671,20 @@ final class RelationalImportState {
         if let listed = tableNames.first(where: { $0.caseInsensitiveCompare(ref.name) == .orderedSame }) { ref.name = listed }
         tableColumns = (try? await dialect.catalog.columns(of: ref, session: session)) ?? []
         matchColumns()
+        rowsStayBecause = await RelationalImportJob.rowsStayBecause(in: ref, session: session)
+    }
+
+    /// What emptying the table first is, and how the rows go in, for a table whose rows its import can't undo (why, in a
+    /// clause) or another.
+    static func emptyingWords(rowsStayBecause reason: String?) -> String {
+        reason == nil ? "Empty the table first, in the same transaction" : "Empty the table first"
+    }
+
+    static func sendingWords(rowsStayBecause reason: String?) -> String {
+        let rest = "a row that can’t go in is reported by its row or line, and the rest go in. Its progress shows in Operations."
+        guard let reason else { return "Either way it runs in one transaction, checking constraints and firing triggers; " + rest }
+        return reason.prefix(1).uppercased() + reason.dropFirst() + ", so each row goes in as a statement of its own, checking constraints and firing triggers, and what "
+            + "went in (or was emptied) stays so if the import fails; " + rest
     }
 
     func targetChanged() {
@@ -644,6 +693,7 @@ final class RelationalImportState {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
             await loadTableColumns()
+            loadPrecedents()
         }
     }
 
@@ -692,19 +742,13 @@ final class RelationalImportState {
         let connection = connection
         let title = "Import \(fileName)"
         let target = job.target
-        let support = choices.importSupport
-        let notes = OSAllocatedUnfairLock(initialState: [String]())
         let operation = app.operations.start(title, detail: "into \(RelationalTransferText.fullName(target))", symbol: "square.and.arrow.down",
                                              connections: [connection.id], unit: .rows) { stop, progress in
-            guard let support else { return try await job.run(session: session, stop: stop, progress: progress) }
-            let watched = try await support.watch(method: job.method) { try await job.run(session: session, stop: stop, progress: progress) }
-            notes.withLock { $0 = watched.notes }
-            return watched.report
+            try await job.run(session: session, stop: stop, progress: progress)
         } finished: { [weak self] report in
             RelationalTransferRefresh.objectsChanged(in: target.database, on: connection)
-            let said = notes.withLock { $0 }
-            self?.outcomeNotes = said
-            if report.failed > 0 || !said.isEmpty { TransferReportSheet.show(report, title: title, unit: .rows, notes: said) }
+            self?.outcomeNotes = report.notes
+            if report.failed > 0 || !report.notes.isEmpty { TransferReportSheet.show(report, title: title, unit: .rows) }
         }
         closer.close()
         return operation
@@ -919,13 +963,13 @@ private struct RelationalImportView: View {
             }
             .labelsHidden()
             .pickerStyle(.radioGroup)
-            if state.method == .bulkLoad || !state.hasBulkLoad, let note = state.bulkLoadNote {
+            if state.method == .bulkLoad || !state.hasBulkLoad, state.rowsStayBecause == nil, let note = state.bulkLoadNote {
                 RelationalTransferNote(note).padding(.leading, 20)
             }
-            Toggle("Empty the table first, in the same transaction", isOn: $state.truncatesFirst)
+            Toggle(RelationalImportState.emptyingWords(rowsStayBecause: state.rowsStayBecause), isOn: $state.truncatesFirst)
                 .toggleStyle(.checkbox)
                 .disabled(state.isNewTable)
-            RelationalTransferNote("Either way it runs in one transaction, checking constraints and firing triggers; a row that can’t go in is reported by its row or line, and the rest go in. Its progress shows in Operations.")
+            RelationalTransferNote(RelationalImportState.sendingWords(rowsStayBecause: state.rowsStayBecause))
         }
     }
 

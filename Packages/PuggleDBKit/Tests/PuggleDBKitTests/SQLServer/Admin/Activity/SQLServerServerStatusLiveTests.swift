@@ -4,7 +4,7 @@ import Testing
 
 /// Server Status against real servers: readings and rates, a real blocking chain whose sleeping head is stopped, waits,
 /// file I/O, the plan cache and Query Store.
-@Suite("Live: SQL Server server status", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server server status", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerServerStatusLiveTests {
     @Test("Two readings make rates, waits and file I/O on SQL Server 2022 and 2025: catches a DMV column one version lacks",
           arguments: [SQLServerLive.Server.sql2022, .sql2025])
@@ -47,7 +47,8 @@ struct SQLServerServerStatusLiveTests {
             }
             let holderRow = processes.first { $0.sessionID == holderID }
             let head = try #require(holderRow)
-            #expect(head.isHeadBlocker && head.openTransactionCount >= 1 && head.blockedSessionCount == 1 && head.status == "sleeping")
+            // It’s this test’s own, or another session, whose number it has by now, would be stopped.
+            try #require(head.isHeadBlocker && head.openTransactionCount >= 1 && head.blockedSessionCount == 1 && head.status == "sleeping")
             let chains = SQLServerServerStatus.blockingChains(in: processes)
             #expect(chains.contains { $0.process.sessionID == holderID && $0.waiters.contains { $0.process.sessionID == waiterID } })
             let locks = try await SQLServerServerStatus.locks(session: session)

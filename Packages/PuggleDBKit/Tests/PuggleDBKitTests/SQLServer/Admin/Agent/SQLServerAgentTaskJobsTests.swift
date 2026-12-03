@@ -66,4 +66,14 @@ struct SQLServerAgentTaskJobsTests {
         let nothing = SQLServerMaintenanceTask(connectionID: Self.local, checksIntegrity: false, maintainsIndexes: false, updatesStatistics: false)
         #expect(throws: SQLServerToolsError.self) { try SQLServerAgentTaskJobs.maintenanceJob(nothing, name: "M", schedules: [], server: AdminDataTest.sql2022) }
     }
+
+    @Test("A job’s URL keeps its folder and leaves out its file’s name, whatever joins the last slash: catches a job that writes into a blob named by the template twice")
+    func joinedFolders() throws {
+        for folder in ["https://acct.blob.core.windows.net/a" + SQLServerJoinedMarks.sign, "https://acct.blob.core.windows.net/" + SQLServerJoinedMarks.accent + "a"] {
+            let task = SQLServerBackupTask(connectionID: Self.local, database: "shop", folder: folder, copyOnly: true, verify: false)
+            let sql = try SQLServerAgentTaskJobs.backupStepSQL(task, folders: nil, server: AdminDataTest.managedInstance)
+            let line = try #require(sql.components(separatedBy: "\n").first { $0.hasPrefix("DECLARE @path") })
+            #expect(SQLServerJoinedMarks.scalars(line) == SQLServerJoinedMarks.scalars("DECLARE @path nvarchar(4000) = N'" + folder + "/' + @name;"))
+        }
+    }
 }

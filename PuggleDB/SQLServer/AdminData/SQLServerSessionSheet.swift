@@ -308,10 +308,10 @@ struct SQLServerXEPredicateDraft: Equatable {
         case .compare(let field, let comparison, let value):
             return Condition(field: field, test: .compare(comparison), value: text(value))
         case .function(let name, let field, let value) where name.hasSuffix("like_i_sql_unicode_string"):
-            var pattern = text(value)
-            if pattern.hasPrefix("%") { pattern.removeFirst() }
-            if pattern.hasSuffix("%") { pattern.removeLast() }
-            return Condition(field: field, test: .contains, value: pattern)
+            var pattern = text(value).unicodeScalars
+            if pattern.first == "%" { pattern.removeFirst() }
+            if pattern.last == "%" { pattern.removeLast() }
+            return Condition(field: field, test: .contains, value: String(pattern))
         default:
             return nil
         }

@@ -92,12 +92,11 @@ enum PGStatements {
 
     /// A named parameter's name, and whether it stands for an identifier (`:"name"`).
     private static func parameterName(_ token: PGToken, in source: PGSource) -> (name: String, isIdentifier: Bool) {
-        var text = source.text(of: token).dropFirst()
-        let isIdentifier = text.first == "\""
-        if text.first == "'" || text.first == "\"" {
-            text = text.dropFirst().dropLast()
-        }
-        return (String(text), isIdentifier)
+        // After the colon, its quote if it has one.
+        let quote = source.units[token.range.location + 1]
+        let isQuoted = quote == 0x27 || quote == 0x22
+        let name = NSRange(location: token.range.location + (isQuoted ? 2 : 1), length: token.range.length - (isQuoted ? 3 : 1))
+        return (source.text(name), quote == 0x22)
     }
 
     /// The text with each named parameter `replacement` gives text for replaced by it, a space added where the new
@@ -143,12 +142,18 @@ struct PGChangeDetector {
             return selectChanges(position..<range.upperBound)
         case "with":
             return withChanges(position..<range.upperBound)
-        case "show", "declare", "fetch", "move", "close", "listen", "unlisten", "deallocate", "prepare", "lock", "savepoint", "release",
-             "rollback", "abort", "end":
+        case "show", "fetch", "move", "close", "listen", "unlisten", "deallocate", "lock", "savepoint", "release", "abort", "end":
             return false
-        case "commit":
-            // COMMIT PREPARED makes a prepared transaction's changes.
+        case "commit", "rollback":
+            // COMMIT PREPARED makes a prepared transaction's changes, and ROLLBACK PREPARED throws them away.
             return list.isWord(position + 1, "prepared")
+        case "prepare":
+            // PREPARE TRANSACTION leaves one on the server, its locks held; a prepared statement isn't run.
+            return list.isWord(position + 1, "transaction")
+        case "declare":
+            // FETCH runs the cursor's query.
+            guard let query = (position..<range.upperBound).first(where: { list.isWord($0, "for") }) else { return true }
+            return changes((query + 1)..<range.upperBound)
         case "explain":
             return explainChanges(position..<range.upperBound)
         case "set", "reset", "begin", "start", "discard":
@@ -163,11 +168,9 @@ struct PGChangeDetector {
     /// SELECT … INTO makes a table; a function that changes data (nextval, setval, set_config…) changes it.
     private func selectChanges(_ range: Range<Int>) -> Bool {
         for position in range {
+            if callsChangingFunction(at: position) { return true }
             guard let word = list.word(position) else { continue }
             if word == "into" { return true }
-            if PGVocabulary.changingFunctions.contains(word), list.isMark(position + 1, "("), !list.isMark(position - 1, ".") || list.isWord(position - 2, "pg_catalog") {
-                return true
-            }
             if word == "with", list.isMark(position - 1, "(") {
                 // A WITH inside parentheses is a query of its own.
                 let close = list.closing(position - 1, limit: range.upperBound)
@@ -175,6 +178,20 @@ struct PGChangeDetector {
             }
         }
         return false
+    }
+
+    /// Whether a function that changes data is called here, by its name, quoted or not: PostgreSQL's alone or after
+    /// `pg_catalog`, an extension's after any schema. A name with Unicode escapes may be any function's.
+    private func callsChangingFunction(at position: Int) -> Bool {
+        guard let token = list.token(position), let name = list.source.name(token) else { return false }
+        let isUnread = list.source.mayHoldEscapes(token)
+        // U&"…" may be followed by UESCAPE and its character.
+        guard list.isMark(isUnread && list.isWord(position + 1, "uescape") ? position + 3 : position + 1, "(") else { return false }
+        if PGVocabulary.changingExtensionFunctions.contains(name) { return true }
+        guard isUnread || PGVocabulary.changingFunctions.contains(name) else { return false }
+        guard list.isMark(position - 1, "."), let schema = list.token(position - 2), !list.source.mayHoldEscapes(schema),
+              let schemaName = list.source.name(schema) else { return true }
+        return schemaName == "pg_catalog"
     }
 
     /// `WITH name AS (…), … main`: changes when a query of its own (INSERT, UPDATE, DELETE, MERGE) or the main
@@ -250,13 +267,16 @@ struct PGChangeDetector {
 
     /// SET, RESET, BEGIN, START TRANSACTION and DISCARD change no data, unless they make the session writable:
     /// `READ WRITE`, a change to `transaction_read_only` or `default_transaction_read_only` that isn't to on,
-    /// `RESET ALL` or `DISCARD ALL`.
+    /// `RESET ALL` or `DISCARD ALL`. Nor may `standard_conforming_strings` be anything but on: with it off, a string ends
+    /// elsewhere than where it's read to, and the rest of it may be a statement. A setting's name is the same one quoted
+    /// and in any case; one with Unicode escapes may be any setting's.
     private func turnsOffReadOnly(_ range: Range<Int>) -> Bool {
         for position in range {
             if list.isWord(position, "read"), list.isWord(position + 1, "write") { return true }
             if list.isWord(position, "all"), list.isWord(range.lowerBound, "reset") || list.isWord(range.lowerBound, "discard") { return true }
-            guard let token = list.token(position), let name = list.source.name(token),
-                  name == "transaction_read_only" || name == "default_transaction_read_only" else { continue }
+            guard let token = list.token(position), let name = list.source.name(token) else { continue }
+            if list.source.mayHoldEscapes(token) { return true }
+            guard ["transaction_read_only", "default_transaction_read_only", "standard_conforming_strings"].contains(name.lowercased()) else { continue }
             if list.isWord(range.lowerBound, "reset") { return true }
             var value = position + 1
             if list.isWord(value, "to") || list.isMark(value, "=") { value += 1 }

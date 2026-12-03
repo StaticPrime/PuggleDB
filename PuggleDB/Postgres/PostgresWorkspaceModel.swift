@@ -30,12 +30,13 @@ final class PostgresWorkspaceModel {
 
     // MARK: Connecting
 
-    /// Connects to a saved connection, or brings it forward if it's already connected. The explorer shows it straight
-    /// away, connecting; it lists its databases once connected, or says why it couldn't.
+    /// Connects to a saved connection, or brings it forward if it's already connected; one that's here but isn't
+    /// connected tries the settings given. The explorer shows it straight away, connecting; it lists its databases once
+    /// connected, or says why it couldn't.
     @discardableResult
     func connect(_ saved: SavedConnection) -> PostgresOpenConnection {
         if let open = connection(saved.id) {
-            if case .failed = open.state { open.start() }
+            open.start(with: saved)
             treeSelection = .connection(open.id)
             return open
         }

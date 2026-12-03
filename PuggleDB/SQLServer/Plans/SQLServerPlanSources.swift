@@ -46,7 +46,7 @@ nonisolated enum SQLServerPlanSources {
 
     /// Whether text is a plan handle as SQL Server writes one: `0x` and hex digits.
     static func isPlanHandle(_ text: String) -> Bool {
-        text.count > 2 && text.count <= 130 && text.lowercased().hasPrefix("0x") && text.dropFirst(2).allSatisfy(\.isHexDigit)
+        text.count > 2 && text.count <= 130 && text.lowercased().hasPrefix("0x") && text.dropFirst(2).allSatisfy { $0.isASCII && $0.isHexDigit }
     }
 
     static func cachedPlan(handle: String, statementStart: Int = 0, statementEnd: Int = -1, in database: String,

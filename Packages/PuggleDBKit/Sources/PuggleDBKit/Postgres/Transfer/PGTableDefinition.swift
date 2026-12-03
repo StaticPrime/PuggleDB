@@ -11,7 +11,7 @@ enum PGTableDefinition {
     static func column(_ column: PGColumnInfo, defaultExpression: String? = nil) -> String {
         var text = PostgresSQL.quoteIdentifier(column.name) + " " + column.type.name
         if let collation = column.collation, !collation.isEmpty, collation != "default" {
-            text += " COLLATE " + (collation.contains("\"") || collation.contains(".") ? collation : PostgresSQL.quoteIdentifier(collation))
+            text += " COLLATE " + PostgresSQL.quoteIdentifier(collation)
         }
         switch column.identity {
         case .always: text += " GENERATED ALWAYS AS IDENTITY"
@@ -67,10 +67,11 @@ enum PGTableDefinition {
 
     /// The column default `nextval('orders_id_seq'::regclass)` names, as the sequence's own text: `orders_id_seq`.
     static func sequence(inDefault expression: String) -> String? {
-        let trimmed = expression.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasPrefix("nextval('"), trimmed.hasSuffix("'::regclass)") else { return nil }
-        let inner = trimmed.dropFirst("nextval('".count).dropLast("'::regclass)".count)
-        return inner.replacingOccurrences(of: "''", with: "'")
+        let trimmed = expression.trimmingCharacters(in: .whitespaces).unicodeScalars
+        let start = "nextval('".unicodeScalars
+        let end = "'::regclass)".unicodeScalars
+        guard trimmed.count >= start.count + end.count, trimmed.starts(with: start), trimmed.suffix(end.count).elementsEqual(end) else { return nil }
+        return ScalarText.undoubling("'", in: String(trimmed.dropFirst(start.count).dropLast(end.count)))
     }
 
     // MARK: Renaming
@@ -113,12 +114,13 @@ enum PGTableDefinition {
     }
 
     /// A foreign key's definition pointing at another table: `pg_get_constraintdef`'s text with what follows
-    /// REFERENCES replaced. Nil when it doesn't read as one.
+    /// REFERENCES (the word, not a column's name that holds it) replaced. Nil when it doesn't read as one.
     static func foreignKey(_ definition: String, referencing table: String) -> String? {
-        guard let range = definition.range(of: " REFERENCES ") else { return nil }
-        var scanner = PGIdentifierScanner(String(definition[range.upperBound...]))
+        let source = PGSource(definition)
+        guard let references = source.tokens.first(where: { source.isWord($0, "references") }) else { return nil }
+        var scanner = PGIdentifierScanner(source.text(NSRange(location: references.end, length: source.units.count - references.end)))
         guard scanner.identifierChain() != nil else { return nil }
-        return String(definition[..<range.upperBound]) + table + scanner.rest
+        return source.text(NSRange(location: 0, length: references.end)) + " " + table + scanner.rest
     }
 }
 

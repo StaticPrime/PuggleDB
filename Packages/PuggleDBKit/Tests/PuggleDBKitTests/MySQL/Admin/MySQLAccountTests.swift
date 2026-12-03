@@ -8,23 +8,26 @@ import Testing
 struct MySQLAccountTests {
     static let accountColumns = ["user", "host", "plugin", "has_password", "locked", "expired", "password_changed", "lifetime", "history", "reuse_days",
                                  "require_current", "max_questions", "max_updates", "max_connections", "max_user_connections", "ssl_type", "ssl_cipher",
-                                 "x509_issuer", "x509_subject", "failed_attempts", "lock_days", "has_secondary", "comment", "attributes"]
+                                 "x509_issuer", "x509_subject", "failed_attempts", "lock_days", "has_secondary", "comment", "attributes", "restrictions"]
 
     static func accountRow(_ user: String, host: String = "%", plugin: String = "caching_sha2_password", hasPassword: String = "1", locked: String = "N",
                            expired: String = "N", lifetime: String? = nil, history: String? = nil, reuse: String? = nil, requireCurrent: String? = nil,
                            limits: [String] = ["0", "0", "0", "0"], ssl: [String?] = ["", "", "", ""], failed: String? = nil, lockDays: String? = nil,
-                           secondary: String? = "0", comment: String? = nil, attributes: String? = nil) -> RelationalRow {
+                           secondary: String? = "0", comment: String? = nil, attributes: String? = nil, restrictions: String? = nil) -> RelationalRow {
         [user, host, plugin, hasPassword, locked, expired, "1764590400", lifetime, history, reuse, requireCurrent] + limits.map { Optional($0) } + ssl
-            + [failed, lockDays, secondary, comment, attributes]
+            + [failed, lockDays, secondary, comment, attributes, restrictions]
     }
 
     static func session(server: MySQLServerInfo = MySQLServerAdminTest.mysql80, accounts: [RelationalRow], edges: [RelationalRow] = [],
                         defaults: [RelationalRow] = []) -> MySQLServerAdminTestSession {
-        MySQLServerAdminTestSession(server: server, replies: [
-            ("FROM mysql.user u", MySQLServerAdminTest.rows(accountColumns, accounts)),
-            ("mysql.role_edges", MySQLServerAdminTest.rows(["FROM_USER", "FROM_HOST", "TO_USER", "TO_HOST", "WITH_ADMIN_OPTION"], edges)),
-            ("mysql.default_roles", MySQLServerAdminTest.rows(["USER", "HOST", "DEFAULT_ROLE_USER", "DEFAULT_ROLE_HOST"], defaults)),
-        ])
+        MySQLServerAdminTestSession(server: server, replies: replies(accounts: accounts, edges: edges, defaults: defaults))
+    }
+
+    /// What a server with these accounts and roles answers.
+    static func replies(accounts: [RelationalRow], edges: [RelationalRow] = [], defaults: [RelationalRow] = []) -> [(String, [RelationalEvent])] {
+        [("FROM mysql.user u", MySQLServerAdminTest.rows(accountColumns, accounts)),
+         ("mysql.role_edges", MySQLServerAdminTest.rows(["FROM_USER", "FROM_HOST", "TO_USER", "TO_HOST", "WITH_ADMIN_OPTION"], edges)),
+         ("mysql.default_roles", MySQLServerAdminTest.rows(["USER", "HOST", "DEFAULT_ROLE_USER", "DEFAULT_ROLE_HOST"], defaults))]
     }
 
     // MARK: Reading
@@ -80,12 +83,45 @@ struct MySQLAccountTests {
         #expect(problems == ["rdsadmin belongs to Amazon Aurora, which doesn’t let anyone change it."])
     }
 
+    @Test("An account’s partial revokes are read with it, by database and as MySQL names databases, and attributes that hold anything else leave the account readable: catches one odd attribute emptying the account list")
+    func partialRevokes() async throws {
+        // As MySQL 8.4 keeps them, for a database named Odd "name" `x, one named with a backslash, and PROCESS among them.
+        let kept = #"[{"Database": "pugshop", "Privileges": ["SELECT", "PROCESS"]}, {"Database": "Odd \"name\" `x", "Privileges": ["DELETE"]}, "#
+            + #"{"Database": "my\\_dc", "Privileges": ["DELETE"]}, {"Database": "mysql", "Privileges": ["UPDATE", "INSERT"]}]"#
+        let app = MySQLAccountName(user: "app")
+        let session = Self.session(accounts: [Self.accountRow("app", restrictions: kept), Self.accountRow("plain"),
+                                              Self.accountRow("reader", hasPassword: "0", locked: "Y", expired: "Y",
+                                                              restrictions: #"[{"Database": "pugshop", "Privileges": ["SELECT"]}]"#)])
+        let accounts = try await MySQLAccounts.accounts(session: session)
+        let expected = [MySQLPartialRevoke(account: app, database: "my\\_dc", privileges: ["DELETE"]),
+                        MySQLPartialRevoke(account: app, database: "mysql", privileges: ["INSERT", "UPDATE"]),
+                        MySQLPartialRevoke(account: app, database: "Odd \"name\" `x", privileges: ["DELETE"]),
+                        MySQLPartialRevoke(account: app, database: "pugshop", privileges: ["SELECT", "PROCESS"])]
+        #expect(accounts.first { $0.name == app }?.partialRevokes == expected)
+        #expect(accounts.first { $0.name.user == "plain" }?.partialRevokes == [])
+        #expect(accounts.first { $0.name.user == "reader" }.map { $0.isRole && $0.partialRevokes.map(\.database) == ["pugshop"] } == true)
+        for text in [nil, "", "null", "{}", "[]", "not JSON", #"[1, {"Database": 3, "Privileges": ["SELECT"]}, {"Database": "x"}, {"Database": "y", "Privileges": []}]"#] {
+            #expect(MySQLAccountStatements.partialRevokes(of: app, restrictions: text).isEmpty, "\(text ?? "NULL")")
+        }
+        // One account’s alone, as the Privileges sheet reads them.
+        let one = MySQLServerAdminTestSession(replies: [("FROM mysql.user u", MySQLServerAdminTest.rows(["restrictions"], [[kept]]))])
+        #expect(try await MySQLAccounts.partialRevokes(for: app, session: one) == expected)
+        #expect(one.sentSQL.count == 1 && one.sentSQL[0].contains("$.Restrictions") && one.sentSQL[0].contains("u.User = 'app' AND u.Host = '%'"))
+        let refused = MySQLServerAdminTestSession(replies: [("FROM mysql.user u", MySQLServerAdminTest.refused("SELECT command denied to user", number: 1142, sqlState: "42000"))])
+        await #expect(throws: DatabaseError.self) { _ = try await MySQLAccounts.partialRevokes(for: app, session: refused) }
+        // Before MySQL 8.0.16 there are none, and nothing is asked.
+        let older = MySQLServerAdminTestSession(server: MySQLServerInfo(versionString: "8.0.15"), replies: [])
+        #expect(try await MySQLAccounts.partialRevokes(for: app, session: older).isEmpty && older.sentSQL.isEmpty)
+    }
+
     @Test("Columns a version lacks are read as NULL: catches the accounts query failing on MySQL 8.0.13 for User_attributes")
     func olderVersionsQuery() {
         let old = MySQLAccountStatements.accountsQuery(server: MySQLServerInfo(versionString: "8.0.12"))
         #expect(!old.contains("User_attributes") && !old.contains("Password_require_current"))
+        let withoutPartialRevokes = MySQLAccountStatements.accountsQuery(server: MySQLServerInfo(versionString: "8.0.15"))
+        #expect(withoutPartialRevokes.contains("u.User_attributes") && !withoutPartialRevokes.contains("Restrictions"))
         let current = MySQLAccountStatements.accountsQuery(server: MySQLServerAdminTest.mysql80)
-        #expect(current.contains("u.User_attributes") && current.contains("u.Password_require_current"))
+        #expect(current.contains("u.User_attributes") && current.contains("u.Password_require_current") && current.contains("Restrictions"))
     }
 
     @Test("Account settings read 8.4’s authentication_policy for the default plug-in, and the password validator’s length: catches 8.4 failing on default_authentication_plugin")
@@ -93,17 +129,54 @@ struct MySQLAccountTests {
         let session = MySQLServerAdminTestSession(server: MySQLServerAdminTest.mysql84, replies: [
             ("@@default_password_lifetime", MySQLServerAdminTest.rows(["lifetime", "history", "reuse", "require_current", "mandatory_roles", "all_roles", "partial_revokes",
                                                                 "default_plugin"], [["0", "3", "30", "1", "`analyst`@`%`", "0", "1", "*,,"]])),
-            ("validate", MySQLServerAdminTest.rows(["Variable_name", "Value"], [["validate_password.length", "12"], ["validate_password.policy", "MEDIUM"]])),
+            ("validate", MySQLServerAdminTest.rows(["Variable_name", "Value"], [["validate_password.length", "12"], ["validate_password.policy", "LOW"]])),
         ])
         let settings = try await MySQLAccounts.settings(session: session)
         #expect(session.sentSQL[0].contains("@@authentication_policy") && !session.sentSQL[0].contains("default_authentication_plugin"))
         #expect(settings == MySQLAccountSettings(passwordHistory: 3, passwordReuseInterval: 30, passwordRequireCurrent: true, mandatoryRoles: "`analyst`@`%`",
-                                                 defaultPlugin: .cachingSHA2, partialRevokes: true, validatesPasswords: true, minimumPasswordLength: 12))
+                                                 defaultPlugin: .cachingSHA2, partialRevokes: true, validatesPasswords: true, minimumPasswordLength: 12,
+                                                 passwordPolicy: MySQLPasswordPolicy(level: .low, length: 12, mixedCaseCount: 0, digitCount: 0, symbolCount: 0,
+                                                                                     refusesUserName: false)))
         let native = MySQLAccountStatements.settings(from: MySQLServerAdmin.Rows(Scripted.result(["default_plugin"], [["*:mysql_native_password,,"]])).first,
                                                      validation: [])
-        #expect(native.defaultPlugin == .native && !native.validatesPasswords)
+        #expect(native.defaultPlugin == .native && !native.validatesPasswords && native.passwordPolicy == nil)
         #expect(MySQLAccounts.authenticationChoices(server: MySQLServerAdminTest.aurora3) == [.native, .cachingSHA2, .awsIAM])
-        #expect(MySQLAccounts.authenticationChoices(server: MySQLServerAdminTest.mysql84) == [.cachingSHA2, .native])
+        #expect(MySQLAccounts.authenticationChoices(server: MySQLServerAdminTest.aurora84) == [.cachingSHA2, .native, .awsIAM])
+        #expect(MySQLAccounts.authenticationChoices(server: MySQLServerAdminTest.mysql80) == [.cachingSHA2, .native])
+    }
+
+    @Test("Only the plug-ins the server has are offered: mysql_native_password on MySQL 8.4 only where it’s turned on, never from 9.0, always on Aurora; and a new account on it is refused where it’s missing: catches a choice the server refuses with 1524")
+    func pluginChoices() async throws {
+        let mysql97 = MySQLServerInfo(versionString: "9.7.4")
+        let mysql2610 = MySQLServerInfo(versionString: "26.10.0")
+        let mysql84 = MySQLServerAdminTest.mysql84
+        let loaded = MySQLAccountSettings(activePlugins: ["caching_sha2_password", "mysql_native_password", "sha256_password"])
+        let off = MySQLAccountSettings(activePlugins: ["caching_sha2_password", "sha256_password"])
+        #expect(MySQLAccounts.authenticationChoices(server: mysql84) == [.cachingSHA2])
+        #expect(MySQLAccounts.authenticationChoices(server: mysql84, settings: loaded) == [.cachingSHA2, .native])
+        #expect(MySQLAccounts.authenticationChoices(server: mysql84, settings: off) == [.cachingSHA2])
+        #expect(MySQLAccounts.authenticationChoices(server: mysql97) == [.cachingSHA2] && MySQLAccounts.authenticationChoices(server: mysql2610) == [.cachingSHA2])
+        #expect(MySQLAccounts.authenticationChoices(server: MySQLServerAdminTest.aurora84, settings: off) == [.cachingSHA2, .native, .awsIAM])
+        let draft = MySQLAccountDraft(name: MySQLAccountName(user: "old_app"), authentication: .password(.native), password: "Pass-1-word")
+        let missing = "This server doesn’t have mysql_native_password (MySQL 8.4 turns it off by default, and MySQL 9.0 removed it). Choose caching_sha2_password."
+        #expect(MySQLAccounts.problems(draft, server: mysql97) == [missing])
+        #expect(MySQLAccounts.problems(draft, server: mysql84, settings: off) == [missing])
+        #expect(MySQLAccounts.problems(draft, server: mysql84, settings: loaded).isEmpty)
+        #expect(MySQLAccounts.problems(draft, server: MySQLServerAdminTest.mysql80).isEmpty)
+        // An account already on it that keeps its plug-in and password can still be changed.
+        let existing = MySQLAccount(name: MySQLAccountName(user: "old_app"), plugin: .native)
+        var edit = MySQLAccountDraft(existing)
+        edit.comment = "legacy"
+        #expect(MySQLAccounts.problems(edit, existing: existing, server: mysql97).isEmpty)
+        // The plug-ins are read with the other settings.
+        let session = MySQLServerAdminTestSession(server: mysql97, replies: [
+            ("@@authentication_policy", MySQLServerAdminTest.rows(["default_plugin"], [["*"]])),
+            ("information_schema.PLUGINS", MySQLServerAdminTest.rows(["name"], [["caching_sha2_password"], ["sha256_password"]])),
+        ])
+        let settings = try await MySQLAccounts.settings(session: session)
+        #expect(settings.activePlugins == ["caching_sha2_password", "sha256_password"] && settings.defaultPlugin == .cachingSHA2)
+        #expect(MySQLAccounts.create(MySQLAccountDraft(name: MySQLAccountName(user: "none"), authentication: .none), server: mysql97).refusal
+            == "Choose how the new account signs in, and enter its password.")
     }
 
     @Test("Account names parse every quoting MySQL accepts, and default to any host: catches 'jane'@'localhost' read as a user named with quotes")
@@ -196,6 +269,39 @@ struct MySQLAccountTests {
         #expect(MySQLAccounts.alter(account, to: MySQLAccountDraft(account), server: MySQLServerAdminTest.mysql80).isEmpty)
     }
 
+    @Test("A draft follows what it didn’t change when the account is read again, so that only what’s left of its own change is written: catches a lock or a role another administrator gave meanwhile taken back")
+    func draftFollows() {
+        let (reader, writer, ops) = (MySQLAccountName(user: "reader"), MySQLAccountName(user: "writer"), MySQLAccountName(user: "ops"))
+        let old = MySQLAccount(name: MySQLAccountName(user: "app"), passwordOptions: MySQLPasswordOptions(history: 5), limits: MySQLResourceLimits(queriesPerHour: 10),
+                               comment: "Old", roles: [MySQLRoleGrant(role: reader), MySQLRoleGrant(role: ops)], defaultRoles: [reader])
+        var draft = MySQLAccountDraft(old)
+        draft.name.user = "billing"
+        draft.limits.queriesPerHour = 500
+        draft.comment = "New"
+        draft.roles = [MySQLRoleGrant(role: reader), MySQLRoleGrant(role: writer)]
+        // Renamed, as the draft says, and refused the rest; meanwhile locked, given a rule, and reader and ops changed by others.
+        let now = MySQLAccount(name: MySQLAccountName(user: "billing"), isLocked: true, passwordOptions: MySQLPasswordOptions(history: 5, reuseIntervalDays: 30),
+                               limits: MySQLResourceLimits(queriesPerHour: 10, userConnections: 2), tls: .ssl, comment: "Old",
+                               roles: [MySQLRoleGrant(role: reader, withAdminOption: true), MySQLRoleGrant(role: ops, withAdminOption: true),
+                                       MySQLRoleGrant(role: MySQLAccountName(user: "backup"))], defaultRoles: [reader, ops])
+        draft.follow(now, from: old)
+        #expect(MySQLAccounts.alter(now, to: draft, server: MySQLServerAdminTest.mysql80).statements == [
+            "ALTER USER `billing`@`%` WITH MAX_QUERIES_PER_HOUR 500 COMMENT 'New'",
+            "REVOKE `ops`@`%` FROM `billing`@`%`",
+            "GRANT `writer`@`%` TO `billing`@`%`",
+            "SET DEFAULT ROLE `reader`@`%` TO `billing`@`%`",
+        ])
+        #expect(MySQLAccounts.problems(draft, existing: now, server: MySQLServerAdminTest.mysql80).isEmpty)
+        // Nothing left once the rest is applied too.
+        var applied = now
+        applied.limits.queriesPerHour = 500
+        applied.comment = "New"
+        applied.roles = [MySQLRoleGrant(role: reader, withAdminOption: true), MySQLRoleGrant(role: MySQLAccountName(user: "backup")), MySQLRoleGrant(role: writer)]
+        applied.defaultRoles = [reader]
+        draft.follow(applied, from: now)
+        #expect(MySQLAccounts.alter(applied, to: draft, server: MySQLServerAdminTest.mysql80).isEmpty)
+    }
+
     @Test("Changing the plug-in needs a new password and writes IDENTIFIED WITH, and REPLACE gives the current password: catches a plug-in change that empties the password")
     func alterPlugin() {
         let account = MySQLAccount(name: MySQLAccountName(user: "old"), plugin: .native)
@@ -225,6 +331,8 @@ struct MySQLAccountTests {
         var draft = MySQLAccountDraft(name: MySQLAccountName(user: "", host: ""), authentication: .password(.cachingSHA2))
         draft.passwordOptions.lifetime = .days(0)
         draft.passwordOptions.failedLoginAttempts = 40_000
+        draft.passwordOptions.history = 65_536
+        draft.passwordOptions.reuseIntervalDays = 4_294_967_296
         draft.limits.updatesPerHour = -1
         draft.defaultRoles = [MySQLAccountName(user: "ghost")]
         draft.retainsCurrentPassword = true
@@ -235,6 +343,8 @@ struct MySQLAccountTests {
         #expect(problems.contains("Enter a password for the new account."))
         #expect(problems.contains("A password lifetime is a number of days from 1 to 65,535."))
         #expect(problems.contains("Failed sign-ins before locking is a number from 0 to 32,767."))
+        #expect(problems.contains("Password history is a number of passwords from 0 to 65,535."))
+        #expect(problems.contains("A password reuse interval is a number of days from 0 to 65,535."))
         #expect(problems.contains("Resource limits can’t be negative."))
         #expect(problems.contains("Default roles must be granted to the account first: ghost@% isn’t."))
         #expect(problems.contains("Keeping the current password as a second one needs a new password."))
@@ -256,6 +366,101 @@ struct MySQLAccountTests {
         #expect(MySQLAccounts.lock(MySQLAccountName(user: "a"), server: MySQLServerAdminTest.mysql80).statements == ["ALTER USER `a`@`%` ACCOUNT LOCK"])
         #expect(MySQLAccounts.unlock(MySQLAccountName(user: "a"), server: MySQLServerAdminTest.mysql80).statements == ["ALTER USER `a`@`%` ACCOUNT UNLOCK"])
         #expect(MySQLAccounts.expirePassword(MySQLAccountName(user: "a"), server: MySQLServerAdminTest.mysql80).statements == ["ALTER USER `a`@`%` PASSWORD EXPIRE"])
+    }
+
+    @Test("Refusals MySQL words with nothing to go by are told: 1396 as an account that’s there already or isn’t any more, and 1819 with what the server’s policy asks of a password: catches “Operation CREATE USER failed for …” left to guess at")
+    func refusals() async {
+        let server = MySQLServerAdminTest.mysql80
+        /// What a change says when the server refuses its first statement.
+        func told(_ change: MySQLServerAdminChange, _ number: Int, _ message: String = "Operation … failed for 'app'@'%'") async -> String? {
+            let session = MySQLServerAdminTestSession { _, _ in MySQLServerAdminTest.refused(message, number: number) }
+            do {
+                try await change.apply(session: session)
+                return nil
+            } catch {
+                return (error as? LocalizedError)?.errorDescription
+            }
+        }
+        let name = MySQLAccountName(user: "app")
+        let account = MySQLAccount(name: name)
+        let draft = MySQLAccountDraft(name: name, password: "weak")
+        let there = "The server already has a user or role named app@%. Give the new one another name or host, or change that one in Accounts and Roles."
+        #expect(await told(MySQLAccounts.create(draft, server: server), 1396) == there)
+        #expect(await told(MySQLAccounts.create(MySQLAccountDraft(kind: .role, name: name, authentication: .none), server: server), 1396) == there)
+        let gone = "The server has no user or role named app@% any more: it was dropped or renamed since the list was read. Refresh the list."
+        var edit = MySQLAccountDraft(account)
+        edit.password = "weak"
+        #expect(await told(MySQLAccounts.alter(account, to: edit, server: server), 1396) == gone)
+        for change in [MySQLAccounts.lock(name, server: server), MySQLAccounts.unlock(name, server: server), MySQLAccounts.expirePassword(name, server: server),
+                       MySQLAccounts.drop(account), MySQLAccounts.drop(MySQLAccount(name: name, isRole: true))] {
+            #expect(await told(change, 1396) == gone)
+        }
+        var renamed = MySQLAccountDraft(account)
+        renamed.name = MySQLAccountName(user: "billing")
+        #expect(await told(MySQLAccounts.alter(account, to: renamed, server: server), 1396)
+            == "The server couldn’t rename app@%: it isn’t there any more (dropped or renamed since the list was read), or there’s already a user or role named billing@%.")
+        let message = "Your password does not satisfy the current policy requirements"
+        let policy = MySQLAccountSettings(passwordPolicy: MySQLPasswordPolicy())
+        let asked = "The server refused the password: it doesn’t meet the server’s password policy. " + MySQLPasswordPolicy().summary
+        #expect(await told(MySQLAccounts.create(draft, server: server, settings: policy), 1819, message) == asked)
+        #expect(await told(MySQLAccounts.alter(account, to: edit, server: server, settings: policy), 1819, message) == asked)
+        #expect(await told(MySQLAccounts.alter(account, to: edit, server: server), 1819, message)
+            == "The server refused the password: it doesn’t meet the server’s password policy. Choose a longer or more varied one.")
+    }
+
+    @Test("A change of the account PuggleDB is signed in as warns of what it does to the connection, and the same change of any other account doesn’t: catches a person locking themselves out")
+    func signedInWarnings() {
+        let server = MySQLServerAdminTest.mysql80
+        let own = MySQLAccount(name: MySQLAccountName(user: "admin")), other = MySQLAccount(name: MySQLAccountName(user: "admin", host: "localhost"))
+        #expect(MySQLAccounts.isSignedIn(as: own.name, server: server) && !MySQLAccounts.isSignedIn(as: other.name, server: server))
+        /// The warnings of a change of the account signed in as, which another account’s doesn’t have.
+        func warnings(_ change: (MySQLAccount) -> MySQLServerAdminChange) -> [String] {
+            #expect(change(other).warnings.isEmpty && !change(other).isEmpty)
+            return change(own).warnings
+        }
+        func edited(_ edit: @escaping (inout MySQLAccountDraft) -> Void) -> (MySQLAccount) -> MySQLServerAdminChange {
+            { account in
+                var draft = MySQLAccountDraft(account)
+                edit(&draft)
+                return MySQLAccounts.alter(account, to: draft, server: server)
+            }
+        }
+        let locked = "You’re signed in as admin@%: once it’s locked, new consoles and connecting again are refused until another account unlocks it."
+        let expired = "You’re signed in as admin@%: once its password has expired, new consoles are refused until you disconnect, connect again and choose a new one."
+        #expect(warnings { MySQLAccounts.lock($0.name, server: server) } == [locked])
+        #expect(MySQLAccounts.unlock(own.name, server: server).warnings.isEmpty)
+        #expect(warnings { MySQLAccounts.expirePassword($0.name, server: server) } == [expired])
+        #expect(warnings { MySQLAccounts.drop($0, server: server) } == ["You’re signed in as admin@%: once it’s dropped, new consoles and connecting again are refused."])
+        #expect(warnings(edited {
+            $0.isLocked = true
+            $0.expiresPasswordNow = true
+        }) == [locked, expired])
+        #expect(warnings(edited { $0.name.user = "boss" })
+            == ["You’re signed in as admin@%: once it’s renamed, new consoles and connecting again are refused until the connection’s settings have the user name boss."])
+        #expect(warnings(edited { $0.name.host = "10.0.%" })
+            == ["You’re signed in as admin@%: once it’s renamed, new consoles and connecting again are refused unless admin@10.0.% may connect from this Mac."])
+        #expect(warnings(edited { $0.tls = .x509 }) == ["You’re signed in as admin@%: the change applies to this connection too."])
+        #expect(MySQLAccounts.alter(own, to: MySQLAccountDraft(own), server: server).warnings.isEmpty)
+        let grants = [MySQLGrant(grantee: own.name, level: .global, privileges: ["SELECT", "RELOAD"])]
+        let fewer = [MySQLGrant(grantee: own.name, level: .global, privileges: ["SELECT"])]
+        #expect(MySQLAccounts.grantChanges(for: own.name, from: grants, to: fewer, server: server).warnings
+            == ["You’re signed in as admin@%: what’s taken away here you can’t do any more, nor give back yourself."])
+        #expect(MySQLAccounts.grantChanges(for: own.name, from: fewer, to: grants, server: server).warnings.isEmpty)
+        #expect(MySQLAccounts.grantChanges(for: other.name, from: [MySQLGrant(grantee: other.name, level: .global, privileges: ["RELOAD"])], to: [],
+                                           server: server).warnings.isEmpty)
+    }
+
+    @Test("A password longer than a sign-in takes is refused before it’s sent: catches 1396, which would be told as an account that’s there already")
+    func passwordLength() {
+        let longest = String(repeating: "é", count: 128)
+        func problems(_ password: String, _ plugin: MySQLAuthenticationPlugin) -> [String] {
+            MySQLAccounts.problems(MySQLAccountDraft(name: MySQLAccountName(user: "app"), authentication: .password(plugin), password: password),
+                                   server: MySQLServerAdminTest.mysql80)
+        }
+        #expect(problems(longest, .cachingSHA2).isEmpty)
+        #expect(problems(longest + "1", .cachingSHA2) == ["caching_sha2_password takes passwords of at most 256 bytes. Choose a shorter one."])
+        #expect(problems(longest + "1", .sha256) == ["sha256_password takes passwords of at most 256 bytes. Choose a shorter one."])
+        #expect(problems(longest + "1", .native).isEmpty)
     }
 
     @Test("Generated passwords are long, varied and need no quoting: catches a weak or quote-breaking generated password")

@@ -60,6 +60,17 @@ struct RelationalRunTests {
         #expect(session.calls.map(\.database) == ["shop"] && session.calls.map(\.isDedicated) == [false])
     }
 
+    @Test("A run whose task is stopped between its events isn’t taken for one that ended: catches a change’s later statements, or a COMMIT, counted as made though nothing was sent")
+    func executeIsStopped() async {
+        let connection = ScriptedRelationalConnection(database: "shop") { _, _, _ in
+            // Stopped just as the answer arrives.
+            withUnsafeCurrentTask { $0?.cancel() }
+            return [Scripted.affected(1)]
+        }
+        let task = Task { try await connection.execute("ALTER TABLE t ADD c INT") }
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+
     @Test("execute returns every result, and its messages reach the message handler: catches PRINT output dropped")
     func executeResults() async throws {
         let connection = ScriptedRelationalConnection(database: "shop") { _, _, _ in [.message(Scripted.info("hello"))] + Self.ids }
@@ -83,6 +94,20 @@ struct RelationalRunTests {
                                                   rows: { batch in batches.withLock { $0.append(batch) } })
         #expect(summary == "(5 rows affected)" && columns.value == ["id"])
         #expect(batches.value == [[["1"], ["2"]], [["3"], ["4"]], [["5"]]])
+    }
+
+    @Test("A stream whose task is stopped between its events isn’t taken for one that ended: catches an export or a script cut short that looks whole")
+    func streamIsStopped() async {
+        // Stopped once the columns and the first two rows have come.
+        let connection = ScriptedRelationalConnection(database: "shop", cancelsAfter: 2) { _, _, _ in
+            Self.ids.prefix(2) + [.rows(RelationalRowBatch(rows: [["3"]])), .resultEnded(rowCount: 3, summary: "(3 rows affected)")]
+        }
+        let rows = LockedValue<[RelationalRow]>([])
+        let task = Task {
+            try await connection.stream("SELECT id FROM t", parameters: [], batchSize: 2, columns: { _ in }, rows: { batch in rows.withLock { $0 += batch } })
+        }
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(rows.value == [["1"], ["2"]])
     }
 
     @Test("stream ends with the server’s error: catches an export that finishes quietly after a failed query")

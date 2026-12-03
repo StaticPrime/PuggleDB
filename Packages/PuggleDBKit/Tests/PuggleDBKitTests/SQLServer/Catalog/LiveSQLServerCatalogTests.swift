@@ -3,7 +3,7 @@ import Testing
 @testable import PuggleDBKit
 
 /// The catalog reader against a real SQL Server 2022, in a scratch database of its own holding every kind of object.
-@Suite("Live: SQL Server catalog", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server catalog", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct LiveSQLServerCatalogTests {
     @Test("Objects, columns, details and routines read as the server has them, for every kind of table")
     func reader() async throws {
@@ -181,7 +181,7 @@ struct LiveSQLServerCatalogTests {
 
 /// The explorer tree against a real SQL Server 2022: the server’s folders, a scratch database’s objects, search and
 /// stamps.
-@Suite("Live: SQL Server explorer", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server explorer", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct LiveSQLServerExplorerTests {
     @Test("The tree shows the server’s folders, the scratch database and its objects, and search finds them where the tree has them")
     func tree() async throws {

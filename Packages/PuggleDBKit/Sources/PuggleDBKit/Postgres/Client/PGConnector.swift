@@ -20,12 +20,16 @@ final class PGHostSelector: Sendable {
         var host: PostgresHost
     }
 
-    /// A connection to `database` on the chosen server.
-    func open(database: String) async throws -> PGClientConnection {
+    /// A connection to `database` on the chosen server. `hasOpen` says whether the session has others open on it: then a
+    /// server with no room for one more refuses just this one.
+    func open(database: String, hasOpen: (PostgresHost) async -> Bool) async throws -> PGClientConnection {
         if let host = chosen.withLock({ $0 }) {
+            var isFull = false
             do {
-                return try await factory.open(host, database: database)
+                return try await factory.open(host, database: database, refused: { isFull = PGSignInErrors.isFull($0) })
             } catch let error as DatabaseError where error.isConnectionFailure && hosts.count > 1 {
+                // There, with no room for one more: what's open stays with it, so the session does.
+                if isFull, await hasOpen(host) { throw error }
                 // Gone: maybe a failover. Choose again.
             }
         }

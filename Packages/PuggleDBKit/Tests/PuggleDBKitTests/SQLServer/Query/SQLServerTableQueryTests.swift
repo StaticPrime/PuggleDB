@@ -51,4 +51,29 @@ struct SQLServerTableQueryTests {
         #expect(dialect.countSQL(RelationalTableQuery(object: odd)) == "SELECT COUNT_BIG(*) AS [count] FROM [sales]]x].[Order Lines]")
         #expect(dialect.selectSQL(RelationalTableQuery(object: RelationalObjectRef(database: "shop", schema: "", name: "t"))) == "SELECT * FROM [t]")
     }
+
+    @Test("A clause ending in a -- comment ends its line even when the comment’s first character joins the dashes: catches a comment that swallows the OFFSET")
+    func joinedComments() {
+        for comment in ["--" + SQLServerJoinedMarks.accent + "x", "--" + SQLServerJoinedMarks.accent, "-- x" + SQLServerJoinedMarks.sign] {
+            let query = RelationalTableQuery(object: orders, whereClause: "status = 1 " + comment, orderBy: "name " + comment)
+            let page = dialect.pageSQL(query, offset: 0, limit: 10, identity: [])
+            #expect(page.unicodeScalars.filter { $0 == "\n" }.count == 2, "\(page)")
+            #expect(dialect.countSQL(query).unicodeScalars.last == "\n" && dialect.selectSQL(query).unicodeScalars.last == "\n")
+        }
+    }
+
+    @Test("A missing index’s script keeps the table’s and database’s names inside its comment: catches a name that ends the comment and runs its rest as SQL")
+    func missingIndexComment() {
+        for name in ["x*/ DROP TABLE t --", "x*/" + SQLServerJoinedMarks.accent, "x" + SQLServerJoinedMarks.sign + "*/ DROP TABLE t --", "x/* y", "x*" + SQLServerJoinedMarks.accent + "/"] {
+            for index in [RelationalMissingIndex(impact: 5, database: name, schema: "dbo", table: "t", createStatement: "CREATE INDEX i ON t (a);"),
+                          RelationalMissingIndex(impact: 5, database: "shop", schema: "dbo", table: name, createStatement: "CREATE INDEX i ON t (a);")] {
+                let script = SQLServerShowplan.missingIndexScript(index)
+                let source = TSQLSource(script)
+                #expect(source.tokens.first?.kind == .comment && source.tokens.first?.isUnterminated == false, "\(script)")
+                #expect(source.tokens.dropFirst().first.map(source.text(of:)) == "CREATE", "\(script)")
+            }
+        }
+        let plain = SQLServerShowplan.missingIndexScript(RelationalMissingIndex(impact: 5, database: "shop", schema: "dbo", table: "Orders", createStatement: "CREATE INDEX i ON t (a);"))
+        #expect(plain.hasPrefix("/*\nA missing index on dbo.Orders in shop, which the plan expects to cut the statement’s cost by 5%.\n"))
+    }
 }

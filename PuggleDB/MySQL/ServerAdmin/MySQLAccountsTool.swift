@@ -5,8 +5,9 @@ import SwiftUI
 
 /// The Accounts and Roles tab of a MySQL connection: the server's users and roles, with the selected one's facts (how
 /// it signs in, its password rules, limits and TLS requirement, its roles and default roles, a role's members), its own
-/// privileges at every level, and what SHOW GRANTS says it can do with its roles. New User…, New Role…, Edit…,
-/// Privileges…, Lock or Unlock…, Expire Password… and Drop… each show their SQL before they run.
+/// privileges at every level with its partial revokes (what it has on the whole server, but not in some databases), and
+/// what SHOW GRANTS says it can do with its roles. New User…, New Role…, Edit…, Privileges…, Lock or Unlock…, Expire
+/// Password… and Drop… each show their SQL before they run.
 ///
 /// Accounts the server keeps for itself (MySQL's `mysql.sys`…, and on Amazon Aurora `rdsadmin`, `rds_superuser_role`,
 /// the `AWS_…_ACCESS` roles) are marked and can't be changed. Once the server refuses a change for want of a
@@ -33,10 +34,11 @@ final class MySQLAccountsModel: MySQLServerTool {
     let connection: RelationalOpenConnection
     @ObservationIgnored weak var hostWindow: NSWindow?
     private(set) var accounts: [MySQLAccount] = []
+    /// The server's account settings, as last read.
     private(set) var settings: MySQLAccountSettings?
-    private(set) var hasLoaded = false
-    private(set) var isLoading = false
-    private(set) var problem: String?
+    /// Why the settings couldn't be read this time; nil when they were.
+    private(set) var settingsProblem: String?
+    let reading = MySQLServerReading()
     var notice: (text: String, isError: Bool)?
     var search = ""
     var filter: Filter = .all
@@ -69,35 +71,42 @@ final class MySQLAccountsModel: MySQLServerTool {
         Task { await load() }
     }
 
+    var hasLoaded: Bool { reading.hasFinished }
+    var isLoading: Bool { reading.isReading }
+    var problem: String? { reading.problem }
+
     /// Reads the accounts and the server's account settings again.
     func load() async {
-        guard let session else {
-            problem = mySQLServerNotConnected
-            return
+        guard let (accounts, settings) = await reading.read(on: connection, { session in
+            (try await MySQLAccounts.accounts(session: session), try await Self.settings(session: session))
+        }) else { return }
+        self.accounts = accounts
+        switch settings {
+        case .success(let read):
+            self.settings = read
+            settingsProblem = nil
+        case .failure(let error):
+            settingsProblem = "The server’s account settings couldn’t be read, so New User… goes by "
+                + (self.settings == nil ? "MySQL’s usual ones. " : "those read before. ") + MySQLServerText.message(error)
         }
-        isLoading = true
-        defer {
-            isLoading = false
-            hasLoaded = true
+        let before = selection
+        if let pending = pendingSelection {
+            pendingSelection = nil
+            select(pending)
+        } else if let selection, !accounts.contains(where: { $0.id == selection }) {
+            self.selection = nil
         }
+        // The same account selected again still has its privileges read again: they may have changed.
+        if selection == before { loadSelected() }
+    }
+
+    /// The server's account settings, or why it wouldn't say; a lost connection is thrown.
+    private static func settings(session: any MySQLSession) async throws -> Result<MySQLAccountSettings, any Error> {
         do {
-            accounts = try await MySQLAccounts.accounts(session: session)
-            settings = try? await MySQLAccounts.settings(session: session)
-            problem = nil
-            hasLoaded = true
-            let before = selection
-            if let pending = pendingSelection {
-                pendingSelection = nil
-                select(pending)
-            } else if let selection, !accounts.contains(where: { $0.id == selection }) {
-                self.selection = nil
-            }
-            // The same account selected again still has its privileges read again: they may have changed.
-            if selection == before { loadSelected() }
+            return .success(try await MySQLAccounts.settings(session: session))
         } catch {
-            if error is CancellationError { return }
-            if connection.noteFailure(error) { return }
-            problem = MySQLServerText.message(error)
+            if error is CancellationError || (error as? DatabaseError)?.isConnectionFailure == true { throw error }
+            return .failure(error)
         }
     }
 
@@ -123,10 +132,29 @@ final class MySQLAccountsModel: MySQLServerTool {
         .sorted { ($0.isRole ? 1 : 0, $0.name) < ($1.isRole ? 1 : 0, $1.name) }
     }
 
+    /// The title of the checkbox that shows the accounts the server keeps for itself.
+    var reservedTitle: String {
+        if isAurora { return "Aurora’s and MySQL’s own" }
+        return accounts.contains { $0.reservation == .amazonRDS } ? "Amazon RDS’s and MySQL’s own" : "MySQL’s own"
+    }
+
     var selected: MySQLAccount? { accounts.first { $0.id == selection } }
+
+    /// The partial revokes among SHOW GRANTS' statements (its REVOKE lines): the selected account's with its roles on.
+    var shownPartialRevokes: [MySQLPartialRevoke] { MySQLAccounts.parseGrants(grantsText).partialRevokes }
 
     /// The roles an account can be given.
     var roles: [MySQLAccount] { accounts.filter(\.isRole) }
+
+    /// What the status bar says of the server's account settings: how new accounts sign in, when passwords expire, and
+    /// partial revokes when they're on.
+    var settingsSummary: String? {
+        guard let settings else { return nil }
+        var parts = ["New accounts: \(settings.defaultPlugin.displayName)"]
+        parts.append(settings.defaultPasswordLifetime == 0 ? "passwords don’t expire" : "passwords expire after \(MySQLServerText.plural(settings.defaultPasswordLifetime, "day"))")
+        if settings.partialRevokes { parts.append("partial revokes on") }
+        return parts.joined(separator: " · ")
+    }
 
     /// Why accounts can't be changed here (a read-only connection, or a privilege the account lacks); nil when they can.
     var tabRefusal: String? { editRefusal(.accounts) }
@@ -174,6 +202,7 @@ final class MySQLAccountsModel: MySQLServerTool {
         guard tabRefusal == nil else { return }
         let state = MySQLAccountSheetState(existing: nil, kind: role ? .role : .user, connection: connection, settings: settings, roles: roles)
         state.onDone = { [weak self] name, text in self?.changed(select: name, notice: text) }
+        state.onPartlyApplied = { [weak self] name in self?.changed(select: name, notice: nil) }
         state.present(over: hostWindow)
     }
 
@@ -183,16 +212,18 @@ final class MySQLAccountsModel: MySQLServerTool {
         let state = MySQLAccountSheetState(existing: account, kind: account.isRole ? .role : .user, connection: connection, settings: settings,
                                            roles: roles.filter { $0.name != account.name })
         state.onDone = { [weak self] name, text in self?.changed(select: name, notice: text) }
+        state.onPartlyApplied = { [weak self] name in self?.changed(select: name, notice: nil) }
         state.present(over: hostWindow)
     }
 
     /// Privileges…: the selected account's privileges at every level.
     func editPrivileges(focus level: MySQLPrivilegeLevel? = nil) {
         guard let account = selected, selectedRefusal == nil else { return }
-        MySQLGrantEditorState.open(for: account.name, isRole: account.isRole, focus: level, connection: connection, over: hostWindow) { [weak self] in
+        MySQLGrantEditorState.open(for: account.name, isRole: account.isRole, focus: level, connection: connection, over: hostWindow,
+                                   partlyApplied: { [weak self] in self?.changed(select: account.name, notice: nil) }, done: { [weak self] in
             self?.changed(select: account.name, notice: "\(account.name)’s privileges were changed.")
             self?.pane = .privileges
-        }
+        })
     }
 
     /// Lock… or Unlock…: the selected account, after showing ALTER USER … ACCOUNT LOCK or UNLOCK.
@@ -223,25 +254,25 @@ final class MySQLAccountsModel: MySQLServerTool {
 
     /// Drop…: the selected account, after showing DROP USER or DROP ROLE.
     func dropSelected() {
-        guard let account = selected, selectedRefusal == nil else { return }
+        guard let account = selected, let server, selectedRefusal == nil else { return }
         let members = account.members.isEmpty ? "" : " \(MySQLServerText.plural(account.members.count, "account")) that have it lose its privileges."
         let review = MySQLServerChangeReview(
             title: account.isRole ? "Drop the role \(account.name)?" : "Drop \(account.name)?",
             message: (account.isRole ? "The role and its privileges are dropped." : "The account and its privileges are dropped; connections it has open stay open until they close.")
                 + members,
-            actionTitle: "Drop", isDestructive: true, risk: .delete, connection: connection, area: .accounts, change: MySQLAccounts.drop(account))
+            actionTitle: "Drop", isDestructive: true, risk: .delete, connection: connection, area: .accounts, change: MySQLAccounts.drop(account, server: server))
         review.onDone = { [weak self] _ in self?.changed(select: nil, notice: "\(account.name) was dropped.") }
         review.present(over: hostWindow)
     }
 
     /// After a change: reads the accounts again (so the tab shows what the server has now), selects the account, and
-    /// tells the explorer its Users and Roles changed.
-    func changed(select name: MySQLAccountName?, notice text: String) {
-        notice = (text, false)
+    /// tells the explorer its Users and Roles changed. A change made only in part has no notice: its sheet is still up.
+    func changed(select name: MySQLAccountName?, notice text: String?) {
+        notice = text.map { ($0, false) }
         windowController?.noteAccountsChanged(on: connection)
         Task {
             if let name { pendingSelection = name } else { selection = nil }
-            hasLoaded = false
+            reading.forget()
             await load()
         }
     }
@@ -266,7 +297,7 @@ struct MySQLAccountsView: View {
                 .fixedSize()
                 .accessibilityLabel("Which accounts")
                 RelationalSearchField(text: $model.search, placeholder: "Search accounts", width: 170)
-                Toggle(model.isAurora ? "Aurora’s and MySQL’s own" : "MySQL’s own", isOn: $model.showsReserved)
+                Toggle(model.reservedTitle, isOn: $model.showsReserved)
                     .help("Show the accounts the server keeps for itself")
                 Spacer()
                 BarButton(symbol: "arrow.clockwise", help: "Read the accounts again") { model.refresh() }
@@ -287,6 +318,10 @@ struct MySQLAccountsView: View {
                 NoticeBar(text: notice.text, isError: notice.isError) { model.notice = nil }
                 Divider()
             }
+            if let problem = model.problem.flatMap({ model.accounts.isEmpty ? nil : $0 }) ?? model.settingsProblem {
+                MySQLServerRetryBar(text: problem) { model.refresh() }
+                Divider()
+            }
             HSplitView {
                 table
                     .frame(minWidth: 320, idealWidth: 430)
@@ -298,20 +333,13 @@ struct MySQLAccountsView: View {
                 if model.isLoading { ProgressView().controlSize(.small) }
                 Text("\(MySQLServerText.plural(model.accounts.filter { !$0.isRole }.count, "user")), \(MySQLServerText.plural(model.accounts.filter(\.isRole).count, "role"))")
                 Spacer()
-                if let settings = model.settings {
-                    Text(settingsSummary(settings)).foregroundStyle(Theme.textTertiary).lineLimit(1)
+                if let summary = model.settingsSummary {
+                    Text(summary).foregroundStyle(Theme.textTertiary).lineLimit(1)
                 }
             }
         }
         .background(Theme.surface)
         .task { if !model.hasLoaded { await model.load() } }
-    }
-
-    private func settingsSummary(_ settings: MySQLAccountSettings) -> String {
-        var parts = ["New accounts use \(settings.defaultPlugin.displayName.lowercased())"]
-        parts.append(settings.defaultPasswordLifetime == 0 ? "passwords don’t expire" : "passwords expire after \(MySQLServerText.plural(settings.defaultPasswordLifetime, "day"))")
-        if settings.partialRevokes { parts.append("partial revokes on") }
-        return parts.joined(separator: " · ")
     }
 
     private var table: some View {
@@ -325,15 +353,16 @@ struct MySQLAccountsView: View {
                         .foregroundStyle(account.isReserved ? Theme.textSecondary : Theme.textPrimary)
                 }
             }
-            .width(min: 110, ideal: 150)
+            .width(min: 90, ideal: 105)
             TableColumn("Host") { account in Text(account.name.host).font(.code(11)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
-                .width(min: 40, ideal: 70)
+                .width(min: 40, ideal: 44, max: 110)
             TableColumn("Signs In With") { account in
                 Text(account.isRole ? "" : account.plugin.displayName).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                    .help(account.isRole ? "" : account.plugin.displayName)
             }
-            .width(min: 70, ideal: 140)
-            TableColumn("") { account in MySQLAccountBadges(account: account) }
-                .width(min: 50, ideal: 120)
+            .width(min: 70, ideal: 95, max: 190)
+            TableColumn("Status") { account in MySQLAccountBadges(account: account) }
+                .width(min: 50, ideal: 78, max: 140)
         }
         .font(.db(12))
         .contextMenu(forSelectionType: MySQLAccount.ID.self) { ids in
@@ -355,9 +384,16 @@ struct MySQLAccountsView: View {
             if let id = ids.first { model.selection = id; model.editSelected() }
         }
         .overlay {
-            MySQLServerLoadOverlay(isLoading: !model.hasLoaded, isEmpty: model.shown.isEmpty, problem: model.problem, emptySymbol: "person.2",
+            MySQLServerLoadOverlay(isLoading: model.reading.isPending, isEmpty: model.shown.isEmpty, problem: model.problem, emptySymbol: "person.2",
                                    emptyTitle: "No Accounts", emptyMessage: "No account matches the search and filters.")
         }
+    }
+}
+
+extension MySQLPartialRevoke {
+    /// Partial revokes in a few words: "without INSERT, UPDATE in mysql; without SELECT in pugshop".
+    static func words(_ revokes: [MySQLPartialRevoke]) -> String {
+        revokes.map { "without \($0.privileges.joined(separator: ", ")) in \($0.database)" }.joined(separator: "; ")
     }
 }
 
@@ -435,8 +471,7 @@ private struct MySQLAccountDetailView: View {
             }
             .background(Theme.canvas)
         } else {
-            Text("Select an account to see how it signs in and what it may do.").font(.db(12)).foregroundStyle(Theme.textTertiary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            EmptyStateView(symbol: "person", title: "Select an Account", message: "How it signs in and what it may do show here.")
                 .background(Theme.canvas)
         }
     }
@@ -454,12 +489,32 @@ private struct MySQLAccountDetailView: View {
                                 Text(grant.level.displayName).font(.db(12, .semibold))
                                 if grant.level.isPattern { RelationalBadge(text: "Pattern", color: Theme.textSecondary).help("_ and % in the name match any characters") }
                                 if grant.withGrantOption { RelationalBadge(text: "Can grant", color: Theme.accent).help("WITH GRANT OPTION") }
+                                if grant.level == .global, !account.partialRevokes.isEmpty, !grant.privileges.contains(where: MySQLPrivileges.isDynamic) {
+                                    RelationalBadge(text: "Not everywhere", color: Theme.warning)
+                                        .help("Partial revokes: " + MySQLPartialRevoke.words(account.partialRevokes))
+                                }
                             }
                             Text(grant.privileges.isEmpty ? "Only the grant option" : grant.privileges.joined(separator: ", "))
                                 .font(.db(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .padding(.vertical, 2)
+                }
+                if !account.partialRevokes.isEmpty {
+                    Section("Taken back in some databases (partial revokes)") {
+                        ForEach(account.partialRevokes) { revoke in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Image(systemName: "minus.circle").font(.system(size: 11)).foregroundStyle(Theme.warning).frame(width: 16)
+                                    .accessibilityLabel("Partial revoke")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(revoke.database).font(.db(12, .semibold))
+                                    Text("Without \(revoke.privileges.joined(separator: ", "))")
+                                        .font(.db(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
                 }
                 if !account.roles.isEmpty {
                     Section("Through its roles") {
@@ -491,6 +546,11 @@ private struct MySQLAccountDetailView: View {
             if let problem = model.grantsProblem {
                 MySQLServerProblemBox(text: problem)
             }
+            let revokes = model.shownPartialRevokes
+            if !revokes.isEmpty {
+                Label("Partial revokes (the REVOKE statements): \(MySQLPartialRevoke.words(revokes)).", systemImage: "minus.circle")
+                    .font(.db(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+            }
             MySQLServerCodeBox(text: model.grantsText.map { $0 + ";" }.joined(separator: "\n"),
                                placeholder: model.isLoadingGrants ? "Asking the server…" : "Nothing to show.", accessibilityLabel: "SHOW GRANTS")
         }
@@ -509,7 +569,7 @@ private struct MySQLAccountDetailView: View {
 }
 
 /// An account's facts: how it signs in, its password and its rules, its limits, TLS, roles, members, comment.
-private struct MySQLAccountOverview: View {
+struct MySQLAccountOverview: View {
     let account: MySQLAccount
     let settings: MySQLAccountSettings?
     let isAurora: Bool
@@ -537,10 +597,10 @@ private struct MySQLAccountOverview: View {
                     if account.plugin.usesPassword {
                         MySQLServerSection(title: "Password Rules") {
                             MySQLServerFactRow(label: "Expires", value: lifetimeText)
-                            MySQLServerFactRow(label: "Can’t reuse the last", value: account.passwordOptions.history.map { MySQLServerText.plural($0, "password") }
-                                ?? "Server default (\(settings.map { MySQLServerText.plural($0.passwordHistory, "password") } ?? "?"))")
-                            MySQLServerFactRow(label: "Can’t reuse for", value: account.passwordOptions.reuseIntervalDays.map { MySQLServerText.plural($0, "day") }
-                                ?? "Server default (\(settings.map { MySQLServerText.plural($0.passwordReuseInterval, "day") } ?? "?"))")
+                            MySQLServerFactRow(label: "Can’t reuse the last",
+                                               value: Self.reuseRule(account.passwordOptions.history, serverDefault: settings?.passwordHistory, "password"))
+                            MySQLServerFactRow(label: "Can’t reuse for",
+                                               value: Self.reuseRule(account.passwordOptions.reuseIntervalDays, serverDefault: settings?.passwordReuseInterval, "day"))
                             MySQLServerFactRow(label: "Changing it needs", value: requireCurrentText)
                             MySQLServerFactRow(label: "Failed sign-ins", value: lockText)
                         }
@@ -568,6 +628,13 @@ private struct MySQLAccountOverview: View {
                             .font(.db(11)).foregroundStyle(Theme.textTertiary)
                     }
                 }
+                if !account.partialRevokes.isEmpty {
+                    MySQLServerSection(title: "Partial Revokes", subtitle: "what it has on the whole server, but not in these databases") {
+                        ForEach(account.partialRevokes) { revoke in
+                            MySQLServerFactRow(label: revoke.database, value: revoke.privileges.joined(separator: ", "))
+                        }
+                    }
+                }
                 if account.comment?.isEmpty == false || account.attributes?.isEmpty == false {
                     MySQLServerSection(title: "Notes") {
                         if let comment = account.comment, !comment.isEmpty { MySQLServerFactRow(label: "Comment", value: comment) }
@@ -584,6 +651,14 @@ private struct MySQLAccountOverview: View {
         if account.isPasswordExpired { parts.append("expired: it must set a new one at sign-in") }
         if account.hasSecondaryPassword { parts.append("the previous one still works too") }
         return parts.joined(separator: "; ")
+    }
+
+    /// A rule on reusing passwords, in words: "5 passwords", "No limit" for 0, or the server's default and what it is.
+    static func reuseRule(_ count: Int?, serverDefault: Int?, _ unit: String) -> String {
+        guard let count else {
+            return serverDefault.map { "Server default (\($0 == 0 ? "no limit" : MySQLServerText.plural($0, unit)))" } ?? "Server default"
+        }
+        return count == 0 ? "No limit" : MySQLServerText.plural(count, unit)
     }
 
     private var lifetimeText: String {

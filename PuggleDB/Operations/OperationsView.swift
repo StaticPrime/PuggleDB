@@ -194,7 +194,7 @@ private struct OperationRow: View {
                         }
                         .help("Each file’s own progress")
                     }
-                    if let report = operation.report, !report.issues.isEmpty || TransferReportSheet.listsParts(report, unit: operation.unit) {
+                    if let report = operation.report, !report.issues.isEmpty || !report.notes.isEmpty || TransferReportSheet.listsParts(report, unit: operation.unit) {
                         Button(reportLinkTitle(report)) {
                             close()
                             TransferReportSheet.show(report, title: operation.title, unit: operation.unit, partsTitle: operation.partsTitle)
@@ -451,12 +451,11 @@ enum TransferReportSheet {
         }
     }
 
-    /// `partsTitle` heads the parts when they aren't the unit's: "Files", for an import of several files. `notes` are
-    /// sentences about how the job went, under its numbers (a MySQL import's load method and the server's notes).
-    static func show(_ report: TransferReport, title: String, unit: OperationUnit = .documents, partsTitle: String? = nil, notes: [String] = []) {
+    /// `partsTitle` heads the parts when they aren't the unit's: "Files", for an import of several files. The report's
+    /// notes (how a MySQL import's rows went in, and what the server noted) show under its numbers.
+    static func show(_ report: TransferReport, title: String, unit: OperationUnit = .documents, partsTitle: String? = nil) {
         let closer = SheetCloser()
-        let host = NSHostingController(rootView: TransferReportView(report: report, title: title, unit: unit, partsTitle: partsTitle, notes: notes,
-                                                                    closer: closer))
+        let host = NSHostingController(rootView: TransferReportView(report: report, title: title, unit: unit, partsTitle: partsTitle, closer: closer))
         let window = NSWindow(contentViewController: host)
         window.title = title
         window.styleMask = [.titled, .closable, .resizable]
@@ -472,7 +471,6 @@ private struct TransferReportView: View {
     let title: String
     let unit: OperationUnit
     let partsTitle: String?
-    var notes: [String] = []
     let closer: SheetCloser
 
     var body: some View {
@@ -480,8 +478,8 @@ private struct TransferReportView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(title).font(.db(15, .semibold))
                 Text(OperationsModel.Operation.reportText(report, unit: unit)).font(.db(12)).foregroundStyle(Theme.textSecondary)
-                ForEach(notes.indices, id: \.self) { index in
-                    Text(notes[index]).font(.db(12)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                ForEach(report.notes.indices, id: \.self) { index in
+                    Text(report.notes[index]).font(.db(12)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(16)
@@ -540,7 +538,7 @@ private struct TransferReportView: View {
     }
 
     private var text: String {
-        var lines = [title, OperationsModel.Operation.reportText(report, unit: unit)] + notes
+        var lines = [title, OperationsModel.Operation.reportText(report, unit: unit)] + report.notes
         for part in report.parts where TransferReportSheet.listsParts(report, unit: unit) { lines.append("\(part.name): \(partText(part))") }
         for issue in report.issues { lines.append("\(issue.location): \(issue.message)") }
         return lines.joined(separator: "\n")

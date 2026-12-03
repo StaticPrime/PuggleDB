@@ -63,11 +63,12 @@ enum SQLServerConnectionStringFormatter {
 
     /// A value as written in a connection string: as it is, or in double quotes (single quotes when it holds a double
     /// quote but no single one) when it holds a `;`, starts or ends with a space, or starts with a quote; the quote
-    /// is doubled inside.
+    /// is doubled inside. Scalar by scalar, as it’s read back: a mark joined to a `;` doesn’t keep it from ending the value.
     static func quoted(_ value: String) -> String {
-        let needsQuotes = value.contains(";") || value.hasPrefix(" ") || value.hasSuffix(" ") || value.hasPrefix("\"") || value.hasPrefix("'")
+        let scalars = value.unicodeScalars
+        let needsQuotes = scalars.contains(";") || scalars.first == " " || scalars.last == " " || scalars.first == "\"" || scalars.first == "'"
         guard needsQuotes else { return value }
-        if value.contains("\"") && !value.contains("'") { return "'" + value + "'" }
-        return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        if scalars.contains("\"") && !scalars.contains("'") { return "'" + value + "'" }
+        return "\"" + ScalarText.doubling("\"", in: value) + "\""
     }
 }

@@ -10,17 +10,15 @@ enum SQLServerExplorerNodes {
 
     /// A name made safe for an id’s component.
     static func escape(_ name: String) -> String {
-        var escaped = ""
-        for character in name {
-            switch character {
-            case "%": escaped += "%25"
-            case "/": escaped += "%2F"
-            case ":": escaped += "%3A"
-            case ".": escaped += "%2E"
-            default: escaped.append(character)
+        ScalarText.rewriting(name) { scalar in
+            switch scalar {
+            case "%": "%25"
+            case "/": "%2F"
+            case ":": "%3A"
+            case ".": "%2E"
+            default: nil
             }
         }
-        return escaped
     }
 
     /// An item’s component: its kind, then its name’s parts (schema and name) escaped and joined by ".".

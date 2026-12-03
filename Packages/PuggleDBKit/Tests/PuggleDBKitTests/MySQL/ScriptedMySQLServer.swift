@@ -9,12 +9,13 @@ import os
 /// greeting (after a delay, or as an error, when asked), the SSLRequest and TLS (with the PostgreSQL fixture’s
 /// certificate for `localhost`), every sign-in plug-in PuggleDB answers (with auth switches, caching_sha2_password’s
 /// fast and full authentication, and RSA key requests), COM_QUERY with text rows, prepared statements with binary
-/// rows, several results, `LOCAL INFILE`, warnings, session tracking, COM_PING, COM_INIT_DB, COM_RESET_CONNECTION and
-/// `KILL QUERY`.
+/// rows, several results, `LOCAL INFILE`, warnings, session tracking, COM_PING, COM_INIT_DB, COM_RESET_CONNECTION,
+/// `KILL QUERY`, and accounts whose password has expired, changed with `ALTER USER USER() IDENTIFIED BY …`.
 ///
 /// Each test scripts the replies to its own statements with `Settings.respond`; the client’s own queries (the server’s
-/// facts, `@@aurora_version`, `SHOW WARNINGS`, `KILL QUERY`, `USE`, BEGIN/COMMIT/ROLLBACK) are answered here from the
-/// settings. Everything the client sends is recorded in `events` and `requests`.
+/// facts and which server it is, `aurora_version`, the `SET NAMES …` each connection starts with, `SHOW WARNINGS`,
+/// `KILL QUERY`, `USE`, BEGIN/COMMIT/ROLLBACK) are answered here from the settings. Everything the client sends is
+/// recorded in `events` and `requests`.
 ///
 ///     let server = try await ScriptedMySQLServer.start { settings in
 ///         settings.respond = { request in
@@ -35,14 +36,25 @@ final class ScriptedMySQLServer: Sendable {
         /// mysql_clear_password only: checks the password sent in place of comparing it with `password`, as Aurora
         /// checks an IAM token.
         var verify: (@Sendable (String) -> Bool)?
+        /// The password has expired (`PASSWORD EXPIRE`): signing in is refused with 1862, except to a client that says it
+        /// handles expired passwords, which may then run nothing but `ALTER USER USER() IDENTIFIED BY …` (1820 for the
+        /// rest) until it has.
+        var isExpired = false
+        /// Changing the password takes the current one (`PASSWORD REQUIRE CURRENT`): 3892 without `REPLACE`.
+        var requiresCurrentPassword = false
+        /// Signs in as the operating system’s user, through the server’s socket file (`auth_socket`): anyone who comes over
+        /// the network is refused with 1698, whatever the password.
+        var signsInThroughSocket = false
 
         init(user: String, password: String, plugin: MySQLAuthPlugin = .cachingSHA2Password, isCached: Bool = false,
-             verify: (@Sendable (String) -> Bool)? = nil) {
+             verify: (@Sendable (String) -> Bool)? = nil, isExpired: Bool = false, requiresCurrentPassword: Bool = false) {
             self.user = user
             self.password = password
             self.plugin = plugin
             self.isCached = isCached
             self.verify = verify
+            self.isExpired = isExpired
+            self.requiresCurrentPassword = requiresCurrentPassword
         }
 
         /// An IAM account as Aurora has it (`IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'`): the server asks for
@@ -65,12 +77,21 @@ final class ScriptedMySQLServer: Sendable {
         var accounts = [Account(user: "admin", password: ScriptedMySQLServer.password)]
         /// Offers TLS (`CLIENT_SSL`), with the fixture’s certificate for `localhost`.
         var offersTLS = false
+        /// The newest TLS version it takes; nil for the newest the Mac has. Under TLS 1.2 it hands out sessions, as MySQL’s
+        /// servers do.
+        var tlsMaximumVersion: tls_protocol_version_t?
+        /// The identity it presents with TLS: the fixture’s name and folder.
+        var tlsIdentity = (name: "server", folder: "Fixtures/PostgresTLS")
+        /// Takes only clients that present a certificate (any one), as an account with `REQUIRE X509` does.
+        var requiresClientCertificate = false
         /// `require_secure_transport`: a sign-in without TLS is refused with 3159.
         var requiresTLS = false
-        /// Answers `@@aurora_version` (otherwise it’s an unknown variable, 1193), and Aurora’s topology queries.
+        /// Has `aurora_version` (elsewhere there’s no such variable), and answers Aurora’s topology queries.
         var auroraVersion: String?
         /// `@@aurora_server_id`: the instance reached.
         var auroraServerID = "puggledb-test-instance-1"
+        /// `@@server_uuid`: which server it is.
+        var serverUUID = UUID().uuidString.lowercased()
         /// `information_schema.replica_host_status`’s rows: SERVER_ID, SESSION_ID, CPU, REPLICA_LAG_IN_MILLISECONDS,
         /// LAST_UPDATE_TIMESTAMP. Empty: one row, the writer reached, updated now.
         var replicas: [[String?]] = []
@@ -81,14 +102,39 @@ final class ScriptedMySQLServer: Sendable {
         var databases = ["pugshop"]
         /// How long the greeting waits once TCP is connected, as a paused serverless instance holds it.
         var greetingDelay = Duration.zero
+        /// Only connections accepted after this many wait `greetingDelay`: a side connection that takes its time.
+        var greetingDelayStartsAfter = 0
+        /// The errors that end the session’s transaction, as InnoDB’s deadlock (1213) does.
+        var rollsBackOn: Set<Int> = []
+        /// How long `KILL QUERY` takes to do its work, as one that’s still on its way.
+        var killDelay = Duration.zero
         /// Sent instead of the greeting (1040 too many connections, 1130 host not allowed).
         var greetingError: ScriptedMySQLError?
+        /// Sent in place of `KILL QUERY`’s OK: 1095, as Aurora answers its master user stopping another account’s
+        /// statement. `CALL mysql.rds_kill_query` stops it only when `auroraVersion` is set; elsewhere the procedure
+        /// doesn’t exist (1305).
+        var killRefusal: ScriptedMySQLError?
         /// Offers `CLIENT_DEPRECATE_EOF`; without it results have EOF packets, as old servers send.
         var deprecatesEOF = true
         /// `SHOW WARNINGS`’s rows.
         var warnings: [ScriptedMySQLWarning] = []
-        /// Replacements for the client’s facts query (`sql_mode`, `time_zone`, `hostname`…, by variable name).
+        /// Replacements for the client’s facts query (`sql_mode`, `time_zone`, `hostname`…, by variable name). A `sql_mode`
+        /// with `NO_BACKSLASH_ESCAPES` shows in the status flags too.
         var variables: [String: String] = [:]
+        /// What COM_STMT_PREPARE answers for a statement: the columns it returns (none by default), or an error.
+        var prepare: @Sendable (String) -> ScriptedMySQLPreparation = { _ in .columns([]) }
+        /// `disconnect_on_expired_password`: off, every client is let in to an account whose password has expired (to do
+        /// nothing but change it), whether or not it says it handles that.
+        var disconnectsOnExpiredPassword = true
+        /// Offers `CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS`; without it no client can say it handles them.
+        var handlesExpiredPasswords = true
+        /// Says why a new password (`ALTER USER USER() IDENTIFIED BY …`) is refused; nil takes it.
+        var refuseNewPassword: @Sendable (String) -> ScriptedMySQLError? = { _ in nil }
+        /// How long a new password’s answer waits once the server has it.
+        var passwordChangeDelay = Duration.zero
+        /// Closes the connection on the first new password, before (false) or after (true) taking it, without answering;
+        /// nil answers every one.
+        var dropsFirstPasswordChange: Bool?
         /// Answers every statement the server doesn’t answer itself.
         var respond: @Sendable (ScriptedMySQLRequest) async -> ScriptedMySQLReply = { _ in .ok() }
     }
@@ -109,6 +155,10 @@ final class ScriptedMySQLServer: Sendable {
         var live: [ObjectIdentifier: ScriptedMySQLSession] = [:]
         var greetings: [String: ScriptedMySQLGreetingRecord] = [:]
         var cached: Set<String> = []
+        /// The passwords changed since the server started, by user, and the users whose password expired since.
+        var changedPasswords: [String: String] = [:]
+        var expired: Set<String> = []
+        var passwordChanges = 0
         var nextConnectionID: UInt32 = 100
         var accepted = 0
         var isStopped = false
@@ -131,11 +181,19 @@ final class ScriptedMySQLServer: Sendable {
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         let box = ScriptedMySQLFramerBox()
         if settings.offersTLS {
-            let identity = try PGTestTLS.identity("server")
+            let identity = try ClientIdentity(pkcs12: try PGTestTLS.data(settings.tlsIdentity.name + ".p12", subdirectory: settings.tlsIdentity.folder),
+                                              password: PGTestTLS.password).identity
             let tls = NWProtocolTLS.Options()
             let security = tls.securityProtocolOptions
             sec_protocol_options_set_min_tls_protocol_version(security, .TLSv12)
+            if let maximum = settings.tlsMaximumVersion { sec_protocol_options_set_max_tls_protocol_version(security, maximum) }
             if let secIdentity = sec_identity_create(identity) { sec_protocol_options_set_local_identity(security, secIdentity) }
+            sec_protocol_options_set_tls_resumption_enabled(security, true)
+            sec_protocol_options_set_tls_tickets_enabled(security, true)
+            if settings.requiresClientCertificate {
+                sec_protocol_options_set_peer_authentication_required(security, true)
+                sec_protocol_options_set_verify_block(security, { _, _, complete in complete(true) }, DispatchQueue(label: "ScriptedMySQLServer.tls"))
+            }
             box.tlsOptions = tls
         }
         let framer = NWProtocolFramer.Options(definition: ScriptedMySQLGreetingFramer.definition)
@@ -190,6 +248,8 @@ final class ScriptedMySQLServer: Sendable {
                                    tlsMode: tlsMode ?? .preferred, certificateAuthorities: .system)
         // Long enough for a busy Mac while every suite runs at once; tests of timing out set their own.
         profile.connectTimeoutSeconds = 30
+        // It offers no TLS unless it’s asked to, and tests reach it by made-up names too.
+        profile.allowsPublicKeyRetrieval = true
         configure(&profile)
         return profile
     }
@@ -246,8 +306,9 @@ final class ScriptedMySQLServer: Sendable {
     }
 
     /// Ends one connection with an error first, as the server does to an idle connection (4031) or on shutdown (1053).
-    func end(connectionID: UInt32, with error: ScriptedMySQLError) {
-        state.withLock { $0.sessions[connectionID] }?.end(with: error)
+    /// Without `closing` only the error goes out, as when the client doesn’t hear the close.
+    func end(connectionID: UInt32, with error: ScriptedMySQLError, closing: Bool = true) {
+        state.withLock { $0.sessions[connectionID] }?.end(with: error, closing: closing)
     }
 
     /// `KILL QUERY id`: interrupts the statement that connection is waiting in.
@@ -263,8 +324,9 @@ final class ScriptedMySQLServer: Sendable {
         var capabilities: MySQLCapabilities = [
             .longPassword, .foundRows, .longFlag, .connectWithDB, .noSchema, .odbc, .localFiles, .ignoreSpace, .protocol41, .interactive,
             .ignoreSigpipe, .transactions, .reserved, .secureConnection, .multiStatements, .multiResults, .psMultiResults, .pluginAuth,
-            .connectAttributes, .pluginAuthLengthEncodedData, .canHandleExpiredPasswords, .sessionTrack, .queryAttributes,
+            .connectAttributes, .pluginAuthLengthEncodedData, .sessionTrack, .queryAttributes,
         ]
+        if settings.handlesExpiredPasswords { capabilities.insert(.canHandleExpiredPasswords) }
         if settings.deprecatesEOF { capabilities.insert(.deprecateEOF) }
         if settings.offersTLS { capabilities.insert(.ssl) }
         let id = state.withLock { state -> UInt32 in
@@ -333,6 +395,70 @@ final class ScriptedMySQLServer: Sendable {
 
     func cache(_ user: String) {
         state.withLock { _ = $0.cached.insert(user) }
+    }
+
+    /// An account as it is now, its password changed or expired since the server started, or neither.
+    func current(_ account: Account) -> Account {
+        state.withLock { state in
+            var current = account
+            if let password = state.changedPasswords[account.user] {
+                current.password = password
+                current.isExpired = false
+            }
+            if state.expired.contains(account.user) { current.isExpired = true }
+            return current
+        }
+    }
+
+    /// Gives an account a new password, which hasn’t expired, as another program would.
+    func changePassword(of user: String, to password: String) {
+        state.withLock { state in
+            state.changedPasswords[user] = password
+            state.expired.remove(user)
+            state.cached.remove(user)
+        }
+    }
+
+    /// Expires an account’s password (`ALTER USER … PASSWORD EXPIRE`).
+    func expirePassword(of user: String) {
+        state.withLock { _ = $0.expired.insert(user) }
+    }
+
+    /// Counts a password change; true for the first.
+    func isFirstPasswordChange() -> Bool {
+        state.withLock { state in
+            state.passwordChanges += 1
+            return state.passwordChanges == 1
+        }
+    }
+
+    /// The new password in `ALTER USER USER() IDENTIFIED BY '…'` (and the current one after `REPLACE`), read back as the
+    /// server reads literals; nil for another statement.
+    static func passwordChange(_ sql: String, backslashEscapes: Bool) -> (new: String, current: String?)? {
+        let start = "ALTER USER USER() IDENTIFIED BY "
+        guard sql.hasPrefix(start) else { return nil }
+        var rest = Substring(sql.dropFirst(start.count))
+        func literal() -> String? {
+            guard rest.popFirst() == "'" else { return nil }
+            var text = ""
+            while let character = rest.popFirst() {
+                if character == "\\", backslashEscapes, let escaped = rest.popFirst() {
+                    text.append(escaped)
+                } else if character == "'" {
+                    guard rest.first == "'" else { return text }
+                    text.append(rest.removeFirst())
+                } else {
+                    text.append(character)
+                }
+            }
+            return nil
+        }
+        guard let new = literal() else { return nil }
+        guard !rest.isEmpty else { return (new, nil) }
+        guard rest.hasPrefix(" REPLACE ") else { return nil }
+        rest = rest.dropFirst(" REPLACE ".count)
+        guard let current = literal(), rest.isEmpty else { return nil }
+        return (new, current)
     }
 
     /// The RSA key pair caching_sha2_password and sha256_password encrypt with, made once per test process.
@@ -477,6 +603,9 @@ struct ScriptedMySQLColumn: Hashable, Sendable {
     static func double(_ name: String) -> ScriptedMySQLColumn {
         ScriptedMySQLColumn(name, type: .double, flags: [.number], characterSetID: MySQLCharacterSet.binaryID, columnLength: 22, decimals: 31)
     }
+    static func float(_ name: String) -> ScriptedMySQLColumn {
+        ScriptedMySQLColumn(name, type: .float, flags: [.number], characterSetID: MySQLCharacterSet.binaryID, columnLength: 12, decimals: 31)
+    }
     static func datetime(_ name: String, fractionalDigits: UInt8 = 0) -> ScriptedMySQLColumn {
         ScriptedMySQLColumn(name, type: .dateTime, flags: [.binary], characterSetID: MySQLCharacterSet.binaryID, columnLength: 26, decimals: fractionalDigits)
     }
@@ -493,6 +622,15 @@ struct ScriptedMySQLColumn: Hashable, Sendable {
     static func json(_ name: String) -> ScriptedMySQLColumn {
         ScriptedMySQLColumn(name, type: .json, flags: [.blob, .binary], characterSetID: MySQLCharacterSet.binaryID, columnLength: 4_294_967_295)
     }
+}
+
+/// What COM_STMT_PREPARE answers.
+enum ScriptedMySQLPreparation: Sendable {
+    /// The statement is prepared, and returns these columns; parsing it left this many warnings.
+    case columns([ScriptedMySQLColumn], warnings: UInt16 = 0)
+    case error(ScriptedMySQLError)
+    /// Waits for a lock; `KILL QUERY` interrupts it with 1317, and otherwise it ends as a lock wait timeout (1205).
+    case delay(Duration)
 }
 
 /// What a statement returns.
@@ -551,7 +689,7 @@ final class ScriptedMySQLGreetingFramer: NWProtocolFramerImplementation {
     func start(framer: NWProtocolFramer.Instance) -> NWProtocolFramer.StartResult {
         box = framer.options[Self.boxKey] as? ScriptedMySQLFramerBox
         guard let server = box?.server else { return .ready }
-        let delay = server.settings.greetingDelay
+        let delay = server.acceptedConnections > server.settings.greetingDelayStartsAfter ? server.settings.greetingDelay : .zero
         if delay > .zero {
             framer.scheduleWakeup(wakeupTime: .milliseconds(UInt64(delay.inSeconds * 1000)))
         } else {
@@ -644,6 +782,9 @@ final class ScriptedMySQLSession: @unchecked Sendable {
     private var capabilities: MySQLCapabilities = []
     private var database = ""
     private var inTransaction = false
+    /// The account signed in as, and whether its password has expired, so nothing but changing it is taken.
+    private var account: ScriptedMySQLServer.Account?
+    private var mustChangePassword = false
     private var statements: [UInt32: (sql: String, parameters: Int)] = [:]
     private var nextStatement: UInt32 = 1
     private var closed = false
@@ -674,10 +815,10 @@ final class ScriptedMySQLSession: @unchecked Sendable {
         finish()
     }
 
-    /// Sends an error and closes, as the server ending a connection does.
-    func end(with error: ScriptedMySQLError) {
+    /// Sends an error and closes, as the server ending a connection does; without `closing`, only sends it.
+    func end(with error: ScriptedMySQLError, closing: Bool) {
         let bytes = MySQLPackets.frame(error.packet, sequenceID: 0).bytes
-        connection.send(content: Data(bytes), completion: .contentProcessed { [weak self] _ in self?.close() })
+        connection.send(content: Data(bytes), completion: .contentProcessed { [weak self] _ in if closing { self?.close() } })
     }
 
     /// Interrupts a waiting statement (`KILL QUERY`).
@@ -775,8 +916,11 @@ final class ScriptedMySQLSession: @unchecked Sendable {
         if settings.requiresTLS, !usedTLS {
             return try await refuse(3159, "HY000", "Connections using insecure transport are prohibited while --require_secure_transport=ON.")
         }
-        guard let account = settings.accounts.first(where: { $0.user == response.user }) else {
+        guard let account = settings.accounts.first(where: { $0.user == response.user }).map(server.current) else {
             return try await refuse(1045, "28000", "Access denied for user '\(response.user)'@'localhost' (using password: YES)")
+        }
+        if account.signsInThroughSocket {
+            return try await refuse(1698, "28000", "Access denied for user '\(account.user)'@'localhost'")
         }
         var scramble = greeting.scramble
         var answer = response.authResponse
@@ -822,6 +966,13 @@ final class ScriptedMySQLSession: @unchecked Sendable {
             return try await refuse(1045, "28000", "Access denied for user '\(account.user)'@'localhost' (using password: YES)")
         }
         if account.plugin == .cachingSHA2Password { server.cache(account.user) }
+        self.account = account
+        if account.isExpired {
+            guard response.capabilities.contains(.canHandleExpiredPasswords) || !settings.disconnectsOnExpiredPassword else {
+                return try await refuse(1862, "HY000", "Your password has expired. To log in you must change it using a client that supports expired passwords.")
+            }
+            mustChangePassword = true
+        }
         if let name = response.database, !name.isEmpty {
             guard knows(name) else { return try await refuse(1049, "42000", "Unknown database '\(name)'") }
             database = name
@@ -868,6 +1019,11 @@ final class ScriptedMySQLSession: @unchecked Sendable {
             guard let command = packet.payload.first, let server else { return }
             var sequence = packet.sequenceID &+ 1
             let argument = Array(packet.payload.dropFirst())
+            if mustChangePassword, ![.query, .ping, .quit, .statementClose].map(\MySQLCommand.rawValue).contains(command) {
+                server.record(.command(command))
+                try await send(Self.mustChangePasswordError.packet, sequence: sequence)
+                continue
+            }
             switch command {
             case MySQLCommand.quit.rawValue:
                 server.record(.command(command))
@@ -896,6 +1052,19 @@ final class ScriptedMySQLSession: @unchecked Sendable {
             case MySQLCommand.statementPrepare.rawValue:
                 let sql = String(decoding: argument, as: UTF8.self)
                 server.record(.prepare(sql))
+                let columns: [ScriptedMySQLColumn]
+                let warnings: UInt16
+                switch server.settings.prepare(sql) {
+                case .columns(let list, let count): (columns, warnings) = (list, count)
+                case .error(let error):
+                    try await send(error.packet, sequence: sequence)
+                    continue
+                case .delay(let duration):
+                    let error = await wait(duration) ? ScriptedMySQLError(code: 1317, sqlState: "70100", message: "Query execution was interrupted")
+                        : ScriptedMySQLError(code: 1205, message: "Lock wait timeout exceeded; try restarting transaction")
+                    try await send(error.packet, sequence: sequence)
+                    continue
+                }
                 let count = Self.placeholders(in: sql)
                 let statement = nextStatement
                 nextStatement += 1
@@ -903,15 +1072,17 @@ final class ScriptedMySQLSession: @unchecked Sendable {
                 var writer = MySQLWriter()
                 writer.write(0)
                 writer.writeUInt32(statement)
-                writer.writeUInt16(0)
+                writer.writeUInt16(UInt16(columns.count))
                 writer.writeUInt16(UInt16(count))
                 writer.write(0)
-                writer.writeUInt16(0)
+                writer.writeUInt16(warnings)
                 sequence = try await send(writer.bytes, sequence: sequence)
                 for _ in 0..<count {
                     sequence = try await send(MySQLColumnDefinition(name: "?", type: .varString).packet, sequence: sequence)
                 }
                 if count > 0, !capabilities.contains(.deprecateEOF) { sequence = try await send(eof(), sequence: sequence) }
+                for column in columns { sequence = try await send(column.definition.packet, sequence: sequence) }
+                if !columns.isEmpty, !capabilities.contains(.deprecateEOF) { sequence = try await send(eof(), sequence: sequence) }
             case MySQLCommand.statementExecute.rawValue:
                 var reader = MySQLReader(argument)
                 let statement = try reader.readUInt32()
@@ -1014,7 +1185,11 @@ final class ScriptedMySQLSession: @unchecked Sendable {
         let upper = trimmed.uppercased()
         var own = true
         let reply: ScriptedMySQLReply
-        if trimmed == MySQLServerFacts.factsSQL {
+        if let change = ScriptedMySQLServer.passwordChange(trimmed, backslashEscapes: !status.contains(.noBackslashEscapes)) {
+            reply = changePassword(to: change.new, replacing: change.current)
+        } else if mustChangePassword {
+            reply = .error(Self.mustChangePasswordError)
+        } else if trimmed == MySQLServerFacts.factsSQL {
             reply = .text(Self.factNames, [factsRow()])
         } else if trimmed == AuroraTopologyReader.instanceQuery, let version = settings.auroraVersion {
             reply = .text(["@@aurora_version", "@@aurora_server_id", "@@innodb_read_only"],
@@ -1027,16 +1202,32 @@ final class ScriptedMySQLSession: @unchecked Sendable {
             let names = (["information_schema", "mysql", "performance_schema", "sys"] + settings.databases).sorted()
             reply = .rows(columns: [.varchar("SCHEMA_NAME"), .decimal("size_bytes", precision: 41, scale: 0)], rows: names.map { [$0, nil] })
         } else if trimmed == MySQLServerFacts.auroraSQL {
-            reply = settings.auroraVersion.map { .text(["@@aurora_version"], [[$0]]) }
-                ?? .error(1193, "Unknown system variable 'aurora_version'")
+            reply = .text(["Variable_name", "Value"], settings.auroraVersion.map { [["aurora_version", $0]] } ?? [])
         } else if upper == "SHOW WARNINGS" {
             reply = .rows(columns: [.varchar("Level"), .int("Code", unsigned: true), .varchar("Message")],
                           rows: settings.warnings.map { [$0.level, String($0.code), $0.message] })
         } else if upper.hasPrefix("KILL QUERY "), let target = UInt32(upper.dropFirst("KILL QUERY ".count)) {
-            server.kill(target)
-            reply = .ok()
+            if let refusal = settings.killRefusal {
+                reply = .error(refusal)
+            } else {
+                if settings.killDelay > .zero { try await Task.sleep(for: settings.killDelay) }
+                server.kill(target)
+                reply = .ok()
+            }
         } else if upper.hasPrefix("CALL MYSQL.RDS_KILL_QUERY("), let target = UInt32(upper.dropFirst("CALL MYSQL.RDS_KILL_QUERY(".count).dropLast()) {
-            server.kill(target)
+            if settings.auroraVersion == nil, settings.killRefusal != nil {
+                reply = .error(1305, "PROCEDURE mysql.rds_kill_query does not exist", sqlState: "42000")
+            } else {
+                server.kill(target)
+                reply = .ok()
+            }
+        } else if upper == "SELECT @@SERVER_UUID" {
+            reply = .text(["@@server_uuid"], [[settings.serverUUID]])
+        } else if upper == "SELECT @@SERVER_UUID, @@AURORA_SERVER_ID" {
+            reply = settings.auroraVersion == nil ? .error(1193, "Unknown system variable 'aurora_server_id'")
+                : .text(["@@server_uuid", "@@aurora_server_id"], [[settings.serverUUID, settings.auroraServerID]])
+        } else if upper.hasPrefix("SET NAMES UTF8MB4 COLLATE UTF8MB4_0900_AI_CI") {
+            // What each of a session’s connections starts with.
             reply = .ok()
         } else if upper.hasPrefix("USE ") {
             let name = trimmed.dropFirst(4).trimmingCharacters(in: CharacterSet(charactersIn: "` ;"))
@@ -1067,6 +1258,28 @@ final class ScriptedMySQLSession: @unchecked Sendable {
                                                database: database, isClientsOwn: false))
         }
         try await send(reply, binary: prepared, more: false, sequence: &sequence)
+    }
+
+    /// ER_MUST_CHANGE_PASSWORD, which an account whose password has expired gets for anything else.
+    static let mustChangePasswordError = ScriptedMySQLError(code: 1820, message: "You must reset your password using ALTER USER statement before executing this statement.")
+
+    /// Answers `ALTER USER USER() IDENTIFIED BY …`, taking the new password unless the settings refuse it.
+    private func changePassword(to new: String, replacing current: String?) -> ScriptedMySQLReply {
+        guard let server, let account else { return .dropConnection }
+        if account.requiresCurrentPassword || current != nil {
+            guard let current else { return .error(3892, "Current password needs to be specified in the REPLACE clause in order to change it.") }
+            guard current == account.password else {
+                return .error(3891, "Incorrect current password. Specify the correct password which has to be replaced.")
+            }
+        }
+        if let refusal = server.settings.refuseNewPassword(new) { return .error(refusal) }
+        let drops = server.isFirstPasswordChange() ? server.settings.dropsFirstPasswordChange : nil
+        if drops == false { return .dropConnection }
+        server.changePassword(of: account.user, to: new)
+        self.account = server.current(account)
+        mustChangePassword = false
+        if drops == true { return .dropConnection }
+        return server.settings.passwordChangeDelay > .zero ? .delay(server.settings.passwordChangeDelay, then: .ok()) : .ok()
     }
 
     /// A `datetime(6)` in UTC, as `replica_host_status` writes `LAST_UPDATE_TIMESTAMP`.
@@ -1101,6 +1314,7 @@ final class ScriptedMySQLSession: @unchecked Sendable {
         case .ok(let affected, let insertID, let warnings, let info):
             sequence = try await send(ok(affectedRows: affected, lastInsertID: insertID, warnings: warnings, info: info, more: more), sequence: sequence)
         case .error(let error):
+            if server?.settings.rollsBackOn.contains(error.code) == true { inTransaction = false }
             sequence = try await send(error.packet, sequence: sequence)
         case .rows(let columns, let rows, let warnings):
             var count = MySQLWriter()
@@ -1173,6 +1387,7 @@ final class ScriptedMySQLSession: @unchecked Sendable {
     private var status: MySQLServerStatus {
         var status: MySQLServerStatus = [.autocommit]
         if inTransaction { status.insert(.inTransaction) }
+        if server?.settings.variables["sql_mode"]?.contains("NO_BACKSLASH_ESCAPES") == true { status.insert(.noBackslashEscapes) }
         return status
     }
 

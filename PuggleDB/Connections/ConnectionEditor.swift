@@ -37,6 +37,10 @@ struct ConnectionDraft: Equatable {
     var sshPrivateKeyPassphrase = ""
     var proxyPassword = ""
     var awsSessionToken = ""
+    /// The kinds of secret the keychain may hold that the form hasn't shown: every one until they're read (or when they
+    /// can't be), then those typed over meanwhile. Saving leaves them there unless they're typed, and a client certificate
+    /// among them stays in use.
+    var unseenSecrets: Set<SecretKind> = []
 
     /// A new connection to localhost.
     init(library: LibraryModel) {
@@ -113,7 +117,7 @@ struct ConnectionDraft: Equatable {
             if serverType == .sharded { result.replicaSetName = nil }
         }
         result.name = result.name.trimmingCharacters(in: .whitespaces)
-        result.tls.usesClientCertificate = clientCertificate != nil
+        result.tls.usesClientCertificate = clientCertificate != nil || (unseenSecrets.contains(.clientCertificate) && profile.tls.usesClientCertificate)
         return result
     }
 
@@ -152,6 +156,11 @@ final class ConnectionEditorState {
     var tab: Tab = .server
     var problem: String?
     var isSaving = false
+    /// Whether the saved connection's secrets are being read from the keychain, which Test Connection and Save wait for.
+    private(set) var isReadingSecrets = false
+    /// Why the saved secrets couldn't be read, in a sentence; nil when they were. Saving then leaves them in the keychain
+    /// as they are, but for those typed over.
+    private(set) var secretsProblem: String?
     /// Test Connection's steps while it runs (or how it went).
     var testSteps: [ConnectionTestStep] = []
     var testResult: ConnectionTestResult?
@@ -159,53 +168,81 @@ final class ConnectionEditorState {
     var isTesting = false
     var showsTest = false
     private var testTask: Task<Void, Never>?
+    @ObservationIgnored private var secretsTask: Task<Void, Never>?
+    @ObservationIgnored private var isClosed = false
 
     /// The settings as they were opened (with the saved secrets once they're read), to tell whether anything changed.
     private var openedDraft: ConnectionDraft
 
     init(app: AppModel, draft: ConnectionDraft, isNew: Bool) {
+        var draft = draft
+        if !isNew { draft.unseenSecrets = Set(SecretKind.allCases) }
         self.app = app
         self.draft = draft
         self.isNew = isNew
         openedDraft = draft
-        if !isNew { loadSecrets() }
+        if !isNew { readSecrets() }
     }
 
     /// Whether the settings were changed since they were opened.
     var hasChanges: Bool { draft != openedDraft }
 
-    private func loadSecrets() {
+    /// Reads the saved connection's secrets from the keychain into the form (again, for Try Again), or says why they
+    /// couldn't be read.
+    func readSecrets() {
         let id = draft.profile.id
-        Task {
-            guard let secrets = try? await app.library.secrets(for: id) else { return }
-            func apply(to draft: inout ConnectionDraft) {
-                draft.password = secrets.password ?? ""
-                draft.clientCertificate = secrets.clientCertificate
-                if secrets.clientCertificate != nil { draft.clientCertificateName = draft.clientCertificateName ?? "Saved certificate" }
-                draft.clientCertificatePassword = secrets.clientCertificatePassword ?? ""
-                draft.sshPassword = secrets.sshPassword ?? ""
-                draft.sshPrivateKey = secrets.sshPrivateKey
-                draft.sshPrivateKeyPassphrase = secrets.sshPrivateKeyPassphrase ?? ""
-                draft.proxyPassword = secrets.proxyPassword ?? ""
-                draft.awsSessionToken = secrets.awsSessionToken ?? ""
+        secretsProblem = nil
+        isReadingSecrets = true
+        secretsTask = Task {
+            do {
+                fillIn(try await app.library.secrets(for: id))
+            } catch {
+                secretsProblem = ConnectionEditorSecretsProblem.text(for: error)
             }
-            apply(to: &draft)
-            apply(to: &openedDraft)
+            isReadingSecrets = false
         }
+    }
+
+    /// Fills in the saved secrets, where nothing was typed while they were read.
+    private func fillIn(_ secrets: ConnectionSecrets) {
+        var typedOver: Set<SecretKind> = []
+        func fill<Value: Equatable>(_ kind: SecretKind, _ field: WritableKeyPath<ConnectionDraft, Value>, _ saved: Value) {
+            if draft[keyPath: field] == openedDraft[keyPath: field] { draft[keyPath: field] = saved } else { typedOver.insert(kind) }
+            openedDraft[keyPath: field] = saved
+        }
+        fill(.password, \.password, secrets.password ?? "")
+        if secrets.clientCertificate != nil { fill(.clientCertificate, \.clientCertificateName, openedDraft.clientCertificateName ?? "Saved certificate") }
+        fill(.clientCertificate, \.clientCertificate, secrets.clientCertificate)
+        fill(.clientCertificatePassword, \.clientCertificatePassword, secrets.clientCertificatePassword ?? "")
+        fill(.sshPassword, \.sshPassword, secrets.sshPassword ?? "")
+        fill(.sshPrivateKey, \.sshPrivateKey, secrets.sshPrivateKey)
+        fill(.sshPrivateKeyPassphrase, \.sshPrivateKeyPassphrase, secrets.sshPrivateKeyPassphrase ?? "")
+        fill(.proxyPassword, \.proxyPassword, secrets.proxyPassword ?? "")
+        fill(.awsSessionToken, \.awsSessionToken, secrets.awsSessionToken ?? "")
+        // A certificate's password, and a key's passphrase, go with it.
+        if typedOver.contains(.clientCertificate) { typedOver.insert(.clientCertificatePassword) }
+        if typedOver.contains(.sshPrivateKey) { typedOver.insert(.sshPrivateKeyPassphrase) }
+        draft.unseenSecrets = typedOver
+        openedDraft.unseenSecrets = typedOver
     }
 
     var canSave: Bool { !draft.profile.name.trimmingCharacters(in: .whitespaces).isEmpty && !isSaving }
 
-    /// Checks the settings, saves them (and the secrets), and returns the saved connection.
+    /// Checks the settings, saves them (and the secrets), and returns the saved connection. The saved secrets are read
+    /// first, so that one that isn't in the form yet is never taken for one removed; when they couldn't be, only those
+    /// typed are saved.
     func save() async -> SavedConnection? {
-        problem = validate()
-        guard problem == nil else { return nil }
         isSaving = true
         defer { isSaving = false }
+        await secretsTask?.value
+        // Cancel was pressed while the keychain kept it waiting.
+        guard !isClosed else { return nil }
+        problem = validate()
+        guard problem == nil else { return nil }
         var saved = SavedConnection(mongoDB: draft.makeProfile(), folderID: draft.folderID)
         saved.tags = draft.tags
         do {
-            try await app.library.save(saved, secrets: draft.secrets)
+            try await app.library.save(saved, secrets: draft.secrets, keeping: draft.unseenSecrets)
             return saved
         } catch {
             problem = OpenConnection.message(error)
@@ -233,7 +270,7 @@ final class ConnectionEditorState {
         if profile.auth.requiresCredentials, profile.auth.mechanism != .x509, profile.auth.username.isEmpty {
             return "Type the user name on the Authentication tab."
         }
-        if profile.auth.mechanism == .x509, draft.clientCertificate == nil {
+        if profile.auth.mechanism == .x509, !profile.tls.usesClientCertificate {
             return "X.509 signs in with a client certificate: choose one on the TLS tab."
         }
         return nil
@@ -242,6 +279,15 @@ final class ConnectionEditorState {
     // MARK: Test Connection
 
     func test() {
+        // The saved password may still be on its way from the keychain: the test waits for it.
+        guard !isReadingSecrets else {
+            testTask?.cancel()
+            testTask = Task {
+                await secretsTask?.value
+                if !Task.isCancelled { test() }
+            }
+            return
+        }
         if let problem = validate() {
             self.problem = problem
             return
@@ -282,6 +328,12 @@ final class ConnectionEditorState {
         testTask?.cancel()
         testTask = nil
         isTesting = false
+    }
+
+    /// Stops what's running for the editor: it's closing.
+    func close() {
+        isClosed = true
+        stopTest()
     }
 }
 
@@ -326,12 +378,23 @@ struct ConnectionEditorView: View {
                 .padding(.bottom, 12)
             }
             .frame(minHeight: 330)
+            if let problem = editor.secretsProblem {
+                ConnectionEditorSecretsProblem(text: problem) { editor.readSecrets() }
+            }
             if let problem = editor.problem {
                 ConnectionEditorProblem(text: problem)
             }
             Divider()
-            ConnectionEditorFooter(canSave: editor.canSave, test: { editor.test() }, cancel: { finish(nil, false) }) { connect in
-                Task { if let saved = await editor.save() { finish(saved, connect) } }
+            ConnectionEditorFooter(canSave: editor.canSave, test: { editor.test() }, cancel: {
+                editor.close()
+                finish(nil, false)
+            }) { connect in
+                Task {
+                    if let saved = await editor.save() {
+                        editor.close()
+                        finish(saved, connect)
+                    }
+                }
             }
         }
         .frame(width: 700)

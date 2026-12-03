@@ -162,11 +162,16 @@ final class RelationalColumnForm {
     let takenNames: Set<String>
     let hasIdentityColumns: Bool
     let hasComputedColumns: Bool
+    let words: RelationalStructureFormWords
+    let maxNameLength: Int
 
-    init(original: RelationalColumnDraft?, types: [String], takenNames: Set<String>, capabilities: RelationalCapabilities) {
+    init(original: RelationalColumnDraft?, types: [String], takenNames: Set<String>, capabilities: RelationalCapabilities,
+         words: RelationalStructureFormWords = .sqlServer, maxNameLength: Int = 128) {
         self.original = original
         self.types = types
         self.takenNames = takenNames
+        self.words = words
+        self.maxNameLength = maxNameLength
         hasIdentityColumns = capabilities.contains(.identityColumns)
         hasComputedColumns = capabilities.contains(.computedColumns)
         name = original?.name ?? ""
@@ -183,15 +188,22 @@ final class RelationalColumnForm {
         comment = original?.comment ?? ""
     }
 
+    /// The column’s name: the one it has, as it is, until it’s edited (one that begins with a space is another column’s without
+    /// it), and one that’s typed without the spaces around it.
+    private var givenName: String {
+        name == original?.name ? name : name.trimmingCharacters(in: .whitespaces)
+    }
+
     /// The column as the form describes it.
     var draft: RelationalColumnDraft {
         func value(_ text: String) -> String? {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
         }
-        var draft = RelationalColumnDraft(name: name.trimmingCharacters(in: .whitespaces), type: type.trimmingCharacters(in: .whitespaces), isNullable: isNullable,
+        var draft = RelationalColumnDraft(name: givenName, type: type.trimmingCharacters(in: .whitespaces), isNullable: isNullable,
                                           defaultExpression: isComputed || hasIdentity ? nil : value(defaultExpression),
-                                          defaultConstraintName: original?.defaultConstraintName, collation: value(collation), comment: value(comment))
+                                          defaultConstraintName: original?.defaultConstraintName, collation: value(collation),
+                                          comment: comment == original?.comment ? comment : value(comment))
         if hasIdentity, !isComputed {
             draft.identity = .init(seed: seed.trimmingCharacters(in: .whitespaces), increment: increment.trimmingCharacters(in: .whitespaces),
                                    isAlways: original?.identity?.isAlways ?? true)
@@ -199,31 +211,28 @@ final class RelationalColumnForm {
         if isComputed {
             draft.computedExpression = value(computedExpression)
             draft.isPersisted = isPersisted
-            draft.type = original?.computedExpression != nil ? (original?.type ?? draft.type) : draft.type
+            if !words.computedColumnsHaveTypes, original?.computedExpression != nil { draft.type = original?.type ?? draft.type }
         }
         if draft.defaultExpression == nil { draft.defaultConstraintName = original?.defaultExpression == nil ? original?.defaultConstraintName : nil }
         return draft
     }
 
     var problem: String? {
-        let trimmed = name.trimmingCharacters(in: .whitespaces)
-        if trimmed.isEmpty { return "Enter the column’s name." }
-        if trimmed.count > 128 { return "Names are at most 128 characters long." }
-        if trimmed.lowercased() != original?.name.lowercased(), takenNames.contains(trimmed.lowercased()) {
-            return "The table already has something named “\(trimmed)”."
+        let name = givenName
+        if name.isEmpty { return "Enter the column’s name." }
+        if name.count > maxNameLength { return "Names are at most \(maxNameLength) characters long." }
+        if name.lowercased() != original?.name.lowercased(), takenNames.contains(name.lowercased()) {
+            return "The table already has something named “\(name)”."
         }
-        if isComputed {
-            if computedExpression.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter the expression the column is computed from." }
-        } else if type.trimmingCharacters(in: .whitespaces).isEmpty {
-            return "Enter the column’s type."
-        }
+        if isComputed, computedExpression.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return words.expressionMissing }
+        if !isComputed || words.computedColumnsHaveTypes, type.trimmingCharacters(in: .whitespaces).isEmpty { return "Enter the column’s type." }
         if hasIdentity, !isComputed {
             let whole = { (text: String) in Int64(text.trimmingCharacters(in: .whitespaces)) != nil }
             if !whole(seed) || !whole(increment) || Int64(increment.trimmingCharacters(in: .whitespaces)) == 0 {
                 return "Enter the identity’s first value and step as whole numbers (the step can’t be 0)."
             }
         }
-        if !isNullable, original == nil, !hasIdentity, !isComputed, defaultExpression.trimmingCharacters(in: .whitespaces).isEmpty {
+        if words.needsDefault, !isNullable, original == nil, !hasIdentity, !isComputed, defaultExpression.trimmingCharacters(in: .whitespaces).isEmpty {
             return "A new column that can’t be NULL needs a default for the rows already there."
         }
         return nil
@@ -247,7 +256,7 @@ struct RelationalColumnFormView: View {
             }
             if form.hasComputedColumns {
                 FieldRow("") {
-                    Toggle("Computed from an expression", isOn: $form.isComputed).toggleStyle(.checkbox)
+                    Toggle(form.words.computed, isOn: $form.isComputed).toggleStyle(.checkbox)
                 }
             }
             if form.isComputed {
@@ -256,12 +265,13 @@ struct RelationalColumnFormView: View {
                         .accessibilityLabel("Expression")
                 }
                 FieldRow("") {
-                    Toggle("Store its values (persisted)", isOn: $form.isPersisted).toggleStyle(.checkbox)
+                    Toggle(form.words.stored, isOn: $form.isPersisted).toggleStyle(.checkbox)
                 }
-            } else {
+            }
+            if !form.isComputed || form.words.computedColumnsHaveTypes {
                 FieldRow("Type") {
                     HStack(spacing: 4) {
-                        TextField("nvarchar(50)", text: $form.type).textFieldStyle(.roundedBorder).font(.code(12)).accessibilityLabel("Type")
+                        TextField(form.words.type, text: $form.type).textFieldStyle(.roundedBorder).font(.code(12)).accessibilityLabel("Type")
                         Menu {
                             ForEach(form.types, id: \.self) { type in Button(type) { form.type = type } }
                         } label: {
@@ -276,6 +286,8 @@ struct RelationalColumnFormView: View {
                 FieldRow("") {
                     Toggle("Allows NULL", isOn: $form.isNullable).toggleStyle(.checkbox)
                 }
+            }
+            if !form.isComputed {
                 if form.hasIdentityColumns {
                     FieldRow("") {
                         Toggle("Identity: the server numbers new rows", isOn: $form.hasIdentity).toggleStyle(.checkbox)
@@ -292,10 +304,12 @@ struct RelationalColumnFormView: View {
                 }
                 if !form.hasIdentity {
                     FieldRow("Default") {
-                        TextField("An expression, such as 0, N'new' or SYSUTCDATETIME()", text: $form.defaultExpression).textFieldStyle(.roundedBorder)
+                        TextField(form.words.defaultValue, text: $form.defaultExpression).textFieldStyle(.roundedBorder)
                             .font(.code(12)).accessibilityLabel("Default")
                     }
                 }
+            }
+            if !form.isComputed || form.words.computedColumnsHaveTypes {
                 FieldRow("Collation") {
                     TextField("The database’s own", text: $form.collation).textFieldStyle(.roundedBorder).font(.code(12)).accessibilityLabel("Collation")
                 }
@@ -321,12 +335,14 @@ final class RelationalKeyForm {
     let columns: [String]
     let takenNames: Set<String>
     let hasClusteredIndexes: Bool
+    let words: RelationalStructureFormWords
 
     init(kind: RelationalConstraint.Kind, table: RelationalObjectRef, columns: [String], takenNames: Set<String>, capabilities: RelationalCapabilities,
-         hasClusteredIndex: Bool) {
+         hasClusteredIndex: Bool, words: RelationalStructureFormWords = .sqlServer, maxNameLength: Int = 128) {
         self.kind = kind
         self.columns = columns
         self.takenNames = takenNames
+        self.words = words
         hasClusteredIndexes = capabilities.contains(.clusteredIndexes)
         isClustered = kind == .primaryKey && !hasClusteredIndex && capabilities.contains(.clusteredIndexes)
         let prefix = switch kind {
@@ -334,7 +350,7 @@ final class RelationalKeyForm {
         case .unique: "UQ"
         default: "CK"
         }
-        name = RelationalStructureNames.unique(prefix + "_" + table.name, taken: takenNames)
+        name = RelationalStructureNames.unique(prefix + "_" + table.name, taken: takenNames, maxLength: maxNameLength)
     }
 
     var title: String {
@@ -391,10 +407,9 @@ struct RelationalKeyFormView: View {
                     }
                 }
             }
-            if form.kind != .primaryKey {
+            if form.words.uncheckedKinds.contains(form.kind) {
                 FieldRow("") {
-                    Toggle("Check the rows already there", isOn: $form.checksExistingRows).toggleStyle(.checkbox)
-                        .help("Without it the constraint is added untrusted, and only new rows are checked.")
+                    Toggle("Check the rows already there", isOn: $form.checksExistingRows).toggleStyle(.checkbox).help(form.words.unchecked)
                 }
             }
         }
@@ -421,12 +436,15 @@ final class RelationalForeignKeyForm {
     let table: RelationalObjectRef
     let ownColumns: [String]
     let takenNames: Set<String>
+    let words: RelationalStructureFormWords
 
-    init(table: RelationalObjectRef, columns: [String], takenNames: Set<String>, startingWith column: String?) {
+    init(table: RelationalObjectRef, columns: [String], takenNames: Set<String>, startingWith column: String?, words: RelationalStructureFormWords = .sqlServer,
+         maxNameLength: Int = 128) {
         self.table = table
         ownColumns = columns
         self.takenNames = takenNames
-        name = RelationalStructureNames.unique("FK_" + table.name, taken: takenNames)
+        self.words = words
+        name = RelationalStructureNames.unique("FK_" + table.name, taken: takenNames, maxLength: maxNameLength)
         if let column { self.columns = [RelationalIndexKey(column: column)] }
     }
 
@@ -504,8 +522,7 @@ struct RelationalForeignKeyFormView: View {
             FieldRow("On delete", width: 110) { actionPicker($form.onDelete, label: "On delete") }
             FieldRow("On update", width: 110) { actionPicker($form.onUpdate, label: "On update") }
             FieldRow("", width: 110) {
-                Toggle("Check the rows already there", isOn: $form.checksExistingRows).toggleStyle(.checkbox)
-                    .help("Without it the key is added untrusted, and only new rows are checked.")
+                Toggle("Check the rows already there", isOn: $form.checksExistingRows).toggleStyle(.checkbox).help(form.words.uncheckedKey)
             }
         }
     }
@@ -515,7 +532,7 @@ struct RelationalForeignKeyFormView: View {
             Text("Nothing: refuse while rows point at it").tag(RelationalConstraint.Action.noAction)
             Text("Cascade to the rows here").tag(RelationalConstraint.Action.cascade)
             Text("Set the columns here to NULL").tag(RelationalConstraint.Action.setNull)
-            Text("Set the columns here to their defaults").tag(RelationalConstraint.Action.setDefault)
+            if form.words.setsDefaults { Text("Set the columns here to their defaults").tag(RelationalConstraint.Action.setDefault) }
         }
         .labelsHidden()
         .fixedSize()
@@ -550,7 +567,7 @@ final class RelationalIndexForm {
         buildsOnline = options.buildsIndexesOnline
         method = options.indexMethods.first ?? ""
         let base = "IX_" + table.name + (column.map { "_" + $0 } ?? "")
-        name = RelationalStructureNames.unique(base, taken: takenNames)
+        name = RelationalStructureNames.unique(base, taken: takenNames, maxLength: options.maxIdentifierLength)
         if let column { keys = [RelationalIndexKey(column: column)] }
     }
 
@@ -599,9 +616,9 @@ struct RelationalIndexFormView: View {
 
 /// Names the structure area suggests.
 enum RelationalStructureNames {
-    /// `base`, or `base_2`, `base_3`… when it’s taken (compared without case).
-    static func unique(_ base: String, taken: Set<String>) -> String {
-        let trimmed = String(base.prefix(120))
+    /// `base`, or `base_2`, `base_3`… when it’s taken (compared without case), cut to leave room for the number.
+    static func unique(_ base: String, taken: Set<String>, maxLength: Int = 128) -> String {
+        let trimmed = String(base.prefix(maxLength - 8))
         guard taken.contains(trimmed.lowercased()) else { return trimmed }
         var number = 2
         while taken.contains("\(trimmed)_\(number)".lowercased()) { number += 1 }
@@ -627,7 +644,9 @@ extension RelationalStructureModel {
         guard canChange, let kind = structureKind else { return }
         var taken = takenNames
         if let row { taken.remove(row.name.lowercased()) }
-        let form = RelationalColumnForm(original: row?.draft, types: kind.dialect.ddlOptions.columnTypes, takenNames: taken, capabilities: kind.capabilities)
+        let options = kind.dialect.ddlOptions
+        let form = RelationalColumnForm(original: row?.draft, types: options.columnTypes, takenNames: taken, capabilities: kind.capabilities, words: formWords,
+                                        maxNameLength: options.maxIdentifierLength)
         let rowID = row?.id
         RelationalStructureForms.present(row == nil ? "Add Column" : "Change Column", form: form, over: hostWindow) {
             RelationalColumnFormView(form: form, preview: { [weak self] draft in
@@ -647,7 +666,7 @@ extension RelationalStructureModel {
         guard canChange, let kind = structureKind else { return }
         let hasClustered = details?.indexes.contains { $0.isClustered } ?? false
         let form = RelationalKeyForm(kind: kindOfKey, table: object, columns: liveColumns.map(\.name), takenNames: takenNames, capabilities: kind.capabilities,
-                                     hasClusteredIndex: hasClustered)
+                                     hasClusteredIndex: hasClustered, words: formWords, maxNameLength: kind.dialect.ddlOptions.maxIdentifierLength)
         RelationalStructureForms.present(form.title, form: form, over: hostWindow) {
             RelationalKeyFormView(form: form, preview: { [weak self] in self?.quickPreview(.addConstraint($0)) ?? ("", nil) }, syntax: kind.dialect) {
                 [weak self] draft in
@@ -661,7 +680,7 @@ extension RelationalStructureModel {
     func showCheckForm() {
         guard canChange, let kind = structureKind else { return }
         let form = RelationalKeyForm(kind: .check, table: object, columns: liveColumns.map(\.name), takenNames: takenNames, capabilities: kind.capabilities,
-                                     hasClusteredIndex: true)
+                                     hasClusteredIndex: true, words: formWords, maxNameLength: kind.dialect.ddlOptions.maxIdentifierLength)
         RelationalStructureForms.present(form.title, form: form, over: hostWindow) {
             RelationalKeyFormView(form: form, preview: { [weak self] in self?.quickPreview(.addConstraint($0)) ?? ("", nil) }, syntax: kind.dialect) {
                 [weak self] draft in
@@ -674,7 +693,8 @@ extension RelationalStructureModel {
     /// Add Foreign Key…, from a column when one is given.
     func showForeignKeyForm(column: String? = nil) {
         guard canChange, let kind = structureKind, let session = connection.session else { return }
-        let form = RelationalForeignKeyForm(table: object, columns: liveColumns.map(\.name), takenNames: takenNames, startingWith: column)
+        let form = RelationalForeignKeyForm(table: object, columns: liveColumns.map(\.name), takenNames: takenNames, startingWith: column, words: formWords,
+                                            maxNameLength: kind.dialect.ddlOptions.maxIdentifierLength)
         let database = object.database
         Task {
             do {

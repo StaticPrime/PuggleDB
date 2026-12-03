@@ -159,11 +159,16 @@ public struct RelationalExecuteOptions: Hashable, Sendable {
     /// Cuts each value at this many characters (text) or bytes (binary), marking the cell as truncated: big values stay
     /// out of a grid until they’re asked for. Nil keeps every value whole.
     public var maxValueLength: Int?
+    /// Reads numbers with every digit they hold where a kind’s server rounds some in the rows it sends unless asked
+    /// (MySQL’s FLOAT, which takes preparing the statement first). Kinds whose servers send every number whole ignore
+    /// it; `RelationalDialect.asksForExactNumbers(_:)` says when to set it.
+    public var exactNumbers: Bool
 
-    public init(maxRows: Int? = nil, timeout: Duration? = nil, maxValueLength: Int? = nil) {
+    public init(maxRows: Int? = nil, timeout: Duration? = nil, maxValueLength: Int? = nil, exactNumbers: Bool = false) {
         self.maxRows = maxRows
         self.timeout = timeout
         self.maxValueLength = maxValueLength
+        self.exactNumbers = exactNumbers
     }
 }
 

@@ -42,6 +42,9 @@ public struct ProxyOptions: Hashable, Sendable, CustomStringConvertible, CustomD
         self.password = password
     }
 
+    /// The password, for a handshake PuggleDB makes itself (`SOCKS5Handshake`); never printed.
+    var handshakePassword: String { password }
+
     /// "the SOCKS5 proxy proxy.example.com:1080", for error messages.
     var displayName: String {
         let address = HostAddress(host: host, port: port).displayString

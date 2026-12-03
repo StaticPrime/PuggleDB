@@ -15,6 +15,10 @@ import SwiftUI
 /// - **Actions:** Fail Over… (to a chosen reader, or the one Aurora picks), Reboot Instance… (with or without a
 ///   failover), both confirmed by typing; AWS's refusals are shown in its sentences, and a refusal of the keys points at
 ///   them in Edit Connection.
+///
+/// A MySQL connection whose server is Aurora has the view too, from the server, but no AWS keys to ask Amazon RDS with:
+/// the view says so and offers to make it an Amazon Aurora MySQL connection (`makeAuroraConnection`). Once the
+/// connection's settings close after either, Amazon RDS is read again with what they hold.
 @Observable
 final class AuroraClusterModel: RelationalToolTabModel {
     /// What's under way from the view.
@@ -67,6 +71,8 @@ final class AuroraClusterModel: RelationalToolTabModel {
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var awsTask: Task<Void, Never>?
     @ObservationIgnored private var actionTask: Task<Void, Never>?
+    /// Waits for the connection's settings, opened from the view, to close (`readAWSWhenSettingsClose`).
+    @ObservationIgnored private var settingsObserver: NSObjectProtocol?
     @ObservationIgnored private(set) var hasReadAWS = false
     #if DEBUG
     /// Made-up values for a screenshot: nothing is read.
@@ -101,6 +107,7 @@ final class AuroraClusterModel: RelationalToolTabModel {
         pollTask?.cancel()
         awsTask?.cancel()
         actionTask?.cancel()
+        stopWaitingForSettings()
     }
 
     func canPerformSharedCommand(_ action: Selector) -> Bool? { nil }
@@ -265,10 +272,17 @@ final class AuroraClusterModel: RelationalToolTabModel {
             ?? AuroraText.clusterIdentifier(inEndpoint: connection.mySQLProfile?.host.lowercased() ?? "")
     }
 
+    /// Whether the connection is a MySQL one, which can't hold AWS keys: the view offers to make it an Amazon Aurora
+    /// MySQL connection where it would offer to add them.
+    var isMySQLConnection: Bool { connection.isSavedAsMySQL }
+
     /// Why Fail Over… and Reboot Instance… can't start now; nil when they can.
     var actionUnavailableReason: String? {
         if connection.isReadOnly { return "“\(connection.name)” is read-only, so PuggleDB doesn’t fail over or reboot the cluster through it." }
         if action != nil { return "Wait until the \(actionName) under way has finished." }
+        if missingKeys != nil, isMySQLConnection {
+            return "Failing over and rebooting go through Amazon RDS, which needs AWS keys. " + AuroraConnectionSettings.noKeysSentence(connection.name)
+        }
         if missingKeys != nil { return "Failing over and rebooting go through Amazon RDS, which needs the connection’s AWS keys. Add them in Edit Connection." }
         if clusterID == nil { return "PuggleDB doesn’t know the connection’s cluster yet. Choose it in the connection’s settings (Choose Cluster…)." }
         return nil
@@ -403,21 +417,46 @@ final class AuroraClusterModel: RelationalToolTabModel {
         note(nil, failed: false)
     }
 
-    /// Edit Connection on the Cluster tab, where the AWS keys are, saying what AWS said about them.
+    /// Edit Connection on the Cluster tab, where the AWS keys are, saying what AWS said about them. Once the settings
+    /// close, Amazon RDS is read again with what they hold.
     func editAWSKeys(problem: String?) {
-        guard let app = connection.workspace?.app else { return }
-        let id = connection.id
-        ConnectionManager.show(app: app, over: hostWindow, startingWith: .edit(id))
+        let window = hostWindow ?? self.window?.window
+        AuroraConnectionSettings.showAWSKeys(of: connection, over: window, problem: problem)
+        readAWSWhenSettingsClose(on: window)
+    }
+
+    /// Make It an Aurora Connection…: the MySQL connection becomes an Amazon Aurora MySQL one (its kind, with AWS
+    /// settings in its host's region), and its settings open at the AWS keys; once they close, Amazon RDS is read with
+    /// what they hold.
+    func makeAuroraConnection() {
         Task {
-            for _ in 0..<60 {
-                if case .mySQLEditor(let editor)? = ConnectionManager.shownState?.page {
-                    editor.tab = .cluster
-                    editor.awsKeyProblem = problem
-                    return
+            guard await AuroraConnectionSettings.makeAurora(connection) else { return }
+            readAWS()
+            editAWSKeys(problem: nil)
+        }
+    }
+
+    /// Reads Amazon RDS again once the window has no sheet left: the connection's settings (the Connection Manager),
+    /// and an alert that led to them, have closed.
+    private func readAWSWhenSettingsClose(on window: NSWindow?) {
+        stopWaitingForSettings()
+        guard let window else { return }
+        let center = NotificationCenter.default
+        settingsObserver = center.addObserver(forName: NSWindow.didEndSheetNotification, object: window, queue: .main) { [weak self, weak window] _ in
+            MainActor.assumeIsolated {
+                // The sheet that ended may have had the settings queued behind it: wait until none is left.
+                DispatchQueue.main.async {
+                    guard let self, window?.attachedSheet == nil else { return }
+                    self.stopWaitingForSettings()
+                    self.readAWS()
                 }
-                try? await Task.sleep(for: .milliseconds(50))
             }
         }
+    }
+
+    private func stopWaitingForSettings() {
+        if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
+        settingsObserver = nil
     }
 }
 

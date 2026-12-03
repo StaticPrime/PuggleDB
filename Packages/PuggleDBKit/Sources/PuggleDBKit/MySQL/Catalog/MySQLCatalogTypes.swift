@@ -346,12 +346,12 @@ public struct MySQLTableDetails: Hashable, Sendable {
 
     /// A column’s facts, by name (MySQL compares column names ignoring case).
     public func facts(of column: String) -> MySQLColumnFacts? {
-        columnFacts.first { $0.name.caseInsensitiveCompare(column) == .orderedSame }
+        columnFacts.first { MySQLQuoting.isSameName($0.name, column) }
     }
 
     /// An index’s facts, by name.
     public func facts(ofIndex name: String) -> MySQLIndexFacts? {
-        indexFacts.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        indexFacts.first { MySQLQuoting.isSameName($0.name, name) }
     }
 
     /// The table has a FULLTEXT index, which keeps column changes from being instant and rebuilds from running in place.

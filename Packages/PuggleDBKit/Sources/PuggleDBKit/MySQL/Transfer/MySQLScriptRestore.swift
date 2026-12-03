@@ -48,17 +48,24 @@ public struct MySQLScriptRestore: Sendable {
         public var firstFailure: Failure?
         /// It was stopped (`TransferStopSignal`) before the end.
         public var wasStopped: Bool
+        /// The server ended the transaction the script ran in (to break a deadlock, say), which stopped it there.
+        public var endedTransaction: Bool
+        /// Statements that ran and were undone with the transaction the server ended; they aren’t among `applied`.
+        public var undone: Int
         /// What it did in a sentence or two: “All 345 statements ran.”, “Stopped at line 120: Table 'orders' already
         /// exists. The 45 statements before it were applied, and the rest of the script wasn’t run.”
         public var summary: String
 
-        public init(report: TransferReport, applied: Int, failed: Int, firstFailure: Failure?, wasStopped: Bool, summary: String) {
+        public init(report: TransferReport, applied: Int, failed: Int, firstFailure: Failure?, wasStopped: Bool, summary: String, endedTransaction: Bool = false,
+                    undone: Int = 0) {
             self.report = report
             self.applied = applied
             self.failed = failed
             self.firstFailure = firstFailure
             self.wasStopped = wasStopped
             self.summary = summary
+            self.endedTransaction = endedTransaction
+            self.undone = undone
         }
     }
 
@@ -91,26 +98,48 @@ public struct MySQLScriptRestore: Sendable {
     public func run(on connection: any RelationalConnection, dialect: any RelationalDialect, isReadOnly: Bool = false,
                     stop: TransferStopSignal = TransferStopSignal(), statement: @escaping @Sendable (RelationalScriptRunner.BatchResult) -> Void = { _ in },
                     progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }) async throws -> Outcome {
-        let limit = await Self.packetLimit(on: connection)
-        let guarded = MySQLStatementSizeGuard(base: connection, limit: limit, keepsTransaction: options.singleTransaction, verbs: dialect.transactionVerbs)
+        let limits = await Self.limits(on: connection)
+        let server = (dialect as? MySQLDialect)?.server
+        let guarded = MySQLStatementSizeGuard(base: connection, limit: limits.packet, keepsTransaction: options.singleTransaction, verbs: dialect.transactionVerbs,
+                                              isAurora: server?.isAurora ?? false, isAmazonRDS: server?.isAmazonRDS ?? false, rollsBackOnTimeout: limits.rollsBackOnTimeout)
         let first = LockedValue<Failure?>(nil)
+        let ending = LockedValue<Failure?>(nil)
         let runner = RelationalScriptRunner(script: script, database: database,
                                             options: RelationalScriptRunner.Options(stopsOnError: options.stopsOnError, singleTransaction: options.singleTransaction))
-        let report = try await runner.run(on: guarded, dialect: dialect, isReadOnly: isReadOnly, stop: stop, batch: { result in
+        var report = try await runner.run(on: guarded, dialect: dialect, isReadOnly: isReadOnly, stop: stop, batch: { result in
             if let error = result.error {
-                first.withLock { failure in
-                    if failure == nil { failure = Failure(line: result.errorLine ?? result.line, message: error) }
-                }
+                let failure = Failure(line: result.errorLine ?? result.line, message: error)
+                first.withLock { if $0 == nil { $0 = failure } }
+                if result.endedTransaction { ending.set(failure) }
             }
             statement(result)
         }, progress: progress)
-        return Self.outcome(report, firstFailure: first.value, options: options)
+        guard let ending = ending.value else { return Self.outcome(report, firstFailure: first.value, options: options) }
+        // The statements the server undid with the transaction weren’t applied after all.
+        let undone = min(guarded.undone, report.documents)
+        report.documents -= undone
+        let words = Self.undoneWords(undone, applied: report.documents)
+        for index in report.issues.indices where report.issues[index].message == RelationalScriptRunning.endedTransactionSentence {
+            report.issues[index].message = "The server ended the script’s transaction here" + words + "."
+        }
+        let summary = "Stopped at line \(TransferText.number(ending.line)): " + Self.sentence(ending.message) + " The server ended the script’s transaction there"
+            + (words.isEmpty ? "" : words + ",") + " and the rest of the script wasn’t run."
+        return Outcome(report: report, applied: report.documents, failed: report.failed, firstFailure: first.value, wasStopped: report.wasStopped, summary: summary,
+                       endedTransaction: true, undone: undone)
     }
 
     /// The outcome of a run’s report, with its summary.
     static func outcome(_ report: TransferReport, firstFailure: Failure?, options: Options) -> Outcome {
         Outcome(report: report, applied: report.documents, failed: report.failed, firstFailure: firstFailure, wasStopped: report.wasStopped,
                 summary: summary(applied: report.documents, failed: report.failed, firstFailure: firstFailure, wasStopped: report.wasStopped, options: options))
+    }
+
+    /// What the server undid with the script’s transaction, as a clause: “, so the 2 statements since the last structure
+    /// change were undone” (a structure change commits what came before it), or nothing.
+    private static func undoneWords(_ undone: Int, applied: Int) -> String {
+        guard undone > 0 else { return "" }
+        let statements = undone == 1 ? "the statement" : "the \(TransferText.number(undone)) statements"
+        return ", so \(statements) \(applied > 0 ? "since the last structure change" : "before it") \(undone == 1 ? "was" : "were") undone"
     }
 
     /// What a run did, in a sentence or two.
@@ -147,48 +176,74 @@ public struct MySQLScriptRestore: Sendable {
         return ".!?…".contains(last) ? text : text + "."
     }
 
-    /// `@@max_allowed_packet`, or nil when it can’t be read (the server then has the last word).
-    static func packetLimit(on connection: any RelationalConnection) async -> Int? {
-        guard let result = try? await connection.query("SELECT @@max_allowed_packet") else { return nil }
-        return (result.rows.first?.first ?? nil).flatMap { Int($0) }
+    /// `@@max_allowed_packet`, or nil when it can’t be read (the server then has the last word), and whether a lock wait that
+    /// times out ends the whole transaction (`@@innodb_rollback_on_timeout`).
+    static func limits(on connection: any RelationalConnection) async -> (packet: Int?, rollsBackOnTimeout: Bool) {
+        guard let row = try? await connection.query("SELECT @@max_allowed_packet, @@innodb_rollback_on_timeout").rows.first else { return (nil, false) }
+        let flag = (row.count > 1 ? row[1] : nil) ?? ""
+        return ((row.first ?? nil).flatMap { Int($0) }, flag == "1" || flag.uppercased() == "ON")
     }
 }
 
 /// The connection a restore runs on: it refuses, with a sentence, to send a statement bigger than the server takes in one
 /// packet (`max_allowed_packet`), which would make the server drop the connection; and in a script run in one
 /// transaction, it starts the transaction again after a statement MySQL committed it for (a structure change commits what
-/// came before it), so the statements after it still go together. Everything else goes to the connection it wraps.
+/// came before it), so the statements after it still go together, and says the transaction is over when an error means
+/// the server rolled it back (a deadlock), counting what that undid. Everything else goes to the connection it wraps.
 final class MySQLStatementSizeGuard: RelationalConnection {
     let base: any RelationalConnection
     /// The server’s `max_allowed_packet`; nil sends everything.
     let limit: Int?
     /// Starts the transaction again after a statement that ended it.
     let keepsTransaction: Bool
+    /// The server is Amazon Aurora or Amazon RDS for MySQL, whose packet limit changes in a parameter group.
+    let isAurora: Bool
+    let isAmazonRDS: Bool
     /// The statements that begin, commit and roll back a transaction, after which nothing starts again.
     let verbs: Set<String>
+    /// A lock wait that times out ends the whole transaction.
+    let rollsBackOnTimeout: Bool
     private let begin: String
+    private let transaction = LockedValue(Transaction())
+
+    /// The script’s transaction, as far as its statements tell.
+    private struct Transaction {
+        /// Statements that ran since it last began.
+        var statements = 0
+        /// The server rolled it back with an error.
+        var isOver = false
+    }
 
     init(base: any RelationalConnection, limit: Int?, keepsTransaction: Bool = false,
-         verbs: (begin: String, commit: String, rollback: String) = ("START TRANSACTION", "COMMIT", "ROLLBACK")) {
+         verbs: (begin: String, commit: String, rollback: String) = ("START TRANSACTION", "COMMIT", "ROLLBACK"), isAurora: Bool = false, isAmazonRDS: Bool = false,
+         rollsBackOnTimeout: Bool = false) {
         self.base = base
         self.limit = limit
         self.keepsTransaction = keepsTransaction
+        self.isAurora = isAurora
+        self.isAmazonRDS = isAmazonRDS
+        self.rollsBackOnTimeout = rollsBackOnTimeout
         self.verbs = Set([verbs.begin, verbs.commit, verbs.rollback, "BEGIN"].map { $0.uppercased() })
         begin = verbs.begin
     }
 
     var database: String { base.database }
 
+    /// Where the transaction stands: over, when an error means the server rolled it back, whatever the connection says (an
+    /// error’s packet doesn’t tell).
     var transactionStatus: RelationalTransactionStatus {
-        get async { await base.transactionStatus }
+        get async { transaction.value.isOver ? .idle : await base.transactionStatus }
     }
+
+    /// The statements that ran and were undone with the transaction the server rolled back.
+    var undone: Int { transaction.withLock { $0.isOver ? $0.statements : 0 } }
 
     func run(_ sql: String, parameters: [RelationalParameter], options: RelationalExecuteOptions) -> AsyncThrowingStream<RelationalEvent, any Error> {
         // The command byte counts too.
         if let limit, sql.utf8.count + 1 > limit {
             let message = "This statement is \(MySQLTransferSQL.size(sql.utf8.count)), more than the server takes in one (max_allowed_packet is "
-                + "\(MySQLTransferSQL.size(limit))), so it wasn’t sent. Raise max_allowed_packet on the server (on Amazon Aurora, in its parameter group), "
-                + "or split the statement."
+                + "\(MySQLTransferSQL.size(limit))), so it wasn’t sent. Split the statement, or let the server take bigger ones. "
+                + MySQLAdvice.raisePacketLimit(isAurora: isAurora, isAmazonRDS: isAmazonRDS)
             return AsyncThrowingStream { continuation in
                 continuation.yield(.message(RelationalMessage(severity: .error, code: "08S01", number: 1153, message: message)))
                 continuation.finish()
@@ -198,11 +253,27 @@ final class MySQLStatementSizeGuard: RelationalConnection {
         guard keepsTransaction, !verbs.contains(MySQLTransferSQL.trimmedStatement(sql).uppercased()) else { return events }
         let base = base
         let begin = begin
+        let transaction = transaction
+        let rollsBackOnTimeout = rollsBackOnTimeout
         let (stream, continuation) = AsyncThrowingStream<RelationalEvent, any Error>.makeStream()
         let task = Task {
             do {
-                for try await event in events { continuation.yield(event) }
-                if await base.transactionStatus == .idle { _ = try await base.execute(begin) }
+                var failed = false
+                for try await event in events {
+                    if case .message(let message) = event, message.isError {
+                        failed = true
+                        if MySQLTransferSQL.endsTransaction(message.number, rollsBackOnTimeout: rollsBackOnTimeout) { transaction.withLock { $0.isOver = true } }
+                    }
+                    continuation.yield(event)
+                }
+                if !transaction.value.isOver {
+                    if await base.transactionStatus == .idle {
+                        _ = try await base.execute(begin)
+                        transaction.withLock { $0.statements = 0 }
+                    } else if !failed {
+                        transaction.withLock { $0.statements += 1 }
+                    }
+                }
                 continuation.finish()
             } catch {
                 continuation.finish(throwing: error)

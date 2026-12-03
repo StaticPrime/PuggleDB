@@ -66,8 +66,8 @@ enum SQLServerCatalogTypes {
     /// `system_type_name` (its base type), `type_is_user_defined`, `type_is_assembly`, `type_schema`, `max_length`,
     /// `precision`, `scale` and, when present, `vector_dimensions` and `vector_base_type`. An alias type is described
     /// by its base type, which is what result sets and parameters carry; `userType` names the alias (or a CLR type),
-    /// schema-qualified. SQL Server 2025 keeps vector on varbinary’s system type, so a vector is known by its own type
-    /// name or its dimensions.
+    /// schema-qualified. A CLR type’s own name is as T-SQL reads it back, in brackets when it needs them. SQL Server 2025
+    /// keeps vector on varbinary’s system type, so a vector is known by its own type name or its dimensions.
     static func columnType(_ row: SQLServerCatalogRow) -> (type: RelationalColumnType, userType: String?) {
         let userName = row.optional("type_name") ?? ""
         let isAssembly = row.bool("type_is_assembly")
@@ -80,8 +80,9 @@ enum SQLServerCatalogTypes {
         let scale = row.int("scale")
         if isAssembly {
             // geometry, geography and hierarchyid are CLR types too; they’re named like built-in types.
-            let name = isUserDefined ? schema + "." + userName : userName
-            return (RelationalColumnType(name: name, category: isUserDefined ? .other : category(userName)), isUserDefined ? name : nil)
+            guard isUserDefined else { return (RelationalColumnType(name: userName, category: category(userName)), nil) }
+            let name = TSQLText.qualifiedName(RelationalObjectRef(database: "", schema: schema, name: userName))
+            return (RelationalColumnType(name: name, category: .other), schema + "." + userName)
         }
         let base = self.name(systemName, maxLength: maxLength, precision: precision, scale: scale, vectorDimensions: row.int("vector_dimensions"),
                              vectorBaseType: row.optional("vector_base_type"))

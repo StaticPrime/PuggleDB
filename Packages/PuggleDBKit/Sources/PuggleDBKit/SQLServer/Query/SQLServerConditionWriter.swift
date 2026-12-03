@@ -196,16 +196,7 @@ struct SQLServerConditionWriter {
 
     /// A LIKE pattern matching `text` exactly: `%`, `_` and `[` each in brackets.
     static func escapedForLike(_ text: String) -> String {
-        var result = ""
-        for character in text {
-            switch character {
-            case "%": result += "[%]"
-            case "_": result += "[_]"
-            case "[": result += "[[]"
-            default: result.append(character)
-            }
-        }
-        return result
+        ScalarText.rewriting(text) { $0 == "%" || $0 == "_" || $0 == "[" ? "[" + String($0) + "]" : nil }
     }
 
     /// The JSON path to a top-level key: `$.name`, or `$."first name"` with `"` and `\` escaped when the key isn’t a
@@ -214,7 +205,7 @@ struct SQLServerConditionWriter {
         let plain = !key.isEmpty && key.unicodeScalars.allSatisfy { $0 == "_" || ($0.isASCII && ($0.properties.isAlphabetic || ("0"..."9").contains($0))) }
             && !(key.unicodeScalars.first.map { ("0"..."9").contains($0) } ?? true)
         if plain { return "$." + key }
-        return "$.\"" + key.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        return "$.\"" + ScalarText.rewriting(key) { $0 == "\\" || $0 == "\"" ? "\\" + String($0) : nil } + "\""
     }
 
     /// SQL with its tokens one space apart and its comments left out, for comparing.

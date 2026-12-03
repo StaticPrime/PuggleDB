@@ -7,7 +7,7 @@ enum SQLServerQueryText {
 
     /// A name in brackets, with `]` doubled: `[Order Lines]`.
     static func bracketed(_ name: String) -> String {
-        "[" + name.replacingOccurrences(of: "]", with: "]]") + "]"
+        "[" + ScalarText.doubling("]", in: name) + "]"
     }
 
     /// A name as it is when T-SQL reads it bare (ASCII letters, digits and underscores, starting with a letter or an
@@ -35,12 +35,12 @@ enum SQLServerQueryText {
 
     /// A Unicode string literal: `N'it''s'`.
     static func unicodeLiteral(_ text: String) -> String {
-        "N'" + text.replacingOccurrences(of: "'", with: "''") + "'"
+        "N'" + ScalarText.doubling("'", in: text) + "'"
     }
 
     /// A string literal of the database’s code page: `'abc'`. Only for text that’s ASCII, which every code page holds.
     static func asciiLiteral(_ text: String) -> String {
-        "'" + text.replacingOccurrences(of: "'", with: "''") + "'"
+        "'" + ScalarText.doubling("'", in: text) + "'"
     }
 
     /// Whether every character is ASCII and printable or white space, so a non-Unicode literal keeps it whole.

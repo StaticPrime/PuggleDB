@@ -216,4 +216,64 @@ struct SQLServerScriptTextTests {
         #expect(SQLServerScriptTargetKind.login.target(database: nil, name: "pug") == .other(kind: "login", database: nil, schema: nil, name: "pug", parent: nil))
         #expect(SQLServerObjectScripts.isBuiltInSchema("DBO") && SQLServerObjectScripts.isBuiltInSchema("db_datareader") && !SQLServerObjectScripts.isBuiltInSchema("sales"))
     }
+
+    // MARK: Names in comments, templates and headers
+
+    @Test("Every line of a comment’s text is a comment, however its lines end: catches a name with a carriage return that ends its -- comment and runs its rest, GO lines included")
+    func comments() {
+        #expect(Text.comment("Table dbo.Orders") == "-- Table dbo.Orders" && Text.comment("a\nb") == "-- a\n-- b" && Text.comment("") == "-- ")
+        for lineBreak in ["\n", "\r", "\r\n", "\u{85}", "\u{2028}", "\u{2029}", "\u{B}", "\u{C}"] {
+            let comment = Text.comment("Table dbo.x" + lineBreak + "GO" + lineBreak + "DROP TABLE t")
+            #expect(Text.comment("x" + lineBreak + "GO") == "-- x\n-- GO")
+            #expect(TSQLSource(comment).tokens.allSatisfy { $0.kind == .comment }, "\(comment)")
+        }
+    }
+
+    @Test("A template parameter’s name and type hold no comma, > or line break: catches a column’s name that ends its parameter or starts a GO line")
+    func templateParameterMarks() {
+        for mark in [",", ">", "\n", "\r", "\r\n"] {
+            for text in ["x" + mark + "y", "x" + mark + SQLServerJoinedMarks.accent + "y", "x" + SQLServerJoinedMarks.sign + mark + "y"] {
+                for written in [SQLServerScriptLiterals.templateParameter(text, type: "int"), SQLServerScriptLiterals.templateParameter("a", type: "[dbo].[" + text + "]")] {
+                    let scalars = written.unicodeScalars
+                    #expect(scalars.filter { $0 == "," }.count == 2 && scalars.filter { $0 == ">" }.count == 1 && scalars.last == ">", "\(written)")
+                    #expect(!scalars.contains { $0 == "\n" || $0 == "\r" }, "\(written)")
+                }
+            }
+        }
+        #expect(SQLServerScriptLiterals.templateParameter("a,b>c", type: "x>y") == "<a b c, x y,>")
+    }
+
+    @Test("A module’s name is found where the server reads it, whatever joins its brackets, quotes or comments: catches a renamed module’s text rewritten at the wrong place")
+    func joinedHeaders() throws {
+        let (accent, sign) = (SQLServerJoinedMarks.accent, SQLServerJoinedMarks.sign)
+        for name in SQLServerJoinedMarks.texts(with: "]") {
+            let quoted = SQLServerJoinedMarks.written(name, open: "[", close: "]")
+            for schema in ["", "[dbo].", "dbo . "] {
+                let text = "/* " + accent + "*/ --" + accent + "\nCREATE VIEW " + schema + quoted + " AS SELECT 1 AS a"
+                let header = try #require(SQLServerScriptModuleHeader.parse(text))
+                #expect(SQLServerJoinedMarks.scalars(header.nameParts.last) == SQLServerJoinedMarks.scalars(name))
+                let altered = SQLServerScriptModuleHeader.rewrite(text, verb: .alter, name: SQLServerQualifiedName(schema: "dbo", name: "v"))
+                #expect(SQLServerJoinedMarks.scalars(altered) == SQLServerJoinedMarks.scalars("/* " + accent + "*/ --" + accent + "\nALTER VIEW [dbo].[v] AS SELECT 1 AS a"))
+            }
+        }
+        // A comment that ends where a joined mark hides its end, and a name in double quotes.
+        #expect(SQLServerScriptModuleHeader.parse("/* x" + sign + "*/CREATE VIEW dbo.v AS SELECT 1 AS a")?.nameParts == ["dbo", "v"])
+        let doubled = "CREATE VIEW \"a\"\"" + accent + "\" AS SELECT 1 AS a"
+        #expect(SQLServerJoinedMarks.scalars(SQLServerScriptModuleHeader.parse(doubled)?.nameParts.last) == SQLServerJoinedMarks.scalars("a\"" + accent))
+        let trigger = try #require(SQLServerScriptModuleHeader.parse("CREATE TRIGGER dbo.trg ON [a]]" + accent + "] AFTER INSERT AS SET NOCOUNT ON;"))
+        #expect(SQLServerJoinedMarks.scalars(trigger.targetParts?.last) == SQLServerJoinedMarks.scalars("a]" + accent))
+        // A name with letters that aren’t ASCII, accents as marks of their own included, is still one word.
+        #expect(SQLServerScriptModuleHeader.parse("CREATE VIEW dbo.cafe" + accent + "_données AS SELECT 1 AS a")?.nameParts.last == "cafe" + accent + "_données")
+    }
+
+    @Test("A parameter’s default is read whole whatever its quotes are joined to: catches a default cut at a quote, or the rest of the header taken for it")
+    func joinedDefaults() {
+        for value in SQLServerJoinedMarks.texts(with: "'") {
+            let literal = SQLServerJoinedMarks.written(value, open: "N'", close: "'")
+            let defaults = SQLServerDMLScripts.declaredDefaults("CREATE PROCEDURE dbo.p @a nvarchar(20) = " + literal + ", @b int = 2 AS SELECT 1")
+            #expect(SQLServerJoinedMarks.scalars(defaults["@a"]) == SQLServerJoinedMarks.scalars(literal) && defaults["@b"] == "2", "\(SQLServerJoinedMarks.scalars(value) ?? [])")
+        }
+        let names = SQLServerDMLScripts.declaredDefaults("CREATE PROCEDURE [a]]" + SQLServerJoinedMarks.accent + "] @a int = 1, @b [t]]" + SQLServerJoinedMarks.accent + "] = 2 AS SELECT 1")
+        #expect(names == ["@a": "1", "@b": "2"])
+    }
 }

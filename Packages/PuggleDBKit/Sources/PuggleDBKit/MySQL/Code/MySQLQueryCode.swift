@@ -111,7 +111,7 @@ struct MySQLQueryCodeInput {
     /// The input for a statement and its parameters on a profile, in `database` (the profile’s when empty).
     init(sql: String, parameters: [RelationalParameter], profile: MySQLProfile, database: String) {
         var text = sql.trimmingCharacters(in: .whitespacesAndNewlines)
-        while text.hasSuffix(";") { text = String(text.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) }
+        while text.unicodeScalars.last == ";" { text = String(text.unicodeScalars.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) }
         self.sql = text
         let count = MySQLQueryCodeSQL.placeholderCount(text)
         let given = parameters.map(\.value)

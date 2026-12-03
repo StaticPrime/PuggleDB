@@ -18,7 +18,7 @@ enum MySQLQueryCodeSQL {
         var index = 0
         func plain(_ range: NSRange) -> String {
             let text = source.text(range)
-            return escapingPercent ? text.replacingOccurrences(of: "%", with: "%%") : text
+            return escapingPercent ? MySQLQuoting.doubling("%", in: text) : text
         }
         for token in source.tokens where token.kind == .punctuation && source.text(of: token) == "?" {
             result += plain(NSRange(location: position, length: token.range.location - position))

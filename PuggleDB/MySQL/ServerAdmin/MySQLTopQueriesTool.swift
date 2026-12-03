@@ -23,9 +23,7 @@ final class MySQLTopQueriesModel: MySQLServerTool {
     var limit = 50 { didSet { if limit != oldValue { refresh() } } }
     var search = ""
     private(set) var digests: [MySQLStatementDigest] = []
-    private(set) var hasLoaded = false
-    private(set) var isLoading = false
-    private(set) var problem: String?
+    let reading = MySQLServerReading()
     var notice: (text: String, isError: Bool)?
     var selection: MySQLStatementDigest.ID?
 
@@ -51,26 +49,16 @@ final class MySQLTopQueriesModel: MySQLServerTool {
     /// The databases the picker offers.
     var databaseChoices: [String] { (connection.databases ?? []).filter { !$0.isSystem }.map(\.name) }
 
+    var hasLoaded: Bool { reading.hasFinished }
+    var isLoading: Bool { reading.isReading }
+    var problem: String? { reading.problem }
+
     func load() async {
         guard unavailableReason == nil else { return }
-        guard let session else {
-            problem = mySQLServerNotConnected
-            return
-        }
-        isLoading = true
-        defer {
-            isLoading = false
-            hasLoaded = true
-        }
-        do {
-            digests = try await MySQLTopQueries.digests(orderBy: order, limit: limit, database: database, includesAdministration: includesAdministration,
-                                                         session: session)
-            problem = nil
-        } catch {
-            if error is CancellationError { return }
-            if connection.noteFailure(error) { return }
-            problem = MySQLServerText.message(error)
-        }
+        guard let read = await reading.read(on: connection, { session in
+            try await MySQLTopQueries.digests(orderBy: order, limit: limit, database: database, includesAdministration: includesAdministration, session: session)
+        }) else { return }
+        digests = read
     }
 
     var shown: [MySQLStatementDigest] {
@@ -112,7 +100,15 @@ struct MySQLTopQueriesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            RelationalToolHeader(connection: MySQLServerConnectionDisplay(model.connection), tool: "Top Queries") { EmptyView() }
+            RelationalToolHeader(connection: MySQLServerConnectionDisplay(model.connection), tool: "Top Queries") {
+                // In the header, where a narrow window keeps them.
+                if model.unavailableReason == nil {
+                    BarButton(symbol: "arrow.clockwise", help: "Read the statistics again") { model.refresh() }
+                    BarDivider()
+                    BarButton(title: "Reset…", symbol: "arrow.counterclockwise", help: model.resetRefusal ?? "Clear every statement’s counts, for everyone",
+                              isDisabled: model.resetRefusal != nil) { model.reset() }
+                }
+            }
             Divider()
             if let reason = model.unavailableReason {
                 MySQLServerUnavailableView(symbol: "chart.bar.xaxis", title: "Top Queries Aren’t Available", reason: reason)
@@ -130,14 +126,14 @@ struct MySQLTopQueriesView: View {
             Picker("By", selection: $model.order) {
                 ForEach(MySQLDigestOrder.allCases, id: \.self) { order in Text(order.displayName).tag(order) }
             }
-            .frame(width: 190)
+            .frame(minWidth: 90, maxWidth: 190)
             .help("What the list is ordered by")
             Picker("In", selection: $model.database) {
                 Text("Every database").tag(String?.none)
                 Divider()
                 ForEach(model.databaseChoices, id: \.self) { name in Text(name).tag(String?.some(name)) }
             }
-            .frame(width: 190)
+            .frame(minWidth: 90, maxWidth: 190)
             .help("The database the statements ran in")
             Picker("Show", selection: $model.limit) {
                 ForEach(MySQLTopQueriesModel.limits, id: \.self) { limit in Text("Top \(limit)").tag(limit) }
@@ -147,11 +143,7 @@ struct MySQLTopQueriesView: View {
             Toggle("Administration", isOn: $model.includesAdministration).fixedSize()
                 .help("Include SHOW statements and queries of the system databases")
             RelationalSearchField(text: $model.search, placeholder: "Search statements", width: 140)
-            Spacer()
-            BarButton(symbol: "arrow.clockwise", help: "Read the statistics again") { model.refresh() }
-            BarDivider()
-            BarButton(title: "Reset…", symbol: "arrow.counterclockwise", help: model.resetRefusal ?? "Clear every statement’s counts, for everyone",
-                      isDisabled: model.resetRefusal != nil) { model.reset() }
+            Spacer(minLength: 0)
         }
         Divider()
         if let notice = model.notice {
@@ -159,14 +151,13 @@ struct MySQLTopQueriesView: View {
             Divider()
         }
         if let problem = model.problem, !model.digests.isEmpty {
-            NoticeBar(text: problem) { model.refresh() }
+            MySQLServerRetryBar(text: problem) { model.refresh() }
             Divider()
         }
-        VSplitView {
+        MySQLServerDetailSplit(placeholder: model.selected == nil ? ("Select a Statement", "An example of it and its numbers show here.") : nil, detailHeight: 200) {
             table
-                .frame(minHeight: 200, idealHeight: 380)
+        } detail: {
             MySQLDigestDetailView(model: model)
-                .frame(minHeight: 140, idealHeight: 200)
         }
         Divider()
         RelationalStatusBar {
@@ -187,25 +178,25 @@ struct MySQLTopQueriesView: View {
                     .font(.code(11)).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(digest.isOverflow ? Theme.textTertiary : Theme.textPrimary).help(digest.text ?? "")
             }
-            .width(min: 160, ideal: 340)
+            .width(min: 110, ideal: 120)
             TableColumn("Database") { digest in Text(digest.database ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
-                .width(min: 50, ideal: 80)
+                .width(min: 45, ideal: 52, max: 120)
             TableColumn("Runs") { digest in Text(digest.count.formatted()).monospacedDigit() }
-                .width(min: 40, ideal: 60)
+                .width(min: 40, ideal: 42, max: 75)
             TableColumn("Total") { digest in Text(MySQLServerText.duration(seconds: digest.totalLatency)).monospacedDigit() }
-                .width(min: 50, ideal: 70)
+                .width(min: 45, ideal: 48, max: 75)
             TableColumn("Average") { digest in Text(MySQLServerText.duration(seconds: digest.averageLatency)).monospacedDigit() }
-                .width(min: 50, ideal: 70)
+                .width(min: 45, ideal: 50, max: 75)
             TableColumn("Longest") { digest in Text(MySQLServerText.duration(seconds: digest.maximumLatency)).monospacedDigit() }
-                .width(min: 50, ideal: 70)
+                .width(min: 45, ideal: 50, max: 75)
             TableColumn("95th") { digest in
                 Text(digest.p95Latency.map { MySQLServerText.duration(seconds: $0) } ?? "").monospacedDigit().foregroundStyle(Theme.textSecondary)
             }
-            .width(min: 45, ideal: 60)
+            .width(min: 40, ideal: 44, max: 70)
             TableColumn("Rows Examined") { digest in
                 Text(MySQLServerText.number(digest.averageRowsExamined)).monospacedDigit().help("On average; \(digest.rowsExamined.formatted()) in all")
             }
-            .width(min: 60, ideal: 90)
+            .width(min: 50, ideal: 54, max: 105)
             TableColumn("Flags") { digest in
                 HStack(spacing: 3) {
                     if digest.usesNoIndex { RelationalBadge(text: "No index", color: Theme.warning) }
@@ -213,9 +204,9 @@ struct MySQLTopQueriesView: View {
                     if digest.errors > 0 { RelationalBadge(text: "Errors", color: Theme.danger) }
                 }
             }
-            .width(min: 60, ideal: 150)
+            .width(min: 50, ideal: 60, max: 180)
             TableColumn("Last Run") { digest in Text(MySQLServerText.when(digest.lastSeen)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
-                .width(min: 60, ideal: 110)
+                .width(min: 55, ideal: 56, max: 130)
         }
         .font(.db(12))
         .contextMenu(forSelectionType: MySQLStatementDigest.ID.self) { ids in
@@ -226,7 +217,7 @@ struct MySQLTopQueriesView: View {
             }
         }
         .overlay {
-            MySQLServerLoadOverlay(isLoading: !model.hasLoaded, isEmpty: model.shown.isEmpty, problem: model.problem, emptySymbol: "chart.bar.xaxis",
+            MySQLServerLoadOverlay(isLoading: model.reading.isPending, isEmpty: model.shown.isEmpty, problem: model.problem, emptySymbol: "chart.bar.xaxis",
                                    emptyTitle: "No Statements", emptyMessage: "No statement has run since the statistics started, or none matches the search.")
         }
     }
@@ -273,9 +264,6 @@ private struct MySQLDigestDetailView: View {
                     .frame(width: 280)
                 }
                 .padding(12)
-            } else {
-                Text("Select a statement to see its numbers.").font(.db(12)).foregroundStyle(Theme.textTertiary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .background(Theme.canvas)

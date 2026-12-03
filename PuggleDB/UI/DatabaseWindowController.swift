@@ -123,9 +123,13 @@ class DatabaseWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: Window
 
+    /// The commands the menu bar hides while this window is in front, beyond those its kind has no use for: none here; a
+    /// MySQL window hides Amazon Aurora's while none of its connections is Aurora.
+    var hiddenMenuCommands: Set<Selector> { [] }
+
     func windowDidBecomeMain(_ notification: Notification) {
         app.windowCameForward(self)
-        MenuBuilder.follow(kind)
+        MenuBuilder.follow(kind, hiding: hiddenMenuCommands)
     }
 
     func windowWillClose(_ notification: Notification) {

@@ -28,15 +28,26 @@ enum MySQLDDLStatements {
         return "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = " + Text.literal(message)
     }
 
+    /// The statements, unless MySQL can’t keep one of the new names in them: then a refusal.
+    static func naming(_ names: String..., statements: () -> [String]) -> [String] {
+        naming(names, statements: statements)
+    }
+
+    /// The statements, unless MySQL can’t keep one of the new names in them: then a refusal.
+    static func naming(_ names: [String], statements: () -> [String]) -> [String] {
+        names.lazy.compactMap(MySQLQuoting.nameProblem).first.map { [refusal($0)] } ?? statements()
+    }
+
     // MARK: Columns
 
     /// A column as CREATE TABLE, ADD COLUMN and MODIFY write it:
     /// `` `name` type [COLLATE c] [NOT NULL|NULL] [DEFAULT …] [ON UPDATE …] [INVISIBLE] [AUTO_INCREMENT] [COMMENT '…'] ``,
     /// or `` `name` type [COLLATE c] GENERATED ALWAYS AS (expression) VIRTUAL|STORED [NOT NULL|NULL] [INVISIBLE]
-    /// [COMMENT '…'] ``. The type may carry `SRID n`; the default may end with `ON UPDATE …` (or be only that).
+    /// [COMMENT '…'] ``. The type may carry `SRID n`; the default may end with `ON UPDATE …` (or be only that). The name is
+    /// written as it is (forms trim what’s typed): one that begins with a space is another column’s without it.
     static func columnDefinition(_ column: RelationalColumnDraft, isInvisible: Bool = false, server: MySQLServerInfo?) -> String {
         let noBackslashEscapes = Text.noBackslashEscapes(server)
-        var parts = [Text.quote(column.name.trimmingCharacters(in: .whitespaces)), column.type.trimmingCharacters(in: .whitespaces)]
+        var parts = [Text.quote(column.name), column.type.trimmingCharacters(in: .whitespaces)]
         if let collation = column.collation?.trimmingCharacters(in: .whitespaces), !collation.isEmpty { parts.append("COLLATE " + collation) }
         if let expression = column.computedExpression?.trimmingCharacters(in: .whitespacesAndNewlines), !expression.isEmpty {
             parts.append("GENERATED ALWAYS AS " + Text.parenthesized(expression) + (column.isPersisted ? " STORED" : " VIRTUAL"))
@@ -69,35 +80,26 @@ enum MySQLDDLStatements {
     /// A default split into its value and what `ON UPDATE` sets ("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP" →
     /// ("CURRENT_TIMESTAMP", "CURRENT_TIMESTAMP")); quotes are skipped, so a literal holding the words stays whole.
     static func splitOnUpdate(_ expression: String) -> (value: String, onUpdate: String?) {
-        let characters = Array(expression)
-        var index = 0
-        var quote: Character?
+        let scalars = expression.unicodeScalars
+        var index = scalars.startIndex
         var depth = 0
-        while index < characters.count {
-            let character = characters[index]
-            if let open = quote {
-                if character == "\\" && open != "`" {
-                    index += 2
-                    continue
-                }
-                if character == open { quote = nil }
-                index += 1
+        var startsWord = true
+        while index < scalars.endIndex {
+            let scalar = scalars[index]
+            if scalar == "'" || scalar == "\"" || scalar == "`" {
+                index = MySQLCreateStatement.skipQuoted(expression, from: index)
+                startsWord = false
                 continue
             }
-            switch character {
-            case "'", "\"", "`": quote = character
-            case "(": depth += 1
-            case ")": depth -= 1
-            default:
-                if depth == 0, index == 0 || characters[index - 1].isWhitespace {
-                    let rest = String(characters[index...])
-                    if rest.uppercased().hasPrefix("ON UPDATE ") {
-                        let value = String(characters[..<index]).trimmingCharacters(in: .whitespaces)
-                        return (value, String(rest.dropFirst("ON UPDATE ".count)).trimmingCharacters(in: .whitespaces))
-                    }
+            if scalar == "(" { depth += 1 } else if scalar == ")" { depth -= 1 }
+            if depth == 0, startsWord {
+                let rest = String(scalars[index...])
+                if rest.uppercased().hasPrefix("ON UPDATE ") {
+                    return (String(scalars[..<index]).trimmingCharacters(in: .whitespaces), String(rest.dropFirst("ON UPDATE ".count)).trimmingCharacters(in: .whitespaces))
                 }
             }
-            index += 1
+            startsWord = scalar == " " || ("\t"..."\r").contains(scalar)
+            index = scalars.index(after: index)
         }
         return (expression, nil)
     }
@@ -109,14 +111,14 @@ enum MySQLDDLStatements {
         if MySQLCatalogColumns.isNumber(value) { return true }
         let upper = value.uppercased()
         if upper == "TRUE" || upper == "FALSE" { return true }
-        if upper.hasPrefix("0X"), value.count > 2, value.dropFirst(2).allSatisfy(\.isHexDigit) { return true }
+        if upper.hasPrefix("0X"), value.count > 2, value.dropFirst(2).unicodeScalars.allSatisfy(\.properties.isASCIIHexDigit) { return true }
         if upper.hasPrefix("0B"), value.count > 2, value.dropFirst(2).allSatisfy({ $0 == "0" || $0 == "1" }) { return true }
-        var body = Substring(value)
-        if body.hasPrefix("_") { body = body.drop { $0 != "'" && $0 != "\"" } }
-        if let first = body.first, "nNbBxX".contains(first), body.dropFirst().first == "'" { body = body.dropFirst() }
-        guard let open = body.first, open == "'" || open == "\"", body.count >= 2, body.last == open else { return false }
-        let end = MySQLCreateStatement.skipQuoted(String(body), from: String(body).startIndex)
-        return end == String(body).endIndex
+        var body = value.unicodeScalars[...]
+        if body.first == "_" { body = body.drop { $0 != "'" && $0 != "\"" } }
+        if let first = body.first, "nNbBxX".unicodeScalars.contains(first), body.dropFirst().first == "'" { body = body.dropFirst() }
+        guard let open = body.first, open == "'" || open == "\"" else { return false }
+        let literal = String(body)
+        return MySQLCreateStatement.quotedEnd(literal, from: literal.startIndex) == literal.endIndex
     }
 
     /// A column as a draft that writes it back as it is (for MODIFY and moves).
@@ -135,7 +137,7 @@ enum MySQLDDLStatements {
     static func createTable(_ object: RelationalObjectRef, columns: [RelationalColumnDraft], comment: String, server: MySQLServerInfo?) -> [String] {
         var lines = columns.map { columnDefinition($0, server: server) }
         if let identity = columns.first(where: { $0.identity != nil && ($0.computedExpression?.isEmpty ?? true) }) {
-            lines.append("PRIMARY KEY (" + Text.quote(identity.name.trimmingCharacters(in: .whitespaces)) + ")")
+            lines.append("PRIMARY KEY (" + Text.quote(identity.name) + ")")
         }
         var statement = "CREATE TABLE \(Text.qualified(object)) (\n  " + lines.joined(separator: ",\n  ") + "\n)"
         let trimmed = comment.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -148,7 +150,7 @@ enum MySQLDDLStatements {
     static func addColumn(_ column: RelationalColumnDraft, to object: RelationalObjectRef, server: MySQLServerInfo?) -> [String] {
         var statement = "ALTER TABLE \(Text.qualified(object)) ADD COLUMN " + columnDefinition(column, server: server)
         if column.identity != nil, column.computedExpression?.isEmpty ?? true {
-            let name = Text.quote(column.name.trimmingCharacters(in: .whitespaces))
+            let name = Text.quote(column.name)
             statement += ", ADD UNIQUE KEY \(name) (\(name))"
         }
         return [statement]
@@ -178,12 +180,13 @@ enum MySQLDDLStatements {
 
     /// Whether an expression key is a column prefix as MySQL writes one: `` `body`(100) `` or `body(100)`.
     static func isPrefixPart(_ text: String) -> Bool {
-        guard text.hasSuffix(")"), let open = text.lastIndex(of: "("), text.index(after: open) < text.index(before: text.endIndex) else { return false }
-        let number = text[text.index(after: open)..<text.index(before: text.endIndex)]
-        guard number.allSatisfy(\.isNumber) else { return false }
-        let name = text[..<open]
-        if name.hasPrefix("`") { return name.count >= 2 && name.hasSuffix("`") && MySQLCreateStatement.skipQuoted(String(name), from: String(name).startIndex) == String(name).endIndex }
-        return !name.isEmpty && name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "$" }
+        let scalars = text.unicodeScalars
+        guard scalars.last == ")", let open = scalars.lastIndex(of: "(") else { return false }
+        let number = scalars[scalars.index(after: open)...].dropLast()
+        guard !number.isEmpty, number.allSatisfy({ ("0"..."9").contains($0) }) else { return false }
+        let name = String(scalars[..<open])
+        if name.unicodeScalars.first == "`" { return MySQLCreateStatement.quotedEnd(name, from: name.startIndex) == name.endIndex }
+        return !name.isEmpty && name.unicodeScalars.allSatisfy { $0 == "_" || $0 == "$" || $0.properties.isAlphabetic || $0.properties.numericType != nil }
     }
 
     /// The words an index’s kind starts with: "UNIQUE ", "FULLTEXT ", "SPATIAL " or none.
@@ -217,6 +220,7 @@ enum MySQLDDLStatements {
 
     /// Why MySQL can’t make an index as drafted, in a sentence; nil when it can.
     static func indexProblem(_ index: RelationalIndexDraft) -> String? {
+        if let problem = MySQLQuoting.nameProblem(index.name) { return problem }
         if let predicate = index.predicate, !predicate.trimmingCharacters(in: .whitespaces).isEmpty {
             return "MySQL indexes can’t have a WHERE condition, so the index “\(index.name)” wasn’t made."
         }
@@ -254,6 +258,7 @@ enum MySQLDDLStatements {
 
     /// Why MySQL can’t add a constraint as drafted, in a sentence; nil when it can.
     static func constraintProblem(_ constraint: RelationalConstraintDraft) -> String? {
+        if let problem = MySQLQuoting.nameProblem(constraint.name) { return problem }
         switch constraint.kind {
         case .exclusion: return "MySQL has no exclusion constraints."
         case .notNull: return "Make the column NOT NULL by changing the column itself."
@@ -267,10 +272,15 @@ enum MySQLDDLStatements {
         return nil
     }
 
+    /// The name a constraint was given, as it is; empty for none, when MySQL makes one up.
+    static func givenName(_ constraint: RelationalConstraintDraft) -> String {
+        constraint.name.allSatisfy(\.isWhitespace) ? "" : constraint.name
+    }
+
     /// A constraint as an ALTER TABLE clause writes it (`ADD CONSTRAINT `fk` FOREIGN KEY …`, `ADD PRIMARY KEY …`,
     /// `ALTER COLUMN … SET DEFAULT …` for a default).
     static func constraintClause(_ constraint: RelationalConstraintDraft, table: RelationalObjectRef) -> String {
-        let name = constraint.name.trimmingCharacters(in: .whitespaces)
+        let name = givenName(constraint)
         let named = name.isEmpty ? "" : "CONSTRAINT \(Text.quote(name)) "
         let columns = constraint.columns.map(Text.quote).joined(separator: ", ")
         switch constraint.kind {
@@ -403,7 +413,7 @@ enum MySQLDDLStatements {
     static func rename(_ object: RelationalObjectRef, kind: RelationalObjectKind, to name: String) -> [String] {
         guard kind == .table || kind == .view || kind == .partitionedTable else { return [refusal("MySQL can’t rename a \(kind.displayName.lowercased()).")] }
         let target = RelationalObjectRef(database: object.database, schema: "", name: name)
-        return ["RENAME TABLE \(Text.qualified(object)) TO \(Text.qualified(target))"]
+        return naming(name) { ["RENAME TABLE \(Text.qualified(object)) TO \(Text.qualified(target))"] }
     }
 
     /// TRUNCATE TABLE for each (it takes no options in MySQL).
@@ -449,6 +459,6 @@ enum MySQLDDLStatements {
             default: break
             }
         }
-        return [statement]
+        return naming(name) { [statement] }
     }
 }

@@ -406,7 +406,7 @@ enum PGDumpFacts {
 
     /// Names as a text array's literal for a `$1::text[]` parameter: `{"public","sales"}`.
     static func arrayText(_ names: [String]) -> String {
-        "{" + names.map { "\"" + $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }.joined(separator: ",") + "}"
+        "{" + names.map(PGArrayText.quoted).joined(separator: ",") + "}"
     }
 
     static let extensionMembersSQL = """

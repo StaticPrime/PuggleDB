@@ -232,15 +232,31 @@ enum PGVocabulary {
     /// The names of `functions` and `functionKeywords`: a word before `(` that's one of these is colored as a function.
     static let functionNames: Set<String> = Set(functions.map(\.name)).union(functionKeywords)
 
-    /// Functions that change data or the server's state when a SELECT calls them: sequences, settings, sessions,
-    /// large objects, statistics, replication and the write-ahead log.
+    /// PostgreSQL's functions that change data or the server's state when a SELECT calls them, many of them in a read-only
+    /// transaction too: sequences, settings, sessions, notifications, large objects, indexes, statistics, backups,
+    /// replication and the write-ahead log (under their older names as well).
     static let changingFunctions: Set<String> = [
-        "nextval", "setval", "set_config", "pg_terminate_backend", "pg_cancel_backend", "pg_reload_conf", "pg_rotate_logfile",
-        "pg_switch_wal", "pg_create_restore_point", "pg_promote", "pg_stat_reset", "pg_stat_reset_shared",
-        "pg_stat_reset_single_table_counters", "pg_stat_statements_reset", "pg_drop_replication_slot", "pg_create_physical_replication_slot",
-        "pg_create_logical_replication_slot", "pg_replication_origin_create", "pg_replication_origin_drop",
-        "pg_import_system_collations", "pg_logical_emit_message", "lo_unlink", "lo_import", "lo_export", "lo_create", "lo_put",
-        "lo_from_bytea", "dblink_exec",
+        "nextval", "setval", "set_config", "pg_terminate_backend", "pg_cancel_backend", "pg_reload_conf", "pg_rotate_logfile", "pg_notify",
+        "pg_switch_wal", "pg_switch_xlog", "pg_create_restore_point", "pg_promote", "pg_logical_emit_message", "pg_log_standby_snapshot",
+        "pg_wal_replay_pause", "pg_wal_replay_resume", "pg_xlog_replay_pause", "pg_xlog_replay_resume", "pg_backup_start", "pg_backup_stop",
+        "pg_start_backup", "pg_stop_backup", "pg_stat_reset", "pg_stat_reset_shared", "pg_stat_reset_single_table_counters",
+        "pg_stat_reset_single_function_counters", "pg_stat_reset_slru", "pg_stat_reset_replication_slot", "pg_stat_reset_subscription_stats",
+        "pg_stat_reset_backend_stats", "pg_restore_relation_stats", "pg_clear_relation_stats", "pg_restore_attribute_stats",
+        "pg_clear_attribute_stats", "pg_drop_replication_slot", "pg_create_physical_replication_slot", "pg_create_logical_replication_slot",
+        "pg_copy_physical_replication_slot", "pg_copy_logical_replication_slot", "pg_replication_slot_advance", "pg_sync_replication_slots",
+        "pg_logical_slot_get_changes", "pg_logical_slot_get_binary_changes", "pg_replication_origin_create", "pg_replication_origin_drop",
+        "pg_replication_origin_advance", "pg_replication_origin_session_setup", "pg_replication_origin_session_reset",
+        "pg_replication_origin_xact_setup", "pg_replication_origin_xact_reset", "pg_import_system_collations", "gin_clean_pending_list",
+        "brin_summarize_new_values", "brin_summarize_range", "brin_desummarize_range", "lo_unlink", "lo_import", "lo_export", "lo_create",
+        "lo_creat", "lo_put", "lo_from_bytea", "lo_truncate", "lo_truncate64", "lowrite",
+    ]
+
+    /// Functions of PostgreSQL's own extensions that do, in whatever schema they were made: what another server runs for
+    /// this one (which its read-only transaction doesn't reach), files, statistics, caches and repairs.
+    static let changingExtensionFunctions: Set<String> = [
+        "dblink", "dblink_exec", "dblink_send_query", "pg_stat_statements_reset", "pg_file_write", "pg_file_sync", "pg_file_rename", "pg_file_unlink",
+        "pg_truncate_visibility_map", "heap_force_kill", "heap_force_freeze", "pg_buffercache_evict", "pg_buffercache_evict_relation",
+        "pg_buffercache_evict_all",
     ]
 
     /// Built-in types, as completions offer them after `::` and in CAST.

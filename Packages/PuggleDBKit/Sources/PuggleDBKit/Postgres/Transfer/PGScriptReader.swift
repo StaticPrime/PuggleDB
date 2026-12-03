@@ -188,7 +188,8 @@ struct PGScriptReader {
     /// The statement as an item: a copy's data, when it has some, follows it.
     private mutating func finish(_ statement: Statement) throws -> PGScriptItem? {
         var text = String(decoding: statement.bytes, as: UTF8.self)
-        while text.last?.isWhitespace == true { text.removeLast() }
+        // Scalar by scalar: a mark after a space is a letter to the server.
+        while text.unicodeScalars.last?.properties.isWhitespace == true { text.unicodeScalars.removeLast() }
         guard !text.isEmpty else { return try next() }
         if statement.copyFromStdin {
             try startCopyData()
@@ -373,7 +374,8 @@ struct PGScriptReader {
         }
         let meaningful = String(decoding: rest, as: UTF8.self).trimmingCharacters(in: .whitespaces)
         if !meaningful.isEmpty, !meaningful.hasPrefix("--") {
-            pending = rest
+            // With its line break, so a comment at its end doesn't take in the line after the data.
+            pending = rest + [UInt8(ascii: "\n")]
             pendingIndex = 0
             pendingLine = restLine
         }

@@ -179,7 +179,7 @@ private struct ResultsSettings: View {
             }
             Section("Safety") {
                 Toggle("Ask before deleting documents, rows and keys", isOn: $settings.confirmsDeletes)
-                Text("Production connections to Redis, SQL Server and Amazon Aurora MySQL always ask, and development ones never do.")
+                Text("Production connections to Redis, SQL Server and MySQL always ask, and development ones never do.")
                     .font(.db(11.5)).foregroundStyle(.secondary)
             }
             SQLServerResultsSettings(settings: settings)

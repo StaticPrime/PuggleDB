@@ -65,12 +65,17 @@ final class PGNetworkStream: PGByteStream {
     /// "db.example.com:5432", for errors.
     let place: String
     private let connection: NWConnection
+    private let sends: ConnectionSends
 
     private init(connection: NWConnection, place: String, tlsVersion: String?, serverCertificate: [UInt8]?) {
         self.connection = connection
         self.place = place
         self.tlsVersion = tlsVersion
         self.serverCertificate = serverCertificate
+        let sends = ConnectionSends { NetworkTransport.describeTransferFailure($0, place: place, subject: place) }
+        self.sends = sends
+        connection.stateUpdateHandler = { sends.connectionChanged($0) }
+        sends.connectionChanged(connection.state)
     }
 
     deinit {
@@ -89,6 +94,7 @@ final class PGNetworkStream: PGByteStream {
         }
         let queue = DispatchQueue(label: "PuggleDB.postgres")
         let trustFailure = TrustFailure()
+        let certificateChecked = LockedValue(false)
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.enableKeepalive = true
@@ -102,7 +108,8 @@ final class PGNetworkStream: PGByteStream {
         let parameters: NWParameters
         if let tls = options.tls {
             let tlsOptions = NetworkTransport.makeTLSOptions(
-                tls.options, host: host, queue: queue, trustFailure: trustFailure, applicationProtocols: ["postgresql"], wording: .postgreSQL
+                tls.options, host: host, queue: queue, trustFailure: trustFailure, checked: certificateChecked, applicationProtocols: ["postgresql"],
+                wording: .postgreSQL
             )
             if tls.isDirect {
                 parameters = NWParameters(tls: tlsOptions, tcp: tcp)
@@ -155,7 +162,8 @@ final class PGNetworkStream: PGByteStream {
             case .cancelled:
                 throw CancellationError()
             case .timedOut(let limit):
-                throw NetworkTransport.describeOpenFailure(timeout: limit, place: place, trustFailure: trustFailure, proxy: options.proxy)
+                throw await NetworkTransport.describeOpenFailure(timeout: limit, place: place, target: HostAddress(host: host, port: port), trustFailure: trustFailure,
+                                                                proxy: options.proxy)
             case .network(.posix(.EADDRINUSE)) where options.localForward != nil:
                 throw LocalPortInUse()
             case .network(let failure):
@@ -165,6 +173,10 @@ final class PGNetworkStream: PGByteStream {
                 }
                 throw described
             }
+        }
+        if let refusal = NetworkTransport.uncheckedCertificateRefusal(options.tls?.options, wasChecked: certificateChecked.value, place: place) {
+            connection.forceCancel()
+            throw refusal
         }
         var version: String?
         var certificate: [UInt8]?
@@ -185,16 +197,7 @@ final class PGNetworkStream: PGByteStream {
     }
 
     func send(_ bytes: [UInt8]) async throws {
-        let place = place
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            connection.send(content: Data(bytes), completion: .contentProcessed { error in
-                if let error {
-                    continuation.resume(throwing: NetworkTransport.describeTransferFailure(error, place: place, subject: place))
-                } else {
-                    continuation.resume()
-                }
-            })
-        }
+        try await sends.send(Data(bytes), on: connection)
     }
 
     func receive() async throws -> [UInt8] {

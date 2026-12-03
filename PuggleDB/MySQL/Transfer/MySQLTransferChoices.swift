@@ -10,7 +10,7 @@ extension RelationalTransferChoices {
         columnTypes: ["int", "bigint", "smallint", "tinyint(1)", "decimal(18,2)", "double", "date", "datetime(6)", "timestamp(6)", "time", "char(36)",
                       "varchar(255)", "text", "json", "blob"],
         serverVersions: [], defaultSchema: "", serverDatabase: "", generateScriptsSource: MySQLGenerateScriptsSource(),
-        importSupport: MySQLImportSupport(), scriptFileRunner: MySQLScriptFileRunner(),
+        importSupport: MySQLTableImportSupport(), scriptFileRunner: MySQLScriptFileRunner(),
         transactionNote: "MySQL commits each structure change (CREATE, ALTER, DROP) as it runs, with what came before it, so only rows changed after the last one are taken back. The transaction starts again after each.",
         copyNote: "Each table is made from its own definition (SHOW CREATE TABLE), with its keys, AUTO_INCREMENT and indexes; foreign keys are added after every table’s rows, between the tables pasted. A view is pasted as a table of its rows, and triggers aren’t copied.",
         identityName: "AUTO_INCREMENT",

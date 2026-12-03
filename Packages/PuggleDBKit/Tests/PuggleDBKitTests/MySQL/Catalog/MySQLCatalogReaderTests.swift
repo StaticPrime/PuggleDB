@@ -78,8 +78,28 @@ struct MySQLCatalogReaderTests {
             .init("SHOW CREATE TABLE", Fake.showCreateTable("orders", createOrders)),
             .init("INNODB_TABLES", Fake.table([["row_versions": "3"]])),
             .init("innodb_index_stats", Fake.table([["index_name": "PRIMARY", "bytes": "16384"], ["index_name": "idx_name", "bytes": "32768"]])),
-            .init("table_io_waits_summary_by_index_usage", Fake.table([["index_name": "PRIMARY", "reads": "7"]])),
+            .init("table_io_waits_summary_by_index_usage", Fake.table([["index_name": "PRIMARY", "read_count": "7"]])),
         ]
+    }
+
+    // MARK: Queries
+
+    @Test("No catalog query gives a column a reserved word for its name: catches a query the server refuses, quietly where PuggleDB can do without it (index reads)")
+    func aliases() {
+        let ref = Self.orders
+        let queries = [
+            MySQLCatalogSQL.databases(server: nil), MySQLCatalogSQL.objects(in: "shop"), MySQLCatalogSQL.table(ref), MySQLCatalogSQL.columns(in: "shop"),
+            MySQLCatalogSQL.indexes(ref, server: nil), MySQLCatalogSQL.foreignKeys(in: "shop"), MySQLCatalogSQL.referencingKeys(ref), MySQLCatalogSQL.checks(ref),
+            MySQLCatalogSQL.triggers(in: "shop"), MySQLCatalogSQL.partitions(ref), MySQLCatalogSQL.view(ref), MySQLCatalogSQL.rowVersions(ref),
+            MySQLCatalogSQL.indexSizes(ref), MySQLCatalogSQL.indexReads(ref), MySQLCatalogSQL.routines(in: "shop"), MySQLCatalogSQL.parameters(in: "shop"),
+            MySQLCatalogSQL.events(in: "shop"), MySQLCatalogSQL.viewTableUsage(in: "shop"), MySQLCatalogSQL.viewRoutineUsage(in: "shop"),
+            MySQLCatalogSQL.exactCount(ref), MySQLCatalogSQL.accounts,
+        ]
+        for query in queries {
+            let words = query.split { $0.isWhitespace || $0 == "," || $0 == ")" }.map { $0.lowercased() }
+            let reserved = zip(words, words.dropFirst()).filter { $0.0 == "as" && MySQLVocabulary.reservedKeywords.contains($0.1) }.map(\.1)
+            #expect(reserved.isEmpty, "\(reserved.joined(separator: ", ")) in \(query)")
+        }
     }
 
     // MARK: Objects

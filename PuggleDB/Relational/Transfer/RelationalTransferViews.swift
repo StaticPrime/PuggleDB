@@ -27,7 +27,7 @@ struct RelationalTransferChoices {
     var serverDatabase: String
     /// What the kind's own scripting lists for Generate Scripts beyond the catalog; nil to list the catalog's objects.
     var generateScriptsSource: (any RelationalGenerateScriptsSource)?
-    /// What the kind adds to Import: how its bulk load sends rows, and what an import did; nil for nothing.
+    /// What the kind adds to Import: how its bulk load sends rows on a connection; nil for nothing.
     var importSupport: (any RelationalImportSupport)?
     /// The kind's own way of running Run SQL File…'s scripts; nil for the shared runner's batches.
     var scriptFileRunner: (any RelationalScriptFileRunning)?
@@ -73,16 +73,12 @@ protocol RelationalGenerateScriptsSource {
     func orderNotes(for targets: [RelationalDefinitionTarget], session: any RelationalSession) async throws -> [String]
 }
 
-/// What a kind adds to the Import sheet: a sentence about how its bulk load would send the rows on a connection, and a
-/// watch over each import, so its report can say how the rows went in. MySQL's is `MySQLImportSupport` (LOAD DATA LOCAL
-/// INFILE or INSERT statements, and what the server noted).
+/// What a kind adds to the Import sheet: a sentence about how its bulk load would send the rows on a connection. MySQL's is
+/// `MySQLTableImportSupport` (LOAD DATA LOCAL INFILE or INSERT statements); how the rows went in, the Kit's import says in
+/// its report's notes.
 protocol RelationalImportSupport: Sendable {
     /// A sentence about how a bulk load sends the rows on `connection`, read from the server; nil for nothing to say.
     func bulkLoadNote(on connection: RelationalOpenConnection) async -> String?
-
-    /// Runs an import (`run`, the shared job) and says how it went, in sentences its report shows.
-    nonisolated func watch(method: RelationalImportMethod, _ run: @Sendable () async throws -> TransferReport) async throws
-        -> (report: TransferReport, notes: [String])
 }
 
 /// A kind's own way of running Run SQL File…'s scripts. MySQL's (`MySQLScriptFileRunner`) runs one statement at a time,

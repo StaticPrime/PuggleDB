@@ -14,6 +14,9 @@ public struct MySQLServerAdminChange: Hashable, Sendable {
     public var database: String?
     /// What to know before applying it, each a sentence: “Amazon Aurora applies this after the instance reboots.”
     public var notes: [String]
+    /// What the change takes or gives beyond what its statements say, each a sentence the sheet shows as a warning:
+    /// “Granting INSERT on mysql ends its partial revoke there: …”
+    public var warnings: [String]
     /// The literals in the statements that hold a password (`'…'`, as written), which `redactedScript` hides.
     public var secrets: [String]
     /// Why the change can’t run on this server, as a sentence; `apply` throws it before sending anything. Writers set it
@@ -27,11 +30,12 @@ public struct MySQLServerAdminChange: Hashable, Sendable {
     /// setting that can’t change while the server runs) for a SET GLOBAL, say.
     public var errorAdvice: [Int: String]
 
-    public init(statements: [String] = [], database: String? = nil, notes: [String] = [], secrets: [String] = [], refusal: String? = nil,
-                privilegeAdvice: String? = nil, errorAdvice: [Int: String] = [:]) {
+    public init(statements: [String] = [], database: String? = nil, notes: [String] = [], warnings: [String] = [], secrets: [String] = [],
+                refusal: String? = nil, privilegeAdvice: String? = nil, errorAdvice: [Int: String] = [:]) {
         self.statements = statements
         self.database = database
         self.notes = notes
+        self.warnings = warnings
         self.secrets = secrets
         self.refusal = refusal
         self.privilegeAdvice = privilegeAdvice
@@ -49,16 +53,26 @@ public struct MySQLServerAdminChange: Hashable, Sendable {
 
     /// `script` with each password shown as `'••••••••'`, for the sheet to show on screen.
     public var redactedScript: String {
-        secrets.filter { !$0.isEmpty }.sorted { $0.count > $1.count }.reduce(script) { text, secret in
-            text.replacingOccurrences(of: secret, with: "'••••••••'")
+        var change = self
+        change.statements = redactedStatements
+        return change.script
+    }
+
+    /// Each statement with its passwords shown as `'••••••••'`.
+    public var redactedStatements: [String] {
+        // Byte for byte: compared as characters, a password beside one that joins its quote wouldn’t be found.
+        let secrets = secrets.filter { !$0.isEmpty }.sorted { $0.utf8.count > $1.utf8.count }
+        return statements.map { statement in
+            secrets.reduce(statement) { $0.replacingOccurrences(of: $1, with: "'••••••••'", options: .literal) }
         }
     }
 
-    /// This change followed by another’s statements, notes and secrets (repeated notes once), run in this change’s
+    /// This change followed by another’s statements, notes, warnings and secrets (repeated ones once), run in this change’s
     /// database. The first refusal and privilege advice win.
     public func appending(_ other: MySQLServerAdminChange) -> MySQLServerAdminChange {
         MySQLServerAdminChange(statements: statements + other.statements, database: database ?? other.database,
-                         notes: MySQLServerAdmin.unique(notes + other.notes), secrets: MySQLServerAdmin.unique(secrets + other.secrets),
+                         notes: MySQLServerAdmin.unique(notes + other.notes), warnings: MySQLServerAdmin.unique(warnings + other.warnings),
+                         secrets: MySQLServerAdmin.unique(secrets + other.secrets),
                          refusal: refusal ?? other.refusal, privilegeAdvice: privilegeAdvice ?? other.privilegeAdvice,
                          errorAdvice: errorAdvice.merging(other.errorAdvice) { mine, _ in mine })
     }
@@ -87,6 +101,15 @@ public struct MySQLServerAdminChangeError: LocalizedError, Hashable, Sendable {
     /// Whether the server refused it because the account lacks a privilege.
     public var isPrivilegeError: Bool {
         serverMessage.number.map(MySQLServerAdmin.privilegeErrors.contains) ?? false
+    }
+
+    /// Whether what the account lacks is a privilege on the whole server (1227), so it can’t make such a change anywhere on
+    /// it. A privilege on one database, table, column or routine (1044, 1142, 1143, 1370) or role (3530) isn’t, nor is one
+    /// that depends on what the change is about: SYSTEM_USER, for an account that has it; WITH ADMIN or ROLE_ADMIN, for a
+    /// role; and the GRANT OPTION of a privilege being granted.
+    public var isServerPrivilegeError: Bool {
+        guard serverMessage.number == MySQLServerAdmin.serverPrivilegeError else { return false }
+        return !["SYSTEM_USER", "WITH ADMIN", "ROLE_ADMIN", "GRANT OPTION"].contains { serverMessage.message.contains($0) }
     }
 
     /// The advice (or the server’s message), then what was applied before it: “… The first 2 of 3 steps were applied
@@ -136,6 +159,8 @@ extension MySQLServerAdminChange {
                     // A client that throws a statement’s error rather than sending it as a message.
                     throw failure(error.serverMessage)
                 }
+                // Stopped between its events, a run ends without an error, and the next one wouldn’t be sent.
+                try Task.checkCancellation()
             }
             return messages
         }

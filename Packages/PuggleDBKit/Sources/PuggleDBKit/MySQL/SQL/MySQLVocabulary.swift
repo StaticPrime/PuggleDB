@@ -1,37 +1,39 @@
 import Foundation
 
-/// MySQL’s words, as MySQL 8.0 and 8.4 (and so Amazon Aurora MySQL 3 and 8.4) have them: keywords (the reserved ones
-/// can’t be bare names), built-in functions with their arguments, data types, character sets, system variables,
-/// optimizer hints, and the words that start statements. Everything is in lower case, except where a list is shown as
+/// MySQL’s words, as MySQL 8.0, 8.4, 9.7 and 26.10 (and so Amazon Aurora MySQL 3 and 8.4) have them: keywords (the
+/// reserved ones can’t be bare names), built-in functions with their arguments, data types, character sets, system
+/// variables, optimizer hints, and the words that start statements. Everything is in lower case, except where a list is shown as
 /// written.
 enum MySQLVocabulary {
     // MARK: Keywords
 
-    /// The reserved words: a name spelled like one must be quoted (`` `order` ``). MySQL 8.4 adds MANUAL, PARALLEL,
-    /// QUALIFY and TABLESAMPLE, which are quoted too, as they are harmless to quote on 8.0.
+    /// The reserved words of every version PuggleDB works with: a name spelled like one must be quoted (`` `order` ``).
+    /// MySQL 8.4 adds MANUAL, PARALLEL, QUALIFY and TABLESAMPLE, and 9.x EXTERNAL and LIBRARY (while MANUAL, PARALLEL
+    /// and the old MASTER_ words are no longer reserved there); every one is quoted everywhere, which is harmless where
+    /// a version doesn’t reserve it.
     static let reservedKeywords: Set<String> = [
-        "accessible", "add", "all", "alter", "analyze", "and", "as", "asc", "asensitive", "before", "between", "bigint", "binary", "blob", "both", "by",
-        "call", "cascade", "case", "change", "char", "character", "check", "collate", "column", "condition", "constraint", "continue", "convert",
-        "create", "cross", "cube", "cume_dist", "current_date", "current_time", "current_timestamp", "current_user", "cursor", "database",
+        "accessible", "add", "all", "alter", "analyze", "and", "as", "asc", "asensitive", "before", "between", "bigint", "binary", "blob", "both",
+        "by", "call", "cascade", "case", "change", "char", "character", "check", "collate", "column", "condition", "constraint", "continue",
+        "convert", "create", "cross", "cube", "cume_dist", "current_date", "current_time", "current_timestamp", "current_user", "cursor", "database",
         "databases", "day_hour", "day_microsecond", "day_minute", "day_second", "dec", "decimal", "declare", "default", "delayed", "delete",
         "dense_rank", "desc", "describe", "deterministic", "distinct", "distinctrow", "div", "double", "drop", "dual", "each", "else", "elseif",
-        "empty", "enclosed", "escaped", "except", "exists", "exit", "explain", "false", "fetch", "first_value", "float", "float4", "float8", "for",
-        "force", "foreign", "from", "fulltext", "function", "generated", "get", "grant", "group", "grouping", "groups", "having", "high_priority",
-        "hour_microsecond", "hour_minute", "hour_second", "if", "ignore", "in", "index", "infile", "inner", "inout", "insensitive", "insert", "int",
-        "int1", "int2", "int3", "int4", "int8", "integer", "intersect", "interval", "into", "io_after_gtids", "io_before_gtids", "is", "iterate",
-        "join", "json_table", "key", "keys", "kill", "lag", "last_value", "lateral", "lead", "leading", "leave", "left", "like", "limit", "linear",
-        "lines", "load", "localtime", "localtimestamp", "lock", "long", "longblob", "longtext", "loop", "low_priority", "manual", "master_bind",
-        "master_ssl_verify_server_cert", "match", "maxvalue", "mediumblob", "mediumint", "mediumtext", "middleint", "minute_microsecond",
-        "minute_second", "mod", "modifies", "natural", "not", "no_write_to_binlog", "nth_value", "ntile", "null", "numeric", "of", "on", "optimize",
-        "optimizer_costs", "option", "optionally", "or", "order", "out", "outer", "outfile", "over", "parallel", "partition", "percent_rank",
-        "precision", "primary", "procedure", "purge", "qualify", "range", "rank", "read", "reads", "read_write", "real", "recursive", "references",
-        "regexp", "release", "rename", "repeat", "replace", "require", "resignal", "restrict", "return", "revoke", "right", "rlike", "row", "rows",
-        "row_number", "schema", "schemas", "second_microsecond", "select", "sensitive", "separator", "set", "show", "signal", "smallint", "spatial",
-        "specific", "sql", "sqlexception", "sqlstate", "sqlwarning", "sql_big_result", "sql_calc_found_rows", "sql_small_result", "ssl", "starting",
-        "stored", "straight_join", "system", "table", "tablesample", "terminated", "then", "tinyblob", "tinyint", "tinytext", "to", "trailing",
-        "trigger", "true", "undo", "union", "unique", "unlock", "unsigned", "update", "usage", "use", "using", "utc_date", "utc_time", "utc_timestamp",
-        "values", "varbinary", "varchar", "varcharacter", "varying", "virtual", "when", "where", "while", "window", "with", "write", "xor",
-        "year_month", "zerofill",
+        "empty", "enclosed", "escaped", "except", "exists", "exit", "explain", "external", "false", "fetch", "first_value", "float", "float4",
+        "float8", "for", "force", "foreign", "from", "fulltext", "function", "generated", "get", "grant", "group", "grouping", "groups", "having",
+        "high_priority", "hour_microsecond", "hour_minute", "hour_second", "if", "ignore", "in", "index", "infile", "inner", "inout", "insensitive",
+        "insert", "int", "int1", "int2", "int3", "int4", "int8", "integer", "intersect", "interval", "into", "io_after_gtids", "io_before_gtids",
+        "is", "iterate", "join", "json_table", "key", "keys", "kill", "lag", "last_value", "lateral", "lead", "leading", "leave", "left", "library",
+        "like", "limit", "linear", "lines", "load", "localtime", "localtimestamp", "lock", "long", "longblob", "longtext", "loop", "low_priority",
+        "manual", "master_bind", "master_ssl_verify_server_cert", "match", "maxvalue", "mediumblob", "mediumint", "mediumtext", "middleint",
+        "minute_microsecond", "minute_second", "mod", "modifies", "natural", "not", "no_write_to_binlog", "nth_value", "ntile", "null", "numeric",
+        "of", "on", "optimize", "optimizer_costs", "option", "optionally", "or", "order", "out", "outer", "outfile", "over", "parallel", "partition",
+        "percent_rank", "precision", "primary", "procedure", "purge", "qualify", "range", "rank", "read", "reads", "read_write", "real", "recursive",
+        "references", "regexp", "release", "rename", "repeat", "replace", "require", "resignal", "restrict", "return", "revoke", "right", "rlike",
+        "row", "rows", "row_number", "schema", "schemas", "second_microsecond", "select", "sensitive", "separator", "set", "show", "signal",
+        "smallint", "spatial", "specific", "sql", "sqlexception", "sqlstate", "sqlwarning", "sql_big_result", "sql_calc_found_rows",
+        "sql_small_result", "ssl", "starting", "stored", "straight_join", "system", "table", "tablesample", "terminated", "then", "tinyblob",
+        "tinyint", "tinytext", "to", "trailing", "trigger", "true", "undo", "union", "unique", "unlock", "unsigned", "update", "usage", "use",
+        "using", "utc_date", "utc_time", "utc_timestamp", "values", "varbinary", "varchar", "varcharacter", "varying", "virtual", "when", "where",
+        "while", "window", "with", "write", "xor", "year_month", "zerofill",
     ]
 
     /// The keywords that aren’t reserved: they’re keywords where the grammar puts them and may be names elsewhere
@@ -353,7 +355,7 @@ enum MySQLVocabulary {
         ("div_precision_increment", "digits DIV and / add"), ("error_count", "errors of the last statement"), ("event_scheduler", "events run"),
         ("foreign_key_checks", "foreign keys are checked"), ("group_concat_max_len", "GROUP_CONCAT’s longest result"), ("hostname", "the server’s host"),
         ("innodb_buffer_pool_size", "InnoDB’s cache, in bytes"), ("innodb_lock_wait_timeout", "seconds to wait for a row lock"),
-        ("innodb_read_only", "InnoDB takes no writes (an Aurora reader)"), ("interactive_timeout", "idle seconds before closing"),
+        ("innodb_read_only", "InnoDB takes no writes"), ("interactive_timeout", "idle seconds before closing"),
         ("last_insert_id", "the last AUTO_INCREMENT value"), ("local_infile", "LOAD DATA LOCAL is allowed"),
         ("lock_wait_timeout", "seconds to wait for a metadata lock"), ("long_query_time", "seconds that make a query slow"),
         ("lower_case_table_names", "how names’ case is kept"), ("max_allowed_packet", "the largest packet, in bytes"),

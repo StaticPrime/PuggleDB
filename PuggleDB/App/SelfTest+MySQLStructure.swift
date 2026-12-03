@@ -4,7 +4,8 @@ import PuggleDBKit
 
 /// The Structure area's self-test checks in a MySQL window: a real table's storage, options and index settings, the
 /// structure, definition and diagram tabs, change plans that name MySQL's algorithm, New Table…, New View… and New
-/// Event… as their sheets make them, and turning an event on; offline, the sheets' drafts and the templates. Check names
+/// Event… as their sheets make them, and turning an event on (and the procedure, function and trigger sheets, in
+/// SelfTest+MySQLRoutines.swift); offline, the sheets' drafts and the templates. Check names
 /// start "mysql structure: ". Make only objects named `puggledb_t_…` (in a scratch database of that name), and remove
 /// them; leave the window as it was found (tabs closed, the explorer's selection back on the connection).
 extension SelfTest {
@@ -39,18 +40,19 @@ extension SelfTest {
               recurring.contains("CREATE DEFINER = CURRENT_USER EVENT `pugshop`.`puggledb_t_event`") && recurring.contains("ON SCHEDULE EVERY 1 DAY")
                   && event.problem?.contains("2026-12-24 03:00:00") == true, recurring)
         let kind = RelationalStructureKind(dialect: dialect)
-        check("mysql structure: New Object ▸ makes procedures, functions, triggers and views from templates made for whoever runs them, and no sequences",
-              ["procedure", "function", "trigger"].allSatisfy { kind.makes($0) } && !kind.makes("sequence") && !kind.makes("synonym")
-                  && ["procedure", "function", "trigger", "view"].allSatisfy { kind.template($0, schema: "", table: nil)?.contains("DEFINER = CURRENT_USER") == true }
-                  && kind.template("trigger", schema: "", table: RelationalObjectRef(database: "pugshop", schema: "", name: "orders"))?
-                      .contains("ON `pugshop`.`orders` FOR EACH ROW") == true)
+        check("mysql structure: New Object ▸ makes procedures, functions and triggers in MySQL's sheets, not from templates, and no sequences or synonyms",
+              MySQLWindowController.ownNewObjectKinds == ["procedure", "function", "trigger"] && kind.template("procedure", schema: "", table: nil) == nil
+                  && MySQLWindowController.unusedNewObjectKinds.isSuperset(of: ["sequence", "synonym", "type", "statistics", "schema"])
+                  && SQLServerWindowController.ownNewObjectKinds.isEmpty && SQLServerWindowController.unusedNewObjectKinds.isEmpty)
         let structureChange = dialect.structureChange(["ALTER TABLE t ADD c INT;", "ALTER TABLE t ADD d INT"], together: true, database: "pugshop")
         let rowsChange = dialect.structureChange(["UPDATE t SET a = 1", "DELETE FROM t WHERE a = 2"], together: true, database: "pugshop")
         check("mysql structure: structure changes run one at a time on a connection of their own, rows changed together in a transaction",
               structureChange.mode == .eachOnItsOwn && structureChange.usesOwnConnection && structureChange.statements == ["ALTER TABLE t ADD c INT", "ALTER TABLE t ADD d INT"]
                   && rowsChange.mode == .together && rowsChange.runsInTransaction)
-        check("mysql structure: Enable Event and Disable Event wait for an event to be selected",
-              !controller.canPerform(#selector(MySQLWindowController.enableEvent(_:))) && !controller.canPerform(#selector(MySQLWindowController.disableEvent(_:))))
+        check("mysql structure: Enable Event and Disable Event wait for an event to be selected, and Edit… for a procedure, function or trigger",
+              !controller.canPerform(#selector(MySQLWindowController.enableEvent(_:))) && !controller.canPerform(#selector(MySQLWindowController.disableEvent(_:)))
+                  && !controller.canPerform(#selector(MySQLWindowController.editStoredProgram(_:))))
+        checkMySQLRoutinesOffline()
     }
 
     /// The MySQL self-test's checks (`-DBSelfTestMySQL YES`), against a real server, on the window's connected
@@ -58,7 +60,10 @@ extension SelfTest {
     static func checkMySQLStructure(app: AppModel, controller: MySQLWindowController, connection: RelationalOpenConnection) async {
         await ensureMySQLSample(connection)
         let workspace = controller.workspace
-        guard let kind = RelationalStructureKind(connection), let dialect = connection.dialect as? MySQLDialect, let session = connection.session else { return }
+        guard let kind = RelationalStructureKind(connection), let dialect = connection.dialect as? MySQLDialect, let session = connection.session else {
+            check("mysql structure: the window’s connection is connected", false, "\(connection.state)")
+            return
+        }
         let customers = RelationalObjectRef(database: "pugshop", schema: "", name: "customers")
         do {
             let details = try await dialect.catalog.details(of: customers, session: session)
@@ -104,7 +109,10 @@ extension SelfTest {
         workspace.closeTabs { _ in true }
 
         await withMySQLScratch("structure", in: controller, on: connection) { database, session in
-            guard let runner = RelationalConnectionChangeRunner(connection) else { return }
+            guard let runner = RelationalConnectionChangeRunner(connection) else {
+                check("mysql structure: New Table makes the drafted table: its key, AUTO_INCREMENT and default", false, "\(connection.state)")
+                return
+            }
             let reader = MySQLCatalogReader(server: dialect.server)
             func ref(_ name: String) -> RelationalObjectRef { RelationalObjectRef(database: database, schema: "", name: name) }
             let form = MySQLNewTableForm(database: database, types: dialect.ddlOptions.columnTypes, isAurora: connection.isAurora)
@@ -138,6 +146,11 @@ extension SelfTest {
             event.name = "puggledb_t_event"
             event.body = "DELETE FROM puggledb_t_made WHERE id = 0"
             event.isEnabled = false
+            await event.readClock(on: connection)
+            let ahead = await mySQLValue("SELECT TIMESTAMPDIFF(SECOND, NOW(), '\(event.starts)')", session: session).flatMap { Int($0) }
+            check("mysql structure: New Event starts at the next full hour of the server's clock, and says which time zone that is",
+                  event.starts.hasSuffix(":00:00") && (0...3_600).contains(ahead ?? -1) && event.clock?.timeZone.isEmpty == false,
+                  "\(event.starts), \(ahead ?? -1) s ahead · \(event.clock?.sentence() ?? event.clockProblem ?? "no clock")")
             try await runner.runChange(dialect.structureChange(dialect.createEvent(event.draft), together: false, database: database))
             await connection.loadExplorerRoots()
             var eventNode: RelationalExplorerNode?
@@ -162,6 +175,9 @@ extension SelfTest {
                   offered && review?.change.statements == ["ALTER EVENT `\(database)`.`puggledb_t_event` ENABLE"] && enabled && status == "ENABLED",
                   "\(review?.change.statements ?? []) → \(status ?? "none") \(review?.problem ?? "")")
             controller.explorer.select([.connection(connection.id)])
+
+            // Procedures, functions and triggers: SelfTest+MySQLRoutines.swift.
+            await checkMySQLRoutines(app: app, controller: controller, connection: connection, database: database, session: session)
         }
         closeMySQLTabs(controller, connection)
     }

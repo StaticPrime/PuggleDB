@@ -26,6 +26,9 @@ struct RelationalPlanView: View {
         var rolledBack = "The statement changes data, so it ran in a transaction that was then rolled back: nothing was changed."
         /// What the note on far-off estimates advises.
         var misestimateAdvice = "Updating the tables’ statistics may give it better estimates."
+        /// A step the plan gives no estimate for says it expected 0 rows (SQL Server’s cursors), rather than nothing about it
+        /// (MySQL’s sorts and limits).
+        var countsNoEstimateAsZero = true
     }
 
     let plan: RelationalPlan
@@ -321,6 +324,9 @@ private struct RelationalPlanStepRow: View {
 
     private var executions: Double { max(node.actualExecutions ?? 1, 1) }
 
+    /// The rows expected of one execution; nil where the kind's words leave out a step without an estimate.
+    private var expected: Double? { node.estimatedRows ?? (words.countsNoEstimateAsZero ? 0 : nil) }
+
     /// Rows found (per execution, and the executions), and what the optimizer expected.
     private var rowsColumn: some View {
         VStack(alignment: .trailing, spacing: 2) {
@@ -335,13 +341,15 @@ private struct RelationalPlanStepRow: View {
                     }
                     Text(RelationalPlanText.rowCount(actual * executions)).font(.db(12, .medium)).monospacedDigit()
                 }
-                Text("expected \(RelationalPlanText.rows((node.estimatedRows ?? 0) * executions))")
-                    .font(.db(10.5)).monospacedDigit().foregroundStyle(Theme.textTertiary)
+                if let expected {
+                    Text("expected \(RelationalPlanText.rows(expected * executions))")
+                        .font(.db(10.5)).monospacedDigit().foregroundStyle(Theme.textTertiary)
+                }
                 if let loops = node.actualExecutions, loops > 1 {
                     Text("\(RelationalPlanText.rows(loops)) \(words.executions)").font(.db(10.5)).monospacedDigit().foregroundStyle(Theme.textTertiary)
                 }
-            } else {
-                Text(RelationalPlanText.rowCount(node.estimatedRows ?? 0)).font(.db(12, .medium)).monospacedDigit()
+            } else if let expected {
+                Text(RelationalPlanText.rowCount(expected)).font(.db(12, .medium)).monospacedDigit()
                 Text("expected").font(.db(10.5)).foregroundStyle(Theme.textTertiary)
             }
         }
@@ -434,11 +442,11 @@ enum RelationalPlanText {
     }
 
     /// “↑×12” when a step found 10 times more or fewer rows an execution than expected (counting at least one row each
-    /// way).
+    /// way); nil for one without an estimate.
     static func misestimate(_ node: RelationalPlanNode) -> String? {
-        guard let actual = node.actualRows else { return nil }
+        guard let actual = node.actualRows, let estimate = node.estimatedRows else { return nil }
         let found = max(actual, 1)
-        let expected = max(node.estimatedRows ?? 0, 1)
+        let expected = max(estimate, 1)
         let factor = max(found, expected) / min(found, expected)
         guard factor >= 10 else { return nil }
         return (found > expected ? "↑" : "↓") + "×" + (factor >= 1000 ? Int(factor).formatted() : String(Int(factor.rounded())))

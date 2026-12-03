@@ -7,10 +7,10 @@ public enum PostgresSQL {
 
     /// `name` as SQL refers to it: as it is when PostgreSQL would read it back unchanged (lower case letters, digits,
     /// `_` and `$`, not starting with a digit or `$`, and not a reserved word), otherwise in double quotes with any
-    /// double quote doubled: `orders`, `"Order Lines"`, `"user"`, `"Customers"`.
+    /// double quote doubled, whatever mark joins it: `orders`, `"Order Lines"`, `"user"`, `"Customers"`.
     public static func quoteIdentifier(_ name: String) -> String {
         if isPlainIdentifier(name) { return name }
-        return "\"" + name.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        return "\"" + ScalarText.doubling("\"", in: name) + "\""
     }
 
     /// Whether `name` needs no quotes.
@@ -123,11 +123,12 @@ public enum PostgresSQL {
     /// Whether running the statement changes data or the schema (anything but SELECT, SHOW, EXPLAIN without ANALYZE,
     /// VALUES, TABLE, and WITH … SELECT): what read-only connections refuse and "Ask before changing data" asks about.
     /// A WITH whose queries write, `EXPLAIN ANALYZE` of a change, `SELECT … INTO`, and a SELECT calling a function that
-    /// changes data (`nextval`, `setval`, `set_config`, `pg_terminate_backend`…) change data; so do `COPY … FROM` and
-    /// `COPY … TO` a server file or program, but not `COPY … TO STDOUT`. Session and transaction statements (SET,
-    /// RESET, BEGIN, COMMIT, ROLLBACK, SAVEPOINT, DECLARE, FETCH, CLOSE, LISTEN, PREPARE, LOCK) don't, unless they
-    /// make the session writable: `READ WRITE`, turning `default_transaction_read_only` off, `RESET ALL`. Text with
-    /// several statements changes data when any of them does.
+    /// changes data (`nextval`, `setval`, `set_config`, `pg_terminate_backend`, an extension's `dblink`…) change data; so do
+    /// `COPY … FROM` and `COPY … TO` a server file or program, but not `COPY … TO STDOUT`. Session and transaction statements
+    /// (SET, RESET, BEGIN, COMMIT, ROLLBACK, SAVEPOINT, FETCH, CLOSE, LISTEN, PREPARE, LOCK, and DECLARE of a query that
+    /// doesn't) don't, unless they make the session writable: `READ WRITE`, turning `default_transaction_read_only` off,
+    /// `RESET ALL`; or strings read another way (`standard_conforming_strings` off); or they make, end or leave a prepared
+    /// transaction. Text with several statements changes data when any of them does.
     public static func changesData(_ statement: String) -> Bool {
         PGStatements.changesData(statement)
     }

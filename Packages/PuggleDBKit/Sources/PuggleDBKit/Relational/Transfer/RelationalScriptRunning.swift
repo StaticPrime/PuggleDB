@@ -106,6 +106,8 @@ struct RelationalScriptRunning {
                     break
                 }
             }
+            // Stopped between its events, a run ends without an error, as if the batch had run.
+            try Task.checkCancellation()
         } catch let error where RelationalTransferErrors.isServerRefusal(error) || (error as? any RelationalServerError)?.isTimeout == true {
             if result.error == nil {
                 result.error = RelationalTransferErrors.message(error)
@@ -122,13 +124,16 @@ struct RelationalScriptRunning {
             let location = "line " + TransferText.number(result.errorLine ?? result.line)
             report.record(TransferIssue(location: location, message: error))
             if result.endedTransaction {
-                report.record(TransferIssue(location: location, message: "The server ended the script’s transaction here, so nothing before it was kept."))
+                report.record(TransferIssue(location: location, message: Self.endedTransactionSentence))
             }
         } else {
             report.documents += 1
         }
         batch(result)
     }
+
+    /// The issue of a script whose transaction the server ended.
+    static let endedTransactionSentence = "The server ended the script’s transaction here, so nothing before it was kept."
 
     /// The message, then its detail and hint.
     static func text(of message: RelationalMessage) -> String {

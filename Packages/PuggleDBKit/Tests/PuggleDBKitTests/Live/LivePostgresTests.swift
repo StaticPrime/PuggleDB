@@ -269,6 +269,49 @@ struct LivePostgresClientTests {
         await session.disconnect()
     }
 
+    @Test("A role at its connection limit is refused just the one connection more: its console keeps its transaction, its pooled connection works, and the next server of the list isn't tried")
+    func connectionLimit() async throws {
+        let admin = try await PGLive.session()
+        let database = admin.profile.initialDatabase
+        let role = "puggledb_t_few_" + UUID().uuidString.prefix(8).lowercased()
+        _ = try await admin.execute("CREATE ROLE \(role) LOGIN PASSWORD 'few' CONNECTION LIMIT 2", in: database)
+        do {
+            // The same server twice: a session that chose again would say that none of its servers took the connection.
+            let request = try PGLiveServers.request(uri, secrets: ConnectionSecrets(password: "few")) { profile in
+                profile.username = role
+                profile.auth = .password
+                profile.hosts += profile.hosts
+            }
+            let session = try await PGLiveServers.connector.connect(request)
+            let console = try await session.openConnection(to: database)
+            _ = try await console.execute("BEGIN; CREATE TEMP TABLE puggledb_t_kept (n int) ON COMMIT DROP; INSERT INTO puggledb_t_kept VALUES (1)")
+            let own = await #expect(throws: DatabaseError.self) { _ = try await session.openConnection(to: database) }
+            let pooled = await #expect(throws: DatabaseError.self) { _ = try await session.query("SELECT 1", in: "template1") }
+            for refused in [own, pooled] {
+                #expect(refused?.errorDescription?.contains("has no room for another connection (too many connections for role \"\(role)\")") == true,
+                        "\(refused?.errorDescription ?? "")")
+            }
+            #expect(await console.transactionStatus == .inTransaction)
+            #expect(try await console.query("SELECT n::text FROM puggledb_t_kept").rows == [["1"]])
+            #expect(try await session.query("SELECT 'pooled'", in: database).rows == [["pooled"]])
+            _ = try await console.execute("COMMIT")
+            await console.close()
+            // The server notices that the console is gone a moment after.
+            #expect(try await Live.eventually {
+                guard let again = try? await session.openConnection(to: database) else { return false }
+                await again.close()
+                return true
+            })
+            await session.disconnect()
+        } catch {
+            _ = try? await admin.execute("DROP ROLE \(role)", in: database)
+            await admin.disconnect()
+            throw error
+        }
+        _ = try await admin.execute("DROP ROLE \(role)", in: database)
+        await admin.disconnect()
+    }
+
     @Test("A wrong database or password reads as a sentence")
     func refusals() async throws {
         await #expect(throws: DatabaseError.configuration(message: "There’s no database no_such_db on 127.0.0.1:\(try port(uri)). Check the database name.")) {

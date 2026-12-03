@@ -49,6 +49,7 @@ enum MySQLObjectSheets {
     static func newEvent(in database: String, on connection: RelationalOpenConnection, over window: NSWindow?) {
         guard let dialect = connection.dialect as? MySQLDialect, let runner = RelationalConnectionChangeRunner(connection) else { return }
         let form = MySQLNewEventForm(database: database)
+        Task { await form.readClock(on: connection) }
         let flow = RelationalFormFlow()
         flow.makeChange = {
             guard form.problem == nil else { return nil }
@@ -58,7 +59,7 @@ enum MySQLObjectSheets {
             return state
         }
         RelationalFormFlow.present("New Event", over: window, flow: flow, form: form) {
-            MySQLNewEventView(form: form, flow: flow, dialect: dialect)
+            MySQLNewEventView(form: form, flow: flow, dialect: dialect, isAurora: connection.isAurora)
         }
     }
 }
@@ -313,34 +314,92 @@ struct MySQLNewViewView: View {
 
 // MARK: - New Event
 
+/// What time it is on a server, as its sessions read it: an event's moments are in the time zone of the session that
+/// makes it, which may not be this Mac's.
+struct MySQLServerClock: Equatable {
+    /// The session's time zone (`time_zone`): “SYSTEM”, “+02:00”, “Europe/Paris”.
+    let timeZone: String
+    /// The time zone SYSTEM stands for (`system_time_zone`): “UTC”.
+    let systemTimeZone: String
+    /// How far the server's time, read as GMT, is ahead of this Mac's GMT.
+    private let offset: TimeInterval
+
+    /// The clock that says `now` (“2026-12-02 17:44:25”) at a moment; nil when `now` isn't a time.
+    init?(now: String, timeZone: String, systemTimeZone: String, at date: Date = Date()) {
+        guard let time = Self.formatter("yyyy-MM-dd HH:mm:ss").date(from: String(now.prefix(19))) else { return nil }
+        self.timeZone = timeZone
+        self.systemTimeZone = systemTimeZone
+        offset = time.timeIntervalSince(date)
+    }
+
+    /// The clock a session reads.
+    static func read(session: any RelationalSession) async throws -> MySQLServerClock? {
+        let row = try await session.query("SELECT NOW(), @@SESSION.time_zone, @@GLOBAL.system_time_zone", in: "").rows.first ?? []
+        guard row.count >= 3, let now = row[0] else { return nil }
+        return MySQLServerClock(now: now, timeZone: row[1] ?? "", systemTimeZone: row[2] ?? "")
+    }
+
+    /// The next full hour there, as the server reads a moment.
+    func nextHour(after date: Date = Date()) -> String {
+        Self.formatter("yyyy-MM-dd HH:00:00").string(from: date.addingTimeInterval(offset + 3_600))
+    }
+
+    /// Which time zone moments are read in, and what time it is there.
+    func sentence(at date: Date = Date()) -> String {
+        let zone = timeZone.uppercased() == "SYSTEM" ? "SYSTEM (the server’s own, \(systemTimeZone))" : timeZone
+        return "Read in the session’s time zone, \(zone), where it’s \(Self.formatter("yyyy-MM-dd HH:mm").string(from: date.addingTimeInterval(offset))) now."
+    }
+
+    private static func formatter(_ format: String) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .gmt
+        formatter.dateFormat = format
+        return formatter
+    }
+}
+
 /// The New Event sheet's state: its name, when it runs (once at a moment, or every so often between optional moments),
 /// what happens after its last run, whether it's on, its comment and its body, as a `MySQLEventDraft`. Moments are
-/// written as the server reads them (“2026-12-24 03:00:00”), in the session's time zone.
+/// written as the server reads them (“2026-12-24 03:00:00”), in the session's time zone, and start from its clock.
 @Observable
 final class MySQLNewEventForm {
     let database: String
     var name = ""
     var isRecurring = true
-    var moment: String
+    var moment = ""
     var every = "1"
     var unit = "DAY"
-    var starts: String
+    var starts = ""
     var ends = ""
     var preservesOnCompletion = true
     var isEnabled = true
     var comment = ""
     var body = "DELETE FROM table_name WHERE created_at < CURRENT_TIMESTAMP - INTERVAL 30 DAY"
 
+    /// The server's clock, once it's read.
+    private(set) var clock: MySQLServerClock?
+    /// Why the server's clock couldn't be read.
+    private(set) var clockProblem: String?
+
     static let units = ["SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR"]
 
     init(database: String) {
         self.database = database
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HH:00:00"
-        let nextHour = formatter.string(from: Date().addingTimeInterval(3_600))
-        moment = nextHour
-        starts = nextHour
+    }
+
+    /// Reads the server's clock, and starts the moments left empty so far at its next full hour.
+    func readClock(on connection: RelationalOpenConnection) async {
+        guard let session = connection.session else { return }
+        do {
+            guard let clock = try await MySQLServerClock.read(session: session) else { return }
+            self.clock = clock
+            if moment.isEmpty { moment = clock.nextHour() }
+            if starts.isEmpty { starts = clock.nextHour() }
+        } catch {
+            connection.noteFailure(error)
+            clockProblem = OpenConnection.message(error)
+        }
     }
 
     var draft: MySQLEventDraft {
@@ -382,10 +441,13 @@ struct MySQLNewEventView: View {
     @Bindable var form: MySQLNewEventForm
     let flow: RelationalFormFlow
     let dialect: MySQLDialect
+    /// Whether the server is Amazon Aurora, whose event scheduler is set in the DB cluster parameter group.
+    let isAurora: Bool
 
     var body: some View {
         RelationalFormSheet(title: "New Event", subtitle: "An event in \(form.database) runs its statement on a schedule, while the server’s event "
-                                + "scheduler is on (on Amazon Aurora, event_scheduler in the DB cluster parameter group).", flow: flow, syntax: dialect,
+                                + (isAurora ? "scheduler is on (on Amazon Aurora, event_scheduler in the DB cluster parameter group)."
+                                    : "scheduler is on (event_scheduler, which MySQL turns on by default)."), flow: flow, syntax: dialect,
                             problem: form.problem,
                             preview: (sql: form.problem == nil ? dialect.structureChange(dialect.createEvent(form.draft), together: false, database: form.database).script
                                 : "", action: "Create Event"), width: 640) {
@@ -423,13 +485,20 @@ struct MySQLNewEventView: View {
                 }
             }
             FieldRow("", width: 100) {
+                TimelineView(.periodic(from: .now, by: 15)) { context in
+                    Text(form.clock?.sentence(at: context.date) ?? form.clockProblem.map { "Read in the session’s time zone. The server’s clock couldn’t be read: \($0)" }
+                        ?? "Read in the session’s time zone.")
+                        .font(.db(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            FieldRow("", width: 100) {
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Keep the event after its last run", isOn: $form.preservesOnCompletion).toggleStyle(.checkbox)
                     Toggle("Turned on", isOn: $form.isEnabled).toggleStyle(.checkbox)
                 }
             }
             FieldRow("Comment", width: 100) {
-                TextField("Comment", text: $form.comment, prompt: Text("What it does")).textFieldStyle(.roundedBorder).accessibilityLabel("Comment")
+                TextField("Comment", text: $form.comment, prompt: Text("What the event is for")).textFieldStyle(.roundedBorder).accessibilityLabel("Comment")
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text("What it does").font(.db(12)).foregroundStyle(Theme.textSecondary)

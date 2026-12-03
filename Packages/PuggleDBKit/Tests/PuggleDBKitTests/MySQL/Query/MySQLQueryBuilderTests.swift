@@ -42,6 +42,69 @@ struct MySQLQueryBuilderTests {
             == "created < NOW() - INTERVAL 7 DAY")
     }
 
+    @Test("A FLOAT column compares a number it shows as the FLOAT that shows it, in every comparison, and reads it back as that number: catches a filter on 1.1 that finds no row showing 1.1")
+    func floats() {
+        var types = types
+        types["f74"] = RelationalColumnType(name: "float(7,4)", category: .floatingPoint)
+        types["d"] = MySQLQueryTypes.double
+        func written(_ column: String, _ op: RelationalConditionOperator, _ values: String..., dialect: MySQLDialect? = nil) -> String {
+            (dialect ?? self.dialect).whereClause(RelationalConditionGroup(items: [.condition(RelationalCondition(column: column, op: op, values: values))]), types: types)
+        }
+        #expect(written("weight", .equals, "1.1") == "weight = CAST(1.1 AS FLOAT)")
+        #expect(written("weight", .notEquals, "-0.1") == "weight <> CAST(-0.1 AS FLOAT)")
+        #expect(written("weight", .lessOrEqual, "1.3") == "weight <= CAST(1.3 AS FLOAT)")
+        #expect(written("weight", .isIn, "1.1", "2.5", "3.1415927") == "weight IN (CAST(1.1 AS FLOAT), 2.5, CAST(3.1415927 AS FLOAT))")
+        #expect(written("weight", .between, "0.1", "0.2") == "weight BETWEEN CAST(0.1 AS FLOAT) AND CAST(0.2 AS FLOAT)")
+        #expect(written("weight", .equals, "3.4028234e38") == "weight = CAST(3.4028234e38 AS FLOAT)")
+        // A number FLOAT holds exactly, one no FLOAT shows, one past its range and text stay as they are.
+        for number in ["2.5", "1234567", "-0", "0", "16777216", "16777217", "1.10000001", "1.100000023841858", "1e39"] {
+            #expect(written("weight", .greater, number) == "weight > \(number)")
+        }
+        #expect(written("weight", .equals, "abc") == "weight = 'abc'")
+        // FLOAT(M,D) and DOUBLE compare with the number itself.
+        #expect(written("f74", .equals, "123.4567") == "f74 = 123.4567" && written("d", .equals, "1.1") == "d = 1.1")
+        // MySQL before 8.0.17 has no cast to FLOAT: the DOUBLE the FLOAT is.
+        #expect(written("weight", .equals, "1.1", dialect: MySQLDialect(server: MySQLQueryServers.old)) == "weight = 1.100000023841858")
+
+        for (text, value) in [("weight = CAST(1.1 AS FLOAT)", "1.1"), ("weight > cast( -0.1 as float )", "-0.1"), ("CAST(1.1 AS FLOAT) < weight", "1.1")] {
+            let row = one(text)
+            #expect(row.column == "weight" && row.values == [value] && !row.valuesAreExpressions, "\(text)")
+        }
+        #expect(one("weight IN (CAST(1.1 AS FLOAT), 2.5)").values == ["1.1", "2.5"] && !one("weight IN (CAST(1.1 AS FLOAT), 2.5)").valuesAreExpressions)
+        #expect(one("weight BETWEEN CAST(0.1 AS FLOAT) AND 2").values == ["0.1", "2"])
+        // A cast the writer wouldn’t write stays as written.
+        for text in ["weight = CAST(2.5 AS FLOAT)", "weight = CAST(other AS FLOAT)", "weight = CAST(1.1 AS DOUBLE)", "weight = CAST(16777217 AS FLOAT)"] {
+            let row = one(text)
+            #expect(row.valuesAreExpressions && "weight = \(row.values.first ?? "")" == text, "\(text)")
+        }
+        // A row keeps its place and its value when the bar is read again.
+        let condition = RelationalCondition(column: "weight", values: ["1.1"])
+        let builder = RelationalQueryBuilder(root: RelationalConditionGroup(items: [.condition(condition)]))
+        let again = dialect.reading(builder, whereClause: builder.whereClause(using: dialect, types: types), orderBy: "")
+        #expect(again == builder)
+    }
+
+    @Test("A VECTOR column (MySQL 9) compares with STRING_TO_VECTOR, is read as text through VECTOR_TO_STRING, and both read back into the same rows: catches a vector compared with text, which MySQL refuses")
+    func vectors() {
+        var types = types
+        types["e"] = RelationalColumnType(name: "vector(3)", category: .vector)
+        func written(_ condition: RelationalCondition) -> String {
+            dialect.whereClause(RelationalConditionGroup(items: [.condition(condition)]), types: types)
+        }
+        let equals = RelationalCondition(column: "e", values: ["[1,2.5,-3]"])
+        #expect(written(equals) == "e = STRING_TO_VECTOR('[1,2.5,-3]')")
+        let contains = RelationalCondition(column: "e", op: .contains, values: ["2.5"])
+        #expect(written(contains) == "VECTOR_TO_STRING(e) LIKE '%2.5%'")
+        #expect(written(RelationalCondition(column: "e", op: .isIn, values: ["[1,2,3]", "[3,2,1]"])) == "e IN (STRING_TO_VECTOR('[1,2,3]'), STRING_TO_VECTOR('[3,2,1]'))")
+        #expect(written(RelationalCondition(column: "e", op: .isNull)) == "e IS NULL")
+        let readEquals = one("e = STRING_TO_VECTOR('[1,2.5,-3]')")
+        #expect(readEquals.column == "e" && readEquals.op == .equals && readEquals.values == ["[1,2.5,-3]"] && !readEquals.valuesAreExpressions)
+        let readContains = one("VECTOR_TO_STRING(e) LIKE '%2.5%'")
+        #expect(readContains.column == "e" && readContains.op == .contains && readContains.values == ["2.5"])
+        #expect(written(readEquals) == written(equals) && written(readContains) == written(contains))
+        #expect(one("VECTOR_TO_STRING(e) REGEXP '^\\\\['").op == .matchesRegex)
+    }
+
     @Test("Backslashes are doubled unless the session has NO_BACKSLASH_ESCAPES: catches C:\\temp read as C:<tab>emp")
     func backslashes() {
         #expect(written(RelationalCondition(column: "name", values: ["C:\\temp"])) == "name = 'C:\\\\temp'")
@@ -174,6 +237,34 @@ struct MySQLQueryBuilderTests {
         #expect(read("name = 'it''s'").first?.values == ["it's"])
         let expression = one("created < NOW()")
         #expect(expression.values == ["NOW()"] && expression.valuesAreExpressions)
+    }
+
+    /// Scalars Swift joins to the character before them, a quote or a backslash among them.
+    static let joiningScalars = ["\u{0300}", "\u{0301}", "\u{FE0F}", "\u{200C}", "\u{20E3}", "\u{1F3FB}", "\u{E0061}"]
+
+    @Test("Strings and names whose quotes or backslashes are followed by a combining mark read as MySQL reads them: catches a filter on a value that starts with one crashing the app",
+          arguments: joiningScalars)
+    func combiningMarks(mark: String) {
+        func scalars(_ text: String?) -> [UInt32]? { text.map { $0.unicodeScalars.map(\.value) } }
+        // The text of a WHERE, and the value (or the column) it says, scalar for scalar.
+        for (text, value) in [("'\(mark)'", mark), ("'\(mark)a\(mark)'", mark + "a" + mark), ("'a''\(mark)b'", "a'" + mark + "b"), ("'''\(mark)'", "'" + mark),
+                              ("'a\\\(mark)b'", "a" + mark + "b"), ("'a\\'\(mark)b'", "a'" + mark + "b"), ("'a\\\\\(mark)'", "a\\" + mark),
+                              ("N'\(mark)x'", mark + "x"), ("_utf8mb4'\(mark)x'", mark + "x"), ("\"\(mark)x\"", mark + "x"), ("'\(mark)''\(mark)'", mark + "'" + mark)] {
+            let condition = one("name = \(text)")
+            #expect(condition.column == "name" && !condition.valuesAreExpressions && scalars(condition.values.first) == scalars(value), "\(text)")
+        }
+        for (text, name) in [("`\(mark)x`", mark + "x"), ("`a``\(mark)b`", "a`" + mark + "b"), ("`a\(mark)`", "a" + mark)] {
+            #expect(scalars(one("\(text) = 1").column) == scalars(name), "\(text)")
+            #expect(scalars(dialect.readSort("\(text) DESC").first?.column) == scalars(name), "\(text)")
+        }
+        // Typed in the bar, it reads into the builder and back.
+        let builder = dialect.reading(RelationalQueryBuilder(), whereClause: "name = '\(mark)' AND `\(mark)x` IS NULL", orderBy: "`\(mark)x`")
+        #expect(builder.root.items.count == 2 && builder.sort.count == 1)
+        // Without backslash escapes, a backslash is itself.
+        let literal = MySQLDialect(server: MySQLQueryServers.noBackslashes)
+        #expect(scalars(one("name = 'a\\\(mark)'", dialect: literal).values.first) == scalars("a\\" + mark))
+        let ansi = MySQLDialect(server: MySQLQueryServers.ansiQuotes)
+        #expect(scalars(one("\"\(mark)x\" = 1", dialect: ansi).column) == scalars(mark + "x"))
     }
 
     @Test("ANSI_QUOTES makes double quotes a name: catches \"name\" read as the string name")

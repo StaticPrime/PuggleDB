@@ -61,6 +61,9 @@ nonisolated struct RelationalTableClipboard: Codable, Equatable {
 /// own, with the bulk load where the kind has one; it can be saved as a task.
 @MainActor
 enum RelationalPasteTablesSheet {
+    /// The sheet opened last, while it's there: for the self-tests, which drop tables on the explorer.
+    static weak var shown: RelationalPasteTablesState?
+
     /// Asks how to paste `clipboard` into `schema` of `database` on `target` (either asked on the sheet when nil). Says
     /// why not when the tables' connection isn't connected in any window, or is of another kind.
     @discardableResult
@@ -84,6 +87,7 @@ enum RelationalPasteTablesSheet {
         let closer = SheetCloser()
         let state = RelationalPasteTablesState(clipboard: clipboard, source: source, sourceSession: sourceSession, target: target, targetSession: targetSession,
                                                database: database, schema: schema, app: app, closer: closer)
+        shown = state
         RelationalTransferSheet.present("Paste Tables", size: nil, over: window, closer: closer, content: RelationalPasteTablesView(state: state))
         state.loadTarget()
         return state

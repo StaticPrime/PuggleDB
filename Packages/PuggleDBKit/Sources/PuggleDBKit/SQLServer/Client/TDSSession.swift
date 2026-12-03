@@ -124,6 +124,9 @@ actor TDSPool {
     /// Connections lent and idle, for tests.
     var counts: (lent: Int, idle: Int) { (lent.count, idle.count) }
 
+    /// Whether one of its connections, lent or idle, is open.
+    var hasOpenConnection: Bool { lent.values.contains(where: \.isUsable) || idle.contains { $0.connection.isUsable } }
+
     // MARK: Waiting
 
     private func waitInLine() async throws -> TDSClientConnection? {
@@ -229,11 +232,33 @@ final class TDSClientSession: SQLServerSession {
         await pool.adopt(connection)
     }
 
+    /// Opens one more connection. One that can’t be opened while others of the session’s are open isn’t a lost connection
+    /// (the server, a logon trigger or the database’s limit of sessions takes no more): what’s open goes on.
+    private func openOneMore(in database: String?) async throws -> TDSClientConnection {
+        do {
+            return try await factory.open(database: database)
+        } catch let error as DatabaseError where error.isConnectionFailure {
+            guard await hasOpenConnection else { throw error }
+            throw DatabaseError.configuration(message: error.errorDescription ?? "")
+        }
+    }
+
+    /// Whether any of the session’s connections, pooled or of its own, is open as far as the client knows (it hears when
+    /// the server or the network ends one).
+    private var hasOpenConnection: Bool {
+        get async {
+            let (pools, dedicated) = state.withLock { state in (Array(state.pools.values), state.dedicated.values.compactMap(\.connection)) }
+            if dedicated.contains(where: \.isUsable) { return true }
+            for pool in pools where await pool.hasOpenConnection { return true }
+            return false
+        }
+    }
+
     /// The pool for `database`, made on first use.
     private func pool(for database: String) throws -> TDSPool {
-        let factory = factory
-        let made = TDSPool(database: database, maxSize: poolSize) {
-            try await factory.open(database: database)
+        let made = TDSPool(database: database, maxSize: poolSize) { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await openOneMore(in: database)
         }
         let pool = state.withLock { state -> TDSPool? in
             guard !state.isDisconnected else { return nil }
@@ -278,7 +303,7 @@ final class TDSClientSession: SQLServerSession {
 
     func openConnection(database: String?) async throws -> any SQLServerConnection {
         guard !state.withLock({ $0.isDisconnected }) else { throw CancellationError() }
-        let connection = try await factory.open(database: database.flatMap { $0.isEmpty ? nil : $0 })
+        let connection = try await openOneMore(in: database.flatMap { $0.isEmpty ? nil : $0 })
         let kept = state.withLock { state -> Bool in
             guard !state.isDisconnected else { return false }
             state.dedicated = state.dedicated.filter { $0.value.connection != nil }

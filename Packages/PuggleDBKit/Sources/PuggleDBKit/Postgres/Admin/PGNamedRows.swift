@@ -92,7 +92,7 @@ enum PGStatementWriting {
     static func dollarQuoted(_ text: String, tag: String) -> String {
         var delimiter = "$\(tag)$"
         var number = 1
-        while text.contains(delimiter) {
+        while text.range(of: delimiter, options: .literal) != nil {
             delimiter = "$\(tag)\(number)$"
             number += 1
         }

@@ -43,7 +43,7 @@ extension MySQLDialect {
     /// as `CAST('…' AS JSON)`, spatial values through `ST_GeomFromText`, `NULL`, and everything else as a string literal
     /// MySQL converts to the column’s type.
     public func typedLiteral(_ text: String?, type: RelationalColumnType) -> String {
-        MySQLSyntaxText.typedLiteral(text, type: type, backslashEscapes: syntaxMode.backslashEscapes)
+        MySQLSyntaxText.typedLiteral(text, type: type, backslashEscapes: syntaxMode.backslashEscapes, castsToFloat: comparesExactly)
     }
 
     // MARK: Coloring, statements and batches

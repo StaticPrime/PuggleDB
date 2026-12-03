@@ -29,7 +29,7 @@ extension AppModel {
     /// The SQL Server windows (which Azure SQL Database connections open in too), the one in front first.
     var sqlServerWindows: [SQLServerWindowController] { windows.compactMap { $0 as? SQLServerWindowController } }
 
-    /// The MySQL windows (which Amazon Aurora MySQL connections open in), the one in front first.
+    /// The MySQL windows (which MySQL and Amazon Aurora MySQL connections open in), the one in front first.
     var mySQLWindows: [MySQLWindowController] { windows.compactMap { $0 as? MySQLWindowController } }
 
     /// Every MongoDB connection open in a window (connecting, connected or failed), the frontmost window's first.
@@ -223,7 +223,7 @@ extension AppModel {
             case .postgreSQL: return "Connect to a PostgreSQL server first: the query has no connection of its own."
             case .redis: return "Connect to a Redis server first: the query has no connection of its own."
             case .sqlServer, .azureSQL: return "Connect to a SQL Server first: the query has no connection of its own."
-            case .mySQL, .auroraMySQL: return "Connect to an Amazon Aurora MySQL database first: the query has no connection of its own."
+            case .mySQL, .auroraMySQL: return "Connect to a MySQL server first: the query has no connection of its own."
             default: return "Open a collection first: the query has no target of its own."
             }
         }
@@ -250,9 +250,8 @@ extension QueryBody {
         case .postgreSQL: .postgreSQL
         case .redis, .redisSearch: .redis
         case .sqlServer: .sqlServer
-        // MySQL's queries run on Amazon Aurora MySQL connections (and MySQL's, once that tile turns on): both open in
-        // MySQL windows.
-        case .mySQL: .auroraMySQL
+        // MySQL's queries run on MySQL and Amazon Aurora MySQL connections: both open in MySQL windows.
+        case .mySQL: .mySQL
         }
     }
 }

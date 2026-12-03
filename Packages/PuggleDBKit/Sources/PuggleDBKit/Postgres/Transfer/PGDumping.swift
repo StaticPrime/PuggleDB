@@ -520,7 +520,13 @@ struct PGDumpScript {
     }
 
     mutating func section(_ title: String) throws {
-        try text("\n--\n-- " + title.replacingOccurrences(of: "\n", with: " ") + "\n--\n\n")
+        try text("\n--\n-- " + Self.comment(title) + "\n--\n\n")
+    }
+
+    /// Text for a `--` comment: its line breaks (a carriage return is one to the server too), which would end the comment
+    /// and leave the rest to run as SQL, as spaces.
+    static func comment(_ text: String) -> String {
+        ScalarText.rewriting(text) { $0 == "\n" || $0 == "\r" ? " " : nil }
     }
 
     /// What every dump starts with: where it came from, and settings that let it restore anywhere: no time limits,
@@ -531,7 +537,7 @@ struct PGDumpScript {
         formatter.formatOptions = [.withInternetDateTime]
         try text("""
             --
-            -- PostgreSQL database dump of \(database.replacingOccurrences(of: "\n", with: " ")), written by PuggleDB
+            -- PostgreSQL database dump of \(Self.comment(database)), written by PuggleDB
             -- Server \(server), \(formatter.string(from: date))
             --
 

@@ -15,8 +15,8 @@ public enum MySQLExplain {
     public static let fileExtension = "json"
 
     /// What an actual plan’s view says about its run.
-    public static let rolledBackNote = "The statement ran inside a transaction that was rolled back, so it changed nothing (tables that don’t take part "
-        + "in transactions, such as MyISAM ones, can’t be rolled back)."
+    public static let rolledBackNote = "The statement ran inside a transaction that was rolled back (in the console’s own, to a savepoint before it), so it changed "
+        + "nothing (tables that don’t take part in transactions, such as MyISAM ones, can’t be rolled back)."
 
     /// The savepoint an actual plan rolls back to when the connection already has a transaction open.
     static let savepoint = "puggledb_explain"
@@ -60,7 +60,7 @@ public enum MySQLExplain {
         if trimmed.contains("<not executable by iterator executor>") {
             let kind = kind(of: statement)
             throw MySQLPlanError("MySQL can’t make an actual plan of this \(kind.isEmpty ? "statement" : kind): EXPLAIN ANALYZE runs only what its "
-                + "iterator executor runs, and on this server that leaves it out. Show the estimated plan instead.")
+                + "iterator executor runs, and on this server that leaves it out. Use Explain instead, which doesn’t run the statement.")
         }
         if MySQLPlanTree.isTree(trimmed) { return try MySQLPlanTree.plan(fromText: trimmed, statement: statement, kind: kind(of: statement)) }
         if trimmed.hasPrefix("{") {
@@ -300,9 +300,9 @@ public enum MySQLExplain {
     }
 
     /// Explains one statement on a connection the caller keeps, such as a console’s, running the statements in order and
-    /// reading the plan. An actual plan runs the statement inside a transaction that’s rolled back, or after a savepoint
-    /// when the connection has a transaction open; what puts the connection back runs even when the statement fails. A
-    /// statement EXPLAIN doesn’t take, an actual plan on a server older than 8.0.18, and an actual plan on a connection
+    /// reading the plan. An actual plan (`analyze`, or an `EXPLAIN ANALYZE` typed before the statement) runs the statement
+    /// inside a transaction that’s rolled back, or after a savepoint when the connection has a transaction open, so a write
+    /// changes nothing; what puts the connection back runs even when the statement fails. A statement EXPLAIN doesn’t take, an actual plan on a server older than 8.0.18, and an actual plan on a connection
     /// whose transaction failed are refused with a sentence before anything is sent; a statement that fails throws the
     /// server’s message, worded where it’s known.
     public static func explain(_ sql: String, analyze: Bool, dialect: MySQLDialect = MySQLDialect(server: nil), on connection: any RelationalConnection,
@@ -312,7 +312,8 @@ public enum MySQLExplain {
         var inTransaction = false
         if actual {
             if let server = dialect.server, !server.supportsExplainAnalyze {
-                throw MySQLPlanError("Actual plans need MySQL 8.0.18 or later, and this server is \(server.serverDescription). Show the estimated plan instead.")
+                throw MySQLPlanError("Explain Analyze needs MySQL 8.0.18 or later, and this server is \(server.serverDescription). Use Explain instead, "
+                    + "which doesn’t run the statement.")
             }
             switch await connection.transactionStatus {
             case .failed:
@@ -380,7 +381,7 @@ public enum MySQLExplain {
         switch message.number {
         case 1235:
             return "MySQL can’t make an actual plan of this \(statement.kind): EXPLAIN ANALYZE takes SELECT and TABLE statements, and UPDATE and DELETE "
-                + "statements that name several tables. Show the estimated plan instead."
+                + "statements that name several tables. Use Explain instead, which doesn’t run the statement."
         case 1142, 1143, 1227:
             return "Explaining a statement needs the privileges running it needs: " + message.message
         default:

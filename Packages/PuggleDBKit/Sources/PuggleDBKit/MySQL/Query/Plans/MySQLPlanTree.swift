@@ -8,7 +8,9 @@ import Foundation
 /// MySQL’s times are milliseconds, each loop’s average, to the first row and to the last, and they include the steps
 /// under it; its rows are each loop’s average too. So `actualRows` is per loop with the loops as `actualExecutions`, and
 /// `actualTimeMs` is the step’s own time over every loop: its last-row time times its loops, less its inputs’.
-/// `estimatedCost` is the step’s cost with everything under it, and the shared views work out its own.
+/// `estimatedCost` is the step’s cost with everything under it, and the shared views work out its own. MySQL estimates
+/// the rows of one loop, and nothing for some steps (sorts, limits, temporary tables); a step that never ran has nothing
+/// to compare its estimate with, which stays among its properties.
 enum MySQLPlanTree {
     /// Whether text is a plan tree: its first line starts with `-> `.
     static func isTree(_ text: String) -> Bool {
@@ -167,7 +169,7 @@ enum MySQLPlanTree {
         }
         return RelationalPlanNode(id: id, operation: step.operation, symbol: MySQLPlanSteps.symbol(step.operation, object: step.object), object: step.object,
                                   index: step.index, summary: step.details.map { RelationalPlanProperty(name: $0.name, value: $0.value) },
-                                  properties: properties, estimatedRows: line.rows, estimatedCost: line.cost,
+                                  properties: properties, estimatedRows: line.neverExecuted ? nil : line.rows, estimatedCost: line.cost,
                                   actualRows: isActual ? (line.actualRows ?? (line.neverExecuted ? 0 : nil)) : nil,
                                   actualExecutions: isActual ? (line.loops ?? (line.neverExecuted ? 0 : nil)) : nil, actualTimeMs: actualTime,
                                   warnings: MySQLPlanSteps.warnings(for: step, children: children), children: children)

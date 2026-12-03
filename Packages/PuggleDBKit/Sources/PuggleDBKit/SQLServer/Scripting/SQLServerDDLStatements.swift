@@ -32,9 +32,10 @@ enum SQLServerDDLStatements {
     // MARK: Columns
 
     /// A column as CREATE TABLE and ADD write it: `[name] type [COLLATE …] [CONSTRAINT [df] DEFAULT …] [IDENTITY(s, i)]
-    /// NULL|NOT NULL`, or `[name] AS (expression) [PERSISTED [NOT NULL]]`.
+    /// NULL|NOT NULL`, or `[name] AS (expression) [PERSISTED [NOT NULL]]`. Names are written as they are (forms trim what’s
+    /// typed): one that begins with a space is another column’s without it.
     static func columnDefinition(_ column: RelationalColumnDraft, sparse: Bool = false) -> String {
-        let name = Text.quote(column.name.trimmingCharacters(in: .whitespaces))
+        let name = Text.quote(column.name)
         if let expression = column.computedExpression?.trimmingCharacters(in: .whitespacesAndNewlines), !expression.isEmpty {
             var text = name + " AS " + Text.parenthesized(expression)
             if column.isPersisted { text += " PERSISTED" + (column.isNullable ? "" : " NOT NULL") }
@@ -44,7 +45,7 @@ enum SQLServerDDLStatements {
         if let collation = column.collation?.trimmingCharacters(in: .whitespaces), !collation.isEmpty { parts.append("COLLATE " + collation) }
         if sparse { parts.append("SPARSE") }
         if let expression = column.defaultExpression?.trimmingCharacters(in: .whitespacesAndNewlines), !expression.isEmpty, column.identity == nil {
-            if let constraint = column.defaultConstraintName?.trimmingCharacters(in: .whitespaces), !constraint.isEmpty {
+            if let constraint = column.defaultConstraintName, !constraint.allSatisfy(\.isWhitespace) {
                 parts.append("CONSTRAINT " + Text.quote(constraint))
             }
             parts.append("DEFAULT " + Text.parenthesized(expression))

@@ -456,8 +456,8 @@ struct TSQLScriptReader {
     private func goCount(_ count: NSRange?, of token: TSQLToken, in source: Source) throws(SQLServerScriptError) -> Int {
         guard let count else { return 1 }
         var text = String(decoding: source.units[count.location..<NSMaxRange(count)], as: UTF16.self)
-        if text.hasPrefix("$(") {
-            let name = String(text.dropFirst(2).dropLast())
+        if text.unicodeScalars.first == "$" {
+            let name = String(text.unicodeScalars.dropFirst(2).dropLast())
             guard let value = variables[name.lowercased()]?.value else {
                 throw error("The script variable \(name) has no value: set it with :setvar \(name) followed by its value.", at: count, in: source)
             }
@@ -492,8 +492,8 @@ struct TSQLScriptReader {
             try include(text, token: token, in: source)
             return false
         case "exit":
-            let query = text.trimmingCharacters(in: .whitespaces)
-            if query.hasPrefix("("), query.hasSuffix(")"), query.count > 2 {
+            let query = text.trimmingCharacters(in: .whitespaces).unicodeScalars
+            if query.first == "(", query.last == ")", query.count > 2 {
                 let inside = String(query.dropFirst().dropLast())
                 if !pending.units.isEmpty, !pending.startsLine { appendValue("\n", source, at: token.range.location) }
                 appendValue(inside, source, at: token.range.location + 1)
@@ -596,7 +596,8 @@ struct TSQLScriptReader {
     /// `:r file`: the file’s text, read in place of the line.
     private mutating func include(_ argument: String, token: TSQLToken, in source: Source) throws(SQLServerScriptError) {
         var path = argument.trimmingCharacters(in: .whitespaces)
-        if path.count >= 2, path.hasPrefix("\""), path.hasSuffix("\"") { path = String(path.dropFirst().dropLast()) }
+        let written = path.unicodeScalars
+        if written.count >= 2, written.first == "\"", written.last == "\"" { path = String(written.dropFirst().dropLast()) }
         path = try substitutingVariables(in: path, at: token.range, in: source)
         guard !path.isEmpty else { throw error(":r needs a file’s name: “:r create-tables.sql”.", at: token.range, in: source) }
         guard let readFile = options.readFile else {
@@ -626,21 +627,18 @@ struct TSQLScriptReader {
     /// The text with each `$(name)` replaced by its value (for a `:r` path).
     private func substitutingVariables(in text: String, at range: NSRange, in source: Source) throws(SQLServerScriptError) -> String {
         var output = ""
-        var rest = Substring(text)
-        while let open = rest.range(of: "$(") {
-            output += rest[..<open.lowerBound]
-            guard let close = rest[open.upperBound...].firstIndex(of: ")") else {
-                output += rest[open.lowerBound...]
-                return output
-            }
-            let name = String(rest[open.upperBound..<close])
+        var rest = text.unicodeScalars[...]
+        while let dollar = rest.indices.first(where: { rest[$0...].starts(with: "$(".unicodeScalars) }) {
+            output += String(rest[..<dollar])
+            guard let close = rest[dollar...].firstIndex(of: ")") else { return output + String(rest[dollar...]) }
+            let name = String(rest[dollar..<close].dropFirst(2))
             guard let value = variables[name.lowercased()]?.value else {
                 throw error("The script variable \(name) has no value: set it with :setvar \(name) followed by its value.", at: range, in: source)
             }
             output += value
             rest = rest[rest.index(after: close)...]
         }
-        return output + rest
+        return output + String(rest)
     }
 
     // MARK: Text

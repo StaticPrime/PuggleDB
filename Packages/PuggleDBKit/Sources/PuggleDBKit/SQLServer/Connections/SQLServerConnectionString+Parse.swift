@@ -25,8 +25,8 @@ enum SQLServerConnectionStringParser {
             settings = try jdbcSettings(rest)
         } else if let rest = trimmed.droppingPrefix(caseInsensitive: "sqlserver://") {
             // `;` before any `/` or `?` means JDBC-style properties after the authority.
-            let semicolon = rest.firstIndex(of: ";")
-            let pathOrQuery = rest.firstIndex { $0 == "/" || $0 == "?" }
+            let semicolon = rest.unicodeScalars.firstIndex(of: ";")
+            let pathOrQuery = rest.unicodeScalars.firstIndex { $0 == "/" || $0 == "?" }
             if let semicolon, pathOrQuery.map({ semicolon < $0 }) ?? true {
                 settings = try jdbcSettings(rest)
             } else {
@@ -34,7 +34,7 @@ enum SQLServerConnectionStringParser {
             }
         } else if let rest = trimmed.droppingPrefix(caseInsensitive: "mssql://") {
             settings = try urlSettings(rest, pathIsDatabase: true)
-        } else if trimmed.contains("=") {
+        } else if ScalarText.contains("=", in: trimmed) {
             settings = isODBC(trimmed) ? try odbcSettings(trimmed) : try adoSettings(trimmed)
         } else {
             throw .notSQLServer
@@ -46,7 +46,7 @@ enum SQLServerConnectionStringParser {
     static func looksLikeConnectionString(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if ["jdbc:sqlserver://", "sqlserver://", "mssql://"].contains(where: { trimmed.droppingPrefix(caseInsensitive: $0) != nil }) { return true }
-        guard trimmed.contains("=") else { return false }
+        guard ScalarText.contains("=", in: trimmed) else { return false }
         let settings = (isODBC(trimmed) ? try? odbcSettings(trimmed) : try? adoSettings(trimmed)) ?? []
         return settings.contains { setting in
             let canonical = SQLServerSettingsInterpreter.canonical(setting.keyword)
@@ -56,9 +56,9 @@ enum SQLServerConnectionStringParser {
 
     /// ODBC strings name a driver or DSN, or brace their values.
     private static func isODBC(_ text: String) -> Bool {
-        let lowered = text.lowercased()
-        return lowered.hasPrefix("driver=") || lowered.contains(";driver=") || lowered.hasPrefix("dsn=") || lowered.contains(";dsn=")
-            || lowered.contains("={")
+        let lowered = text.lowercased().utf8
+        return lowered.starts(with: "driver=".utf8) || lowered.contains(";driver=".utf8) || lowered.starts(with: "dsn=".utf8)
+            || lowered.contains(";dsn=".utf8) || lowered.contains("={".utf8)
     }
 
     // MARK: key=value
@@ -67,26 +67,26 @@ enum SQLServerConnectionStringParser {
     /// count.
     static func adoSettings(_ text: String) throws(ConnectionStringError) -> [Setting] {
         var settings: [Setting] = []
-        var rest = Substring(text)
+        var rest = text.unicodeScalars[...]
         while !rest.isEmpty {
-            rest = rest.drop { $0 == ";" || $0.isWhitespace }
+            rest = rest.drop { $0 == ";" || $0.properties.isWhitespace }
             guard !rest.isEmpty else { break }
             guard let equals = rest.firstIndex(of: "=") else {
-                if rest.trimmingCharacters(in: .whitespaces).isEmpty { break }
+                if String(rest).trimmingCharacters(in: .whitespaces).isEmpty { break }
                 throw .incompleteOption(String(rest.prefix { $0 != ";" }).trimmingCharacters(in: .whitespaces))
             }
-            let keyword = rest[..<equals].trimmingCharacters(in: .whitespaces)
+            let keyword = String(rest[..<equals]).trimmingCharacters(in: .whitespaces)
             rest = rest[rest.index(after: equals)...].drop { $0 == " " || $0 == "\t" }
             var value = ""
             if let quote = rest.first, quote == "\"" || quote == "'" {
                 var index = rest.index(after: rest.startIndex)
                 var closed = false
                 while index < rest.endIndex {
-                    let character = rest[index]
-                    if character == quote {
+                    let scalar = rest[index]
+                    if scalar == quote {
                         let next = rest.index(after: index)
                         if next < rest.endIndex, rest[next] == quote {
-                            value.append(quote)
+                            value.unicodeScalars.append(quote)
                             index = rest.index(after: next)
                             continue
                         }
@@ -94,7 +94,7 @@ enum SQLServerConnectionStringParser {
                         rest = rest[next...]
                         break
                     }
-                    value.append(character)
+                    value.unicodeScalars.append(scalar)
                     index = rest.index(after: index)
                 }
                 guard closed else { throw .unterminatedSQLServerQuote(keyword) }
@@ -102,7 +102,7 @@ enum SQLServerConnectionStringParser {
                 guard rest.isEmpty || rest.first == ";" else { throw .unterminatedSQLServerQuote(keyword) }
             } else {
                 let end = rest.firstIndex(of: ";") ?? rest.endIndex
-                value = rest[..<end].trimmingCharacters(in: .whitespaces)
+                value = String(rest[..<end]).trimmingCharacters(in: .whitespaces)
                 rest = rest[end...]
             }
             guard !keyword.isEmpty else { continue }
@@ -118,7 +118,7 @@ enum SQLServerConnectionStringParser {
     static func odbcSettings(_ text: String) throws(ConnectionStringError) -> [Setting] {
         var settings: [Setting] = []
         var seen: Set<String> = []
-        for setting in try bracedSettings(Substring(text)) {
+        for setting in try bracedSettings(text.unicodeScalars[...]) {
             let canonical = SQLServerSettingsInterpreter.canonical(setting.keyword)
             guard !seen.contains(canonical) else { continue }
             seen.insert(canonical)
@@ -128,27 +128,27 @@ enum SQLServerConnectionStringParser {
     }
 
     /// `key=value` pairs separated by `;`, values in `{…}` taken whole.
-    private static func bracedSettings(_ text: Substring) throws(ConnectionStringError) -> [Setting] {
+    private static func bracedSettings(_ text: Substring.UnicodeScalarView) throws(ConnectionStringError) -> [Setting] {
         var settings: [Setting] = []
         var rest = text
         while !rest.isEmpty {
-            rest = rest.drop { $0 == ";" || $0.isWhitespace }
+            rest = rest.drop { $0 == ";" || $0.properties.isWhitespace }
             guard !rest.isEmpty else { break }
             guard let equals = rest.firstIndex(of: "=") else {
                 throw .incompleteOption(String(rest.prefix { $0 != ";" }).trimmingCharacters(in: .whitespaces))
             }
-            let keyword = rest[..<equals].trimmingCharacters(in: .whitespaces)
+            let keyword = String(rest[..<equals]).trimmingCharacters(in: .whitespaces)
             rest = rest[rest.index(after: equals)...].drop { $0 == " " || $0 == "\t" }
             var value = ""
             if rest.first == "{" {
                 var index = rest.index(after: rest.startIndex)
                 var closed = false
                 while index < rest.endIndex {
-                    let character = rest[index]
-                    if character == "}" {
+                    let scalar = rest[index]
+                    if scalar == "}" {
                         let next = rest.index(after: index)
                         if next < rest.endIndex, rest[next] == "}" {
-                            value.append("}")
+                            value.unicodeScalars.append("}")
                             index = rest.index(after: next)
                             continue
                         }
@@ -156,14 +156,14 @@ enum SQLServerConnectionStringParser {
                         rest = rest[next...]
                         break
                     }
-                    value.append(character)
+                    value.unicodeScalars.append(scalar)
                     index = rest.index(after: index)
                 }
                 guard closed else { throw .unterminatedSQLServerQuote(keyword) }
                 rest = rest.drop { $0 == " " || $0 == "\t" }
             } else {
                 let end = rest.firstIndex(of: ";") ?? rest.endIndex
-                value = rest[..<end].trimmingCharacters(in: .whitespaces)
+                value = String(rest[..<end]).trimmingCharacters(in: .whitespaces)
                 rest = rest[end...]
             }
             if !keyword.isEmpty { settings.append(Setting(keyword: keyword, value: value)) }
@@ -174,19 +174,20 @@ enum SQLServerConnectionStringParser {
     // MARK: JDBC
 
     /// `host[\instance][:port][;property=value…]`: the server part, then braced properties where a later one wins.
-    private static func jdbcSettings(_ rest: Substring) throws(ConnectionStringError) -> [Setting] {
+    private static func jdbcSettings(_ text: Substring) throws(ConnectionStringError) -> [Setting] {
+        let rest = text.unicodeScalars
         let end = rest.firstIndex(of: ";") ?? rest.endIndex
-        let server = rest[..<end].trimmingCharacters(in: .whitespaces)
+        let server = String(rest[..<end]).trimmingCharacters(in: .whitespaces)
         var settings: [Setting] = []
         if !server.isEmpty {
-            var host = Substring(server)
-            var port: Substring?
+            var host = server.unicodeScalars[...]
+            var port: Substring.UnicodeScalarView?
             // A port after the last colon, unless the colon belongs to an IPv6 address in brackets.
-            if let colon = host.lastIndex(of: ":"), !host[colon...].contains("]"), host.filter({ $0 == ":" }).count == 1 || host.hasPrefix("[") {
+            if let colon = host.lastIndex(of: ":"), !host[colon...].contains("]"), host.filter({ $0 == ":" }).count == 1 || host.first == "[" {
                 port = host[host.index(after: colon)...]
                 host = host[..<colon]
             }
-            if host.hasPrefix("["), host.hasSuffix("]") { host = host.dropFirst().dropLast() }
+            if host.first == "[", host.last == "]" { host = host.dropFirst().dropLast() }
             if let backslash = host.firstIndex(of: "\\") {
                 settings.append(Setting(keyword: "instanceName", value: String(host[host.index(after: backslash)...])))
                 host = host[..<backslash]
@@ -204,7 +205,8 @@ enum SQLServerConnectionStringParser {
 
     /// `[user[:password]@]host[:port][/path][?query]`, percent-decoded. The path is the instance (`sqlserver://`), or
     /// `[instance/]database` (`mssql://`).
-    private static func urlSettings(_ rest: Substring, pathIsDatabase: Bool) throws(ConnectionStringError) -> [Setting] {
+    private static func urlSettings(_ text: Substring, pathIsDatabase: Bool) throws(ConnectionStringError) -> [Setting] {
+        let rest = text.unicodeScalars
         let authorityEnd = rest.firstIndex { $0 == "/" || $0 == "?" } ?? rest.endIndex
         let authority = rest[..<authorityEnd]
         var tail = rest[authorityEnd...]
@@ -222,10 +224,10 @@ enum SQLServerConnectionStringParser {
             }
         }
         var host = hostPart
-        var port: Substring?
-        if host.hasPrefix("["), let close = host.firstIndex(of: "]") {
+        var port: Substring.UnicodeScalarView?
+        if host.first == "[", let close = host.firstIndex(of: "]") {
             let after = host[host.index(after: close)...]
-            if after.hasPrefix(":") { port = after.dropFirst() }
+            if after.first == ":" { port = after.dropFirst() }
             host = host[host.index(after: host.startIndex)..<close]
         } else if let colon = host.lastIndex(of: ":") {
             port = host[host.index(after: colon)...]
@@ -233,7 +235,7 @@ enum SQLServerConnectionStringParser {
         }
         if !host.isEmpty { settings.append(Setting(keyword: "serverName", value: try decoded(host, part: "host"))) }
         if let port { settings.append(Setting(keyword: "portNumber", value: String(port))) }
-        var query: Substring = ""
+        var query = "".unicodeScalars[...]
         if let question = tail.firstIndex(of: "?") {
             query = tail[tail.index(after: question)...]
             tail = tail[..<question]
@@ -259,9 +261,9 @@ enum SQLServerConnectionStringParser {
     }
 
     /// A URL part percent-decoded (with `+` as a space in a query, as form encoding writes it).
-    private static func decoded(_ text: Substring, part: String, formEncoded: Bool = false) throws(ConnectionStringError) -> String {
-        let text = formEncoded ? Substring(text.replacingOccurrences(of: "+", with: " ")) : text
-        guard let value = PercentEncoding.decode(text) else { throw .invalidPercentEncoding(part: part) }
+    private static func decoded(_ text: Substring.UnicodeScalarView, part: String, formEncoded: Bool = false) throws(ConnectionStringError) -> String {
+        let text = formEncoded ? ScalarText.replacing("+", with: " ", in: String(text)) : String(text)
+        guard let value = PercentEncoding.decode(Substring(text)) else { throw .invalidPercentEncoding(part: part) }
         return value
     }
 }
@@ -417,13 +419,14 @@ enum SQLServerSettingsInterpreter {
             let isOn = integrated.lowercased() == "sspi" ? true : try bool(integrated, keyword: keyword)
             if isOn {
                 let scheme = values["scheme"]?.value.lowercased() ?? ""
-                if let backslash = user.firstIndex(of: "\\") {
-                    return .windows(user: String(user[user.index(after: backslash)...]), domain: String(user[..<backslash]))
+                let account = user.unicodeScalars
+                if let backslash = account.firstIndex(of: "\\") {
+                    return .windows(user: String(account[account.index(after: backslash)...]), domain: String(account[..<backslash]))
                 }
                 if scheme == "ntlm" {
                     return .windows(user: user, domain: values["domain"]?.value ?? "")
                 }
-                return .kerberos(principal: user.contains("@") ? user : nil)
+                return .kerberos(principal: ScalarText.contains("@", in: user) ? user : nil)
             }
         }
         if let domain = values["domain"]?.value, !domain.isEmpty {
@@ -448,17 +451,19 @@ enum SQLServerSettingsInterpreter {
             throw .unsupportedSQLServerSetting(keyword: keyword, reason: "LocalDB runs only on Windows.")
         }
         var port: Int?
-        if let comma = server.lastIndex(of: ",") {
-            let portText = server[server.index(after: comma)...].trimmingCharacters(in: .whitespaces)
-            server = server[..<comma].trimmingCharacters(in: .whitespaces)
+        var scalars = server.unicodeScalars
+        if let comma = scalars.lastIndex(of: ",") {
+            let portText = String(scalars[scalars.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
+            server = String(scalars[..<comma]).trimmingCharacters(in: .whitespaces)
             guard let number = Int(portText), (1...65_535).contains(number) else { throw .invalidPort(server) }
             port = number
         }
         var instance: String?
-        if let backslash = server.firstIndex(of: "\\") {
-            let name = server[server.index(after: backslash)...].trimmingCharacters(in: .whitespaces)
+        scalars = server.unicodeScalars
+        if let backslash = scalars.firstIndex(of: "\\") {
+            let name = String(scalars[scalars.index(after: backslash)...]).trimmingCharacters(in: .whitespaces)
             instance = name.isEmpty ? nil : name
-            server = server[..<backslash].trimmingCharacters(in: .whitespaces)
+            server = String(scalars[..<backslash]).trimmingCharacters(in: .whitespaces)
         }
         if server.hasPrefix("["), server.hasSuffix("]") { server = String(server.dropFirst().dropLast()) }
         if server == "." || server.lowercased() == "(local)" || server.lowercased() == "(local)." { server = "localhost" }

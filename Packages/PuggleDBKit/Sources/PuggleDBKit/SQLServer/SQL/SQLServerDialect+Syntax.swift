@@ -15,6 +15,11 @@ extension SQLServerDialect {
         TSQLText.quoteIdentifier(name)
     }
 
+    /// `name` in brackets whatever it is, `]` doubled, for SQL that writes every name that way: `[orders]`, `[a]]b]`.
+    public static func bracketed(_ name: String) -> String {
+        SQLServerScriptText.quote(name)
+    }
+
     /// `schema.name`, each part quoted as needed: `dbo.orders`, `[Sales Data].[Order Lines]`; the name alone without a
     /// schema.
     public func qualifiedName(_ object: RelationalObjectRef) -> String {

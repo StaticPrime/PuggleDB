@@ -15,7 +15,7 @@ final class AppModel {
     /// Redis servers: PuggleDB's own client.
     let redisConnector: any RedisConnector
     /// The SQL databases after PostgreSQL, each kind's connector by its window kind (`DatabaseKind.windowKind`): SQL
-    /// Server's (which Azure SQL Database connections use too) and MySQL's (Amazon Aurora MySQL's) are PuggleDB's own
+    /// Server's (which Azure SQL Database connections use too) and MySQL's (Amazon Aurora MySQL's too) are PuggleDB's own
     /// clients. The SQL windows, tasks and Test Connection reach every kind through it (`relationalConnector(for:)`).
     let relationalConnectors: [DatabaseKind: any RelationalConnecting]
     let settings: AppSettings
@@ -63,6 +63,8 @@ final class AppModel {
         operations.stopAll()
         for window in windows { window.disconnectAll() }
         queries.flush()
+        // What MySQL still runs for a closing window is stopped there first: its server would run it on, and commit it.
+        MySQLConnector.stopRunningStatements(within: .seconds(2))
     }
 
     /// PostgreSQL over the network, with the app's known SSH hosts.
@@ -83,13 +85,19 @@ final class AppModel {
 
     /// The SQL databases' connectors over the network: SQL Server's, for SQL Server and Azure SQL Database, which asks a
     /// window's connection for a new password when the login's has expired (`SQLServerPasswordChangingConnector`); and
-    /// MySQL's, for Amazon Aurora MySQL and MySQL, which tells the windows what a connection is doing while it connects
+    /// MySQL's, for MySQL and Amazon Aurora MySQL, which tells the windows what a connection is doing while it connects
     /// (`MySQLWindowConnector`).
     static func liveRelationalConnectors() -> [DatabaseKind: any RelationalConnecting] {
-        [.sqlServer: SQLServerPasswordChangingConnector(base: liveSQLServerConnector()), .mySQL: MySQLWindowConnector(base: liveMySQLConnector())]
+        #if DEBUG
+        // The Aurora workflow self-test: Aurora's own authorities reach the stand-in too (`standInAuthority`).
+        let mySQL = MySQLWindowConnector(base: liveMySQLConnector(), standInAuthority: DebugLaunchOptions.auroraTestCA)
+        #else
+        let mySQL = MySQLWindowConnector(base: liveMySQLConnector())
+        #endif
+        return [.sqlServer: SQLServerPasswordChangingConnector(base: liveSQLServerConnector()), .mySQL: mySQL]
     }
 
-    /// Amazon Aurora MySQL and MySQL over the network, with the app's known SSH hosts.
+    /// MySQL and Amazon Aurora MySQL over the network, with the app's known SSH hosts.
     static func liveMySQLConnector() -> MySQLConnector {
         var connector = MySQLConnector(appVersion: AboutView.shortVersion, sshHostKeys: KnownHosts.shared)
         #if DEBUG

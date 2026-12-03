@@ -2,7 +2,7 @@ import AppKit
 import Observation
 import PuggleDBKit
 
-/// A MySQL window, for Amazon Aurora MySQL and MySQL connections (`DatabaseKind.windowKind`): the shared SQL window
+/// A MySQL window, for MySQL and Amazon Aurora MySQL connections (`DatabaseKind.windowKind`): the shared SQL window
 /// (`RelationalWindowController`: explorer, consoles, tables, structures, plans, transfers, inspector and drawer) with
 /// MySQL's own parts added, each area in an extension of its own: `+Explorer`, `+Console`, `+Table`, `+Structure`,
 /// `+Plans` and `+Transfer` (what MySQL adds to the shared areas), `+Admin` (accounts and privileges, server status,
@@ -11,7 +11,7 @@ import PuggleDBKit
 /// through the overrides here; `+Toolbar` adds the database picker, Run, Explain and the Aurora badge.
 ///
 /// Aurora's own parts show only when the server is Aurora (`RelationalOpenConnection.isAurora`), so the same window
-/// serves plain MySQL when its tile turns on.
+/// serves plain MySQL: its words are MySQL's, and its tools work as MySQL lets them.
 final class MySQLWindowController: RelationalWindowController {
     /// What the window keeps beyond the shared workspace: the Aurora instances its connections reached, what they're
     /// doing while they connect, and its own tools.
@@ -48,6 +48,22 @@ final class MySQLWindowController: RelationalWindowController {
     override class var unusedSharedCommands: Set<Selector> {
         mySQLExplorerUnusedCommands.union(mySQLConsoleUnusedCommands).union(mySQLTableUnusedCommands).union(mySQLStructureUnusedCommands)
             .union(mySQLPlansUnusedCommands).union(mySQLTransferUnusedCommands)
+    }
+
+    // MARK: MySQL's own objects (see Structure/MySQLWindowController+Structure.swift)
+
+    override class var unusedNewObjectKinds: Set<String> { mySQLUnusedNewObjectKinds }
+
+    override class var ownNewObjectKinds: Set<String> { mySQLOwnNewObjectKinds }
+
+    override func makeOwnObject(_ kind: String, in database: String, table: RelationalObjectRef?, on connection: RelationalOpenConnection) {
+        makeMySQLObject(kind, in: database, table: table, on: connection)
+    }
+
+    override class func editsOwnObject(_ target: RelationalDefinitionTarget) -> Bool { MySQLStoredProgramSheets.edits(target) }
+
+    override func editOwnObject(_ target: RelationalDefinitionTarget, on connection: RelationalOpenConnection) {
+        editMySQLObject(target, on: connection)
     }
 
     override func canPerformAreaCommand(_ action: Selector) -> Bool? {
@@ -93,6 +109,9 @@ final class MySQLWindowController: RelationalWindowController {
         return nil
     }
 
+    /// Aurora's commands stay out of the menu bar while none of the window's connections is Aurora.
+    override var hiddenMenuCommands: Set<Selector> { showsAuroraCommands ? [] : Self.auroraCommands }
+
     // MARK: The toolbar (see +Toolbar)
 
     override var kindLeadingToolbarItems: [NSToolbarItem.Identifier] {
@@ -104,7 +123,7 @@ final class MySQLWindowController: RelationalWindowController {
     }
 
     override func makeKindToolbarItem(_ identifier: NSToolbarItem.Identifier, willBeInserted: Bool) -> NSToolbarItem? {
-        makeMySQLToolbarItem(identifier)
+        makeMySQLToolbarItem(identifier, willBeInserted: willBeInserted)
     }
 
     // MARK: Connecting
@@ -126,14 +145,17 @@ final class MySQLWindowController: RelationalWindowController {
         }
     }
 
-    /// The window's MySQL model follows its connections: each Aurora connection that connects has its instance read.
+    /// The window's MySQL model follows its connections: each Aurora connection that connects has its instance read; and
+    /// while the window is in front, the menu bar shows Aurora's commands only when one of them is Aurora.
     private func followConnections() {
         withObservationTracking {
             _ = workspace.treeRevision
         } onChange: { [weak self] in
             DispatchQueue.main.async {
-                self?.mySQL.connectionsChanged()
-                self?.followConnections()
+                guard let self else { return }
+                self.mySQL.connectionsChanged()
+                if self.window?.isMainWindow == true { MenuBuilder.follow(self.kind, hiding: self.hiddenMenuCommands) }
+                self.followConnections()
             }
         }
     }

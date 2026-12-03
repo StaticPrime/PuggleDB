@@ -273,6 +273,57 @@ struct SQLServerClientScriptedTests {
         await session.disconnect()
     }
 
+    @Test("A bulk load whose task is cancelled between its rows keeps none of them: catches part of a table loaded, committed and counted as all of it")
+    func cancelledBulkLoad() async throws {
+        let server = try await ScriptedTDSServer.start { settings in
+            settings.respond = { request in request.sql.hasPrefix("SELECT TOP (0)") ? [.rows([.init("id", "int")], [])] : [] }
+        }
+        defer { server.stop() }
+        let session = try await connect(server)
+        let connection = try await session.openConnection(database: nil)
+        let chunks = LockedValue(0)
+        let load = Task {
+            try await connection.bulkLoad(
+                into: RelationalObjectRef(database: "shop", schema: "dbo", name: "pets"), columns: [SQLServerBulkColumn(name: "id", typeName: "int", isNullable: false)],
+                rows: AsyncThrowingStream(unfolding: {
+                    let chunk = chunks.withLock { count -> Int in
+                        count += 1
+                        return count
+                    }
+                    // Cancelled once the first rows went out, while the rest are still to come.
+                    if chunk == 2 { withUnsafeCurrentTask { $0?.cancel() } }
+                    return chunk == 1 ? [["1"], ["2"]] : chunk == 2 ? [] : [["3"]]
+                }), options: SQLServerBulkLoadOptions()
+            )
+        }
+        await #expect(throws: CancellationError.self) { _ = try await load.value }
+        #expect(server.events.contains(.ignored) && !server.events.contains { if case .bulkLoad = $0 { true } else { false } })
+        await connection.close()
+        await session.disconnect()
+    }
+
+    @Test("A reset in a cancelled task, which can’t be sent, isn’t taken for one that was: catches a pooled connection lent in the database a batch moved it to")
+    func cancelledReset() async throws {
+        let server = try await ScriptedTDSServer.start { settings in
+            settings.respond = { request in request.sql == "USE other" ? [.useDatabase("other")] : [] }
+        }
+        defer { server.stop() }
+        let session = try await connect(server, database: "shop")
+        let connection = try #require(try await session.openConnection(database: "shop") as? TDSClientConnection)
+        _ = try await connection.execute("USE other")
+        #expect(connection.needsReset)
+        let reset = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await connection.reset()
+        }
+        await #expect(throws: CancellationError.self) { try await reset.value }
+        #expect(connection.needsReset && !server.events.contains(.reset))
+        try await connection.reset()
+        #expect(!connection.needsReset && server.events.contains(.reset))
+        await connection.close()
+        await session.disconnect()
+    }
+
     @Test("Strict encryption starts TLS first and signs in with TDS 8.0, checking the pinned certificate: catches a strict login sent as TDS 7.4")
     func strict() async throws {
         let server = try await ScriptedTDSServer.start { $0.strict = true }

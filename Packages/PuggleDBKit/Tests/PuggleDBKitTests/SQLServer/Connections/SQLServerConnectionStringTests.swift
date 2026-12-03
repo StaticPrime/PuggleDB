@@ -148,4 +148,59 @@ struct SQLServerConnectionStringTests {
         let domain = SQLServerConnectionString.format(SQLServerProfile(host: "db", authentication: .windows(user: "pug", domain: "CORP")))
         #expect(domain == "Server=db;Integrated Security=True;User ID=CORP\\pug;Encrypt=Mandatory")
     }
+
+    // MARK: Joined marks
+
+    @Test("A setting’s value is quoted whatever joins its ; quotes or spaces, and reads back as itself: catches a database’s name that adds a setting of its own")
+    func joinedMarks() throws {
+        for mark in [";", "\"", "'", "=", " ", "\\", "}"] {
+            for value in SQLServerJoinedMarks.texts(with: mark) {
+                var profile = SQLServerProfile(host: "db", port: 1433, database: value, authentication: .sqlLogin(user: "u" + value))
+                profile.applicationName = "a" + value
+                let text = SQLServerConnectionString.format(profile, password: value)
+                let read = try parse(text)
+                let name = "\(SQLServerJoinedMarks.scalars(value) ?? [])"
+                #expect(SQLServerJoinedMarks.scalars(read.profile.database) == SQLServerJoinedMarks.scalars(value), "\(name)")
+                #expect(SQLServerJoinedMarks.scalars(read.password) == SQLServerJoinedMarks.scalars(value), "\(name)")
+                #expect(SQLServerJoinedMarks.scalars(read.profile.applicationName) == SQLServerJoinedMarks.scalars("a" + value), "\(name)")
+                if case .sqlLogin(let user) = read.profile.authentication { #expect(SQLServerJoinedMarks.scalars(user) == SQLServerJoinedMarks.scalars("u" + value), "\(name)") }
+                #expect(read.profile.host == "db" && read.profile.port == 1433 && read.profile.extraParameters.isEmpty, "\(name)")
+            }
+        }
+        let crafted = SQLServerConnectionString.format(SQLServerProfile(host: "db", database: "x" + SQLServerJoinedMarks.sign + ";Server=elsewhere"))
+        #expect(try parse(crafted).profile.host == "db")
+    }
+
+    @Test("Values in braces and JDBC properties end where the server’s other clients read their braces: catches a brace joined to a mark that takes in the next setting")
+    func joinedBraces() throws {
+        for value in SQLServerJoinedMarks.texts(with: "}") + SQLServerJoinedMarks.texts(with: ";") {
+            let braced = SQLServerJoinedMarks.written(value, open: "{", close: "}")
+            for text in ["Driver={x};Server=db;Database=" + braced + ";UID=sa", "jdbc:sqlserver://db;databaseName=" + braced + ";user=sa"] {
+                let read = try parse(text)
+                #expect(SQLServerJoinedMarks.scalars(read.profile.database) == SQLServerJoinedMarks.scalars(value), "\(SQLServerJoinedMarks.scalars(value) ?? [])")
+                #expect(read.profile.authentication == .sqlLogin(user: "sa") && read.profile.host == "db", "\(SQLServerJoinedMarks.scalars(value) ?? [])")
+            }
+        }
+        // A bare value ends at its ; and a URL at its own separators.
+        let bare = try parse("Server=db;Database=x" + SQLServerJoinedMarks.sign + ";UID=sa")
+        #expect(SQLServerJoinedMarks.scalars(bare.profile.database) == SQLServerJoinedMarks.scalars("x" + SQLServerJoinedMarks.sign) && bare.profile.authentication == .sqlLogin(user: "sa"))
+        let url = try parse("mssql://u" + SQLServerJoinedMarks.sign + ":p" + SQLServerJoinedMarks.sign + "@db:1433/x" + SQLServerJoinedMarks.sign + "?encrypt=true")
+        #expect(url.profile.host == "db" && url.profile.port == 1433 && SQLServerJoinedMarks.scalars(url.password) == SQLServerJoinedMarks.scalars("p" + SQLServerJoinedMarks.sign))
+        #expect(SQLServerJoinedMarks.scalars(url.profile.database) == SQLServerJoinedMarks.scalars("x" + SQLServerJoinedMarks.sign))
+        let server = try SQLServerSettingsInterpreter.serverValue("db\\" + SQLServerJoinedMarks.accent + "x", keyword: "Server")
+        #expect(server.host == "db" && SQLServerJoinedMarks.scalars(server.instance) == SQLServerJoinedMarks.scalars(SQLServerJoinedMarks.accent + "x"))
+    }
+
+    @Test("A Windows account written DOMAIN\\user reads back whatever joins its backslash: catches a domain taken for part of the name")
+    func joinedAccounts() throws {
+        for user in [SQLServerJoinedMarks.accent + "pug", "pug"] {
+            let authentication = SQLServerAuthentication.windows(user: user, domain: "CORP" + SQLServerJoinedMarks.sign)
+            let read = try parse(SQLServerConnectionString.format(SQLServerProfile(host: "db", authentication: authentication))).profile.authentication
+            guard case .windows(let name, let domain) = read else {
+                Issue.record("\(read)")
+                continue
+            }
+            #expect(SQLServerJoinedMarks.scalars(name) == SQLServerJoinedMarks.scalars(user) && SQLServerJoinedMarks.scalars(domain) == SQLServerJoinedMarks.scalars("CORP" + SQLServerJoinedMarks.sign))
+        }
+    }
 }

@@ -116,6 +116,22 @@ struct MySQLValueSemanticsTests {
         for text in taken { #expect(values.problem(with: text, for: type) == nil, "\(typeName) takes \(text): \(values.problem(with: text, for: type) ?? "")") }
     }
 
+    @Test("A TIME with any count of hours is checked, sorted and sent, however many digits it has: catches a cell or a CSV’s 9999999999999999:00:00 crashing the app",
+          arguments: ["9999999999999999:00:00", "-9999999999999999:59:59.999999", "9223372036854775807:00:00", "34 9223372036854775807:00:00", "1 9223372036854775800:00:00",
+                      "99999999999999999999999999999999:00", "2562047788015216:00:00"])
+    func hugeTimes(_ text: String) throws {
+        let type = V.type("time(6)")
+        #expect(values.problem(with: text, for: type) == "“\(text)” is out of range for time, which holds -838:59:59 to 838:59:59.")
+        let isNegative = text.hasPrefix("-")
+        #expect(values.compare(text, "838:59:59", type: type) == (isNegative ? .orderedAscending : .orderedDescending))
+        #expect(values.compare("-838:59:59", text, type: type) == (isNegative ? .orderedDescending : .orderedAscending))
+        // Sent all the same, it’s still past the server’s range: more than 34 days.
+        let sent = try #require(try MySQLValueCodec.encodeParameter(text, type: type).data)
+        #expect(sent.count >= 9 && sent[0] >= 8 && sent[1] == (isNegative ? 1 : 0))
+        #expect(UInt32(sent[2]) | UInt32(sent[3]) << 8 | UInt32(sent[4]) << 16 | UInt32(sent[5]) << 24 > 34)
+        #expect(MySQLTemporalText.dateTime("2024-05-08 " + text) == nil)
+    }
+
     @Test("Character sets and their characters are checked for catalog types, and lengths count characters or bytes as MySQL does: catches 日本 let into latin1")
     func characterSetProblems() {
         let latin1 = V.type("varchar(10)", collation: "latin1_swedish_ci")

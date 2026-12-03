@@ -1,0 +1,305 @@
+import Foundation
+import Testing
+@testable import PuggleDBKit
+
+/// The MySQL network suites (`LiveMySQLNetwork…`) run against live servers and the fixtures around them, named by
+/// environment variables, so plain `swift test` skips them:
+///
+/// - Servers, each `host:port`: `PUGGLEDB_LIVE_MYSQL_COMMUNITY80`, `…84`, `…97` and `…2610` (fresh installs whose
+///   certificate the test CA signed, for localhost and 127.0.0.1), `PUGGLEDB_LIVE_MYSQL80` and `PUGGLEDB_LIVE_MYSQL84`
+///   (set up like Aurora MySQL; 8.4 takes only TLS), and `PUGGLEDB_LIVE_MYSQL_AUTOCERT` (MySQL 8.4 as installed, with
+///   the certificates it made itself) with `PUGGLEDB_LIVE_MYSQL_AUTOCERT_CA` (its `ca.pem`). Every one takes
+///   `PUGGLEDB_LIVE_MYSQL_USER` (`admin`, who may create accounts) with `PUGGLEDB_LIVE_MYSQL_PASSWORD`;
+///   `PUGGLEDB_LIVE_MYSQL_TLS_CA` is the test CA’s PEM file.
+/// - `PUGGLEDB_LIVE_MYSQL_NET_TARGETS`: `server=host:port,…`, the servers as the SSH server and the proxies reach them, by
+///   names this Mac can’t resolve, so reaching one proves the tunnel or the proxy carried the connection. On the same
+///   network: `PUGGLEDB_LIVE_MYSQL_NET_UNUSED`, an address nothing has, and `PUGGLEDB_LIVE_MYSQL_NET_SILENT`, a
+///   `host:port` that takes connections and never speaks first.
+/// - SSH: `PUGGLEDB_LIVE_MYSQL_SSH` (`user:password@host:port`, a server that allows TCP forwarding);
+///   `PUGGLEDB_LIVE_MYSQL_SSH_FIXTURE_KEYS=1` when it also takes every key in Fixtures/SSHKeys for that user;
+///   `PUGGLEDB_LIVE_MYSQL_SSH_NO_FORWARDING_USER`, a user with the same password it doesn’t let forward; and
+///   `PUGGLEDB_LIVE_MYSQL_PROXY_SSH_SERVER`, the SSH server as the proxies reach it (`host:port`).
+/// - Proxies: `PUGGLEDB_LIVE_MYSQL_SOCKS` and `PUGGLEDB_LIVE_MYSQL_HTTP_PROXY` (`host:port`), and the same with `_AUTH`
+///   for proxies that ask for `user:password@host:port`.
+/// - Client certificates (.p12, password `PUGGLEDB_LIVE_MYSQL_CLIENT_P12_PASSWORD`): `PUGGLEDB_LIVE_MYSQL_CLIENT_P12` and
+///   `PUGGLEDB_LIVE_MYSQL_OTHER_CLIENT_P12`, which the test CA signed, with their subjects as MySQL writes them
+///   (`…_SUBJECT`, "/O=…/CN=…"), and `PUGGLEDB_LIVE_MYSQL_FOREIGN_CLIENT_P12`, which a CA the servers don’t trust signed.
+///
+/// Accounts the suites make are named `puggledb_t_<what>_<8 hex>` (`MySQLLive.scratchName`’s form) and dropped
+/// afterwards; the first account a test process makes on a server waits for that server’s leftovers older than six
+/// hours to be dropped. Nothing else on a server is touched, and no server-wide setting is changed.
+enum MySQLNetworkLive {
+    /// The servers a run may have started.
+    enum Server: String, CaseIterable, Sendable, CustomStringConvertible {
+        case community80, community84, community97, community2610, mysql80, mysql84, autocert84
+
+        var variable: String {
+            switch self {
+            case .community80: "PUGGLEDB_LIVE_MYSQL_COMMUNITY80"
+            case .community84: "PUGGLEDB_LIVE_MYSQL_COMMUNITY84"
+            case .community97: "PUGGLEDB_LIVE_MYSQL_COMMUNITY97"
+            case .community2610: "PUGGLEDB_LIVE_MYSQL_COMMUNITY2610"
+            case .mysql80: "PUGGLEDB_LIVE_MYSQL80"
+            case .mysql84: "PUGGLEDB_LIVE_MYSQL84"
+            case .autocert84: "PUGGLEDB_LIVE_MYSQL_AUTOCERT"
+            }
+        }
+
+        /// Its certificate is the test CA’s, for localhost and 127.0.0.1: every server but the one left as installed.
+        var hasTestCertificate: Bool { self != .autocert84 }
+
+        var description: String { rawValue }
+    }
+
+    static let environment = ProcessInfo.processInfo.environment
+
+    private static func value(_ name: String) -> String? {
+        environment[name].flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    static var user: String { value("PUGGLEDB_LIVE_MYSQL_USER") ?? "admin" }
+    static var password: String? { value("PUGGLEDB_LIVE_MYSQL_PASSWORD") }
+    /// The password every account the suites make signs in with.
+    static let accountPassword = "Pug-Net-Pass-1"
+
+    /// The servers this run started, in a stable order.
+    static var servers: [Server] {
+        guard password != nil else { return [] }
+        return Server.allCases.filter { value($0.variable) != nil }
+    }
+
+    static var hasServers: Bool { !servers.isEmpty }
+
+    /// The servers whose certificate is the test CA’s, when the test CA is known.
+    static var testCertificateServers: [Server] {
+        testCA == nil ? [] : servers.filter(\.hasTestCertificate)
+    }
+
+    /// A server’s `host:port` on this Mac.
+    static func address(_ server: Server) -> (host: String, port: Int)? {
+        value(server.variable).map(MySQLLive.hostAndPort)
+    }
+
+    /// The test CA, as a profile holds it.
+    static var testCA: CACertificate? {
+        value("PUGGLEDB_LIVE_MYSQL_TLS_CA").flatMap { try? Live.pem(at: $0) }
+    }
+
+    /// The CA the server left as installed made for itself.
+    static var autoGeneratedCA: CACertificate? {
+        value("PUGGLEDB_LIVE_MYSQL_AUTOCERT_CA").flatMap { try? Live.pem(at: $0) }
+    }
+
+    // MARK: Behind the tunnel and the proxies
+
+    /// The servers as the SSH server and the proxies reach them.
+    static var targets: [Server: HostAddress] {
+        var targets: [Server: HostAddress] = [:]
+        for pair in (value("PUGGLEDB_LIVE_MYSQL_NET_TARGETS") ?? "").split(separator: ",") {
+            let parts = pair.split(separator: "=", maxSplits: 1)
+            guard parts.count == 2, let server = Server(rawValue: String(parts[0])), let address = HostAddress(hostPort: String(parts[1])) else { continue }
+            targets[server] = address
+        }
+        return targets
+    }
+
+    /// A server this run started that the SSH server and the proxies reach: one with the test CA’s certificate when
+    /// there is one.
+    static var target: (server: Server, address: HostAddress)? {
+        let targets = targets
+        guard let server = servers.first(where: { $0.hasTestCertificate && targets[$0] != nil }) ?? servers.first(where: { targets[$0] != nil }),
+              let address = targets[server] else { return nil }
+        return (server, address)
+    }
+
+    /// An address on the fixtures’ network that nothing has.
+    static var unusedAddress: String? { value("PUGGLEDB_LIVE_MYSQL_NET_UNUSED") }
+    /// A server on the fixtures’ network that takes connections and never speaks first.
+    static var silentServer: HostAddress? { value("PUGGLEDB_LIVE_MYSQL_NET_SILENT").flatMap { HostAddress(hostPort: $0) } }
+
+    /// `user:password@host:port`, split.
+    struct Credentials: Sendable {
+        var address: HostAddress
+        var user: String
+        var password: String
+
+        init?(_ text: String?) {
+            guard let text, let at = text.lastIndex(of: "@"), let address = HostAddress(hostPort: String(text[text.index(after: at)...])) else { return nil }
+            let credentials = text[..<at]
+            guard let colon = credentials.firstIndex(of: ":") else { return nil }
+            self.address = address
+            user = String(credentials[..<colon])
+            password = String(credentials[credentials.index(after: colon)...])
+        }
+    }
+
+    static var ssh: Credentials? { Credentials(value("PUGGLEDB_LIVE_MYSQL_SSH")) }
+    static var sshTakesFixtureKeys: Bool { value("PUGGLEDB_LIVE_MYSQL_SSH_FIXTURE_KEYS") == "1" }
+    static var sshNoForwardingUser: String? { value("PUGGLEDB_LIVE_MYSQL_SSH_NO_FORWARDING_USER") }
+    static var proxySSHServer: HostAddress? { value("PUGGLEDB_LIVE_MYSQL_PROXY_SSH_SERVER").flatMap { HostAddress(hostPort: $0) } }
+    static var hasSSH: Bool { ssh != nil && target != nil }
+
+    static var socks: String? { value("PUGGLEDB_LIVE_MYSQL_SOCKS") }
+    static var socksWithCredentials: String? { value("PUGGLEDB_LIVE_MYSQL_SOCKS_AUTH") }
+    static var httpProxy: String? { value("PUGGLEDB_LIVE_MYSQL_HTTP_PROXY") }
+    static var httpProxyWithCredentials: String? { value("PUGGLEDB_LIVE_MYSQL_HTTP_PROXY_AUTH") }
+    static var hasProxies: Bool { (socks ?? socksWithCredentials ?? httpProxy ?? httpProxyWithCredentials) != nil && target != nil }
+
+    /// Every proxy the run has, with its kind.
+    static var proxies: [(kind: ProxySettings.Kind, address: LiveProxyTests.ProxyAddress)] {
+        [(ProxySettings.Kind.socks5, socks), (.socks5, socksWithCredentials), (.httpConnect, httpProxy), (.httpConnect, httpProxyWithCredentials)]
+            .compactMap { kind, text in LiveProxyTests.ProxyAddress(text).map { (kind, $0) } }
+    }
+
+    // MARK: Client certificates
+
+    struct ClientCertificate: Sendable {
+        var data: Data
+        var password: String
+        /// As MySQL writes it for REQUIRE SUBJECT: "/O=PuggleDB tests/CN=…".
+        var subject: String?
+    }
+
+    private static func certificate(_ name: String, subject: String? = nil) -> ClientCertificate? {
+        guard let path = value(name), let data = FileManager.default.contents(atPath: path) else { return nil }
+        return ClientCertificate(data: data, password: value("PUGGLEDB_LIVE_MYSQL_CLIENT_P12_PASSWORD") ?? "", subject: subject.flatMap(value))
+    }
+
+    static var clientCertificate: ClientCertificate? { certificate("PUGGLEDB_LIVE_MYSQL_CLIENT_P12", subject: "PUGGLEDB_LIVE_MYSQL_CLIENT_SUBJECT") }
+    static var otherClientCertificate: ClientCertificate? {
+        certificate("PUGGLEDB_LIVE_MYSQL_OTHER_CLIENT_P12", subject: "PUGGLEDB_LIVE_MYSQL_OTHER_CLIENT_SUBJECT")
+    }
+    static var foreignClientCertificate: ClientCertificate? { certificate("PUGGLEDB_LIVE_MYSQL_FOREIGN_CLIENT_P12") }
+
+    // MARK: Profiles and sessions
+
+    static let connector = MySQLConnector(appVersion: "0.0.0-tests")
+
+    /// A MySQL profile for `server` on this Mac, signing in as `user` (admin when nil): Verify Identity against the
+    /// test CA for its servers, Required for the one left as installed, unless `tlsMode` says otherwise.
+    static func profile(_ server: Server, user: String? = nil, tlsMode: MySQLTLSMode? = nil) -> MySQLProfile {
+        let (host, port) = address(server) ?? ("127.0.0.1", MySQLProfile.defaultPort)
+        var profile = MySQLProfile(name: "Live \(server)", host: host, port: port, authentication: .password(user: user ?? Self.user))
+        if server.hasTestCertificate, let testCA {
+            profile.tlsMode = .verifyIdentity
+            profile.certificateAuthorities = .custom(testCA)
+        } else {
+            profile.tlsMode = .required
+        }
+        if let tlsMode { profile.tlsMode = tlsMode }
+        profile.connectTimeoutSeconds = 15
+        return profile
+    }
+
+    /// The secrets admin’s profile needs.
+    static var secrets: ConnectionSecrets { ConnectionSecrets(password: password) }
+
+    /// A session as admin.
+    static func admin(_ server: Server) async throws -> any MySQLSession {
+        try await connector.connect(profile(server), secrets: secrets)
+    }
+
+    /// The sentence a connect fails with, or nil when it connects (the session is closed again).
+    static func refusal(_ profile: MySQLProfile, secrets: ConnectionSecrets, connector: MySQLConnector = connector) async -> String? {
+        do {
+            let session = try await connector.connect(profile, secrets: secrets)
+            await session.disconnect()
+            return nil
+        } catch {
+            return describe(error)
+        }
+    }
+
+    static func describe(_ error: any Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+    }
+
+    /// The IDs of a session’s connections on the server, found by the `program_name` it gave them (its profile’s
+    /// application name), optionally only those running `statement`.
+    static func connectionIDs(named tag: String, running statement: String? = nil, on admin: any MySQLSession) async throws -> [String] {
+        let running = statement.map { " AND t.PROCESSLIST_INFO = '\($0)'" } ?? ""
+        let result = try await admin.query("""
+            SELECT t.PROCESSLIST_ID FROM performance_schema.threads t JOIN performance_schema.session_connect_attrs a \
+            ON a.PROCESSLIST_ID = t.PROCESSLIST_ID WHERE a.ATTR_NAME = 'program_name' AND a.ATTR_VALUE = '\(tag)'\(running)
+            """, in: "")
+        return result.rows.compactMap { $0.first ?? nil }
+    }
+
+    /// A name to tell a session’s connections by: "puggledb-test-<8 hex>".
+    static func tag() -> String {
+        "puggledb-test-" + String(format: "%08x", UInt32.random(in: 0 ... .max))
+    }
+
+    /// A session-status value of the connection a query runs on (`Ssl_cipher`, `Ssl_version`).
+    static func status(_ name: String, on session: any MySQLSession) async throws -> String? {
+        let result = try await session.query("SHOW SESSION STATUS LIKE '\(name)'", in: "")
+        return result.rows.first?.last ?? nil
+    }
+
+    // MARK: Accounts
+
+    /// Makes an account `puggledb_t_<what>_<8 hex>`@`%` with `clauses` after its name (`IDENTIFIED WITH … BY …`,
+    /// `REQUIRE X509`, `PASSWORD EXPIRE`…; nil: identified by `accountPassword` with the server’s default plug-in), runs
+    /// `body` with its name, and drops it however `body` ends. Throws the server’s refusal of `CREATE USER`.
+    static func withAccount(on server: Server, _ what: String, _ clauses: String? = nil, grants: [String] = [],
+                            _ body: (String) async throws -> Void) async throws {
+        await AccountSweep.shared.once(on: server)
+        let admin = try await admin(server)
+        let name = try await createAccount(what, clauses: clauses ?? "IDENTIFIED BY '\(accountPassword)'", with: admin)
+        do {
+            for grant in grants { _ = try await admin.execute(grant.replacingOccurrences(of: "{account}", with: "'\(name)'@'%'"), in: "") }
+            try await body(name)
+        } catch {
+            try? await dropAccount(name, with: admin)
+            await admin.disconnect()
+            throw error
+        }
+        try await dropAccount(name, with: admin)
+        await admin.disconnect()
+    }
+
+    /// A new account’s name, a second later each time one is taken.
+    private static func createAccount(_ what: String, clauses: String, with admin: any MySQLSession) async throws -> String {
+        var date = Date()
+        for _ in 0..<30 {
+            let name = MySQLLive.scratchName(String(what.prefix(12)), at: date)
+            do {
+                _ = try await admin.execute("CREATE USER '\(name)'@'%' \(clauses)", in: "")
+                return name
+            } catch let error as any RelationalServerError where error.serverMessage.number == 1396 {
+                date.addTimeInterval(1)
+            }
+        }
+        throw DatabaseError.configuration(message: "No account name was free for \(what).")
+    }
+
+    private static func dropAccount(_ name: String, with admin: any MySQLSession) async throws {
+        guard MySQLLive.isScratchName(name) else { return }
+        _ = try await admin.execute("DROP USER IF EXISTS '\(name)'@'%'", in: "")
+    }
+
+    /// Drops accounts named `puggledb_t_…_<8 hex>` made more than six hours ago, which a crashed run left behind.
+    static func sweepAccounts(on server: Server) async throws {
+        let admin = try await admin(server)
+        defer { Task { await admin.disconnect() } }
+        let result = try await admin.query("SELECT User FROM mysql.user WHERE User LIKE 'puggledb\\_t\\_%' AND Host = '%'", in: "")
+        let cutoff = Date().addingTimeInterval(-6 * 3600)
+        for row in result.rows {
+            guard let name = row.first ?? nil, let made = MySQLLive.scratchDate(name), made < cutoff else { continue }
+            try? await dropAccount(name, with: admin)
+        }
+    }
+
+    /// Sweeps each server’s leftover accounts once per test process.
+    private actor AccountSweep {
+        static let shared = AccountSweep()
+        private var sweeps: [Server: Task<Void, Never>] = [:]
+
+        func once(on server: Server) async {
+            if let sweep = sweeps[server] { return await sweep.value }
+            let sweep = Task<Void, Never> { _ = try? await MySQLNetworkLive.sweepAccounts(on: server) }
+            sweeps[server] = sweep
+            await sweep.value
+        }
+    }
+}

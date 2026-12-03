@@ -175,7 +175,7 @@ struct MySQLFormatter {
     private mutating func loose(_ index: Int) {
         let token = split.source.tokens[index]
         let text = split.source.text(of: token)
-        let isLineComment = token.kind == .comment && !text.hasPrefix("/*")
+        let isLineComment = token.kind == .comment && !split.source.isBlockComment(token)
         if token.kind == .directive, text.first?.isLetter == true {
             startItem(at: index)
             writer.write(text, space: false)
@@ -244,7 +244,7 @@ struct MySQLFormatter {
                 mustBreak = true
             } else {
                 writer.write(text, space: true)
-                mustBreak = !text.hasPrefix("/*")
+                mustBreak = !split.source.isBlockComment(token)
             }
         } else {
             if mustBreak {

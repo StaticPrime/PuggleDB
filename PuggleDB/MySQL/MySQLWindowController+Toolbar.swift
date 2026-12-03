@@ -14,8 +14,9 @@ extension MySQLWindowController {
         static let aurora = NSToolbarItem.Identifier("AuroraStatus")
     }
 
-    /// One of the window's own toolbar items; nil for an identifier that isn't one.
-    func makeMySQLToolbarItem(_ identifier: NSToolbarItem.Identifier) -> NSToolbarItem? {
+    /// One of the window's own toolbar items; nil for an identifier that isn't one, and for the Aurora badge in the
+    /// customization palette (`willBeInserted` false) of a window with no Aurora connection.
+    func makeMySQLToolbarItem(_ identifier: NSToolbarItem.Identifier, willBeInserted: Bool) -> NSToolbarItem? {
         switch identifier {
         case MySQLToolbarItem.database:
             databaseToolbarItem(identifier)
@@ -25,7 +26,7 @@ extension MySQLWindowController {
             toolbarButton(identifier, "Explain", "point.3.connected.trianglepath.dotted", "Explain the Selection, or the Statement at the Cursor (⇧⌘E)",
                           #selector(explainQuery(_:)))
         case MySQLToolbarItem.aurora:
-            auroraToolbarItem(identifier)
+            willBeInserted || showsAuroraCommands ? auroraToolbarItem(identifier) : nil
         default:
             nil
         }
@@ -210,6 +211,15 @@ struct MySQLAuroraBadge: View {
     }
 
     var body: some View {
+        // The toolbar measures the item's view even while the item is hidden, and logs a warning about a view of no size,
+        // which a badge with nothing to say would be: a clear point keeps its size.
+        ZStack {
+            Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
+            content
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         if let connection = workspace.frontConnection {
             if mySQL.isWakingUp(connection) {
                 badge(text: "Waking Up", symbol: nil, color: Theme.warning, filled: false,

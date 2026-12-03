@@ -7,7 +7,7 @@ enum SQLServerScriptText {
 
     /// `[name]`, with `]` doubled.
     static func quote(_ name: String) -> String {
-        "[" + name.replacingOccurrences(of: "]", with: "]]") + "]"
+        "[" + ScalarText.doubling("]", in: name) + "]"
     }
 
     /// `[schema].[name]`, or `[name]` alone when there’s no schema.
@@ -49,7 +49,7 @@ enum SQLServerScriptText {
             previous = scalar
         }
         pieces.append(String(current))
-        let quoted = pieces.map { "N'" + $0.replacingOccurrences(of: "'", with: "''") + "'" }
+        let quoted = pieces.map { "N'" + ScalarText.doubling("'", in: $0) + "'" }
         guard quoted.count > 1 else { return quoted[0] }
         return "CAST(" + quoted[0] + " AS nvarchar(max)) + " + quoted.dropFirst().joined(separator: " + ")
     }
@@ -62,7 +62,7 @@ enum SQLServerScriptText {
     /// A plain `'…'` literal for text the server reads as an option rather than a value (a mask function, an
     /// algorithm’s name), quotes doubled.
     static func plainLiteral(_ text: String) -> String {
-        "'" + text.replacingOccurrences(of: "'", with: "''") + "'"
+        "'" + ScalarText.doubling("'", in: text) + "'"
     }
 
     // MARK: Types
@@ -206,8 +206,9 @@ enum SQLServerScriptText {
         return kept.map { $0 + "\nGO\n" }.joined(separator: "\n")
     }
 
-    /// A comment line for a script: `-- text`, each line of the text its own comment.
+    /// A comment line for a script: `-- text`, each line of the text its own comment, however its lines end (the text may
+    /// hold names, and a name may hold any line break).
     static func comment(_ text: String) -> String {
-        text.split(separator: "\n", omittingEmptySubsequences: false).map { "-- " + $0 }.joined(separator: "\n")
+        text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { "-- " + $0 }.joined(separator: "\n")
     }
 }

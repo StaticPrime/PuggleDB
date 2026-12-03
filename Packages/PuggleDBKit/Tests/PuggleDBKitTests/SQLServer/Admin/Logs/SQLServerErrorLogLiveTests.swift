@@ -4,7 +4,7 @@ import Testing
 
 /// The error logs against real servers: archives, pages newest first that join without gaps or repeats, a search,
 /// Agent’s log, and an integrity check found in the log.
-@Suite("Live: SQL Server error log", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server error log", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerErrorLogLiveTests {
     @Test("Pages of the current log run newest first and the next page starts where the last ended, on SQL Server 2022 and 2025: catches the log’s dates read in the wrong time zone or order",
           arguments: [SQLServerLive.Server.sql2022, .sql2025])

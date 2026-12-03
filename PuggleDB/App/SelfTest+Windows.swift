@@ -70,13 +70,15 @@ extension SelfTest {
         check("routing: SQL Server gets a new window when none of its kind is open, and an empty one of another kind is replaced",
               route([mongo, postgres, redis], from: 1, azure) == .newWindow && route([emptyRedis], from: 0, .sqlServer) == .replaceThisWindow
                   && route([emptySQLServer, mongo], from: 0, .mongoDB) == .replaceThisWindow)
-        // Five kinds: Amazon Aurora MySQL connections go to MySQL windows (`DatabaseKind.windowKind`).
+        // Five kinds: MySQL and Amazon Aurora MySQL connections go to MySQL windows (`DatabaseKind.windowKind`).
         let mySQL = Window(kind: .mySQL, isEmpty: false)
         let emptyMySQL = Window(kind: .mySQL, isEmpty: true)
         let aurora = DatabaseKind.auroraMySQL.windowKind
-        check("routing: with five kinds of window, Amazon Aurora MySQL connections go to the frontmost MySQL window",
-              aurora == .mySQL && route([mongo, sqlServer, mySQL], from: 0, aurora) == .otherWindow(2) && route([mySQL, sqlServer], from: 1, aurora) == .otherWindow(0)
-                  && route([mySQL], from: 0, aurora) == .thisWindow && route([emptyMySQL], from: 0, aurora) == .thisWindow)
+        let plain = DatabaseKind.mySQL.windowKind
+        check("routing: with five kinds of window, MySQL and Amazon Aurora MySQL connections go to the frontmost MySQL window",
+              aurora == .mySQL && plain == .mySQL && route([mongo, sqlServer, mySQL], from: 0, aurora) == .otherWindow(2)
+                  && route([mySQL, sqlServer], from: 1, aurora) == .otherWindow(0) && route([mySQL], from: 0, aurora) == .thisWindow
+                  && route([emptyMySQL], from: 0, aurora) == .thisWindow && route([mongo, sqlServer, mySQL], from: 1, plain) == .otherWindow(2))
         check("routing: Aurora gets a new MySQL window when none is open, an empty one of another kind is replaced, and SQL Server’s don’t go to it",
               route([mongo, sqlServer], from: 1, aurora) == .newWindow && route([emptySQLServer], from: 0, aurora) == .replaceThisWindow
                   && route([emptyMySQL, mongo], from: 0, .mongoDB) == .replaceThisWindow && route([mySQL], from: 0, .sqlServer) == .newWindow)
@@ -87,6 +89,7 @@ extension SelfTest {
         check("PuggleDB opens with one window, a MongoDB one the first time", app.windows.count == 1 && app.frontmostWindow === launchWindow
               && launchWindow.kind == .mongoDB, "\(app.windows.map(\.kind))")
         check("the first MongoDB window keeps its frame under its autosave name", launchWindow.window?.frameAutosaveName == "PuggleDBMainWindow")
+        await checkConnectionSecrets(app: app)
         guard checks(.postgreSQL) else {
             // As in the full run, the MongoDB window holds a connection when the other kinds' windows open from it, so
             // they open beside it instead of taking over an empty window.
@@ -96,6 +99,9 @@ extension SelfTest {
             await checkOtherKinds(app: app, from: launchWindow)
             return
         }
+
+        // MARK: PostgreSQL's SQL
+        checkPostgresQuoting()
 
         let shop = SamplePostgres.connection("Self-Test PostgreSQL", color: .teal)
         let ownDatabase = SamplePostgres.connection("Self-Test Own Database", database: "analytics", color: .purple, showsAllDatabases: false)
@@ -292,7 +298,7 @@ extension SelfTest {
     }
 
     /// The windows of each kind after PostgreSQL’s, as far as `-DBSelfTestOnly` allows: Redis’s, SQL Server’s, then
-    /// MySQL’s.
+    /// MySQL’s, what SQL windows share, and what the other kinds go by when they connect again.
     private static func checkOtherKinds(app: AppModel, from mongoWindow: MainWindowController) async {
         // MARK: Redis windows
         if checks(.redis) {
@@ -320,6 +326,12 @@ extension SelfTest {
             mongoWindow.bringForward()
             await checkMySQLWindowOffline(app: app, from: mongoWindow)
         }
+
+        // MARK: What SQL windows share
+        if checks(.sqlServer) || checks(.mySQL) { await checkRelationalShell(app: app) }
+
+        // MARK: Settings saved since a connection was tried
+        await checkEditedConnections(app: app)
     }
 
     /// Whether a menu item for `action` would be enabled with `window` key: something up its responder chain (or its

@@ -4,10 +4,9 @@ import Foundation
 /// `rds-ca-ecc384-g1` for each region, from AWS’s global bundle), which Aurora’s server certificates chain to. Only the
 /// roots are trusted; the server sends its intermediate, so AWS’s certificate rotations need no update here.
 ///
-/// The bundle of 2026-12-01 holds 108 such roots for 36 regions: every commercial region `AWSRegion.commercial` lists,
-/// and two more (me-west-1 and sa-west-1). The RSA2048 roots are good until 2061 (2066 for the newest regions), the
-/// others until 2121 (2126). The tests check each one’s subject, expiry date and SHA-256 fingerprint against the values
-/// read from AWS’s bundle when it was built in.
+/// The bundle of 2026-12-01 holds 108 such roots for 36 regions, the ones `AWSRegion.commercial` lists. The RSA2048
+/// roots are good until 2061 (2066 for the newest regions), the others until 2121 (2126). The tests check each one’s
+/// subject, expiry date and SHA-256 fingerprint against the values read from AWS’s bundle when it was built in.
 public enum AmazonRDSCertificates {
     /// The roots, one PEM certificate each, named by its common name ("Amazon RDS us-east-1 Root CA RSA2048 G1"), by
     /// region and then RSA2048, RSA4096 and ECC384.

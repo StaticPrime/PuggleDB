@@ -3,7 +3,7 @@ import Testing
 @testable import PuggleDBKit
 
 /// The standard reports against a real server: each one runs on a scratch database and gives its tables.
-@Suite("Live: SQL Server reports", .enabled(if: SQLServerLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: SQL Server reports", .enabled(if: SQLServerLive.isAvailable), .oneAtATime, .timeLimit(.minutes(15)))
 struct SQLServerReportsLiveTests {
     @Test("Every report runs against SQL Server and gives tables with named columns: catches a report query the server refuses")
     func everyReport() async throws {

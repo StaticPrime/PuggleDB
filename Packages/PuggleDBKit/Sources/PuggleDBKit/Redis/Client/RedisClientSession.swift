@@ -155,10 +155,15 @@ final class RedisClientSession: RedisSession {
             guard let node = await router.defaultNode else { throw Self.noServer }
             target = node
         }
-        let (connection, _) = try await factory.open(
-            target, database: database, name: name.isEmpty ? nil : name, deliversMessages: true, guardian: commandGuard,
-            readOnlyReplica: isCluster && target.role == .replica
-        )
+        let connection: RedisClientConnection
+        do {
+            connection = try await factory.open(
+                target, database: database, name: name.isEmpty ? nil : name, deliversMessages: true, guardian: commandGuard,
+                readOnlyReplica: isCluster && target.role == .replica
+            ).connection
+        } catch let error as DatabaseError {
+            throw await openFailure(error, to: target)
+        }
         let kept = state.withLock { state -> Bool in
             guard !state.isDisconnected else { return false }
             state.dedicated = state.dedicated.filter { $0.value.connection != nil }
@@ -437,7 +442,7 @@ final class RedisClientSession: RedisSession {
         do {
             connection = try await pool.checkOut()
         } catch let error as DatabaseError where error.isConnectionFailure {
-            throw RedisClientUnreachable(node: node, error: error)
+            throw RedisClientUnreachable(node: node, error: await openFailure(error, to: node))
         }
         do {
             let values = try await connection.exchange(commands, timeout: timeout)
@@ -496,6 +501,24 @@ final class RedisClientSession: RedisSession {
     }
 
     // MARK: Pools and servers
+
+    /// The error for one more connection to `node` that couldn't be opened. While others to it are open it isn't a lost
+    /// connection (the server has no room for more): what's open goes on.
+    private func openFailure(_ error: DatabaseError, to node: RedisNode) async -> DatabaseError {
+        guard error.isConnectionFailure, await hasOpenConnection(to: node) else { return error }
+        return .configuration(message: error.errorDescription ?? "")
+    }
+
+    /// Whether any of the session's connections to `node`, pooled or of its own, is open as far as the client knows (it
+    /// hears when the server or the network ends one).
+    private func hasOpenConnection(to node: RedisNode) async -> Bool {
+        let (pools, dedicated) = state.withLock { state in
+            (state.pools.filter { $0.key.address == node.address }.map(\.value), state.dedicated.values.compactMap(\.connection))
+        }
+        if dedicated.contains(where: { $0.isUsable && $0.node.address == node.address }) { return true }
+        for pool in pools where await pool.hasOpenConnection { return true }
+        return false
+    }
 
     /// The pool for `node` and `database`, made on first use. Throws `CancellationError` after `disconnect`.
     private func pool(for node: RedisNode, database: Int) throws -> RedisPool {

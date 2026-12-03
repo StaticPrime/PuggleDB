@@ -328,7 +328,7 @@ enum SQLServerPrincipalStatements {
             if let schema { options.append("DEFAULT_SCHEMA = " + Admin.quote(schema)) }
         case .entra(let objectID):
             statement = "CREATE USER \(name) FROM EXTERNAL PROVIDER"
-            if let objectID, !objectID.isEmpty { options.append("OBJECT_ID = '\(objectID.replacingOccurrences(of: "'", with: "''"))'") }
+            if let objectID, !objectID.isEmpty { options.append("OBJECT_ID = " + SQLServerScriptText.plainLiteral(objectID)) }
             if let schema { options.append("DEFAULT_SCHEMA = " + Admin.quote(schema)) }
         }
         var batches = [statement + (options.isEmpty ? "" : " WITH " + options.joined(separator: ", "))]

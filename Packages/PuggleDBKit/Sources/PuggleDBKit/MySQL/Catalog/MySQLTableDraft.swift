@@ -34,11 +34,17 @@ public struct MySQLTableDraft: Hashable, Sendable {
         self.ifNotExists = ifNotExists
     }
 
+    /// The names the statement gives.
+    var names: [String] {
+        [table.name] + columns.map(\.name) + indexes.map(\.name) + constraints.map(\.name)
+    }
+
     /// Why MySQL can’t make the table as drafted, in a sentence; nil when it can.
     public var problem: String? {
         if table.name.trimmingCharacters(in: .whitespaces).isEmpty { return "Enter the table’s name." }
         if table.name.count > 64 { return "MySQL names are at most 64 characters long." }
         if columns.isEmpty { return "Add a column." }
+        if let problem = names.lazy.compactMap(MySQLQuoting.nameProblem).first { return problem }
         let names = columns.map { $0.name.trimmingCharacters(in: .whitespaces).lowercased() }
         if names.contains(where: \.isEmpty) { return "Enter each column’s name." }
         if columns.contains(where: { $0.type.trimmingCharacters(in: .whitespaces).isEmpty }) { return "Enter each column’s type." }
@@ -70,7 +76,7 @@ public struct MySQLTableDraft: Hashable, Sendable {
         }
         if !primaryKey.isEmpty { lines.append("PRIMARY KEY (" + primaryKey.map(text.quote).joined(separator: ", ") + ")") }
         for constraint in constraints where constraint.kind == .unique {
-            let name = constraint.name.trimmingCharacters(in: .whitespaces)
+            let name = MySQLDDLStatements.givenName(constraint)
             lines.append("UNIQUE KEY " + (name.isEmpty ? "" : text.quote(name) + " ") + "(" + constraint.columns.map(text.quote).joined(separator: ", ") + ")")
         }
         for index in indexes {

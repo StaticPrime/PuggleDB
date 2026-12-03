@@ -8,7 +8,7 @@ import PuggleDBKit
 extension SelfTest {
     /// The main self-test's checks (`-DBSelfTest YES`, or `-DBSelfTestOnly mysql`), with no server: the area's menu
     /// items, and its view, sheets and words on made-up values (the stand-in's clusters), in a MySQL window whose
-    /// connections never connect.
+    /// connections never connect; then what a MySQL connection whose server is Aurora is offered.
     static func checkMySQLAuroraOffline(app: AppModel, controller: MySQLWindowController) async {
         let workspace = controller.workspace
         guard let connection = workspace.frontConnection ?? workspace.connections.first, let sample = SampleAurora.clusters.first else {
@@ -22,6 +22,23 @@ extension SelfTest {
         check("mysql aurora: Aurora Cluster, Fail Over…, Reboot Instance… and Set Up IAM Sign-In… are in the Connection menu, off until an Aurora server is connected",
               enabled.isEmpty && actions.allSatisfy { action in connectionMenu?.items.contains { $0.action == action } == true },
               "on: \(enabled)")
+        // A window with an Aurora connection keeps them in the menu bar; one without hides them.
+        func hidden(_ action: Selector) -> Bool { connectionMenu?.items.first { $0.action == action }?.isHidden ?? false }
+        let keeps = controller.hiddenMenuCommands.isEmpty && controller.showsAuroraCommands
+        MenuBuilder.follow(.mySQL, hiding: MySQLWindowController.auroraCommands)
+        let hides = actions.allSatisfy(hidden)
+        MenuBuilder.follow(.mySQL, hiding: controller.hiddenMenuCommands)
+        check("mysql aurora: a MySQL window with an Aurora connection keeps Aurora’s commands in the menu bar, and one without hides them",
+              keeps && hides && !actions.contains(where: hidden) && Set(actions) == MySQLWindowController.auroraCommands,
+              "keeps \(keeps), hides \(hides)")
+
+        // The toolbar measures the badge's item whether or not there's a badge, and warns about a view of no size.
+        if let toolbar = controller.window?.toolbar {
+            let badge = controller.toolbar(toolbar, itemForItemIdentifier: MySQLWindowController.MySQLToolbarItem.aurora, willBeInsertedIntoToolbar: false)
+            let size = badge?.view?.fittingSize ?? .zero
+            check("mysql aurora: the toolbar’s badge keeps a size of its own while it has nothing to say", !controller.showsAuroraBadge && size.width > 0 && size.height > 0,
+                  "\(size)")
+        }
 
         // MARK: The cluster view on made-up values
         let model = workspace.openTool(MySQLToolKind.auroraCluster.identity(), in: connection) { AuroraClusterModel(connection: connection, window: controller) }
@@ -88,6 +105,69 @@ extension SelfTest {
         check("mysql aurora: a notice over the tabs can be dismissed once it’s done, not while it’s still going on",
               progress == false && workspace.notices[connection.id]?.isDismissible == true)
         workspace.notices[connection.id] = nil
+
+        await checkMySQLConnectionToAuroraOffline(app: app, controller: controller)
+        workspace.treeSelection = .connection(connection.id)
+    }
+
+    /// A MySQL connection whose server turns out to be Aurora (made up here: it never connects): what needs AWS keys or
+    /// Aurora's sign-ins says it's a MySQL connection, which has no AWS keys, and offers Make It an Aurora Connection…,
+    /// which switches its saved kind (AWS settings in its host's region, its password kept) and opens Aurora's editor at
+    /// the AWS keys; the MySQL editor never draws the Cluster tab.
+    private static func checkMySQLConnectionToAuroraOffline(app: AppModel, controller: MySQLWindowController) async {
+        let workspace = controller.workspace
+        guard let window = controller.window else { return }
+        let host = "puggledb-test.cluster-c0ffee123abc.eu-west-1.rds.amazonaws.com"
+        let profile = MySQLProfile(id: MySQLProfile.ID(UUID()), name: "Self-Test MySQL to Aurora", kind: .mySQL, host: host,
+                                   authentication: .password(user: "admin"), tlsMode: .required)
+        let saved = SavedConnection(mySQL: profile)
+        try? await app.library.save(saved, secrets: ConnectionSecrets(password: "pug"))
+        let open = workspace.connect(saved, using: MadeUpMySQLConnector(behavior: .unreachable))
+        var keysRefusal = ""
+        do {
+            _ = try await open.awsCredentials()
+        } catch {
+            keysRefusal = OpenConnection.message(error)
+        }
+        let made = AuroraConnectionSettings.auroraProfile(from: profile)
+        check("mysql aurora: a MySQL connection has no AWS keys, and asking for them says it’s a MySQL connection, to be made an Amazon Aurora MySQL one",
+              open.isSavedAsMySQL && open.awsSettings == nil && keysRefusal == AuroraConnectionSettings.noKeysSentence(saved.name)
+                  && made.kind == .auroraMySQL && made.aws?.region == "eu-west-1" && made.host == host && made.tlsMode == .required
+                  && made.authentication == .password(user: "admin"),
+              keysRefusal)
+        let model = workspace.openTool(MySQLToolKind.auroraCluster.identity(), in: open) { AuroraClusterModel(connection: open, window: controller) }
+        model.showSample(instance: DebugLaunchOptions.sampleAuroraInstance, cluster: nil, missingKeys: keysRefusal)
+        let iam = AuroraIAMSetupModel(connection: open, userName: "jane_iam")
+        check("mysql aurora: on a MySQL connection, Fail Over…, Reboot Instance… and Set Up IAM Sign-In… say it’s a MySQL connection, and offer to make it an Aurora one",
+              model.isMySQLConnection && model.actionUnavailableReason?.hasSuffix(AuroraConnectionSettings.noKeysSentence(saved.name)) == true
+                  && iam.mySQLConnectionNote == AuroraConnectionSettings.noIAMSentence(saved.name),
+              (model.actionUnavailableReason ?? "no reason") + " · " + (iam.mySQLConnectionNote ?? "no note"))
+
+        // Make It an Aurora Connection…: the saved kind switches, and Aurora's editor opens at the AWS keys.
+        model.makeAuroraConnection()
+        var editor: MySQLConnectionEditorState?
+        _ = await waitFor(10) {
+            if case .mySQLEditor(let shown)? = ConnectionManager.shownState?.page { editor = shown }
+            return editor?.tab == .cluster && editor?.draft.password == "pug"
+        }
+        let switched = app.library[saved.id]
+        let secrets = try? await app.library.secrets(for: saved.id)
+        check("mysql aurora: Make It an Aurora Connection… makes the saved connection Amazon Aurora MySQL’s, with AWS settings in its host’s region and its password, and opens Aurora’s editor at the AWS keys",
+              switched?.kind == .auroraMySQL && switched?.mySQL?.aws?.region == "eu-west-1" && switched?.mySQL?.host == host
+                  && switched?.mySQL?.tlsMode == .required && secrets?.password == "pug" && editor?.draft.isAurora == true && editor?.tab == .cluster
+                  && editor?.tabs.first == .cluster && !open.isSavedAsMySQL,
+              "\(switched?.kind.rawValue ?? "gone"); editor: \(editor.map { "\($0.draft.profile.kind.rawValue) on \($0.tab.rawValue)" } ?? "none")")
+        ConnectionManager.closeIfOpen()
+        _ = await waitFor { window.attachedSheet == nil }
+
+        // The MySQL editor has no Cluster tab, and never draws it.
+        let mySQLEditor = MySQLConnectionEditorState(app: app, draft: MySQLConnectionDraft(kind: .mySQL), isNew: true, environment: [:])
+        mySQLEditor.tab = .cluster
+        check("mysql aurora: a MySQL connection’s editor never shows Aurora’s Cluster tab, whatever asks for it",
+              mySQLEditor.tab == .server && !mySQLEditor.tabs.contains(.cluster), mySQLEditor.tab.rawValue)
+        workspace.closeTabs { $0.model === model }
+        workspace.disconnect(saved.id)
+        await app.library.delete([saved.id])
     }
 
     /// The MySQL self-test's checks (`-DBSelfTestMySQL YES`), against a real server, on the window's connected
@@ -101,6 +181,10 @@ extension SelfTest {
         check("mysql aurora: on a MySQL server that isn’t Aurora, the Aurora commands stay off and the badge says nothing",
               !actions.contains { controller.validateMenuItem(NSMenuItem(title: "", action: $0, keyEquivalent: "")) } && !controller.showsAuroraBadge
                   && !connection.isAurora)
+        if !controller.workspace.connections.contains(where: \.isAurora) {
+            check("mysql aurora: …and, with no Aurora connection in the window, they’re out of the menu bar",
+                  controller.hiddenMenuCommands == MySQLWindowController.auroraCommands && !controller.showsAuroraCommands)
+        }
     }
 }
 #endif

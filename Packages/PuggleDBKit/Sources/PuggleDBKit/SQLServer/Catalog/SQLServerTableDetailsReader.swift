@@ -379,8 +379,8 @@ enum SQLServerTableDetailsReader {
             return "CREATE SPATIAL INDEX \(quotedName) ON \(quotedTable) (\(plainList))\(scheme)"
         case 8:
             var vectorOptions: [String] = []
-            if let metric = facts.distanceMetric { vectorOptions.append("METRIC = '" + metric.lowercased().replacingOccurrences(of: "'", with: "''") + "'") }
-            if let kind = facts.vectorIndexType { vectorOptions.append("TYPE = '" + kind.replacingOccurrences(of: "'", with: "''") + "'") }
+            if let metric = facts.distanceMetric { vectorOptions.append("METRIC = " + SQLServerScriptText.plainLiteral(metric.lowercased())) }
+            if let kind = facts.vectorIndexType { vectorOptions.append("TYPE = " + SQLServerScriptText.plainLiteral(kind)) }
             return "CREATE VECTOR INDEX \(quotedName) ON \(quotedTable) (\(plainList))" + (vectorOptions.isEmpty ? "" : " WITH (" + vectorOptions.joined(separator: ", ") + ")")
         case 9:
             return "CREATE JSON INDEX \(quotedName) ON \(quotedTable) (\(plainList))" + (facts.optimizesForArraySearch ? " WITH (OPTIMIZE_FOR_ARRAY_SEARCH = ON)" : "")

@@ -48,25 +48,30 @@ final class RedisClientNetworkStream: RedisClientStream {
     let place: String
     private let connection: NWConnection
     private let ended = LockedValue(false)
+    private let sends: ConnectionSends
 
     private init(connection: NWConnection, place: String, tlsVersion: String?) {
         self.connection = connection
         self.place = place
         self.tlsVersion = tlsVersion
+        let ended = ended
+        let sends = ConnectionSends { error in
+            ended.set(true)
+            return NetworkTransport.describeTransferFailure(error, place: place, subject: place)
+        }
+        self.sends = sends
         // Network.framework reports a reset or a failure on its own queue, even with nothing being read, so a pooled
         // connection the server dropped is known to be dead without waiting for its reader to run.
-        let ended = ended
-        connection.stateUpdateHandler = { state in
+        @Sendable func changed(_ state: NWConnection.State) {
             switch state {
             case .failed, .cancelled: ended.set(true)
             default: break
             }
+            sends.connectionChanged(state)
         }
+        connection.stateUpdateHandler = { changed($0) }
         // A change that came before the handler was set.
-        switch connection.state {
-        case .failed, .cancelled: ended.set(true)
-        default: break
-        }
+        changed(connection.state)
     }
 
     var hasEnded: Bool { ended.value }
@@ -85,6 +90,7 @@ final class RedisClientNetworkStream: RedisClientStream {
         }
         let queue = DispatchQueue(label: "PuggleDB.redis")
         let trustFailure = TrustFailure()
+        let certificateChecked = LockedValue(false)
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.enableKeepalive = true
@@ -97,7 +103,8 @@ final class RedisClientNetworkStream: RedisClientStream {
         let parameters: NWParameters
         if let tls = options.tls {
             let serverName = options.tlsServerName.flatMap { $0.isEmpty ? nil : $0 } ?? host
-            let tlsOptions = NetworkTransport.makeTLSOptions(tls, host: serverName, queue: queue, trustFailure: trustFailure, wording: .redis)
+            let tlsOptions = NetworkTransport.makeTLSOptions(tls, host: serverName, queue: queue, trustFailure: trustFailure, checked: certificateChecked,
+                                                             wording: .redis)
             parameters = NWParameters(tls: tlsOptions, tcp: tcp)
         } else {
             parameters = NWParameters(tls: nil, tcp: tcp)
@@ -118,30 +125,24 @@ final class RedisClientNetworkStream: RedisClientStream {
             case .cancelled:
                 throw CancellationError()
             case .timedOut(let limit):
-                throw NetworkTransport.describeOpenFailure(timeout: limit, place: place, trustFailure: trustFailure, proxy: options.proxy)
+                throw await NetworkTransport.describeOpenFailure(timeout: limit, place: place, target: HostAddress(host: host, port: port), trustFailure: trustFailure,
+                                                                proxy: options.proxy)
             case .network(.posix(.EADDRINUSE)) where options.localForward != nil:
                 throw LocalPortInUse()
             case .network(let failure):
                 throw NetworkTransport.describeOpenFailure(failure, place: place, host: host, trustFailure: trustFailure, proxy: options.proxy)
             }
         }
+        if let refusal = NetworkTransport.uncheckedCertificateRefusal(options.tls, wasChecked: certificateChecked.value, place: place) {
+            connection.forceCancel()
+            throw refusal
+        }
         let version = options.tls == nil ? nil : NetworkTransport.negotiatedTLSVersion(connection)
         return RedisClientNetworkStream(connection: connection, place: place, tlsVersion: version)
     }
 
     func send(_ bytes: [UInt8]) async throws {
-        let place = place
-        let ended = ended
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            connection.send(content: Data(bytes), completion: .contentProcessed { error in
-                if let error {
-                    ended.set(true)
-                    continuation.resume(throwing: NetworkTransport.describeTransferFailure(error, place: place, subject: place))
-                } else {
-                    continuation.resume()
-                }
-            })
-        }
+        try await sends.send(Data(bytes), on: connection)
     }
 
     func receive() async throws -> [UInt8] {
