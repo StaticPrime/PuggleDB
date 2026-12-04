@@ -39,7 +39,7 @@ struct MySQLExplorerDetails: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if selection.node == nil, let server = connection.mySQLServerInfo {
-                RelationalDetailsSection(title: connection.isAurora ? "Amazon Aurora MySQL" : "MySQL") {
+                RelationalDetailsSection(title: connection.isAurora ? "Amazon Aurora MySQL" : connection.mySQLServerName) {
                     RelationalPropertyGrid(rows: MySQLExplorerFacts.server(server, aurora: window?.mySQL.auroraInstance(of: connection)))
                 }
             }
@@ -200,7 +200,7 @@ final class MySQLExplorerDetailsModel {
         /// An event, and the event scheduler's state ("ON", "OFF", "DISABLED").
         case event(MySQLEventInfo, scheduler: String?)
         case database(MySQLDatabaseDetails)
-        case account(MySQLAccount, settings: MySQLAccountSettings?)
+        case account(MySQLAccount, settings: MySQLAccountSettings?, server: MySQLServerInfo? = nil)
     }
 
     /// The selection the rest is for (`RelationalDetailsModel.key`).
@@ -215,7 +215,11 @@ final class MySQLExplorerDetailsModel {
     /// Why the comment's change couldn't be written.
     private(set) var commentProblem: String?
     /// Why MySQL can't keep the comment as it's typed (it would turn emoji into question marks); nil when it can.
-    var typedCommentProblem: String? { MySQLQuoting.commentProblem(comment) }
+    var typedCommentProblem: String? {
+        server?.isMariaDB == true ? MySQLQuoting.commentProblem(comment, server: server) : MySQLQuoting.commentProblem(comment)
+    }
+    /// The server the selection was read from, so MariaDB's sentences name it.
+    private var server: MySQLServerInfo?
     /// The comment's change is being written (a column's is planned from its table).
     private(set) var isWritingComment = false
     /// The lists opened or closed against how they start, by title, for the window.
@@ -256,6 +260,7 @@ final class MySQLExplorerDetailsModel {
         self.key = key
         problem = nil
         guard let node = selection.node, let session = connection.mySQLSession else { return nil }
+        server = session.server
         isLoading = true
         defer { if self.key == key { isLoading = false } }
         do {
@@ -291,7 +296,7 @@ final class MySQLExplorerDetailsModel {
             guard let user = node.values["user"], let host = node.values["host"] else { return nil }
             let name = MySQLAccountName(user: user, host: host)
             guard let account = try await MySQLAccounts.accounts(session: session).first(where: { $0.name == name }) else { return nil }
-            return .account(account, settings: try? await MySQLAccounts.settings(session: session))
+            return .account(account, settings: try? await MySQLAccounts.settings(session: session), server: session.server)
         default:
             return nil
         }

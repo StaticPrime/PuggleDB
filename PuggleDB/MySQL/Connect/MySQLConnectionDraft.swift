@@ -28,6 +28,12 @@ enum MySQLSignInMethod: String, CaseIterable, Identifiable {
 
     /// Whether it needs the connection's AWS keys to sign in.
     var usesAWS: Bool { self != .password }
+
+    /// The ways a kind of connection signs in, as its Sign In menu offers them: Aurora's every one; MariaDB's a password
+    /// (which covers each of MariaDB's own sign-ins, as the server asks) or an IAM token, for Amazon RDS for MariaDB.
+    static func choices(for kind: DatabaseKind) -> [MySQLSignInMethod] {
+        kind == .mariaDB ? [.password, .awsIAM] : allCases
+    }
 }
 
 /// A MySQL or Amazon Aurora MySQL connection being made or edited: its settings, plus what the form shows separately
@@ -110,17 +116,20 @@ struct MySQLConnectionDraft: Equatable {
         parameters = profile.extraParameters.sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
             .map { ParameterRow(key: $0.key, value: $0.value) }
         adopt(profile.authentication)
-        guard isAurora else {
+        guard isAurora || isMariaDB else {
             // A MySQL connection signs in with a password, as its account's own user.
             signIn = .password
             user = profile.authentication.userName ?? ""
             return
         }
+        // A MariaDB connection signs in with a password or an IAM token, and has no cluster.
+        if isMariaDB, signIn == .secretsManager { signIn = .password }
         switch profile.aws?.credentials {
         case .accessKey(let id)?: accessKeyID = id
         case .environment?: usesEnvironmentKeys = true
         case nil: break
         }
+        guard !isMariaDB else { return }
         home = profile.aws.map { ClusterHome(host: profile.host, aws: $0) }
     }
 
@@ -142,6 +151,12 @@ struct MySQLConnectionDraft: Equatable {
 
     /// Whether it's an Amazon Aurora MySQL connection, with Aurora's cluster, AWS keys and sign-ins.
     var isAurora: Bool { profile.kind == .auroraMySQL }
+
+    /// Whether it's a MariaDB connection: a password, or for Amazon RDS for MariaDB an IAM token with its AWS keys.
+    var isMariaDB: Bool { profile.kind == .mariaDB }
+
+    /// Whether a MariaDB connection signs in with an IAM token, and so keeps AWS settings.
+    var isMariaDBWithIAM: Bool { isMariaDB && signIn == .awsIAM }
 
     /// A new connection to an Aurora endpoint's host name as pasted ("…cluster-….rds.amazonaws.com", with a port
     /// after a colon or not): its region from the name.
@@ -169,9 +184,11 @@ struct MySQLConnectionDraft: Equatable {
     /// The kind of connection pasted text (or a link) makes, or nil when it isn't one for these editors. An Amazon RDS
     /// host name on its own, as the cluster’s page in AWS shows an endpoint (`….rds.amazonaws.com`, a port after it or
     /// not), or a MySQL connection string to one, makes an Amazon Aurora MySQL connection; any other MySQL connection
-    /// string (`mysql://`, `jdbc:mysql://`, or `Server=…` settings with MySQL’s own keywords) makes a MySQL one.
+    /// string (`mysql://`, `jdbc:mysql://`, or `Server=…` settings with MySQL’s own keywords) makes a MySQL one. A
+    /// `mariadb://` or `jdbc:mariadb://` link makes a MariaDB connection, wherever it points.
     static func kind(ofConnectionString text: String) -> DatabaseKind? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if MySQLConnectionString.isMariaDBConnectionString(trimmed) { return .mariaDB }
         if isRDSHost(trimmed) { return .auroraMySQL }
         guard isMySQLString(trimmed) else { return nil }
         return reachesRDS(trimmed) ? .auroraMySQL : .mySQL
@@ -415,6 +432,10 @@ struct MySQLConnectionDraft: Equatable {
     /// secret when no secret is typed yet.
     mutating func chooseSignIn(_ method: MySQLSignInMethod) {
         signIn = method
+        // A MariaDB connection's IAM token is signed for the host's region (an Amazon RDS name says it).
+        if isMariaDBWithIAM, profile.aws == nil {
+            profile.aws = MySQLAWSSettings(region: RDSAuthToken.region(fromHost: serverParts().host) ?? MySQLAWSSettings.defaultRegion)
+        }
         if method == .secretsManager, secretID.trimmingCharacters(in: .whitespaces).isEmpty, let secret = managedSecretARN { secretID = secret }
     }
 
@@ -422,6 +443,7 @@ struct MySQLConnectionDraft: Equatable {
 
     /// The sign-in as the settings keep it, from the chosen way's fields (always the password's for MySQL).
     var authentication: MySQLAuthentication {
+        if isMariaDBWithIAM { return .awsIAM(user: iamUser.trimmingCharacters(in: .whitespaces)) }
         guard isAurora else { return .password(user: user.trimmingCharacters(in: .whitespaces)) }
         return switch signIn {
         case .password: .password(user: user.trimmingCharacters(in: .whitespaces))
@@ -431,7 +453,8 @@ struct MySQLConnectionDraft: Equatable {
     }
 
     /// The settings to save: the host and port as typed (the port in either field), the sign-in from its fields, the AWS
-    /// keys' source (Aurora's only: a MySQL connection never has AWS settings), and the other settings from their rows.
+    /// keys' source (Aurora's, and a MariaDB connection's that signs in with IAM: a MySQL connection never has AWS
+    /// settings), and the other settings from their rows.
     /// Empty optional fields are nil, and an empty application name is PuggleDB's.
     func makeProfile() -> MySQLProfile {
         var made = profile
@@ -442,8 +465,9 @@ struct MySQLConnectionDraft: Equatable {
         made.database = profile.database.trimmingCharacters(in: .whitespaces)
         made.authentication = authentication
         made.tls.usesClientCertificate = clientCertificate != nil || (unseenSecrets.contains(.clientCertificate) && profile.tls.usesClientCertificate)
-        if isAurora {
-            var aws = made.aws ?? MySQLAWSSettings()
+        if isAurora || isMariaDBWithIAM {
+            var aws = made.aws ?? (isMariaDB ? MySQLAWSSettings(region: RDSAuthToken.region(fromHost: server.host) ?? MySQLAWSSettings.defaultRegion)
+                                              : MySQLAWSSettings())
             aws.region = aws.region.trimmingCharacters(in: .whitespaces).lowercased()
             aws.credentials = usesEnvironmentKeys ? .environment : .accessKey(accessKeyID: accessKeyID.trimmingCharacters(in: .whitespaces))
             made.aws = aws
@@ -463,9 +487,9 @@ struct MySQLConnectionDraft: Equatable {
     /// MySQL connection has none.
     var secrets: ConnectionSecrets {
         let ssh = profile.transport == .ssh ? profile.ssh : nil
-        let keys = isAurora && !usesEnvironmentKeys
+        let keys = (isAurora || isMariaDBWithIAM) && !usesEnvironmentKeys
         return ConnectionSecrets(
-            password: (signIn == .password || !isAurora) && !password.isEmpty ? password : nil,
+            password: (signIn == .password || !(isAurora || isMariaDB)) && !password.isEmpty ? password : nil,
             clientCertificate: clientCertificate,
             clientCertificatePassword: clientCertificate == nil || clientCertificatePassword.isEmpty ? nil : clientCertificatePassword,
             sshPassword: ssh?.authMethod == .password && !sshPassword.isEmpty ? sshPassword : nil,

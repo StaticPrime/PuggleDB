@@ -153,6 +153,8 @@ enum MySQLValueDecoder {
             return MySQLVector.text(bytes, limit: limit)
         default:
             let hasLabels = column.flags.contains(.enumeration) || column.flags.contains(.set) || column.type == .enumeration || column.type == .set
+            // MariaDB’s vectors come as bytes its extended metadata names.
+            if column.mariaDBTypeName?.lowercased() == "vector" { return MySQLVector.text(bytes, limit: limit) }
             if column.characterSetID == MySQLCharacterSet.binaryID, !hasLabels { return MySQLHex.text(bytes, limit: limit) }
             return MySQLText.decode(bytes, collationID: column.characterSetID, limit: limit)
         }
@@ -204,14 +206,14 @@ enum MySQLValueEncoder {
         let info = MySQLTypeInfo(columnType: type)
         switch info.kind {
         case .tinyint, .smallint, .mediumint, .int, .bigint, .year:
-            return try integer(text)
+            return try integer(text, isMariaDB: spatialSystems.isMariaDB)
         case .boolean:
             guard let value = boolean(text) else { throw MySQLValueError("“\(text)” isn’t true or false: write true or false, or 1 or 0.") }
             return (.tiny, false, Data([value ? 1 : 0]))
         case .decimal:
-            return try decimal(text)
+            return try decimal(text, isMariaDB: spatialSystems.isMariaDB)
         case .float, .double:
-            guard let value = MySQLNumberText.double(text) else { throw notANumber(text) }
+            guard let value = MySQLNumberText.double(text) else { throw notANumber(text, isMariaDB: spatialSystems.isMariaDB) }
             guard value.isFinite else { throw MySQLValueError("“\(text)” is out of range for a DOUBLE.") }
             return (.double, false, Data(littleEndian(value.bitPattern)))
         case .bit:
@@ -242,6 +244,8 @@ enum MySQLValueEncoder {
         case .spatial:
             return (.blob, false, lengthEncoded(try MySQLSpatial.bytes(of: text, systems: spatialSystems)))
         case .vector:
+            // MariaDB’s results give a vector as its bytes (`0x…`), which go back as they are.
+            if spatialSystems.isMariaDB, let bytes = MySQLHex.bytes(text) { return (.blob, false, lengthEncoded(bytes)) }
             return (.blob, false, lengthEncoded(try MySQLVector.bytes(of: text)))
         case .char, .varchar, .tinytext, .text, .mediumtext, .longtext, .enumeration, .set, .json, .null, .unknown:
             return string(text)
@@ -253,10 +257,10 @@ enum MySQLValueEncoder {
         (.varString, false, lengthEncoded(Array(text.utf8)))
     }
 
-    /// A whole number as a BIGINT, unsigned past 9223372036854775807.
-    private static func integer(_ text: String) throws -> (type: MySQLFieldType, isUnsigned: Bool, data: Data?) {
+    /// A whole number as a BIGINT, unsigned past 9223372036854775807; `isMariaDB` names MariaDB in the sentence.
+    private static func integer(_ text: String, isMariaDB: Bool = false) throws -> (type: MySQLFieldType, isUnsigned: Bool, data: Data?) {
         guard let (isNegative, size) = MySQLNumberText.wholeNumber(text) else { throw MySQLValueError("“\(text)” isn’t a whole number.") }
-        let outOfRange = MySQLValueError("“\(text)” is out of range: MySQL’s whole numbers go from -9223372036854775808 to 18446744073709551615.")
+        let outOfRange = MySQLValueError("“\(text)” is out of range: \(mySQLOrMariaDB(isMariaDB: isMariaDB))’s whole numbers go from -9223372036854775808 to 18446744073709551615.")
         guard let magnitude = size else { throw outOfRange }
         if isNegative, magnitude != 0 {
             guard magnitude <= Int64.min.magnitude else { throw outOfRange }
@@ -267,20 +271,21 @@ enum MySQLValueEncoder {
     }
 
     /// A decimal number as DECIMAL’s text: as written, or written out in full when it has an exponent.
-    private static func decimal(_ text: String) throws -> (type: MySQLFieldType, isUnsigned: Bool, data: Data?) {
-        guard let number = RelationalDecimalText(text) else { throw notANumber(text) }
-        guard number.kind == .finite else { throw MySQLValueError("MySQL’s DECIMAL can’t hold NaN or infinity.") }
-        guard number.integerDigitCount <= 65 else { throw MySQLValueError("“\(text)” is out of range: MySQL’s DECIMAL holds at most 65 digits.") }
+    private static func decimal(_ text: String, isMariaDB: Bool = false) throws -> (type: MySQLFieldType, isUnsigned: Bool, data: Data?) {
+        let name = mySQLOrMariaDB(isMariaDB: isMariaDB)
+        guard let number = RelationalDecimalText(text) else { throw notANumber(text, isMariaDB: isMariaDB) }
+        guard number.kind == .finite else { throw MySQLValueError("\(name)’s DECIMAL can’t hold NaN or infinity.") }
+        guard number.integerDigitCount <= 65 else { throw MySQLValueError("“\(text)” is out of range: \(name)’s DECIMAL holds at most 65 digits.") }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let written = !trimmed.contains(where: { $0 == "e" || $0 == "E" }) ? trimmed : number.exponent < -100 ? "0" : MySQLNumberText.plain(number)
         return (.newDecimal, false, lengthEncoded(Array(written.utf8)))
     }
 
-    /// The sentence for text that isn’t a number.
-    static func notANumber(_ text: String) -> MySQLValueError {
+    /// The sentence for text that isn’t a number; `isMariaDB` names MariaDB in it.
+    static func notANumber(_ text: String, isMariaDB: Bool = false) -> MySQLValueError {
         let word = text.trimmingCharacters(in: .whitespaces).lowercased()
         if ["nan", "inf", "infinity", "-inf", "-infinity", "+inf", "+infinity"].contains(word) {
-            return MySQLValueError("MySQL can’t store NaN or infinity.")
+            return MySQLValueError("\(mySQLOrMariaDB(isMariaDB: isMariaDB)) can’t store NaN or infinity.")
         }
         return MySQLValueError("“\(text)” isn’t a number.")
     }

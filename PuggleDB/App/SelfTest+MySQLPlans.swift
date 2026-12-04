@@ -99,7 +99,9 @@ extension SelfTest {
             check("mysql plans: a statement EXPLAIN doesn't take is refused with a sentence, before anything is sent", error is MySQLPlanError,
                   OpenConnection.message(error))
         }
-        let console = workspace.openConsole(in: connection, database: "pugshop", script: "EXPLAIN FORMAT=TREE SELECT * FROM customers WHERE country = 'US';")
+        // MariaDB writes its plans as JSON, having no tree.
+        let console = workspace.openConsole(in: connection, database: "pugshop",
+                                            script: "EXPLAIN FORMAT=\(runsMariaDB ? "JSON" : "TREE") SELECT * FROM customers WHERE country = 'US';")
         quietMySQLConsole(console)
         _ = await waitFor(15) { console.connectionState == .ready }
         await runMySQLConsole(console) { $0.runAll() }

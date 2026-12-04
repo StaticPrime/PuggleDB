@@ -91,11 +91,15 @@ struct MySQLConnectionFactory: Sendable {
     /// the server telling the client of a new default database (a `USE`).
     static let sessionStart = "NAMES utf8mb4 COLLATE utf8mb4_0900_ai_ci, autocommit = 1, session_track_schema = ON"
 
+    /// MariaDB’s `sessionStart`: utf8mb4 in the server’s own default collation, since MariaDB has none of MySQL 8’s.
+    static let mariaDBSessionStart = "NAMES utf8mb4, autocommit = 1, session_track_schema = ON"
+
     /// The statements every new connection runs, and runs again after a reset: `sessionStart` and the profile’s time zone and
     /// SQL mode as one `SET` (with `transaction_read_only = ON` on a read-only profile, so even a stored function that
     /// writes is refused by the server), then its init statements one at a time. `backslashEscapes` is how the session reads
     /// backslashes in literals: as escapes, unless its `sql_mode` has `NO_BACKSLASH_ESCAPES`.
     static func setupStatements(_ profile: MySQLProfile, backslashEscapes: Bool = true) -> [String] {
+        if profile.kind == .mariaDB { return mariaDBSetupStatements(profile, backslashEscapes: backslashEscapes) }
         var assignments = [sessionStart]
         if let zone = profile.sessionTimeZone?.trimmingCharacters(in: .whitespaces), !zone.isEmpty {
             assignments.append("time_zone = " + literal(zone, backslashEscapes: backslashEscapes))
@@ -105,6 +109,21 @@ struct MySQLConnectionFactory: Sendable {
         }
         if profile.isReadOnly { assignments.append("transaction_read_only = ON") }
         return ["SET " + assignments.joined(separator: ", ")] + MySQLInitStatements.split(profile.initStatements)
+    }
+
+    /// A MariaDB connection’s `setupStatements`: `mariaDBSessionStart` with the time zone and SQL mode, then `SET SESSION
+    /// TRANSACTION READ ONLY` on a read-only profile (the variable’s name changed in MariaDB 11.1; the statement didn’t),
+    /// then the init statements.
+    static func mariaDBSetupStatements(_ profile: MySQLProfile, backslashEscapes: Bool) -> [String] {
+        var assignments = [mariaDBSessionStart]
+        if let zone = profile.sessionTimeZone?.trimmingCharacters(in: .whitespaces), !zone.isEmpty {
+            assignments.append("time_zone = " + literal(zone, backslashEscapes: backslashEscapes))
+        }
+        if let mode = profile.sqlMode?.trimmingCharacters(in: .whitespaces) {
+            assignments.append("sql_mode = " + literal(mode, backslashEscapes: backslashEscapes))
+        }
+        let readOnly = profile.isReadOnly ? ["SET SESSION TRANSACTION READ ONLY"] : []
+        return ["SET " + assignments.joined(separator: ", ")] + readOnly + MySQLInitStatements.split(profile.initStatements)
     }
 
     /// A string literal: quotes doubled, and backslashes too when the session reads them as escapes.
@@ -143,10 +162,12 @@ struct MySQLConnectionFactory: Sendable {
             var wanted = MySQLHandshakeResponse.wanted(localFiles: profile.allowsLocalFiles && purpose == .session)
             if database == nil { wanted.remove(.connectWithDB) }
             if purpose == .passwordChange { wanted.insert(.canHandleExpiredPasswords) }
+            // Each result column’s extended type name and format (uuid, inet6, json…), from MariaDB 10.5 on.
+            if profile.kind == .mariaDB { wanted.insert(.mariaDBExtendedMetadata) }
             let options = MySQLStreamOptions(connectTimeout: connectTimeout,
                                              greetingLimit: purpose == .side ? min(currentGreetingLimit, .seconds(15)) : currentGreetingLimit,
                                              reportsWaking: reportsWaking && purpose != .side, tls: plan, wanted: wanted, proxy: streams.proxy,
-                                             remote: remote, progress: progress)
+                                             remote: remote, progress: progress, kind: profile.kind)
             let stream: any MySQLByteStream
             do {
                 stream = try await streams.open(host: host, port: port, options: options)
@@ -165,6 +186,12 @@ struct MySQLConnectionFactory: Sendable {
                     message: "\(place) offers no TLS, and an IAM token goes only over TLS. Turn TLS on for the server, or sign in with a password."
                 )
             }
+            // A MariaDB server’s self-signed certificate waits for the password’s proof, which a token or no password can’t give.
+            let pendingCertificate = stream.pendingCertificate
+            if let pendingCertificate, credentials.password.isEmpty || credentials.isIAMToken {
+                stream.close()
+                throw DatabaseError.configuration(message: pendingCertificate.refusal)
+            }
             progress?(.signingIn(user: credentials.user))
             steps?.running(.authenticating, "Signing in as \(credentials.user)…")
             let packets = MySQLDirectPackets(stream: stream)
@@ -179,11 +206,20 @@ struct MySQLConnectionFactory: Sendable {
                 let place = place
                 let mayFetchPublicKey = mayFetchPublicKey
                 let identifies = purpose == .session
+                let mariaDB = profile.kind == .mariaDB
                 (ok, identity) = try await MySQLDeadline.run(connectTimeout, expire: { stream.close() }, onTimeout: { limit in
                     DatabaseError.connection(message: "\(place) didn’t answer the sign-in within \(limit.wholeSecondsText).")
                 }) {
-                    let ok = try await MySQLAuthenticator.signIn(packets, credentials: credentials, database: database, attributes: attributes,
-                                                                 mayFetchPublicKey: mayFetchPublicKey)
+                    let outcome = try await MySQLAuthenticator.signIn(packets, credentials: credentials, database: database, attributes: attributes,
+                                                                      mayFetchPublicKey: mayFetchPublicKey, mariaDB: mariaDB,
+                                                                      provesCertificate: pendingCertificate != nil)
+                    let ok = outcome.ok
+                    // Nothing more is sent before the password proves a certificate that waits for it.
+                    if let pendingCertificate {
+                        guard let hash = outcome.passwordHash,
+                              MariaDBCertificateProof.proves(info: ok.info, passwordHash: hash, scramble: packets.stream.greeting.scramble,
+                                                             certificate: pendingCertificate.certificate) else { throw MariaDBUnprovenCertificate() }
+                    }
                     guard identifies else { return (ok, nil) }
                     return (ok, try await signedInIdentity(packets))
                 }
@@ -209,6 +245,9 @@ struct MySQLConnectionFactory: Sendable {
                     throw DatabaseError.configuration(message: message + " " + advice)
                 }
                 throw refusal
+            } catch is MariaDBUnprovenCertificate {
+                stream.close()
+                throw DatabaseError.configuration(message: pendingCertificate?.refusal ?? "The server’s certificate isn’t trusted.")
             } catch let error as MySQLAuthError {
                 stream.close()
                 throw DatabaseError.configuration(message: error.message)
@@ -240,7 +279,7 @@ struct MySQLConnectionFactory: Sendable {
                 commandTimeout: commandTimeout, allowsLocalFiles: profile.allowsLocalFiles && purpose == .session, setupStatements: setupStatements,
                 spatialSystems: { [spatialSystems] in spatialSystems.value },
                 hooks: purpose == .session ? hooks : MySQLClientConnection.Hooks(), serverIsAurora: { isAurora.value ?? kindIsAurora },
-                account: { account.value }, serverIsAmazonRDS: { isAmazonRDS.value ?? hostIsAmazonRDS }
+                account: { account.value }, serverIsAmazonRDS: { isAmazonRDS.value ?? hostIsAmazonRDS }, isMariaDB: profile.kind == .mariaDB
             )
             let connection = MySQLClientConnection(stream: stream, leftover: packets.takeRemaining(), startup: startup)
             // Known before anything runs on it, so even its settings and init statements can be stopped with KILL QUERY.
@@ -281,15 +320,22 @@ struct MySQLConnectionFactory: Sendable {
 
     /// The columns that end a row saying which server read it: its UUID, and on Aurora, whose instances share the cluster’s
     /// UUID, its instance too. A name may lead to several servers (a cluster’s reader endpoint, a load balancer, a proxy),
-    /// each numbering its connections its own way. Every account may read them.
-    static func identityColumns(aurora: Bool) -> String {
-        "@@server_uuid AS server_uuid" + (aurora ? ", @@aurora_server_id AS aurora_server_id" : "")
+    /// each numbering its connections its own way. Every account may read them. MariaDB has no UUID: `mariaDB` columns
+    /// say the server’s ID, host name and port (as `server_uuid`), then when it started (`mariaDBStartedColumn`).
+    static func identityColumns(aurora: Bool, mariaDB: Bool = false) -> String {
+        if mariaDB { return "CONCAT_WS(' ', @@server_id, @@hostname, @@port) AS server_uuid, \(mariaDBStartedColumn)" }
+        return "@@server_uuid AS server_uuid" + (aurora ? ", @@aurora_server_id AS aurora_server_id" : "")
     }
+
+    /// When a MariaDB server started, in seconds since 1970: exact, and the same for every statement, as MariaDB counts
+    /// both `UNIX_TIMESTAMP()` and `Uptime` from the statement’s start. Every account may read it.
+    static let mariaDBStartedColumn = "UNIX_TIMESTAMP() - CAST((SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS "
+        + "WHERE VARIABLE_NAME = 'UPTIME') AS SIGNED) AS mariadb_server_started"
 
     /// The statement a connection says which server it reached with, as `identityColumns` has a row say it, and the number
     /// that server knows the connection by (`connection_id`).
-    static func identityQuery(aurora: Bool) -> String {
-        "SELECT \(identityColumns(aurora: aurora)), CONNECTION_ID() AS connection_id"
+    static func identityQuery(aurora: Bool, mariaDB: Bool = false) -> String {
+        "SELECT \(identityColumns(aurora: aurora, mariaDB: mariaDB)), CONNECTION_ID() AS connection_id"
     }
 
     /// Whether the server is Aurora, asked in a way that’s no error where it isn’t: a row (its instance) only on Aurora.
@@ -299,6 +345,12 @@ struct MySQLConnectionFactory: Sendable {
     /// connections so their answers compare: as the server told the first one (`auroraIdentity`), else as its facts say,
     /// else as the profile’s kind does.
     var identityForm: Bool { auroraIdentity.value ?? isAurora.value ?? (profile.kind == .auroraMySQL) }
+
+    /// The statement this session’s connections say which server they reached with: MariaDB’s form on MariaDB connections
+    /// (which reach only MariaDB, or are refused), else MySQL’s or Aurora’s (`identityForm`).
+    var sessionIdentityQuery: String {
+        profile.kind == .mariaDB ? Self.identityQuery(aurora: false, mariaDB: true) : Self.identityQuery(aurora: identityForm)
+    }
 
     /// What a row of `identityQuery` says: which server read it, as text to compare, and whether that server knows the
     /// connection by `connectionID`, the number its greeting gave and the one `KILL QUERY` takes; something in between,
@@ -312,7 +364,7 @@ struct MySQLConnectionFactory: Sendable {
     /// Which server a connection reached, and whether that server knows it by its greeting’s number, as one statement says
     /// both (`identityQuery`): a side connection’s, before its `KILL QUERY`. Nil when the server won’t say.
     func identity(of connection: MySQLClientConnection) async throws -> (server: String, keepsNumbers: Bool)? {
-        let sql = Self.identityQuery(aurora: identityForm)
+        let sql = sessionIdentityQuery
         do {
             guard let row = try await connection.runInternal(sql, options: RelationalExecuteOptions(timeout: connectTimeout)).last?.rows.first else {
                 return nil
@@ -329,10 +381,10 @@ struct MySQLConnectionFactory: Sendable {
     /// asks first whether the server is Aurora (`auroraCheck`), whose instances share the cluster’s UUID, and its answer sets
     /// the form for them all. Nil when the server won’t say, and when it won’t say whether it’s Aurora: the UUID alone might
     /// then be the one a cluster’s instances share, so that connection is one PuggleDB can’t be sure of (the session’s later
-    /// connections say it in the form the server’s facts give). Throws the server’s refusal when the account’s password has
-    /// expired.
+    /// connections say it in the form the server’s facts give). MariaDB connections, which never reach Aurora, ask only
+    /// MariaDB’s form. Throws the server’s refusal when the account’s password has expired.
     private func signedInIdentity(_ packets: MySQLDirectPackets) async throws -> (server: String, keepsNumbers: Bool)? {
-        if auroraIdentity.value == nil, isAurora.value == nil {
+        if profile.kind != .mariaDB, auroraIdentity.value == nil, isAurora.value == nil {
             do {
                 let named = try await Self.firstRow(of: Self.auroraCheck, on: packets) != nil
                 auroraIdentity.set(named)
@@ -341,7 +393,7 @@ struct MySQLConnectionFactory: Sendable {
             }
         }
         do {
-            guard let row = try await Self.firstRow(of: Self.identityQuery(aurora: identityForm), on: packets) else { return nil }
+            guard let row = try await Self.firstRow(of: sessionIdentityQuery, on: packets) else { return nil }
             return Self.identity(from: row, connectionID: packets.stream.greeting.connectionID)
         } catch let error as MySQLServerError where !MySQLPasswordExpired.codes.contains(error.code) {
             return nil

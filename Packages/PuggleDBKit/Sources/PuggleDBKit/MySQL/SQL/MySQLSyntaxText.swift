@@ -48,8 +48,10 @@ enum MySQLSyntaxText {
     /// booleans, `0x…` for binary (`X''` when empty), `b'…'` for bit strings, `CAST('…' AS JSON)` for JSON,
     /// `ST_GeomFromText('…', srid)` for spatial values (WKT, with an `SRID=n;` prefix when it has one, in the axis order
     /// `ST_AsText` writes), `NULL`, and anything else (dates, times, text, ENUM and SET labels) as a string literal,
-    /// which MySQL converts to the column’s type.
-    static func typedLiteral(_ text: String?, type: RelationalColumnType, backslashEscapes: Bool = true, castsToFloat: Bool = true) -> String {
+    /// which MySQL converts to the column’s type. For MariaDB (`isMariaDB`), JSON as its string literal and vectors
+    /// through `VEC_FromText`.
+    static func typedLiteral(_ text: String?, type: RelationalColumnType, backslashEscapes: Bool = true, castsToFloat: Bool = true,
+                             isMariaDB: Bool = false) -> String {
         guard let text else { return "NULL" }
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         func literal() -> String { stringLiteral(text, backslashEscapes: backslashEscapes) }
@@ -79,7 +81,10 @@ enum MySQLSyntaxText {
             if !trimmed.isEmpty, trimmed.allSatisfy({ $0 == "0" || $0 == "1" }) { return "b'" + trimmed + "'" }
             return isInteger(trimmed) ? trimmed : literal()
         case .json:
-            return "CAST(" + literal() + " AS JSON)"
+            return isMariaDB ? literal() : "CAST(" + literal() + " AS JSON)"
+        case .vector where isMariaDB:
+            // MariaDB’s results give a vector as its bytes (`0x…`), which are the vector.
+            return MySQLQueryText.binaryLiteral(trimmed) ?? "VEC_FromText(" + literal() + ")"
         case .spatial:
             if trimmed.uppercased().hasPrefix("SRID="), let semicolon = trimmed.firstIndex(of: ";"),
                let srid = Int(trimmed[trimmed.index(trimmed.startIndex, offsetBy: 5)..<semicolon]) {

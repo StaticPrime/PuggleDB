@@ -55,7 +55,7 @@ extension MySQLExplorerTree {
     /// The users or roles read from the `mysql` system schema, for a session that isn’t a MySQL session.
     func accountRows(under node: RelationalExplorerNode, roles: Bool, _ context: MySQLExplorerContext) async throws -> [RelationalExplorerNode] {
         let rows = try await listing(roles ? "the roles" : "the users") {
-            try await context.session.query(MySQLCatalogSQL.accounts, in: "").mySQLCatalogRows
+            try await context.session.query(isMariaDBServer(context.server) ? MariaDBCatalogSQL.accounts : MySQLCatalogSQL.accounts, in: "").mySQLCatalogRows
         }
         return rows.compactMap { row in
             guard let user = row.optional("user"), let host = row.optional("host") else { return nil }

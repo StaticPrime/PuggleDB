@@ -57,6 +57,15 @@ struct MySQLTypeInfo: Hashable, Sendable {
     var collationID: UInt16?
     /// A text type with a binary collation (`_bin`), which compares by character code.
     var hasBinaryCollation = false
+    /// The type only MariaDB has ("uuid", "inet4", "inet6"), as its extended metadata names it; nil for others.
+    var mariaDBName: String?
+    /// The type name and format a MariaDB result column’s extended metadata gives ("vector", "json"), kept in `nativeID`
+    /// so the type reads the same from it; nil for others.
+    var mariaDBMetadata: MariaDBMetadata?
+    struct MariaDBMetadata: Hashable, Sendable {
+        var typeName: String?
+        var format: String?
+    }
     /// The wire type the server sends for the type.
     var wireType: MySQLFieldType
     /// The column flags the server sends for it.
@@ -152,6 +161,17 @@ struct MySQLTypeInfo: Hashable, Sendable {
                 kind = .unknown("type \(column.type.rawValue)")
             }
         }
+        // MariaDB names its own types in its extended metadata: JSON (a LONGTEXT), vectors (bytes), UUID and addresses (text).
+        if column.mariaDBTypeName != nil || column.mariaDBFormat != nil { mariaDBMetadata = MariaDBMetadata(typeName: column.mariaDBTypeName, format: column.mariaDBFormat) }
+        if column.mariaDBFormat?.lowercased() == "json" { kind = .json }
+        if let name = column.mariaDBTypeName?.lowercased() {
+            if name == "vector" {
+                kind = .vector
+                self.length = length / 4
+            } else if MariaDBTypes.category(of: name) != nil {
+                mariaDBName = name
+            }
+        }
         hasBinaryCollation = isText && !isBinaryData && (column.flags.contains(.binary) || MySQLCharacterSet.with(id: column.characterSetID)?.comparesByCode == true)
     }
 
@@ -159,15 +179,23 @@ struct MySQLTypeInfo: Hashable, Sendable {
     static func column(fromNativeID nativeID: String) -> MySQLColumnDefinition? {
         guard nativeID.hasPrefix("mysql:") else { return nil }
         let fields = nativeID.dropFirst(6).split(separator: ",", omittingEmptySubsequences: false)
-        guard fields.count == 5, let typeByte = UInt8(fields[0]), let type = MySQLFieldType(rawValue: typeByte), let flags = UInt16(fields[1]),
+        guard fields.count == 5 || fields.count == 7, let typeByte = UInt8(fields[0]), let type = MySQLFieldType(rawValue: typeByte), let flags = UInt16(fields[1]),
               let collation = UInt16(fields[2]), let length = UInt32(fields[3]), let decimals = UInt8(fields[4]) else { return nil }
-        return MySQLColumnDefinition(name: "", characterSetID: collation, columnLength: length, type: type, flags: MySQLColumnFlags(rawValue: flags),
-                                     decimals: decimals)
+        var column = MySQLColumnDefinition(name: "", characterSetID: collation, columnLength: length, type: type, flags: MySQLColumnFlags(rawValue: flags),
+                                           decimals: decimals)
+        if fields.count == 7 {
+            // A MariaDB result column’s extended metadata.
+            column.mariaDBTypeName = fields[5].isEmpty ? nil : String(fields[5])
+            column.mariaDBFormat = fields[6].isEmpty ? nil : String(fields[6])
+        }
+        return column
     }
 
     /// The `nativeID` that describes the type.
     var nativeID: String {
-        "mysql:\(wireType.rawValue),\(flags.rawValue),\(collationID ?? MySQLCharacterSet.binaryID),\(wireLength),\(decimals)"
+        let id = "mysql:\(wireType.rawValue),\(flags.rawValue),\(collationID ?? MySQLCharacterSet.binaryID),\(wireLength),\(decimals)"
+        guard let mariaDBMetadata else { return id }
+        return id + ",\(mariaDBMetadata.typeName ?? ""),\(mariaDBMetadata.format ?? "")"
     }
 
     // MARK: From a shared column type
@@ -488,8 +516,11 @@ struct MySQLTypeInfo: Hashable, Sendable {
     // MARK: Names
 
     /// The type’s name as MySQL writes it: "int unsigned", "tinyint(1)", "int(5) unsigned zerofill", "decimal(10,2)",
-    /// "varchar(255)", "datetime(6)", "enum('a','b')", "point".
-    var name: String {
+    /// "varchar(255)", "datetime(6)", "enum('a','b')", "point"; MariaDB’s own type’s name ("uuid", "inet6").
+    var name: String { mariaDBName ?? ownName }
+
+    /// The name of the type MySQL has.
+    private var ownName: String {
         switch kind {
         case .tinyint: integerName("tinyint")
         case .smallint: integerName("smallint")
@@ -528,7 +559,10 @@ struct MySQLTypeInfo: Hashable, Sendable {
     }
 
     /// The category the shared layer sorts, edits and writes values by.
-    var category: RelationalValueCategory {
+    var category: RelationalValueCategory { mariaDBName.flatMap(MariaDBTypes.category(of:)) ?? ownCategory }
+
+    /// The category of the type MySQL has.
+    private var ownCategory: RelationalValueCategory {
         switch kind {
         case .tinyint, .smallint, .mediumint, .int, .bigint, .year: .integer
         case .boolean: .boolean

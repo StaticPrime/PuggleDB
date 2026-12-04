@@ -105,10 +105,13 @@ public enum MySQLTableMaintenance {
 
     /// The statement for tables: `ANALYZE [NO_WRITE_TO_BINLOG] TABLE a, b`, `ANALYZE TABLE a UPDATE HISTOGRAM ON c WITH 64
     /// BUCKETS`, `OPTIMIZE …`, `CHECK TABLE a, b EXTENDED`, `CHECKSUM TABLE a EXTENDED`. `local` keeps ANALYZE and
-    /// OPTIMIZE out of the binary log (so replicas don’t repeat them).
-    public static func statement(_ operation: MySQLMaintenanceOperation, tables: [RelationalObjectRef], local: Bool = false) -> String {
+    /// OPTIMIZE out of the binary log (so replicas don’t repeat them). On MariaDB, histograms are collected and dropped
+    /// with its own statistics (`MariaDBMaintenance`).
+    public static func statement(_ operation: MySQLMaintenanceOperation, tables: [RelationalObjectRef], local: Bool = false,
+                                 server: MySQLServerInfo? = nil) -> String {
         let names = tables.map(Admin.quote).joined(separator: ", ")
         let binlog = local ? "NO_WRITE_TO_BINLOG " : ""
+        if server?.isMariaDB == true, let statement = MariaDBMaintenance.statement(operation, names: names, binlog: binlog) { return statement }
         switch operation {
         case .analyze:
             return "ANALYZE \(binlog)TABLE \(names)"
@@ -135,7 +138,11 @@ public enum MySQLTableMaintenance {
         case .updateHistogram(let columns, let buckets):
             if tables.count > 1 { problems.append("Histograms are made for one table at a time.") }
             if columns.isEmpty { problems.append("Choose the columns to make histograms for.") }
-            if let buckets, !(1...1024).contains(buckets) { problems.append("A histogram has from 1 to 1,024 buckets.") }
+            if server.isMariaDB {
+                if let buckets, !(1...MariaDBMaintenance.largestHistogram).contains(buckets) { problems.append(MariaDBMaintenance.sizeProblem) }
+            } else if let buckets, !(1...1024).contains(buckets) {
+                problems.append("A histogram has from 1 to 1,024 buckets.")
+            }
         case .dropHistogram(let columns):
             if tables.count > 1 { problems.append("Histograms are dropped for one table at a time.") }
             if columns.isEmpty { problems.append("Choose the columns whose histograms to drop.") }
@@ -161,7 +168,7 @@ public enum MySQLTableMaintenance {
             if operation.changesServer, session.isReadOnly { throw DatabaseError.readOnly }
             throw DatabaseError.configuration(message: problem)
         }
-        let sql = statement(operation, tables: tables, local: local)
+        let sql = statement(operation, tables: tables, local: local, server: session.server)
         let results = try await Admin.results(sql, session: session, refusal: refusal(for: operation),
                                               options: RelationalExecuteOptions(timeout: MySQLServerAdminChange.timeout))
         let rows = results.last(where: \.hasResultSet).map { Admin.Rows($0).all } ?? []

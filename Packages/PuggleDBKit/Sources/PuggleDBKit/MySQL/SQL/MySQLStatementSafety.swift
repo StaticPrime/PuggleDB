@@ -58,11 +58,17 @@ public enum MySQLStatementSafety {
         check(sql, sqlMode: sqlMode)?.message
     }
 
+    /// The same for a server that may be MariaDB, which runs the text of `/*M!` comments as code.
+    public static func refusal(forStatement sql: String, sqlMode: String, isMariaDB: Bool) -> String? {
+        check(sql, sqlMode: sqlMode, isMariaDB: isMariaDB)?.message
+    }
+
     /// The first statement of the SQL (a statement, or a script with `DELIMITER` commands) a read-only connection
     /// refuses, with the sentence that says why and its range; nil when every statement only reads, both as PuggleDB splits
     /// the SQL into the statements it sends and as the server reads the SQL sent as it is.
-    public static func check(_ sql: String, sqlMode: String = "") -> Refusal? {
-        let mode = MySQLSyntaxMode(sqlMode: sqlMode)
+    public static func check(_ sql: String, sqlMode: String = "", isMariaDB: Bool = false) -> Refusal? {
+        var mode = MySQLSyntaxMode(sqlMode: sqlMode)
+        mode.isMariaDB = isMariaDB
         let split = MySQLSplit(sql, mode: mode)
         let units = split.source.units
         let whole = NSRange(location: 0, length: units.count)
@@ -119,11 +125,15 @@ struct MySQLStatementReading: Sendable {
     private static func all(of units: [UInt16], mode: MySQLSyntaxMode) -> [MySQLStatementReading]? {
         var modes: [(mode: MySQLSyntaxMode, cause: String?)] = [(mode, nil)]
         if units.contains(0x5C) {
-            let others = [MySQLSyntaxMode(), MySQLSyntaxMode(ansiQuotes: true), MySQLSyntaxMode(backslashEscapes: false, ansiQuotes: mode.ansiQuotes)]
+            let others = [MySQLSyntaxMode(), MySQLSyntaxMode(ansiQuotes: true), MySQLSyntaxMode(backslashEscapes: false, ansiQuotes: mode.ansiQuotes)].map {
+                var other = $0
+                other.isMariaDB = mode.isMariaDB
+                return other
+            }
             modes += others.filter { $0 != mode }.map { ($0, cause(of: $0)) }
         }
-        let versions = MySQLLexer.versions(in: units, readsSix: true)
-        let fiveDigitVersions = MySQLLexer.versions(in: units, readsSix: false)
+        let versions = MySQLLexer.versions(in: units, readsSix: true, mariaDB: mode.isMariaDB)
+        let fiveDigitVersions = MySQLLexer.versions(in: units, readsSix: false, mariaDB: mode.isMariaDB)
         guard versions.count <= maximumVersions, fiveDigitVersions.count <= maximumVersions else { return nil }
         var servers: [(reading: MySQLServerReading, cause: String?)] = [(MySQLServerReading(), nil)]
         servers += versions.sorted().map { (MySQLServerReading(skippedVersion: $0), skipping($0)) }

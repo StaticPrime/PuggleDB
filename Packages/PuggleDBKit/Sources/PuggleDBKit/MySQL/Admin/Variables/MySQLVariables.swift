@@ -82,14 +82,18 @@ public struct MySQLVariable: Hashable, Sendable, Identifiable {
     /// Where it can be set, from `performance_schema.variables_metadata` (MySQL 9): “GLOBAL” (for the server only),
     /// “SESSION” (for the server and each session) or “SESSION_ONLY”; nil on servers without it.
     public var scope: String?
-    /// “Integer”, “Boolean”, “Enumeration”, “String”… from `variables_metadata` (MySQL 9); nil on servers without it.
+    /// “Integer”, “Boolean”, “Enumeration”, “String”… from `variables_metadata` (MySQL 9), or MariaDB’s type (“BIGINT
+    /// UNSIGNED”, “ENUM”…); nil on servers without it.
     public var dataType: String?
-    /// MySQL’s own description, from `variables_metadata` (MySQL 9); nil on servers without it.
+    /// The server’s own description, from `variables_metadata` (MySQL 9) or MariaDB’s `SYSTEM_VARIABLES`; nil on servers
+    /// without it.
     public var documentation: String?
+    /// Whether it can’t change while the server runs, as MariaDB says; nil on MySQL, which doesn’t say.
+    public var isReadOnly: Bool?
 
     public init(name: String, globalValue: String? = nil, sessionValue: String? = nil, source: MySQLVariableSource? = nil, path: String? = nil, minimum: String? = nil,
                 maximum: String? = nil, setTime: Date? = nil, setUser: String? = nil, setHost: String? = nil, persistedValue: String? = nil, scope: String? = nil,
-                dataType: String? = nil, documentation: String? = nil) {
+                dataType: String? = nil, documentation: String? = nil, isReadOnly: Bool? = nil) {
         self.name = name
         self.globalValue = globalValue
         self.sessionValue = sessionValue
@@ -104,6 +108,7 @@ public struct MySQLVariable: Hashable, Sendable, Identifiable {
         self.scope = scope
         self.dataType = dataType
         self.documentation = documentation
+        self.isReadOnly = isReadOnly
     }
 
     public var id: String { name }
@@ -131,6 +136,7 @@ public enum MySQLVariables {
     /// not read it, the values come from SHOW VARIABLES without their sources.
     public static func variables(session: any MySQLSession) async throws -> [MySQLVariable] {
         let server = session.server
+        if server.isMariaDB { return try await MariaDBVariables.variables(session: session) }
         func shown() async throws -> [MySQLVariable] {
             let global = try await Admin.rows("SHOW GLOBAL VARIABLES", session: session)
             let local = try await Admin.rows("SHOW SESSION VARIABLES", session: session)
@@ -267,14 +273,16 @@ public enum MySQLVariables {
     /// `SET GLOBAL name = value`, which lasts until the server restarts. Refused before sending on Amazon Aurora, with
     /// the parameter group to change instead; elsewhere it needs SYSTEM_VARIABLES_ADMIN (or SUPER).
     public static func setGlobal(_ name: String, to value: String, server: MySQLServerInfo, isAmazonRDS: Bool = false) -> MySQLServerAdminChange {
-        change("SET GLOBAL \(identifier(name)) = \(valueLiteral(value, server: server))", name: name, value: value, server: server, isAmazonRDS: isAmazonRDS,
-               notes: ["The new value lasts until the server restarts; SET PERSIST also keeps it for the next start."])
+        let change = change("SET GLOBAL \(identifier(name)) = \(valueLiteral(value, server: server))", name: name, value: value, server: server,
+                            isAmazonRDS: isAmazonRDS, notes: ["The new value lasts until the server restarts; SET PERSIST also keeps it for the next start."])
+        return server.isMariaDB ? MariaDBVariables.setGlobal(change, name: name, server: server, isAmazonRDS: isAmazonRDS) : change
     }
 
     /// `SET PERSIST name = value`: changed now and kept for the next start (in `mysqld-auto.cnf`).
     public static func setPersist(_ name: String, to value: String, server: MySQLServerInfo, isAmazonRDS: Bool = false) -> MySQLServerAdminChange {
-        change("SET PERSIST \(identifier(name)) = \(valueLiteral(value, server: server))", name: name, value: value, server: server, isAmazonRDS: isAmazonRDS,
-               notes: ["The new value applies now and after the server restarts."])
+        let change = change("SET PERSIST \(identifier(name)) = \(valueLiteral(value, server: server))", name: name, value: value, server: server,
+                            isAmazonRDS: isAmazonRDS, notes: ["The new value applies now and after the server restarts."])
+        return server.isMariaDB ? MariaDBVariables.refusingPersist(change, name: name, server: server) : change
     }
 
     /// `SET PERSIST_ONLY name = value`: kept for the next start without changing it now, for settings that can’t change
@@ -285,7 +293,7 @@ public enum MySQLVariables {
         if !server.isAurora, !isAmazonRDS {
             change.privilegeAdvice = "Saving a setting for the next start needs SYSTEM_VARIABLES_ADMIN and PERSIST_RO_VARIABLES_ADMIN, which this account doesn’t have."
         }
-        return change
+        return server.isMariaDB ? MariaDBVariables.refusingPersist(change, name: name, server: server) : change
     }
 
     /// `RESET PERSIST IF EXISTS name` (or `RESET PERSIST` for every saved setting when `name` is nil): the saved value
@@ -296,7 +304,7 @@ public enum MySQLVariables {
                                       notes: ["The setting keeps its current value until the server restarts, then starts from its option file or default."],
                                       privilegeAdvice: privilegeAdvice(name ?? "settings", server: server, isAmazonRDS: isAmazonRDS))
         if server.isAurora { change.refusal = name.map(auroraRefusal(for:)) ?? auroraRefusal(for: "the setting") }
-        return change
+        return server.isMariaDB ? MariaDBVariables.refusingPersist(change, name: name, server: server) : change
     }
 
     /// A SET for one variable, with Aurora’s refusal and the sentences for the errors a SET can meet.

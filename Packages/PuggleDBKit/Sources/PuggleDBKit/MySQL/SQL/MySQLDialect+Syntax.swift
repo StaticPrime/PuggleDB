@@ -14,7 +14,11 @@ import Foundation
 /// the refused statement’s range).
 extension MySQLDialect {
     /// How the server’s `sql_mode` reads strings and double quotes; MySQL’s default before connecting.
-    var syntaxMode: MySQLSyntaxMode { MySQLSyntaxMode(sqlMode: server?.sqlMode ?? "") }
+    var syntaxMode: MySQLSyntaxMode {
+        var mode = MySQLSyntaxMode(sqlMode: server?.sqlMode ?? "")
+        mode.isMariaDB = isMariaDBServer(server)
+        return mode
+    }
 
     /// The script options the server’s `sql_mode` calls for.
     public var scriptOptions: MySQLScriptOptions { MySQLScriptOptions(sqlMode: server?.sqlMode ?? "") }
@@ -43,7 +47,8 @@ extension MySQLDialect {
     /// as `CAST('…' AS JSON)`, spatial values through `ST_GeomFromText`, `NULL`, and everything else as a string literal
     /// MySQL converts to the column’s type.
     public func typedLiteral(_ text: String?, type: RelationalColumnType) -> String {
-        MySQLSyntaxText.typedLiteral(text, type: type, backslashEscapes: syntaxMode.backslashEscapes, castsToFloat: comparesExactly)
+        MySQLSyntaxText.typedLiteral(text, type: type, backslashEscapes: syntaxMode.backslashEscapes, castsToFloat: comparesExactly,
+                                    isMariaDB: isMariaDBServer(server))
     }
 
     // MARK: Coloring, statements and batches
@@ -104,13 +109,13 @@ extension MySQLDialect {
     /// Whether the SQL may change data, structure, permissions or the server: whatever a read-only connection refuses.
     /// Session settings, transactions and temporary tables don’t count.
     public func changesData(_ sql: String) -> Bool {
-        MySQLStatementSafety.check(sql, sqlMode: server?.sqlMode ?? "") != nil
+        MySQLStatementSafety.check(sql, sqlMode: server?.sqlMode ?? "", isMariaDB: isMariaDBServer(server)) != nil
     }
 
     /// The sentence a read-only connection refuses the SQL with (“This connection is read-only, so it can’t run
     /// UPDATE.”); nil when it only reads. See `MySQLStatementSafety` for what passes.
     public func readOnlyRefusal(_ sql: String) -> String? {
-        MySQLStatementSafety.check(sql, sqlMode: server?.sqlMode ?? "")?.message
+        MySQLStatementSafety.check(sql, sqlMode: server?.sqlMode ?? "", isMariaDB: isMariaDBServer(server))?.message
     }
 
     // MARK: Formatting, filters and completions

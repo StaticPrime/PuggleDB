@@ -359,42 +359,79 @@ struct MySQLProcessesView: View {
         return (model.selection.count > 1 ? "Select One Connection" : "Select a Connection", "What it’s running, its transaction and its locks show here.")
     }
 
-    private var table: some View {
-        Table(model.shown, selection: $model.selection, sortOrder: $model.sortOrder) {
-            TableColumn("ID", value: \.id) { process in
-                HStack(spacing: 4) {
-                    Text(String(process.id)).font(.code(11)).foregroundStyle(Theme.textSecondary)
-                    if process.isOwnConnection {
-                        Image(systemName: "person.crop.circle").foregroundStyle(Theme.accent).help("One of PuggleDB’s own connections, which this window uses")
-                            .accessibilityLabel("One of PuggleDB’s own connections")
-                    }
+    /// The list: on MariaDB, with how far each long statement is and how much memory each connection uses. (Two
+    /// tables, as a column can't be left out on macOS 14.)
+    @ViewBuilder
+    private var tables: some View {
+        if model.connection.isMariaDB {
+            Table(model.shown, selection: $model.selection, sortOrder: $model.sortOrder) {
+                leadingColumns
+                mariaDBColumns
+                statementColumn
+            }
+        } else {
+            Table(model.shown, selection: $model.selection, sortOrder: $model.sortOrder) {
+                leadingColumns
+                statementColumn
+            }
+        }
+    }
+
+    @TableColumnBuilder<MySQLProcess, KeyPathComparator<MySQLProcess>>
+    private var leadingColumns: some TableColumnContent<MySQLProcess, KeyPathComparator<MySQLProcess>> {
+        TableColumn("ID", value: \.id) { process in
+            HStack(spacing: 4) {
+                Text(String(process.id)).font(.code(11)).foregroundStyle(Theme.textSecondary)
+                if process.isOwnConnection {
+                    Image(systemName: "person.crop.circle").foregroundStyle(Theme.accent).help("One of PuggleDB’s own connections, which this window uses")
+                        .accessibilityLabel("One of PuggleDB’s own connections")
                 }
             }
-            .width(min: 40, ideal: 46, max: 70)
-            TableColumn("User", value: \.user) { process in Text(process.user).lineLimit(1) }
-                .width(min: 44, ideal: 52, max: 110)
-            TableColumn("Host", value: \.host) { process in Text(process.host).foregroundStyle(Theme.textSecondary).lineLimit(1) }
-                .width(min: 46, ideal: 56, max: 140)
-            TableColumn("Database", value: \.databaseText) { process in Text(process.database ?? "").lineLimit(1) }
-                .width(min: 44, ideal: 50, max: 110)
-            TableColumn("Command", value: \.command) { process in
-                Text(process.command).foregroundStyle(process.isSleeping ? Theme.textTertiary : Theme.textPrimary).lineLimit(1)
-            }
-            .width(min: 44, ideal: 50, max: 90)
-            TableColumn("Time", value: \.seconds) { process in
-                Text(MySQLServerText.wholeSeconds(process.seconds)).monospacedDigit().foregroundStyle(Theme.textSecondary)
-            }
-            .width(min: 38, ideal: 44, max: 70)
-            TableColumn("State", value: \.stateText) { process in
-                Text(process.state ?? "").foregroundStyle(process.isWaitingForLock ? Theme.warning : Theme.textSecondary).lineLimit(1)
-            }
-            .width(min: 46, ideal: 54, max: 150)
-            TableColumn("Statement", value: \.statementText) { process in
-                Text(MySQLServerText.oneLine(process.statement)).font(.code(11)).lineLimit(1).truncationMode(.tail)
-                    .help(process.statement ?? "")
-            }
-            .width(min: 90, ideal: 92)
         }
+        .width(min: 40, ideal: 46, max: 70)
+        TableColumn("User", value: \.user) { process in Text(process.user).lineLimit(1) }
+            .width(min: 44, ideal: 52, max: 110)
+        TableColumn("Host", value: \.host) { process in Text(process.host).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            .width(min: 46, ideal: 56, max: 140)
+        TableColumn("Database", value: \.databaseText) { process in Text(process.database ?? "").lineLimit(1) }
+            .width(min: 44, ideal: 50, max: 110)
+        TableColumn("Command", value: \.command) { process in
+            Text(process.command).foregroundStyle(process.isSleeping ? Theme.textTertiary : Theme.textPrimary).lineLimit(1)
+        }
+        .width(min: 44, ideal: 50, max: 90)
+        TableColumn("Time", value: \.seconds) { process in
+            Text(MySQLServerText.wholeSeconds(process.seconds)).monospacedDigit().foregroundStyle(Theme.textSecondary)
+        }
+        .width(min: 38, ideal: 44, max: 70)
+        TableColumn("State", value: \.stateText) { process in
+            Text(process.state ?? "").foregroundStyle(process.isWaitingForLock ? Theme.warning : Theme.textSecondary).lineLimit(1)
+        }
+        .width(min: 46, ideal: 54, max: 150)
+    }
+
+    @TableColumnBuilder<MySQLProcess, KeyPathComparator<MySQLProcess>>
+    private var mariaDBColumns: some TableColumnContent<MySQLProcess, KeyPathComparator<MySQLProcess>> {
+        TableColumn("Progress", value: \.mariaDBProgress) { process in
+            Text(process.mariaDB.map(MySQLProcess.progressText) ?? "").monospacedDigit().foregroundStyle(Theme.textSecondary).lineLimit(1)
+        }
+        .width(min: 46, ideal: 60, max: 130)
+        TableColumn("Memory", value: \.mariaDBMemory) { process in
+            Text(process.mariaDB.map { MySQLProcess.bytes($0.memoryBytes) } ?? "").monospacedDigit().foregroundStyle(Theme.textSecondary).lineLimit(1)
+        }
+        .width(min: 46, ideal: 60, max: 90)
+    }
+
+    @TableColumnBuilder<MySQLProcess, KeyPathComparator<MySQLProcess>>
+    private var statementColumn: some TableColumnContent<MySQLProcess, KeyPathComparator<MySQLProcess>> {
+        TableColumn("Statement", value: \.statementText) { process in
+            Text(MySQLServerText.oneLine(process.statement)).font(.code(11)).lineLimit(1).truncationMode(.tail)
+                .help(process.statement ?? "")
+        }
+        .width(min: 90, ideal: 92)
+    }
+
+    private var table: some View {
+        tables
         .font(.db(12))
         .contextMenu(forSelectionType: UInt64.self) { ids in
             if let process = model.processes.first(where: { ids.contains($0.id) }) {
@@ -493,6 +530,13 @@ private struct MySQLProcessDetailView: View {
             MySQLServerFactRow(label: "Thread", value: process.threadID.map(String.init) ?? "", labelWidth: 110)
             MySQLServerFactRow(label: "Connection type", value: process.connectionType ?? "", labelWidth: 110)
             MySQLServerFactRow(label: "Program", value: process.program ?? "", labelWidth: 110)
+            if let facts = process.mariaDB {
+                MySQLServerFactRow(label: "Progress", value: MySQLProcess.progressText(facts), labelWidth: 110)
+                MySQLServerFactRow(label: "Memory", value: MySQLProcess.bytes(facts.memoryBytes) + ", at most " + MySQLProcess.bytes(facts.maxMemoryBytes),
+                                   labelWidth: 110)
+                MySQLServerFactRow(label: "Rows examined", value: facts.rowsExamined.formatted(), labelWidth: 110)
+                MySQLServerFactRow(label: "Query ID", value: facts.queryID > 0 ? String(facts.queryID) : "", labelWidth: 110)
+            }
         }
     }
 
@@ -568,4 +612,20 @@ extension MySQLProcess {
     var databaseText: String { database ?? "" }
     var stateText: String { state ?? "" }
     var statementText: String { statement ?? "" }
+    /// MariaDB's: how far a statement that reports progress is; those that don't sort first.
+    var mariaDBProgress: Double { mariaDB.map { $0.reportsProgress ? $0.progress : -1 } ?? -1 }
+    /// MariaDB's: the memory the connection uses.
+    var mariaDBMemory: Int64 { mariaDB?.memoryBytes ?? 0 }
+
+    /// "Stage 2 of 3, 45.2%", "45.2%"; empty for a statement that doesn't report its progress.
+    static func progressText(_ facts: MariaDBProcessFacts) -> String {
+        guard facts.reportsProgress else { return "" }
+        let percent = (facts.progress / 100).formatted(.percent.precision(.fractionLength(1)))
+        return facts.stageCount > 1 ? "Stage \(facts.stage) of \(facts.stageCount), \(percent)" : percent
+    }
+
+    /// Bytes of memory: "512 KB", "1.2 MB".
+    static func bytes(_ count: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: count, countStyle: .memory)
+    }
 }

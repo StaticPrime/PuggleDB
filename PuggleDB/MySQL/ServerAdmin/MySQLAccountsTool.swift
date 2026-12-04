@@ -89,7 +89,7 @@ final class MySQLAccountsModel: MySQLServerTool {
             settingsProblem = nil
         case .failure(let error):
             settingsProblem = "The server’s account settings couldn’t be read, so New User… goes by "
-                + (self.settings == nil ? "MySQL’s usual ones. " : "those read before. ") + MySQLServerText.message(error)
+                + (self.settings == nil ? "\(connection.mySQLServerName)’s usual ones. " : "those read before. ") + MySQLServerText.message(error)
         }
         let before = selection
         if let pending = pendingSelection {
@@ -139,13 +139,17 @@ final class MySQLAccountsModel: MySQLServerTool {
     /// The title of the checkbox that shows the accounts the server keeps for itself.
     var reservedTitle: String {
         if isAurora { return "Aurora’s and MySQL’s own" }
-        return accounts.contains { $0.reservation == .amazonRDS } ? "Amazon RDS’s and MySQL’s own" : "MySQL’s own"
+        let serverName = connection.mySQLServerName
+        return accounts.contains { $0.reservation == .amazonRDS } ? "Amazon RDS’s and \(serverName)’s own" : "\(serverName)’s own"
     }
 
     var selected: MySQLAccount? { accounts.first { $0.id == selection } }
 
     /// The partial revokes among SHOW GRANTS' statements (its REVOKE lines): the selected account's with its roles on.
-    var shownPartialRevokes: [MySQLPartialRevoke] { MySQLAccounts.parseGrants(grantsText).partialRevokes }
+    var shownPartialRevokes: [MySQLPartialRevoke] {
+        if let server, server.isMariaDB { return MySQLAccounts.parseGrants(grantsText, server: server).partialRevokes }
+        return MySQLAccounts.parseGrants(grantsText).partialRevokes
+    }
 
     /// The roles an account can be given.
     var roles: [MySQLAccount] { accounts.filter(\.isRole) }
@@ -227,7 +231,7 @@ final class MySQLAccountsModel: MySQLServerTool {
         guard let account = selected, selectedRefusal == nil else { return }
         MySQLGrantEditorState.open(for: account.name, isRole: account.isRole, focus: level, connection: connection, over: hostWindow,
                                    partlyApplied: { [weak self] in self?.changed(select: account.name, notice: nil) }, done: { [weak self] in
-            self?.changed(select: account.name, notice: "\(account.name)’s privileges were changed.")
+            self?.changed(select: account.name, notice: "\(account.name.shown(on: self?.server))’s privileges were changed.")
             self?.pane = .privileges
         })
     }
@@ -263,12 +267,12 @@ final class MySQLAccountsModel: MySQLServerTool {
         guard let account = selected, let server, selectedRefusal == nil else { return }
         let members = account.members.isEmpty ? "" : " \(MySQLServerText.plural(account.members.count, "account")) that have it lose its privileges."
         let review = MySQLServerChangeReview(
-            title: account.isRole ? "Drop the role \(account.name)?" : "Drop \(account.name)?",
+            title: account.isRole ? "Drop the role \(account.name.shown(on: server))?" : "Drop \(account.name)?",
             message: (account.isRole ? "The role and its privileges are dropped." : "The account and its privileges are dropped; connections it has open stay open until they close.")
                 + members,
             actionTitle: "Drop", isDestructive: true, risk: .delete, connection: connection, area: .accounts,
             change: MySQLAccounts.drop(account, server: server, accounts: accounts.map(\.name)))
-        review.onDone = { [weak self] _ in self?.changed(select: nil, notice: "\(account.name) was dropped.") }
+        review.onDone = { [weak self] _ in self?.changed(select: nil, notice: "\(account.name.shown(on: server)) was dropped.") }
         review.onPartlyApplied = { [weak self] in self?.changed(select: nil, notice: nil) }
         review.present(over: hostWindow)
     }
@@ -384,7 +388,7 @@ struct MySQLAccountsView: View {
                     Button("Expire Password…") { model.selection = id; model.expirePassword() }.disabled(refusal != nil)
                 }
                 Divider()
-                Button("Copy Name") { MySQLServerText.copy(account.name.sqlName) }
+                Button("Copy Name") { MySQLServerText.copy(model.server.map { account.name.sqlName(on: $0) } ?? account.name.sqlName) }
                 Divider()
                 Button("Drop…") { model.selection = id; model.dropSelected() }.disabled(refusal != nil)
             }
@@ -441,7 +445,7 @@ private struct MySQLAccountDetailView: View {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     Image(systemName: account.isRole ? "person.2.fill" : "person.fill").foregroundStyle(Theme.accent)
-                    Text(account.name.description).font(.db(14, .semibold)).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    Text(account.name.shown(on: model.server)).font(.db(14, .semibold)).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                         .layoutPriority(1)
                     MySQLAccountBadges(account: account)
                     Spacer(minLength: 0)
@@ -479,7 +483,7 @@ private struct MySQLAccountDetailView: View {
                 Divider()
                 Group {
                     switch model.pane {
-                    case .overview: MySQLAccountOverview(account: account, settings: model.settings, isAurora: model.isAurora)
+                    case .overview: MySQLAccountOverview(account: account, settings: model.settings, isAurora: model.isAurora, server: model.server)
                     case .privileges: privileges(account)
                     case .grants: showGrants
                     }
@@ -535,7 +539,7 @@ private struct MySQLAccountDetailView: View {
                 }
                 if !account.roles.isEmpty {
                     Section("Through its roles") {
-                        Text("It also has what \(MySQLServerText.list(account.roles.map(\.role.description))) may do; SHOW GRANTS shows it all.")
+                        Text("It also has what \(MySQLServerText.list(account.roles.map { $0.role.shown(on: model.server) })) may do; SHOW GRANTS shows it all.")
                             .font(.db(11.5)).foregroundStyle(Theme.textSecondary)
                     }
                 }
@@ -590,6 +594,8 @@ struct MySQLAccountOverview: View {
     let account: MySQLAccount
     let settings: MySQLAccountSettings?
     let isAurora: Bool
+    /// The server, so MariaDB's roles show by their name alone and its own rules show.
+    var server: MySQLServerInfo?
 
     var body: some View {
         ScrollView {
@@ -614,12 +620,15 @@ struct MySQLAccountOverview: View {
                     if account.plugin.usesPassword {
                         MySQLServerSection(title: "Password Rules") {
                             MySQLServerFactRow(label: "Expires", value: lifetimeText)
-                            MySQLServerFactRow(label: "Can’t reuse the last",
-                                               value: Self.reuseRule(account.passwordOptions.history, serverDefault: settings?.passwordHistory, "password"))
-                            MySQLServerFactRow(label: "Can’t reuse for",
-                                               value: Self.reuseRule(account.passwordOptions.reuseIntervalDays, serverDefault: settings?.passwordReuseInterval, "day"))
-                            MySQLServerFactRow(label: "Changing it needs", value: requireCurrentText)
-                            MySQLServerFactRow(label: "Failed sign-ins", value: lockText)
+                            // MariaDB has no history, reuse, current-password or failed-sign-in rules per account.
+                            if server?.isMariaDB != true {
+                                MySQLServerFactRow(label: "Can’t reuse the last",
+                                                   value: Self.reuseRule(account.passwordOptions.history, serverDefault: settings?.passwordHistory, "password"))
+                                MySQLServerFactRow(label: "Can’t reuse for",
+                                                   value: Self.reuseRule(account.passwordOptions.reuseIntervalDays, serverDefault: settings?.passwordReuseInterval, "day"))
+                                MySQLServerFactRow(label: "Changing it needs", value: requireCurrentText)
+                                MySQLServerFactRow(label: "Failed sign-ins", value: lockText)
+                            }
                         }
                     }
                     MySQLServerSection(title: "Limits", subtitle: account.limits.isUnlimited ? "none" : nil) {
@@ -628,19 +637,23 @@ struct MySQLAccountOverview: View {
                             MySQLServerFactRow(label: "Updates an hour", value: limit(account.limits.updatesPerHour))
                             MySQLServerFactRow(label: "Connections an hour", value: limit(account.limits.connectionsPerHour))
                             MySQLServerFactRow(label: "Connections at once", value: limit(account.limits.userConnections))
+                            if server?.isMariaDB == true {
+                                MySQLServerFactRow(label: "Statement time",
+                                                   value: account.limits.statementSeconds == 0 ? "No limit" : "\(account.limits.statementSeconds.formatted()) s")
+                            }
                         }
                     }
                 }
                 MySQLServerSection(title: account.isRole ? "Role" : "Roles") {
                     if !account.isRole || !account.roles.isEmpty {
                         MySQLServerFactRow(label: account.isRole ? "Has the roles" : "Granted roles",
-                                           value: account.roles.map { $0.role.description + ($0.withAdminOption ? " (can grant)" : "") }.joined(separator: ", "))
+                                           value: account.roles.map { $0.role.shown(on: server) + ($0.withAdminOption ? " (can grant)" : "") }.joined(separator: ", "))
                     }
                     if !account.isRole {
-                        MySQLServerFactRow(label: "On at sign-in", value: account.defaultRoles.map(\.description).joined(separator: ", "))
+                        MySQLServerFactRow(label: "On at sign-in", value: account.defaultRoles.map { $0.shown(on: server) }.joined(separator: ", "))
                     }
                     if account.isRole {
-                        MySQLServerFactRow(label: "Members", value: account.members.map(\.description).joined(separator: ", "))
+                        MySQLServerFactRow(label: "Members", value: account.members.map { $0.shown(on: server) }.joined(separator: ", "))
                         Text("Give the role to an account in that account’s sheet (Edit…), under Roles.")
                             .font(.db(11)).foregroundStyle(Theme.textTertiary)
                     }
@@ -718,4 +731,10 @@ struct MySQLAccountOverview: View {
     }
 
     private func limit(_ value: Int) -> String { value == 0 ? "No limit" : value.formatted() }
+}
+
+extension MySQLAccountName {
+    /// The name as the tools show it on this server: MariaDB's roles by their name alone (`description(on:)`), every
+    /// other name as `description`.
+    func shown(on server: MySQLServerInfo?) -> String { server.map { description(on: $0) } ?? description }
 }

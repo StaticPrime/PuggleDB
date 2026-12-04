@@ -23,12 +23,15 @@ extension MySQLCatalogReader {
     /// Reads one table’s or view’s details on a connection to its database.
     static func readDetails(_ ref: RelationalObjectRef, server: MySQLServerInfo?, on connection: any RelationalConnection) async throws
         -> MySQLTableDetails {
-        _ = try? await connection.execute(MySQLCatalogSQL.statisticsExpiry(true))
+        // MariaDB has no cache of table statistics to skip.
+        let cachesStatistics = !isMariaDBServer(server)
+        if cachesStatistics { _ = try? await connection.execute(MySQLCatalogSQL.statisticsExpiry(true)) }
         let tableRow = try await connection.query(MySQLCatalogSQL.table(ref)).mySQLCatalogRows.first
-        _ = try? await connection.execute(MySQLCatalogSQL.statisticsExpiry(false))
+        if cachesStatistics { _ = try? await connection.execute(MySQLCatalogSQL.statisticsExpiry(false)) }
         guard let tableRow else { throw MySQLCatalogErrors.missing(ref) }
         let object = try object(tableRow, database: ref.database, sizes: true)
-        let columnRows = try await connection.query(MySQLCatalogSQL.columns(in: ref.database, table: ref.name)).mySQLCatalogRows
+        if object.kind == .sequence { return try await sequenceDetails(object, tableRow: tableRow, on: connection) }
+        let columnRows = try await connection.query(MySQLCatalogSQL.columns(in: ref.database, table: ref.name, server: server)).mySQLCatalogRows
         if object.kind == .view {
             return try await viewDetails(object, tableRow: tableRow, columnRows: columnRows, server: server, on: connection)
         }
@@ -43,13 +46,13 @@ extension MySQLCatalogReader {
                                                      what: "the table’s definition")
         let options = tableOptions(tableRow, create: create)
         let indexRows = try await connection.query(MySQLCatalogSQL.indexes(ref, server: server)).mySQLCatalogRows
-        var indexes = MySQLCatalogKeys.indexes(indexRows, table: ref, isInnoDB: options.isInnoDB, shown: create?.indexParts ?? [:])
+        var indexes = MySQLCatalogKeys.indexes(indexRows, table: ref, isInnoDB: options.isInnoDB, shown: create?.indexParts ?? [:], server: server)
         let foreignKeys = MySQLCatalogKeys.foreignKeys(try await connection.query(MySQLCatalogSQL.foreignKeys(in: ref.database, table: ref.name))
             .mySQLCatalogRows, table: ref)
         let referencedBy = MySQLCatalogKeys.references(try await connection.query(MySQLCatalogSQL.referencingKeys(ref)).mySQLCatalogRows)
         var checks: [RelationalConstraint] = []
-        if server?.supportsCheckConstraints ?? true {
-            checks = MySQLCatalogKeys.checks(try await connection.query(MySQLCatalogSQL.checks(ref)).mySQLCatalogRows, shown: create?.checkConditions ?? [:])
+        if server?.enforcesChecks ?? true {
+            checks = MySQLCatalogKeys.checks(try await connection.query(MySQLCatalogSQL.checks(ref, server: server)).mySQLCatalogRows, shown: create?.checkConditions(server: server) ?? [:])
         }
         let triggers = await wholeBodies(MySQLCatalogKeys.triggers(try await connection.query(MySQLCatalogSQL.triggers(in: ref.database, table: ref.name))
             .mySQLCatalogRows, database: ref.database), on: connection)
@@ -81,7 +84,17 @@ extension MySQLCatalogReader {
             return try MySQLCatalogColumns.column(row, database: ref.database, references: MySQLCatalogColumns.reference(of: name, in: references),
                                                   line: lines[Array(name.utf8)], server: server)
         }
-        let constraints = MySQLCatalogKeys.keyConstraints(indexes) + foreignKeys + checks
+        // A MariaDB system-versioned table’s keys hold its ROW END column too, which MariaDB adds: they’re shown, and
+        // find rows, by the columns they were given.
+        let systemVersioning = object.traits.contains(.temporal) ? MySQLSystemVersioning(columns: columns.map(\.facts)) : nil
+        let keyIndexes = systemVersioning.map { versioning in
+            indexes.map { index, facts in
+                var given = facts
+                given.parts.removeAll { $0.column.map { MySQLQuoting.isSameName($0, versioning.endColumn) } ?? false }
+                return (index: index, facts: given)
+            }
+        } ?? indexes
+        let constraints = MySQLCatalogKeys.keyConstraints(keyIndexes) + foreignKeys + checks
         var mySQL = MySQLTableDetails(
             details: RelationalTableDetails(object: object, columns: columns.map(\.column), constraints: constraints, indexes: indexes.map(\.index),
                                             triggers: triggers.map(MySQLCatalogKeys.relationalTrigger), referencedBy: referencedBy,
@@ -89,8 +102,10 @@ extension MySQLCatalogReader {
             options: options, columnFacts: columns.map(\.facts), indexFacts: indexes.map(\.facts), partitioning: partitioning, triggers: triggers,
             createStatement: create?.text ?? "", estimatedRows: tableRow.int64("row_count"), averageRowLength: tableRow.int64("avg_row_length"),
             dataLength: tableRow.int64("data_length"), indexLength: tableRow.int64("index_length"), dataFree: tableRow.int64("data_free"),
-            createTime: tableRow.optional("create_time"), updateTime: tableRow.optional("update_time"), rowVersions: rowVersions)
+            createTime: tableRow.optional("create_time"), updateTime: tableRow.optional("update_time"), rowVersions: rowVersions,
+            systemVersioning: systemVersioning)
         mySQL.details.properties = tableProperties(mySQL, createOptions: tableRow.optional("create_options") ?? "")
+        if let systemVersioning { mySQL.details.properties.merge(systemVersioning.properties) { $1 } }
         return mySQL
     }
 
@@ -112,6 +127,22 @@ extension MySQLCatalogReader {
             details: RelationalTableDetails(object: object, columns: columns.map(\.column), viewDefinition: view.query.isEmpty ? nil : view.query,
                                             properties: properties),
             columnFacts: columns.map(\.facts), view: view, createStatement: create?.text ?? "")
+    }
+
+    /// A MariaDB sequence’s details: no columns, its settings (`MySQLSequenceInfo`) as properties, and `SHOW CREATE
+    /// SEQUENCE`. The settings need SELECT on the sequence; without it they’re left out.
+    static func sequenceDetails(_ object: RelationalObject, tableRow: MySQLCatalogRow, on connection: any RelationalConnection) async throws
+        -> MySQLTableDetails {
+        let ref = object.ref
+        let create = try? await MySQLCreateStatement(result: connection.query(MySQLCatalogSQL.showCreate("SEQUENCE", database: ref.database, name: ref.name)),
+                                                     what: "the sequence’s definition")
+        let row = (try? await connection.query(MariaDBCatalogSQL.sequence(ref)))?.mySQLCatalogRows.first
+        let sequence = row.flatMap { MySQLSequenceInfo(row: $0, createStatement: create?.text) }
+        var properties = sequence?.properties ?? [:]
+        if let engine = tableRow.optional("engine", emptyIsNil: true) { properties["Engine"] = engine }
+        if let comment = tableRow.optional("comment", emptyIsNil: true) { properties["Comment"] = comment }
+        return MySQLTableDetails(details: RelationalTableDetails(object: object, columns: [], properties: properties),
+                                 options: tableOptions(tableRow, create: nil), createStatement: create?.text ?? "", sequence: sequence)
     }
 
     /// Triggers with each body `information_schema` gives with a “?” read whole from `SHOW CREATE TRIGGER`: it keeps bodies

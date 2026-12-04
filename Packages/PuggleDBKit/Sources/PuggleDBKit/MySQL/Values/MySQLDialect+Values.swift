@@ -269,9 +269,9 @@ enum MySQLValueCheck {
         case .boolean:
             return MySQLValueEncoder.boolean(text) == nil ? "“\(text)” isn’t true or false: write true or false, or 1 or 0." : nil
         case .decimal:
-            return decimalProblem(text, info: info)
+            return decimalProblem(text, info: info, isMariaDB: spatialSystems.isMariaDB)
         case .float, .double:
-            return floatProblem(text, info: info)
+            return floatProblem(text, info: info, isMariaDB: spatialSystems.isMariaDB)
         case .bit:
             guard let (_, bits) = MySQLBits.value(text) else { return "“\(text)” isn’t a bit value: write binary digits, like 0101." }
             let width = info.length ?? 64
@@ -306,7 +306,10 @@ enum MySQLValueCheck {
             }
         case .vector:
             do {
-                let count = try MySQLVector.bytes(of: text).count / 4
+                // MariaDB’s results give a vector as its bytes (`0x…`), four to a number.
+                let shown = spatialSystems.isMariaDB ? MySQLHex.bytes(text) : nil
+                if let shown, !shown.count.isMultiple(of: 4) { return "That’s \(shown.count) bytes, but a vector’s numbers are four bytes each." }
+                let count = try (shown ?? MySQLVector.bytes(of: text)).count / 4
                 if let length = info.length, count > length { return "That’s \(count) numbers, but \(info.name) holds \(length)." }
                 return nil
             } catch {
@@ -333,9 +336,9 @@ enum MySQLValueCheck {
     }
 
     /// Not a number, or too many digits before the point for DECIMAL(P,S) (more after it are rounded).
-    private static func decimalProblem(_ text: String, info: MySQLTypeInfo) -> String? {
-        guard let number = RelationalDecimalText(text) else { return MySQLValueEncoder.notANumber(text).message }
-        guard number.kind == .finite else { return "MySQL’s DECIMAL can’t hold NaN or infinity." }
+    private static func decimalProblem(_ text: String, info: MySQLTypeInfo, isMariaDB: Bool = false) -> String? {
+        guard let number = RelationalDecimalText(text) else { return MySQLValueEncoder.notANumber(text, isMariaDB: isMariaDB).message }
+        guard number.kind == .finite else { return "\(mySQLOrMariaDB(isMariaDB: isMariaDB))’s DECIMAL can’t hold NaN or infinity." }
         let precision = info.length ?? 65
         let scale = info.scale ?? 0
         let largest = MySQLNumberText.largestDecimal(precision: precision, scale: scale)
@@ -349,8 +352,8 @@ enum MySQLValueCheck {
     }
 
     /// Not a number, NaN or infinity, or out of FLOAT’s, DOUBLE’s or FLOAT(M,D)’s range.
-    private static func floatProblem(_ text: String, info: MySQLTypeInfo) -> String? {
-        guard let value = MySQLNumberText.double(text) else { return MySQLValueEncoder.notANumber(text).message }
+    private static func floatProblem(_ text: String, info: MySQLTypeInfo, isMariaDB: Bool = false) -> String? {
+        guard let value = MySQLNumberText.double(text) else { return MySQLValueEncoder.notANumber(text, isMariaDB: isMariaDB).message }
         let outOfRange = "“\(text)” is out of range for \(info.name)."
         guard value.isFinite else { return outOfRange }
         if info.kind == .float, value.magnitude > Double(Float.greatestFiniteMagnitude) { return outOfRange }

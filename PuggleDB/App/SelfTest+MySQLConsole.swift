@@ -405,33 +405,43 @@ extension SelfTest {
             return (help.label, help.activeParameter.map { (help.label as NSString).substring(with: help.parameterRanges[$0]) }, help.summary)
         }
         let concat = await info("SELECT CONCAT('a', ")
-        check("mysql console: Parameter Info shows a function as the server's own help has it, the argument being typed in bold, with its first sentence",
-              concat?.label == "CONCAT(str1,str2,...)" && concat?.bold == "str2" && concat?.summary?.hasSuffix(".") == true && !cache.isUnavailable,
-              "\(concat?.label ?? "none") \(concat?.bold ?? "none") \(concat?.summary ?? "no summary")")
-        let date = await info("SELECT DATE(")
-        let replace = await info("SELECT REPLACE(name, 'a', ", rest: ") FROM customers")
-        let nested = await info("SELECT CONCAT(UPPER(name), LEFT(city, ")
-        let substring = await info("SELECT SUBSTRING(name FROM 2 FOR ")
-        let cast = await info("SELECT CAST(loyalty_points AS ")
-        check("mysql console: a function that shares its name with a type or a statement, a nested one, and the form that fits what's typed",
-              date?.label == "DATE(expr)" && replace?.label == "REPLACE(str,from_str,to_str)" && replace?.bold == "to_str" && nested?.label == "LEFT(str,len)"
-                  && nested?.bold == "len" && substring?.label == "SUBSTRING(str FROM pos FOR len)" && substring?.bold == "len" && cast?.bold?.hasPrefix("type") == true,
-              [date, replace, nested, substring, cast].map { "\($0?.label ?? "none") [\($0?.bold ?? "none")]" }.joined(separator: " | "))
+        if runsMariaDB {
+            // On MariaDB, Parameter Info shows functions from PuggleDB's own list: the server's help isn't read there.
+            let replace = await info("SELECT REPLACE(name, 'a', ", rest: ") FROM customers")
+            let nested = await info("SELECT CONCAT(UPPER(name), LEFT(city, ")
+            check("mysql console: Parameter Info shows a function, a nested one too, with the argument being typed in bold",
+                  concat?.label.hasPrefix("CONCAT(") == true && concat?.bold == "str2" && replace?.bold == "to" && nested?.label.hasPrefix("LEFT(") == true
+                      && nested?.bold == "len",
+                  [concat, replace, nested].map { "\($0?.label ?? "none") [\($0?.bold ?? "none")]" }.joined(separator: " | "))
+        } else {
+            check("mysql console: Parameter Info shows a function as the server's own help has it, the argument being typed in bold, with its first sentence",
+                  concat?.label == "CONCAT(str1,str2,...)" && concat?.bold == "str2" && concat?.summary?.hasSuffix(".") == true && !cache.isUnavailable,
+                  "\(concat?.label ?? "none") \(concat?.bold ?? "none") \(concat?.summary ?? "no summary")")
+            let date = await info("SELECT DATE(")
+            let replace = await info("SELECT REPLACE(name, 'a', ", rest: ") FROM customers")
+            let nested = await info("SELECT CONCAT(UPPER(name), LEFT(city, ")
+            let substring = await info("SELECT SUBSTRING(name FROM 2 FOR ")
+            let cast = await info("SELECT CAST(loyalty_points AS ")
+            check("mysql console: a function that shares its name with a type or a statement, a nested one, and the form that fits what's typed",
+                  date?.label == "DATE(expr)" && replace?.label == "REPLACE(str,from_str,to_str)" && replace?.bold == "to_str" && nested?.label == "LEFT(str,len)"
+                      && nested?.bold == "len" && substring?.label == "SUBSTRING(str FROM pos FOR len)" && substring?.bold == "len" && cast?.bold?.hasPrefix("type") == true,
+                  [date, replace, nested, substring, cast].map { "\($0?.label ?? "none") [\($0?.bold ?? "none")]" }.joined(separator: " | "))
+        }
         let tier = await info("SELECT loyalty_tier(")
         let procedure = await info("CALL top_products(")
         check("mysql console: stored functions and procedures show their parameters from the catalog, with their comments",
-              tier?.label == "loyalty_tier(points int unsigned) → varchar(6)" && tier?.summary?.hasPrefix("Gold") == true
-                  && procedure?.label == "top_products(IN how_many int)" && procedure?.bold == "IN how_many int",
+              tier.map { mySQLTypeText($0.label) } == "loyalty_tier(points int unsigned) → varchar(6)" && tier?.summary?.hasPrefix("Gold") == true
+                  && procedure.map { mySQLTypeText($0.label) } == "top_products(IN how_many int)" && procedure.flatMap(\.bold).map(mySQLTypeText) == "IN how_many int",
               "\(tier?.label ?? "none") | \(procedure?.label ?? "none")")
         let elsewhere = await info("USE sys;\nSELECT pugshop.order_total(")
         let system = await info("SELECT sys.extract_schema_from_file_name(")
         check("mysql console: another database's routine shows its parameters, asked of the server's catalog",
-              elsewhere?.label.hasPrefix("order_total(wanted_order int unsigned)") == true && system?.label.hasPrefix("extract_schema_from_file_name(") == true,
+              elsewhere.map { mySQLTypeText($0.label) }?.hasPrefix("order_total(wanted_order int unsigned)") == true && system?.label.hasPrefix("extract_schema_from_file_name(") == true,
               "\(elsewhere?.label ?? "none") | \(system?.label ?? "none")")
         let unread = await cache.signatures(for: MySQLSignatures.call(in: "SELECT loyalty_tier(", cursor: 20) ?? MySQLCall(name: ""),
                                             catalog: RelationalCompletionCatalog(database: "pugshop"), session: connection.session)
         check("mysql console: a routine the console's catalog hasn't read (yet) is asked of the server",
-              unread.map(\.text) == ["loyalty_tier(points int unsigned) → varchar(6)"], unread.map(\.text).joined(separator: ", "))
+              unread.map { mySQLTypeText($0.text) } == ["loyalty_tier(points int unsigned) → varchar(6)"], unread.map(\.text).joined(separator: ", "))
         let before = cache.functions.keys.sorted()
         _ = await info("SELECT CONCAT('a', 'b', ")
         let list = await info("INSERT INTO customers (id, ")
@@ -439,8 +449,11 @@ extension SelfTest {
         await setMySQLScript(console, "SELECT CONCAT('a')", selection: NSRange(location: 18, length: 0))
         console.scheduleSignatureHelp()
         try? await Task.sleep(for: .milliseconds(400))
-        check("mysql console: the server is asked about a function once, and a column list or a closed call shows nothing",
-              cache.functions.keys.sorted() == before && before.contains("CONCAT") && list == nil && console.signatureHelp == nil, before.joined(separator: ", "))
+        // MariaDB's help has no forms of a call, so it isn't asked at all.
+        let asked = runsMariaDB ? before.isEmpty && cache.isUnavailable : before.contains("CONCAT")
+        check(runsMariaDB ? "mysql console: MariaDB's help isn't asked about functions, and a column list or a closed call shows nothing"
+                          : "mysql console: the server is asked about a function once, and a column list or a closed call shows nothing",
+              cache.functions.keys.sorted() == before && asked && list == nil && console.signatureHelp == nil, before.joined(separator: ", "))
     }
 
     // MARK: Shared by the MySQL areas' checks

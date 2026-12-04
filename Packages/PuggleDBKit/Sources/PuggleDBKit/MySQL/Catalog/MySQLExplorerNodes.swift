@@ -67,18 +67,27 @@ enum MySQLExplorerNodes {
                     target: .other(kind: MySQLExplorerKind.database.rawValue, database: name, schema: nil, name: name, parent: nil), values: values)
     }
 
-    /// A table’s or view’s node in its database’s Tables or Views folder.
+    /// A table’s or view’s node in its database’s Tables or Views folder, or a MariaDB sequence’s in its Sequences folder
+    /// (a leaf, since it has no columns of its own).
     static func object(_ object: RelationalObject, under databaseNode: RelationalExplorerNode, engine: String? = nil) -> RelationalExplorerNode {
+        if object.kind == .sequence { return sequence(object, under: databaseNode) }
         let isView = object.kind == .view
         let folderNode = folder(isView ? .views : .tables, under: databaseNode)
         var badges: [RelationalExplorerBadge] = []
         if let engine, engine.caseInsensitiveCompare("InnoDB") != .orderedSame, !isView { badges.append(RelationalExplorerBadge(engine)) }
         if object.traits.contains(.partitioned) { badges.append(RelationalExplorerBadge("Partitioned")) }
+        if object.traits.contains(.temporal) { badges.append(RelationalExplorerBadge("System-versioned", style: .info)) }
         var values = ["name": object.ref.name, "traits": String(object.traits.rawValue)]
         if let engine { values["engine"] = engine }
         let detail = isView ? nil : object.estimatedRows >= 0 ? "~" + (MySQLCatalogText.rows(object.estimatedRows) ?? "") : nil
         return item(isView ? .view : .table, [object.ref.name], under: folderNode, title: object.ref.name, detail: detail, badges: badges, isExpandable: true,
                     database: object.ref.database, object: object.ref, target: .object(object.ref, object.kind), values: values)
+    }
+
+    /// A MariaDB sequence’s node in its database’s Sequences folder.
+    static func sequence(_ object: RelationalObject, under databaseNode: RelationalExplorerNode) -> RelationalExplorerNode {
+        item(.sequence, [object.ref.name], under: folder(.sequences, under: databaseNode), title: object.ref.name, database: object.ref.database,
+             object: object.ref, target: .object(object.ref, .sequence), values: ["name": object.ref.name, "traits": String(object.traits.rawValue)])
     }
 
     // MARK: Words and symbols
@@ -111,6 +120,7 @@ enum MySQLExplorerNodes {
         case .parameter: "arrow.right.circle"
         case .returnValue: "arrow.uturn.left.circle"
         case .event: "calendar.badge.clock"
+        case .sequence: "number.circle"
         case .user: "person"
         case .role: "person.2"
         case .cluster: "server.rack"

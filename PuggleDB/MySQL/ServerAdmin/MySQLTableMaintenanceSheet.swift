@@ -82,7 +82,10 @@ final class MySQLMaintenanceState {
         }
     }
 
-    var statement: String { MySQLTableMaintenance.statement(kitOperation, tables: tables, local: local && offersLocal) }
+    var statement: String {
+        // MariaDB writes histograms as statistics of its own (PERSISTENT FOR COLUMNS, sized by histogram_size).
+        MySQLTableMaintenance.statement(kitOperation, tables: tables, local: local && offersLocal, server: connection.isMariaDB ? connection.mySQLServerInfo : nil)
+    }
 
     /// The histogram columns chosen, in the table's order.
     var chosenColumns: [String] { (columns ?? histogramColumns.sorted()).filter(histogramColumns.contains) }
@@ -118,6 +121,10 @@ final class MySQLMaintenanceState {
             switch analyzeKind {
             case .keys:
                 ["ANALYZE TABLE reads each table’s key distribution again, so the optimizer’s estimates follow the data. InnoDB samples pages, so it’s quick."]
+            case .updateHistograms where connection.isMariaDB:
+                ["ANALYZE TABLE … PERSISTENT FOR COLUMNS reads the columns’ values and keeps their statistics with a histogram of how they’re spread (mysql.column_stats), so the optimizer can estimate conditions on columns without an index. It replaces a column’s statistics; the size is histogram_size for this statement alone, or the server’s own when it’s left empty."]
+            case .dropHistograms where connection.isMariaDB:
+                ["Collecting the columns’ statistics again with histogram_size 0 keeps them without a histogram, and the optimizer goes back to its own guesses for how the columns’ values are spread."]
             case .updateHistograms:
                 ["UPDATE HISTOGRAM reads the columns’ values and keeps how they’re spread (information_schema.COLUMN_STATISTICS), so the optimizer can estimate conditions on columns without an index. It replaces a column’s histogram, and without a bucket count MySQL makes 100."]
             case .dropHistograms:
@@ -137,7 +144,8 @@ final class MySQLMaintenanceState {
         var problems = MySQLTableMaintenance.problems(kitOperation, tables: tables, server: server, isReadOnly: connection.isReadOnly)
         let typed = buckets.trimmingCharacters(in: .whitespaces)
         if isHistogram, analyzeKind == .updateHistograms, !typed.isEmpty, Int(typed) == nil {
-            problems.append("The number of buckets is a whole number from 1 to 1,024, or empty for MySQL’s 100.")
+            problems.append(connection.isMariaDB ? "The histogram size is a whole number from 1 to 255, or empty for the server’s own histogram_size."
+                                                 : "The number of buckets is a whole number from 1 to 1,024, or empty for MySQL’s 100.")
         }
         return problems
     }
@@ -325,7 +333,17 @@ struct MySQLMaintenanceSheet: View {
         } else if state.tables.count == 1 {
             ProgressView().controlSize(.small)
         }
-        if state.analyzeKind == .updateHistograms {
+        if state.analyzeKind == .updateHistograms, state.connection.isMariaDB {
+            // MariaDB sizes a histogram with histogram_size, for the statement alone.
+            HStack(spacing: 6) {
+                Text("Histogram size")
+                TextField("The server’s", text: $state.buckets)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 90)
+                    .accessibilityLabel("Histogram size, from 1 to 255")
+                Text("histogram_size, from 1 to 255").foregroundStyle(Theme.textSecondary)
+            }
+        } else if state.analyzeKind == .updateHistograms {
             HStack(spacing: 6) {
                 Text("Buckets")
                 TextField("100", text: $state.buckets)

@@ -392,7 +392,7 @@ extension SelfTest {
         let tripled = await mySQLValue("SELECT `\(database)`.puggledb_t_thrice(21)", session: session)
         let left = await mySQLValue("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '\(database)' AND ROUTINE_NAME = 'puggledb_t_twice'", session: session)
         check("mysql structure: Edit Function… opens it as it is, says what the binary log asks of a function (1418) where it does, and a new name makes the new one before the old one goes",
-              opened.0 == "bigint" && opened.1 && opened.2 == "NO SQL" && opened.3 == ["x"] && (unsafe?.contains("DETERMINISTIC, NO SQL or READS SQL DATA") == true) == rules.restrictsCreators
+              mySQLTypeText(opened.0) == "bigint" && opened.1 && opened.2 == "NO SQL" && opened.3 == ["x"] && (unsafe?.contains("DETERMINISTIC, NO SQL or READS SQL DATA") == true) == rules.restrictsCreators
                   && statements.first?.hasPrefix("CREATE DEFINER = CURRENT_USER FUNCTION") == true && statements.last == "DROP FUNCTION `\(database)`.`puggledb_t_twice`"
                   && renamed && tripled == "63" && left == "0", (editing.review?.problem ?? "") + " \(opened) " + (unsafe ?? "no advice") + " " + statements.joined(separator: "; "))
     }
@@ -451,7 +451,9 @@ extension SelfTest {
         let problem = editing.review?.problem ?? ""
         let kept = try await reader.triggers(in: database, table: table.name, session: session)
         check("mysql structure: a trigger MySQL refuses once the old one is dropped is put back in its place, and the review says so",
-              place == .precedes("puggledb_t_second") && !refused && problem.contains("put the old one back") && problem.contains("nothing")
+              // MariaDB refuses the new trigger before the old one is dropped.
+              place == .precedes("puggledb_t_second") && !refused
+                  && (runsMariaDB ? problem.contains("Nothing was dropped or changed") : problem.contains("put the old one back") && problem.contains("nothing"))
                   && kept.map(\.name) == ["puggledb_t_first", "puggledb_t_second"] && kept.first?.body.contains("first") == true, problem)
         editing.review = nil
         edited.body = "BEGIN\n    SET NEW.steps = CONCAT(NEW.steps, 'one ');\nEND"

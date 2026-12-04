@@ -196,9 +196,15 @@ public enum MySQLScripting {
 /// the triggers.
 enum MySQLScriptingDependencies {
     /// The note every answer carries.
-    static let note = "MySQL doesn’t track what procedures, functions, triggers and events use in their bodies, so those uses aren’t listed."
+    static let note = note(server: nil)
+
+    /// `note`, naming the server.
+    static func note(server: MySQLServerInfo?) -> String {
+        "\(mySQLOrMariaDB(server)) doesn’t track what procedures, functions, triggers and events use in their bodies, so those uses aren’t listed."
+    }
 
     static func dependencies(of target: RelationalDefinitionTarget, session: any RelationalSession) async throws -> RelationalDependencies {
+        let note = Self.note(server: (session as? any MySQLSession)?.server)
         guard let subject = MySQLScriptSubject(target, defaultDatabase: session.defaultDatabase) else { return RelationalDependencies(note: note) }
         let reader = MySQLCatalogReader(server: (session as? any MySQLSession)?.server)
         switch subject {
@@ -211,6 +217,12 @@ enum MySQLScriptingDependencies {
             usedBy += try await viewsUsing(ref, session: session)
             usedBy += try await reader.triggers(in: ref.database, table: ref.name, session: session).map { .trigger(ref, $0.name) }
             return RelationalDependencies(uses: uses, usedBy: usedBy, note: note)
+        case .view(let ref) where isMariaDBServer(reader.server):
+            return RelationalDependencies(uses: unique(try await mariaDBViewUses(ref, session: session)), usedBy: try await viewsUsing(ref, session: session),
+                                          note: note)
+        case .function(let database, let name) where isMariaDBServer(reader.server):
+            return RelationalDependencies(usedBy: try await viewsUsing(RelationalObjectRef(database: database, schema: "", name: name), session: session),
+                                          note: note)
         case .view(let ref):
             let rows = try await session.query(MySQLCatalogSQL.viewTableUsage(in: ref.database, view: ref.name), in: ref.database).mySQLCatalogRows
             var uses: [RelationalDefinitionTarget] = []
@@ -248,6 +260,15 @@ enum MySQLScriptingDependencies {
 
     /// The views anywhere that use a table or view.
     static func viewsUsing(_ ref: RelationalObjectRef, session: any RelationalSession) async throws -> [RelationalDefinitionTarget] {
+        if isMariaDBServer((session as? any MySQLSession)?.server) {
+            // MariaDB doesn’t track what views use: their definitions say.
+            let rows = try await session.query(MariaDBCatalogSQL.views(naming: ref.database, ref.name), in: ref.database).mySQLCatalogRows
+            return unique(rows.compactMap { row in
+                guard let schema = row.optional("view_schema"), let view = row.optional("view_name"),
+                      MariaDBCatalogSQL.uses(row.optional("definition") ?? "", named: ref.database, ref.name) else { return nil }
+                return .object(RelationalObjectRef(database: schema, schema: "", name: view), .view)
+            })
+        }
         let rows = try await session.query(MySQLCatalogSQL.viewTableUsage(in: ref.database, usedTable: ref), in: ref.database).mySQLCatalogRows
         return unique(rows.compactMap { row in
             guard let schema = row.optional("view_schema"), let view = row.optional("view_name") else { return nil }
@@ -255,15 +276,35 @@ enum MySQLScriptingDependencies {
         })
     }
 
+    /// What a MariaDB view uses: the tables, views and stored functions its definition names.
+    static func mariaDBViewUses(_ ref: RelationalObjectRef, session: any RelationalSession) async throws -> [RelationalDefinitionTarget] {
+        let rows = try await session.query(MariaDBCatalogSQL.views(in: ref.database, view: ref.name), in: ref.database).mySQLCatalogRows
+        let named = rows.flatMap { MariaDBCatalogSQL.qualifiedNames(in: $0.optional("definition") ?? "") }
+        let refs = named.map { RelationalObjectRef(database: $0.database, schema: "", name: $0.name) }
+        // Read from the view’s own database: the first of two names may be a table’s, not a database’s.
+        let kinds = try await objectKinds(refs, runningIn: ref.database, session: session)
+        var uses: [RelationalDefinitionTarget] = refs.compactMap { used in kinds[used].map { .object(used, $0) } }
+        // The rest are stored functions, or a table’s alias with a column (`p`.`name`).
+        let others = named.filter { kinds[RelationalObjectRef(database: $0.database, schema: "", name: $0.name)] == nil }
+        guard !others.isEmpty else { return uses }
+        uses += try await session.query(MariaDBCatalogSQL.functions(among: others), in: ref.database).mySQLCatalogRows.compactMap { row in
+            guard let schema = row.optional("routine_schema"), let name = row.optional("routine_name") else { return nil }
+            return .routine(RelationalRoutine(database: schema, schema: "", name: name, routineID: "FUNCTION", kind: .function))
+        }
+        return uses
+    }
+
     /// Whether each object is a table or a view, read in one query per database. Databases and names are told apart scalar
-    /// by scalar, as MySQL keeps two that differ only in how an accent is written apart.
-    static func objectKinds(_ refs: [RelationalObjectRef], session: any RelationalSession) async throws -> [RelationalObjectRef: RelationalObjectKind] {
+    /// by scalar, as MySQL keeps two that differ only in how an accent is written apart. With `home`, each query runs
+    /// there rather than in the database it reads, which may not exist.
+    static func objectKinds(_ refs: [RelationalObjectRef], runningIn home: String? = nil,
+                            session: any RelationalSession) async throws -> [RelationalObjectRef: RelationalObjectKind] {
         var kinds: [RelationalObjectRef: RelationalObjectKind] = [:]
         for database in refs.map(\.database).uniqueByScalars() {
             let wanted = Set(refs.filter { ScalarName.same($0.database, database) }.map { ScalarName($0.name) })
-            for row in try await session.query(MySQLCatalogSQL.objects(in: database), in: database).mySQLCatalogRows {
+            for row in try await session.query(MySQLCatalogSQL.objects(in: database), in: home ?? database).mySQLCatalogRows {
                 guard let name = row.optional("name"), wanted.contains(ScalarName(name)) else { continue }
-                kinds[RelationalObjectRef(database: database, schema: "", name: name)] = (row.optional("table_type") ?? "").uppercased() == "BASE TABLE" ? .table : .view
+                kinds[RelationalObjectRef(database: database, schema: "", name: name)] = MySQLTableType.kind(row.optional("table_type") ?? "")
             }
         }
         return kinds

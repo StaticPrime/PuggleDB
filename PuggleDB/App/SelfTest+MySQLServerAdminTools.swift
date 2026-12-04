@@ -493,10 +493,10 @@ final class MadeUpMySQLServer {
     let saved: SavedConnection
     private let state = MadeUpMySQLState()
 
-    init(_ name: String, host: String = "db.pugshop.example", isReadOnly: Bool = false, environment: MySQLEnvironment = .unspecified,
+    init(_ name: String, kind: DatabaseKind = .mySQL, host: String = "db.pugshop.example", isReadOnly: Bool = false, environment: MySQLEnvironment = .unspecified,
          info: MySQLServerInfo = MySQLServerInfo(versionString: "8.4.7", currentUser: "admin@%")) {
         self.name = name
-        saved = SavedConnection(mySQL: MySQLProfile(name: name, kind: .mySQL, host: host, authentication: .password(user: "admin"), environment: environment,
+        saved = SavedConnection(mySQL: MySQLProfile(name: name, kind: kind, host: host, authentication: .password(user: "admin"), environment: environment,
                                                     isReadOnly: isReadOnly))
         state.info = info
     }

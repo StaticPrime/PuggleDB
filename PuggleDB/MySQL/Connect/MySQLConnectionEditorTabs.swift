@@ -26,7 +26,7 @@ struct MySQLServerTab: View {
                     .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 56)
                     .accessibilityLabel("Port")
             }
-            Note(text: "The MySQL server’s host name or IP address, or a connection string pasted there. Leave the port empty for 3306.")
+            Note(text: "The \(editor.draft.isMariaDB ? "MariaDB" : "MySQL") server’s host name or IP address, or a connection string pasted there. Leave the port empty for 3306.")
             MySQLDatabaseRows(editor: editor)
             Divider().padding(.vertical, 4)
             FormRow(label: "Connection string:") {
@@ -69,7 +69,6 @@ private struct MySQLDatabaseRows: View {
 /// Cluster…, IAM and Secrets Manager sign-ins and the cluster's own actions use. A host typed in needs no keys.
 struct MySQLClusterTab: View {
     @Bindable var editor: MySQLConnectionEditorState
-    @State private var showsSecret = false
 
     private var aws: MySQLAWSSettings? { editor.draft.profile.aws }
 
@@ -107,7 +106,7 @@ struct MySQLClusterTab: View {
             }
             MySQLDatabaseRows(editor: editor)
             Divider().padding(.vertical, 4)
-            awsSettings
+            MySQLAWSKeyRows(editor: editor, note: MySQLAWSKeyRows.auroraNote)
             Divider().padding(.vertical, 4)
             FormRow(label: "Connection string:") {
                 Button("Paste or Copy…") { editor.showsConnectionString = true }
@@ -117,7 +116,38 @@ struct MySQLClusterTab: View {
         .padding(.top, 4)
     }
 
-    @ViewBuilder private var awsSettings: some View {
+    /// The cluster the settings were made from, and which of its endpoints the host is.
+    private var clusterSummary: String {
+        guard let aws, let cluster = aws.clusterIdentifier, !cluster.isEmpty else { return "None: the host as typed" }
+        return cluster + " — " + aws.endpoint.displayName
+    }
+
+    private func endpointChoices(_ cluster: AuroraCluster) -> [AuroraClusterChooserModel.EndpointRow] {
+        AuroraClusterChooserModel.endpoints(of: cluster)
+    }
+
+    /// The chosen cluster's endpoint: another fills in its host.
+    private func endpoint(of cluster: AuroraCluster) -> Binding<AuroraEndpointChoice> {
+        Binding(get: { editor.draft.profile.aws?.endpoint ?? .manual }, set: { editor.draft.adopt(cluster: cluster, endpoint: $0) })
+    }
+}
+
+// MARK: - AWS keys
+
+/// AWS's region and keys: on Aurora's Cluster tab, for Choose Cluster…, IAM and Secrets Manager sign-ins and the
+/// cluster's own actions; on a MariaDB connection's Authentication tab, for an Amazon RDS for MariaDB instance's IAM
+/// sign-in. `note` says what they're for.
+struct MySQLAWSKeyRows: View {
+    @Bindable var editor: MySQLConnectionEditorState
+    let note: String
+    @State private var showsSecret = false
+
+    /// What the keys are for on Aurora's Cluster tab.
+    static let auroraNote = "Only for choosing the cluster, signing in with IAM or AWS Secrets Manager, and the cluster’s own actions such as a failover: a host typed in with a password needs no keys. The secret access key and session token are kept in your keychain, and PuggleDB talks to AWS only when you start one of these."
+
+    private var aws: MySQLAWSSettings? { editor.draft.profile.aws }
+
+    var body: some View {
         FormRow(label: "AWS region:") {
             Picker("AWS region", selection: editor.region) {
                 ForEach(regionChoices) { region in Text(region.title).tag(region.code) }
@@ -175,13 +205,7 @@ struct MySQLClusterTab: View {
                     .accessibilityLabel("Session token")
             }
         }
-        Note(text: "Only for choosing the cluster, signing in with IAM or AWS Secrets Manager, and the cluster’s own actions such as a failover: a host typed in with a password needs no keys. The secret access key and session token are kept in your keychain, and PuggleDB talks to AWS only when you start one of these.")
-    }
-
-    /// The cluster the settings were made from, and which of its endpoints the host is.
-    private var clusterSummary: String {
-        guard let aws, let cluster = aws.clusterIdentifier, !cluster.isEmpty else { return "None: the host as typed" }
-        return cluster + " — " + aws.endpoint.displayName
+        Note(text: note)
     }
 
     /// The commercial regions, with the settings' own first when it isn't one of them.
@@ -189,31 +213,23 @@ struct MySQLClusterTab: View {
         let current = AWSRegion.named(aws?.region ?? MySQLAWSSettings.defaultRegion)
         return AWSRegion.commercial.contains(current) ? AWSRegion.commercial : [current] + AWSRegion.commercial
     }
-
-    private func endpointChoices(_ cluster: AuroraCluster) -> [AuroraClusterChooserModel.EndpointRow] {
-        AuroraClusterChooserModel.endpoints(of: cluster)
-    }
-
-    /// The chosen cluster's endpoint: another fills in its host.
-    private func endpoint(of cluster: AuroraCluster) -> Binding<AuroraEndpointChoice> {
-        Binding(get: { editor.draft.profile.aws?.endpoint ?? .manual }, set: { editor.draft.adopt(cluster: cluster, endpoint: $0) })
-    }
 }
 
 // MARK: - Authentication
 
 /// How the connection signs in: a MySQL account's password; for Aurora also an IAM token made from the AWS keys, or the
-/// user name and password in an AWS Secrets Manager secret (the cluster's managed secret, offered when it has one).
+/// user name and password in an AWS Secrets Manager secret (the cluster's managed secret, offered when it has one); for
+/// MariaDB a MariaDB account's password, or an IAM token for an Amazon RDS for MariaDB instance, with its AWS keys here.
 struct MySQLAuthenticationTab: View {
     @Bindable var editor: MySQLConnectionEditorState
     @State private var showsPassword = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if editor.draft.isAurora {
+            if editor.draft.isAurora || editor.draft.isMariaDB {
                 FormRow(label: "Sign in with:") {
                     Picker("Sign in with", selection: Binding(get: { editor.draft.signIn }, set: { editor.draft.chooseSignIn($0) })) {
-                        ForEach(MySQLSignInMethod.allCases) { method in Text(method.title).tag(method) }
+                        ForEach(MySQLSignInMethod.choices(for: editor.draft.profile.kind)) { method in Text(method.title).tag(method) }
                     }
                     .labelsHidden()
                     .fixedSize()
@@ -259,6 +275,9 @@ struct MySQLAuthenticationTab: View {
             if editor.draft.managedSecretARN != nil {
                 useClusterSecret
             }
+        } else if editor.draft.isMariaDB {
+            Note(text: "A MariaDB account and its password. The password is kept in your keychain, never in PuggleDB’s files.")
+            Note(text: Self.mariaDBPasswordNote)
         } else {
             Note(text: "A MySQL account and its password. The password is kept in your keychain, never in PuggleDB’s files.")
             Note(text: "PuggleDB signs in with whichever plug-in the account uses: caching_sha2_password (MySQL’s default), sha256_password or mysql_native_password.")
@@ -270,12 +289,27 @@ struct MySQLAuthenticationTab: View {
             TextField("jane_iam", text: $editor.draft.iamUser).textFieldStyle(.roundedBorder).frame(width: 260)
                 .accessibilityLabel("Database user")
         }
-        Note(text: "PuggleDB makes a sign-in token from the AWS keys on the Cluster tab for each connection (a token lasts 15 minutes), and sends it only over TLS. The user must be made IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS', and the keys need rds-db:connect for it.")
-        if editor.draft.currentCluster?.iamAuthenticationEnabled == false {
-            Note(text: "The chosen cluster doesn’t take IAM sign-ins. Turn IAM database authentication on for the cluster, or sign in another way.",
-                 color: Theme.warning)
+        if editor.draft.isMariaDB {
+            Note(text: Self.mariaDBIAMNote)
+            Divider().padding(.vertical, 4)
+            MySQLAWSKeyRows(editor: editor, note: Self.mariaDBKeysNote)
+        } else {
+            Note(text: "PuggleDB makes a sign-in token from the AWS keys on the Cluster tab for each connection (a token lasts 15 minutes), and sends it only over TLS. The user must be made IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS', and the keys need rds-db:connect for it.")
+            if editor.draft.currentCluster?.iamAuthenticationEnabled == false {
+                Note(text: "The chosen cluster doesn’t take IAM sign-ins. Turn IAM database authentication on for the cluster, or sign in another way.",
+                     color: Theme.warning)
+            }
         }
     }
+
+    /// How PuggleDB signs in to a MariaDB account with its password.
+    static let mariaDBPasswordNote = "PuggleDB signs in the way the account does: with mysql_native_password (MariaDB’s default), ed25519 or parsec, or for an account that signs in through PAM with the password itself, sent only over TLS (the server’s pam_use_cleartext_plugin must be on). Accounts that sign in with GSSAPI can’t sign in from PuggleDB."
+
+    /// What a MariaDB connection's IAM sign-in needs.
+    static let mariaDBIAMNote = "For an Amazon RDS for MariaDB instance with IAM database authentication on. PuggleDB makes a sign-in token from the AWS keys below for each connection (a token lasts 15 minutes), and sends it only over TLS. The user must be made IDENTIFIED VIA AWSAuthenticationPlugin AS 'RDS', and the keys need rds-db:connect for it."
+
+    /// What a MariaDB connection's AWS keys are for.
+    static let mariaDBKeysNote = "Only for making the IAM sign-in tokens, which PuggleDB signs on this Mac. The secret access key and session token are kept in your keychain."
 
     @ViewBuilder private var secretsManager: some View {
         FormRow(label: "Secret:") {
@@ -300,11 +334,17 @@ struct MySQLAuthenticationTab: View {
 
 /// TLS: the mode (for Aurora Verify Identity, for MySQL Preferred, unless chosen otherwise), which certificate
 /// authorities the server's certificate is checked against (the Mac's or a file; for Aurora also Amazon RDS's, built
-/// in), and a client certificate.
+/// in), and a client certificate. A MariaDB connection's also says how a certificate MariaDB made for itself is checked,
+/// offers Amazon RDS's authorities for an Amazon RDS for MariaDB instance, and has no public key to fetch without TLS.
 struct MySQLTLSTab: View {
     @Bindable var editor: MySQLConnectionEditorState
 
     private var isAurora: Bool { editor.draft.isAurora }
+    private var isMariaDB: Bool { editor.draft.isMariaDB }
+    /// A MariaDB connection signing in with IAM, or to an Amazon RDS host: Amazon RDS's authorities are offered.
+    private var isRDSForMariaDB: Bool {
+        isMariaDB && (editor.draft.signIn == .awsIAM || MySQLConnectionDraft.isRDSHost(editor.draft.serverParts().host))
+    }
 
     private enum Authorities: Hashable {
         case amazonRDS, system, custom
@@ -342,11 +382,12 @@ struct MySQLTLSTab: View {
                 .labelsHidden()
             }
             Note(text: "Only Verify CA and Verify Identity make sure it’s the real server: with the others, someone between you and the server could pose as it."
-                 + (isAurora ? " An IAM sign-in needs TLS." : ""))
-            if isAurora, editor.draft.signIn == .awsIAM, !editor.draft.profile.tlsMode.requiresTLS {
+                 + (isAurora || (isMariaDB && editor.draft.signIn == .awsIAM) ? " An IAM sign-in needs TLS." : ""))
+            if isAurora || isMariaDB, editor.draft.signIn == .awsIAM, !editor.draft.profile.tlsMode.requiresTLS {
                 Note(text: "An IAM sign-in token is sent only over TLS: choose Required, Verify CA or Verify Identity.", color: Theme.danger)
             }
-            if !editor.draft.profile.tlsMode.requiresTLS {
+            // MariaDB's sign-ins never fetch the server's public key.
+            if !editor.draft.profile.tlsMode.requiresTLS, !isMariaDB {
                 FormRow(label: "Without TLS:") {
                     Picker("The server’s public key", selection: Binding(
                         get: { MySQLPublicKeyChoice(editor.draft.profile.allowsPublicKeyRetrieval) },
@@ -363,7 +404,7 @@ struct MySQLTLSTab: View {
                 FormRow(label: "Trust certificates from:") {
                     Picker("Trust certificates from", selection: authorities) {
                         // A MySQL connection is offered Amazon RDS's only while it has them.
-                        if isAurora || editor.draft.profile.certificateAuthorities == .amazonRDS {
+                        if isAurora || isRDSForMariaDB || editor.draft.profile.certificateAuthorities == .amazonRDS {
                             Text("Amazon RDS (built in)").tag(Authorities.amazonRDS)
                         }
                         Text("The authorities this Mac trusts").tag(Authorities.system)
@@ -378,9 +419,16 @@ struct MySQLTLSTab: View {
                             .accessibilityLabel("Choose another certificate authority’s certificate")
                     }
                 }
-                Note(text: isAurora
-                     ? "Aurora’s certificates come from Amazon RDS’s certificate authorities, which PuggleDB has built in. Choose a file for a private authority, or for one region’s Amazon RDS bundle."
-                     : "Choose a file for a private certificate authority, such as the ca.pem a new MySQL server makes in its data directory. The server certificate made with it names no host, so check it with Verify CA.")
+                if isMariaDB {
+                    Note(text: isRDSForMariaDB
+                         ? "An Amazon RDS for MariaDB instance’s certificate comes from Amazon RDS’s certificate authorities, which PuggleDB has built in. Choose a file for a private authority, such as the one that signed the server’s certificate (its ssl_ca)."
+                         : "Choose a file for a private certificate authority, such as the one that signed the server’s certificate (its ssl_ca).")
+                    Note(text: Self.mariaDBOwnCertificateNote)
+                } else {
+                    Note(text: isAurora
+                         ? "Aurora’s certificates come from Amazon RDS’s certificate authorities, which PuggleDB has built in. Choose a file for a private authority, or for one region’s Amazon RDS bundle."
+                         : "Choose a file for a private certificate authority, such as the ca.pem a new MySQL server makes in its data directory. The server certificate made with it names no host, so check it with Verify CA.")
+                }
             }
             Divider().padding(.vertical, 4)
             FormRow(label: "Client certificate:") {
@@ -426,6 +474,9 @@ struct MySQLTLSTab: View {
         editor.draft.clientCertificate = certificate.data
         editor.draft.clientCertificateName = certificate.fileName
     }
+
+    /// How a MariaDB connection checks a certificate MariaDB 11.4 and later make for themselves when none is set up.
+    static let mariaDBOwnCertificateNote = "MariaDB 11.4 and later make a certificate of their own when none is set up. With the authorities this Mac trusts, PuggleDB checks that one with the password instead: the server must prove it knows the account’s password before anything else is sent. That works for mysql_native_password, ed25519 and parsec accounts, not for PAM or IAM sign-ins."
 
     /// What a mode does, in a line.
     static func explanation(_ mode: MySQLTLSMode) -> String {
@@ -487,6 +538,7 @@ struct MySQLAdvancedTab: View {
             }
             Note(text: "Imports load rows fastest with LOAD DATA LOCAL INFILE. PuggleDB sends only the file it chose for its own statement, and refuses any other file the server asks for. "
                  + (editor.draft.isAurora ? "The server must allow it too (local_infile)."
+                    : editor.draft.isMariaDB ? "The server must allow it too: its local_infile setting is on unless an administrator turns it off."
                     : "The server must allow it too: its local_infile setting is off unless an administrator turns it on."))
             FormRow(label: "Application name:") {
                 TextField("PuggleDB", text: applicationName)

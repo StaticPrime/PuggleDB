@@ -58,6 +58,16 @@
 				<string>mysql</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>MariaDB Connection String</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>mariadb</string>
+			</array>
+		</dict>
 	</array>
 	<key>PuggleDBEntraClientID</key>
 	<string>$(PUGGLEDB_ENTRA_CLIENT_ID)</string>

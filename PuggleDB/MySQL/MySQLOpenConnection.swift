@@ -25,6 +25,13 @@ extension RelationalOpenConnection {
     /// and keeps Aurora's commands). Aurora's own parts (the cluster, failover, the badge) show only when it is.
     var isAurora: Bool { mySQLServerInfo?.isAurora ?? (lastMySQLServer.wasAurora || kind == .auroraMySQL) }
 
+    /// Whether the connection is a MariaDB one: once connected, what the server says; before that, what the saved
+    /// connection says it is (a MariaDB connection reaches only MariaDB, and MariaDB only through one).
+    var isMariaDB: Bool { mySQLServerInfo?.isMariaDB ?? (kind == .mariaDB) }
+
+    /// The server's name for sentences: "MariaDB" for a MariaDB connection, else "MySQL" (Aurora's say MySQL too).
+    var mySQLServerName: String { isMariaDB ? "MariaDB" : "MySQL" }
+
     /// Remembers what the server said it is, for the time the connection is lost (the window's follower tells it each
     /// time the connection connects). It's let go of when the connection disconnects or its settings change.
     func noteMySQLServer(_ server: MySQLServerInfo) {

@@ -27,6 +27,13 @@ protocol MySQLByteStream: AnyObject, Sendable {
     /// The address it reached, when it goes straight to the server; nil through a tunnel or a proxy, which find the server
     /// by its name themselves.
     var remote: NWEndpoint? { get }
+    /// A MariaDB connection’s self-signed certificate that the check refused, waiting for the password’s proof once signed
+    /// in; nil for every other connection.
+    var pendingCertificate: MariaDBPendingCertificate? { get }
+}
+
+extension MySQLByteStream {
+    var pendingCertificate: MariaDBPendingCertificate? { nil }
 }
 
 /// How to open one stream.
@@ -47,6 +54,8 @@ struct MySQLStreamOptions: Sendable {
     /// connection it’s for went.
     var remote: NWEndpoint?
     var progress: (@Sendable (MySQLConnectProgress) -> Void)?
+    /// The profile’s kind: a MariaDB connection’s greeting is checked as MariaDB’s.
+    var kind: DatabaseKind = .mySQL
 }
 
 /// TCP to a MySQL server through Network.framework (honoring the Mac’s VPN and DNS settings), directly, through a proxy,
@@ -72,6 +81,7 @@ final class MySQLNetworkStream: MySQLByteStream {
     let capabilities: MySQLCapabilities
     let tlsVersion: String?
     let tlsCipher: String?
+    let pendingCertificate: MariaDBPendingCertificate?
     let nextSequenceID: UInt8
     let remote: NWEndpoint?
     /// "db.example.com:3306", for errors.
@@ -84,8 +94,10 @@ final class MySQLNetworkStream: MySQLByteStream {
     private let firstRead: OSAllocatedUnfairLock<FirstRead?>
 
     private init(connection: NWConnection, firstRead: FirstRead, place: String, greeting: MySQLGreeting, capabilities: MySQLCapabilities,
-                 tlsVersion: String?, tlsCipher: String?, nextSequenceID: UInt8, remote: NWEndpoint?, presentsClientCertificate: Bool = false) {
+                 tlsVersion: String?, tlsCipher: String?, nextSequenceID: UInt8, remote: NWEndpoint?, presentsClientCertificate: Bool = false,
+                 pendingCertificate: MariaDBPendingCertificate? = nil) {
         self.connection = connection
+        self.pendingCertificate = pendingCertificate
         self.remote = remote
         self.firstRead = OSAllocatedUnfairLock(initialState: firstRead)
         self.place = place
@@ -127,8 +139,10 @@ final class MySQLNetworkStream: MySQLByteStream {
         }
         let parameters = NWParameters(tls: nil, tcp: tcp)
         let certificateChecked = LockedValue(false)
-        let tlsOptions = options.tls.networkOptions(host: tlsHost, queue: queue, trustFailure: trustFailure, checked: certificateChecked)
-        let negotiation = MySQLNegotiation(mode: options.tls.mode, tlsOptions: tlsOptions, wanted: options.wanted)
+        let pendingCertificate = LockedValue<MariaDBPendingCertificate?>(nil)
+        let tlsOptions = options.tls.networkOptions(host: tlsHost, queue: queue, trustFailure: trustFailure, checked: certificateChecked,
+                                                    pending: options.tls.provesWithPassword ? pendingCertificate : nil)
+        let negotiation = MySQLNegotiation(mode: options.tls.mode, tlsOptions: tlsOptions, wanted: options.wanted, kind: options.kind)
         let framer = NWProtocolFramer.Options(definition: MySQLGreetingFramer.definition)
         framer[MySQLGreetingFramer.negotiationKey] = negotiation
         parameters.defaultProtocolStack.applicationProtocols.insert(framer, at: 0)
@@ -185,8 +199,10 @@ final class MySQLNetworkStream: MySQLByteStream {
             connection.forceCancel()
             throw DatabaseError.connection(message: "\(place) didn’t send its greeting.")
         }
-        if let refusal = uncheckedCertificateRefusal(mode: options.tls.mode, usedTLS: negotiation.usedTLS, wasChecked: certificateChecked.value,
-                                                     place: place) {
+        // A MariaDB connection’s certificate may instead wait for the password’s proof.
+        let pending = options.tls.provesWithPassword && negotiation.usedTLS ? pendingCertificate.value : nil
+        if let refusal = uncheckedCertificateRefusal(mode: options.tls.mode, usedTLS: negotiation.usedTLS,
+                                                     wasChecked: certificateChecked.value || pending != nil, place: place) {
             connection.forceCancel()
             throw refusal
         }
@@ -204,7 +220,7 @@ final class MySQLNetworkStream: MySQLByteStream {
         return MySQLNetworkStream(connection: connection, firstRead: firstRead, place: place, greeting: greeting, capabilities: negotiation.capabilities, tlsVersion: version,
                                   tlsCipher: cipher, nextSequenceID: negotiation.usedTLS ? 2 : 1,
                                   remote: options.proxy == nil && options.localForward == nil ? connection.currentPath?.remoteEndpoint : nil,
-                                  presentsClientCertificate: negotiation.usedTLS && options.tls.options?.clientIdentity != nil)
+                                  presentsClientCertificate: negotiation.usedTLS && options.tls.options?.clientIdentity != nil, pendingCertificate: pending)
     }
 
     /// Why a TLS connection isn’t used although it’s up: its mode checks the server’s certificate, and the check never ran
@@ -261,12 +277,14 @@ final class MySQLNetworkStream: MySQLByteStream {
     /// A failed connect, as a sentence (or the greeting’s refusal, for the caller to word with the account).
     private static func describe(_ failure: OpenFailure, negotiation: MySQLNegotiation, trustFailure: TrustFailure, place: String, host: String,
                                  options: MySQLStreamOptions) -> any Error {
+        // What the server should be: a MariaDB connection’s sentences say MariaDB.
+        let server = options.kind == .mariaDB ? "MariaDB" : "MySQL"
         if let timeout = negotiation.timeout {
             switch timeout {
             case .greeting(let limit):
                 let waking = options.reportsWaking
                     ? " A paused Aurora serverless instance usually wakes within 30 seconds, and up to a minute after a day asleep; try again shortly."
-                    : " Check that it’s a MySQL server and that the port is right."
+                    : " Check that it’s a \(server) server and that the port is right."
                 return DatabaseError.connection(message: "\(place) took the connection but didn’t greet PuggleDB within \(limit.wholeSecondsText).\(waking)")
             case .handshake(let limit):
                 return DatabaseError.connection(message: "The secure connection to \(place) didn’t finish within \(limit.wholeSecondsText).")
@@ -283,9 +301,9 @@ final class MySQLNetworkStream: MySQLByteStream {
             case .closedEarly:
                 return DatabaseError.connection(message: "\(place) closed the connection before greeting PuggleDB. " + (options.reportsWaking
                     ? "The instance may be restarting, failing over or just waking up: try again shortly."
-                    : "Check that a MySQL server is running there: a forwarded port or a load balancer may have nothing behind it."))
+                    : "Check that a \(server) server is running there: a forwarded port or a load balancer may have nothing behind it."))
             case .unreadable(let reason):
-                return DatabaseError.connection(message: "\(place) didn’t answer like a MySQL server (\(reason)). Check the host and port.")
+                return DatabaseError.connection(message: "\(place) didn’t answer like a \(server) server (\(reason)). Check the host and port.")
             case .noTLS:
                 return DatabaseError.configuration(
                     message: "\(place) doesn’t offer TLS, and the connection’s TLS mode needs it. Turn TLS on in the server’s settings, or choose the TLS mode Preferred or Disabled."
@@ -449,12 +467,15 @@ final class MySQLNegotiation: @unchecked Sendable {
     /// TLS to add above the framer; nil when TLS is off.
     let tlsOptions: NWProtocolTLS.Options?
     let wanted: MySQLCapabilities
+    /// The profile’s kind: a MariaDB connection’s greeting is checked as MariaDB’s.
+    let kind: DatabaseKind
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    init(mode: MySQLTLSMode, tlsOptions: NWProtocolTLS.Options?, wanted: MySQLCapabilities) {
+    init(mode: MySQLTLSMode, tlsOptions: NWProtocolTLS.Options?, wanted: MySQLCapabilities, kind: DatabaseKind = .mySQL) {
         self.mode = tlsOptions == nil ? .disabled : mode
         self.tlsOptions = tlsOptions
         self.wanted = wanted
+        self.kind = kind
     }
 
     var tcpConnectedAt: ContinuousClock.Instant? { state.withLock { $0.tcpConnectedAt } }
@@ -554,8 +575,9 @@ final class MySQLGreetingFramer: NWProtocolFramerImplementation {
         }
         // Every exchange is numbered from the greeting’s 0, as MySQL’s own client checks.
         guard header[3] == 0 else { return fail(framer, .unreadable("its greeting was numbered \(header[3]) where 0 was due")) }
-        // MariaDB and MySQL before 8.0 are refused here, before the SSLRequest: nothing is sent to them.
-        if MySQLServerSupport.refusal(greetingVersion: greeting.serverVersion, kind: .mySQL) != nil {
+        // MariaDB and MySQL before 8.0 are refused here, before the SSLRequest: nothing is sent to them. A MariaDB
+        // connection refuses MariaDB before 10.11 here.
+        if MySQLServerSupport.refusal(greetingVersion: greeting.serverVersion, kind: negotiation.kind == .mariaDB ? .mariaDB : .mySQL) != nil {
             return fail(framer, .unsupported(greeting.serverVersion))
         }
         var capabilities = negotiation.wanted.intersection(greeting.capabilities)
@@ -634,6 +656,7 @@ final class MySQLTunneledStream: MySQLByteStream {
     var tlsCipher: String? { inner.tlsCipher }
     var nextSequenceID: UInt8 { inner.nextSequenceID }
     var remote: NWEndpoint? { nil }
+    var pendingCertificate: MariaDBPendingCertificate? { inner.pendingCertificate }
 
     func send(_ bytes: [UInt8]) async throws {
         do {

@@ -133,7 +133,7 @@ public enum MySQLLogs {
 
     /// Where the logs go and what the slow query log catches.
     public static func settings(session: any MySQLSession) async throws -> MySQLLogSettings {
-        let sql = """
+        let sql = session.server.isMariaDB ? MariaDBLogs.settingsQuery : """
             SELECT @@log_output AS log_output, @@slow_query_log AS slow_log, @@general_log AS general_log, @@long_query_time AS long_query_time,
             @@log_queries_not_using_indexes AS no_index, @@min_examined_row_limit AS min_rows, @@log_slow_admin_statements AS slow_admin,
             @@slow_query_log_file AS slow_file, @@general_log_file AS general_file, @@log_error AS error_file, @@log_error_verbosity AS verbosity
@@ -162,6 +162,7 @@ public enum MySQLLogs {
 
     /// Why the error log can’t be read here (MySQL before 8.0.22, or the Performance Schema is off), or nil when it can.
     public static func errorLogUnavailableReason(server: MySQLServerInfo) -> String? {
+        if server.isMariaDB { return MariaDBLogs.errorLogReason(server) }
         if !server.supportsErrorLogTable { return "Reading the error log needs MySQL 8.0.22 or later, which keeps it in performance_schema.error_log." }
         return Admin.performanceSchemaRefusal("the error log", server: server)
     }
@@ -169,7 +170,7 @@ public enum MySQLLogs {
     private static func tableLogReason(_ log: String, variable: String, isOn: Bool, settings: MySQLLogSettings, server: MySQLServerInfo,
                                        isAmazonRDS: Bool) -> String? {
         if settings.writesToTables, isOn { return nil }
-        if server.isAurora || isAmazonRDS {
+        if server.isAurora || isAmazonRDS || (server.isMariaDB && server.isAmazonRDS) {
             let place = "in the instance’s DB parameter group in Amazon RDS"
             if !isOn {
                 return "The \(log) is off. Turn on \(variable)\(settings.writesToTables ? "" : " and set log_output to TABLE") \(place) to read it here."
@@ -196,6 +197,9 @@ public enum MySQLLogs {
     /// names the parameter group, as every global setting does there.
     public static func tableLogging(slowLog: Bool = false, generalLog: Bool = false, settings: MySQLLogSettings, server: MySQLServerInfo,
                                     isAmazonRDS: Bool = false) -> MySQLServerAdminChange {
+        if server.isMariaDB {
+            return MariaDBLogs.tableLogging(slowLog: slowLog, generalLog: generalLog, settings: settings, server: server, isAmazonRDS: isAmazonRDS)
+        }
         var change = MySQLServerAdminChange()
         if !settings.writesToTables {
             let keepsFile = settings.output.contains("FILE") && (settings.slowLogIsOn || settings.generalLogIsOn)
@@ -223,6 +227,9 @@ public enum MySQLLogs {
     /// change. On Amazon Aurora it carries the refusal that names the parameter group, as every global setting does there.
     public static func loggingOff(slowLog: Bool = false, generalLog: Bool = false, settings: MySQLLogSettings, server: MySQLServerInfo,
                                   isAmazonRDS: Bool = false) -> MySQLServerAdminChange {
+        if server.isMariaDB {
+            return MariaDBLogs.loggingOff(slowLog: slowLog, generalLog: generalLog, settings: settings, server: server, isAmazonRDS: isAmazonRDS)
+        }
         var change = MySQLServerAdminChange()
         var tables: [String] = []
         if slowLog, settings.slowLogIsOn {
@@ -247,7 +254,8 @@ public enum MySQLLogs {
     /// RDS, `fromBackup` reads `mysql.slow_log_backup`, where rotating moved the earlier rows.
     public static func slowLog(limit: Int = 500, since: Date? = nil, fromBackup: Bool = false, isAmazonRDS: Bool = false,
                                session: any MySQLSession) async throws -> [MySQLSlowLogEntry] {
-        try Admin.require(fromBackup && !session.server.isAurora && !isAmazonRDS
+        let server = session.server
+        try Admin.require(fromBackup && !server.isAurora && !isAmazonRDS && !(server.isMariaDB && server.isAmazonRDS)
             ? "Only Amazon Aurora and Amazon RDS keep rotated slow log rows in mysql.slow_log_backup." : nil)
         let rows = try await Admin.rows(slowLogQuery(limit: limit, since: since, table: fromBackup ? "mysql.slow_log_backup" : "mysql.slow_log"), session: session,
                                         refusal: Admin.refusal("Reading the slow query log", needs: "SELECT on mysql.slow_log"))
@@ -325,7 +333,7 @@ public enum MySQLLogs {
     }
 
     private static func rotate(_ log: String, server: MySQLServerInfo, isAmazonRDS: Bool) -> MySQLServerAdminChange {
-        if server.isAurora || isAmazonRDS {
+        if server.isAurora || isAmazonRDS || (server.isMariaDB && server.isAmazonRDS) {
             let service = server.isAurora ? "Amazon Aurora" : "Amazon RDS"
             return MySQLServerAdminChange(statements: ["CALL mysql.rds_rotate_\(log)_log"],
                                     notes: ["\(service) moves the log’s rows to mysql.\(log)_log_backup, replacing what it held; rotating twice frees their space."],

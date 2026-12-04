@@ -222,6 +222,11 @@ struct MySQLLocksView: View {
                 MySQLServerRetryBar(text: problem) { model.refresh() }
                 Divider()
             }
+            if model.pane == .dataLocks, model.connection.isMariaDB {
+                // MariaDB lists InnoDB's locks only while they're in a wait (INNODB_LOCKS).
+                MySQLServerReadOnlyBar(text: Self.mariaDBDataLocksNote, symbol: "info.circle")
+                Divider()
+            }
             Group {
                 switch model.pane {
                 case .waits: waitsTable
@@ -243,6 +248,9 @@ struct MySQLLocksView: View {
         .onAppear { model.start() }
         .onDisappear { model.disappeared() }
     }
+
+    /// What MariaDB's Data Locks list: only the locks in a wait.
+    static let mariaDBDataLocksNote = "MariaDB lists InnoDB’s row and table locks only while a connection waits for one: the lock it waits for and those in its way."
 
     private var summary: String {
         switch model.pane {
@@ -331,7 +339,10 @@ struct MySQLLocksView: View {
                 .width(min: 44, ideal: 56)
         }
         .font(.db(12))
-        .overlay { overlay(isEmpty: model.shownDataLocks.isEmpty, title: "No Data Locks", message: "InnoDB holds no locks that match.") }
+        .overlay {
+            overlay(isEmpty: model.shownDataLocks.isEmpty, title: "No Data Locks",
+                    message: model.connection.isMariaDB ? "No connection waits for a lock that matches." : "InnoDB holds no locks that match.")
+        }
     }
 
     private var metadataLocksTable: some View {

@@ -14,7 +14,11 @@ enum DebugLaunchOptions {
     /// property list, not text.)
     static func rawArgument(_ name: String) -> String? {
         let arguments = ProcessInfo.processInfo.arguments
-        guard let index = arguments.firstIndex(of: "-" + name), arguments.indices.contains(index + 1) else { return nil }
+        guard let index = arguments.firstIndex(of: "-" + name), arguments.indices.contains(index + 1) else {
+            // The MariaDB self-test runs MySQL's checks too: they sign in again with MariaDB's password.
+            if name == "DBMySQLPassword", defaults.bool(forKey: "DBSelfTestMariaDB") { return rawArgument("DBMariaDBPassword") }
+            return nil
+        }
         return arguments[index + 1]
     }
 
@@ -28,7 +32,7 @@ enum DebugLaunchOptions {
     static var isAutomated: Bool {
         defaults.bool(forKey: "DBSelfTest") || defaults.bool(forKey: "DBSelfTestPostgres") || defaults.bool(forKey: "DBSelfTestRedis")
             || defaults.bool(forKey: "DBSelfTestSQLServer") || defaults.bool(forKey: "DBSelfTestMySQL") || defaults.bool(forKey: "DBSelfTestAurora")
-            || defaults.bool(forKey: "DBSelfTestMySQLWorkflow") || defaults.string(forKey: "DBSnapshot") != nil
+            || defaults.bool(forKey: "DBSelfTestMySQLWorkflow") || defaults.bool(forKey: "DBSelfTestMariaDB") || defaults.string(forKey: "DBSnapshot") != nil
     }
 
     /// `-DBWindowKind postgresql` (or `mongodb`, `redis`, `sqlserver` or `mysql`): the kind of window PuggleDB opens
@@ -148,7 +152,7 @@ enum DebugLaunchOptions {
             SavedConnection(redis: RedisProfile(id: RedisProfile.ID(UUID()), name: "Pug Cache (Redis)", color: .orange,
                                                 hosts: [RedisHost(host: "127.0.0.1", port: sampleRedisPort)], database: 0)),
             sampleSQLServerConnection,
-        ] + (usesSampleMySQL ? [sampleMySQLConnection] : []))
+        ] + (usesSampleMySQL ? [sampleMySQLConnection] : []) + (usesSampleMariaDB ? [sampleMariaDBConnection] : []))
         let secrets = MemorySecretStore()
         // A real SQL Server's password (`-DBSQLServerPassword`), kept in memory only.
         if let password = rawArgument("DBSQLServerPassword"), let sqlServer = library.connections.first(where: { $0.kind.windowKind == .sqlServer }) {

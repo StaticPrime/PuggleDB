@@ -70,18 +70,22 @@ public struct MySQLTableDraft: Hashable, Sendable {
     }
 
     /// Why MySQL can’t make the table as drafted, in a sentence; nil when it can.
-    public var problem: String? {
+    public var problem: String? { problem(server: nil) }
+
+    /// `problem`, naming the server the sentence is about.
+    public func problem(server: MySQLServerInfo?) -> String? {
+        let name = mySQLOrMariaDB(server)
         if table.name.trimmingCharacters(in: .whitespaces).isEmpty { return "Enter the table’s name." }
-        if table.name.count > 64 { return "MySQL names are at most 64 characters long." }
+        if table.name.count > 64 { return "\(name) names are at most 64 characters long." }
         if columns.isEmpty { return "Add a column." }
-        if let problem = names.lazy.compactMap(MySQLQuoting.nameProblem).first { return problem }
-        if let problem = comments.lazy.compactMap({ $0.flatMap(MySQLQuoting.commentProblem) }).first { return problem }
+        if let problem = names.lazy.compactMap({ MySQLQuoting.nameProblem($0, server: server) }).first { return problem }
+        if let problem = comments.lazy.compactMap({ $0.flatMap { MySQLQuoting.commentProblem($0, server: server) } }).first { return problem }
         let names = columns.map { $0.name.trimmingCharacters(in: .whitespaces).lowercased() }
         if names.contains(where: \.isEmpty) { return "Enter each column’s name." }
         if columns.contains(where: { $0.type.trimmingCharacters(in: .whitespaces).isEmpty }) { return "Enter each column’s type." }
         if Set(names).count != names.count { return "Two columns have the same name." }
         let autoIncrement = columns.filter { $0.identity != nil }
-        if autoIncrement.count > 1 { return "A MySQL table has at most one AUTO_INCREMENT column." }
+        if autoIncrement.count > 1 { return "A \(name) table has at most one AUTO_INCREMENT column." }
         if let column = autoIncrement.first {
             let name = column.name.lowercased()
             let isKeyed = primaryKey.first?.lowercased() == name
@@ -90,10 +94,10 @@ public struct MySQLTableDraft: Hashable, Sendable {
             if !isKeyed { return "An AUTO_INCREMENT column must be the first column of a key: make “\(column.name)” the primary key, or index it." }
         }
         for index in indexes {
-            if let problem = MySQLDDLStatements.indexProblem(index) { return problem }
+            if let problem = MySQLDDLStatements.indexProblem(index, server: server) { return problem }
         }
         for constraint in constraints {
-            if let problem = MySQLDDLStatements.constraintProblem(constraint) { return problem }
+            if let problem = MySQLDDLStatements.constraintProblem(constraint, server: server) { return problem }
         }
         return nil
     }

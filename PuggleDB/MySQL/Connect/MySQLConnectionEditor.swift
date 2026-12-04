@@ -8,7 +8,9 @@ import SwiftUI
 /// how it signs in (a password, an IAM token, AWS Secrets Manager), and the same TLS, SSH, proxy and advanced settings.
 /// Both have Test Connection, the connection string, Save and Save & Connect. An Aurora host typed in works with no AWS
 /// keys at all; the keys are only for choosing the cluster, IAM and Secrets Manager sign-ins and the cluster's own
-/// actions. A MySQL connection never has AWS settings.
+/// actions. A MySQL connection never has AWS settings. A MariaDB connection's editor is MySQL's in MariaDB's words, and
+/// signs in with a password or, for an Amazon RDS for MariaDB instance, an IAM token made from AWS keys typed on its
+/// Authentication tab.
 @MainActor
 @Observable
 final class MySQLConnectionEditorState {
@@ -121,8 +123,8 @@ final class MySQLConnectionEditorState {
             openedDraft[keyPath: field] = saved
         }
         fill(.password, \.password, secrets.password ?? "")
-        // A MySQL connection has no AWS keys.
-        if draft.isAurora {
+        // A MySQL connection has no AWS keys (a MariaDB one only for IAM).
+        if draft.isAurora || draft.isMariaDB {
             fill(.awsSecretAccessKey, \.awsSecretAccessKey, secrets.awsSecretAccessKey ?? "")
             fill(.awsSessionToken, \.awsSessionToken, secrets.awsSessionToken ?? "")
         }
@@ -224,12 +226,14 @@ final class MySQLConnectionEditorState {
         if !port.isEmpty, Int(port).map({ (1...65_535).contains($0) }) != true {
             return ("The port is a number from 1 to 65,535. Leave it empty for 3306.", hostTab)
         }
-        if let problem = regionProblem() { return (problem, .cluster) }
+        // A MariaDB connection's AWS settings are on its Authentication tab.
+        let awsTab: Tab = draft.isMariaDB ? .authentication : .cluster
+        if let problem = regionProblem() { return (problem, awsTab) }
         if let problem = signInProblem() { return (problem, .authentication) }
-        if draft.isAurora, draft.signIn == .awsIAM, !draft.profile.tlsMode.requiresTLS {
+        if draft.isAurora || draft.isMariaDBWithIAM, draft.signIn == .awsIAM, !draft.profile.tlsMode.requiresTLS {
             return ("An IAM sign-in token is sent only over TLS: choose Required, Verify CA or Verify Identity.", .tls)
         }
-        if connecting, draft.isAurora, draft.signIn.usesAWS, let problem = keysProblem() { return (problem, .cluster) }
+        if connecting, draft.isAurora || draft.isMariaDBWithIAM, draft.signIn.usesAWS, let problem = keysProblem() { return (problem, awsTab) }
         if draft.profile.transport == .ssh {
             let ssh = draft.profile.ssh ?? SSHSettings()
             if ssh.host.trimmingCharacters(in: .whitespaces).isEmpty { return ("Type the SSH server’s host name.", .ssh) }
@@ -245,10 +249,10 @@ final class MySQLConnectionEditorState {
         return nil
     }
 
-    /// What's wrong with an Aurora connection's region, or nil.
+    /// What's wrong with an Aurora connection's region (a MariaDB one's that signs in with IAM), or nil.
     private func regionProblem() -> String? {
-        guard draft.isAurora, let region = draft.profile.aws?.region.trimmingCharacters(in: .whitespaces) else { return nil }
-        if region.isEmpty { return "Choose the cluster’s AWS region." }
+        guard draft.isAurora || draft.isMariaDBWithIAM, let region = draft.profile.aws?.region.trimmingCharacters(in: .whitespaces) else { return nil }
+        if region.isEmpty { return draft.isMariaDB ? "Choose the instance’s AWS region." : "Choose the cluster’s AWS region." }
         let parts = region.split(separator: "-", omittingEmptySubsequences: false)
         if parts.count < 3 || !parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isLetter || $0.isNumber } }) || parts.last?.allSatisfy(\.isNumber) != true {
             return "“\(region)” isn’t an AWS region: a region’s code looks like us-east-1."
@@ -256,9 +260,14 @@ final class MySQLConnectionEditorState {
         return nil
     }
 
-    /// What's wrong with the sign-in's settings, or nil. A MySQL connection signs in with a password.
+    /// What's wrong with the sign-in's settings, or nil. A MySQL connection signs in with a password, a MariaDB one with a
+    /// password or an IAM token.
     private func signInProblem() -> String? {
         func isEmpty(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespaces).isEmpty }
+        if draft.isMariaDB {
+            if draft.signIn == .awsIAM { return isEmpty(draft.iamUser) ? "Type the database user that signs in with IAM, such as jane_iam." : nil }
+            return isEmpty(draft.user) ? "Type the MariaDB user name." : nil
+        }
         guard draft.isAurora else { return isEmpty(draft.user) ? "Type the MySQL user name." : nil }
         switch draft.signIn {
         case .password:
@@ -517,7 +526,7 @@ final class MySQLConnectionEditorState {
         let place = HostAddress(host: profile.host, port: profile.port ?? MySQLProfile.defaultPort).displayString
         guard profile.transport != .ssh, profile.proxy == nil, testFailure == "Couldn’t reach \(place): connection refused." else { return nil }
         return draft.isAurora ? "Check that the instance is available, that the port is the cluster’s, and that its security group lets this Mac in."
-            : "Nothing takes connections there. Check that the MySQL server is running, that the port is the one it listens on (its port setting), and, on "
+            : "Nothing takes connections there. Check that the \(draft.isMariaDB ? "MariaDB" : "MySQL") server is running, that the port is the one it listens on (its port setting), and, on "
                 + "another machine, that it listens on the network (bind_address) and no firewall is in the way."
     }
 
@@ -652,8 +661,10 @@ struct MySQLConnectionEditorView: View {
         }
         .sheet(isPresented: $editor.showsConnectionString) {
             ConnectionStringSheet(placeholder: editor.draft.isAurora ? "mysql://admin@puggledb-test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com:3306/pugshop"
-                                      : "mysql://root@db.example.com:3306/shop",
-                                  explanation: "Paste a connection string to fill in the settings: a mysql:// link, or Server=…;Port=…;Database=… settings. Or copy the one these settings make, which never holds a password.",
+                                      : editor.draft.isMariaDB ? "mariadb://root@db.example.com:3306/shop" : "mysql://root@db.example.com:3306/shop",
+                                  explanation: editor.draft.isMariaDB
+                                      ? "Paste a connection string to fill in the settings: a mariadb:// or mysql:// link, or Server=…;Port=…;Database=… settings. Or copy the one these settings make, which never holds a password."
+                                      : "Paste a connection string to fill in the settings: a mysql:// link, or Server=…;Port=…;Database=… settings. Or copy the one these settings make, which never holds a password.",
                                   current: { editor.draft.connectionString },
                                   use: { try editor.draft.apply(connectionString: $0) },
                                   close: { editor.showsConnectionString = false })

@@ -129,7 +129,7 @@ enum MySQLScriptingBuilder {
     static func script(_ kind: RelationalScriptKind, for target: RelationalDefinitionTarget, options: RelationalScriptOptions, server: MySQLServerInfo?,
                        session: any RelationalSession) async throws -> String {
         guard let subject = MySQLScriptSubject(target, defaultDatabase: session.defaultDatabase) else {
-            throw MySQLCatalogError("PuggleDB can’t script this on MySQL.")
+            throw MySQLCatalogError("PuggleDB can’t script this on \(mySQLOrMariaDB(server)).")
         }
         guard scriptKinds(for: target).contains(kind) else {
             throw MySQLCatalogError("A \(kind.displayName) script doesn’t apply to “\(subject.displayName)”.")
@@ -155,9 +155,10 @@ enum MySQLScriptingBuilder {
         case .create:
             parts += try await createScripts(subject, options: options, server: server, reader: reader, session: session, reading: reading, settings: &settings)
         case .drop:
-            parts.append(dropScript(subject, ifExists: options.checkExistence, server: server))
+            parts.append(try await mariaDBColumnCheckDrop(subject, server: server, reader: reader, session: session)
+                         ?? dropScript(subject, ifExists: options.checkExistence, server: server))
         case .dropAndCreate:
-            parts.append(dropScript(subject, ifExists: true, server: server))
+            parts.append(try await mariaDBColumnCheckDrop(subject, server: server, reader: reader, session: session) ?? dropScript(subject, ifExists: true, server: server))
             var createOptions = options
             createOptions.checkExistence = false
             if case .trigger(let database, let name, let table) = subject {
@@ -249,7 +250,7 @@ enum MySQLScriptingBuilder {
             parts = (try? await MySQLLostText.find(in: statement, table: table, server: server,
                                                    query: { try await session.query($0, in: table.database).mySQLCatalogRows })) ?? []
         }
-        return MySQLLostText.note(parts, before: "running it")
+        return MySQLLostText.note(parts, before: "running it", server: server)
     }
 
     /// A trigger’s statement with its place among the table’s triggers of its timing and event (FOLLOWS the one before it, or
@@ -274,6 +275,7 @@ enum MySQLScriptingBuilder {
     static func createText(_ statement: MySQLCreateStatement, subject: MySQLScriptSubject, options: RelationalScriptOptions,
                            server: MySQLServerInfo?) -> String {
         var text = options.includeOwner ? statement.text : statement.withoutDefiner
+        if case .table(let table) = subject, isMariaDBServer(server) { text = MariaDBDDL.sequencesUnqualified(in: text, database: table.database) }
         if case .table = subject, !options.includeIndexes, var parts = MySQLCreateStatement(text: text).tableParts {
             parts.definitions.removeAll(where: MySQLCreateStatement.isSecondaryIndex)
             text = MySQLCreateStatement.table(parts)
@@ -287,6 +289,14 @@ enum MySQLScriptingBuilder {
             }
         }
         return MySQLCreateStatement.scripted(text)
+    }
+
+    /// On MariaDB, the script that drops a CHECK it keeps in a column’s definition: the column written again without it.
+    private static func mariaDBColumnCheckDrop(_ subject: MySQLScriptSubject, server: MySQLServerInfo?, reader: MySQLCatalogReader,
+                                               session: any RelationalSession) async throws -> String? {
+        guard isMariaDBServer(server), case .constraint(let table, let name) = subject else { return nil }
+        let details = try await reader.mysqlDetails(of: table, session: session).details
+        return MariaDBDDL.columnCheckDrop(name, details: details, server: server, unqualified: true)?.map { $0 + ";" }.joined(separator: "\n")
     }
 
     /// The DROP statement for a subject, with IF EXISTS where MySQL takes it (not for indexes and constraints). Like

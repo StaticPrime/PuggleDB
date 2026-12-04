@@ -205,7 +205,7 @@ extension SelfTest {
                 edit.value = String(current + 1)
                 let applied = await edit.apply()
                 check("mysql admin: ordinary account: SET GLOBAL from Server Variables is refused with the Kit’s sentence, and the tab turns read-only",
-                      !applied && edit.runner.problem?.contains("SYSTEM_VARIABLES_ADMIN") == true && variables.tabRefusal != nil && variables.selectedRefusal != nil,
+                      !applied && edit.runner.problem?.contains(mySQLGlobalSettingsPrivilege) == true && variables.tabRefusal != nil && variables.selectedRefusal != nil,
                       edit.runner.problem ?? "applied")
                 edit.close()
             } else {
@@ -224,13 +224,13 @@ extension SelfTest {
                 logs.turnOn()
                 if let review = MySQLServerChangeReview.shown {
                     let applied = await review.run()
-                    check("mysql admin: ordinary account: Turn On… is refused with the Kit’s sentence", !applied && review.runner.problem?.contains("SYSTEM_VARIABLES_ADMIN") == true,
+                    check("mysql admin: ordinary account: Turn On… is refused with the Kit’s sentence", !applied && review.runner.problem?.contains(mySQLGlobalSettingsPrivilege) == true,
                           review.runner.problem ?? "applied")
                     review.close()
                 }
             }
             check("mysql admin: ordinary account: Server Logs then says why in place of Turn On…",
-                  logs.unavailableReason == nil || (logs.turnOnRefusal?.contains("SYSTEM_VARIABLES_ADMIN") == true), logs.turnOnRefusal ?? "no refusal")
+                  logs.unavailableReason == nil || (logs.turnOnRefusal?.contains(mySQLGlobalSettingsPrivilege) == true), logs.turnOnRefusal ?? "no refusal")
         }
         // A console's SET GLOBAL (to the value it has: the server refuses before it looks).
         let console = context.controller.workspace.openConsole(in: context.connection, database: context.database)
@@ -271,7 +271,8 @@ extension SelfTest {
         if let review = MySQLServerChangeReview.shown {
             let stopped = await review.run()
             check("mysql admin: ordinary account: …and the ordinary account’s Kill Query… on the administrator’s is refused, saying it needs CONNECTION_ADMIN",
-                  !stopped && review.runner.problem?.contains("CONNECTION_ADMIN") == true && review.runner.problem?.contains("Aurora") == false,
+                  !stopped && review.runner.problem?.contains(runsMariaDB ? "CONNECTION ADMIN" : "CONNECTION_ADMIN") == true
+                      && review.runner.problem?.contains("Aurora") == false,
                   review.runner.problem ?? "stopped")
         } else {
             check("mysql admin: ordinary account: …and the ordinary account’s Kill Query… on the administrator’s is refused, saying it needs CONNECTION_ADMIN",

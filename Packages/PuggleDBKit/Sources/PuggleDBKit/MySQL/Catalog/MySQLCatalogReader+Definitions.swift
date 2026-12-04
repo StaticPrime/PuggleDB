@@ -18,6 +18,8 @@ extension MySQLCatalogReader {
     /// object was made under.
     func createStatement(for target: RelationalDefinitionTarget, session: any RelationalSession) async throws -> MySQLCreateStatement {
         switch target {
+        case .object(let ref, let kind) where kind == .sequence:
+            return try await show("SEQUENCE", database: ref.database, name: ref.name, what: "the sequence “\(ref.name)”", session: session)
         case .object(let ref, let kind):
             return try await objectStatement(ref, isView: kind == .view || kind == .materializedView, session: session)
         case .routine(let routine):
@@ -28,7 +30,7 @@ extension MySQLCatalogReader {
         case .index(let table, let name):
             return try await indexStatement(name, on: table, session: session)
         case .schema(_, let name):
-            throw MySQLCatalogError("MySQL has no schemas inside a database, so “\(name)” can’t be written out.")
+            throw MySQLCatalogError("\(mySQLOrMariaDB(serverInfo(session))) has no schemas inside a database, so “\(name)” can’t be written out.")
         case .other(let kind, let database, _, let name, let parent):
             let place = database ?? parent?.database ?? session.defaultDatabase
             switch MySQLExplorerKind(rawValue: kind) {
@@ -37,6 +39,8 @@ extension MySQLCatalogReader {
                 return try MySQLCreateStatement(result: result, what: "the database “\(name)”")
             case .event?:
                 return try await show("EVENT", database: place, name: name, what: "the event “\(name)”", session: session)
+            case .sequence?:
+                return try await show("SEQUENCE", database: place, name: name, what: "the sequence “\(name)”", session: session)
             case .table?, .view?:
                 return try await objectStatement(RelationalObjectRef(database: place, schema: "", name: name), isView: kind == "view", session: session)
             case .storedProcedure?, .function?:
@@ -80,7 +84,7 @@ extension MySQLCatalogReader {
         let rows = try await session.query(MySQLCatalogSQL.indexes(table, server: serverInfo(session)), in: table.database).mySQLCatalogRows
         let own = rows.filter { $0.optional("index_name").map { MySQLQuoting.isSameName($0, name) } ?? false }
         let shown = await shownStatement(of: table, mayHaveLost: own.map { $0.optional("expression") }, session: session)
-        guard let found = MySQLCatalogKeys.indexes(rows, table: table, isInnoDB: true, shown: shown?.indexParts ?? [:])
+        guard let found = MySQLCatalogKeys.indexes(rows, table: table, isInnoDB: true, shown: shown?.indexParts ?? [:], server: serverInfo(session))
             .first(where: { MySQLQuoting.isSameName($0.index.name, name) })
         else {
             throw MySQLCatalogErrors.missing("The index “\(name)” on “\(table.name)”", number: 1176, code: "42000")
@@ -90,7 +94,7 @@ extension MySQLCatalogReader {
         }
         var facts = found.facts
         for position in facts.parts.indices { facts.parts[position].expression = facts.parts[position].expression.map(MySQLLostText.questionMarks) }
-        var statement = MySQLCreateStatement(text: MySQLCatalogKeys.definition(facts, table: table))
+        var statement = MySQLCreateStatement(text: MySQLCatalogKeys.definition(facts, table: table, server: serverInfo(session)))
         statement.lostText = [.index(found.index.name)]
         return statement
     }
@@ -101,8 +105,8 @@ extension MySQLCatalogReader {
         let keys = MySQLCatalogKeys.foreignKeys(try await session.query(MySQLCatalogSQL.foreignKeys(in: table.database, table: table.name),
                                                                         in: table.database).mySQLCatalogRows, table: table)
         var constraints = keys
-        if serverInfo(session)?.supportsCheckConstraints ?? true {
-            let rows = try await session.query(MySQLCatalogSQL.checks(table), in: table.database).mySQLCatalogRows
+        if serverInfo(session)?.enforcesChecks ?? true {
+            let rows = try await session.query(MySQLCatalogSQL.checks(table, server: serverInfo(session)), in: table.database).mySQLCatalogRows
             let own = rows.filter { $0.optional("name").map { MySQLQuoting.isSameName($0, name) } ?? false }
             let shown = await shownStatement(of: table, mayHaveLost: own.map { $0.optional("check_clause") }, session: session)
             constraints += MySQLCatalogKeys.checks(rows, shown: shown?.checkConditions ?? [:])

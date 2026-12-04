@@ -20,6 +20,8 @@ public enum MySQLExplorerKind: String, Hashable, Sendable, Codable, CaseIterable
 
     case tables, views, storedProcedures, functions, events
     case table, view, storedProcedure, function, event
+    /// MariaDB’s sequences.
+    case sequences, sequence
 
     // MARK: Table and routine
 
@@ -36,7 +38,7 @@ public enum MySQLExplorerKind: String, Hashable, Sendable, Codable, CaseIterable
     public var isFolder: Bool {
         switch self {
         case .databases, .systemDatabases, .users, .roles, .tables, .views, .storedProcedures, .functions, .events, .columns, .indexes, .foreignKeys,
-             .checks, .triggers, .partitions, .parameters:
+             .checks, .triggers, .partitions, .parameters, .sequences:
             true
         default:
             false
@@ -56,6 +58,7 @@ public enum MySQLExplorerKind: String, Hashable, Sendable, Codable, CaseIterable
         case .storedProcedures: "Stored Procedures"
         case .functions: "Functions"
         case .events: "Events"
+        case .sequences: "Sequences"
         case .columns: "Columns"
         case .indexes: "Indexes"
         case .foreignKeys: "Foreign Keys"

@@ -148,6 +148,11 @@ struct MySQLConditionWriter {
         case .matchesRegex:
             return textColumn(column, type) + " REGEXP " + pattern(values[0], condition)
         case .matchesRegexIgnoringCase:
+            if mode.isMariaDB {
+                // MariaDB has no REGEXP_LIKE: the pattern itself says to ignore case.
+                let ignoring = condition.valuesAreExpressions ? "CONCAT('(?i)', " + expression(values[0]) + ")" : literal("(?i)" + values[0])
+                return textColumn(column, type) + " REGEXP " + ignoring
+            }
             return "REGEXP_LIKE(" + textColumn(column, type) + ", " + pattern(values[0], condition) + ", 'i')"
         case .isIn, .notIn:
             return column + " " + condition.op.rawValue + " (" + values.map { value($0, condition, type) }.joined(separator: ", ") + ")"
@@ -201,9 +206,12 @@ struct MySQLConditionWriter {
             if let digits = MySQLQueryText.bitDigits(text) { return "b'" + digits + "'" }
             return MySQLQueryText.isInteger(text) ? text : literal(text)
         case .json:
-            return "CAST(" + literal(text) + " AS JSON)"
+            // MariaDB keeps JSON as its text, and compares it so.
+            return mode.isMariaDB ? literal(text) : "CAST(" + literal(text) + " AS JSON)"
         case .vector:
-            return "STRING_TO_VECTOR(" + literal(text) + ")"
+            // MariaDB’s results give a vector as its bytes (`0x…`), which compare as they are.
+            if mode.isMariaDB, let bytes = MySQLQueryText.binaryLiteral(text) { return bytes }
+            return (mode.isMariaDB ? "VEC_FromText(" : "STRING_TO_VECTOR(") + literal(text) + ")"
         case .spatial:
             // A geometry compares with a geometry: its own bytes (`0x…`), or its WKT read in its SRID, which a string
             // literal never equals.
@@ -247,7 +255,7 @@ struct MySQLConditionWriter {
         switch MySQLQueryText.valueKind(type) {
         case .bit(let width): return "LPAD(BIN(" + column + "), \(width), '0')"
         case .binary: return "CONCAT('0x', HEX(" + column + "))"
-        case .vector: return "VECTOR_TO_STRING(" + column + ")"
+        case .vector: return (mode.isMariaDB ? "VEC_ToText(" : "VECTOR_TO_STRING(") + column + ")"
         default: return column
         }
     }

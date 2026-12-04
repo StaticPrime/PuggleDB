@@ -57,6 +57,10 @@ public struct MySQLConnector: RelationalConnecting {
     public let sshHostKeys: (any SSHHostKeyVerifier)?
     /// A read-only profile’s check of each statement before it’s sent, given the session’s `sql_mode`; tests replace it.
     var readOnlyRefusal: @Sendable (_ sql: String, _ sqlMode: String) -> String? = { MySQLStatementSafety.refusal(forStatement: $0, sqlMode: $1) }
+    /// The same check on MariaDB connections, whose server runs the text of `/*M!` comments as statements.
+    var mariaDBReadOnlyRefusal: @Sendable (_ sql: String, _ sqlMode: String) -> String? = {
+        MySQLStatementSafety.refusal(forStatement: $0, sqlMode: $1, isMariaDB: true)
+    }
     /// Opens the byte stream to an SSH server: TCP through Network.framework (with PuggleDB’s own SOCKS5 handshake,
     /// which keeps the server’s version line), or an in-process server in tests.
     var sshStreamOpener: SSHTunnel.StreamOpener = SSHTunnel.networkStreamsWithOwnSOCKS
@@ -154,7 +158,7 @@ extension MySQLConnector {
             let factory: MySQLConnectionFactory
             (factory, tunnel) = try await makeFactory(profile, secrets: secrets, steps: steps, progress: progress)
             let first = try await factory.open(database: profile.database.trimmingCharacters(in: .whitespaces), steps: steps, progress: progress)
-            steps.skipped(.discovering, "Not needed: a MySQL connection works with one server.")
+            steps.skipped(.discovering, "Not needed: a \(profile.kind == .mariaDB ? "MariaDB" : "MySQL") connection works with one server.")
             steps.running(.serverVersion, "Asking for the server’s version…")
             var server: MySQLServerInfo
             do {
@@ -238,7 +242,8 @@ extension MySQLConnector {
             let factory = MySQLConnectionFactory(
                 profile: profile, host: host, plan: plan, streams: MySQLStreamOpener(proxy: proxy, tunnel: tunnel), signIn: signIn,
                 connectTimeout: Self.connectTimeout(profile), greetingLimit: greetingLimit(profile, host: host),
-                auroraGreetingLimit: auroraGreetingLimit(profile), commandTimeout: Self.commandTimeout(profile), readOnlyRefusal: profile.isReadOnly ? readOnlyRefusal : nil, appVersion: appVersion
+                auroraGreetingLimit: auroraGreetingLimit(profile), commandTimeout: Self.commandTimeout(profile), readOnlyRefusal: profile.isReadOnly ? (profile.kind == .mariaDB ? mariaDBReadOnlyRefusal : readOnlyRefusal) : nil,
+                appVersion: appVersion
             )
             try await lookUpHost(host, profile: profile, steps: steps, progress: progress)
             return (factory, tunnel)

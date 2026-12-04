@@ -88,6 +88,8 @@ enum MySQLAlterPlanner {
         var rowFormat: String
         var rowVersions: Int?
         var isView: Bool
+        /// A MariaDB system-versioned table, which MariaDB alters only with its history kept as it is.
+        var isSystemVersioned: Bool
 
         init(_ details: RelationalTableDetails) {
             ref = details.object.ref
@@ -98,6 +100,7 @@ enum MySQLAlterPlanner {
             rowFormat = (details.properties["Row format"] ?? "").uppercased()
             rowVersions = details.properties["Instant changes"].flatMap { Int($0.prefix(while: \.isNumber)) }
             isView = details.object.kind == .view
+            isSystemVersioned = details.object.traits.contains(.temporal)
         }
 
         var isInnoDB: Bool { engine.caseInsensitiveCompare("InnoDB") == .orderedSame }
@@ -158,6 +161,9 @@ enum MySQLAlterPlanner {
         var addedConstraints: [RelationalConstraintDraft] = []
         var droppedIndexes: [String] = []
         var addedIndexes: [RelationalIndexDraft] = []
+        // MariaDB keeps a CHECK written on a column in the column’s definition.
+        let columnChecks = isMariaDBServer(server) ? MariaDBDDL.columnChecks(table.constraints, columns: table.columns) : [:]
+        var droppedColumnChecks: Set<String> = []
 
         func index(of name: String) -> Int? {
             states.firstIndex { MySQLQuoting.isSameName($0.draft.name, name) }
@@ -167,11 +173,13 @@ enum MySQLAlterPlanner {
         for edit in edits {
             switch edit {
             case .addColumn(let draft), .alterColumn(_, let draft):
-                if let problem = MySQLQuoting.nameProblem(draft.name) ?? draft.comment.flatMap(MySQLQuoting.commentProblem) { refusals.append(problem) }
+                if let problem = MySQLQuoting.nameProblem(draft.name, server: server) ?? draft.comment.flatMap({ MySQLQuoting.commentProblem($0, server: server) }) {
+                    refusals.append(problem)
+                }
             case .renameColumn(_, let newName):
-                if let problem = MySQLQuoting.nameProblem(newName) { refusals.append(problem) }
+                if let problem = MySQLQuoting.nameProblem(newName, server: server) { refusals.append(problem) }
             case .setComment(_, let text):
-                if let problem = MySQLQuoting.commentProblem(text) { refusals.append(problem) }
+                if let problem = MySQLQuoting.commentProblem(text, server: server) { refusals.append(problem) }
             default:
                 break
             }
@@ -204,15 +212,24 @@ enum MySQLAlterPlanner {
                 state.renamedOnly = false
                 states.insert(state, at: max(0, min(target, states.count)))
             case .addConstraint(let draft):
-                if let problem = MySQLDDLStatements.constraintProblem(draft) {
+                if let problem = MySQLDDLStatements.constraintProblem(draft, server: server) {
                     refusals.append(problem)
                 } else {
                     addedConstraints.append(draft)
                 }
             case .dropConstraint(let name):
+                if columnChecks[name.lowercased()] != nil {
+                    // Its column is written again without it.
+                    droppedColumnChecks.insert(name.lowercased())
+                    if let position = states.firstIndex(where: { MySQLQuoting.isSameName($0.original ?? "", name) }) {
+                        states[position].renamedOnly = false
+                        changed.insert(name.lowercased())
+                    }
+                    continue
+                }
                 droppedConstraints.append((name, table.constraintKind(name)))
             case .addIndex(let draft):
-                if let problem = MySQLDDLStatements.indexProblem(draft) {
+                if let problem = MySQLDDLStatements.indexProblem(draft, server: server) ?? MariaDBDDL.indexProblem(draft, server: server) {
                     refusals.append(problem)
                 } else {
                     addedIndexes.append(draft)
@@ -264,7 +281,7 @@ enum MySQLAlterPlanner {
         for (position, state) in states.enumerated() {
             let place = position == 0 ? " FIRST" : " AFTER " + Text.quote(states[position - 1].draft.name)
             guard let original = state.original else {
-                if let problem = MySQLDDLStatements.lostTextProblem(state.draft) { refusals.append(problem) }
+                if let problem = MySQLDDLStatements.lostTextProblem(state.draft, server: server) { refusals.append(problem) }
                 let needsPlace = states[(position + 1)...].contains { $0.original != nil }
                 var sql = "ADD COLUMN " + MySQLDDLStatements.columnDefinition(state.draft, server: server)
                 if needsPlace { sql += place }
@@ -285,18 +302,23 @@ enum MySQLAlterPlanner {
             let isChanged = changed.contains(original.lowercased()) || state.draft.name != original
             guard isChanged || needsPlace else { continue }
             // The whole definition is written again: what MySQL didn’t give back whole would be changed.
-            if let problem = MySQLDDLStatements.lostTextProblem(state.draft, original: column) { refusals.append(problem) }
-            let definition = MySQLDDLStatements.columnDefinition(state.draft, isInvisible: state.isInvisible, server: server)
+            if let problem = MySQLDDLStatements.lostTextProblem(state.draft, original: column, server: server) { refusals.append(problem) }
+            var definition = MySQLDDLStatements.columnDefinition(state.draft, isInvisible: state.isInvisible, server: server)
+            let columnCheck = columnChecks[original.lowercased()]
+            if let columnCheck, !droppedColumnChecks.contains(original.lowercased()) {
+                definition += MariaDBDDL.columnCheck(columnCheck, column: original, renamedTo: state.draft.name)
+            }
             var sql = state.draft.name == original ? "MODIFY COLUMN " + definition
                 : "CHANGE COLUMN \(Text.quote(original)) " + definition
             if needsPlace { sql += place }
             var cost = context.alterColumnCost(column, to: state.draft)
             if needsPlace { cost = max(cost, movesInstantly ? .instant : context.rebuildCost) }
+            if columnCheck != nil { cost = .copy }
             clauses.append(Clause(sql: sql, cost: cost))
         }
         for name in autoIncrementKeys {
             clauses.append(Clause(sql: "ADD UNIQUE KEY \(Text.quote(name)) (\(Text.quote(name)))", cost: .inplace))
-            notes.append("MySQL needs a key on an AUTO_INCREMENT column, so “\(name)” gets a unique key.")
+            notes.append("\(mySQLOrMariaDB(server)) needs a key on an AUTO_INCREMENT column, so “\(name)” gets a unique key.")
         }
 
         // Keys, indexes and constraints after the columns they use.
@@ -339,7 +361,8 @@ enum MySQLAlterPlanner {
         }
         var tail = ", ALGORITHM=" + algorithm.rawValue
         if let lock { tail += ", LOCK=" + lock.rawValue }
-        let alter = "ALTER TABLE \(Text.qualified(table.ref))\n  " + clauses.map(\.sql).joined(separator: ",\n  ") + tail
+        var alter = "ALTER TABLE \(Text.qualified(table.ref))\n  " + clauses.map(\.sql).joined(separator: ",\n  ") + tail
+        if context.keepsHistory { alter = MariaDBDDL.keepingHistory(alter) }
         notes += context.notes(for: cost, sharedLock: sharedLock, clauses: clauses)
         return MySQLChangePlan(statements: refusalStatements + preStatements + [alter] + postStatements, algorithm: algorithm, lock: lock,
                                rebuildsTable: cost >= .rebuild, notes: notes)
@@ -353,7 +376,7 @@ enum MySQLAlterPlanner {
     /// table); otherwise only the table’s default changes.
     static func planOptions(from old: MySQLTableOptions, to new: MySQLTableOptions, table: RelationalTableDetails, convertsColumns: Bool,
                             server: MySQLServerInfo?) -> MySQLChangePlan {
-        if new.comment != old.comment, let problem = MySQLQuoting.commentProblem(new.comment) {
+        if new.comment != old.comment, let problem = MySQLQuoting.commentProblem(new.comment, server: server) {
             return MySQLChangePlan(statements: [MySQLDDLStatements.refusal(problem)])
         }
         let context = Context(table: Table(table), server: server)
@@ -392,6 +415,7 @@ enum MySQLAlterPlanner {
         let lock: MySQLAlterLock? = algorithm == .inplace ? MySQLAlterLock.none : nil
         var statement = "ALTER TABLE \(Text.qualified(table.object.ref)) " + clauses.map(\.sql).joined(separator: ", ") + ", ALGORITHM=" + algorithm.rawValue
         if let lock { statement += ", LOCK=" + lock.rawValue }
+        if context.keepsHistory { statement = MariaDBDDL.keepingHistory(statement) }
         return MySQLChangePlan(statements: [statement], algorithm: algorithm, lock: lock, rebuildsTable: cost >= .rebuild,
                                notes: context.notes(for: cost, sharedLock: false, clauses: clauses))
     }
@@ -403,12 +427,16 @@ enum MySQLAlterPlanner {
         let table: Table
         let server: MySQLServerInfo?
 
-        /// Instant ADD COLUMN anywhere and instant DROP COLUMN (8.0.29).
-        var instantAnywhere: Bool { server?.supportsInstantAddDropAnywhere ?? true }
-        /// Instant ADD COLUMN as the last column (8.0.12).
-        var instantLast: Bool { server?.isAtLeast(8, 0, 12) ?? true }
-        /// Instant RENAME COLUMN (8.0.28).
-        var instantRename: Bool { server?.isAtLeast(8, 0, 28) ?? true }
+        /// MariaDB, whose every supported version (10.11 and later) adds, drops and renames columns instantly.
+        var isMariaDB: Bool { isMariaDBServer(server) }
+        /// Instant ADD COLUMN anywhere and instant DROP COLUMN (8.0.29; MariaDB 10.4).
+        var instantAnywhere: Bool { isMariaDB || (server?.supportsInstantAddDropAnywhere ?? true) }
+        /// Instant ADD COLUMN as the last column (8.0.12; MariaDB 10.3).
+        var instantLast: Bool { isMariaDB || (server?.isAtLeast(8, 0, 12) ?? true) }
+        /// Instant RENAME COLUMN (8.0.28; MariaDB 10.5).
+        var instantRename: Bool { isMariaDB || (server?.isAtLeast(8, 0, 28) ?? true) }
+        /// The statement runs with a MariaDB system-versioned table’s history kept as it is.
+        var keepsHistory: Bool { isMariaDB && table.isSystemVersioned }
         /// Whether the table can take an instant column change at all: InnoDB, no FULLTEXT index, not COMPRESSED, and
         /// fewer than 64 instant changes since its last rebuild.
         var allowsInstantColumns: Bool {
@@ -495,20 +523,21 @@ enum MySQLAlterPlanner {
         /// The sentences that say what a plan of this cost does.
         func notes(for cost: Cost, sharedLock: Bool, clauses: [Clause]) -> [String] {
             var notes: [String] = []
+            let name = mySQLOrMariaDB(isMariaDB: isMariaDB)
             switch cost {
             case .instant:
-                notes.append("MySQL makes this change instantly: only the table’s definition changes.")
+                notes.append("\(name) makes this change instantly: only the table’s definition changes.")
             case .inplace:
-                notes.append(sharedLock ? "MySQL makes this change in place." : "MySQL makes this change in place; reads and writes go on while it runs.")
+                notes.append(sharedLock ? "\(name) makes this change in place." : "\(name) makes this change in place; reads and writes go on while it runs.")
             case .rebuild:
-                notes.append(sharedLock ? "MySQL rebuilds the table in place, which takes time and free space for a big table."
-                             : "MySQL rebuilds the table in place: reads and writes go on, but it takes time and free space for a big table.")
+                notes.append(sharedLock ? "\(name) rebuilds the table in place, which takes time and free space for a big table."
+                             : "\(name) rebuilds the table in place: reads and writes go on, but it takes time and free space for a big table.")
             case .copy:
-                notes.append("MySQL copies the table to make this change: writes wait until it’s done, and it needs free space about the size of the table.")
+                notes.append("\(name) copies the table to make this change: writes wait until it’s done, and it needs free space about the size of the table.")
                 if !table.isInnoDB {
                     notes.append("The table’s engine is \(table.engine), which copies the table for most changes.")
                 } else if table.hasFullText && clauses.contains(where: { $0.cost == .copy }) {
-                    notes.append("The table has a FULLTEXT index, so MySQL can’t rebuild it in place.")
+                    notes.append("The table has a FULLTEXT index, so \(name) can’t rebuild it in place.")
                 }
             }
             if sharedLock, cost != .copy { notes.append("Writes to the table wait until the change is done; reads go on.") }

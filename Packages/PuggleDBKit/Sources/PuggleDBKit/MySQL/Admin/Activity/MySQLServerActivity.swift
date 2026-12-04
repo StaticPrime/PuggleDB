@@ -156,6 +156,7 @@ public enum MySQLServerActivity {
     /// which server read it (`identityColumns`) and when that server started (`serverStartedColumn`), which every account
     /// may read too.
     static func processesQuery(server: MySQLServerInfo, details: Bool = true, transactions: Bool = true, performanceSchema: Bool = true) -> String {
+        if server.isMariaDB { return MariaDBActivity.processesQuery(server: server, details: details && performanceSchema, transactions: transactions) }
         let performanceSchema = performanceSchema && server.isAtLeast(8, 0, 22) && server.performanceSchema
         let threads = performanceSchema && details
         let program = threads
@@ -182,7 +183,8 @@ public enum MySQLServerActivity {
                      seconds: row.int("seconds") ?? 0, state: row.trimmed("state"), statement: row.text("info"), threadID: row.uint64("thread_id"),
                      connectionType: row.text("connection_type"), program: row.text("program"), transactionState: row.text("trx_state"),
                      transactionStarted: row.date("trx_started"), rowsLocked: row.int("rows_locked"), rowsModified: row.int("rows_modified"),
-                     isOwnConnection: row.flag("is_own"), server: listingServer(of: row), serverStarted: row.date("server_started"))
+                     isOwnConnection: row.flag("is_own"), server: listingServer(of: row), serverStarted: row.date("server_started"),
+                     mariaDB: MariaDBActivity.facts(from: row))
     }
 
     /// The column saying when the server that read a row started, by its own clock, in seconds since 1970: its `Uptime`
@@ -218,7 +220,7 @@ public enum MySQLServerActivity {
     /// The columns that end a row saying which server read it: its UUID, and on Aurora its instance too, since a name may
     /// lead to several servers, each numbering its connections its own way. Every account may read them.
     static func identityColumns(server: MySQLServerInfo) -> String {
-        MySQLConnectionFactory.identityColumns(aurora: server.isAurora)
+        MySQLConnectionFactory.identityColumns(aurora: server.isAurora, mariaDB: server.isMariaDB)
     }
 
     /// The server that read a row ending with `identityColumns`, as text to compare; nil without them.
@@ -229,7 +231,7 @@ public enum MySQLServerActivity {
     /// The statement a connection says which server it reached with, as `identityColumns` has a row say it, and the number
     /// that server knows the connection by (`connection_id`): the one a statement’s stop checks with too.
     static func identityQuery(server: MySQLServerInfo) -> String {
-        MySQLConnectionFactory.identityQuery(aurora: server.isAurora)
+        MySQLConnectionFactory.identityQuery(aurora: server.isAurora, mariaDB: server.isMariaDB)
     }
 
     /// One connection’s details: the attributes it connected with, its current statement, its last ten statements
@@ -288,6 +290,11 @@ public enum MySQLServerActivity {
         let transactions = try await readable(MySQLInnoDB.transactionsQuery(where: "trx_mysql_thread_id = \(processID)", adding: identity),
                                               missing: "Reading the connection’s transaction needs the PROCESS privilege, which this account doesn’t have.")
         details.transaction = transactions?.first.map(MySQLInnoDB.transaction(from:))
+        if server.isMariaDB {
+            details.locks = try await readable(MariaDBActivity.locksQuery(processID: processID, adding: identity),
+                                               missing: "Reading the connection’s locks needs the PROCESS privilege, which this account doesn’t have.")?
+                .map(MariaDBInnoDB.lock(from:)) ?? []
+        }
         guard server.performanceSchema else { return details }
         let missing = "Reading the connection’s thread, attributes, statements and locks needs SELECT on performance_schema, which this account doesn’t have."
         let thread = try await readable("SELECT THREAD_ID\(ending) FROM performance_schema.threads WHERE PROCESSLIST_ID = \(processID)", missing: missing)?
@@ -301,6 +308,7 @@ public enum MySQLServerActivity {
                                                       missing: missing)?.first.map(statementEvent(from:))
         details.recentStatements = try await readable(statementEventsQuery(table: "events_statements_history", thread: thread, limit: 10, adding: identity),
                                                       missing: missing)?.map(statementEvent(from:)) ?? []
+        if server.isMariaDB { return details }
         let locks = """
             SELECT l.ENGINE_LOCK_ID AS lock_id, l.ENGINE_TRANSACTION_ID AS trx_id, \(processID) AS process_id, l.THREAD_ID AS thread_id,
             l.OBJECT_SCHEMA AS db, l.OBJECT_NAME AS table_name, l.PARTITION_NAME AS partition_name, l.INDEX_NAME AS index_name,
@@ -365,7 +373,7 @@ public enum MySQLServerActivity {
     /// name is longer than 16 characters. Only that user can then, with KILL, which any account may send for its own.
     static func procedureRefusal(for process: MySQLProcess, query: Bool, server: MySQLServerInfo) -> String? {
         let length = process.user.unicodeScalars.count
-        guard server.isAmazonRDS, !server.isAurora, !server.isAtLeast(8, 0, 33), length > 16 else { return nil }
+        guard server.isAmazonRDS, !server.isAurora, !server.isMariaDB, !server.isAtLeast(8, 0, 33), length > 16 else { return nil }
         let (procedure, statement) = query ? ("mysql.rds_kill_query", "KILL QUERY \(process.id)") : ("mysql.rds_kill", "KILL \(process.id)")
         return "Amazon RDS for MySQL 8.0.32 and earlier can’t stop \(query ? "a statement" : "a connection") of a user whose name is longer than 16 characters "
             + "with \(procedure), and connection \(process.id)’s user, \(process.user), has \(length). Only that user can stop it, with \(statement) in a "
@@ -379,7 +387,11 @@ public enum MySQLServerActivity {
         let statement = usesProcedures(server) ? "CALL mysql.rds_kill(\(processID))" : "KILL \(processID)"
         var notes = ["Connection \(processID) closes, and any transaction it has open is rolled back, which can take as long as the work it undoes."]
         if server.isAurora { notes.append("Amazon Aurora ends connections with mysql.rds_kill, since it restricts KILL.") }
-        if server.isAmazonRDS, !server.isAurora { notes.append("Amazon RDS ends connections with mysql.rds_kill, since its master user has no CONNECTION_ADMIN for KILL.") }
+        if server.isAmazonRDS, server.isMariaDB {
+            notes.append(MariaDBActivity.killNote(processID, query: false))
+        } else if server.isAmazonRDS, !server.isAurora {
+            notes.append("Amazon RDS ends connections with mysql.rds_kill, since its master user has no CONNECTION_ADMIN for KILL.")
+        }
         return MySQLServerAdminChange(statements: [statement], notes: notes, privilegeAdvice: killAdvice(server))
     }
 
@@ -389,7 +401,9 @@ public enum MySQLServerActivity {
         let statement = usesProcedures(server) ? "CALL mysql.rds_kill_query(\(processID))" : "KILL QUERY \(processID)"
         var notes = ["Connection \(processID)’s statement stops, and what it changed is rolled back; the connection stays open."]
         if server.isAurora { notes.append("Amazon Aurora stops statements with mysql.rds_kill_query, since it restricts KILL.") }
-        if server.isAmazonRDS, !server.isAurora {
+        if server.isAmazonRDS, server.isMariaDB {
+            notes.append(MariaDBActivity.killNote(processID, query: true))
+        } else if server.isAmazonRDS, !server.isAurora {
             notes.append("Amazon RDS stops statements with mysql.rds_kill_query, since its master user has no CONNECTION_ADMIN for KILL.")
         }
         return MySQLServerAdminChange(statements: [statement], notes: notes, privilegeAdvice: killAdvice(server))
@@ -559,6 +573,7 @@ public enum MySQLServerActivity {
 
     /// The sentence for a kill the server refuses.
     static func killAdvice(_ server: MySQLServerInfo) -> String {
+        if server.isMariaDB { return MariaDBActivity.killAdvice(server) }
         if server.isAurora {
             return "Stopping another account’s connection on Amazon Aurora needs CONNECTION_ADMIN, which Aurora’s master user has but this account doesn’t."
         }

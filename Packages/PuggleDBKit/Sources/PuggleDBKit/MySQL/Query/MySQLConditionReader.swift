@@ -177,7 +177,7 @@ struct MySQLConditionReader {
     /// again.
     private func column(at position: Int, end: Int) -> Column? {
         guard position < end, let token = list.token(position) else { return nil }
-        if list.isWord(position, "vector_to_string"), list.isMark(position + 1, "("), let name = plainName(position + 2),
+        if list.isWord(position, mode.isMariaDB ? "vec_totext" : "vector_to_string"), list.isMark(position + 1, "("), let name = plainName(position + 2),
            list.isMark(position + 3, ")"), position + 3 < end, kind(of: name) == .vector {
             // VECTOR_TO_STRING ( column )
             return (name, true, position + 4, false)
@@ -267,6 +267,10 @@ struct MySQLConditionReader {
         }
         if !negated, !column.isHexDigits, list.isWord(next, "regexp") || list.isWord(next, "rlike"), let pattern = textValue((next + 1)..<end) {
             guard isTextAsWritten(column) else { return nil }
+            if mode.isMariaDB, !pattern.isExpression, pattern.text.hasPrefix("(?i)") {
+                // MariaDB’s pattern that ignores case, as the writer writes it.
+                return make(.matchesRegexIgnoringCase, [String(pattern.text.dropFirst(4))])
+            }
             return make(.matchesRegex, [pattern.text], expressions: pattern.isExpression)
         }
         if list.isWord(next, "in"), !column.isText, let close = list.closing(next + 1, limit: end) {
@@ -469,7 +473,7 @@ struct MySQLConditionReader {
             return (list.source.text(of: first) + list.source.text(of: number), .number)
         }
         // STRING_TO_VECTOR ( '[…]' )
-        if range.count == 4, list.isWord(range.lowerBound, "string_to_vector"), list.isMark(range.lowerBound + 1, "("),
+        if range.count == 4, list.isWord(range.lowerBound, mode.isMariaDB ? "vec_fromtext" : "string_to_vector"), list.isMark(range.lowerBound + 1, "("),
            list.isMark(range.lowerBound + 3, ")"), let string = list.token(range.lowerBound + 2), string.kind == .string,
            let literal = list.source.stringValue(string) {
             return (literal, .vector)

@@ -44,6 +44,12 @@ public enum MySQLConnectionString {
         MySQLConnectionStringParser.format(profile, password: password)
     }
 
+    /// Whether `text` is a MariaDB link: a `mariadb://` or `jdbc:mariadb://` URI, which only MariaDB connections read (they
+    /// read `mysql://` ones too).
+    public static func isMariaDBConnectionString(_ text: String) -> Bool {
+        MySQLConnectionStringParser.trimmed(text).droppingPrefix(caseInsensitive: MySQLConnectionStringParser.mariaDBScheme) != nil
+    }
+
     /// Whether `text` looks like a MySQL connection string, for pasting: a `mysql://` or `jdbc:mysql://` URI, or
     /// `Server=` settings with MySQL’s keywords.
     public static func looksLikeConnectionString(_ text: String) -> Bool {
@@ -75,11 +81,16 @@ public enum MySQLConnectionString {
 /// order (a later one wins, but for TLS, where the strongest does), which then fills a profile.
 enum MySQLConnectionStringParser {
     static let scheme = "mysql://"
+    /// MariaDB’s links, which MariaDB connections read and write.
+    static let mariaDBScheme = "mariadb://"
 
-    /// The text without spaces around it, and without the `jdbc:` Java programs write before `mysql://`.
+    /// The text without spaces around it, and without the `jdbc:` Java programs write before `mysql://` and `mariadb://`.
     static func trimmed(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let rest = trimmed.droppingPrefix(caseInsensitive: "jdbc:"), String(rest).droppingPrefix(caseInsensitive: scheme) != nil else { return trimmed }
+        guard let rest = trimmed.droppingPrefix(caseInsensitive: "jdbc:"),
+              String(rest).droppingPrefix(caseInsensitive: scheme) != nil || String(rest).droppingPrefix(caseInsensitive: mariaDBScheme) != nil else {
+            return trimmed
+        }
         return String(rest)
     }
 
@@ -97,17 +108,19 @@ enum MySQLConnectionStringParser {
 
     static func parse(_ text: String, onto base: MySQLProfile) throws(ConnectionStringError) -> (profile: MySQLProfile, password: String?) {
         let trimmed = Self.trimmed(text)
-        guard !trimmed.isEmpty else { throw .emptyMySQL }
+        let isMariaDB = base.kind == .mariaDB
+        guard !trimmed.isEmpty else { throw isMariaDB ? .emptyMariaDB : .emptyMySQL }
         let settings: [(key: String, value: String)]
-        if let rest = trimmed.droppingPrefix(caseInsensitive: scheme) {
+        if let rest = trimmed.droppingPrefix(caseInsensitive: scheme) ?? (isMariaDB ? trimmed.droppingPrefix(caseInsensitive: mariaDBScheme) : nil) {
             settings = try uriSettings(rest)
         } else if trimmed.droppingPrefix(caseInsensitive: "mysqlx://") != nil {
             throw .unsupportedMySQLSetting(key: "mysqlx://",
-                                           reason: "it’s MySQL’s X Protocol, which PuggleDB doesn’t speak. Use mysql:// and the server’s classic port (3306).")
+                                           reason: isMariaDB ? "it’s MySQL’s X Protocol, which MariaDB doesn’t speak. Use mariadb:// and the server’s port (3306)."
+                                               : "it’s MySQL’s X Protocol, which PuggleDB doesn’t speak. Use mysql:// and the server’s classic port (3306).")
         } else if trimmed.contains("="), !trimmed.contains("://") {
             settings = try keywordSettings(trimmed)
         } else {
-            throw .notMySQL
+            throw isMariaDB ? .notMariaDB : .notMySQL
         }
         return try profile(from: settings, onto: base, isJava: isJava(text))
     }
@@ -407,7 +420,8 @@ enum MySQLConnectionStringParser {
             case "password":
                 password = value
             case "ssl-mode":
-                guard let mode = tlsMode(trimmed) else {
+                // MariaDB’s links also say `trust` for TLS without checks.
+                guard let mode = tlsMode(trimmed) ?? (base.kind == .mariaDB && trimmed.lowercased() == "trust" ? .required : nil) else {
                     throw .invalidMySQLValue(key: rawKey, value: value, expected: "DISABLED, PREFERRED, REQUIRED, VERIFY_CA or VERIFY_IDENTITY")
                 }
                 namedMode = max(namedMode ?? mode, mode)
@@ -536,7 +550,7 @@ enum MySQLConnectionStringParser {
     // MARK: Writing
 
     static func format(_ profile: MySQLProfile, password: String?) -> String {
-        var text = scheme
+        var text = profile.kind == .mariaDB ? mariaDBScheme : scheme
         let user = profile.authentication.userName ?? ""
         if !user.isEmpty || password != nil {
             text += PercentEncoding.encode(user)

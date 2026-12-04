@@ -63,18 +63,20 @@ public struct MySQLCatalogReader: RelationalCatalogReader {
         }
     }
 
-    /// An object from a row of `MySQLCatalogSQL.objects`.
+    /// An object from a row of `MySQLCatalogSQL.objects`: MariaDB’s system-versioned tables are tables with the
+    /// `.temporal` trait, and its sequences sequences.
     static func object(_ row: MySQLCatalogRow, database: String, sizes: Bool) throws -> RelationalObject {
         let tableType = (row.optional("table_type") ?? "BASE TABLE").uppercased()
-        let kind: RelationalObjectKind = tableType == "BASE TABLE" ? .table : .view
+        let kind = MySQLTableType.kind(tableType)
         var traits: RelationalObjectTraits = []
         if MySQLDatabaseInfo.isSystemDatabase(database) || tableType == "SYSTEM VIEW" { traits.insert(.system) }
+        if MySQLTableType.isSystemVersioned(tableType) { traits.insert(.temporal) }
         if (row.optional("create_options") ?? "").lowercased().split(separator: " ").contains("partitioned") { traits.insert(.partitioned) }
         var totalSize: Int64?
         if sizes, kind == .table, let data = row.int64("data_length") { totalSize = data + (row.int64("index_length") ?? 0) }
         return RelationalObject(ref: RelationalObjectRef(database: database, schema: "", name: try row.text("name")), kind: kind, traits: traits,
                                 estimatedRows: kind == .table ? row.int64("row_count") ?? -1 : -1, totalSize: totalSize,
-                                comment: kind == .table ? row.optional("comment", emptyIsNil: true) : nil)
+                                comment: kind == .table || kind == .sequence ? row.optional("comment", emptyIsNil: true) : nil)
     }
 
     // MARK: Columns
@@ -89,7 +91,7 @@ public struct MySQLCatalogReader: RelationalCatalogReader {
     public func columnsWithFacts(of object: RelationalObjectRef, session: any RelationalSession) async throws
         -> [(column: RelationalColumnInfo, facts: MySQLColumnFacts)] {
         let server = serverInfo(session)
-        let rows = try await session.query(MySQLCatalogSQL.columns(in: object.database, table: object.name), in: object.database).mySQLCatalogRows
+        let rows = try await session.query(MySQLCatalogSQL.columns(in: object.database, table: object.name, server: server), in: object.database).mySQLCatalogRows
         guard !rows.isEmpty else { throw MySQLCatalogErrors.missing(object) }
         let keys = try await session.query(MySQLCatalogSQL.foreignKeys(in: object.database, table: object.name), in: object.database).mySQLCatalogRows
         let references = MySQLCatalogColumns.references(MySQLCatalogKeys.foreignKeys(keys, table: object))
@@ -103,7 +105,7 @@ public struct MySQLCatalogReader: RelationalCatalogReader {
     public func columnsByObject(in schema: String, database: String, session: any RelationalSession) async throws -> [RelationalObjectRef: [RelationalColumnInfo]] {
         let server = serverInfo(session)
         var byObject: [RelationalObjectRef: [RelationalColumnInfo]] = [:]
-        for row in try await session.query(MySQLCatalogSQL.columns(in: database), in: database).mySQLCatalogRows {
+        for row in try await session.query(MySQLCatalogSQL.columns(in: database, server: server), in: database).mySQLCatalogRows {
             let object = RelationalObjectRef(database: database, schema: "", name: try row.text("table_name"))
             byObject[object, default: []].append(try MySQLCatalogColumns.column(row, database: database, server: server).column)
         }

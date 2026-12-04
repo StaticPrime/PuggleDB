@@ -39,7 +39,7 @@ enum MySQLLostText {
         var parts: [Part] = []
         let lines = create.columnLines.filter { hasQuestionMark($0.value) }
         if !lines.isEmpty {
-            for row in try await query(MySQLCatalogSQL.columns(in: table.database, table: table.name)) {
+            for row in try await query(MySQLCatalogSQL.columns(in: table.database, table: table.name, server: server)) {
                 guard let name = row.optional("name"), let line = lines[Array(name.utf8)],
                       let column = try? MySQLCatalogColumns.column(row, database: table.database, line: line, server: server).column else { continue }
                 if MySQLCatalogText.hasLostCharacters(column.computedExpression) { parts.append(.expression(column: name)) }
@@ -47,16 +47,16 @@ enum MySQLLostText {
                 if !MySQLDDLStatements.doubtfulLabels(of: column.type.name, collation: column.collation).isEmpty { parts.append(.labels(column: name)) }
             }
         }
-        let conditions = create.checkConditions.filter { hasQuestionMark($0.value) }
-        if !conditions.isEmpty, server?.supportsCheckConstraints ?? true {
-            for check in MySQLCatalogKeys.checks(try await query(MySQLCatalogSQL.checks(table)), shown: conditions)
+        let conditions = create.checkConditions(server: server).filter { hasQuestionMark($0.value) }
+        if !conditions.isEmpty, server?.enforcesChecks ?? true {
+            for check in MySQLCatalogKeys.checks(try await query(MySQLCatalogSQL.checks(table, server: server)), shown: conditions)
             where MySQLCatalogText.hasLostCharacters(check.definition) {
                 parts.append(.check(check.name))
             }
         }
         let indexParts = create.indexParts.filter { $0.value.contains(where: hasQuestionMark) }
         if !indexParts.isEmpty {
-            let indexes = MySQLCatalogKeys.indexes(try await query(MySQLCatalogSQL.indexes(table, server: server)), table: table, isInnoDB: true, shown: indexParts)
+            let indexes = MySQLCatalogKeys.indexes(try await query(MySQLCatalogSQL.indexes(table, server: server)), table: table, isInnoDB: true, shown: indexParts, server: server)
             for (index, facts) in indexes where facts.parts.contains(where: { MySQLCatalogText.hasLostCharacters($0.expression) }) {
                 parts.append(.index(index.name))
             }
@@ -71,9 +71,9 @@ enum MySQLLostText {
 
     /// The comment that goes above a statement whose parts MySQL gave back with question marks, saying which, and that they’re
     /// typed again before `then` (“running it”); nil when there are none.
-    static func note(_ parts: [Part], before then: String) -> String? {
+    static func note(_ parts: [Part], before then: String, server: MySQLServerInfo? = nil) -> String? {
         guard !parts.isEmpty else { return nil }
-        return MySQLScriptText.comment("MySQL gave back the emoji in \(described(parts)) as question marks: type them again before \(then).")
+        return MySQLScriptText.comment("\(mySQLOrMariaDB(server)) gave back the emoji in \(described(parts)) as question marks: type them again before \(then).")
     }
 
     /// A text read with `MySQLCatalogText.lostCharacter` where MySQL lost a character, written as `SHOW CREATE TABLE` writes

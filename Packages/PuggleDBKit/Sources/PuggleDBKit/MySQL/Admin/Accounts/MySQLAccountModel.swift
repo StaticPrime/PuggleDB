@@ -22,6 +22,17 @@ public struct MySQLAccountName: Hashable, Sendable, Codable, Comparable, Identif
     /// `jane@%`: how lists show it.
     public var description: String { user + "@" + host }
 
+    /// The name as a statement on this server writes it: `sqlName`, except that MariaDB names a role (an account without
+    /// a host) by its name alone, `` `editors` ``.
+    public func sqlName(on server: MySQLServerInfo) -> String {
+        server.isMariaDB && host.isEmpty ? MySQLServerAdmin.quote(user) : sqlName
+    }
+
+    /// How a list on this server shows it: `description`, except that MariaDB’s roles show by their name alone.
+    public func description(on server: MySQLServerInfo) -> String {
+        server.isMariaDB && host.isEmpty ? user : description
+    }
+
     /// Unique even when a user name holds an `@`, and for names that look alike but are written with other characters
     /// (`é`, or `e` and a combining accent), which Swift’s strings take for the same: a name outside ASCII has its
     /// characters’ code points after it.
@@ -96,6 +107,10 @@ public enum MySQLAuthenticationPlugin: Hashable, Sendable, Codable {
     case awsIAM
     /// `auth_socket`: an operating-system user on the server’s machine.
     case socket
+    /// `ed25519`: MariaDB’s Ed25519 signatures of a password.
+    case ed25519
+    /// `parsec`: MariaDB’s salted password authentication (MariaDB 11.6 and later).
+    case parsec
     /// Any other plug-in, by name.
     case other(String)
 
@@ -107,6 +122,8 @@ public enum MySQLAuthenticationPlugin: Hashable, Sendable, Codable {
         case "sha256_password": self = .sha256
         case "AWSAuthenticationPlugin": self = .awsIAM
         case "auth_socket": self = .socket
+        case "ed25519": self = .ed25519
+        case "parsec": self = .parsec
         default: self = .other(pluginName)
         }
     }
@@ -119,6 +136,8 @@ public enum MySQLAuthenticationPlugin: Hashable, Sendable, Codable {
         case .sha256: "sha256_password"
         case .awsIAM: "AWSAuthenticationPlugin"
         case .socket: "auth_socket"
+        case .ed25519: "ed25519"
+        case .parsec: "parsec"
         case .other(let name): name
         }
     }
@@ -131,6 +150,8 @@ public enum MySQLAuthenticationPlugin: Hashable, Sendable, Codable {
         case .sha256: "SHA-256 password"
         case .awsIAM: "IAM database authentication"
         case .socket: "Operating-system user (socket)"
+        case .ed25519: "Ed25519 password"
+        case .parsec: "PARSEC password"
         case .other(let name): name
         }
     }
@@ -138,7 +159,7 @@ public enum MySQLAuthenticationPlugin: Hashable, Sendable, Codable {
     /// Whether the account signs in with a password that `IDENTIFIED BY` sets.
     public var usesPassword: Bool {
         switch self {
-        case .cachingSHA2, .native, .sha256: true
+        case .cachingSHA2, .native, .sha256, .ed25519, .parsec: true
         case .awsIAM, .socket, .other: false
         }
     }
@@ -207,17 +228,21 @@ public struct MySQLResourceLimits: Hashable, Sendable, Codable {
     public var updatesPerHour: Int
     public var connectionsPerHour: Int
     public var userConnections: Int
+    /// MariaDB’s `MAX_STATEMENT_TIME`: seconds any one statement may run before the server stops it; 0 for no limit (and
+    /// always on MySQL, which has no such limit).
+    public var statementSeconds: Double
 
-    public init(queriesPerHour: Int = 0, updatesPerHour: Int = 0, connectionsPerHour: Int = 0, userConnections: Int = 0) {
+    public init(queriesPerHour: Int = 0, updatesPerHour: Int = 0, connectionsPerHour: Int = 0, userConnections: Int = 0, statementSeconds: Double = 0) {
         self.queriesPerHour = queriesPerHour
         self.updatesPerHour = updatesPerHour
         self.connectionsPerHour = connectionsPerHour
         self.userConnections = userConnections
+        self.statementSeconds = statementSeconds
     }
 
     /// Whether every limit is 0.
     public var isUnlimited: Bool {
-        queriesPerHour == 0 && updatesPerHour == 0 && connectionsPerHour == 0 && userConnections == 0
+        queriesPerHour == 0 && updatesPerHour == 0 && connectionsPerHour == 0 && userConnections == 0 && statementSeconds == 0
     }
 }
 
@@ -251,6 +276,8 @@ public enum MySQLAccountReservation: String, Hashable, Sendable, Codable {
     case aurora
     /// One of Amazon RDS’s own accounts and roles on Amazon RDS for MySQL (`rdsadmin`, `rds_superuser_role`…).
     case amazonRDS
+    /// MariaDB’s own account (`mariadb.sys`, which owns the `mysql.user` view).
+    case mariaDB
 
     /// Why it can’t be changed, as a sentence that names the account.
     public func explanation(for name: MySQLAccountName) -> String {
@@ -258,6 +285,7 @@ public enum MySQLAccountReservation: String, Hashable, Sendable, Codable {
         case .mysql: "\(name.user) is one of MySQL’s own accounts, which the server uses itself; leave it as it is."
         case .aurora: "\(name.user) belongs to Amazon Aurora, which doesn’t let anyone change it."
         case .amazonRDS: "\(name.user) belongs to Amazon RDS, which doesn’t let anyone change it."
+        case .mariaDB: "\(name.user) is one of MariaDB’s own accounts, which the server uses itself; leave it as it is."
         }
     }
 }
@@ -364,11 +392,14 @@ public struct MySQLAccountSettings: Hashable, Sendable {
     /// The authentication plug-ins the server has active (`information_schema.PLUGINS`), by name: on MySQL 8.4
     /// `mysql_native_password` is there only when it was turned on, and from 9.0 never. Nil when they weren’t read.
     public var activePlugins: Set<String>?
+    /// MariaDB’s `max_password_errors`: wrong passwords in a row before an account can’t sign in until FLUSH PRIVILEGES or
+    /// a restart; nil for no limit, and on MySQL.
+    public var maxPasswordErrors: Int?
 
     public init(defaultPasswordLifetime: Int = 0, passwordHistory: Int = 0, passwordReuseInterval: Int = 0, passwordRequireCurrent: Bool = false,
                 mandatoryRoles: String = "", activatesAllRolesOnLogin: Bool = false, defaultPlugin: MySQLAuthenticationPlugin = .cachingSHA2,
                 partialRevokes: Bool = false, validatesPasswords: Bool = false, minimumPasswordLength: Int? = nil,
-                passwordPolicy: MySQLPasswordPolicy? = nil, activePlugins: Set<String>? = nil) {
+                passwordPolicy: MySQLPasswordPolicy? = nil, activePlugins: Set<String>? = nil, maxPasswordErrors: Int? = nil) {
         self.defaultPasswordLifetime = defaultPasswordLifetime
         self.passwordHistory = passwordHistory
         self.passwordReuseInterval = passwordReuseInterval
@@ -381,6 +412,7 @@ public struct MySQLAccountSettings: Hashable, Sendable {
         self.minimumPasswordLength = minimumPasswordLength
         self.passwordPolicy = passwordPolicy
         self.activePlugins = activePlugins
+        self.maxPasswordErrors = maxPasswordErrors
     }
 }
 
@@ -486,6 +518,7 @@ public struct MySQLAccountDraft: Hashable, Sendable {
         limits.updatesPerHour = following(limits.updatesPerHour, \.limits.updatesPerHour)
         limits.connectionsPerHour = following(limits.connectionsPerHour, \.limits.connectionsPerHour)
         limits.userConnections = following(limits.userConnections, \.limits.userConnections)
+        limits.statementSeconds = following(limits.statementSeconds, \.limits.statementSeconds)
         tls = following(tls, \.tls)
         isLocked = following(isLocked, \.isLocked)
         comment = following(comment, \.comment)

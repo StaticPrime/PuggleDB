@@ -241,12 +241,14 @@ enum MySQLServerAdmin {
         if server.isAurora {
             return "The Performance Schema is off on this instance, so \(what) can’t be read. Turn performance_schema on in the instance’s DB parameter group in Amazon RDS, then reboot the instance."
         }
+        if server.isMariaDB { return MariaDBAdmin.performanceSchemaOff(what, server: server) }
         return "The Performance Schema is off on this server, so \(what) can’t be read. Start the server with performance_schema turned on."
     }
 
-    /// The product’s name for a sentence: “Amazon Aurora”, “MySQL 8.4”.
+    /// The product’s name for a sentence: “Amazon Aurora”, “MySQL 8.4”, “MariaDB 10.11”.
     static func productName(_ server: MySQLServerInfo) -> String {
-        server.isAurora ? "Amazon Aurora" : "MySQL \(server.version.major).\(server.version.minor)"
+        if server.isMariaDB { return "MariaDB \(server.version.major).\(server.version.minor)" }
+        return server.isAurora ? "Amazon Aurora" : "MySQL \(server.version.major).\(server.version.minor)"
     }
 
     /// “a”, “a and b”, “a, b and c” (or another conjunction: “a, b or c”).

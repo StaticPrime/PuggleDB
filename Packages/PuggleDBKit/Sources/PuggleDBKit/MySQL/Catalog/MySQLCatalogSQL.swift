@@ -50,8 +50,10 @@ enum MySQLCatalogSQL {
 
     // MARK: Columns
 
-    /// Columns in order: one table’s or view’s, or (without `table`) every table’s and view’s in the database.
-    static func columns(in database: String, table: String? = nil) -> String {
+    /// Columns in order: one table’s or view’s, or (without `table`) every table’s and view’s in the database. MariaDB’s
+    /// are read its own way (`MariaDBCatalogSQL.columns`).
+    static func columns(in database: String, table: String? = nil, server: MySQLServerInfo? = nil) -> String {
+        if isMariaDBServer(server) { return MariaDBCatalogSQL.columns(in: database, table: table) }
         var filter = "TABLE_SCHEMA = \(Text.literal(database))"
         if let table { filter += " AND TABLE_NAME = \(Text.literal(table))" }
         return """
@@ -67,6 +69,7 @@ enum MySQLCatalogSQL {
 
     /// One table’s index parts, PRIMARY first. `EXPRESSION` (functional parts) needs 8.0.13.
     static func indexes(_ ref: RelationalObjectRef, server: MySQLServerInfo?) -> String {
+        if isMariaDBServer(server) { return MariaDBCatalogSQL.indexes(ref) }
         let expression = server.map(\.supportsFunctionalIndexes) ?? true ? "EXPRESSION" : "NULL"
         return """
             SELECT INDEX_NAME AS index_name, NON_UNIQUE AS non_unique, SEQ_IN_INDEX AS seq, COLUMN_NAME AS column_name, COLLATION AS collation,
@@ -105,9 +108,11 @@ enum MySQLCatalogSQL {
         """
     }
 
-    /// One table’s CHECK constraints (8.0.16), with whether each is enforced.
-    static func checks(_ ref: RelationalObjectRef) -> String {
-        """
+    /// One table’s CHECK constraints (8.0.16), with whether each is enforced; MariaDB’s its own way
+    /// (`MariaDBCatalogSQL.checks`).
+    static func checks(_ ref: RelationalObjectRef, server: MySQLServerInfo? = nil) -> String {
+        if isMariaDBServer(server) { return MariaDBCatalogSQL.checks(ref) }
+        return """
         SELECT t.CONSTRAINT_NAME AS name, t.ENFORCED AS enforced, c.CHECK_CLAUSE AS check_clause
         FROM information_schema.TABLE_CONSTRAINTS AS t
         JOIN information_schema.CHECK_CONSTRAINTS AS c ON c.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME

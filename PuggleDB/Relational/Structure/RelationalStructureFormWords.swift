@@ -31,9 +31,11 @@ struct RelationalStructureFormWords {
     /// characters past U+FFFF into question marks.
     var commentProblem: @Sendable (String) -> String? = { _ in nil }
 
-    /// A kind's words (an Azure SQL Database connection's are SQL Server's, an Amazon Aurora MySQL one's MySQL's).
+    /// A kind's words (an Azure SQL Database connection's are SQL Server's, an Amazon Aurora MySQL one's MySQL's, a
+    /// MariaDB one's MySQL's naming MariaDB).
     static func words(for kind: DatabaseKind) -> RelationalStructureFormWords {
-        kind.windowKind == .mySQL ? .mySQL : .sqlServer
+        if kind == .mariaDB { return .mariaDB }
+        return kind.windowKind == .mySQL ? .mySQL : .sqlServer
     }
 
     static let sqlServer = RelationalStructureFormWords(

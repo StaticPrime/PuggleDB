@@ -162,6 +162,7 @@ struct MySQLTableCopyRunner {
         var seen = Set<RelationalObjectRef>()
         // By database, scalar by scalar: two databases whose names differ only in how an accent is written are two.
         var objectsByDatabase: [ScalarName: [(name: String, type: String)]] = [:]
+        let isMariaDB = isMariaDBServer((source as? any MySQLSession)?.server ?? (source.dialect as? MySQLDialect)?.server)
         for ref in copy.sources where seen.insert(ref).inserted {
             do {
                 if objectsByDatabase[ScalarName(ref.database)] == nil {
@@ -169,7 +170,9 @@ struct MySQLTableCopyRunner {
                                                        + MySQLTransferSQL.literal(ref.database)).rows
                     objectsByDatabase[ScalarName(ref.database)] = rows.compactMap { row in
                         guard let name = row.first ?? nil else { return nil }
-                        return (name, (row.count > 1 ? row[1] : nil)?.uppercased() ?? "")
+                        let type = (row.count > 1 ? row[1] : nil)?.uppercased() ?? ""
+                        // MariaDB’s system-versioned table is a table, copied with its current rows.
+                        return (name, isMariaDB && type == "SYSTEM VERSIONED" ? "BASE TABLE" : type)
                     }
                 }
                 let objects = objectsByDatabase[ScalarName(ref.database)] ?? []
@@ -182,7 +185,7 @@ struct MySQLTableCopyRunner {
                     continue
                 }
                 let actual = RelationalObjectRef(database: ref.database, schema: "", name: found)
-                let columns = try await Self.columns(of: actual, on: reading)
+                let columns = try await Self.columns(of: actual, isMariaDB: isMariaDB, on: reading)
                 var definition: MySQLCreateTable?
                 var definitionText: String?
                 if type == "BASE TABLE" {
@@ -234,15 +237,15 @@ struct MySQLTableCopyRunner {
                 kept.append(item)
                 continue
             }
-            report.record(TransferIssue(location: RelationalTransferNames.display(item.source), message: Self.lostTextRefusal(parts, item: item)))
+            report.record(TransferIssue(location: RelationalTransferNames.display(item.source), message: Self.lostTextRefusal(parts, item: item, server: server)))
         }
         return kept
     }
 
     /// Why a table whose definition MySQL gave back with question marks for emoji wasn’t copied, and how to copy it.
-    static func lostTextRefusal(_ parts: [MySQLLostText.Part], item: Item) -> String {
+    static func lostTextRefusal(_ parts: [MySQLLostText.Part], item: Item, server: MySQLServerInfo? = nil) -> String {
         let made = ScalarName.same(item.target.name, item.source.name) ? "it" : TransferText.quoted(item.target.name)
-        return "MySQL gives back the emoji in \(MySQLLostText.described(parts)) as question marks, so \(TransferText.quoted(item.source.name)) wasn’t copied: "
+        return "\(mySQLOrMariaDB(server)) gives back the emoji in \(MySQLLostText.described(parts)) as question marks, so \(TransferText.quoted(item.source.name)) wasn’t copied: "
             + "make \(made) in \(TransferText.quoted(item.target.database)) with them typed again (CREATE TABLE … LIKE does that on one server), "
             + "then paste it with “Add the rows to it”."
     }
@@ -258,8 +261,10 @@ struct MySQLTableCopyRunner {
     }
 
     /// A table’s or view’s columns, in order.
-    static func columns(of ref: RelationalObjectRef, on connection: any RelationalConnection) async throws -> [Column] {
-        let rows = try await connection.query("SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, EXTRA, COLLATION_NAME FROM information_schema.COLUMNS "
+    static func columns(of ref: RelationalObjectRef, isMariaDB: Bool = false, on connection: any RelationalConnection) async throws -> [Column] {
+        // MariaDB’s columns for when a row version starts and ends take no values.
+        let extra = isMariaDB ? "IF(GENERATION_EXPRESSION IN ('ROW START', 'ROW END'), 'STORED GENERATED', EXTRA)" : "EXTRA"
+        let rows = try await connection.query("SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, \(extra), COLLATION_NAME FROM information_schema.COLUMNS "
                                               + "WHERE TABLE_SCHEMA = \(MySQLTransferSQL.literal(ref.database)) AND TABLE_NAME = \(MySQLTransferSQL.literal(ref.name)) "
                                               + "ORDER BY ORDINAL_POSITION").rows
         return rows.compactMap { row in
@@ -326,6 +331,7 @@ struct MySQLTableCopyRunner {
     private static func reachOneServer(_ sourceServer: MySQLServerInfo?, _ reading: any RelationalConnection, _ targetServer: MySQLServerInfo?,
                                        _ writing: any RelationalConnection) async -> Bool {
         if let sourceServer, let targetServer, sourceServer.isAurora != targetServer.isAurora { return false }
+        if let sourceServer, let targetServer, sourceServer.isMariaDB != targetServer.isMariaDB { return false }
         let here = await identity(MySQLTransferTypes.serverIdentitySQL(sourceServer), on: reading)
         let there = await identity(MySQLTransferTypes.serverIdentitySQL(targetServer), on: writing)
         guard let here, let there, !here.contains(nil), !there.contains(nil) else { return true }
@@ -431,7 +437,8 @@ struct MySQLTableCopyRunner {
             // In any case, but scalar by scalar: of two columns whose names differ only in how an accent is written, each
             // reads its own.
             let bySource = Dictionary(item.columns.map { (ScalarName($0.name.lowercased()), $0) }, uniquingKeysWith: { first, _ in first })
-            pairs = try await Self.columns(of: item.target, on: writing).compactMap { column in
+            let targetIsMariaDB = isMariaDBServer((target as? any MySQLSession)?.server ?? (target.dialect as? MySQLDialect)?.server)
+            pairs = try await Self.columns(of: item.target, isMariaDB: targetIsMariaDB, on: writing).compactMap { column in
                 guard !column.isGenerated, copy.keepsIdentity || !column.isAutoIncrement, let read = bySource[ScalarName(column.name.lowercased())], !read.isGenerated else {
                     return nil
                 }

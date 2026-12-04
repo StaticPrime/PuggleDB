@@ -109,7 +109,9 @@ enum MySQLTransferTypes {
     /// two servers don’t: the cluster’s writer on Aurora, else the server’s UUID, host and port (a server made from a
     /// copy of another’s disk has its UUID too). Any account may read it.
     static func serverIdentitySQL(_ server: MySQLServerInfo?) -> String {
-        server?.isAurora == true
+        // MariaDB has no server UUID: its connections’ own identity names it (server ID, host and port, and when it started).
+        if isMariaDBServer(server) { return "SELECT " + MySQLConnectionFactory.identityColumns(aurora: false, mariaDB: true) }
+        return server?.isAurora == true
             ? "SELECT SERVER_ID FROM information_schema.REPLICA_HOST_STATUS WHERE SESSION_ID = 'MASTER_SESSION_ID' LIMIT 1"
             : "SELECT @@server_uuid, @@hostname, @@port"
     }
@@ -119,6 +121,14 @@ enum MySQLTransferTypes {
     /// with InnoDB’s ID for the table and when it was made. No row (or a NULL) when the table isn’t there, isn’t
     /// InnoDB’s, or the account may not read InnoDB’s tables (PROCESS).
     static func identitySQL(for object: RelationalObjectRef, server: MySQLServerInfo?) -> String {
+        if isMariaDBServer(server) {
+            // MariaDB has no server UUID: its connections’ own identity names it, and InnoDB’s tables are INNODB_SYS_TABLES.
+            return """
+                SELECT \(MySQLConnectionFactory.identityColumns(aurora: false, mariaDB: true)), CONVERT(i.TABLE_ID, CHAR), CONVERT(t.CREATE_TIME, CHAR) \
+                FROM information_schema.TABLES t JOIN information_schema.INNODB_SYS_TABLES i ON i.NAME = CONCAT(t.TABLE_SCHEMA, '/', t.TABLE_NAME) \
+                WHERE t.TABLE_SCHEMA = \(MySQLTransferSQL.literal(object.database)) AND t.TABLE_NAME = \(MySQLTransferSQL.literal(object.name))
+                """
+        }
         let instance = server?.isAurora == true
             ? "(SELECT SERVER_ID FROM information_schema.REPLICA_HOST_STATUS WHERE SESSION_ID = 'MASTER_SESSION_ID' LIMIT 1)"
             : "@@server_uuid"

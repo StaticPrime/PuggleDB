@@ -33,8 +33,13 @@ public enum MySQLQuoting {
     /// Why MySQL can’t keep a name as it’s given, in a sentence; nil when it can. Its names hold no characters past U+FFFF: it
     /// puts a question mark in the place of each, with only a warning, so `DROP TABLE `😺t`` drops the table `?t`.
     public static func nameProblem(_ name: String) -> String? {
+        nameProblem(name, server: nil)
+    }
+
+    /// `nameProblem(_:)`, naming the server the sentence is about.
+    public static func nameProblem(_ name: String, server: MySQLServerInfo?) -> String? {
         name.unicodeScalars.contains { $0.value > 0xFFFF }
-            ? "MySQL’s names can’t hold emoji (characters past U+FFFF): it would put question marks there. Choose another name." : nil
+            ? "\(mySQLOrMariaDB(server))’s names can’t hold emoji (characters past U+FFFF): it would put question marks there. Choose another name." : nil
     }
 
     /// Why MySQL can’t keep a comment as it’s given, in a sentence; nil when it can. MySQL keeps the comments of tables,
@@ -42,8 +47,13 @@ public enum MySQLQuoting {
     /// question mark (with only a warning, 1300, even in a strict `sql_mode`; 8.0, 8.4, 9.7 and 26.10 alike). An
     /// account’s comment is JSON in utf8mb4 and keeps them.
     public static func commentProblem(_ comment: String) -> String? {
+        commentProblem(comment, server: nil)
+    }
+
+    /// `commentProblem(_:)`, naming the server the sentence is about.
+    public static func commentProblem(_ comment: String, server: MySQLServerInfo?) -> String? {
         comment.unicodeScalars.contains { $0.value > 0xFFFF }
-            ? "MySQL’s comments can’t hold emoji (characters past U+FFFF): it would put question marks there. Leave them out." : nil
+            ? "\(mySQLOrMariaDB(server))’s comments can’t hold emoji (characters past U+FFFF): it would put question marks there. Leave them out." : nil
     }
 
     /// Whether two names are one column’s, index’s or constraint’s to MySQL: scalar by scalar, capitals and small letters

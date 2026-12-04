@@ -129,7 +129,8 @@ extension SelfTest {
                   !banner.isEmpty && changed && counts == ["1", "1"], "\(banner) · \(counts) · \(keyless.notice?.text ?? "")")
 
             try await checkMySQLFloats(workspace: workspace, connection: connection, database: database, session: session)
-            if (connection.mySQLServerInfo?.version.major ?? 8) >= 9 {
+            // MySQL's VECTOR (9 and later); MariaDB's are its own, numbered its own way.
+            if !runsMariaDB, (connection.mySQLServerInfo?.version.major ?? 8) >= 9 {
                 try await checkMySQLVectors(workspace: workspace, connection: connection, database: database, session: session)
             }
         }

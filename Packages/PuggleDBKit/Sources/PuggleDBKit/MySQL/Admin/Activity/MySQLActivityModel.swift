@@ -174,11 +174,13 @@ public struct MySQLProcess: Hashable, Sendable, Identifiable {
     /// server keeps its `@@server_uuid` but numbers its connections from the start again, so a number names the same
     /// connection only while this stays the same (`MySQLServerActivity.otherConnection`). Nil when not known.
     public var serverStarted: Date?
+    /// What MariaDB’s process list adds; nil on MySQL.
+    public var mariaDB: MariaDBProcessFacts?
 
     public init(id: UInt64, user: String, host: String = "", database: String? = nil, command: String = "Sleep", seconds: Int = 0, state: String? = nil,
                 statement: String? = nil, threadID: UInt64? = nil, connectionType: String? = nil, program: String? = nil, transactionState: String? = nil,
                 transactionStarted: Date? = nil, rowsLocked: Int? = nil, rowsModified: Int? = nil, isOwnConnection: Bool = false, server: String? = nil,
-                serverStarted: Date? = nil) {
+                serverStarted: Date? = nil, mariaDB: MariaDBProcessFacts? = nil) {
         self.id = id
         self.user = user
         self.host = host
@@ -197,6 +199,7 @@ public struct MySQLProcess: Hashable, Sendable, Identifiable {
         self.isOwnConnection = isOwnConnection
         self.server = server
         self.serverStarted = serverStarted
+        self.mariaDB = mariaDB
     }
 
     /// One of the server’s own threads (the event scheduler, replication, InnoDB’s background threads), which can’t be

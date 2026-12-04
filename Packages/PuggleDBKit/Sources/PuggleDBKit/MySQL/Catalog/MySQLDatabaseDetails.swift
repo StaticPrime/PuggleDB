@@ -59,13 +59,16 @@ extension MySQLCatalogReader {
         let literal = MySQLCatalogText.literal(name)
         let encryption = server.map { $0.isAtLeast(8, 0, 16) } ?? true ? "s.DEFAULT_ENCRYPTION" : "NULL"
         let options = hasReadOnly(server) ? "(SELECT OPTIONS FROM information_schema.SCHEMATA_EXTENSIONS WHERE SCHEMA_NAME = \(literal))" : "NULL"
+        // MariaDB’s system-versioned tables are tables, and its sequences neither tables nor views.
+        let tables = isMariaDBServer(server) ? " AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')" : " AND TABLE_TYPE = 'BASE TABLE'"
+        let views = isMariaDBServer(server) ? " AND TABLE_TYPE IN ('VIEW', 'SYSTEM VIEW')" : " AND TABLE_TYPE <> 'BASE TABLE'"
         func count(_ table: String, _ column: String, _ filter: String = "") -> String {
             "(SELECT COUNT(*) FROM information_schema.\(table) WHERE \(column) = \(literal)\(filter))"
         }
         return """
             SELECT s.DEFAULT_CHARACTER_SET_NAME AS character_set, s.DEFAULT_COLLATION_NAME AS collation, \(encryption) AS encryption, \(options) AS options,
-                   \(count("TABLES", "TABLE_SCHEMA", " AND TABLE_TYPE = 'BASE TABLE'")) AS table_count,
-                   \(count("TABLES", "TABLE_SCHEMA", " AND TABLE_TYPE <> 'BASE TABLE'")) AS view_count,
+                   \(count("TABLES", "TABLE_SCHEMA", tables)) AS table_count,
+                   \(count("TABLES", "TABLE_SCHEMA", views)) AS view_count,
                    \(count("ROUTINES", "ROUTINE_SCHEMA", " AND ROUTINE_TYPE = 'PROCEDURE'")) AS procedure_count,
                    \(count("ROUTINES", "ROUTINE_SCHEMA", " AND ROUTINE_TYPE = 'FUNCTION'")) AS function_count,
                    \(count("TRIGGERS", "TRIGGER_SCHEMA")) AS trigger_count,

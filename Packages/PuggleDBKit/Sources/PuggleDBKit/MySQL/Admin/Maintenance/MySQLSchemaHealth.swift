@@ -220,7 +220,7 @@ public enum MySQLSchemaHealth {
             EXISTS (SELECT 1 FROM information_schema.STATISTICS s WHERE s.TABLE_SCHEMA = t.TABLE_SCHEMA AND s.TABLE_NAME = t.TABLE_NAME AND s.NON_UNIQUE = 0
             GROUP BY s.INDEX_NAME HAVING SUM(s.NULLABLE = 'YES') = 0) AS has_unique_key
             FROM information_schema.TABLES t
-            WHERE t.TABLE_TYPE = 'BASE TABLE' AND \(Admin.databaseFilter("t.TABLE_SCHEMA", database: database, server: session.server))
+            WHERE \(baseTables("t.TABLE_TYPE", server: session.server)) AND \(Admin.databaseFilter("t.TABLE_SCHEMA", database: database, server: session.server))
             AND NOT EXISTS (SELECT 1 FROM information_schema.TABLE_CONSTRAINTS c WHERE c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME
             AND c.CONSTRAINT_TYPE = 'PRIMARY KEY')
             ORDER BY t.TABLE_SCHEMA, t.TABLE_NAME
@@ -240,7 +240,7 @@ public enum MySQLSchemaHealth {
             SELECT TABLE_SCHEMA AS db, TABLE_NAME AS table_name, ENGINE AS engine, ROW_FORMAT AS row_format, TABLE_ROWS AS row_estimate,
             DATA_LENGTH AS data_bytes, INDEX_LENGTH AS index_bytes, DATA_FREE AS free_bytes, AUTO_INCREMENT AS auto_increment,
             UNIX_TIMESTAMP(CREATE_TIME) AS created, UNIX_TIMESTAMP(UPDATE_TIME) AS updated
-            FROM information_schema.TABLES WHERE TABLE_TYPE = 'BASE TABLE' AND \(Admin.databaseFilter("TABLE_SCHEMA", database: database, server: session.server))
+            FROM information_schema.TABLES WHERE \(baseTables("TABLE_TYPE", server: session.server)) AND \(Admin.databaseFilter("TABLE_SCHEMA", database: database, server: session.server))
             ORDER BY DATA_LENGTH + INDEX_LENGTH DESC, TABLE_SCHEMA, TABLE_NAME
             """
         let rows = fresh ? try await freshRows(sql, session: session) : try await Admin.rows(sql, session: session)
@@ -259,7 +259,7 @@ public enum MySQLSchemaHealth {
             SELECT c.TABLE_SCHEMA AS db, c.TABLE_NAME AS table_name, c.COLUMN_NAME AS column_name, c.DATA_TYPE AS data_type, c.COLUMN_TYPE AS column_type,
             t.AUTO_INCREMENT AS next_value
             FROM information_schema.COLUMNS c JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME
-            WHERE c.EXTRA LIKE '%auto_increment%' AND t.TABLE_TYPE = 'BASE TABLE' AND \(Admin.databaseFilter("c.TABLE_SCHEMA", database: database, server: session.server))
+            WHERE c.EXTRA LIKE '%auto_increment%' AND \(baseTables("t.TABLE_TYPE", server: session.server)) AND \(Admin.databaseFilter("c.TABLE_SCHEMA", database: database, server: session.server))
             ORDER BY c.TABLE_SCHEMA, c.TABLE_NAME
             """
         let rows = fresh ? try await freshRows(sql, session: session) : try await Admin.rows(sql, session: session)
@@ -281,6 +281,11 @@ public enum MySQLSchemaHealth {
 
     // MARK: Reading
 
+    /// The condition that keeps base tables: on MariaDB, system-versioned ones too.
+    private static func baseTables(_ column: String, server: MySQLServerInfo) -> String {
+        server.isMariaDB ? MariaDBMaintenance.baseTables(column) : "\(column) = 'BASE TABLE'"
+    }
+
     /// Rows from the sys schema, with a sentence when the server doesn’t have it.
     private static func sysRows(_ sql: String, session: any MySQLSession) async throws -> [Admin.Row] {
         do {
@@ -293,6 +298,8 @@ public enum MySQLSchemaHealth {
     /// Rows read on a connection of its own with `information_schema_stats_expiry` at 0, so sizes and AUTO_INCREMENT
     /// values are read anew; the connection is closed afterwards.
     private static func freshRows(_ sql: String, session: any MySQLSession) async throws -> [Admin.Row] {
+        // MariaDB reads them anew each time.
+        if session.server.isMariaDB { return try await Admin.rows(sql, session: session) }
         let connection = try await session.openConnection(database: "")
         do {
             _ = try await connection.execute("SET SESSION information_schema_stats_expiry = 0")

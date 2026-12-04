@@ -17,7 +17,14 @@ enum MySQLDDLStatements {
                      "double", "bit(1)", "char(36)", "varchar(255)", "tinytext", "text", "mediumtext", "longtext", "binary(16)", "varbinary(255)", "blob",
                      "mediumblob", "longblob", "date", "time", "datetime", "datetime(6)", "timestamp", "timestamp(6)", "year", "json", "enum('a','b')",
                      "set('a','b')", "geometry", "point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon", "geometrycollection"]
-        return RelationalDDLOptions(columnTypes: types, indexMethods: ["BTREE", "FULLTEXT", "SPATIAL", "HASH"], dropsCascade: false,
+        guard let server, server.isMariaDB else {
+            return RelationalDDLOptions(columnTypes: types, indexMethods: ["BTREE", "FULLTEXT", "SPATIAL", "HASH"], dropsCascade: false,
+                                        buildsIndexesOnline: true, truncateOptions: [], maxIdentifierLength: 64)
+        }
+        // MariaDB’s own types: UUID, INET4 and INET6, and from 11.7 VECTOR with its index.
+        let vectors = server.mariaDBHasVectors
+        return RelationalDDLOptions(columnTypes: types + ["uuid", "inet4", "inet6"] + (vectors ? ["vector(3)"] : []),
+                                    indexMethods: ["BTREE", "FULLTEXT", "SPATIAL", "HASH"] + (vectors ? ["VECTOR"] : []), dropsCascade: false,
                                     buildsIndexesOnline: true, truncateOptions: [], maxIdentifierLength: 64)
     }
 
@@ -29,13 +36,14 @@ enum MySQLDDLStatements {
     }
 
     /// The statements, unless MySQL can’t keep one of the new names in them: then a refusal.
-    static func naming(_ names: String..., statements: () -> [String]) -> [String] {
-        naming(names, statements: statements)
+    static func naming(_ names: String..., server: MySQLServerInfo? = nil, statements: () -> [String]) -> [String] {
+        naming(names, server: server, statements: statements)
     }
 
     /// The statements, unless MySQL can’t keep one of the new names or comments in them: then a refusal.
-    static func naming(_ names: [String], comments: [String?] = [], statements: () -> [String]) -> [String] {
-        let problem = names.lazy.compactMap(MySQLQuoting.nameProblem).first ?? comments.lazy.compactMap { $0.flatMap(MySQLQuoting.commentProblem) }.first
+    static func naming(_ names: [String], comments: [String?] = [], server: MySQLServerInfo? = nil, statements: () -> [String]) -> [String] {
+        let problem = names.lazy.compactMap { MySQLQuoting.nameProblem($0, server: server) }.first
+            ?? comments.lazy.compactMap { $0.flatMap { MySQLQuoting.commentProblem($0, server: server) } }.first
         return problem.map { [refusal($0)] } ?? statements()
     }
 
@@ -45,19 +53,21 @@ enum MySQLDDLStatements {
     /// didn’t give back (`MySQLCatalogText.lostCharacter`), or it keeps ENUM or SET labels with “?”, which MySQL also writes
     /// for an emoji in a label, in a character set that holds emoji: the labels of `original` when changing it, or the
     /// draft’s own when it copies a column read from the server (`isCopy`: Duplicate Table). Nil when it can be.
-    static func lostTextProblem(_ draft: RelationalColumnDraft, original: RelationalColumnInfo? = nil, isCopy: Bool = false) -> String? {
+    static func lostTextProblem(_ draft: RelationalColumnDraft, original: RelationalColumnInfo? = nil, isCopy: Bool = false,
+                                server: MySQLServerInfo? = nil) -> String? {
+        let name = mySQLOrMariaDB(server)
         let then = isCopy ? "copy the table with CREATE TABLE … LIKE." : "type it again to change the column."
         if Text.hasLostCharacters(draft.computedExpression) {
-            return "MySQL doesn’t give back the emoji in “\(draft.name)”’s expression (shown as \u{FFFD}): " + then
+            return "\(name) doesn’t give back the emoji in “\(draft.name)”’s expression (shown as \u{FFFD}): " + then
         }
         if Text.hasLostCharacters(draft.defaultExpression) {
-            return "MySQL doesn’t give back the emoji in “\(draft.name)”’s default (shown as \u{FFFD}): " + then
+            return "\(name) doesn’t give back the emoji in “\(draft.name)”’s default (shown as \u{FFFD}): " + then
         }
         let read: (labels: String, collation: String?)? = original.map { ($0.type.name, $0.collation) } ?? (isCopy ? (draft.type, draft.collation) : nil)
         guard let read, ["enum", "set"].contains(MySQLCatalogTypeNames.baseType(draft.type)) else { return nil }
         let doubtful = doubtfulLabels(of: read.labels, collation: read.collation)
         guard MySQLCatalogTypeNames.labels(in: draft.type).contains(where: { label in doubtful.contains { MySQLQuoting.isSameText($0, label) } }) else { return nil }
-        return "MySQL shows emoji in “\(draft.name)”’s labels as “?”: " + (isCopy ? then : "type them again, or change the column in a console.")
+        return "\(name) shows emoji in “\(draft.name)”’s labels as “?”: " + (isCopy ? then : "type them again, or change the column in a console.")
     }
 
     /// An ENUM or SET type’s labels with “?”, which MySQL also writes for an emoji in a label, when its character set (from
@@ -78,9 +88,13 @@ enum MySQLDDLStatements {
     /// written as it is (forms trim what’s typed): one that begins with a space is another column’s without it.
     static func columnDefinition(_ column: RelationalColumnDraft, isInvisible: Bool = false, server: MySQLServerInfo?) -> String {
         let noBackslashEscapes = Text.noBackslashEscapes(server)
-        var parts = [Text.quote(column.name), column.type.trimmingCharacters(in: .whitespaces)]
+        let isMariaDB = isMariaDBServer(server)
+        var parts = [Text.quote(column.name), isMariaDB ? MariaDBDDL.typeName(column.type) : column.type.trimmingCharacters(in: .whitespaces)]
         if let collation = column.collation?.trimmingCharacters(in: .whitespaces), !collation.isEmpty { parts.append("COLLATE " + collation) }
-        if let expression = column.computedExpression?.trimmingCharacters(in: .whitespacesAndNewlines), !expression.isEmpty {
+        if isMariaDB, let period = MariaDBDDL.systemTime(column.computedExpression) {
+            // A system-versioned table’s period column: the server writes it.
+            parts.append("GENERATED ALWAYS AS " + period.rawValue)
+        } else if let expression = column.computedExpression?.trimmingCharacters(in: .whitespacesAndNewlines), !expression.isEmpty {
             parts.append("GENERATED ALWAYS AS " + Text.parenthesized(expression) + (column.isPersisted ? " STORED" : " VIRTUAL"))
             parts.append(column.isNullable ? "NULL" : "NOT NULL")
         } else {
@@ -220,11 +234,13 @@ enum MySQLDDLStatements {
         return !name.isEmpty && name.unicodeScalars.allSatisfy { $0 == "_" || $0 == "$" || $0.properties.isAlphabetic || $0.properties.numericType != nil }
     }
 
-    /// The words an index’s kind starts with: "UNIQUE ", "FULLTEXT ", "SPATIAL " or none.
+    /// The words an index’s kind starts with: "UNIQUE ", "FULLTEXT ", "SPATIAL ", MariaDB’s "VECTOR " (offered only on
+    /// MariaDB 11.7 and later) or none.
     static func indexKindWords(method: String, isUnique: Bool) -> String {
         switch method.uppercased() {
         case "FULLTEXT": "FULLTEXT "
         case "SPATIAL": "SPATIAL "
+        case "VECTOR": "VECTOR "
         default: isUnique ? "UNIQUE " : ""
         }
     }
@@ -245,20 +261,23 @@ enum MySQLDDLStatements {
         if let comment = index.comment, !comment.isEmpty {
             options.append("COMMENT " + Text.scriptLiteral(comment, noBackslashEscapes: Text.noBackslashEscapes(server)))
         }
-        if index.options.keys.contains(where: { $0.uppercased() == "INVISIBLE" }) { options.append("INVISIBLE") }
+        if index.options.keys.contains(where: { $0.uppercased() == "INVISIBLE" }) { options.append(isMariaDBServer(server) ? "IGNORED" : "INVISIBLE") }
         return options.joined(separator: " ")
     }
 
     /// Why MySQL can’t make an index as drafted, in a sentence; nil when it can.
-    static func indexProblem(_ index: RelationalIndexDraft) -> String? {
-        if let problem = MySQLQuoting.nameProblem(index.name) ?? index.comment.flatMap(MySQLQuoting.commentProblem) { return problem }
-        if let predicate = index.predicate, !predicate.trimmingCharacters(in: .whitespaces).isEmpty {
-            return "MySQL indexes can’t have a WHERE condition, so the index “\(index.name)” wasn’t made."
+    static func indexProblem(_ index: RelationalIndexDraft, server: MySQLServerInfo? = nil) -> String? {
+        let name = mySQLOrMariaDB(server)
+        if let problem = MySQLQuoting.nameProblem(index.name, server: server) ?? index.comment.flatMap({ MySQLQuoting.commentProblem($0, server: server) }) {
+            return problem
         }
-        if !index.includedColumns.isEmpty { return "MySQL indexes can’t include columns that aren’t keys, so the index “\(index.name)” wasn’t made." }
+        if let predicate = index.predicate, !predicate.trimmingCharacters(in: .whitespaces).isEmpty {
+            return "\(name) indexes can’t have a WHERE condition, so the index “\(index.name)” wasn’t made."
+        }
+        if !index.includedColumns.isEmpty { return "\(name) indexes can’t include columns that aren’t keys, so the index “\(index.name)” wasn’t made." }
         if index.keys.isEmpty { return "Choose at least one column for the index “\(index.name)”." }
         if index.keys.contains(where: { Text.hasLostCharacters($0.column) }) {
-            return "MySQL doesn’t give back the emoji in the index “\(index.name)” (shown as \u{FFFD}): type its expression again."
+            return "\(name) doesn’t give back the emoji in the index “\(index.name)” (shown as \u{FFFD}): type its expression again."
         }
         return nil
     }
@@ -267,12 +286,12 @@ enum MySQLDDLStatements {
     /// parts; built without blocking writes when the draft asks (`ALGORITHM=INPLACE LOCK=NONE`, which FULLTEXT and
     /// SPATIAL indexes can’t do, so they block writes instead).
     static func createIndex(_ index: RelationalIndexDraft, on object: RelationalObjectRef, server: MySQLServerInfo?) -> [String] {
-        if let problem = indexProblem(index) { return [refusal(problem)] }
+        if let problem = indexProblem(index, server: server) ?? MariaDBDDL.indexProblem(index, server: server) { return [refusal(problem)] }
         var statement = "CREATE " + indexKindWords(method: index.method, isUnique: index.isUnique) + "INDEX \(Text.quote(index.name)) ON "
             + Text.qualified(object) + " (" + index.keys.map(indexPart).joined(separator: ", ") + ")"
         let options = indexOptions(index, server: server)
         if !options.isEmpty { statement += " " + options }
-        if index.isOnline {
+        if index.isOnline, index.method.uppercased() != "VECTOR" {
             let blocks = ["FULLTEXT", "SPATIAL"].contains(index.method.uppercased())
             statement += blocks ? " ALGORITHM = INPLACE LOCK = SHARED" : " ALGORITHM = INPLACE LOCK = NONE"
         }
@@ -291,20 +310,21 @@ enum MySQLDDLStatements {
     // MARK: Constraints
 
     /// Why MySQL can’t add a constraint as drafted, in a sentence; nil when it can.
-    static func constraintProblem(_ constraint: RelationalConstraintDraft) -> String? {
-        if let problem = MySQLQuoting.nameProblem(constraint.name) { return problem }
+    static func constraintProblem(_ constraint: RelationalConstraintDraft, server: MySQLServerInfo? = nil) -> String? {
+        let name = mySQLOrMariaDB(server)
+        if let problem = MySQLQuoting.nameProblem(constraint.name, server: server) { return problem }
         switch constraint.kind {
-        case .exclusion: return "MySQL has no exclusion constraints."
+        case .exclusion: return "\(name) has no exclusion constraints."
         case .notNull: return "Make the column NOT NULL by changing the column itself."
         case .default where constraint.columns.count != 1: return "A default belongs to one column."
         case .foreignKey where constraint.foreignKey == nil: return "Choose the table the foreign key points at."
         case .check where (constraint.expression?.trimmingCharacters(in: .whitespaces).isEmpty ?? true): return "Enter the check’s condition."
         default: break
         }
-        if constraint.isDeferrable { return "MySQL checks constraints at once; they can’t be deferred." }
+        if constraint.isDeferrable { return "\(name) checks constraints at once; they can’t be deferred." }
         if constraint.kind != .check, constraint.kind != .default, constraint.columns.isEmpty { return "Choose the constraint’s columns." }
         if Text.hasLostCharacters(constraint.expression) {
-            return "MySQL doesn’t give back the emoji in “\(constraint.name)” (shown as \u{FFFD}): type its condition again."
+            return "\(name) doesn’t give back the emoji in “\(constraint.name)” (shown as \u{FFFD}): type its condition again."
         }
         return nil
     }
@@ -346,8 +366,8 @@ enum MySQLDDLStatements {
 
     /// ALTER TABLE … ADD for a key, foreign key, check or default. A foreign key that doesn’t check existing rows is
     /// added with `FOREIGN_KEY_CHECKS` off for the statement, which also lets MySQL add it in place.
-    static func addConstraint(_ constraint: RelationalConstraintDraft, to object: RelationalObjectRef) -> [String] {
-        if let problem = constraintProblem(constraint) { return [refusal(problem)] }
+    static func addConstraint(_ constraint: RelationalConstraintDraft, to object: RelationalObjectRef, server: MySQLServerInfo? = nil) -> [String] {
+        if let problem = constraintProblem(constraint, server: server) { return [refusal(problem)] }
         let statement = "ALTER TABLE \(Text.qualified(object)) " + constraintClause(constraint, table: object)
         if constraint.kind == .foreignKey, !constraint.checksExistingRows {
             return ["SET FOREIGN_KEY_CHECKS = 0", statement, "SET FOREIGN_KEY_CHECKS = 1"]
@@ -377,9 +397,10 @@ enum MySQLDDLStatements {
         case .primaryKey?: return "DROP PRIMARY KEY"
         case .unique?: return "DROP INDEX \(Text.quote(name))"
         case .foreignKey?: return "DROP FOREIGN KEY \(Text.quote(name))"
-        case .check?: return "DROP CHECK \(Text.quote(name))"
+        case .check?: return isMariaDBServer(server) ? "DROP CONSTRAINT \(Text.quote(name))" : "DROP CHECK \(Text.quote(name))"
         default:
             if name == "PRIMARY" { return "DROP PRIMARY KEY" }
+            if isMariaDBServer(server) { return "DROP CONSTRAINT \(Text.quote(name))" }
             return (server?.isAtLeast(8, 0, 19) ?? true) ? "DROP CONSTRAINT \(Text.quote(name))" : "DROP FOREIGN KEY \(Text.quote(name))"
         }
     }
@@ -393,7 +414,8 @@ enum MySQLDDLStatements {
             switch kind {
             case .table, .partitionedTable: return ["DROP TABLE \(Text.qualified(ref))"]
             case .view: return ["DROP VIEW \(Text.qualified(ref))"]
-            default: return [refusal("MySQL has no \(kind.displayName.lowercased())s.")]
+            case .sequence where isMariaDBServer(server): return ["DROP SEQUENCE \(Text.qualified(ref))"]
+            default: return [refusal("\(mySQLOrMariaDB(server)) has no \(kind.displayName.lowercased())s.")]
             }
         case .routine(let routine):
             return ["DROP \(routine.kind == .procedure ? "PROCEDURE" : "FUNCTION") \(Text.qualified(routine.database, routine.name))"]
@@ -404,7 +426,7 @@ enum MySQLDDLStatements {
         case .trigger(let table, let name):
             return ["DROP TRIGGER \(Text.qualified(table.database, name))"]
         case .schema(_, let name):
-            return [refusal("MySQL has no schemas inside a database, so “\(name)” can’t be dropped.")]
+            return [refusal("\(mySQLOrMariaDB(server)) has no schemas inside a database, so “\(name)” can’t be dropped.")]
         case .database(let name):
             return ["DROP DATABASE \(Text.quote(name))"]
         case .other(let kind, let database, _, let name, let parent):
@@ -427,7 +449,9 @@ enum MySQLDDLStatements {
                 return ["ALTER TABLE \(Text.qualified(parent)) DROP FOREIGN KEY \(Text.quote(name))"]
             case .checkConstraint?:
                 guard let parent else { break }
-                return ["ALTER TABLE \(Text.qualified(parent)) DROP CHECK \(Text.quote(name))"]
+                return ["ALTER TABLE \(Text.qualified(parent)) " + dropConstraintClause(name, kind: .check, server: server)]
+            case .sequence? where isMariaDBServer(server):
+                return ["DROP SEQUENCE \(Text.qualified(place, name))"]
             case .column?:
                 guard let parent else { break }
                 return dropColumn(name, from: parent)
@@ -437,7 +461,7 @@ enum MySQLDDLStatements {
             default:
                 break
             }
-            return [refusal("PuggleDB can’t drop a \(kind) on MySQL.")]
+            return [refusal("PuggleDB can’t drop a \(kind) on \(mySQLOrMariaDB(server)).")]
         }
     }
 
@@ -447,10 +471,12 @@ enum MySQLDDLStatements {
     }
 
     /// RENAME TABLE, for a table or a view (an instant change); MySQL can’t rename other kinds this way.
-    static func rename(_ object: RelationalObjectRef, kind: RelationalObjectKind, to name: String) -> [String] {
-        guard kind == .table || kind == .view || kind == .partitionedTable else { return [refusal("MySQL can’t rename a \(kind.displayName.lowercased()).")] }
+    static func rename(_ object: RelationalObjectRef, kind: RelationalObjectKind, to name: String, server: MySQLServerInfo? = nil) -> [String] {
+        guard kind == .table || kind == .view || kind == .partitionedTable else {
+            return [refusal("\(mySQLOrMariaDB(server)) can’t rename a \(kind.displayName.lowercased()).")]
+        }
         let target = RelationalObjectRef(database: object.database, schema: "", name: name)
-        return naming(name) { ["RENAME TABLE \(Text.qualified(object)) TO \(Text.qualified(target))"] }
+        return naming(name, server: server) { ["RENAME TABLE \(Text.qualified(object)) TO \(Text.qualified(target))"] }
     }
 
     /// TRUNCATE TABLE for each (it takes no options in MySQL).
@@ -463,7 +489,7 @@ enum MySQLDDLStatements {
     /// `plan([.setComment(column:text:)], for:)`, which knows the rest of it; views, indexes and databases have no
     /// comments that can be changed this way.
     static func setComment(_ text: String, on target: RelationalDefinitionTarget, server: MySQLServerInfo?) -> [String] {
-        if let problem = MySQLQuoting.commentProblem(text) { return [refusal(problem)] }
+        if let problem = MySQLQuoting.commentProblem(text, server: server) { return [refusal(problem)] }
         let literal = Text.scriptLiteral(text, noBackslashEscapes: Text.noBackslashEscapes(server))
         switch target {
         case .object(let ref, let kind) where kind == .table || kind == .partitionedTable:
@@ -475,9 +501,9 @@ enum MySQLDDLStatements {
         case .other(let kind, _, _, _, _) where kind == MySQLExplorerKind.column.rawValue:
             return [refusal("A column’s comment is part of its definition: change it in the table’s structure.")]
         case .object(_, .view):
-            return [refusal("MySQL views have no comments.")]
+            return [refusal("\(mySQLOrMariaDB(server)) views have no comments.")]
         default:
-            return [refusal("MySQL can’t keep a comment on this.")]
+            return [refusal("\(mySQLOrMariaDB(server)) can’t keep a comment on this.")]
         }
     }
 
@@ -485,7 +511,7 @@ enum MySQLDDLStatements {
 
     /// CREATE DATABASE (MySQL’s schema), with options by name: "CHARACTER SET" (or "CHARSET"), "COLLATE" and
     /// "ENCRYPTION" ("Y" or "N").
-    static func createDatabase(_ name: String, options: [String: String]) -> [String] {
+    static func createDatabase(_ name: String, options: [String: String], server: MySQLServerInfo? = nil) -> [String] {
         var statement = "CREATE DATABASE \(Text.quote(name))"
         for (key, value) in options.sorted(by: { $0.key < $1.key }) {
             let trimmed = value.trimmingCharacters(in: .whitespaces)
@@ -497,6 +523,6 @@ enum MySQLDDLStatements {
             default: break
             }
         }
-        return naming(name) { [statement] }
+        return naming(name, server: server) { [statement] }
     }
 }

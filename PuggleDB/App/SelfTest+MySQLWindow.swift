@@ -853,8 +853,8 @@ extension SelfTest {
         ConnectionManager.closeIfOpen()
         _ = await waitFor { window.attachedSheet == nil }
 
-        // A server PuggleDB doesn't support (MariaDB, MySQL before 8.0) is refused right after its greeting: Test
-        // Connection's Connecting step fails with the sentence, and the sign-in never runs.
+        // A server a MySQL connection doesn't work with (MariaDB, MySQL before 8.0) is refused right after its greeting:
+        // Test Connection's Connecting step fails with the sentence, and the sign-in never runs.
         let refused = MySQLConnectionEditorState(app: app, draft: MySQLConnectionDraft(kind: .mySQL), isNew: true,
                                                  connector: MadeUpMySQLConnector(behavior: .mariadb), environment: [:])
         refused.draft.profile.host = "db.pugshop.example"
@@ -865,8 +865,8 @@ extension SelfTest {
         let connecting = refused.testSteps.first { $0.kind == .connecting }
         // The MySQL client's own sentence for MariaDB's greeting, which the made-up server is refused with.
         let sentence = MySQLServerSupport.refusal(greetingVersion: "5.5.5-11.4.2-MariaDB-log", kind: .mySQL) ?? "none"
-        check("mysql window: Test Connection to MariaDB fails on Connecting with the sentence saying PuggleDB doesn’t support it, before signing in",
-              sentence.contains("MariaDB 11.4.2") && sentence.contains("PuggleDB doesn’t support")
+        check("mysql window: Test Connection to MariaDB fails on Connecting with the sentence saying to choose MariaDB in New Connection, before signing in",
+              sentence.contains("MariaDB 11.4.2") && sentence.contains("choose MariaDB in New Connection")
                   && refused.showsTest && connecting?.outcome == .failed && connecting?.detail == sentence
                   && refused.testFailure == sentence && refused.testResult == nil
                   && !refused.testSteps.contains { $0.kind == .authenticating },
@@ -932,7 +932,8 @@ extension SelfTest {
         }
         // MySQL 8.0, 8.4, 9.7, and the year.month releases after it (26.10).
         check("mysql window: the window knows the server as it describes itself",
-              connection.serverDescription == server.serverDescription && server.flavor == .mysql && server.version >= MySQLVersion(major: 8),
+              connection.serverDescription == server.serverDescription && server.flavor == (runsMariaDB ? .mariaDB : .mysql)
+                  && server.version >= MySQLVersion(major: 8),
               connection.serverDescription)
         check("mysql window: a server that isn’t Aurora shows none of Aurora’s parts, and nothing is left of connecting",
               !connection.isAurora && controller.mySQL.auroraInstance(of: connection) == nil && MySQLConnectActivity.shared.progress[connection.id] == nil)

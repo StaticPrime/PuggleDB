@@ -117,6 +117,7 @@ public enum MySQLPrivileges {
     /// Whether an account belongs to MySQL, or to the platform on Amazon Aurora and Amazon RDS for MySQL; nil for accounts
     /// people made.
     public static func reservation(of name: MySQLAccountName, server: MySQLServerInfo, isAmazonRDS: Bool = false) -> MySQLAccountReservation? {
+        if server.isMariaDB { return MariaDBAccounts.reservation(of: name, isAmazonRDS: isAmazonRDS || server.isAmazonRDS) }
         if mysqlReservedNames.contains(name.user), name.host == "localhost" { return .mysql }
         func isOne(of names: [String]) -> Bool { names.contains { $0.caseInsensitiveCompare(name.user) == .orderedSame } }
         if server.isAurora { return isOne(of: auroraReservedNames) ? .aurora : nil }
@@ -213,6 +214,8 @@ public struct MySQLDynamicPrivilege: Hashable, Sendable, Identifiable {
 struct MySQLGrantScanner {
     private let scalars: [Unicode.Scalar]
     private var index = 0
+    /// The host of a name written without one: `%` as MySQL reads it; empty for MariaDB, whose roles are named alone.
+    var bareNameHost = "%"
 
     init(_ text: String) {
         scalars = Array(text.unicodeScalars)
@@ -340,6 +343,6 @@ struct MySQLGrantScanner {
             guard let host = namePart() else { return nil }
             return MySQLAccountName(user: user, host: host)
         }
-        return MySQLAccountName(user: user, host: "%")
+        return MySQLAccountName(user: user, host: bareNameHost)
     }
 }

@@ -14,7 +14,7 @@ public enum RelationalDatabaseNames {
     /// only in Latin1_General’s family.
     public static func areSame(_ one: String, _ other: String, kind: DatabaseKind, dialect: (any RelationalDialect)?) -> Bool {
         switch kind {
-        case .mySQL, .auroraMySQL:
+        case .mySQL, .auroraMySQL, .mariaDB:
             let foldsCase = ((dialect as? MySQLDialect)?.server?.lowerCaseTableNames ?? 0) != 0
             return foldsCase ? MySQLQuoting.isSameName(one, other) : MySQLQuoting.isSameText(one, other)
         case .sqlServer, .azureSQL:

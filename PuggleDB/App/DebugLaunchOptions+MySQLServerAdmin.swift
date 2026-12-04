@@ -24,7 +24,9 @@ extension DebugLaunchOptions {
     /// the tools as this ordinary account, on a connection of its own that signs in with `-DBMySQLPassword`
     /// (SelfTest+MySQLOrdinaryAccount.swift); nil when it isn't given.
     static var mySQLLimitedUser: String? {
+        // The MariaDB self-test's (`-DBMariaDBLimitedUser`), as it runs MySQL's checks too.
         defaults.string(forKey: "DBMySQLLimitedUser").flatMap { $0.isEmpty ? nil : $0 }
+            ?? (defaults.bool(forKey: "DBSelfTestMariaDB") ? mariaDBUser("DBMariaDBLimitedUser") : nil)
     }
 
     /// Sets up what the Admin area's launch options ask for, once the sample connection has connected (or failed) and

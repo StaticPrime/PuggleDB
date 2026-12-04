@@ -114,7 +114,7 @@ final class MySQLGrantEditorState {
                 state.present(over: window)
             } catch {
                 if error is CancellationError { return }
-                tell("PuggleDB couldn’t read \(grantee)’s privileges.", MySQLServerText.message(error), over: window)
+                tell("PuggleDB couldn’t read \(grantee.shown(on: connection.mySQLServerInfo))’s privileges.", MySQLServerText.message(error), over: window)
             }
         }
     }
@@ -206,13 +206,16 @@ final class MySQLGrantEditorState {
 
     /// The privileges the grid offers for a level, static ones first.
     func choices(for level: MySQLPrivilegeLevel) -> (statics: [String], dynamic: [String]) {
+        // MariaDB has its own list, and no dynamic privileges.
+        if let server = connection.mySQLServerInfo, server.isMariaDB { return (MySQLPrivileges.privileges(for: level.kind, server: server), []) }
         let all = MySQLPrivileges.privileges(for: level.kind, dynamic: dynamicPrivileges.map(\.name))
         return (all.filter { !MySQLPrivileges.isDynamic($0) }, level.kind == .global ? all.filter(MySQLPrivileges.isDynamic) : [])
     }
 
     /// What a privilege allows, for its tooltip.
     func summary(of privilege: String) -> String {
-        dynamicPrivileges.first { $0.name == privilege }?.summary.nilIfBlank ?? MySQLPrivileges.summary(of: privilege) ?? privilege
+        if let server = connection.mySQLServerInfo, server.isMariaDB { return MySQLPrivileges.summary(of: privilege, server: server) ?? privilege }
+        return dynamicPrivileges.first { $0.name == privilege }?.summary.nilIfBlank ?? MySQLPrivileges.summary(of: privilege) ?? privilege
     }
 
     func removeSelected() {
@@ -297,7 +300,7 @@ final class MySQLGrantEditorState {
         let change = change
         // What's said after it is about this try, not one before.
         runner.problem = nil
-        guard await runner.run(change, on: connection, area: .accounts, risk: .edit, title: "Change \(grantee)’s privileges?", action: "Apply",
+        guard await runner.run(change, on: connection, area: .accounts, risk: .edit, title: "Change \(grantee.shown(on: connection.mySQLServerInfo))’s privileges?", action: "Apply",
                                window: window) else {
             if change.statements.count > 1 { await goOn() }
             return false
@@ -342,7 +345,7 @@ final class MySQLGrantEditorState {
     func present(over window: NSWindow?) {
         self.window = window
         Self.shown = self
-        RelationalSheet.present("Privileges of \(grantee)", over: window) { closer in
+        RelationalSheet.present("Privileges of \(grantee.shown(on: connection.mySQLServerInfo))", over: window) { closer in
             self.close = { [weak self] in
                 closer.close()
                 if Self.shown === self { Self.shown = nil }
@@ -369,7 +372,7 @@ struct MySQLGrantEditorSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "key.fill").foregroundStyle(Theme.accent)
-                    Text("Privileges of \(state.grantee.description)").font(.db(15, .bold)).lineLimit(1).truncationMode(.middle)
+                    Text("Privileges of \(state.grantee.shown(on: state.connection.mySQLServerInfo))").font(.db(15, .bold)).lineLimit(1).truncationMode(.middle)
                     if state.isRole { RelationalBadge(text: "Role", color: Theme.accentText) }
                 }
                 HStack(alignment: .top, spacing: 12) {

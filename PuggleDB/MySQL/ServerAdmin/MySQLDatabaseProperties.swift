@@ -52,8 +52,8 @@ final class MySQLDatabasePropertiesModel: MySQLServerTool, RelationalDatabaseTab
         Task { await load() }
     }
 
-    /// Whether the server has READ ONLY for databases (MySQL 8.0.22 and later).
-    var offersReadOnly: Bool { server?.isAtLeast(8, 0, 22) ?? false }
+    /// Whether the server has READ ONLY for databases (MySQL 8.0.22 and later; MariaDB has none).
+    var offersReadOnly: Bool { server?.isMariaDB != true && server?.isAtLeast(8, 0, 22) ?? false }
 
     var isLoading: Bool { reading.isReading }
     var problem: String? { reading.problem }
@@ -64,9 +64,13 @@ final class MySQLDatabasePropertiesModel: MySQLServerTool, RelationalDatabaseTab
     func load() async -> Bool {
         let options = offersReadOnly
             ? "(SELECT e.OPTIONS FROM information_schema.SCHEMATA_EXTENSIONS e WHERE e.SCHEMA_NAME = s.SCHEMA_NAME)" : "NULL"
+        // MariaDB has no default encryption for a database, and its system-versioned tables are a type of their own.
+        let isMariaDB = server?.isMariaDB == true
+        let encryption = isMariaDB ? "NULL" : "s.DEFAULT_ENCRYPTION"
+        let isTable = isMariaDB ? "IN ('BASE TABLE', 'SYSTEM VERSIONED')" : "= 'BASE TABLE'"
         let sql = """
-            SELECT s.DEFAULT_CHARACTER_SET_NAME, s.DEFAULT_COLLATION_NAME, s.DEFAULT_ENCRYPTION, \(options),
-            (SELECT COUNT(*) FROM information_schema.TABLES t WHERE t.TABLE_SCHEMA = s.SCHEMA_NAME AND t.TABLE_TYPE = 'BASE TABLE'),
+            SELECT s.DEFAULT_CHARACTER_SET_NAME, s.DEFAULT_COLLATION_NAME, \(encryption), \(options),
+            (SELECT COUNT(*) FROM information_schema.TABLES t WHERE t.TABLE_SCHEMA = s.SCHEMA_NAME AND t.TABLE_TYPE \(isTable)),
             (SELECT COUNT(*) FROM information_schema.TABLES t WHERE t.TABLE_SCHEMA = s.SCHEMA_NAME AND t.TABLE_TYPE = 'VIEW'),
             (SELECT COUNT(*) FROM information_schema.ROUTINES r WHERE r.ROUTINE_SCHEMA = s.SCHEMA_NAME),
             (SELECT COALESCE(SUM(t.DATA_LENGTH + t.INDEX_LENGTH), 0) FROM information_schema.TABLES t WHERE t.TABLE_SCHEMA = s.SCHEMA_NAME)

@@ -10,7 +10,8 @@ import PuggleDBKit
 ///   once per function and connection (`MySQLFunctionHelpCache`), on the session's pooled connections, never the
 ///   console's own. PuggleDB keeps none of it.
 /// - Without the server's help (its help tables are empty or missing, or it's slow to answer), the arguments PuggleDB's
-///   own list of functions has, without the sentence.
+///   own list of functions has, without the sentence. MariaDB's help describes its functions without the forms of a
+///   call, so on MariaDB the server isn't asked.
 nonisolated enum MySQLParameterInfo {
     /// A call's signature as the shared console shows it.
     static func shown(_ help: MySQLSignatureHelp) -> RelationalSignatureHelp {
@@ -52,7 +53,7 @@ final class MySQLFunctionHelpCache {
     var patience: Duration = .milliseconds(700)
     /// How long a stored routine's parameters (or that there's no such routine) are kept.
     var routineLifetime: Duration = .seconds(60)
-    /// The server has no help (or wouldn't give it): it isn't asked again.
+    /// The server has no help (or wouldn't give it, or it's MariaDB's, which has no forms of a call): it isn't asked again.
     private(set) var isUnavailable = false
     /// Each function's signatures by its name in capitals; empty for one the server's help doesn't know.
     private(set) var functions: [String: [MySQLSignature]] = [:]
@@ -87,7 +88,7 @@ final class MySQLFunctionHelpCache {
 
     private func forget(for session: any RelationalSession) {
         self.session = session
-        isUnavailable = false
+        isUnavailable = (session as? any MySQLSession)?.server.isMariaDB == true
         functions = [:]
         routines = [:]
         reading = []

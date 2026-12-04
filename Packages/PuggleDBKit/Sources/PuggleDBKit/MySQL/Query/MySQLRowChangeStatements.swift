@@ -39,10 +39,15 @@ struct MySQLRowChangeStatements {
     /// The session’s time zone, its name as the server gives it and the zone, when PuggleDB knows it
     /// (`MySQLDialect.sessionTimeZone`): a TIMESTAMP key at a time it shows twice can’t find its row.
     var sessionTimeZone: (name: String, zone: TimeZone)?
+    /// The server is MariaDB: JSON compares as its text, vectors are read from text with `VEC_FromText`, and text
+    /// compares exactly in `utf8mb4_nopad_bin`.
+    var isMariaDB = false
 
     /// The collation text is compared in when a table without a key finds a row by its values: exact, code point by code
     /// point, and with no trailing-space padding.
     static let exactCollation = "utf8mb4_0900_bin"
+    /// MariaDB’s collation for the same: code point by code point, with no padding.
+    static let mariaDBExactCollation = "utf8mb4_nopad_bin"
 
     /// The table's columns by name, scalar by scalar: of two whose names differ only in how an accent is written (which
     /// MySQL keeps apart, comparing names code point by code point), each value is written for its own column.
@@ -60,7 +65,7 @@ struct MySQLRowChangeStatements {
         finder.sessionTimeZone = sessionTimeZone
         var statements: [(sql: String, parameters: [RelationalParameter])] = []
         for key in changes.deletes.sorted(by: finder.keyOrder) {
-            var values = Values(literals: literals, comparesExactly: comparesExactly)
+            var values = Values(literals: literals, comparesExactly: comparesExactly, isMariaDB: isMariaDB)
             let condition = try finder.condition(for: key, values: &values)
             statements.append((finder.note + "DELETE FROM \(objectName) WHERE \(condition)" + finder.limit, values.parameters))
         }
@@ -80,7 +85,7 @@ struct MySQLRowChangeStatements {
         -> [(sql: String, parameters: [RelationalParameter])] {
         let writable = ordered(edits.keys.map(\.text)).filter { name in column(named: name).map(Self.isWritten) ?? true }
         guard !writable.isEmpty else { return [] }
-        var values = Values(literals: literals, comparesExactly: comparesExactly)
+        var values = Values(literals: literals, comparesExactly: comparesExactly, isMariaDB: isMariaDB)
         let assignments = writable.map { name -> String in
             MySQLQueryText.backticked(name) + " = " + values.add(edits[ScalarName(name)] ?? nil, column: column(named: name), comparing: false)
         }
@@ -88,7 +93,7 @@ struct MySQLRowChangeStatements {
         var statements = [(finder.note + "UPDATE \(objectName) SET \(assignments.joined(separator: ", ")) WHERE \(condition)" + finder.limit, values.parameters)]
         guard finder.isByKey else { return statements }
         // The row as stored, found by its key, with the new values of key columns the edit changed.
-        var readBack = Values(literals: literals, comparesExactly: comparesExactly)
+        var readBack = Values(literals: literals, comparesExactly: comparesExactly, isMariaDB: isMariaDB)
         let lookup = try finder.identity.map { name -> String in
             if let edited = edits.first(where: { $0.key == ScalarName(name) }) ?? edits.first(where: { Self.sameIgnoringCase($0.key.text, name) }) {
                 guard let value = edited.value else { return MySQLQueryText.backticked(name) + " IS NULL" }
@@ -103,7 +108,7 @@ struct MySQLRowChangeStatements {
     // MARK: Inserts
 
     private func insert(_ row: [ScalarName: String?], defaults: Set<ScalarName>, identity: [String]) -> [(sql: String, parameters: [RelationalParameter])] {
-        var values = Values(literals: literals, comparesExactly: comparesExactly)
+        var values = Values(literals: literals, comparesExactly: comparesExactly, isMariaDB: isMariaDB)
         var names: [String] = []
         var written: [String] = []
         var given: [ScalarName: String] = [:]
@@ -140,7 +145,7 @@ struct MySQLRowChangeStatements {
             return ("SELECT * FROM \(objectName) WHERE \(byNumber)" + (identity.isEmpty ? " LIMIT 1" : ""), [])
         }
         guard !identity.isEmpty else { return nil }
-        var values = Values(literals: literals, comparesExactly: comparesExactly)
+        var values = Values(literals: literals, comparesExactly: comparesExactly, isMariaDB: isMariaDB)
         var lookup: [String] = []
         for name in identity {
             if let byNumber, let numbered, Self.sameIgnoringCase(numbered.name, name) {
@@ -333,6 +338,8 @@ struct MySQLRowChangeStatements {
         let literals: Bool
         /// Whether the server has the casts and the collation that compare values exactly.
         var comparesExactly = true
+        /// The server is MariaDB (`MySQLRowChangeStatements.isMariaDB`).
+        var isMariaDB = false
         var parameters: [RelationalParameter] = []
 
         /// The SQL that stands for `value` as a value of `column`: NULL, a parameter or a literal, converted where it must
@@ -342,7 +349,8 @@ struct MySQLRowChangeStatements {
             guard let value else { return "NULL" }
             guard let type = column?.type else { return literals ? MySQLQueryText.literal(value) : parameter(value) }
             let kind = MySQLQueryText.valueKind(type)
-            return literals ? Self.literal(value, kind: kind, comparing: comparing, exactText: exactText, comparesExactly: comparesExactly)
+            return literals ? Self.literal(value, kind: kind, comparing: comparing, exactText: exactText, comparesExactly: comparesExactly,
+                                                 isMariaDB: isMariaDB)
                 : converted(value, kind: kind, comparing: comparing, exactText: exactText)
         }
 
@@ -380,17 +388,20 @@ struct MySQLRowChangeStatements {
                 if let digits = MySQLQueryText.hexDigits(ofBinary: value) { return "UNHEX(" + parameter(digits) + ")" }
                 return parameter(value)
             case .json:
-                return comparing ? "CAST(" + parameter(value) + " AS JSON)" : parameter(value)
+                return comparing && !isMariaDB ? "CAST(" + parameter(value) + " AS JSON)" : parameter(value)
             case .spatial:
                 // A geometry read as its own bytes (`0x…`, SRID first, as dumps and copies read them) goes in as those bytes.
                 if let digits = MySQLQueryText.hexDigits(ofBinary: value) { return "UNHEX(" + parameter(digits) + ")" }
                 let (srid, wkt) = MySQLQueryText.spatialText(value)
                 return "ST_GeomFromText(" + parameter(wkt) + ", \(srid))"
             case .vector:
-                return "STRING_TO_VECTOR(" + parameter(value) + ")"
+                // MariaDB’s results give a vector as its bytes (`0x…`: they don’t name the type), which go back as they are.
+                if isMariaDB, let digits = MySQLQueryText.hexDigits(ofBinary: value) { return "UNHEX(" + parameter(digits) + ")" }
+                return (isMariaDB ? "VEC_FromText(" : "STRING_TO_VECTOR(") + parameter(value) + ")"
             case .text where comparing && exactText:
                 guard comparesExactly else { return MySQLRowChangeStatements.utf8Bytes(parameter(value)) }
-                return "CONVERT(" + parameter(value) + " USING utf8mb4) COLLATE " + MySQLRowChangeStatements.exactCollation
+                return "CONVERT(" + parameter(value) + " USING utf8mb4) COLLATE "
+                    + (isMariaDB ? MySQLRowChangeStatements.mariaDBExactCollation : MySQLRowChangeStatements.exactCollation)
             default:
                 return parameter(value)
             }
@@ -398,7 +409,8 @@ struct MySQLRowChangeStatements {
 
         /// A value written as a literal for reading: bare for numbers, `1` or `0` for booleans, `0x…` for bytes, `b'…'` for
         /// bits, cast where a comparison needs it, otherwise a string literal.
-        static func literal(_ value: String, kind: MySQLQueryText.ValueKind, comparing: Bool, exactText: Bool, comparesExactly: Bool = true) -> String {
+        static func literal(_ value: String, kind: MySQLQueryText.ValueKind, comparing: Bool, exactText: Bool, comparesExactly: Bool = true,
+                            isMariaDB: Bool = false) -> String {
             switch kind {
             case .signedInteger, .unsignedInteger, .decimal, .double:
                 return MySQLQueryText.isNumber(value) ? value : MySQLQueryText.literal(value)
@@ -415,17 +427,20 @@ struct MySQLRowChangeStatements {
             case .binary:
                 return MySQLQueryText.binaryLiteral(value) ?? MySQLQueryText.literal(value)
             case .json:
-                return comparing ? "CAST(" + MySQLQueryText.literal(value) + " AS JSON)" : MySQLQueryText.literal(value)
+                return comparing && !isMariaDB ? "CAST(" + MySQLQueryText.literal(value) + " AS JSON)" : MySQLQueryText.literal(value)
             case .spatial:
                 // A geometry read as its own bytes (`0x…`, SRID first, as dumps and copies read them) goes in as those bytes.
                 if let bytes = MySQLQueryText.binaryLiteral(value) { return bytes }
                 let (srid, wkt) = MySQLQueryText.spatialText(value)
                 return "ST_GeomFromText(" + MySQLQueryText.literal(wkt) + ", \(srid))"
             case .vector:
-                return "STRING_TO_VECTOR(" + MySQLQueryText.literal(value) + ")"
+                // MariaDB’s results give a vector as its bytes (`0x…`: they don’t name the type), which go back as they are.
+                if isMariaDB, let bytes = MySQLQueryText.binaryLiteral(value) { return bytes }
+                return (isMariaDB ? "VEC_FromText(" : "STRING_TO_VECTOR(") + MySQLQueryText.literal(value) + ")"
             case .text where comparing && exactText:
                 guard comparesExactly else { return MySQLRowChangeStatements.utf8Bytes(MySQLQueryText.literal(value)) }
-                return "CONVERT(" + MySQLQueryText.literal(value) + " USING utf8mb4) COLLATE " + MySQLRowChangeStatements.exactCollation
+                return "CONVERT(" + MySQLQueryText.literal(value) + " USING utf8mb4) COLLATE "
+                    + (isMariaDB ? MySQLRowChangeStatements.mariaDBExactCollation : MySQLRowChangeStatements.exactCollation)
             default:
                 return MySQLQueryText.literal(value)
             }

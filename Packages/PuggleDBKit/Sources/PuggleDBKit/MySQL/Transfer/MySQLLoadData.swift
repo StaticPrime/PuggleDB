@@ -25,9 +25,13 @@ struct MySQLLoadDataPlan: Sendable {
     let fields: [Field]
     /// The name the statement asks for, which the local file provider answers and nothing else.
     let fileName: String
+    /// The server is MariaDB, which turns a vector’s text into the vector with `VEC_FromText`.
+    let isMariaDB: Bool
 
-    init(table: RelationalObjectRef, columns: [RelationalColumnInfo], fileName: String = "puggledb-load-\(UUID().uuidString).tsv") {
+    init(table: RelationalObjectRef, columns: [RelationalColumnInfo], fileName: String = "puggledb-load-\(UUID().uuidString).tsv",
+         isMariaDB: Bool = false) {
         self.table = table
+        self.isMariaDB = isMariaDB
         self.columns = columns
         self.fileName = fileName
         fields = columns.map(Self.field)
@@ -63,7 +67,7 @@ struct MySQLLoadDataPlan: Sendable {
                 sets.append("\(name) = CAST(CONV(@puggledb_v\(index), 2, 10) AS UNSIGNED)")
             case .vector:
                 list.append("@puggledb_v\(index)")
-                sets.append("\(name) = STRING_TO_VECTOR(@puggledb_v\(index))")
+                sets.append("\(name) = \(isMariaDB ? "VEC_FromText" : "STRING_TO_VECTOR")(@puggledb_v\(index))")
             }
         }
         var sql = "LOAD DATA LOCAL INFILE '\(fileName)' INTO TABLE \(MySQLTransferSQL.qualifiedName(table)) CHARACTER SET utf8mb4"

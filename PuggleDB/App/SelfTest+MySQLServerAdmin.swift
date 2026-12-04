@@ -113,7 +113,7 @@ extension SelfTest {
         let suffix = String(UInt32.random(in: 0...UInt32.max), radix: 16)
         let database = "puggledb_t_admin_\(suffix)"
         let user = MySQLAccountName(user: "puggledb_t_user_\(suffix)")
-        let role = MySQLAccountName(user: "puggledb_t_role_\(suffix)")
+        let role = MySQLAccountName(user: "puggledb_t_role_\(suffix)", host: mySQLRoleHost)
         workspace.treeSelection = .connection(connection.id)
         var facts: MySQLServerAdminFacts?
         do {
@@ -137,7 +137,10 @@ extension SelfTest {
             await checkMySQLAdminAccounts(context)
             await checkMySQLAdminAccountsPartlyMade(context, suffix: suffix)
             await checkMySQLAdminOwnAccount(context, app: app, suffix: suffix)
-            await checkMySQLAdminPartialRevokes(context, account: MySQLAccountName(user: MySQLServerAdminFacts.partialRevokesUserPrefix + suffix))
+            // MariaDB has no partial revokes.
+            if !runsMariaDB {
+                await checkMySQLAdminPartialRevokes(context, account: MySQLAccountName(user: MySQLServerAdminFacts.partialRevokesUserPrefix + suffix))
+            }
             await checkMySQLAdminHealth(context)
             await checkMySQLAdminDatabaseAndReplication(context)
         } catch {
@@ -149,7 +152,7 @@ extension SelfTest {
         MySQLVariableEditState.shown?.close()
         MySQLMaintenanceState.shown?.close()
         try? await run("DROP USER IF EXISTS \(user.sqlName), \(halfMadeUser(suffix).sqlName), \(ownAccount(suffix).sqlName)", session)
-        try? await run("DROP ROLE IF EXISTS \(role.sqlName), \(goneRole(suffix).sqlName)", session)
+        try? await run("DROP ROLE IF EXISTS \(mySQLSQLName(role)), \(mySQLSQLName(goneRole(suffix)))", session)
         try? await run("DROP DATABASE IF EXISTS `\(database)`", session)
         // The server-wide settings a full administrator's checks changed go back to what they were, whatever happened.
         if let facts { await facts.restore(session) }
@@ -301,7 +304,10 @@ extension SelfTest {
         check("mysql admin: Tools ▸ Kill Query… is on for it, naming the connection",
               context.controller.canPerform(#selector(M.killMySQLQuery(_:))) && item.title == "Kill Query \(sleeper.id)…", item.title)
         let detailed = await waitFor(10) { processes.details?.processID == sleeper.id }
-        check("mysql admin: …and its details show its statement in full", detailed && processes.details?.currentStatement?.sql?.contains("SLEEP(30)") == true)
+        // MariaDB's details show the list's statement where its Performance Schema has no current statement.
+        let shownStatement = processes.details?.currentStatement?.sql
+            ?? (runsMariaDB ? processes.processes.first { $0.id == sleeper.id }?.statement : nil)
+        check("mysql admin: …and its details show its statement in full", detailed && shownStatement?.contains("SLEEP(30)") == true)
         context.send(#selector(M.killMySQLQuery(_:)))
         if let review = MySQLServerChangeReview.shown {
             check("mysql admin: Kill Query shows KILL QUERY before it runs", review.change.statements == ["KILL QUERY \(sleeper.id)"] && review.canApply,
@@ -359,7 +365,11 @@ extension SelfTest {
         let data = await waitFor(10) { locks.loaded.contains(.dataLocks) && locks.dataLocks.contains { !$0.isGranted && $0.table == "t" } }
         check("mysql admin: …the data locks, the waiting one marked", data, locks.problem ?? "")
         locks.pane = .metadataLocks
-        let metadata = await waitFor(10) { locks.loaded.contains(.metadataLocks) && locks.metadataLocks.contains { $0.name == "t" && $0.database == database } }
+        // MariaDB lists them only with its METADATA_LOCK_INFO plug-in, and says so without it.
+        let metadata = await waitFor(10) {
+            locks.loaded.contains(.metadataLocks) && locks.metadataLocks.contains { $0.name == "t" && $0.database == database }
+                || runsMariaDB && locks.problem?.contains("METADATA_LOCK_INFO") == true
+        }
         check("mysql admin: …the metadata locks on the table", metadata, locks.problem ?? "")
         locks.pane = .transactions
         let transactions = await waitFor(10) { locks.loaded.contains(.transactions) && locks.transactions.contains { $0.state == "LOCK WAIT" } }
@@ -440,11 +450,15 @@ extension SelfTest {
         edit.value = String(current + 1)
         check("mysql admin: Edit Value… shows SET GLOBAL before it runs", edit.change.statements == ["SET GLOBAL \(name) = \(current + 1)"] && edit.canApply,
               edit.change.statements.joined())
-        edit.mode = .persist
-        check("mysql admin: …or SET PERSIST", edit.change.statements == ["SET PERSIST \(name) = \(current + 1)"], edit.change.statements.joined())
-        edit.mode = .persistOnly
-        check("mysql admin: …or SET PERSIST_ONLY", edit.change.statements == ["SET PERSIST_ONLY \(name) = \(current + 1)"], edit.change.statements.joined())
-        edit.mode = .global
+        if runsMariaDB {
+            check("mysql admin: …and on MariaDB, which saves no settings for the next start, nothing else", edit.modes == [.global])
+        } else {
+            edit.mode = .persist
+            check("mysql admin: …or SET PERSIST", edit.change.statements == ["SET PERSIST \(name) = \(current + 1)"], edit.change.statements.joined())
+            edit.mode = .persistOnly
+            check("mysql admin: …or SET PERSIST_ONLY", edit.change.statements == ["SET PERSIST_ONLY \(name) = \(current + 1)"], edit.change.statements.joined())
+            edit.mode = .global
+        }
         guard context.facts.isFullAdministrator else {
             let applied = await edit.apply()
             check("mysql admin: an account without SYSTEM_VARIABLES_ADMIN is refused with what’s needed, as on Aurora",
@@ -488,6 +502,15 @@ extension SelfTest {
         check("mysql admin: a full administrator’s SET GLOBAL is applied, and Server Variables shows the new value, changed at run time",
               applied && shown && selected()?.source == .dynamic,
               edit.runner.problem ?? "\(selected()?.globalValue ?? "?") from \(selected()?.source?.rawValue ?? "?") · \(variables.notice?.text ?? "")")
+        if runsMariaDB {
+            // MariaDB saves no settings for the next start: SET GLOBAL puts it back.
+            let back = await change(to: original, .global)
+            let backShown = await waitFor(10) { selected()?.globalValue == original }
+            check("mysql admin: …and SET GLOBAL puts it back", back == nil && backShown, back ?? selected()?.globalValue ?? "?")
+            MySQLServerChangeReview.shown?.close()
+            MySQLVariableEditState.shown?.close()
+            return
+        }
 
         let persisted = await change(to: original, .persist)
         let persistShown = await waitFor(10) { selected()?.globalValue == original && selected()?.persistedValue == original }
@@ -528,10 +551,16 @@ extension SelfTest {
             return
         }
         await top.load()
-        check("mysql admin: Top Queries lists the costliest statements", top.unavailableReason == nil && !top.digests.isEmpty, top.problem ?? "")
-        top.order = .count
-        await top.load()
-        check("mysql admin: …in the order asked for", top.digests.map(\.count) == top.digests.map(\.count).sorted(by: >) && !top.digests.isEmpty)
+        if runsMariaDB, context.connection.mySQLServerInfo?.performanceSchema == false {
+            // MariaDB starts with its Performance Schema off, as the 12.3 test server keeps it.
+            check("mysql admin: Top Queries says it needs the Performance Schema, which is off", top.unavailableReason?.contains("Performance Schema") == true,
+                  top.unavailableReason ?? top.problem ?? "")
+        } else {
+            check("mysql admin: Top Queries lists the costliest statements", top.unavailableReason == nil && !top.digests.isEmpty, top.problem ?? "")
+            top.order = .count
+            await top.load()
+            check("mysql admin: …in the order asked for", top.digests.map(\.count) == top.digests.map(\.count).sorted(by: >) && !top.digests.isEmpty)
+        }
         top.reset()
         if let review = MySQLServerChangeReview.shown {
             check("mysql admin: Reset… shows the TRUNCATE first and asks as a bulk change",
@@ -547,7 +576,12 @@ extension SelfTest {
             return
         }
         await logs.load()
-        check("mysql admin: Server Logs reads the error log", !logs.errorEntries.isEmpty && logs.unavailableReason == nil, logs.problem ?? logs.unavailableReason ?? "")
+        if runsMariaDB {
+            check("mysql admin: Server Logs says MariaDB writes its error log only to a file", logs.unavailableReason?.contains("only to a file") == true,
+                  logs.problem ?? logs.unavailableReason ?? "\(logs.errorEntries.count) entries")
+        } else {
+            check("mysql admin: Server Logs reads the error log", !logs.errorEntries.isEmpty && logs.unavailableReason == nil, logs.problem ?? logs.unavailableReason ?? "")
+        }
         logs.log = .slow
         await logs.load()
         if context.facts.slowLogIsReadable {
@@ -573,8 +607,8 @@ extension SelfTest {
         await logs.load()
         let offer = logs.turnOnChange?.statements ?? []
         check("mysql admin: the general log, off, says how to turn it on, and Turn On… would turn it on with SET PERSIST",
-              logs.unavailableReason?.contains("general_log") == true && offer.last?.hasPrefix("SET PERSIST general_log") == true
-                  && offer.contains { $0.hasPrefix("SET PERSIST log_output") } == !context.facts.logOutput.uppercased().contains("TABLE"),
+              logs.unavailableReason?.contains("general_log") == true && offer.last?.hasPrefix("\(mySQLSetPersist) general_log") == true
+                  && offer.contains { $0.hasPrefix("\(mySQLSetPersist) log_output") } == !context.facts.logOutput.uppercased().contains("TABLE"),
               (logs.unavailableReason ?? "readable") + " · " + offer.joined(separator: "; "))
         if MySQLServerAccess.of(context.connection).refusal(.variables) != nil {
             check("mysql admin: …which an account that can’t change global settings isn’t offered, the tab saying why",
@@ -589,8 +623,8 @@ extension SelfTest {
     private static func checkMySQLAdminSlowLogTurnedOn(_ context: MySQLServerAdminTestContext, logs: MySQLServerLogsModel, marker: String) async {
         let offer = logs.turnOnChange?.statements ?? []
         check("mysql admin: the slow query log, off as MySQL installs it, says so and offers Turn On…, shown as SET PERSIST of log_output and slow_query_log",
-              logs.unavailableReason != nil && offer.count == 2 && offer.first?.hasPrefix("SET PERSIST log_output") == true && offer.first?.contains("TABLE") == true
-                  && offer.last?.hasPrefix("SET PERSIST slow_query_log") == true,
+              logs.unavailableReason != nil && offer.count == 2 && offer.first?.hasPrefix("\(mySQLSetPersist) log_output") == true && offer.first?.contains("TABLE") == true
+                  && offer.last?.hasPrefix("\(mySQLSetPersist) slow_query_log") == true,
               (logs.unavailableReason ?? "readable") + " · " + offer.joined(separator: "; "))
         guard context.facts.mayChangeSettings, logs.turnOnRefusal == nil else {
             print("SELFTEST NOTE the slow query log stays off: \(logs.turnOnRefusal ?? "its settings were saved with SET PERSIST before")")
@@ -629,7 +663,7 @@ extension SelfTest {
         guard logs.log == .slow, logs.settings?.slowLogIsOn == true else { return }
         let offer = logs.turnOffChange?.statements ?? []
         check("mysql admin: the slow query log, on, offers Turn Off…, shown as SET PERSIST slow_query_log = OFF",
-              offer == ["SET PERSIST slow_query_log = OFF"], offer.joined(separator: "; "))
+              offer == ["\(mySQLSetPersist) slow_query_log = OFF"], offer.joined(separator: "; "))
         guard context.facts.mayChangeSettings, logs.turnOnRefusal == nil else {
             print("SELFTEST NOTE the slow query log stays on: \(logs.turnOnRefusal ?? "the checks don’t change settings this account can’t, or that were saved before")")
             return
@@ -660,11 +694,14 @@ extension SelfTest {
         await accounts.load()
         // A server set up like Aurora has its master user's role too.
         let auroraRole = accounts.accounts.first { $0.name.user == "rds_superuser_role" }
+        // MariaDB's own account is mariadb.sys.
+        let ownAccount = runsMariaDB ? "mariadb.sys" : "mysql.sys"
         check("mysql admin: Accounts and Roles lists the users and roles", accounts.accounts.contains { $0.name.user == "admin" && !$0.isRole }
-              && auroraRole?.isRole != false && accounts.accounts.contains { $0.name.user == "mysql.sys" }, accounts.problem ?? "")
-        if let reserved = accounts.accounts.first(where: { $0.name.user == "mysql.sys" }) {
+              && auroraRole?.isRole != false && accounts.accounts.contains { $0.name.user == ownAccount }, accounts.problem ?? "")
+        if let reserved = accounts.accounts.first(where: { $0.name.user == ownAccount }) {
             accounts.selection = reserved.id
-            check("mysql admin: MySQL’s own accounts are marked and can’t be changed", reserved.reservation == .mysql && accounts.selectedRefusal != nil)
+            check("mysql admin: MySQL’s own accounts are marked and can’t be changed",
+                  reserved.reservation == (runsMariaDB ? .mariaDB : .mysql) && accounts.selectedRefusal != nil)
         }
         let opened = context.controller.openAccountsNode(RelationalExplorerNode(id: "users/user:admin.%25", kind: "user", title: "admin", symbol: "person",
                                                                                values: ["user": "admin", "host": "%"]), connection: connection)
@@ -840,7 +877,7 @@ extension SelfTest {
     // MARK: Accounts partly made, and the account signed in
 
     private static func halfMadeUser(_ suffix: String) -> MySQLAccountName { MySQLAccountName(user: "puggledb_t_half_\(suffix)") }
-    private static func goneRole(_ suffix: String) -> MySQLAccountName { MySQLAccountName(user: "puggledb_t_gone_\(suffix)") }
+    private static func goneRole(_ suffix: String) -> MySQLAccountName { MySQLAccountName(user: "puggledb_t_gone_\(suffix)", host: mySQLRoleHost) }
     private static func ownAccount(_ suffix: String) -> MySQLAccountName { MySQLAccountName(user: "puggledb_t_own_\(suffix)") }
 
     /// A new user whose role is dropped before the server is asked to grant it: the user is made and listed, its sheet
@@ -848,7 +885,7 @@ extension SelfTest {
     private static func checkMySQLAdminAccountsPartlyMade(_ context: MySQLServerAdminTestContext, suffix: String) async {
         typealias M = MySQLWindowController
         let half = halfMadeUser(suffix), gone = goneRole(suffix)
-        try? await run("CREATE ROLE \(gone.sqlName)", context.session)
+        try? await run("CREATE ROLE \(mySQLSQLName(gone))", context.session)
         context.selectConnection()
         context.send(#selector(M.showSecurity(_:)))
         guard let accounts = context.front(MySQLAccountsModel.self) else {
@@ -862,17 +899,20 @@ extension SelfTest {
         sheet?.draft.name = half
         sheet?.generatePassword()
         sheet?.setRole(gone, true)
-        try? await run("DROP ROLE \(gone.sqlName)", context.session)
+        try? await run("DROP ROLE \(mySQLSQLName(gone))", context.session)
         let whole = await sheet?.apply() ?? true
         let listed = await waitFor(10) { accounts.hasLoaded && !accounts.isLoading && accounts.selected?.name == half }
         check("mysql admin: a user made without a role the server refused to grant is listed, and its sheet becomes Edit…, with only the rest left to apply",
               offered && !whole && listed && sheet?.title == "Edit \(half)" && sheet?.password == ""
-                  && sheet?.change.statements == ["GRANT \(gone.sqlName) TO \(half.sqlName)"],
+                  && sheet?.change.statements == ["GRANT \(mySQLSQLName(gone)) TO \(half.sqlName)"],
               "\(sheet?.title ?? "no sheet") · \(sheet?.change.redactedStatements.joined(separator: "; ") ?? "") · \(sheet?.runner.problem ?? "no problem")")
         sheet?.setRole(gone, false)
-        sheet?.comment = "half made"
+        // MariaDB's accounts have no comments: a limit finishes it there.
+        if runsMariaDB { sheet?.draft.limits.queriesPerHour = 7 } else { sheet?.comment = "half made" }
         let finished = await sheet?.apply() ?? false
-        let finishedListed = await waitFor(10) { accounts.accounts.first { $0.name == half }?.comment == "half made" }
+        let finishedListed = await waitFor(10) {
+            accounts.accounts.first { $0.name == half }.map { runsMariaDB ? $0.limits.queriesPerHour == 7 : $0.comment == "half made" } ?? false
+        }
         check("mysql admin: …and it’s finished from there", finished && finishedListed, sheet?.runner.problem ?? "")
         MySQLAccountSheetState.shown?.close()
         _ = await waitFor(10) { accounts.hasLoaded && !accounts.isLoading }
@@ -1114,17 +1154,22 @@ extension SelfTest {
         let listed = await waitFor(10) { maintenance.columns?.contains("qty") == true }
         maintenance.histogramColumns = ["qty"]
         maintenance.buckets = "16"
+        // MariaDB's histograms are part of its engine-independent statistics, their size set for the one statement.
+        let analyzeQty = "ANALYZE TABLE `\(context.database)`.`t` PERSISTENT FOR COLUMNS (`qty`) INDEXES ()"
+        let collected = "Engine-independent statistics collected"
         check("mysql admin: Analyze makes a column’s histogram, with its buckets, showing the statement first",
-              listed && maintenance.statement == "ANALYZE TABLE `\(context.database)`.`t` UPDATE HISTOGRAM ON `qty` WITH 16 BUCKETS", maintenance.statement)
+              listed && maintenance.statement == (runsMariaDB ? "SET STATEMENT histogram_size = 16 FOR " + analyzeQty
+                                                     : "ANALYZE TABLE `\(context.database)`.`t` UPDATE HISTOGRAM ON `qty` WITH 16 BUCKETS"), maintenance.statement)
         await maintenance.run()
-        let made = maintenance.results?.contains { $0.text.contains("Histogram statistics created") } == true
+        let made = maintenance.results?.contains { $0.text.contains(runsMariaDB ? collected : "Histogram statistics created") } == true
         let madeText = maintenance.problem ?? maintenance.results?.map(\.text).joined(separator: " | ") ?? ""
         maintenance.analyzeKind = .dropHistograms
         let dropStatement = maintenance.statement
         await maintenance.run()
-        let dropped = maintenance.results?.contains { $0.text.contains("Histogram statistics removed") } == true
+        let dropped = maintenance.results?.contains { $0.text.contains(runsMariaDB ? collected : "Histogram statistics removed") } == true
         check("mysql admin: …and the server makes it, then drops it with DROP HISTOGRAM",
-              made && dropped && dropStatement == "ANALYZE TABLE `\(context.database)`.`t` DROP HISTOGRAM ON `qty`",
+              made && dropped && dropStatement == (runsMariaDB ? "SET STATEMENT histogram_size = 0 FOR " + analyzeQty
+                                                       : "ANALYZE TABLE `\(context.database)`.`t` DROP HISTOGRAM ON `qty`"),
               madeText + " / " + (maintenance.problem ?? maintenance.results?.map(\.text).joined(separator: " | ") ?? ""))
         maintenance.analyzeKind = .keys
         maintenance.operation = .check
@@ -1230,8 +1275,11 @@ struct MySQLServerAdminFacts {
     /// Reads the server's setup on its pooled connections.
     static func read(_ session: any MySQLSession) async -> MySQLServerAdminFacts {
         var facts = MySQLServerAdminFacts()
-        let row = (try? await session.query("SELECT @@log_bin, @@log_output, @@slow_query_log, @@general_log, @@GLOBAL.\(harmlessSetting), @@GLOBAL.partial_revokes",
-                                            in: ""))?.rows.first
+        // MariaDB has no partial revokes, and its slow log's switch has a session value as well as the global one.
+        let sql = SelfTest.runsMariaDB
+            ? "SELECT @@log_bin, @@GLOBAL.log_output, @@GLOBAL.slow_query_log, @@GLOBAL.general_log, @@GLOBAL.\(harmlessSetting), 0"
+            : "SELECT @@log_bin, @@log_output, @@slow_query_log, @@general_log, @@GLOBAL.\(harmlessSetting), @@GLOBAL.partial_revokes"
+        let row = (try? await session.query(sql, in: ""))?.rows.first
         func flag(_ index: Int) -> Bool { (row?[index] ?? nil).map { ["1", "ON"].contains($0.uppercased()) } ?? false }
         facts.logBin = flag(0)
         facts.logOutput = (row?[1] ?? nil) ?? "FILE"
@@ -1243,7 +1291,10 @@ struct MySQLServerAdminFacts {
         let persisted = try? await session.query("SELECT VARIABLE_NAME FROM performance_schema.persisted_variables", in: "")
         facts.persistedBefore = Set(persisted?.rows.compactMap { ($0.first ?? nil)?.lowercased() } ?? [])
         let grants = (try? await session.query("SHOW GRANTS", in: ""))?.rows.compactMap { $0.first ?? nil } ?? []
-        facts.isFullAdministrator = grants.contains { $0.contains("SYSTEM_VARIABLES_ADMIN") }
+        // MariaDB has no SYSTEM_VARIABLES_ADMIN: SUPER, which ALL PRIVILEGES holds, changes its global settings.
+        facts.isFullAdministrator = SelfTest.runsMariaDB
+            ? grants.contains { $0.hasPrefix("GRANT ALL PRIVILEGES ON *.*") || $0.contains("SUPER") }
+            : grants.contains { $0.contains("SYSTEM_VARIABLES_ADMIN") }
         return facts
     }
 

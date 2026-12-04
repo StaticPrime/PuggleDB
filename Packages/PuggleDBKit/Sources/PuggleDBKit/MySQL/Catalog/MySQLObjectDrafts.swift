@@ -155,12 +155,14 @@ public struct MySQLRoutineDraft: Hashable, Sendable {
     /// Why MySQL wouldn’t take the routine as drafted, in a sentence; nil when there’s nothing to say before it’s sent.
     public func problem(server: MySQLServerInfo?) -> String? {
         let what = kind == .procedure ? "procedure" : "function"
-        if let problem = MySQLStoredProgramText.nameProblem(name, of: what) ?? MySQLQuoting.commentProblem(comment) { return problem }
+        if let problem = MySQLStoredProgramText.nameProblem(name, of: what, server: server) ?? MySQLQuoting.commentProblem(comment, server: server) {
+            return problem
+        }
         // Names are compared as they are (forms trim what’s typed): a parameter that begins with a space is another than the one
         // without it.
         let names = parameters.map { $0.name ?? "" }
         if names.contains(where: { $0.allSatisfy(\.isWhitespace) }) { return "Enter each parameter’s name." }
-        if names.contains(where: { $0.count > 64 }) { return "MySQL names are at most 64 characters long." }
+        if names.contains(where: { $0.count > 64 }) { return "\(mySQLOrMariaDB(server)) names are at most 64 characters long." }
         if parameters.contains(where: { $0.type.trimmingCharacters(in: .whitespaces).isEmpty }) { return "Enter each parameter’s type." }
         var seen: Set<String> = []
         if let twice = names.first(where: { !seen.insert($0.lowercased()).inserted }) { return "Two parameters are named “\(twice)”." }
@@ -177,7 +179,7 @@ public struct MySQLRoutineDraft: Hashable, Sendable {
         same.dataAccess = dataAccess
         same.securityType = securityType
         guard same == self, old != self else { return nil }
-        if comment != old.comment, let problem = MySQLQuoting.commentProblem(comment) { return MySQLDDLStatements.refusal(problem) }
+        if comment != old.comment, let problem = MySQLQuoting.commentProblem(comment, server: server) { return MySQLDDLStatements.refusal(problem) }
         var words = ["ALTER " + (kind == .procedure ? "PROCEDURE " : "FUNCTION ") + MySQLCatalogText.qualified(database, name)]
         if comment != old.comment {
             words.append("COMMENT " + MySQLCatalogText.scriptLiteral(comment, noBackslashEscapes: MySQLCatalogText.noBackslashEscapes(server)))
@@ -244,7 +246,7 @@ public struct MySQLTriggerDraft: Hashable, Sendable {
     /// Why MySQL wouldn’t take the trigger as drafted, in a sentence; nil when there’s nothing to say before it’s sent.
     public func problem(server: MySQLServerInfo?) -> String? {
         if table.name.isEmpty { return "Choose the table the trigger is on." }
-        if let problem = MySQLStoredProgramText.nameProblem(name, of: "trigger") { return problem }
+        if let problem = MySQLStoredProgramText.nameProblem(name, of: "trigger", server: server) { return problem }
         return MySQLStoredProgramText.bodyProblem(body, after: "CREATE TRIGGER t BEFORE INSERT ON t FOR EACH ROW\n", of: "trigger", returns: false, server: server)
     }
 }
@@ -282,8 +284,11 @@ public struct MySQLEventDraft: Hashable, Sendable {
     }
 
     /// Why MySQL can’t make the event as drafted (its name or its comment), in a sentence; nil when it can.
-    public var problem: String? {
-        MySQLStoredProgramText.nameProblem(name, of: "event") ?? MySQLQuoting.commentProblem(comment)
+    public var problem: String? { problem(server: nil) }
+
+    /// `problem`, naming the server the sentence is about.
+    public func problem(server: MySQLServerInfo?) -> String? {
+        MySQLStoredProgramText.nameProblem(name, of: "event", server: server) ?? MySQLQuoting.commentProblem(comment, server: server)
     }
 
     /// `ALTER EVENT … ENABLE` or `DISABLE`, for turning an event on or off without making it again.
@@ -295,21 +300,21 @@ public struct MySQLEventDraft: Hashable, Sendable {
 extension MySQLDialect {
     /// CREATE VIEW (or CREATE OR REPLACE VIEW) for a draft.
     public func createView(_ draft: MySQLViewDraft) -> [String] {
-        MySQLDDLStatements.naming([draft.view.name] + draft.columns) { [draft.statement] }
+        MySQLDDLStatements.naming([draft.view.name] + draft.columns, server: server) { [draft.statement] }
     }
 
     /// CREATE PROCEDURE or CREATE FUNCTION for a draft (one statement, its body whole).
     public func createRoutine(_ draft: MySQLRoutineDraft) -> [String] {
-        MySQLDDLStatements.naming([draft.name], comments: [draft.comment]) { [draft.statement(server: server)] }
+        MySQLDDLStatements.naming([draft.name], comments: [draft.comment], server: server) { [draft.statement(server: server)] }
     }
 
     /// CREATE TRIGGER for a draft.
     public func createTrigger(_ draft: MySQLTriggerDraft) -> [String] {
-        MySQLDDLStatements.naming(draft.name) { [draft.statement] }
+        MySQLDDLStatements.naming(draft.name, server: server) { [draft.statement] }
     }
 
     /// CREATE EVENT for a draft.
     public func createEvent(_ draft: MySQLEventDraft) -> [String] {
-        MySQLDDLStatements.naming([draft.name], comments: [draft.comment]) { [draft.statement(server: server)] }
+        MySQLDDLStatements.naming([draft.name], comments: [draft.comment], server: server) { [draft.statement(server: server)] }
     }
 }

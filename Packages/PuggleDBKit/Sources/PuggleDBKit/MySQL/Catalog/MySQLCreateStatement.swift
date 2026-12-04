@@ -65,7 +65,7 @@ struct MySQLCreateStatement: Hashable, Sendable {
     /// The words a CREATE statement starts with, up to and including the kind of object: “CREATE ALGORITHM=UNDEFINED
     /// DEFINER=`admin`@`%` SQL SECURITY DEFINER VIEW”, “CREATE DEFINER=`admin`@`%` PROCEDURE”, “CREATE TABLE”. Its end
     /// is where the object’s name begins.
-    static let objectWords = ["TABLE", "VIEW", "PROCEDURE", "FUNCTION", "TRIGGER", "EVENT", "DATABASE", "SCHEMA"]
+    static let objectWords = ["TABLE", "VIEW", "PROCEDURE", "FUNCTION", "TRIGGER", "EVENT", "DATABASE", "SCHEMA", "SEQUENCE"]
 
     /// The range of the object kind’s word in the header, skipping quoted accounts (a DEFINER named “view” never counts).
     static func objectWordRange(in text: String) -> Range<String.Index>? {
@@ -194,7 +194,8 @@ struct MySQLCreateStatement: Hashable, Sendable {
         let kind = text[word].uppercased()
         switch kind {
         case "TABLE", "DATABASE", "SCHEMA", "EVENT": break
-        case "PROCEDURE", "FUNCTION", "TRIGGER": guard server?.isAtLeast(8, 0, 29) ?? true else { return nil }
+        case "PROCEDURE", "FUNCTION", "TRIGGER": guard isMariaDBServer(server) || server?.isAtLeast(8, 0, 29) ?? true else { return nil }
+        case "SEQUENCE" where isMariaDBServer(server): break
         default: return nil
         }
         let rest = String(text.unicodeScalars[word.upperBound...])
@@ -322,6 +323,7 @@ struct MySQLCreateStatement: Hashable, Sendable {
     static func isSecondaryIndex(_ line: String) -> Bool {
         let upper = line.uppercased()
         return upper.hasPrefix("KEY ") || upper.hasPrefix("FULLTEXT KEY ") || upper.hasPrefix("SPATIAL KEY ") || upper.hasPrefix("INDEX ")
+            || upper.hasPrefix("VECTOR KEY ")
     }
 
     /// Whether a table definition line is a foreign key.
@@ -348,6 +350,19 @@ struct MySQLCreateStatement: Hashable, Sendable {
         var conditions: [[UInt8]: String] = [:]
         for line in tableParts?.definitions ?? [] where line.uppercased().hasPrefix("CONSTRAINT ") {
             guard let (name, rest) = Self.leadingName(String(line.unicodeScalars.dropFirst("CONSTRAINT ".count))),
+                  let condition = Self.parenthesized(after: " CHECK ", in: rest) else { continue }
+            conditions[Array(name.utf8)] = condition
+        }
+        return conditions
+    }
+
+    /// The CHECK conditions as `checkConditions` reads them, and on MariaDB also those written on a column
+    /// (`` `qty` int(11) CHECK (`qty` > 0) ``), which MariaDB names after the column.
+    func checkConditions(server: MySQLServerInfo?) -> [[UInt8]: String] {
+        var conditions = checkConditions
+        guard isMariaDBServer(server) else { return conditions }
+        for line in tableParts?.definitions ?? [] {
+            guard let (name, rest) = Self.leadingName(line), conditions[Array(name.utf8)] == nil,
                   let condition = Self.parenthesized(after: " CHECK ", in: rest) else { continue }
             conditions[Array(name.utf8)] = condition
         }

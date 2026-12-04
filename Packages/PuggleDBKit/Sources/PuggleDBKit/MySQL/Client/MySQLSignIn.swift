@@ -137,11 +137,23 @@ enum MySQLAuthenticator {
     /// The most packets a sign-in exchanges before PuggleDB gives up on it.
     static let maximumRounds = 8
 
+    /// What a sign-in ends with: the server’s OK, and when the certificate waits for the password’s proof (a MariaDB
+    /// connection’s, `provesCertificate`), what the server keeps of the password for the plug-in that signed in.
+    struct Outcome: Sendable {
+        var ok: MySQLOK
+        var passwordHash: [UInt8]?
+    }
+
     /// Signs in; returns the server’s OK. Without TLS the server’s RSA key is asked for, or used, only with
     /// `mayFetchPublicKey`. Throws `MySQLServerError` for the server’s refusal, `MySQLAuthError` for one the client makes
     /// (a clear-text password without TLS, or a key it may not fetch), and `MySQLProtocolError`.
+    ///
+    /// A MariaDB connection (`mariaDB`) also answers MariaDB’s own plug-ins (`MariaDBAuthPlugin`), whose nonces are taken
+    /// whole and whose data may come without the 0x01 before it. While its certificate waits for the password’s proof
+    /// (`provesCertificate`), only plug-ins that never send the password itself are answered; another throws
+    /// `MariaDBUnprovenCertificate`.
     static func signIn(_ packets: MySQLDirectPackets, credentials: MySQLCredentials, database: String?, attributes: [(String, String)],
-                       mayFetchPublicKey: Bool) async throws -> MySQLOK {
+                       mayFetchPublicKey: Bool, mariaDB: Bool = false, provesCertificate: Bool = false) async throws -> Outcome {
         let stream = packets.stream
         let greeting = stream.greeting
         let capabilities = stream.capabilities
@@ -151,6 +163,11 @@ enum MySQLAuthenticator {
         // The greeting’s plug-in is only the server’s default: one this connection can’t use waits until the account needs it.
         if plugin == .clearPassword || (plugin == .sha256Password && !mayFetchPublicKey), !isSecure { plugin = .nativePassword }
         var awaitingKey = false
+        // A MariaDB plug-in being answered, parsec’s nonce while its salt is awaited, and what its server keeps of the password.
+        var ownPlugin: MariaDBAuthPlugin?
+        var parsecNonce: [UInt8]?
+        var parsecHash: [UInt8]?
+        if mariaDB, provesCertificate, plugin != .nativePassword { throw MariaDBUnprovenCertificate() }
         let first = try answer(plugin, credentials: credentials, scramble: scramble, isSecure: isSecure, awaitingKey: &awaitingKey)
         let response = MySQLHandshakeResponse.packet(capabilities: capabilities, collation: greeting.handshakeCollation, user: credentials.user,
                                                      authResponse: first, database: database, plugin: plugin.rawValue, attributes: attributes)
@@ -165,7 +182,10 @@ enum MySQLAuthenticator {
             guard let header = packet.header else { throw MySQLProtocolError("a sign-in reply is empty") }
             switch header {
             case 0x00:
-                return try MySQLOK(packet.payload, capabilities: capabilities)
+                let ok = try MySQLOK(packet.payload, capabilities: capabilities)
+                guard mariaDB, provesCertificate else { return Outcome(ok: ok) }
+                return Outcome(ok: ok, passwordHash: MariaDBAuthPlugin.passwordHash(plugin: plugin, own: ownPlugin, parsecHash: parsecHash,
+                                                                                   password: credentials.password))
             case 0xFF:
                 throw try MySQLErrorPacket(packet.payload).serverError
             case 0xFE:
@@ -175,9 +195,29 @@ enum MySQLAuthenticator {
                 var reader = MySQLReader(packet.payload, offset: 1)
                 let name = reader.readNullTerminatedString()
                 var data = reader.readRest()
+                if mariaDB, let own = MariaDBAuthPlugin(rawValue: name) {
+                    // MariaDB’s own plug-ins take their nonce whole: it may end with a zero byte.
+                    ownPlugin = own
+                    switch own {
+                    case .ed25519:
+                        sequence = try await packets.send(try MariaDBAuthPlugin.ed25519Answer(password: credentials.password, nonce: data),
+                                                          sequenceID: sequence)
+                    case .parsec:
+                        parsecNonce = data
+                        // An empty packet asks for the salt.
+                        sequence = try await packets.send([], sequenceID: sequence)
+                    case .gssapi:
+                        throw MySQLAuthError(MariaDBAuthPlugin.gssapiRefusal)
+                    }
+                    continue
+                }
                 if data.last == 0 { data.removeLast() }
                 guard let next = MySQLAuthPlugin(rawValue: name) else {
                     throw MySQLAuthError("The server asked for the sign-in plug-in \(name), which PuggleDB doesn’t know.")
+                }
+                if mariaDB {
+                    if provesCertificate, next != .nativePassword { throw MariaDBUnprovenCertificate() }
+                    ownPlugin = nil
                 }
                 if next == .clearPassword, !isSecure {
                     throw MySQLAuthError(credentials.isIAMToken
@@ -192,6 +232,11 @@ enum MySQLAuthenticator {
                 sequence = try await packets.send(bytes, sequenceID: sequence)
             case 0x01:
                 let data = Array(packet.payload.dropFirst())
+                if mariaDB, let nonce = parsecNonce {
+                    (sequence, parsecHash) = try await answerParsec(data, nonce: nonce, credentials: credentials, packets: packets, sequence: sequence)
+                    parsecNonce = nil
+                    continue
+                }
                 if awaitingKey {
                     awaitingKey = false
                     guard mayFetchPublicKey else { throw publicKeyRefusal }
@@ -219,10 +264,27 @@ enum MySQLAuthenticator {
                     throw MySQLProtocolError("the server sent more sign-in data for \(plugin.rawValue)")
                 }
             default:
+                // MariaDB sends a plug-in’s data as it is, unless its first byte could be read as something else.
+                if mariaDB, let nonce = parsecNonce {
+                    (sequence, parsecHash) = try await answerParsec(packet.payload, nonce: nonce, credentials: credentials, packets: packets,
+                                                                    sequence: sequence)
+                    parsecNonce = nil
+                    continue
+                }
                 throw MySQLProtocolError("a sign-in reply starts with 0x\(String(header, radix: 16))")
             }
         }
         throw MySQLAuthError("The sign-in went back and forth more than \(maximumRounds) times without finishing, so PuggleDB stopped it.")
+    }
+
+    /// parsec’s answer to the server’s salt: sends the client’s nonce and the signature; returns the next sequence ID and what
+    /// the server keeps of the password.
+    private static func answerParsec(_ saltPacket: [UInt8], nonce: [UInt8], credentials: MySQLCredentials, packets: MySQLDirectPackets,
+                                     sequence: UInt8) async throws -> (UInt8, [UInt8]) {
+        let salt = try MariaDBAuthPlugin.ParsecSalt(saltPacket)
+        let exchange = try MariaDBAuthPlugin.parsec(password: credentials.password, serverNonce: nonce, salt: salt,
+                                                     clientNonce: MariaDBAuthPlugin.randomNonce())
+        return (try await packets.send(exchange.answer, sequenceID: sequence), exchange.passwordHash)
     }
 
     /// The client’s refusal to take whichever RSA key answers.

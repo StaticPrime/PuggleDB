@@ -2,15 +2,25 @@ import Foundation
 
 /// The advice PuggleDB gives with the errors people get stuck on, worded for the server: Amazon Aurora’s ways (its
 /// parameter groups, `mysql.rds_kill`) only when the server is Aurora, the instance’s DB parameter group where Amazon RDS
-/// for MySQL lets nobody change global settings (`MySQLAmazonRDS`), MySQL’s own statements on any other server.
+/// for MySQL lets nobody change global settings (`MySQLAmazonRDS`), MySQL’s own statements on any other server. On MariaDB
+/// connections (`isMariaDB`) it names MariaDB and Amazon RDS for MariaDB, and MariaDB’s statements and privileges.
 enum MySQLAdvice {
+    /// “Amazon RDS for MySQL”, or on a MariaDB connection “Amazon RDS for MariaDB”.
+    static func amazonRDS(isMariaDB: Bool) -> String {
+        isMariaDB ? "Amazon RDS for MariaDB" : "Amazon RDS for MySQL"
+    }
+
     // MARK: Local files
 
     /// `LOAD DATA LOCAL INFILE` refused because the server’s `local_infile` is off (1148, 3948): off by default on
     /// MySQL, where an administrator turns it on with SET PERSIST; on Aurora and Amazon RDS, in the instance’s DB parameter
     /// group.
-    static func localFilesOff(isAurora: Bool, isAmazonRDS: Bool = false) -> String {
-        isAurora || isAmazonRDS
+    static func localFilesOff(isAurora: Bool, isAmazonRDS: Bool = false, isMariaDB: Bool = false) -> String {
+        if isMariaDB, !isAurora, !isAmazonRDS {
+            return "The server doesn’t take LOAD DATA LOCAL INFILE: its local_infile setting is off. An administrator can turn it on with "
+                + "SET GLOBAL local_infile = ON, and in the server’s configuration file to keep it on after a restart."
+        }
+        return isAurora || isAmazonRDS
             ? "The server doesn’t take LOAD DATA LOCAL INFILE: its local_infile setting is off. On Amazon \(isAurora ? "Aurora" : "RDS"), turn it on in "
                 + MySQLAmazonRDS.parameterGroup + "."
             : "The server doesn’t take LOAD DATA LOCAL INFILE: its local_infile setting is off, as it is by default. An administrator can turn it on with "
@@ -29,7 +39,7 @@ enum MySQLAdvice {
     /// administrator grants it to the account (as `CURRENT_USER()` names it); on Aurora, where even the master user has no
     /// SUPER, its parameter groups and `mysql.rds_kill`; on Amazon RDS for MySQL, for what no account there can have, its
     /// parameter group, and for CONNECTION_ADMIN `mysql.rds_kill` and `mysql.rds_kill_query` too.
-    static func missingPrivilege(_ message: String, account: String, isAurora: Bool, isAmazonRDS: Bool = false) -> String {
+    static func missingPrivilege(_ message: String, account: String, isAurora: Bool, isAmazonRDS: Bool = false, isMariaDB: Bool = false) -> String {
         if isAurora {
             return "The account lacks the privilege. On Amazon Aurora even the master user has no SUPER: global settings change in its DB cluster or instance parameter group, and sessions end with CALL mysql.rds_kill(id)."
         }
@@ -40,7 +50,7 @@ enum MySQLAdvice {
             if !names.isEmpty, granted.isEmpty {
                 let stopping = names.contains("CONNECTION_ADMIN")
                     ? "another account’s connections and statements stop with CALL mysql.rds_kill(id) and CALL mysql.rds_kill_query(id), and " : ""
-                return "The account lacks \(names.joined(separator: " or ")), which no account on Amazon RDS for MySQL has or can be granted: \(stopping)"
+                return "The account lacks \(names.joined(separator: " or ")), which no account on \(amazonRDS(isMariaDB: isMariaDB)) has or can be granted: \(stopping)"
                     + "global settings change in " + MySQLAmazonRDS.parameterGroup + "."
             }
             names = granted
@@ -72,16 +82,18 @@ enum MySQLAdvice {
 
     /// Stopping another account’s connection or statement refused (1095, “You are not owner of thread”): on Amazon RDS for
     /// MySQL, where not even the master user has CONNECTION_ADMIN, with its procedures.
-    static func notOwner(account: String, isAurora: Bool, isAmazonRDS: Bool = false) -> String {
+    static func notOwner(account: String, isAurora: Bool, isAmazonRDS: Bool = false, isMariaDB: Bool = false) -> String {
         if isAurora {
             return "Stopping another account’s connection or statement needs CONNECTION_ADMIN. On Amazon Aurora, the master user stops them with CALL mysql.rds_kill(id) and CALL mysql.rds_kill_query(id)."
         }
+        // MariaDB writes the privilege with a space.
+        let privilege = isMariaDB ? "CONNECTION ADMIN" : "CONNECTION_ADMIN"
         if isAmazonRDS {
-            return "Stopping another account’s connection or statement needs CONNECTION_ADMIN, which not even the master user of Amazon RDS for MySQL has: "
+            return "Stopping another account’s connection or statement needs \(privilege), which not even the master user of \(amazonRDS(isMariaDB: isMariaDB)) has: "
                 + "stop them with CALL mysql.rds_kill(id) and CALL mysql.rds_kill_query(id)."
         }
-        return "Stopping another account’s connection or statement needs CONNECTION_ADMIN (or SUPER), which this account doesn’t have. "
-            + "An administrator can grant it\(grant("CONNECTION_ADMIN", to: account))."
+        return "Stopping another account’s connection or statement needs \(privilege) (or SUPER), which this account doesn’t have. "
+            + "An administrator can grant it\(grant(privilege, to: account))."
     }
 
     // MARK: The binary log
@@ -89,10 +101,10 @@ enum MySQLAdvice {
     /// A stored function or trigger refused while the binary log is on, for an account without the privilege the
     /// server names (1419, “You do not have the SUPER privilege and binary logging is enabled”): granting it, or
     /// trusting function creators, which also lifts the rule that functions say how they use data.
-    static func binaryLogCreator(_ message: String, isAurora: Bool, isAmazonRDS: Bool = false) -> String {
+    static func binaryLogCreator(_ message: String, isAurora: Bool, isAmazonRDS: Bool = false, isMariaDB: Bool = false) -> String {
         let privilege = privileges(in: message).first ?? "SUPER"
         if isAmazonRDS, !isAurora {
-            return "The binary log is on, so making or changing a stored function or trigger needs \(privilege), which no account on Amazon RDS for MySQL has. "
+            return "The binary log is on, so making or changing a stored function or trigger needs \(privilege), which no account on \(amazonRDS(isMariaDB: isMariaDB)) has. "
                 + "Turn on log_bin_trust_function_creators in \(MySQLAmazonRDS.parameterGroup) to let accounts make them."
         }
         if isAurora {
@@ -101,17 +113,17 @@ enum MySQLAdvice {
         }
         return "The binary log is on, so making or changing a stored function or trigger needs \(privilege), which this account doesn’t have. "
             + "An administrator can grant it (a function must then also be declared DETERMINISTIC, NO SQL or READS SQL DATA), or trust every account that "
-            + "makes them with SET PERSIST log_bin_trust_function_creators = ON."
+            + "makes them with SET \(isMariaDB ? "GLOBAL" : "PERSIST") log_bin_trust_function_creators = ON."
     }
 
     /// A stored function refused while the binary log is on because it doesn’t say how it uses data (1418).
-    static func unsafeFunction(isAurora: Bool, isAmazonRDS: Bool = false) -> String {
+    static func unsafeFunction(isAurora: Bool, isAmazonRDS: Bool = false, isMariaDB: Bool = false) -> String {
         let rule = "With the binary log on, a stored function must say how it uses data: declare it DETERMINISTIC, NO SQL or READS SQL DATA. "
         if isAurora {
             return rule + "Or turn on log_bin_trust_function_creators in \(MySQLVariables.parameterGroup(for: "log_bin_trust_function_creators").displayName)."
         }
         return rule + (isAmazonRDS ? "Or turn on log_bin_trust_function_creators in \(MySQLAmazonRDS.parameterGroup)."
-            : "Or an administrator can lift the rule with SET PERSIST log_bin_trust_function_creators = ON.")
+            : "Or an administrator can lift the rule with SET \(isMariaDB ? "GLOBAL" : "PERSIST") log_bin_trust_function_creators = ON.")
     }
 
     // MARK: Sign-in plug-ins
@@ -155,9 +167,9 @@ enum MySQLAdvice {
     // MARK: Sizes
 
     /// How to let the server take bigger statements (`max_allowed_packet`).
-    static func raisePacketLimit(isAurora: Bool, isAmazonRDS: Bool = false) -> String {
+    static func raisePacketLimit(isAurora: Bool, isAmazonRDS: Bool = false, isMariaDB: Bool = false) -> String {
         if isAurora { return "Raise max_allowed_packet in \(MySQLVariables.parameterGroup(for: "max_allowed_packet").displayName)." }
         return isAmazonRDS ? "Raise max_allowed_packet in \(MySQLAmazonRDS.parameterGroup)."
-            : "An administrator can raise max_allowed_packet with SET PERSIST max_allowed_packet = 1073741824 (1 GB, the most it takes)."
+            : "An administrator can raise max_allowed_packet with SET \(isMariaDB ? "GLOBAL" : "PERSIST") max_allowed_packet = 1073741824 (1 GB, the most it takes)."
     }
 }

@@ -10,21 +10,27 @@ import PuggleDBKit
 ///
 /// MySQL keeps no plans by number, suggests no missing indexes and can't show a running query's plan, so those parts of
 /// the shared views stay empty (and Include Actual Plan and Live Query Statistics are hidden in MySQL windows).
+///
+/// On MariaDB (`server`) the Kit reads MariaDB's own plans: `EXPLAIN FORMAT=JSON`, and for actual plans `ANALYZE
+/// FORMAT=JSON`, whose result's one column is named ANALYZE; its steps are described in MariaDB's words.
 nonisolated extension MySQLDialect: RelationalPlanSupport {
     // MARK: Files and documents
 
     var planFileExtension: String { MySQLExplain.fileExtension }
 
-    var planFileKind: String { "MySQL plan" }
+    var planFileKind: String { isMariaDB ? "MariaDB plan" : "MySQL plan" }
+
+    /// Whether the dialect's server is MariaDB.
+    private var isMariaDB: Bool { server?.isMariaDB == true }
 
     var planSourceName: String { "JSON" }
 
     func plan(fromFile data: Data) throws -> RelationalPlan {
-        try MySQLExplain.plan(fromFile: data)
+        try MySQLExplain.plan(fromFile: data, server: isMariaDB ? server : nil)
     }
 
     func plan(fromText text: String) throws -> RelationalPlan {
-        try MySQLExplain.plan(fromText: text)
+        try MySQLExplain.plan(fromText: text, server: isMariaDB ? server : nil)
     }
 
     func isPlanText(_ text: String) -> Bool {
@@ -41,13 +47,15 @@ nonisolated extension MySQLDialect: RelationalPlanSupport {
 
     // MARK: Runs
 
-    /// A console's own `EXPLAIN` (one column named EXPLAIN, or the traditional table's columns) opens as a plan.
+    /// A console's own `EXPLAIN` (one column named EXPLAIN, or the traditional table's columns) opens as a plan; on
+    /// MariaDB so does its `ANALYZE FORMAT=JSON`, whose one column is named ANALYZE.
     func isPlanColumns(_ columns: [RelationalColumn]) -> Bool {
-        MySQLExplain.isPlanColumns(columns)
+        if isMariaDB, columns.count == 1, columns[0].name.caseInsensitiveCompare("ANALYZE") == .orderedSame { return true }
+        return MySQLExplain.isPlanColumns(columns)
     }
 
     func plan(fromResults results: [RelationalResult], isActual: Bool) throws -> RelationalPlan {
-        try MySQLExplain.plan(fromResults: results, isActual: isActual)
+        try MySQLExplain.plan(fromResults: results, isActual: isActual, server: isMariaDB ? server : nil)
     }
 
     /// MySQL has no setting that sends a plan with each run.
@@ -72,7 +80,7 @@ nonisolated extension MySQLDialect: RelationalPlanSupport {
     // MARK: Steps
 
     func operatorDescription(of node: RelationalPlanNode) -> String? {
-        MySQLExplain.description(ofSymbol: node.symbol)
+        MySQLExplain.description(ofSymbol: node.symbol, server: isMariaDB ? server : nil)
     }
 
     func iconName(of node: RelationalPlanNode) -> String? {
@@ -116,7 +124,7 @@ nonisolated extension MySQLDialect: RelationalPlanSupport {
     func storedPlans(of query: Int, in database: String, session: any RelationalSession) async throws -> [RelationalStoredPlan] { [] }
 
     func storedPlan(_ id: Int, in database: String, session: any RelationalSession) async throws -> RelationalPlan {
-        throw MySQLPlanError("MySQL doesn’t keep plans by number. Explain the statement in a console instead.")
+        throw MySQLPlanError("\(isMariaDB ? "MariaDB" : "MySQL") doesn’t keep plans by number. Explain the statement in a console instead.")
     }
 
     // MARK: Live statistics

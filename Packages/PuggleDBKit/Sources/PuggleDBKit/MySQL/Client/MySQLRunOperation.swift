@@ -77,7 +77,8 @@ struct MySQLResponseTracker: Sendable {
                 phase = .finished
                 return .error(try MySQLErrorPacket(packet.payload))
             }
-            let column = readsColumns ? try MySQLColumnDefinition(packet: packet.payload) : nil
+            let column = readsColumns
+                ? try MySQLColumnDefinition(packet: packet.payload, extendedMetadata: capabilities.contains(.mariaDBExtendedMetadata)) : nil
             if remaining > 1 {
                 phase = .columns(remaining: remaining - 1)
                 return .column(column, isLast: false)
@@ -364,7 +365,8 @@ final class MySQLRunOperation: @unchecked Sendable {
         if parameterCount > 0, !deprecateEOF { _ = try await connection.nextPacket() }
         var runsPrepared = way == .prepared
         for _ in 0..<columnCount {
-            let column = try MySQLColumnDefinition(packet: try await connection.nextPacket().payload)
+            let column = try MySQLColumnDefinition(packet: try await connection.nextPacket().payload,
+                                                   extendedMetadata: connection.capabilities.contains(.mariaDBExtendedMetadata))
             if MySQLExactNumbers.isRounded(column) { runsPrepared = true }
         }
         if columnCount > 0, !deprecateEOF { _ = try await connection.nextPacket() }
@@ -540,7 +542,7 @@ final class MySQLRunOperation: @unchecked Sendable {
             }
             sawError = true
             report(Self.explained(error, allowsLocalFiles: connection.allowsLocalFiles, account: connection.account(), isAurora: connection.serverIsAurora(),
-                                  isAmazonRDS: connection.serverIsAmazonRDS()))
+                                  isAmazonRDS: connection.serverIsAmazonRDS(), isMariaDB: connection.isMariaDB))
         case .localFile(let name):
             flushRows()
             try await sendLocalFile(name, after: packet.sequenceID, stopping: stopping)
@@ -582,7 +584,7 @@ final class MySQLRunOperation: @unchecked Sendable {
             RelationalColumn(name: column.name, type: MySQLValueCodec.columnType(for: column), origin: Self.origin(of: column))
         }))
         if roundsFloats, columns.contains(where: MySQLExactNumbers.isRounded) {
-            report(RelationalMessage(severity: .warning, message: MySQLExactNumbers.roundedSentence))
+            report(RelationalMessage(severity: .warning, message: connection.isMariaDB ? MySQLExactNumbers.roundedSentence(isMariaDB: true) : MySQLExactNumbers.roundedSentence))
         }
     }
 
@@ -602,19 +604,21 @@ final class MySQLRunOperation: @unchecked Sendable {
 
     /// The server’s error with advice where MySQL’s own message leaves the person stuck, worded for the server: Amazon
     /// Aurora’s ways only when it’s Aurora, and Amazon RDS for MySQL’s when it’s that (`MySQLAdvice`).
-    static func explained(_ error: MySQLErrorPacket, allowsLocalFiles: Bool, account: String = "", isAurora: Bool, isAmazonRDS: Bool = false) -> RelationalMessage {
+    static func explained(_ error: MySQLErrorPacket, allowsLocalFiles: Bool, account: String = "", isAurora: Bool, isAmazonRDS: Bool = false,
+                          isMariaDB: Bool = false) -> RelationalMessage {
         var message = error.relationalMessage
         switch error.code {
         case 1148, 3948:
-            message.hint = allowsLocalFiles ? MySQLAdvice.localFilesOff(isAurora: isAurora, isAmazonRDS: isAmazonRDS) : MySQLAdvice.localFilesNotAllowed
+            message.hint = allowsLocalFiles ? MySQLAdvice.localFilesOff(isAurora: isAurora, isAmazonRDS: isAmazonRDS, isMariaDB: isMariaDB)
+                : MySQLAdvice.localFilesNotAllowed
         case 1227:
-            message.hint = MySQLAdvice.missingPrivilege(error.message, account: account, isAurora: isAurora, isAmazonRDS: isAmazonRDS)
+            message.hint = MySQLAdvice.missingPrivilege(error.message, account: account, isAurora: isAurora, isAmazonRDS: isAmazonRDS, isMariaDB: isMariaDB)
         case 1095:
-            message.hint = MySQLAdvice.notOwner(account: account, isAurora: isAurora, isAmazonRDS: isAmazonRDS)
+            message.hint = MySQLAdvice.notOwner(account: account, isAurora: isAurora, isAmazonRDS: isAmazonRDS, isMariaDB: isMariaDB)
         case 1418:
-            message.hint = MySQLAdvice.unsafeFunction(isAurora: isAurora, isAmazonRDS: isAmazonRDS)
+            message.hint = MySQLAdvice.unsafeFunction(isAurora: isAurora, isAmazonRDS: isAmazonRDS, isMariaDB: isMariaDB)
         case 1419:
-            message.hint = MySQLAdvice.binaryLogCreator(error.message, isAurora: isAurora, isAmazonRDS: isAmazonRDS)
+            message.hint = MySQLAdvice.binaryLogCreator(error.message, isAurora: isAurora, isAmazonRDS: isAmazonRDS, isMariaDB: isMariaDB)
         case 1524:
             message.hint = MySQLAdvice.pluginNotLoaded(error.message)
         case 1820:

@@ -164,10 +164,12 @@ public enum MySQLTopQueries {
                 + "AND DIGEST_TEXT NOT LIKE 'SELECT @@%'))")
         }
         let cpu = server.isAtLeast(8, 0, 28) ? "SUM_CPU_TIME / 1e12" : "NULL"
+        // MariaDB’s digest table has no sample statement or percentiles.
+        let mariaDB = server.isMariaDB
         return """
-            SELECT SCHEMA_NAME AS db, DIGEST AS digest, DIGEST_TEXT AS digest_text, QUERY_SAMPLE_TEXT AS sample_text, COUNT_STAR AS count,
+            SELECT SCHEMA_NAME AS db, DIGEST AS digest, DIGEST_TEXT AS digest_text, \(mariaDB ? "NULL" : "QUERY_SAMPLE_TEXT") AS sample_text, COUNT_STAR AS count,
             SUM_TIMER_WAIT / 1e12 AS total_seconds, AVG_TIMER_WAIT / 1e12 AS average_seconds, MIN_TIMER_WAIT / 1e12 AS minimum_seconds,
-            MAX_TIMER_WAIT / 1e12 AS maximum_seconds, QUANTILE_95 / 1e12 AS p95_seconds, QUANTILE_99 / 1e12 AS p99_seconds,
+            MAX_TIMER_WAIT / 1e12 AS maximum_seconds, \(mariaDB ? "NULL" : "QUANTILE_95 / 1e12") AS p95_seconds, \(mariaDB ? "NULL" : "QUANTILE_99 / 1e12") AS p99_seconds,
             SUM_LOCK_TIME / 1e12 AS lock_seconds, \(cpu) AS cpu_seconds, SUM_ERRORS AS errors, SUM_WARNINGS AS warnings,
             SUM_ROWS_AFFECTED AS rows_affected, SUM_ROWS_SENT AS rows_sent, SUM_ROWS_EXAMINED AS rows_examined,
             SUM_CREATED_TMP_TABLES AS tmp_tables, SUM_CREATED_TMP_DISK_TABLES AS tmp_disk_tables, SUM_SELECT_FULL_JOIN AS full_joins,

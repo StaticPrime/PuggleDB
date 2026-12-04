@@ -95,17 +95,21 @@ nonisolated extension MySQLDialect: RelationalConsoleSupport {
     // MARK: Session options
 
     func applySessionOptions(_ options: [RelationalSessionOption], on connection: any RelationalConnection) async throws {
-        let session = MySQLConsoleOptions.sessionOptions(from: options)
+        var session = MySQLConsoleOptions.sessionOptions(from: options)
+        // MariaDB has no max_execution_time: its time limit is max_statement_time, in seconds, set after the rest.
+        let mariaDBTimeLimit = server?.isMariaDB == true ? session.maxExecutionTimeMs : nil
+        if server?.isMariaDB == true { session.maxExecutionTimeMs = nil }
         if let connection = connection as? any MySQLConnection {
             try await connection.apply(session)
             await connection.setFetchesWarnings(MySQLConsoleOptions.fetchesWarnings(in: options))
         } else {
             for statement in session.setStatements { _ = try await connection.execute(statement) }
         }
+        if let mariaDBTimeLimit { _ = try await connection.execute(MySQLConsoleOptions.mariaDBTimeLimit(mariaDBTimeLimit)) }
     }
 
     func sessionOptionsInEffect(on connection: any RelationalConnection) async throws -> [String: RelationalSessionOption.Value] {
-        let result = try await connection.query(MySQLConsoleOptions.inEffectSQL)
+        let result = try await connection.query(MySQLConsoleOptions.inEffectSQL(server: server))
         var found = result.rows.first.map { MySQLConsoleOptions.inEffect(columns: result.columns.map(\.name), row: $0) } ?? [:]
         if let connection = connection as? any MySQLConnection {
             found[MySQLConsoleOptions.warnings] = .flag(await connection.fetchesWarnings)
@@ -337,6 +341,24 @@ nonisolated enum MySQLConsoleOptions {
         @@SESSION.max_execution_time AS max_execution_time, @@SESSION.foreign_key_checks AS foreign_key_checks, \
         @@SESSION.unique_checks AS unique_checks, @@SESSION.sql_mode AS sql_mode, @@SESSION.time_zone AS time_zone
         """
+
+    /// `inEffectSQL`, or on MariaDB its own names: `tx_isolation` before 11.1, and `max_statement_time` (seconds) read
+    /// as milliseconds.
+    static func inEffectSQL(server: MySQLServerInfo?) -> String {
+        guard let server, server.isMariaDB else { return inEffectSQL }
+        return """
+            SELECT @@SESSION.\(server.isAtLeast(11, 1) ? "transaction_isolation" : "tx_isolation") AS transaction_isolation, \
+            @@SESSION.sql_safe_updates AS sql_safe_updates, CAST(ROUND(@@SESSION.max_statement_time * 1000) AS SIGNED) AS max_execution_time, \
+            @@SESSION.foreign_key_checks AS foreign_key_checks, @@SESSION.unique_checks AS unique_checks, @@SESSION.sql_mode AS sql_mode, \
+            @@SESSION.time_zone AS time_zone
+            """
+    }
+
+    /// MariaDB's time limit for a session's statements, every kind of statement (0 for no limit).
+    static func mariaDBTimeLimit(_ milliseconds: Int) -> String {
+        let limit = max(milliseconds, 0)
+        return "SET max_statement_time = \(limit / 1000).\(String(format: "%03d", limit % 1000))"
+    }
 
     /// The settings as the console keeps them.
     static func options(from session: MySQLSessionOptions, fetchesWarnings: Bool) -> [RelationalSessionOption] {

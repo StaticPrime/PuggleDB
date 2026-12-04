@@ -151,6 +151,11 @@ public struct MySQLColumnDefinition: Hashable, Sendable {
     public var flags: MySQLColumnFlags
     /// The digits after the point (decimals, fractional seconds); 31 when they aren’t fixed (0x1f).
     public var decimals: UInt8
+    /// MariaDB’s extended type name for the column, when its connection asked for extended metadata: "uuid", "inet4",
+    /// "inet6", "vector", or a geometry’s ("point", "polygon"…); nil from MySQL, and for types without one.
+    public var mariaDBTypeName: String?
+    /// MariaDB’s extended format for the column: "json" for JSON (a LONGTEXT with a JSON check); nil otherwise.
+    public var mariaDBFormat: String?
 
     public init(catalog: String = "def", schema: String = "", table: String = "", orgTable: String = "", name: String, orgName: String = "",
                 characterSetID: UInt16 = MySQLCharacterSet.utf8mb4GeneralID, columnLength: UInt32 = 0, type: MySQLFieldType,

@@ -282,11 +282,11 @@ enum MySQLStoredProgramText {
     // MARK: Problems
 
     /// Why a name can’t be a procedure’s, function’s or trigger’s, in a sentence; nil when it can.
-    static func nameProblem(_ name: String, of what: String) -> String? {
+    static func nameProblem(_ name: String, of what: String, server: MySQLServerInfo? = nil) -> String? {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty { return "Enter the \(what)’s name." }
-        if let problem = MySQLQuoting.nameProblem(name) { return problem }
-        return trimmed.count > 64 ? "MySQL names are at most 64 characters long." : nil
+        if let problem = MySQLQuoting.nameProblem(name, server: server) { return problem }
+        return trimmed.count > 64 ? "\(mySQLOrMariaDB(server)) names are at most 64 characters long." : nil
     }
 
     /// Why a body can’t be the one a statement that begins with `header` runs, in a sentence: nothing there, several
@@ -300,7 +300,7 @@ enum MySQLStoredProgramText {
         if !split.problems.isEmpty || split.source.tokens.contains(where: { $0.kind == .directive }) || hasDelimiterLine(list) {
             return "Leave out DELIMITER lines and other client commands: the whole body is sent as one statement."
         }
-        if split.statements.count > 1 { return "MySQL takes one statement here: put several between BEGIN and END." }
+        if split.statements.count > 1 { return "\(mySQLOrMariaDB(server)) takes one statement here: put several between BEGIN and END." }
         if returns, !(0..<list.count).contains(where: { list.isWord($0, "return") }) { return "A function ends with RETURN and the value it gives back." }
         return nil
     }

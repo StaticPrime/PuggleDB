@@ -116,6 +116,24 @@ struct MySQLQueryCodeInput {
     var hasInitStatements: Bool
     var usesSSH: Bool
     var usesClientCertificate: Bool
+    /// The connection is MariaDB’s: programs name MariaDB, read MARIADB_PASSWORD, and Java’s uses MariaDB Connector/J.
+    var isMariaDB = false
+
+    /// MariaDB Connector/J’s `sslMode` for a TLS mode: it has no preferred mode, so Preferred, like Required, uses TLS
+    /// without checking the certificate (`trust`).
+    static func mariaDBSSLMode(_ mode: MySQLTLSMode) -> String {
+        switch mode {
+        case .disabled: "disable"
+        case .preferred, .required: "trust"
+        case .verifyCA: "verify-ca"
+        case .verifyIdentity: "verify-full"
+        }
+    }
+
+    /// The server’s name, as programs’ comments give it.
+    var serverName: String { isMariaDB ? "MariaDB" : "MySQL" }
+    /// The environment variable the program reads the password from.
+    var passwordVariable: String { isMariaDB ? "MARIADB_PASSWORD" : MySQLQueryCode.passwordVariable }
 
     /// The input for a statement and its parameters on a profile, in `database` (the profile’s when empty).
     init(sql: String, parameters: [RelationalParameter], profile: MySQLProfile, database: String) {
@@ -140,6 +158,7 @@ struct MySQLQueryCodeInput {
         port = profile.effectivePort
         self.database = database.isEmpty ? profile.database : database
         tlsMode = profile.tlsMode
+        isMariaDB = profile.kind == .mariaDB
         connectionTLSMode = profile.tlsMode
         if case .awsIAM = authentication, tlsMode == .disabled || tlsMode == .preferred {
             // The token goes in clear, so, as PuggleDB sends it, it goes only over TLS: a library given Preferred goes on
@@ -193,7 +212,7 @@ struct MySQLQueryCodeInput {
     }
 
     /// The statement returns rows (SELECT, SHOW, a CALL…), so the program reads them rather than a count.
-    var returnsRows: Bool { MySQLQueryCodeSQL.returnsRows(sql) }
+    var returnsRows: Bool { isMariaDB ? MySQLQueryCodeSQL.returnsRowsOnMariaDB(sql) : MySQLQueryCodeSQL.returnsRows(sql) }
 
     /// The SQL with each `?` placeholder replaced by `marker(position)` (from 0), and, with `escapingPercent`, every
     /// `%` doubled, as libraries that format the statement with `%` need.

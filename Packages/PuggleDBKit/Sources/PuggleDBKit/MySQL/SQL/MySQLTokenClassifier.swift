@@ -137,15 +137,17 @@ struct MySQLTokenClassifier {
         if afterDot {
             return calls ? .function : .identifier
         }
-        if MySQLVocabulary.typeNames.contains(word), isTypePosition(position) { return .type }
-        if calls, MySQLVocabulary.functionsByName[word] != nil, !startsStatementInBody(position),
+        let isMariaDB = list.split.source.mode.isMariaDB
+        if MySQLVocabulary.typeNames.contains(word) || isMariaDB && MariaDBVocabulary.typeNames.contains(word), isTypePosition(position) { return .type }
+        if calls, MySQLVocabulary.functionsByName[word] != nil || isMariaDB && MariaDBVocabulary.functionsByName[word] != nil, !startsStatementInBody(position),
            !["into", "table", "references", "view", "procedure", "function", "trigger", "event", "index", "key", "exists"].contains(list.word(position - 1) ?? "") {
             return .function
         }
         if list.isMark(position + 1, "."), list.touches(position, position + 1) { return .identifier }
         if isDeclared(position) { return .variable }
         if MySQLVocabulary.reservedKeywords.contains(word) { return .keyword }
-        guard MySQLVocabulary.keywords.contains(word) || MySQLVocabulary.typeNames.contains(word) else { return .identifier }
+        guard MySQLVocabulary.keywords.contains(word) || MySQLVocabulary.typeNames.contains(word)
+                || isMariaDB && (MariaDBVocabulary.keywords.contains(word) || MariaDBVocabulary.typeNames.contains(word)) else { return .identifier }
         return isName(at: position) ? .identifier : .keyword
     }
 

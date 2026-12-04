@@ -27,12 +27,16 @@ struct MySQLTLSPlan: Sendable {
     /// The newest TLS version offered; nil for the newest the Mac has. Tests use it to try TLS 1.2 against servers that
     /// also offer 1.3.
     var maximumVersion: tls_protocol_version_t?
+    /// A MariaDB connection that checks the certificate against the Mac’s authorities: a self-signed certificate they
+    /// refuse waits for the password’s proof after signing in (`MariaDBCertificateProof`).
+    var provesWithPassword = false
 
     /// Throws `DatabaseError.configuration` for an unreadable CA or client certificate.
     init(profile: MySQLProfile, secrets: ConnectionSecrets, maximumVersion: tls_protocol_version_t? = nil) throws(DatabaseError) {
         mode = profile.tlsMode
         authorities = profile.certificateAuthorities
         self.maximumVersion = maximumVersion
+        provesWithPassword = profile.kind == .mariaDB && profile.tlsMode.verifiesCertificate && profile.certificateAuthorities == .system
         guard mode != .disabled else {
             options = nil
             return
@@ -64,8 +68,11 @@ struct MySQLTLSPlan: Sendable {
     /// sent with SNI unless it’s an IP address, the client certificate when there is one, no resumed sessions, and the
     /// mode’s certificate checks, whose refusal goes to `trustFailure` as a sentence; `checked` is set once they’ve passed.
     /// Nil for Disabled.
-    func networkOptions(host: String, queue: DispatchQueue, trustFailure: TrustFailure, checked: LockedValue<Bool> = LockedValue(false))
-        -> NWProtocolTLS.Options? {
+    ///
+    /// With `pending` (a MariaDB connection, `provesWithPassword`), a self-signed certificate the check refuses is let
+    /// through and kept there with the refusal, for the password to prove.
+    func networkOptions(host: String, queue: DispatchQueue, trustFailure: TrustFailure, checked: LockedValue<Bool> = LockedValue(false),
+                        pending: LockedValue<MariaDBPendingCertificate?>? = nil) -> NWProtocolTLS.Options? {
         guard let options else { return nil }
         let tls = NWProtocolTLS.Options()
         let security = tls.securityProtocolOptions
@@ -85,7 +92,8 @@ struct MySQLTLSPlan: Sendable {
             sec_protocol_options_set_verify_block(security, { _, _, complete in complete(true) }, queue)
             return tls
         }
-        let check = MySQLCertificateCheck(host: host, verifiesName: mode.verifiesHostName, anchors: options.trustedCertificates)
+        let check = MySQLCertificateCheck(host: host, verifiesName: mode.verifiesHostName, anchors: options.trustedCertificates,
+                                          pending: provesWithPassword ? pending : nil)
         sec_protocol_options_set_verify_block(security, { _, trustReference, complete in
             check.evaluate(sec_trust_copy_ref(trustReference).takeRetainedValue(), queue: queue, failure: trustFailure) { passed in
                 if passed { checked.set(true) }
@@ -160,6 +168,9 @@ struct MySQLCertificateCheck: Sendable {
     let verifiesName: Bool
     /// The only authorities trusted, or nil for the Mac’s.
     let anchors: CertificateList?
+    /// Where a MariaDB connection keeps a self-signed certificate the check refused, for the password to prove; nil
+    /// elsewhere.
+    var pending: LockedValue<MariaDBPendingCertificate?>?
 
     /// Evaluates the server’s chain and, for Verify Identity, its names, then calls `complete` with whether to go on.
     /// A refusal’s sentence is recorded in `failure` first.
@@ -172,9 +183,16 @@ struct MySQLCertificateCheck: Sendable {
         let host = host
         let verifiesName = verifiesName
         let hasCustomCA = anchors != nil
+        let pending = pending
         let status = SecTrustEvaluateAsyncWithError(trust, queue) { trust, trusted, error in
             guard trusted else {
-                failure.record(TrustFailure.message(for: error, host: host, hasCustomCA: hasCustomCA, wording: .mySQL))
+                let refusal = TrustFailure.message(for: error, host: host, hasCustomCA: hasCustomCA, wording: .mySQL)
+                if let pending, let certificate = MariaDBCertificateProof.selfSigned(trust) {
+                    pending.set(MariaDBPendingCertificate(certificate: certificate, refusal: refusal))
+                    complete(true)
+                    return
+                }
+                failure.record(refusal)
                 complete(false)
                 return
             }

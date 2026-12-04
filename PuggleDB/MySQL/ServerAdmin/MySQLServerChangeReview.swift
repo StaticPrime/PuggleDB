@@ -133,7 +133,7 @@ struct MySQLServerScriptPreview: View {
             .background(RoundedRectangle(cornerRadius: 6).fill(Theme.bar))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.divider))
             if change.statements.count > 1 {
-                Text("Each statement runs on its own, in order: MySQL can’t roll these back together, so if one fails, the ones before it stay applied.")
+                Text("Each statement runs on its own, in order: \(connection.mySQLServerName) can’t roll these back together, so if one fails, the ones before it stay applied.")
                     .font(.db(11)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(change.notes, id: \.self) { note in

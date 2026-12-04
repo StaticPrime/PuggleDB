@@ -42,6 +42,8 @@ enum MySQLSpatial {
     /// The server’s geographic systems beyond MySQL’s own list, each latitude first when its first axis points north or
     /// south; MySQL’s own alone when the server doesn’t say.
     static func systems(on connection: MySQLClientConnection, timeout: Duration?) async -> MySQLSpatialSystems {
+        // MariaDB has no such table: it keeps every point as written, x first, whatever its SRID.
+        if connection.greeting.isMariaDB { return .mariaDB }
         let options = RelationalExecuteOptions(timeout: timeout)
         guard let result = try? await connection.runInternal(systemsSQL, options: options).last(where: \.hasResultSet) else { return .builtIn }
         var found: [UInt32: Bool] = [:]
@@ -297,7 +299,7 @@ enum MySQLSpatial {
             case "":
                 throw problem("it doesn’t start with a geometry’s name, like POINT or POLYGON")
             default:
-                throw problem("\(word) isn’t one of MySQL’s geometries (POINT, LINESTRING, POLYGON, their MULTI forms, GEOMETRYCOLLECTION)")
+                throw problem("\(word) isn’t one of \(serverName)’s geometries (POINT, LINESTRING, POLYGON, their MULTI forms, GEOMETRYCOLLECTION)")
             }
         }
 
@@ -361,7 +363,7 @@ enum MySQLSpatial {
             let second = try coordinate()
             skipSpaces()
             if index < characters.count, characters[index] != UInt8(ascii: ","), characters[index] != UInt8(ascii: ")") {
-                if (try? coordinate()) != nil { throw problem("MySQL’s points have two coordinates, and this one has more") }
+                if (try? coordinate()) != nil { throw problem("\(serverName)’s points have two coordinates, and this one has more") }
                 throw problem("a point needs two numbers")
             }
             if systems.isGeographic(srid) {
@@ -398,7 +400,7 @@ enum MySQLSpatial {
 
         /// Refuses EMPTY, which MySQL only has for a collection.
         private mutating func refuseEmpty() throws {
-            if peekWord() == "EMPTY" { throw problem("MySQL only has empty GEOMETRYCOLLECTIONs") }
+            if peekWord() == "EMPTY" { throw problem("\(serverName) only has empty GEOMETRYCOLLECTIONs") }
         }
 
         /// The next word, upper-cased; "" when there isn’t one.
@@ -469,9 +471,12 @@ enum MySQLSpatial {
             for offset in 0..<4 { output[position + offset] = UInt8(truncatingIfNeeded: value >> (8 * UInt32(offset))) }
         }
 
+        /// The server’s name for sentences: MariaDB for its systems, MySQL otherwise.
+        private var serverName: String { mySQLOrMariaDB(isMariaDB: systems.isMariaDB) }
+
         /// The sentence for WKT that doesn’t read, saying where.
         private func problem(_ reason: String) -> MySQLValueError {
-            MySQLValueError("That isn’t WKT MySQL reads: \(reason) (at character \(index + 1)). Write it like POINT(1 2) or POLYGON((0 0,1 0,1 1,0 0)).")
+            MySQLValueError("That isn’t WKT \(serverName) reads: \(reason) (at character \(index + 1)). Write it like POINT(1 2) or POLYGON((0 0,1 0,1 1,0 0)).")
         }
     }
 }
@@ -483,17 +488,31 @@ enum MySQLSpatial {
 public struct MySQLSpatialSystems: Hashable, Sendable, Codable {
     /// The geographic systems the server defines beyond MySQL’s own list, by SRID: whether each is latitude first.
     var defined: [UInt32: Bool]
+    /// The server keeps every point as written, x first, and checks no SRID’s points as latitude and longitude: MariaDB.
+    /// Nil for MySQL.
+    var isPlanar: Bool?
 
     /// MySQL’s own systems, and the server’s `defined` besides.
     init(defined: [UInt32: Bool] = [:]) {
         self.defined = defined
     }
 
+    /// MariaDB’s: no system is latitude first or geographic.
+    public static let mariaDB: MySQLSpatialSystems = {
+        var systems = MySQLSpatialSystems()
+        systems.isPlanar = true
+        return systems
+    }()
+
+    /// These are a MariaDB server’s systems.
+    var isMariaDB: Bool { isPlanar == true }
+
     /// MySQL’s own systems alone, as a server has them until its own are read.
     public static let builtIn = MySQLSpatialSystems()
 
     /// Whether an SRID’s WKT is written latitude first, the other way round from how MySQL stores it.
     public func isLatitudeFirst(_ srid: UInt32) -> Bool {
+        if isPlanar == true { return false }
         if MySQLSpatial.isListedLatitudeFirst(srid) { return true }
         guard srid != 0, !MySQLSpatial.longitudeFirst.contains(srid) else { return false }
         return defined[srid] ?? false
@@ -501,7 +520,8 @@ public struct MySQLSpatialSystems: Hashable, Sendable, Codable {
 
     /// Whether an SRID is a geographic system (latitude and longitude in degrees), MySQL’s own or the server’s.
     public func isGeographic(_ srid: UInt32) -> Bool {
-        MySQLSpatial.isListedGeographic(srid) || (srid != 0 && defined[srid] != nil)
+        if isPlanar == true { return false }
+        return MySQLSpatial.isListedGeographic(srid) || (srid != 0 && defined[srid] != nil)
     }
 }
 

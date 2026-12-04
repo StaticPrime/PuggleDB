@@ -83,12 +83,12 @@ final class RelationalImportState {
         var fields: FileFields
     }
 
-    /// Whether two of a new table's column names are one column's, as the server compares column names: MySQL in any case
+    /// Whether two of a new table's column names are one column's, as the server compares column names: MySQL and MariaDB in any case
     /// but scalar by scalar (two names that differ only in how an accent is written are two columns), the others in any
     /// case as Swift compares text.
     static func repeatsColumnName(_ names: [String], kind: DatabaseKind) -> Bool {
         let names = names.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
-        if kind == .mySQL || kind == .auroraMySQL { return Set(names.map(ScalarName.init)).count != names.count }
+        if kind == .mySQL || kind == .auroraMySQL || kind == .mariaDB { return Set(names.map(ScalarName.init)).count != names.count }
         return Set(names).count != names.count
     }
 

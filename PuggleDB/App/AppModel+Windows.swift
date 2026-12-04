@@ -127,7 +127,7 @@ extension AppModel {
         case .postgreSQL: PostgresWindowController(app: self)
         case .redis: RedisWindowController(app: self)
         case .sqlServer, .azureSQL: SQLServerWindowController(app: self)
-        case .mySQL, .auroraMySQL: MySQLWindowController(app: self)
+        case .mySQL, .auroraMySQL, .mariaDB: MySQLWindowController(app: self)
         case .sqlite: MainWindowController(app: self)
         }
     }
@@ -239,7 +239,7 @@ extension AppModel {
             case .postgreSQL: return "Connect to a PostgreSQL server first: the query has no connection of its own."
             case .redis: return "Connect to a Redis server first: the query has no connection of its own."
             case .sqlServer, .azureSQL: return "Connect to a SQL Server first: the query has no connection of its own."
-            case .mySQL, .auroraMySQL: return "Connect to a MySQL server first: the query has no connection of its own."
+            case .mySQL, .auroraMySQL, .mariaDB: return "Connect to a MySQL server first: the query has no connection of its own."
             default: return "Open a collection first: the query has no target of its own."
             }
         }

@@ -13,8 +13,13 @@ import PuggleDBKit
 nonisolated extension MySQLDialect: RelationalExplorerPlanning {
     var explorerServerDatabase: String { "" }
 
+    /// The server's name for the sentences: "MariaDB" on MariaDB, else "MySQL".
+    var serverName: String { server?.isMariaDB == true ? "MariaDB" : "MySQL" }
+
     func explorerRenamePlan(_ target: RelationalDefinitionTarget, to name: String, session: any RelationalSession) async throws -> RelationalChangePlan {
-        if let problem = MySQLQuoting.nameProblem(name) { throw MySQLExplorerProblem(problem) }
+        if let problem = server?.isMariaDB == true ? MySQLQuoting.nameProblem(name, server: server) : MySQLQuoting.nameProblem(name) {
+            throw MySQLExplorerProblem(problem)
+        }
         let laterUses = "Views, procedures, functions, triggers and events that name it by its old name stop working until they’re changed."
         switch target {
         case .object(let ref, let kind) where kind == .table || kind == .view || kind == .partitionedTable:
@@ -22,7 +27,7 @@ nonisolated extension MySQLDialect: RelationalExplorerPlanning {
             if kind != .view { notes.insert("Its rows, indexes, triggers and foreign keys move with it, at once.", at: 0) }
             return RelationalChangePlan(statements: rename(ref, kind: kind, to: name), notes: notes, runsInTransaction: false)
         case .index(let table, let index):
-            guard index != "PRIMARY" else { throw MySQLExplorerProblem("A primary key is always named PRIMARY in MySQL, so it can’t be renamed.") }
+            guard index != "PRIMARY" else { throw MySQLExplorerProblem("A primary key is always named PRIMARY in \(serverName), so it can’t be renamed.") }
             return RelationalChangePlan(statements: ["ALTER TABLE \(MySQLNames.qualified(table)) RENAME INDEX \(MySQLNames.quote(index)) TO \(MySQLNames.quote(name))"],
                                         notes: ["Index hints that name it by its old name stop working until they’re changed."], runsInTransaction: false)
         case .other(let kind, let database, _, let old, let parent):
@@ -37,28 +42,28 @@ nonisolated extension MySQLDialect: RelationalExplorerPlanning {
                 let to = MySQLNames.qualified(RelationalObjectRef(database: place, schema: "", name: name))
                 return RelationalChangePlan(statements: ["ALTER EVENT \(from) RENAME TO \(to)"], runsInTransaction: false)
             case .database?:
-                throw MySQLExplorerProblem("MySQL can’t rename a database. Make a database with the new name and move each table into it with Rename "
+                throw MySQLExplorerProblem("\(serverName) can’t rename a database. Make a database with the new name and move each table into it with Rename "
                     + "(RENAME TABLE takes a table to another database), or dump the database and run the dump in the new one.")
             case .user?, .role?:
                 throw MySQLExplorerProblem("Rename accounts and roles in Accounts and Roles, which keeps their host and privileges as they are.")
             case .foreignKey?, .checkConstraint?:
-                throw MySQLExplorerProblem("MySQL can’t rename a constraint: drop it and add it again under the new name in the table’s structure.")
+                throw MySQLExplorerProblem("\(serverName) can’t rename a constraint: drop it and add it again under the new name in the table’s structure.")
             case .partition?, .subpartition?:
-                throw MySQLExplorerProblem("MySQL can’t rename a partition by itself: reorganize the table’s partitions in a console instead.")
+                throw MySQLExplorerProblem("\(serverName) can’t rename a partition by itself: reorganize the table’s partitions in a console instead.")
             default:
                 break
             }
         case .routine(let routine):
             let what = routine.kind == .procedure ? "procedure" : "function"
-            throw MySQLExplorerProblem("MySQL can’t rename a \(what). Change its name with Edit \(what.capitalized)…, which makes it under the new name and then "
+            throw MySQLExplorerProblem("\(serverName) can’t rename a \(what). Change its name with Edit \(what.capitalized)…, which makes it under the new name and then "
                 + "drops the old one, or script it with Script As ▸ Drop and Create.")
         case .trigger:
-            throw MySQLExplorerProblem("MySQL can’t rename a trigger. Change its name with Edit Trigger…, which drops it and makes it again under the new name, "
+            throw MySQLExplorerProblem("\(serverName) can’t rename a trigger. Change its name with Edit Trigger…, which drops it and makes it again under the new name, "
                 + "or script it with Script As ▸ Drop and Create.")
         default:
             break
         }
-        throw MySQLExplorerProblem("PuggleDB can’t rename that on MySQL.")
+        throw MySQLExplorerProblem("PuggleDB can’t rename that on \(serverName).")
     }
 
     func explorerDropPlan(_ targets: [RelationalDefinitionTarget], options: RelationalExplorerDropOptions, session: any RelationalSession) async throws
@@ -79,14 +84,21 @@ nonisolated extension MySQLDialect: RelationalExplorerPlanning {
         if options.dropsReferencingForeignKeys {
             plan.statements += references.map { "ALTER TABLE \(MySQLNames.qualified($0.table)) DROP FOREIGN KEY \(MySQLNames.quote($0.constraint))" }
         } else if !references.isEmpty {
-            plan.notes.append("Foreign keys in other tables point at it, so MySQL won’t drop it until they’re dropped too: choose to drop them with it.")
+            plan.notes.append("Foreign keys in other tables point at it, so \(serverName) won’t drop it until they’re dropped too: choose to drop them with it.")
         }
         let accounts = await Self.accountNames(dropping, session: session)
         for target in dropping {
-            plan.statements += drop(Self.mySQLDropTarget(target), cascade: false)
+            if server?.isMariaDB == true {
+                // MariaDB keeps a CHECK written on a column in the column's definition: it's dropped by writing the column again
+                // without it, read from the table.
+                plan.statements += try await dropStatements(for: Self.mySQLDropTarget(target), cascade: false, session: session)
+            } else {
+                plan.statements += drop(Self.mySQLDropTarget(target), cascade: false)
+            }
             // What DROP USER or DROP ROLE leaves in mysql.procs_priv of a name that isn't ASCII, as Accounts and Roles removes it.
             if let accounts, let account = Self.droppedAccount(target),
-               let cleanup = MySQLAccounts.routinePrivilegesCleanup(afterDropping: account.name, isRole: account.isRole, accounts: accounts) {
+               let cleanup = MySQLAccounts.routinePrivilegesCleanup(afterDropping: account.name, isRole: account.isRole, accounts: accounts,
+                                                                    server: server?.isMariaDB == true ? server : nil) {
                 plan.statements.append(cleanup.statement)
                 plan.notes.append(cleanup.note)
             }
@@ -104,7 +116,7 @@ nonisolated extension MySQLDialect: RelationalExplorerPlanning {
             // A view has nothing of its own to lose.
             let losesRows = dropping.contains { if case .object(_, let kind) = $0 { kind != .view } else { false } }
             plan.notes.append((losesRows ? (dropping.count == 1 ? "Its" : "A table’s") + " rows, indexes and triggers go with it. " : "")
-                + "MySQL commits a drop at once: it can’t be rolled back.")
+                + "\(serverName) commits a drop at once: it can’t be rolled back.")
         }
         if dropping.contains(where: { if case .other(let kind, _, _, _, _) = $0 { kind == "partition" } else { false } }) {
             plan.notes.append("Dropping a partition deletes the rows in it.")

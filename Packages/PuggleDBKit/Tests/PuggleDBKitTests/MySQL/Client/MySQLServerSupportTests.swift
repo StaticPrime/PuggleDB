@@ -7,8 +7,7 @@ import Testing
 /// right after their greeting, before anything is sent to them.
 @Suite("MySQL supported servers", .timeLimit(.minutes(1)))
 struct MySQLServerSupportTests {
-    static let mariaDBSentence = "This server is MariaDB 10.11.6, which PuggleDB doesn’t support yet. PuggleDB’s MySQL connections work with MySQL 8.0 and "
-        + "later and with Amazon Aurora MySQL."
+    static let mariaDBSentence = "This server is MariaDB 10.11.6, which a MySQL connection doesn’t work with: choose MariaDB in New Connection to connect to it."
 
     @Test("Versions read from every greeting style and compare by number, so 26.10 is newer than 9.7 and the version gates hold on it: catches 26 read as older than 9, or MariaDB’s 5.5.5- prefix read as its version",
           arguments: [("8.0.42-log", MySQLVersion(major: 8, minor: 0, patch: 42)), ("9.7.4", MySQLVersion(major: 9, minor: 7, patch: 4)),
@@ -53,7 +52,7 @@ struct MySQLServerSupportTests {
 
     @Test("The refusal names the server and what PuggleDB works with: MariaDB, MySQL before 8.0, and on an Aurora connection Aurora MySQL version 2: catches a raw failure later on",
           arguments: [("5.5.5-10.11.6-MariaDB-log", DatabaseKind.mySQL, Self.mariaDBSentence),
-                      ("11.4.2-MariaDB", .mySQL, "This server is MariaDB 11.4.2, which PuggleDB doesn’t support yet. PuggleDB’s MySQL connections work with MySQL 8.0 and later and with Amazon Aurora MySQL."),
+                      ("11.4.2-MariaDB", .mySQL, "This server is MariaDB 11.4.2, which a MySQL connection doesn’t work with: choose MariaDB in New Connection to connect to it."),
                       ("5.7.44-log", .mySQL, "This server is MySQL 5.7.44, which PuggleDB doesn’t support. PuggleDB’s MySQL connections work with MySQL 8.0 and later and with Amazon Aurora MySQL version 3 and 8.4."),
                       ("5.6.51", .mySQL, "This server is MySQL 5.6.51, which PuggleDB doesn’t support. PuggleDB’s MySQL connections work with MySQL 8.0 and later and with Amazon Aurora MySQL version 3 and 8.4."),
                       ("5.7.12", .auroraMySQL, "This server is Amazon Aurora MySQL version 2 (compatible with MySQL 5.7.12), which PuggleDB doesn’t support. PuggleDB works with Aurora MySQL version 3 and 8.4; upgrade the cluster to one of them to connect.")])
@@ -81,7 +80,7 @@ struct MySQLServerSupportTests {
 
     @Test("Connecting to MariaDB or MySQL 5.7 fails on Test Connection’s Connecting step, right after the greeting: no SSLRequest, no sign-in, nothing sent, even with TLS required: catches a refusal that comes after a TLS error or a sign-in",
           arguments: [("5.5.5-10.11.6-MariaDB-log", Self.mariaDBSentence),
-                      ("11.4.2-MariaDB", "This server is MariaDB 11.4.2, which PuggleDB doesn’t support yet. PuggleDB’s MySQL connections work with MySQL 8.0 and later and with Amazon Aurora MySQL."),
+                      ("11.4.2-MariaDB", "This server is MariaDB 11.4.2, which a MySQL connection doesn’t work with: choose MariaDB in New Connection to connect to it."),
                       ("5.7.44-log", "This server is MySQL 5.7.44, which PuggleDB doesn’t support. PuggleDB’s MySQL connections work with MySQL 8.0 and later and with Amazon Aurora MySQL version 3 and 8.4.")])
     func refusedOnTheConnectingStep(version: String, sentence: String) async throws {
         let server = try await ScriptedMySQLServer.start { settings in

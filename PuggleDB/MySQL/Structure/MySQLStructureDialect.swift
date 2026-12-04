@@ -42,7 +42,7 @@ nonisolated extension MySQLDialect: RelationalStructureDialect {
     func structureStatistics(of table: RelationalObjectRef, session: any RelationalSession) async throws -> [RelationalStatisticInfo] { [] }
 
     func structureStatistic(_ name: String, of table: RelationalObjectRef, session: any RelationalSession) async throws -> RelationalStatisticDetails {
-        throw RelationalStructureError("MySQL keeps no statistics objects. Its histograms are made with Table ▸ Analyze Table….")
+        throw RelationalStructureError("\(server?.isMariaDB == true ? "MariaDB" : "MySQL") keeps no statistics objects. Its histograms are made with Table ▸ Analyze Table….")
     }
 
     func structureStatisticsStatements(_ action: RelationalStatisticsAction, on table: RelationalObjectRef) -> [String] { [] }
@@ -59,6 +59,9 @@ nonisolated extension MySQLDialect: RelationalStructureDialect {
     var structureNewObjectKinds: Set<String> { [] }
 
     func structureNewObjectStatements(_ draft: RelationalNewObjectDraft) throws -> [String] {
+        if server?.isMariaDB == true {
+            throw RelationalStructureError("PuggleDB doesn’t make MariaDB’s sequences here: write CREATE SEQUENCE in a console. MariaDB has no synonyms or alias types; use a view for another name.")
+        }
         throw RelationalStructureError("MySQL has no sequences, synonyms or alias types. Use an AUTO_INCREMENT column for numbers, and a view for another name.")
     }
 
@@ -86,6 +89,14 @@ extension RelationalStructureFormWords {
         uncheckedKinds: [.foreignKey], unchecked: "",
         uncheckedKey: "Without it the key is added with FOREIGN_KEY_CHECKS off: rows already there that refer to no row stay, and only new ones are checked.",
         setsDefaults: false, primaryKeyName: "PRIMARY", commentProblem: MySQLQuoting.commentProblem)
+
+    /// MariaDB's: MySQL's, with sentences that name MariaDB.
+    static let mariaDB: RelationalStructureFormWords = {
+        var words = RelationalStructureFormWords.mySQL
+        let server = MySQLServerInfo(flavor: .mariaDB)
+        words.commentProblem = { MySQLQuoting.commentProblem($0, server: server) }
+        return words
+    }()
 }
 
 // MARK: - Storage and options
@@ -212,14 +223,16 @@ nonisolated enum MySQLStructureFacts {
 nonisolated enum MySQLDiagramReader {
     static func diagram(database: String, session: any RelationalSession, dialect: MySQLDialect) async throws -> RelationalDiagramData {
         let name = dialect.stringLiteral(database)
+        // MariaDB's system-versioned tables are a type of their own.
+        let isTable = dialect.server?.isMariaDB == true ? "IN ('BASE TABLE', 'SYSTEM VERSIONED')" : "= 'BASE TABLE'"
         let tablesSQL = """
             SELECT TABLE_NAME AS name, TABLE_ROWS AS row_count, TABLE_COMMENT AS comment, ENGINE AS engine, CREATE_OPTIONS AS options
-            FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(name) AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME
+            FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(name) AND TABLE_TYPE \(isTable) ORDER BY TABLE_NAME
             """
         let columnsSQL = """
             SELECT c.TABLE_NAME AS tbl, c.COLUMN_NAME AS name, c.COLUMN_TYPE AS type, c.IS_NULLABLE AS nullable, c.COLUMN_KEY AS col_key, c.EXTRA AS extra
             FROM information_schema.COLUMNS AS c
-            JOIN information_schema.TABLES AS t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME AND t.TABLE_TYPE = 'BASE TABLE'
+            JOIN information_schema.TABLES AS t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME AND t.TABLE_TYPE \(isTable)
             WHERE c.TABLE_SCHEMA = \(name) ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION
             """
         let keysSQL = """

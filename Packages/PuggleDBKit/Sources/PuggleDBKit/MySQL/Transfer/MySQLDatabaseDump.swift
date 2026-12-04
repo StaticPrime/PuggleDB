@@ -210,10 +210,20 @@ struct MySQLDatabaseDumpRunner {
                     try file.write(MySQLDatabaseDumpText.databaseHeading(plan.name))
                     if makesDatabases, let create = plan.createStatement { try file.write(MySQLTransferSQL.scriptStatement(create)) }
                     try await enter(plan.name, isNew: true)
+                    for sequence in plan.sequences {
+                        let ref = RelationalObjectRef(database: plan.name, schema: "", name: sequence)
+                        guard try await begin(.sequence(ref)) else { break dumping }
+                        if options.data != .dataOnly { try await define(.sequence(ref), into: file, on: connection) }
+                        if options.data != .none { try file.write(try await MySQLDatabaseDumpText.sequenceValue(ref, on: connection)) }
+                        finish()
+                    }
                     for table in plan.tables {
                         let ref = RelationalObjectRef(database: plan.name, schema: "", name: table.name)
                         guard try await begin(.table(ref)) else { break dumping }
                         if options.data != .dataOnly { try await define(.table(ref), into: file, on: connection) }
+                        if table.isSystemVersioned, options.data != .none {
+                            try file.write("-- MariaDB keeps every earlier version of these rows; this dump has only the current ones.\n")
+                        }
                         if options.data != .none {
                             guard try await rows(of: table, in: plan.name, into: file, on: connection) else { break dumping }
                         }
@@ -296,6 +306,7 @@ struct MySQLDatabaseDumpRunner {
             var text = statement
             if case .trigger = object { text = MySQLTransferSQL.removingTriggerOrder(text) }
             if !options.keepsDefiners, MySQLTransferSQL.firstWord(of: text) == "CREATE" { text = MySQLTransferSQL.removingDefiner(text) }
+            if case .table(let table) = object, isMariaDBServer(server) { text = MariaDBDDL.sequencesUnqualified(in: text, database: table.database) }
             return text
         }
         var text = MySQLDatabaseDumpText.heading(for: object)
@@ -314,7 +325,7 @@ struct MySQLDatabaseDumpRunner {
         guard case .table(let table) = object, let create = statements.first else { return nil }
         let parts = (try? await MySQLLostText.find(in: MySQLCreateStatement(text: create), table: table, server: server,
                                                    query: { try await connection.query($0).mySQLCatalogRows })) ?? []
-        return MySQLLostText.note(parts, before: "restoring the dump")
+        return MySQLLostText.note(parts, before: "restoring the dump", server: server)
     }
 
     /// Writes a table’s rows as INSERT statements, streamed from the snapshot. False when the dump was stopped.
@@ -414,6 +425,17 @@ enum MySQLDatabaseDumpText {
         "\n--\n-- Database " + MySQLTransferSQL.commentText(MySQLTransferSQL.quote(name)) + "\n--\n"
     }
 
+    /// Where a MariaDB sequence is, as `DO SETVAL(…)`: its next value (the first it hasn’t handed out or cached), and how
+    /// many times it has cycled.
+    static func sequenceValue(_ ref: RelationalObjectRef, on connection: any RelationalConnection) async throws -> String {
+        let row = try await connection.query("SELECT next_not_cached_value, cycle_count FROM " + MySQLTransferSQL.qualifiedName(ref)).rows.first
+        guard let next = row.flatMap({ $0.first ?? nil }), MySQLQueryText.isInteger(next) else {
+            throw TransferError("The sequence \(TransferText.quoted(ref.database + "." + ref.name)) gave no next value, so it can’t be dumped.")
+        }
+        let cycles = row.flatMap { $0.count > 1 ? $0[1] : nil }.flatMap { Int($0) } ?? 0
+        return "DO SETVAL(" + MySQLTransferSQL.quote(ref.name) + ", " + next + ", 0" + (cycles > 0 ? ", \(cycles)" : "") + ");\n"
+    }
+
     /// "-- Table `orders`" before an object.
     static func heading(for object: MySQLDatabaseDumpObject) -> String {
         let kind = switch object {
@@ -422,6 +444,7 @@ enum MySQLDatabaseDumpText {
         case .routine(_, _, let kind): kind == "FUNCTION" ? "Function" : "Procedure"
         case .trigger(let table, _): "Trigger on " + MySQLTransferSQL.quote(table.name) + ":"
         case .event: "Event"
+        case .sequence: "Sequence"
         }
         return "\n-- " + MySQLTransferSQL.commentText(kind + " " + object.dropName) + "\n"
     }

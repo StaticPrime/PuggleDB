@@ -42,6 +42,7 @@ final class MySQLExpiredPasswordModel {
         self.isSaved = isSaved
         self.expiredPassword = expiredPassword
         self.change = change
+        if profile.kind == .mariaDB { advice = MySQLPasswordPolicy.usualAdvice(isMariaDB: true) }
     }
 
     // MARK: What it says

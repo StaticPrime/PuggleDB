@@ -14,19 +14,20 @@ enum MySQLExplorerFacts {
 
     /// A node's rows; nil for the nodes whose shared rows say it all (folders, the Aurora cluster). Until it's read,
     /// what kind of node it is, and why it couldn't be read.
-    static func properties(of node: RelationalExplorerNode, subject: Subject?, problem: String? = nil) -> [Row]? {
+    static func properties(of node: RelationalExplorerNode, subject: Subject?, problem: String? = nil, server: MySQLServerInfo? = nil) -> [Row]? {
         guard let kind = MySQLExplorerKind(rawValue: node.kind), !kind.isFolder, kind != .cluster else { return nil }
-        if let read = read(kind, node: node, subject: subject) { return read }
+        if let read = read(kind, node: node, subject: subject, server: server) { return read }
         var rows = Rows()
         rows.add("Kind", RelationalExplorerNames.kindName(of: node))
         rows.add("Couldn’t read", problem)
         return rows.rows
     }
 
-    private static func read(_ kind: MySQLExplorerKind, node: RelationalExplorerNode, subject: Subject?) -> [Row]? {
+    private static func read(_ kind: MySQLExplorerKind, node: RelationalExplorerNode, subject: Subject?, server: MySQLServerInfo?) -> [Row]? {
         let name = node.target?.name ?? node.title
         switch (kind, subject) {
-        case (.database, .database(let details)?): return database(details)
+        case (.database, .database(let details)?): return database(details, server: server)
+        case (.sequence, .table(let details)?): return sequence(details)
         case (.table, .table(let details)?), (.view, .table(let details)?): return details.view.map { view($0, details) } ?? table(details)
         case (.column, .table(let details)?): return column(name, of: details)
         case (.index, .table(let details)?): return index(name, of: details)
@@ -36,7 +37,8 @@ enum MySQLExplorerFacts {
         case (.partition, .table(let details)?), (.subpartition, .table(let details)?): return partition(node, of: details)
         case (.storedProcedure, .routine(let info)?), (.function, .routine(let info)?): return routine(info)
         case (.event, .event(let event, let scheduler)?): return self.event(event, scheduler: scheduler)
-        case (.user, .account(let account, let settings)?), (.role, .account(let account, let settings)?): return self.account(account, settings: settings)
+        case (.user, .account(let account, let settings, let server)?), (.role, .account(let account, let settings, let server)?):
+            return self.account(account, settings: settings, server: server)
         case (.parameter, _): return parameter(node)
         case (.returnValue, _): return [("Kind", "Return value"), ("Type", node.values["type"] ?? node.detail ?? "")]
         case (.instance, _): return instance(node)
@@ -81,6 +83,7 @@ enum MySQLExplorerFacts {
         var kind = ["Table"]
         if details.partitioning != nil { kind.append("partitioned") }
         if table.object.traits.contains(.system) { kind.append("system") }
+        if details.systemVersioning != nil { kind.append("system-versioned") }
         var rows = Rows()
         rows.add("Kind", kind.joined(separator: ", "))
         rows.add("Engine", options.engine)
@@ -101,6 +104,32 @@ enum MySQLExplorerFacts {
         rows.add("Created", details.createTime)
         rows.add("Last changed", details.updateTime)
         if let versions = details.rowVersions, versions > 0 { rows.add("Instant changes", "\(versions) of \(MySQLTableDetails.maximumRowVersions)") }
+        if let versioning = details.systemVersioning {
+            rows.add("History", "Every version of its rows, each from \(versioning.startColumn) to \(versioning.endColumn)"
+                + (versioning.hasOwnColumns ? "" : " (MariaDB’s hidden columns)") + ". Queries see the current rows unless they ask FOR SYSTEM_TIME.")
+        }
+        return rows.rows
+    }
+
+    /// A MariaDB sequence: its settings, from its own row and SHOW CREATE SEQUENCE. They need SELECT on it.
+    static func sequence(_ details: MySQLTableDetails) -> [Row] {
+        var rows = Rows()
+        rows.add("Kind", "Sequence")
+        if let sequence = details.sequence {
+            rows.add("Type", sequence.dataType)
+            rows.add("Starts at", sequence.start)
+            rows.add("Increment", sequence.increment)
+            rows.add("Minimum", sequence.minimum)
+            rows.add("Maximum", sequence.maximum)
+            rows.add("Cache", sequence.cache == "0" ? "None" : MySQLServerText.plural(Int(sequence.cache) ?? 0, "value"))
+            rows.add("Cycles", sequence.cycles ? "Yes: after its last value it starts again" : "No: it stops after its last value")
+            if sequence.cycles { rows.add("Started again", sequence.cycleCount == "1" ? "Once" : "\(sequence.cycleCount) times") }
+            rows.add("Next value", "\(sequence.nextNotCached), or later while connections hold cached values")
+        } else {
+            rows.add("Settings", "Reading them needs SELECT on the sequence.")
+        }
+        rows.add("Engine", details.options.engine)
+        rows.add("Comment", details.options.comment)
         return rows.rows
     }
 
@@ -291,9 +320,9 @@ enum MySQLExplorerFacts {
 
     // MARK: Databases and accounts
 
-    static func database(_ details: MySQLDatabaseDetails) -> [Row] {
+    static func database(_ details: MySQLDatabaseDetails, server: MySQLServerInfo? = nil) -> [Row] {
         var rows = Rows()
-        rows.add("Kind", details.info.isSystem ? "Database, MySQL’s own" : "Database")
+        rows.add("Kind", details.info.isSystem ? (server?.isMariaDB == true ? "Database, MariaDB’s own" : "Database, MySQL’s own") : "Database")
         rows.add("Character set", details.info.characterSet)
         rows.add("Collation", details.info.collation)
         rows.add("Encrypted", details.info.encryption.map { ["Y", "YES"].contains($0.uppercased()) ? "New tables are" : "New tables aren’t" })
@@ -309,7 +338,8 @@ enum MySQLExplorerFacts {
         return rows.rows
     }
 
-    static func account(_ account: MySQLAccount, settings: MySQLAccountSettings?) -> [Row] {
+    /// An account's rows; on MariaDB (`server`), its roles by their name alone.
+    static func account(_ account: MySQLAccount, settings: MySQLAccountSettings?, server: MySQLServerInfo? = nil) -> [Row] {
         var rows = Rows()
         rows.add("Kind", account.isRole ? "Role" : "User")
         if !account.isRole {
@@ -322,9 +352,9 @@ enum MySQLExplorerFacts {
             rows.add("Locked", account.isLocked ? "Yes: it can’t sign in" : "No")
             rows.add("Limits", limits(account.limits))
         }
-        rows.add(account.isRole ? "Has the roles" : "Roles", account.roles.map { $0.role.description + ($0.withAdminOption ? " (can grant it)" : "") }.joined(separator: ", "))
-        rows.add("On at sign-in", account.defaultRoles.map(\.description).joined(separator: ", "))
-        rows.add("Members", account.members.map(\.description).joined(separator: ", "))
+        rows.add(account.isRole ? "Has the roles" : "Roles", account.roles.map { $0.role.shown(on: server) + ($0.withAdminOption ? " (can grant it)" : "") }.joined(separator: ", "))
+        rows.add("On at sign-in", account.defaultRoles.map { $0.shown(on: server) }.joined(separator: ", "))
+        rows.add("Members", account.members.map { $0.shown(on: server) }.joined(separator: ", "))
         rows.add("Comment", account.comment)
         rows.add("Reserved", account.reservation?.explanation(for: account.name))
         return rows.rows
@@ -360,6 +390,8 @@ enum MySQLExplorerFacts {
         let parts = [(limits.queriesPerHour, "query", "queries", " an hour"), (limits.updatesPerHour, "update", "updates", " an hour"),
                      (limits.connectionsPerHour, "connection", "connections", " an hour"), (limits.userConnections, "connection", "connections", " at once")]
             .filter { $0.0 > 0 }.map { MySQLServerText.plural($0.0, $0.1, $0.2) + $0.3 }
+            // MariaDB's MAX_STATEMENT_TIME (always 0 on MySQL).
+            + (limits.statementSeconds > 0 ? ["\(limits.statementSeconds.formatted()) s a statement"] : [])
         return parts.isEmpty ? "None" : parts.joined(separator: ", ")
     }
 
@@ -514,6 +546,8 @@ enum MySQLExplorerFacts {
             return details.triggers.first { MySQLQuoting.isSameText($0.name, node.target?.name ?? node.title) }.flatMap { $0.body.isEmpty ? nil : ("Statement", $0.body) }
         case (.event?, .event(let event, _)?):
             return event.body.isEmpty ? nil : ("Statement", event.body)
+        case (.sequence?, .table(let details)?):
+            return details.createStatement.isEmpty ? nil : ("Definition", details.createStatement)
         default:
             return nil
         }

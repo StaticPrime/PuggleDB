@@ -81,6 +81,7 @@ public struct MySQLExplorerTree: RelationalExplorerTree {
         case .database: return try await databaseFolders(node, context)
         case .tables: return try await objects(under: node, views: false, context)
         case .views: return try await objects(under: node, views: true, context)
+        case .sequences: return try await sequences(under: node, context)
         case .table: return tableFolders(node, context)
         case .view: return [MySQLExplorerNodes.folder(.columns, under: node)]
         case .columns: return try await columns(under: node, context)

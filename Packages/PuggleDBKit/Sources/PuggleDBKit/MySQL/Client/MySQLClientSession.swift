@@ -684,7 +684,8 @@ enum MySQLServerFacts {
             tlsCipher: connection.tlsCipher, readOnly: flag("read_only"), superReadOnly: flag("super_read_only"), innoDBReadOnly: flag("innodb_read_only"),
             requiresSecureTransport: flag("require_secure_transport"), localInfile: flag("local_infile"),
             performanceSchema: values["performance_schema"] == nil ? false : flag("performance_schema"),
-            isAmazonRDS: flavor == .mysql && MySQLAmazonRDS.reportsItself(dataDirectory: values["datadir"], baseDirectory: values["basedir"])
+            // Amazon RDS for MySQL and Amazon RDS for MariaDB keep their files in the same places.
+            isAmazonRDS: (flavor == .mysql || flavor == .mariaDB) && MySQLAmazonRDS.reportsItself(dataDirectory: values["datadir"], baseDirectory: values["basedir"])
         )
     }
 }

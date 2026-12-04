@@ -11,7 +11,7 @@ struct MySQLCreateTable: Hashable, Sendable {
         case primaryKey
         /// A UNIQUE KEY: a constraint the copy keeps.
         case uniqueKey
-        /// An index the copy takes only with its indexes (KEY, FULLTEXT, SPATIAL), and the columns it starts with.
+        /// An index the copy takes only with its indexes (KEY, FULLTEXT, SPATIAL, MariaDB’s VECTOR), and the columns it starts with.
         case index(firstColumn: String?)
         case foreignKey(MySQLForeignKeyText)
         case check(name: String)
@@ -66,7 +66,7 @@ struct MySQLCreateTable: Hashable, Sendable {
         switch word(0) {
         case "PRIMARY": return .primaryKey
         case "UNIQUE": return .uniqueKey
-        case "KEY", "INDEX", "FULLTEXT", "SPATIAL":
+        case "KEY", "INDEX", "FULLTEXT", "SPATIAL", "VECTOR":
             // The first key part: after the name (and the word KEY or INDEX), in parentheses.
             guard let open = significant.firstIndex(where: { tokens.text(of: $0) == "(" }), open + 1 < significant.count,
                   significant[open + 1].kind == .quoted else { return .index(firstColumn: nil) }

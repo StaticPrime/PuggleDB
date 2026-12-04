@@ -13,6 +13,7 @@ enum MySQLObjectSheets {
     static func newTable(in database: String, on connection: RelationalOpenConnection, over window: NSWindow?) {
         guard let dialect = connection.dialect as? MySQLDialect, let runner = RelationalConnectionChangeRunner(connection) else { return }
         let form = MySQLNewTableForm(database: database, types: dialect.ddlOptions.columnTypes, isAurora: connection.isAurora)
+        form.server = dialect.server
         let flow = RelationalFormFlow()
         flow.makeChange = {
             guard form.problem == nil else { return nil }
@@ -49,6 +50,7 @@ enum MySQLObjectSheets {
     static func newEvent(in database: String, on connection: RelationalOpenConnection, over window: NSWindow?) {
         guard let dialect = connection.dialect as? MySQLDialect, let runner = RelationalConnectionChangeRunner(connection) else { return }
         let form = MySQLNewEventForm(database: database)
+        form.server = dialect.server
         Task { await form.readClock(on: connection) }
         let flow = RelationalFormFlow()
         flow.makeChange = {
@@ -70,6 +72,9 @@ enum MySQLObjectSheets {
 /// may number itself with AUTO_INCREMENT), its engine, collation and comment, as a `MySQLTableDraft`.
 @Observable
 final class MySQLNewTableForm {
+    /// The server, so MariaDB's sentences name it.
+    var server: MySQLServerInfo?
+
     struct Column: Identifiable, Hashable {
         let id = UUID()
         var name: String
@@ -116,7 +121,7 @@ final class MySQLNewTableForm {
         return MySQLTableDraft(table: ref, columns: drafts, primaryKey: key, options: options)
     }
 
-    var problem: String? { draft.problem }
+    var problem: String? { server?.isMariaDB == true ? draft.problem(server: server) : draft.problem }
 
     func addColumn() {
         columns.append(Column(name: "", type: "VARCHAR(100)", isNullable: true, isPrimaryKey: false, isAutoIncrement: false, defaultValue: ""))
@@ -365,6 +370,8 @@ struct MySQLServerClock: Equatable {
 @Observable
 final class MySQLNewEventForm {
     let database: String
+    /// The server, so MariaDB's sentences name it.
+    var server: MySQLServerInfo?
     var name = ""
     var isRecurring = true
     var moment = ""
@@ -423,7 +430,7 @@ final class MySQLNewEventForm {
             return "Write when it runs as “2026-12-24 03:00:00”."
         }
         if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter what it does: one statement, or a BEGIN … END block." }
-        return draft.problem
+        return server?.isMariaDB == true ? draft.problem(server: server) : draft.problem
     }
 
     private static func optional(_ text: String) -> String? {

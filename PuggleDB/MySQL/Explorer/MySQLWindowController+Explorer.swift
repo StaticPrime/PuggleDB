@@ -65,7 +65,9 @@ extension MySQLWindowController: RelationalExplorerKindSupport {
 
     func explorerProperties(for selection: RelationalTreeSelection, connection: RelationalOpenConnection) -> [(String, String)]? {
         let model = MySQLExplorerDetailsModel.of(workspace)
-        return selection.node.flatMap { MySQLExplorerFacts.properties(of: $0, subject: model.subject(for: selection), problem: model.problem(for: selection)) }
+        return selection.node.flatMap {
+            MySQLExplorerFacts.properties(of: $0, subject: model.subject(for: selection), problem: model.problem(for: selection), server: connection.mySQLServerInfo)
+        }
     }
 
     func readExplorerDetails(for selection: RelationalTreeSelection, connection: RelationalOpenConnection) async throws -> RelationalTableDetails? {

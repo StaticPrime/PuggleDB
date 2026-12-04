@@ -88,17 +88,18 @@ extension MySQLExplorerTree {
         }
         guard room() > 0 else { return found }
 
-        // Columns, under their tables or views.
+        // Columns, under their tables or views (a MariaDB sequence’s own columns aren’t the user’s).
+        let sequenceFilter = isMariaDBServer(context.server) ? " AND t.TABLE_TYPE <> 'SEQUENCE'" : ""
         for row in try await rows("""
             SELECT c.TABLE_SCHEMA AS db, c.TABLE_NAME AS table_name, c.COLUMN_NAME AS name, c.COLUMN_TYPE AS column_type, c.ORDINAL_POSITION AS position,
                    t.TABLE_TYPE AS table_type
             FROM information_schema.COLUMNS AS c
             JOIN information_schema.TABLES AS t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME
-            WHERE LOWER(c.COLUMN_NAME) LIKE \(pattern) ESCAPE '!'\(filter("c.TABLE_SCHEMA")) ORDER BY c.COLUMN_NAME, c.TABLE_SCHEMA, c.TABLE_NAME
+            WHERE LOWER(c.COLUMN_NAME) LIKE \(pattern) ESCAPE '!'\(filter("c.TABLE_SCHEMA"))\(sequenceFilter) ORDER BY c.COLUMN_NAME, c.TABLE_SCHEMA, c.TABLE_NAME
             """) {
             guard let database = row.optional("db"), let tableName = row.optional("table_name"), let name = row.optional("name") else { continue }
             let ref = RelationalObjectRef(database: database, schema: "", name: tableName)
-            let kind: RelationalObjectKind = (row.optional("table_type") ?? "BASE TABLE").uppercased() == "BASE TABLE" ? .table : .view
+            let kind = MySQLTableType.kind(row.optional("table_type"))
             let owner = MySQLExplorerNodes.object(RelationalObject(ref: ref, kind: kind), under: databaseNode(database, context))
             let folder = MySQLExplorerNodes.folder(.columns, under: owner)
             found.append(MySQLExplorerNodes.item(.column, [name], under: folder, title: name, detail: database + " · " + tableName, database: database,

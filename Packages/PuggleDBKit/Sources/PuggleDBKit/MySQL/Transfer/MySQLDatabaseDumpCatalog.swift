@@ -16,7 +16,9 @@ struct MySQLDatabaseDumpPlan: Sendable {
     var events: [MySQLDatabaseDumpRoutine] = []
 
     /// How many objects the dump writes for it.
-    var objectCount: Int { tables.count + views.count + routines.count + triggers.count + events.count }
+    var objectCount: Int { sequences.count + tables.count + views.count + routines.count + triggers.count + events.count }
+    /// MariaDB’s sequences, made before the tables, whose defaults may take their values.
+    var sequences: [String] = []
 }
 
 /// A base table and what its rows need.
@@ -28,6 +30,8 @@ struct MySQLDatabaseDumpTable: Sendable {
     var primaryKey: [String]
     /// The table’s engine when it has no transactions (MyISAM), and so no snapshots; nil when it has them.
     var engineWithoutTransactions: String?
+    /// MariaDB keeps every version of its rows (`WITH SYSTEM VERSIONING`), and the dump has only the current ones.
+    var isSystemVersioned = false
 }
 
 /// A column as a dump reads and writes it.
@@ -77,18 +81,27 @@ enum MySQLDatabaseDumpCatalog {
         let objects = try await connection.query("SELECT TABLE_NAME, TABLE_TYPE, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(name) ORDER BY TABLE_NAME")
         var tableNames: [String] = []
         var viewNames: [String] = []
+        var versioned: Set<String> = []
+        let isMariaDB = isMariaDBServer(server)
         var engines: [String: String] = [:]
         for row in objects.rows {
             guard let object = row.first ?? nil, wanted?.contains(object) ?? true else { continue }
             let type = value(row, 1)?.uppercased() ?? ""
             if type == "BASE TABLE" { tableNames.append(object) } else if type == "VIEW", options.includesViews, definitions { viewNames.append(object) }
+            if isMariaDB, type == "SYSTEM VERSIONED" {
+                tableNames.append(object)
+                versioned.insert(object)
+            } else if isMariaDB, type == "SEQUENCE" {
+                result.sequences.append(object)
+            }
             engines[object] = value(row, 2)
         }
         let found = Set(objects.rows.compactMap { value($0, 0) })
         if let wanted, let missing = wanted.sorted().first(where: { !found.contains($0) }) {
             throw TransferError("\(database).\(missing) isn’t there, so it can’t be dumped.")
         }
-        result.tables = try await tables(tableNames, in: name, on: connection)
+        result.tables = try await tables(tableNames, in: name, isMariaDB: isMariaDB, on: connection)
+        for index in result.tables.indices where versioned.contains(result.tables[index].name) { result.tables[index].isSystemVersioned = true }
         // InnoDB has transactions: the engines are asked about only when a table has another.
         if tableNames.contains(where: { engines[$0].map { $0.uppercased() != "INNODB" } ?? false }) {
             let without = Set(try await connection.query("SELECT ENGINE FROM information_schema.ENGINES WHERE TRANSACTIONS = 'NO'").rows.compactMap { value($0, 0)?.uppercased() })
@@ -128,11 +141,14 @@ enum MySQLDatabaseDumpCatalog {
     }
 
     /// The tables with their columns and primary keys, two queries for the whole database.
-    private static func tables(_ names: [String], in database: String, on connection: any RelationalConnection) async throws -> [MySQLDatabaseDumpTable] {
+    private static func tables(_ names: [String], in database: String, isMariaDB: Bool = false, on connection: any RelationalConnection) async throws
+        -> [MySQLDatabaseDumpTable] {
         guard !names.isEmpty else { return [] }
         let wanted = Set(names)
         var columns: [String: [MySQLDatabaseDumpColumn]] = [:]
-        let columnRows = try await connection.query("SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, EXTRA FROM information_schema.COLUMNS "
+        // MariaDB’s columns for when a row version starts and ends take no values either.
+        let extra = isMariaDB ? "IF(GENERATION_EXPRESSION IN ('ROW START', 'ROW END'), 'STORED GENERATED', EXTRA)" : "EXTRA"
+        let columnRows = try await connection.query("SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, \(extra) FROM information_schema.COLUMNS "
                                                     + "WHERE TABLE_SCHEMA = \(database) ORDER BY TABLE_NAME, ORDINAL_POSITION").rows
         for row in columnRows {
             guard let table = value(row, 0), wanted.contains(table), let column = value(row, 1) else { continue }
@@ -154,11 +170,23 @@ enum MySQLDatabaseDumpCatalog {
     /// 8.0.13), whichever databases they’re in, else database by database and by name.
     static func viewOrder(_ plans: [MySQLDatabaseDumpPlan], server: MySQLServerInfo?, on connection: any RelationalConnection) async throws -> [RelationalObjectRef] {
         let views = plans.flatMap { plan in plan.views.map { RelationalObjectRef(database: plan.name, schema: "", name: $0) } }
-        guard views.count > 1, server?.isAtLeast(8, 0, 13) ?? true else { return views }
+        guard views.count > 1, isMariaDBServer(server) || server?.isAtLeast(8, 0, 13) ?? true else { return views }
         var uses: [RelationalObjectRef: Set<RelationalObjectRef>] = [:]
         let known = Set(views)
         let databases = Set(views.map(\.database)).sorted().map(MySQLTransferSQL.literal).joined(separator: ", ")
         do {
+            if isMariaDBServer(server) {
+                // MariaDB doesn’t track what views use: their definitions say.
+                for row in try await connection.query(MariaDBCatalogSQL.views(inAny: Set(views.map(\.database)).sorted())).rows {
+                    guard let viewDatabase = value(row, 0), let view = value(row, 1), let definition = value(row, 2) else { continue }
+                    let one = RelationalObjectRef(database: viewDatabase, schema: "", name: view)
+                    for used in MariaDBCatalogSQL.qualifiedNames(in: definition) {
+                        let other = RelationalObjectRef(database: used.database, schema: "", name: used.name)
+                        if known.contains(one), known.contains(other), one != other { uses[one, default: []].insert(other) }
+                    }
+                }
+                return dependencyOrder(views, uses: uses)
+            }
             let rows = try await connection.query("SELECT VIEW_SCHEMA, VIEW_NAME, TABLE_SCHEMA, TABLE_NAME FROM information_schema.VIEW_TABLE_USAGE "
                                                   + "WHERE VIEW_SCHEMA IN (\(databases)) AND TABLE_SCHEMA IN (\(databases))").rows
             for row in rows {

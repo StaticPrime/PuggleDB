@@ -91,7 +91,7 @@ class DatabaseWindowController: NSWindowController, NSWindowDelegate {
         case .postgreSQL: "PuggleDBPostgresWindow"
         case .redis: "PuggleDBRedisWindow"
         case .sqlServer, .azureSQL: "PuggleDBSQLServerWindow"
-        case .mySQL, .auroraMySQL: "PuggleDBMySQLWindow"
+        case .mySQL, .auroraMySQL, .mariaDB: "PuggleDBMySQLWindow"
         case .mongoDB, .sqlite: "PuggleDBMainWindow"
         }
     }

@@ -86,4 +86,13 @@ public struct MySQLPasswordPolicy: Hashable, Sendable {
     /// Advice for a server whose policy couldn’t be read.
     public static let usualAdvice = "The server’s password policy decides what it takes, and can’t be read while the password is expired. MySQL’s usual one "
         + "asks for at least 8 characters, with upper and lower case letters, a digit and a symbol."
+
+    /// The same advice for a MariaDB connection, naming MariaDB’s usual policy (simple_password_check’s).
+    public static let mariaDBUsualAdvice = "The server’s password policy decides what it takes, and can’t be read while the password is expired. MariaDB’s "
+        + "usual one asks for at least 8 characters, with upper and lower case letters, a digit and a symbol."
+
+    /// `usualAdvice`, or on a MariaDB connection `mariaDBUsualAdvice`.
+    public static func usualAdvice(isMariaDB: Bool) -> String {
+        isMariaDB ? mariaDBUsualAdvice : usualAdvice
+    }
 }

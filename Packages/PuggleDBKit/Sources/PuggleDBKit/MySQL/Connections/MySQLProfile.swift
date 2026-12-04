@@ -155,7 +155,7 @@ public struct MySQLProfile: Hashable, Sendable, Codable, Identifiable {
     public var id: ID
     public var name: String
     public var color: ConnectionColor
-    /// `.auroraMySQL` or `.mySQL`: the tile and logo it has. Both open in MySQL windows (`DatabaseKind.windowKind`).
+    /// `.auroraMySQL`, `.mariaDB` or `.mySQL`: the tile and logo it has. All open in MySQL windows (`DatabaseKind.windowKind`).
     public var kind: DatabaseKind
     /// The server’s host name or address: for Aurora, the endpoint connected to (the cluster’s writer or reader
     /// endpoint, a custom endpoint, or an instance’s).
@@ -226,7 +226,7 @@ public struct MySQLProfile: Hashable, Sendable, Codable, Identifiable {
         self.id = id
         self.name = name
         self.color = color
-        self.kind = isAurora ? .auroraMySQL : .mySQL
+        self.kind = isAurora ? .auroraMySQL : kind == .mariaDB ? .mariaDB : .mySQL
         self.host = host
         self.port = port
         self.database = database

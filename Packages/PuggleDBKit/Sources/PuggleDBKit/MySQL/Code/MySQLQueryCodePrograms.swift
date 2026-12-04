@@ -74,7 +74,7 @@ enum MySQLQueryCodePrograms {
         var arguments = ["host=HOST", "port=PORT"]
         switch input.authentication {
         case .password(let user):
-            arguments += ["user=" + PythonQueryCode.string(user), "password=os.environ[" + PythonQueryCode.string(MySQLQueryCode.passwordVariable) + "]"]
+            arguments += ["user=" + PythonQueryCode.string(user), "password=os.environ[" + PythonQueryCode.string(input.passwordVariable) + "]"]
         case .awsIAM(let user):
             lines += ["# A sign-in token lasts 15 minutes; it’s made for the host and port connected to.",
                       "token = boto3.client(\"rds\", region_name=" + PythonQueryCode.string(input.region) + ").generate_db_auth_token(",
@@ -158,7 +158,7 @@ enum MySQLQueryCodePrograms {
         var config = ["    host: " + JavaScriptQueryCode.string(input.host) + ",", "    port: \(input.port),"]
         switch input.authentication {
         case .password(let user):
-            config += ["    user: " + JavaScriptQueryCode.string(user) + ",", "    password: process.env." + MySQLQueryCode.passwordVariable + ","]
+            config += ["    user: " + JavaScriptQueryCode.string(user) + ",", "    password: process.env." + input.passwordVariable + ","]
         case .awsIAM(let user):
             lines += ["  // A sign-in token lasts 15 minutes; it’s made for the host and port connected to.",
                       "  const signer = new Signer({ hostname: " + JavaScriptQueryCode.string(input.host) + ", port: \(input.port), username: "
@@ -242,7 +242,7 @@ enum MySQLQueryCodePrograms {
         lines += ["\tsettings := mysql.NewConfig()", "\tsettings.Net = \"tcp\"", "\tsettings.Addr = " + GoQueryCode.string(address)]
         switch input.authentication {
         case .password(let user):
-            lines += ["\tsettings.User = " + GoQueryCode.string(user), "\tsettings.Passwd = os.Getenv(" + GoQueryCode.string(MySQLQueryCode.passwordVariable) + ")"]
+            lines += ["\tsettings.User = " + GoQueryCode.string(user), "\tsettings.Passwd = os.Getenv(" + GoQueryCode.string(input.passwordVariable) + ")"]
         case .awsIAM(let user):
             lines += ["\t// A sign-in token lasts 15 minutes; it’s made for the host and port connected to.",
                       "\ttoken, err := auth.BuildAuthToken(ctx, " + GoQueryCode.string(address) + ", " + GoQueryCode.string(input.region) + ", "
@@ -319,7 +319,7 @@ enum MySQLQueryCodePrograms {
         }
         lines += ["\tconnector, err := mysql.NewConnector(settings)", "\tcheck(err)", "\tdb := sql.OpenDB(connector)", "\tdefer db.Close()", ""]
         let arguments = (["query"] + input.values.map { $0.map(GoQueryCode.string) ?? "nil" }).joined(separator: ", ")
-        if !input.values.isEmpty { lines.append("\t// Parameters are sent as text, which MySQL converts to the type each use needs.") }
+        if !input.values.isEmpty { lines.append("\t// Parameters are sent as text, which \(input.serverName) converts to the type each use needs.") }
         guard input.returnsRows else {
             lines += ["\tresult, err := db.Exec(" + arguments + ")", "\tcheck(err)", "\tcount, err := result.RowsAffected()", "\tcheck(err)",
                       "\tfmt.Printf(\"(%d rows affected)\\n\", count)", "}"] + goCheck
@@ -374,8 +374,9 @@ enum MySQLQueryCodePrograms {
 
     /// A JDBC program for MySQL Connector/J, with the AWS SDK for Java 2.x for AWS.
     static func java(_ input: Input, notes: inout QueryCodeNotes) -> [String] {
-        let usesTrustStore = input.caFile != nil && (input.verification == .authority || input.verification == .identity)
-        var url = "jdbc:mysql://" + (input.host.contains(":") ? "[" + input.host + "]" : input.host) + ":\(input.port)/"
+        // MariaDB Connector/J reads a CA certificate’s file itself, and needs no trust store.
+        let usesTrustStore = !input.isMariaDB && input.caFile != nil && (input.verification == .authority || input.verification == .identity)
+        var url = (input.isMariaDB ? "jdbc:mariadb://" : "jdbc:mysql://") + (input.host.contains(":") ? "[" + input.host + "]" : input.host) + ":\(input.port)/"
         if !input.database.isEmpty { url += input.database.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))) ?? input.database }
         var imports = ["java.sql.Connection", "java.sql.DriverManager", "java.sql.PreparedStatement", "java.sql.ResultSet", "java.sql.ResultSetMetaData",
                        "java.util.LinkedHashMap", "java.util.Map", "java.util.Properties"]
@@ -404,7 +405,7 @@ enum MySQLQueryCodePrograms {
         switch input.authentication {
         case .password(let user):
             set("user", JavaQueryCode.string(user))
-            lines += ["        String password = System.getenv(\"\(MySQLQueryCode.passwordVariable)\");",
+            lines += ["        String password = System.getenv(\"\(input.passwordVariable)\");",
                       "        if (password != null) {", "            properties.setProperty(\"password\", password);", "        }"]
         case .awsIAM(let user):
             lines += [
@@ -418,7 +419,7 @@ enum MySQLQueryCodePrograms {
             ]
             set("user", JavaQueryCode.string(user))
             set("password", "token")
-            notes.add("Connector/J sends the token in clear (mysql_clear_password) when the server asks for it, and only over TLS.")
+            notes.add((input.isMariaDB ? "MariaDB Connector/J" : "Connector/J") + " sends the token in clear (mysql_clear_password) when the server asks for it, and only over TLS.")
         case .secretsManager(let secretID):
             lines += [
                 "        String secretText;",
@@ -430,14 +431,24 @@ enum MySQLQueryCodePrograms {
             set("user", "secret.get(\"username\").asText()")
             set("password", "secret.get(\"password\").asText()")
         }
-        set("sslMode", JavaQueryCode.string(input.tlsMode.sslModeName))
+        if input.isMariaDB {
+            set("sslMode", JavaQueryCode.string(MySQLQueryCodeInput.mariaDBSSLMode(input.tlsMode)))
+            if let caFile = input.caFile, input.verification == .authority || input.verification == .identity {
+                set("serverSslCert", JavaQueryCode.string(caFile))
+            }
+            if input.tlsMode == .preferred {
+                notes.add("MariaDB Connector/J has no preferred TLS mode, so this program uses TLS without checking the server’s certificate.")
+            }
+        } else {
+            set("sslMode", JavaQueryCode.string(input.tlsMode.sslModeName))
+        }
         if usesTrustStore, let caFile = input.caFile {
             lines.append("        char[] storePassword = \"puggledb\".toCharArray();")
             set("trustCertificateKeyStoreUrl", "trustStore(" + JavaQueryCode.string(caFile) + ", storePassword)")
             set("trustCertificateKeyStoreType", "\"PKCS12\"")
             set("trustCertificateKeyStorePassword", "new String(storePassword)")
         }
-        set("connectionCollation", "\"utf8mb4_0900_ai_ci\"")
+        if !input.isMariaDB { set("connectionCollation", "\"utf8mb4_0900_ai_ci\"") }
         if !input.sessionSettings.isEmpty {
             set("sessionVariables", JavaQueryCode.string(input.sessionSettings.map { $0.name + "=" + MySQLQueryText.literal($0.value) }.joined(separator: ",")))
         }
@@ -527,7 +538,7 @@ enum MySQLQueryCodePrograms {
         switch input.authentication {
         case .password(let user):
             builder += ["    UserID = " + CSharpQueryCode.string(user) + ",",
-                        "    Password = Environment.GetEnvironmentVariable(\"\(MySQLQueryCode.passwordVariable)\") ?? \"\","]
+                        "    Password = Environment.GetEnvironmentVariable(\"\(input.passwordVariable)\") ?? \"\","]
         case .awsIAM(let user):
             lines += ["// A sign-in token lasts 15 minutes; it’s made for the host and port connected to.",
                       "var token = RDSAuthTokenGenerator.GenerateAuthToken(RegionEndpoint.GetBySystemName(" + CSharpQueryCode.string(input.region) + "), "
@@ -561,7 +572,7 @@ enum MySQLQueryCodePrograms {
         }
         lines += ["", "await using var command = new MySqlCommand(query, connection);"]
         if !input.values.isEmpty {
-            lines.append("// The ? parameters, in order, are sent as text, which MySQL converts to the type each use needs.")
+            lines.append("// The ? parameters, in order, are sent as text, which \(input.serverName) converts to the type each use needs.")
             for value in input.values {
                 lines.append("command.Parameters.Add(new MySqlParameter { Value = " + (value.map(CSharpQueryCode.string) ?? "DBNull.Value") + " });")
             }
@@ -618,7 +629,7 @@ enum MySQLQueryCodePrograms {
         switch input.authentication {
         case .password(let name):
             user = PHPQueryCode.string(name)
-            password = "getenv('\(MySQLQueryCode.passwordVariable)') ?: null"
+            password = "getenv('\(input.passwordVariable)') ?: null"
         case .awsIAM(let name):
             lines += ["// A sign-in token lasts 15 minutes; it’s made for the host and port connected to.",
                       "$generator = new AuthTokenGenerator(CredentialProvider::defaultProvider());",
@@ -663,7 +674,7 @@ enum MySQLQueryCodePrograms {
         }
         lines.append("$pdo = new PDO(" + PHPQueryCode.string("mysql:" + dsn.joined(separator: ";")) + ", " + user + ", " + password + ", [")
         lines += options + ["]);", "", "$statement = $pdo->prepare($query);"]
-        if !input.values.isEmpty { lines.append("// The ? parameters, in order, are sent as text, which MySQL converts to the type each use needs.") }
+        if !input.values.isEmpty { lines.append("// The ? parameters, in order, are sent as text, which \(input.serverName) converts to the type each use needs.") }
         lines.append("$statement->execute([" + input.values.map { $0.map(PHPQueryCode.string) ?? "null" }.joined(separator: ", ") + "]);")
         lines += [
             "do {",
@@ -706,7 +717,7 @@ enum MySQLQueryCodePrograms {
         var settings = ["  host: " + RubyQueryCode.string(input.host), "  port: \(input.port)"]
         switch input.authentication {
         case .password(let user):
-            settings += ["  username: " + RubyQueryCode.string(user), "  password: ENV[\"\(MySQLQueryCode.passwordVariable)\"]"]
+            settings += ["  username: " + RubyQueryCode.string(user), "  password: ENV[\"\(input.passwordVariable)\"]"]
         case .awsIAM(let user):
             lines += ["# A sign-in token lasts 15 minutes; it’s made for the host and port connected to.",
                       "credentials = Aws::RDS::Client.new(region: " + RubyQueryCode.string(input.region) + ").config.credentials",
@@ -743,7 +754,7 @@ enum MySQLQueryCodePrograms {
         if input.values.isEmpty {
             lines.append("  result = client.query(QUERY)")
         } else {
-            lines += ["  # The ? parameters, in order, are sent as text, which MySQL converts to the type each use needs.",
+            lines += ["  # The ? parameters, in order, are sent as text, which \(input.serverName) converts to the type each use needs.",
                       "  result = client.prepare(QUERY).execute(*PARAMETERS)"]
         }
         lines += [
@@ -778,7 +789,7 @@ enum MySQLQueryCodePrograms {
         var authentication = input.authentication
         if case .awsIAM(let user) = authentication {
             notes.add("The AWS SDK for Swift has no short way to make an IAM sign-in token, and MySQLNIO doesn’t send passwords in clear, so this program "
-                + "signs in as \(user) with a password from \(MySQLQueryCode.passwordVariable) instead.")
+                + "signs in as \(user) with a password from \(input.passwordVariable) instead.")
             authentication = .password(user: user)
         }
         var lines = ["// Package.swift: mysql-nio (https://github.com/vapor/mysql-nio.git), with swift-nio’s NIOPosix and swift-nio-ssl’s NIOSSL."]
@@ -795,7 +806,7 @@ enum MySQLQueryCodePrograms {
         switch authentication {
         case .password(let name), .awsIAM(let name):
             user = swiftString(name)
-            password = "ProcessInfo.processInfo.environment[" + swiftString(MySQLQueryCode.passwordVariable) + "]"
+            password = "ProcessInfo.processInfo.environment[" + swiftString(input.passwordVariable) + "]"
         case .secretsManager(let secretID):
             lines += [
                 "        struct Secret: Decodable {", "            let username: String", "            let password: String", "        }",
@@ -834,7 +845,7 @@ enum MySQLQueryCodePrograms {
         ]
         if let session = input.sessionStatement { lines.append("        _ = try await connection.simpleQuery(" + swiftString(session) + ").get()") }
         let binds = "[" + input.values.map { $0.map { "MySQLData(string: " + swiftString($0) + ")" } ?? ".null" }.joined(separator: ", ") + "]"
-        if !input.values.isEmpty { lines.append("        // The ? parameters, in order, are sent as text, which MySQL converts to the type each use needs.") }
+        if !input.values.isEmpty { lines.append("        // The ? parameters, in order, are sent as text, which \(input.serverName) converts to the type each use needs.") }
         if input.returnsRows {
             lines += [
                 "        let rows = try await connection.query(query, " + binds + ").get()",

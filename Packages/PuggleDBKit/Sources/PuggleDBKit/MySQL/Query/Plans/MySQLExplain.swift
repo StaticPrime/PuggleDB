@@ -48,14 +48,16 @@ public enum MySQLExplain {
 
     /// Whether a result is a plan: EXPLAIN’s columns and at least one row.
     public static func isPlanResult(_ result: RelationalResult) -> Bool {
-        isPlanColumns(result.columns) && !result.rows.isEmpty
+        (isPlanColumns(result.columns) && !result.rows.isEmpty) || MariaDBExplain.isAnalyzeResult(result)
     }
 
     // MARK: Reading plans
 
     /// Reads one plan as text: EXPLAIN’s JSON in either version, a saved plan file’s text, or a tree. It’s actual when it
-    /// says what happened (EXPLAIN ANALYZE). Throws a sentence for text that isn’t a plan.
-    public static func plan(fromText text: String, statement: String = "") throws -> RelationalPlan {
+    /// says what happened (EXPLAIN ANALYZE). Throws a sentence for text that isn’t a plan. On MariaDB (`server`), as
+    /// `MariaDBExplain.plan(fromText:statement:)` reads it.
+    public static func plan(fromText text: String, statement: String = "", server: MySQLServerInfo? = nil) throws -> RelationalPlan {
+        if let server, server.isMariaDB { return try MariaDBExplain.plan(fromText: text, statement: statement) }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.contains("<not executable by iterator executor>") {
             let kind = kind(of: statement)
@@ -73,6 +75,7 @@ public enum MySQLExplain {
             if let inner = value.planMember(resultColumnName)?.columnText, value.planMember("query_block") == nil {
                 return try plan(fromText: inner, statement: statement)
             }
+            if MariaDBPlanJSON.isMariaDB(value) { return try MariaDBPlanJSON.plan(from: value, source: text, statement: statement, kind: kind(of: statement)) }
             if MySQLPlanJSON.isVersion1(value) { return try MySQLPlanJSON.plan(from: value, source: text, statement: statement, kind: kind(of: statement)) }
             if MySQLPlanJSONV2.isVersion2(value) { return try MySQLPlanJSONV2.plan(from: value, source: text, statement: statement, kind: kind(of: statement)) }
             throw MySQLPlanError("This JSON isn’t a MySQL plan: it has no query block or operation.")
@@ -86,8 +89,9 @@ public enum MySQLExplain {
         throw MySQLPlanError("This isn’t a MySQL plan: it isn’t EXPLAIN’s JSON or the tree EXPLAIN ANALYZE prints.")
     }
 
-    /// Reads a plan file’s bytes (UTF-8, with a byte order mark or not, or UTF-16 with one).
-    public static func plan(fromFile data: Data) throws -> RelationalPlan {
+    /// Reads a plan file’s bytes (UTF-8, with a byte order mark or not, or UTF-16 with one), as `plan(fromText:)` reads
+    /// its text.
+    public static func plan(fromFile data: Data, server: MySQLServerInfo? = nil) throws -> RelationalPlan {
         let bytes = [UInt8](data.prefix(3))
         let text: String?
         if bytes.starts(with: [0xEF, 0xBB, 0xBF]) {
@@ -100,7 +104,7 @@ public enum MySQLExplain {
             text = String(data: data, encoding: .utf8)
         }
         guard let text else { throw MySQLPlanError("The file isn’t text: it can’t be a plan.") }
-        return try plan(fromText: text)
+        return try plan(fromText: text, server: server)
     }
 
     /// A plan as a file of its own (`fileExtension`): a JSON plan’s JSON as MySQL wrote it, and a tree or table as a
@@ -119,12 +123,12 @@ public enum MySQLExplain {
 
     /// The plan in the results of running `MySQLDialect.explainScript` (or an EXPLAIN a console ran): the EXPLAIN result
     /// read into a plan, with the query as the optimizer rewrote it and the warnings `SHOW WARNINGS` returned. Throws a
-    /// sentence when the results hold no plan.
-    public static func plan(fromResults results: [RelationalResult], isActual: Bool, statement: String = "") throws -> RelationalPlan {
+    /// sentence when the results hold no plan. The plan’s text is read as `plan(fromText:)` reads it.
+    public static func plan(fromResults results: [RelationalResult], isActual: Bool, statement: String = "", server: MySQLServerInfo? = nil) throws -> RelationalPlan {
         guard let result = results.first(where: isPlanResult) else { throw MySQLPlanError("There’s no plan: the server sent none.") }
         var plan: RelationalPlan
         if result.columns.count == 1, let text = result.rows.first?.first ?? nil {
-            plan = try self.plan(fromText: text, statement: statement)
+            plan = try self.plan(fromText: text, statement: statement, server: server)
         } else {
             plan = try MySQLPlanTable.plan(columns: result.columns.map(\.name), rows: result.rows, statement: statement)
         }
@@ -252,7 +256,7 @@ public enum MySQLExplain {
 
     /// The statements that explain `sql` (the dialect’s `explainScript`): see `script(for:analyze:server:inTransaction:)`.
     static func script(for sql: String, analyze: Bool, server: MySQLServerInfo?, inTransaction: Bool) -> [String] {
-        let request = try? Request(sql)
+        let request = server?.isMariaDB == true ? try? MariaDBExplain.request(sql) : try? Request(sql)
         return parts(for: request?.statement ?? sql.trimmingCharacters(in: .whitespacesAndNewlines), analyze: analyze || (request?.analyze ?? false),
                      server: server, inTransaction: inTransaction).statements
     }
@@ -262,6 +266,15 @@ public enum MySQLExplain {
     /// and `SHOW WARNINGS` inside `START TRANSACTION` … `ROLLBACK`, or with a transaction open, after
     /// `SAVEPOINT puggledb_explain`, rolled back to and released after.
     static func parts(for statement: String, analyze: Bool, server: MySQLServerInfo?, inTransaction: Bool) -> Script {
+        if server?.isMariaDB == true {
+            let explain = MariaDBExplain.statement(statement, analyze: analyze)
+            if !analyze { return Script(setup: [], explain: explain, warnings: "SHOW WARNINGS", restore: []) }
+            if inTransaction {
+                return Script(setup: ["SAVEPOINT " + savepoint], explain: explain, warnings: "SHOW WARNINGS",
+                              restore: ["ROLLBACK TO SAVEPOINT " + savepoint, "RELEASE SAVEPOINT " + savepoint])
+            }
+            return Script(setup: ["START TRANSACTION"], explain: explain, warnings: "SHOW WARNINGS", restore: ["ROLLBACK"])
+        }
         if analyze {
             if inTransaction {
                 return Script(setup: ["SAVEPOINT " + savepoint], explain: "EXPLAIN ANALYZE " + statement, warnings: "SHOW WARNINGS",
@@ -307,11 +320,12 @@ public enum MySQLExplain {
     /// server’s message, worded where it’s known.
     public static func explain(_ sql: String, analyze: Bool, dialect: MySQLDialect = MySQLDialect(server: nil), on connection: any RelationalConnection,
                                options: RelationalExecuteOptions = RelationalExecuteOptions()) async throws -> Explanation {
-        let request = try Request(sql)
+        let mariaDB = dialect.server?.isMariaDB == true
+        let request = try mariaDB ? MariaDBExplain.request(sql) : Request(sql)
         let actual = analyze || request.analyze
         var inTransaction = false
         if actual {
-            if let server = dialect.server, !server.supportsExplainAnalyze {
+            if let server = dialect.server, !server.supportsExplainAnalyze, !mariaDB {
                 throw MySQLPlanError("Explain Analyze needs MySQL 8.0.18 or later, and this server is \(server.serverDescription). Use Explain instead, "
                     + "which doesn’t run the statement.")
             }
@@ -346,12 +360,13 @@ public enum MySQLExplain {
         let results = collector.finish()
         var messages = collector.messages + results.filter(isWarningsResult).flatMap(warningRows)
         if let failure {
-            if let statementError = failure as? any RelationalServerError, let sentence = problem(with: statementError.serverMessage, statement: request) {
+            if let statementError = failure as? any RelationalServerError,
+               let sentence = mariaDB ? MariaDBExplain.problem(with: statementError.serverMessage) : problem(with: statementError.serverMessage, statement: request) {
                 throw MySQLPlanError(sentence)
             }
             throw failure
         }
-        var plan = try self.plan(fromResults: results, isActual: actual, statement: request.statement)
+        var plan = try self.plan(fromResults: results, isActual: actual, statement: request.statement, server: dialect.server)
         if plan.statements.first?.kind.isEmpty ?? false { plan.statements[0].kind = request.kind }
         if actual, restoreFailure != nil {
             messages.append(RelationalMessage(severity: .warning, message: "The plan was made, but rolling back afterwards failed, so the server may have "
@@ -389,9 +404,11 @@ public enum MySQLExplain {
         }
     }
 
-    /// What a step does, in a sentence, by its icon key (`RelationalPlanNode.symbol`).
-    public static func description(ofSymbol symbol: String) -> String? {
-        MySQLPlanSteps.descriptions[symbol]
+    /// What a step does, in a sentence, by its icon key (`RelationalPlanNode.symbol`); on MariaDB (`server`), about
+    /// MariaDB.
+    public static func description(ofSymbol symbol: String, server: MySQLServerInfo? = nil) -> String? {
+        if let server, server.isMariaDB { return MariaDBPlanJSON.description(ofSymbol: symbol) }
+        return MySQLPlanSteps.descriptions[symbol]
     }
 }
 

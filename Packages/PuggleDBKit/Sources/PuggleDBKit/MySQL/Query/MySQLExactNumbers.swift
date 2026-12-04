@@ -42,7 +42,12 @@ enum MySQLExactNumbers {
     static let lostCodes: Set<Int> = [1243, 1615]
 
     /// What the warning says when a result’s FLOATs were to come whole but came rounded, as text.
-    static let roundedSentence = "The FLOAT values in this result show with 6 significant digits, as MySQL writes them in text: the statement couldn’t be prepared to read them whole."
+    static let roundedSentence = Self.roundedSentence(isMariaDB: false)
+
+    /// `roundedSentence` for a MySQL or a MariaDB server’s result.
+    static func roundedSentence(isMariaDB: Bool) -> String {
+        "The FLOAT values in this result show with 6 significant digits, as \(mySQLOrMariaDB(isMariaDB: isMariaDB)) writes them in text: the statement couldn’t be prepared to read them whole."
+    }
 
     /// The statements that return rows or run ones that do.
     private static let words: Set<String> = ["select", "table", "values", "with", "call"]

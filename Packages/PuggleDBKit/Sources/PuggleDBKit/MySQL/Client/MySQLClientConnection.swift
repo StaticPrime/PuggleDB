@@ -80,6 +80,8 @@ final class MySQLClientConnection: MySQLConnection {
     /// Whether the server is Amazon RDS for MySQL, as its facts say once read (before that, as the host’s name says): its
     /// errors’ advice names its parameter group.
     let serverIsAmazonRDS: @Sendable () -> Bool
+    /// A MariaDB connection’s: its errors’ advice names MariaDB and its statements.
+    let isMariaDB: Bool
     /// The account it’s signed in as, as `CURRENT_USER()` names it; empty until the server’s facts are read.
     let account: @Sendable () -> String
     /// The geographic spatial reference systems the server defines beyond MySQL’s own, once read (MySQL’s own alone
@@ -145,6 +147,7 @@ final class MySQLClientConnection: MySQLConnection {
         var serverIsAurora: @Sendable () -> Bool = { false }
         var account: @Sendable () -> String = { "" }
         var serverIsAmazonRDS: @Sendable () -> Bool = { false }
+        var isMariaDB = false
     }
 
     /// Takes over a stream that has just signed in (`leftover` holds whatever arrived after the sign-in’s OK).
@@ -163,6 +166,7 @@ final class MySQLClientConnection: MySQLConnection {
         serverIsAurora = startup.serverIsAurora
         account = startup.account
         serverIsAmazonRDS = startup.serverIsAmazonRDS
+        isMariaDB = startup.isMariaDB
         setupStatements = startup.setupStatements
         hooks = startup.hooks
         spatialSystems = startup.spatialSystems

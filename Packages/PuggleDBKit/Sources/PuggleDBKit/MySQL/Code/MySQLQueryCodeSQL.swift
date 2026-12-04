@@ -38,4 +38,14 @@ enum MySQLQueryCodeSQL {
         default: false
         }
     }
+
+    /// Whether a statement returns rows on MariaDB: as on MySQL, or an INSERT, REPLACE or DELETE with RETURNING.
+    static func returnsRowsOnMariaDB(_ sql: String) -> Bool {
+        if returnsRows(sql) { return true }
+        guard ["INSERT", "REPLACE", "DELETE"].contains(MySQLExplain.kind(of: sql)) else { return false }
+        var mode = MySQLSyntaxMode()
+        mode.isMariaDB = true
+        let list = MySQLTokenList(MySQLSplit(sql, mode: mode, clientCommands: false))
+        return (0..<list.count).contains { list.isWord($0, "returning") }
+    }
 }

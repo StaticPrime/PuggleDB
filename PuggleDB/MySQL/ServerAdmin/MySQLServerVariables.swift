@@ -11,7 +11,8 @@ import SwiftUI
 /// Amazon Aurora sets its global settings only in parameter groups, so on Aurora the tab is read-only and says, for the
 /// selected setting, which parameter group to change it in. Elsewhere, once the server refuses a change for want of a
 /// privilege, the tab turns read-only and says what's needed, or on Amazon RDS for MySQL, where nobody has it, the
-/// parameter group.
+/// parameter group. MariaDB has no SET PERSIST: there Edit Value… sets the global value only, and Reset Persisted… isn't
+/// shown.
 @Observable
 final class MySQLServerVariablesModel: MySQLServerTool {
     static let identity = MySQLToolKind.variables.identity()
@@ -146,6 +147,9 @@ final class MySQLVariableEditState {
         var id: Self { self }
     }
 
+    /// The ways the server can take a new value: MariaDB has no SET PERSIST, so only SET GLOBAL there.
+    var modes: [Mode] { connection.isMariaDB ? [.global] : Mode.allCases }
+
     /// The sheet being shown, for the self-tests.
     static weak var shown: MySQLVariableEditState?
 
@@ -241,11 +245,15 @@ struct MySQLVariableEditSheet: View {
                     }
                     GridRow {
                         Text("Applies").font(.db(12)).foregroundStyle(Theme.textSecondary)
-                        Picker("Applies", selection: $state.mode) {
-                            ForEach(MySQLVariableEditState.Mode.allCases) { mode in Text(mode.rawValue).tag(mode) }
+                        if state.modes.count > 1 {
+                            Picker("Applies", selection: $state.mode) {
+                                ForEach(state.modes) { mode in Text(mode.rawValue).tag(mode) }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.radioGroup)
+                        } else {
+                            Text("Now, until the server restarts (SET GLOBAL)").font(.db(12))
                         }
-                        .labelsHidden()
-                        .pickerStyle(.radioGroup)
                     }
                 }
                 MySQLServerScriptPreview(change: change, connection: state.connection)
@@ -275,7 +283,9 @@ struct MySQLServerVariablesView: View {
                 RelationalSearchField(text: $model.search, placeholder: "Search variables", width: 160).help("Search names and values")
                 MySQLServerFilterToggles(title: "Show") {
                     Toggle("Not the default", isOn: $model.onlyChanged)
-                        .help("Show only variables set by an option file, the command line, SET PERSIST or while the server runs, rather than by MySQL’s own default")
+                        .help(model.connection.isMariaDB
+                              ? "Show only variables set by an option file, the command line or while the server runs, rather than by MariaDB’s own default"
+                              : "Show only variables set by an option file, the command line, SET PERSIST or while the server runs, rather than by MySQL’s own default")
                     Toggle("Differs in this session", isOn: $model.onlyDiffering).help("Show only variables whose session value differs from the global one")
                 }
                 Spacer(minLength: 0)
@@ -283,11 +293,13 @@ struct MySQLServerVariablesView: View {
                 BarDivider()
                 BarButton(title: "Edit Value…", symbol: "pencil", help: model.selectedRefusal ?? "Change the selected variable’s global value",
                           isDisabled: model.selectedRefusal != nil) { model.editSelected() }
-                BarButton(title: "Reset Persisted…", symbol: "arrow.uturn.backward",
-                          help: model.selected?.source == .persisted || model.selected?.persistedValue != nil
-                            ? (model.selectedRefusal ?? "Forget the value SET PERSIST saved") : "The selected variable has no saved value",
-                          isDisabled: model.selectedRefusal != nil || (model.selected?.source != .persisted && model.selected?.persistedValue == nil)) {
-                    model.resetSelected()
+                if !model.connection.isMariaDB {
+                    BarButton(title: "Reset Persisted…", symbol: "arrow.uturn.backward",
+                              help: model.selected?.source == .persisted || model.selected?.persistedValue != nil
+                                ? (model.selectedRefusal ?? "Forget the value SET PERSIST saved") : "The selected variable has no saved value",
+                              isDisabled: model.selectedRefusal != nil || (model.selected?.source != .persisted && model.selected?.persistedValue == nil)) {
+                        model.resetSelected()
+                    }
                 }
             }
             Divider()

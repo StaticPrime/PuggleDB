@@ -47,7 +47,12 @@ struct MySQLGreeting: Hashable, Sendable {
             status = MySQLServerStatus(rawValue: try reader.readUInt16())
             capabilities |= UInt64(try reader.readUInt16()) << 16
             let authDataLength = Int(try reader.readUInt8())
-            try reader.skip(10)
+            try reader.skip(6)
+            let extended = try reader.readUInt32()
+            // MariaDB keeps its own capabilities in the last four bytes of the filler, and says so by clearing CLIENT_MYSQL.
+            if capabilities & MySQLCapabilities.longPassword.rawValue == 0, serverVersion.localizedCaseInsensitiveContains("mariadb") {
+                capabilities |= UInt64(extended) << 32
+            }
             if capabilities & MySQLCapabilities.secureConnection.rawValue != 0 {
                 let length = max(13, authDataLength - 8)
                 let part = try reader.readBytes(min(length, reader.remaining))
@@ -87,7 +92,8 @@ struct MySQLGreeting: Hashable, Sendable {
         writer.writeUInt16(status.rawValue)
         writer.writeUInt16(UInt16(truncatingIfNeeded: capabilities.rawValue >> 16))
         writer.write(UInt8(scramble.count + 1))
-        writer.write([UInt8](repeating: 0, count: 10))
+        writer.write([UInt8](repeating: 0, count: 6))
+        writer.writeUInt32(isMariaDB && !capabilities.contains(.longPassword) ? UInt32(truncatingIfNeeded: capabilities.rawValue >> 32) : 0)
         writer.write(Array(scramble.dropFirst(8)))
         writer.write(0)
         writer.writeNullTerminated(authPlugin)
@@ -134,8 +140,17 @@ enum MySQLHandshakeResponse {
         writer.writeUInt32(UInt32(truncatingIfNeeded: capabilities.union(.ssl).rawValue))
         writer.writeUInt32(MySQLPackets.clientMaxPacketSize)
         writer.write(collation)
-        writer.write([UInt8](repeating: 0, count: 23))
+        writeFiller(capabilities, to: &writer)
         return writer.bytes
+    }
+
+    /// The 23 bytes after the collation: zeros, but for MariaDB’s own capabilities (past the first 32 bits) in the last four
+    /// when a MariaDB connection asks for any.
+    private static func writeFiller(_ capabilities: MySQLCapabilities, to writer: inout MySQLWriter) {
+        let extended = UInt32(truncatingIfNeeded: capabilities.rawValue >> 32)
+        guard extended != 0 else { return writer.write([UInt8](repeating: 0, count: 23)) }
+        writer.write([UInt8](repeating: 0, count: 19))
+        writer.writeUInt32(extended)
     }
 
     /// The handshake response (HandshakeResponse41): the capabilities, the account, the plug-in’s answer, the database,
@@ -146,7 +161,7 @@ enum MySQLHandshakeResponse {
         writer.writeUInt32(UInt32(truncatingIfNeeded: capabilities.rawValue))
         writer.writeUInt32(MySQLPackets.clientMaxPacketSize)
         writer.write(collation)
-        writer.write([UInt8](repeating: 0, count: 23))
+        writeFiller(capabilities, to: &writer)
         writer.writeNullTerminated(user)
         if capabilities.contains(.pluginAuthLengthEncodedData) {
             writer.writeLengthEncodedBytes(authResponse)
@@ -190,10 +205,12 @@ enum MySQLHandshakeResponse {
     /// Reads a handshake response or an SSLRequest.
     static func parse(_ payload: [UInt8]) throws(MySQLProtocolError) -> Parsed {
         var reader = MySQLReader(payload)
-        let capabilities = MySQLCapabilities(rawValue: UInt64(try reader.readUInt32()))
+        var capabilities = MySQLCapabilities(rawValue: UInt64(try reader.readUInt32()))
         _ = try reader.readUInt32()
         let collation = try reader.readUInt8()
-        try reader.skip(23)
+        try reader.skip(19)
+        // A MariaDB client’s own capabilities, in the filler’s last four bytes (zeros from everyone else).
+        capabilities.formUnion(MySQLCapabilities(rawValue: UInt64(try reader.readUInt32()) << 32))
         if reader.isAtEnd {
             return Parsed(capabilities: capabilities, collation: collation, user: "", authResponse: [], database: nil, plugin: "", attributes: [:],
                           isSSLRequest: true)

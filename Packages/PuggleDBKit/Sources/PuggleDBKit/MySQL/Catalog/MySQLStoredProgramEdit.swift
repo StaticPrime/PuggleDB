@@ -54,6 +54,8 @@ public struct MySQLStoredProgramEdit: Hashable, Sendable {
     var restoreGrants: [String]
     /// Who it was made for, when that’s someone else than who it’s made again for.
     var otherDefiner: String?
+    /// The server is MariaDB, whose sentences name it.
+    var isMariaDB = false
 
     init(way: Way, what: String, name: String, database: String, setup: [String] = [], statements: [String] = [], dropped: String? = nil,
          notes: [String] = [], check: String? = nil, createIndex: Int? = nil, dropIndex: Int? = nil, original: Original? = nil, restore: [Restore] = [],
@@ -129,11 +131,12 @@ extension MySQLDialect {
     public func editRoutine(_ old: MySQLRoutineDefinition, to draft: MySQLRoutineDraft) -> MySQLStoredProgramEdit {
         let what = old.draft.kind == .procedure ? "procedure" : "function"
         var edit = MySQLStoredProgramEdit(way: .nothing, what: what, name: old.draft.name, database: old.draft.database)
+        edit.isMariaDB = isMariaDBServer(server)
         guard draft != old.draft else { return edit }
         if let statement = draft.alterStatement(from: old.draft, server: server) {
             edit.way = .alter
             edit.statements = [statement]
-            edit.notes = ["Only what MySQL changes in place differs, so the \(what) stays, with its definer and the privileges granted on it."]
+            edit.notes = ["Only what \(mySQLOrMariaDB(server)) changes in place differs, so the \(what) stays, with its definer and the privileges granted on it."]
             return edit
         }
         // The statements that make it run under its own SQL mode, so their literals are written in it.
@@ -159,18 +162,20 @@ extension MySQLDialect {
             edit.createIndex = drop.count
             edit.restore = Self.restoring([old.createStatement])
             edit.restoreGrants = granting(grants, on: old.draft)
-            if server?.isAtLeast(8, 0, 29) ?? true {
+            if isMariaDBServer(server) || server?.isAtLeast(8, 0, 29) ?? true {
                 edit.check = draft.header(server: made, name: old.draft.name, ifNotExists: true) + MySQLCreateStatement.withoutSemicolon(draft.body)
             }
-            edit.notes.append("MySQL has no CREATE OR REPLACE for a \(what), so it’s dropped and made again. MySQL commits each statement as it runs, "
+            edit.notes.append(isMariaDBServer(server)
+                ? "It’s dropped and made again. MariaDB commits each statement as it runs, so this can’t be rolled back."
+                : "MySQL has no CREATE OR REPLACE for a \(what), so it’s dropped and made again. MySQL commits each statement as it runs, "
                 + "so this can’t be rolled back.")
-            edit.notes.append(Self.keepingNote(kind: what, isChecked: edit.check != nil))
+            edit.notes.append(Self.keepingNote(kind: what, isChecked: edit.check != nil, server: server))
         } else {
             edit.way = .rename
             edit.statements = [create] + regrants + drop
             edit.createIndex = 0
             edit.dropIndex = edit.statements.count - 1
-            edit.notes.append("MySQL can’t rename a \(what), so it’s made under its new name and the old one is dropped. MySQL commits each statement as it "
+            edit.notes.append("\(mySQLOrMariaDB(server)) can’t rename a \(what), so it’s made under its new name and the old one is dropped. \(mySQLOrMariaDB(server)) commits each statement as it "
                 + "runs, so this can’t be rolled back. Whatever calls it by its old name stops working until that’s changed.")
         }
         edit.original = .routine(old)
@@ -198,6 +203,7 @@ extension MySQLDialect {
     /// never fire both.
     public func editTrigger(_ old: MySQLTriggerDefinition, to draft: MySQLTriggerDraft) -> MySQLStoredProgramEdit {
         var edit = MySQLStoredProgramEdit(way: .nothing, what: "trigger", name: old.draft.name, database: old.draft.table.database)
+        edit.isMariaDB = isMariaDBServer(server)
         guard draft != old.draft else { return edit }
         let drop = drop(.trigger(old.draft.table, old.draft.name), cascade: false)
         edit.way = .replace
@@ -215,12 +221,15 @@ extension MySQLDialect {
         }
         edit.original = .trigger(old)
         edit.dropped = MySQLCreateStatement.scripted(made)
-        if server?.isAtLeast(8, 0, 29) ?? true {
+        if isMariaDBServer(server) || server?.isAtLeast(8, 0, 29) ?? true {
             edit.check = draft.header(name: old.draft.name, ifNotExists: true) + MySQLCreateStatement.withoutSemicolon(draft.body)
         }
-        edit.notes.append("MySQL has no CREATE OR REPLACE for a trigger, so it’s dropped and made again. MySQL commits each statement as it runs, so this can’t "
+        edit.notes.append(isMariaDBServer(server)
+            ? "It’s dropped and made again. MariaDB commits each statement as it runs, so this can’t be rolled back, and rows that change between the "
+                + "two don’t fire it."
+            : "MySQL has no CREATE OR REPLACE for a trigger, so it’s dropped and made again. MySQL commits each statement as it runs, so this can’t "
             + "be rolled back, and rows that change between the two don’t fire it.")
-        edit.notes.append(Self.keepingNote(kind: "trigger", isChecked: edit.check != nil))
+        edit.notes.append(Self.keepingNote(kind: "trigger", isChecked: edit.check != nil, server: server))
         edit.otherDefiner = otherDefiner(old.definer)
         if let definer = edit.otherDefiner {
             edit.notes.append("It was made for \(definer). It’s made again for you, \(server?.currentUser ?? ""), and runs with your privileges instead of \(definer)’s.")
@@ -257,9 +266,10 @@ extension MySQLDialect {
     }
 
     /// What’s done so an edit MySQL refuses keeps the old one.
-    private static func keepingNote(kind: String, isChecked: Bool) -> String {
-        guard isChecked else { return "If MySQL refuses the new definition once the old one is dropped, PuggleDB puts the old one back." }
-        return "First MySQL checks the new definition (CREATE \(kind.uppercased()) IF NOT EXISTS, which makes nothing while the old one is there), so a mistake "
+    private static func keepingNote(kind: String, isChecked: Bool, server: MySQLServerInfo?) -> String {
+        let name = mySQLOrMariaDB(server)
+        guard isChecked else { return "If \(name) refuses the new definition once the old one is dropped, PuggleDB puts the old one back." }
+        return "First \(name) checks the new definition (CREATE \(kind.uppercased()) IF NOT EXISTS, which makes nothing while the old one is there), so a mistake "
             + "it finds drops nothing. If it still refuses it once the old one is dropped, PuggleDB puts the old one back."
     }
 
@@ -309,6 +319,7 @@ public struct MySQLStoredProgramEditError: LocalizedError, Sendable {
 
     public var errorDescription: String? {
         let what = edit.what
+        let name = mySQLOrMariaDB(isMariaDB: edit.isMariaDB)
         let sentence: String
         switch outcome {
         case .untouched:
@@ -319,15 +330,15 @@ public struct MySQLStoredProgramEditError: LocalizedError, Sendable {
                 + (withoutGrants.map { " The privileges granted on it couldn’t be granted again (\($0)); they’re listed with its old definition." } ?? "")
         case .lost(let problem):
             sentence = applied.isEmpty
-                ? "MySQL’s answer to the drop didn’t come, and the old one couldn’t be put back (\(problem)), so the \(what) may be gone. If it is, copy its "
+                ? "\(name)’s answer to the drop didn’t come, and the old one couldn’t be put back (\(problem)), so the \(what) may be gone. If it is, copy its "
                     + "old definition from here to make it again."
                 : "The new one couldn’t be made once the old one was dropped, and the old one couldn’t be put back (\(problem)), so the \(what) is gone. Copy "
                     + "its old definition from here to make it again."
         case .unclear:
             sentence = switch edit.way {
-            case .alter, .nothing: "MySQL’s answer didn’t come, so the \(what) may or may not be changed. Read it again to see."
-            case .rename: "MySQL’s answer didn’t come. The old \(what) is still there, and the new one may be too: look before making it again."
-            case .replace: "MySQL’s answer didn’t come, but the server has a \(what) of that name: read it again to see whether it’s the old one or the new one."
+            case .alter, .nothing: "\(name)’s answer didn’t come, so the \(what) may or may not be changed. Read it again to see."
+            case .rename: "\(name)’s answer didn’t come. The old \(what) is still there, and the new one may be too: look before making it again."
+            case .replace: "\(name)’s answer didn’t come, but the server has a \(what) of that name: read it again to see whether it’s the old one or the new one."
             }
         case .partly:
             sentence = edit.way == .rename
@@ -479,35 +490,39 @@ public struct MySQLStoredProgramRules: Hashable, Sendable {
     /// The server is Amazon Aurora or Amazon RDS for MySQL, whose settings change in a parameter group.
     public var isAurora: Bool
     public var isAmazonRDS: Bool
+    /// The server is MariaDB, whose advice names it.
+    public var isMariaDB: Bool
 
-    public init(restrictsCreators: Bool = false, hasSuper: Bool = true, isAurora: Bool = false, isAmazonRDS: Bool = false) {
+    public init(restrictsCreators: Bool = false, hasSuper: Bool = true, isAurora: Bool = false, isAmazonRDS: Bool = false, isMariaDB: Bool = false) {
         self.restrictsCreators = restrictsCreators
         self.hasSuper = hasSuper
         self.isAurora = isAurora
         self.isAmazonRDS = isAmazonRDS
+        self.isMariaDB = isMariaDB
     }
 
     /// Reads the server’s settings and, when they restrict anyone, the account’s grants.
     public static func read(session: any RelationalSession) async throws -> MySQLStoredProgramRules {
         let server = (session as? any MySQLSession)?.server
-        let isAurora = server?.isAurora ?? false, isAmazonRDS = server?.isAmazonRDS ?? false
+        let isAurora = server?.isAurora ?? false, isAmazonRDS = server?.isAmazonRDS ?? false, isMariaDB = isMariaDBServer(server)
         let row = try await session.query("SELECT @@log_bin AS log_bin, @@log_bin_trust_function_creators AS trusts_creators", in: "").mySQLCatalogRows.first
-        guard let row, row.bool("log_bin"), !row.bool("trusts_creators") else { return MySQLStoredProgramRules(isAurora: isAurora, isAmazonRDS: isAmazonRDS) }
+        guard let row, row.bool("log_bin"), !row.bool("trusts_creators") else { return MySQLStoredProgramRules(isAurora: isAurora, isAmazonRDS: isAmazonRDS, isMariaDB: isMariaDB) }
         let grants = try await session.query("SHOW GRANTS", in: "").rows.compactMap { $0.first ?? nil }
         let hasSuper = MySQLAccounts.parseGrants(grants).grants.contains { $0.level == .global && $0.privileges.contains("SUPER") }
-        return MySQLStoredProgramRules(restrictsCreators: true, hasSuper: hasSuper, isAurora: isAurora, isAmazonRDS: isAmazonRDS)
+        return MySQLStoredProgramRules(restrictsCreators: true, hasSuper: hasSuper, isAurora: isAurora, isAmazonRDS: isAmazonRDS, isMariaDB: isMariaDB)
     }
 
     /// Why the server won’t let the account make a function or trigger, with what to do; nil when it does (or when it’s
     /// a procedure).
     public func creatorRefusal(of kind: RelationalRoutine.Kind?) -> String? {
         guard restrictsCreators, !hasSuper, kind != .procedure else { return nil }
-        return MySQLAdvice.binaryLogCreator("You do not have the SUPER privilege and binary logging is enabled", isAurora: isAurora, isAmazonRDS: isAmazonRDS)
+        return MySQLAdvice.binaryLogCreator("You do not have the SUPER privilege and binary logging is enabled", isAurora: isAurora, isAmazonRDS: isAmazonRDS,
+                                           isMariaDB: isMariaDB)
     }
 
     /// Why the server won’t take a function that doesn’t say how it uses data, with what to do; nil when it does.
     public func characteristicsRefusal(of draft: MySQLRoutineDraft) -> String? {
         guard restrictsCreators, draft.kind != .procedure, !draft.isDeterministic, !["NO SQL", "READS SQL DATA"].contains(draft.dataAccess.uppercased()) else { return nil }
-        return MySQLAdvice.unsafeFunction(isAurora: isAurora, isAmazonRDS: isAmazonRDS)
+        return MySQLAdvice.unsafeFunction(isAurora: isAurora, isAmazonRDS: isAmazonRDS, isMariaDB: isMariaDB)
     }
 }

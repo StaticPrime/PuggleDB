@@ -34,6 +34,8 @@ struct MySQLCompleter {
     private let cursor: Int
     private let catalog: RelationalCompletionCatalog
     private let isAurora: Bool
+    /// The session is MariaDB’s: its own words are offered too.
+    private var isMariaDB: Bool { split.source.mode.isMariaDB }
 
     init(script: String, cursor: Int, catalog: RelationalCompletionCatalog, mode: MySQLSyntaxMode, isAurora: Bool) {
         split = MySQLSplit(script, mode: mode)
@@ -134,7 +136,7 @@ struct MySQLCompleter {
         } else if let kinds = objectKinds(after: lastBefore, start: start) {
             items = kinds.map { ShellCompletion(text: $0, kind: .keyword) }
         } else if isTypePosition(after: lastBefore, start: start) {
-            items = MySQLVocabulary.types.map { ShellCompletion(text: $0.name, kind: .keyword, detail: $0.detail) }
+            items = (MySQLVocabulary.types + (isMariaDB ? MariaDBVocabulary.types : [])).map { ShellCompletion(text: $0.name, kind: .keyword, detail: $0.detail) }
         } else if let target = insertTarget(before: lastBefore, start: start, sources: sources) {
             items = columnItems(target)
         } else {
@@ -158,7 +160,7 @@ struct MySQLCompleter {
             }
             if !inBackticks {
                 offered += functions(database: database)
-                offered += MySQLVocabulary.expressionKeywords.map { ShellCompletion(text: $0, kind: .keyword) }
+                offered += (MySQLVocabulary.expressionKeywords + (isMariaDB ? MariaDBVocabulary.expressionKeywords : [])).map { ShellCompletion(text: $0, kind: .keyword) }
             }
             items = offered
         }
@@ -255,9 +257,9 @@ struct MySQLCompleter {
     private func objectKinds(after position: Int, start: Int) -> [String]? {
         guard position == start else { return nil }
         switch list.word(position) {
-        case "create": return MySQLVocabulary.createKinds
-        case "alter": return MySQLVocabulary.alterKinds
-        case "drop": return MySQLVocabulary.dropKinds
+        case "create": return MySQLVocabulary.createKinds + (isMariaDB ? MariaDBVocabulary.createKinds : [])
+        case "alter": return MySQLVocabulary.alterKinds + (isMariaDB ? MariaDBVocabulary.alterKinds : [])
+        case "drop": return MySQLVocabulary.dropKinds + (isMariaDB ? MariaDBVocabulary.dropKinds : [])
         default: return nil
         }
     }
@@ -509,7 +511,7 @@ struct MySQLCompleter {
         let own = catalog.routines.filter { $0.kind != .procedure && isCurrent($0.database, database) }.map { routine in
             ShellCompletion(text: quoted(routine.name, inBackticks: false), kind: .method, detail: routine.name + "(" + routine.arguments + ")")
         }
-        return own + MySQLVocabulary.functions.map { ShellCompletion(text: $0.name, kind: .method, detail: $0.detail) }
+        return own + (MySQLVocabulary.functions + (isMariaDB ? MariaDBVocabulary.functions : [])).map { ShellCompletion(text: $0.name, kind: .method, detail: $0.detail) }
     }
 
     /// The members of what’s before a dot: an alias’s or a table’s columns, or a database’s tables, views and functions.

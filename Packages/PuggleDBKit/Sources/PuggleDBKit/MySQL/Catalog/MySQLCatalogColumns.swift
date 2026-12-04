@@ -98,27 +98,45 @@ enum MySQLCatalogColumns {
     static func column(_ row: MySQLCatalogRow, database: String, references: RelationalForeignKeyTarget? = nil, line: String? = nil,
                        server: MySQLServerInfo?) throws -> (column: RelationalColumnInfo, facts: MySQLColumnFacts) {
         let name = try row.text("name")
-        let columnType = row.optional("column_type") ?? row.optional("data_type") ?? ""
-        let dataType = (row.optional("data_type") ?? MySQLCatalogTypeNames.baseType(columnType)).lowercased()
+        let isMariaDB = isMariaDBServer(server)
+        // MariaDB keeps JSON as LONGTEXT checked by json_valid (`is_json`): it’s shown, and written back, as JSON.
+        let isMariaDBJSON = isMariaDB && row.bool("is_json")
+        let columnType = isMariaDBJSON ? "json" : row.optional("column_type") ?? row.optional("data_type") ?? ""
+        let dataType = isMariaDBJSON ? "json" : (row.optional("data_type") ?? MySQLCatalogTypeNames.baseType(columnType)).lowercased()
+        let collation = isMariaDBJSON ? nil : row.optional("collation", emptyIsNil: true)
         let extra = row.optional("extra") ?? ""
         let lowerExtra = extra.lowercased()
         let srid = row.optional("srs_id").flatMap { UInt32($0) }
-        var type = MySQLCatalogTypeNames.columnType(columnType, collation: row.optional("collation", emptyIsNil: true), srid: srid)
+        var type = MySQLCatalogTypeNames.columnType(columnType, collation: collation, srid: srid)
+        if isMariaDB, type.category == .other, let category = MariaDBTypes.category(of: type.name) { type.category = category }
         type.name = MySQLCatalogTypeNames.sessionName(type.name, noBackslashEscapes: MySQLCatalogText.noBackslashEscapes(server))
         let isNullable = row.bool("is_nullable")
         let generation: MySQLColumnFacts.Generation? = lowerExtra.contains("stored generated") ? .stored
             : lowerExtra.contains("virtual generated") ? .virtual : nil
-        let hasExpressionDefault = lowerExtra.contains("default_generated")
-        let onUpdate = onUpdateValue(extra)
         let rawDefault = row.optional("column_default")
-        var defaultValue = hasExpressionDefault ? rawDefault.map(MySQLCatalogText.unescapedExpression) : rawDefault
+        // MariaDB writes a default as SQL: a literal quoted ('US'), a number or b'0' bare, NULL as the word, and an
+        // expression as it is (current_timestamp(), nextval(`db`.`s`)); MySQL marks an expression DEFAULT_GENERATED.
+        let mariaDBDefault = isMariaDB ? MariaDBDefault(rawDefault) : nil
+        let hasExpressionDefault = mariaDBDefault?.isExpression ?? lowerExtra.contains("default_generated")
+        let onUpdate = onUpdateValue(extra)
+        var defaultValue = mariaDBDefault.map(\.value) ?? (hasExpressionDefault ? rawDefault.map(MySQLCatalogText.unescapedExpression) : rawDefault)
         let isAutoIncrement = lowerExtra.contains("auto_increment")
         let isInvisible = lowerExtra.split(separator: " ").contains("invisible")
         var generationExpression = row.optional("generation_expression", emptyIsNil: true).map(MySQLCatalogText.unescapedExpression)
+        // A MariaDB system-versioned table’s period columns: GENERATED ALWAYS AS ROW START and ROW END.
+        let systemTime = isMariaDB ? generationExpression.flatMap { MySQLColumnFacts.SystemTime(rawValue: $0.uppercased()) } : nil
         // `information_schema` writes these in utf8mb3, which loses emoji: a default `SHOW CREATE TABLE` writes whole, in
-        // hexadecimal, and expressions it loses too, which are marked so they aren’t written back.
+        // hexadecimal (MariaDB: quoted), and expressions it loses too, which are marked so they aren’t written back.
         var hexadecimalDefault: String?
-        if let line {
+        if let line, isMariaDB {
+            if let expression = generationExpression, systemTime == nil {
+                generationExpression = MySQLCatalogText.expression(expression, shown: MySQLCreateStatement.parenthesized(after: " GENERATED ALWAYS AS ", in: line))
+            }
+            if let value = defaultValue, !hasExpressionDefault, value.unicodeScalars.contains("?"), let whole = MariaDBDefault.quotedDefault(in: line),
+               MySQLQuoting.isSameText(String(String.UnicodeScalarView(whole.unicodeScalars.map { $0.value > 0xFFFF ? "?" : $0 })), value) {
+                defaultValue = whole
+            }
+        } else if let line {
             if let expression = generationExpression {
                 generationExpression = MySQLCatalogText.expression(expression, shown: MySQLCreateStatement.parenthesized(after: " GENERATED ALWAYS AS ", in: line))
             }
@@ -141,13 +159,15 @@ enum MySQLCatalogColumns {
         let column = RelationalColumnInfo(
             name: name, position: row.int("position") ?? 0, type: type, isNullable: isNullable, defaultExpression: defaultExpression,
             identity: isAutoIncrement ? .byDefault : .none, computedExpression: generation == nil ? nil : generationExpression,
-            isPersisted: generation == .stored, isHidden: isInvisible, collation: row.optional("collation", emptyIsNil: true),
-            comment: row.optional("comment", emptyIsNil: true), isPrimaryKey: row.optional("column_key") == "PRI", references: references)
+            isPersisted: generation == .stored, isHidden: isInvisible, collation: collation,
+            comment: row.optional("comment", emptyIsNil: true),
+            // MariaDB adds a system-versioned table’s ROW END column to its keys; rows are still found by the rest.
+            isPrimaryKey: row.optional("column_key") == "PRI" && systemTime != .rowEnd, references: references)
         let facts = MySQLColumnFacts(
             name: name, dataType: dataType, columnType: columnType, characterSet: row.optional("character_set", emptyIsNil: true),
             isUnsigned: lowerType.contains(" unsigned"), isZerofill: lowerType.contains(" zerofill"), isAutoIncrement: isAutoIncrement,
             isInvisible: isInvisible, generation: generation, defaultValue: defaultValue, hasExpressionDefault: hasExpressionDefault, onUpdate: onUpdate,
-            srid: srid, key: row.optional("column_key") ?? "", extra: extra)
+            srid: srid, key: row.optional("column_key") ?? "", extra: extra, systemTime: systemTime)
         return (column, facts)
     }
 
@@ -253,8 +273,8 @@ enum MySQLCatalogKeys {
     /// The indexes of a table from its rows of `MySQLCatalogSQL.indexes`, PRIMARY first, each with its facts. With `shown`,
     /// each index’s parts as `SHOW CREATE TABLE` writes them (`MySQLCreateStatement.indexParts`), an expression part that
     /// lost characters is marked where it did (`MySQLCatalogText.expression`).
-    static func indexes(_ rows: [MySQLCatalogRow], table: RelationalObjectRef, isInnoDB: Bool, shown: [[UInt8]: [String]] = [:])
-        -> [(index: RelationalIndex, facts: MySQLIndexFacts)] {
+    static func indexes(_ rows: [MySQLCatalogRow], table: RelationalObjectRef, isInnoDB: Bool, shown: [[UInt8]: [String]] = [:],
+                        server: MySQLServerInfo? = nil) -> [(index: RelationalIndex, facts: MySQLIndexFacts)] {
         // Grouped by the names’ UTF-8: MySQL keeps canonically equivalent names apart, as Swift’s strings don’t.
         var order: [String] = []
         var grouped: [[UInt8]: [MySQLCatalogRow]] = [:]
@@ -285,7 +305,7 @@ enum MySQLCatalogKeys {
             let facts = MySQLIndexFacts(name: name, type: type, isUnique: isUnique, isVisible: first.map { $0.optional("is_visible") != "NO" } ?? true,
                                         parts: factParts, comment: first?.optional("comment", emptyIsNil: true))
             let index = RelationalIndex(name: name, keys: factParts.map(key), method: type, isUnique: isUnique, isPrimary: name == "PRIMARY",
-                                        isClustered: name == "PRIMARY" && isInnoDB, definition: definition(facts, table: table),
+                                        isClustered: name == "PRIMARY" && isInnoDB, definition: definition(facts, table: table, server: server),
                                         comment: facts.comment, constraint: isUnique ? name : nil)
             return (index, facts)
         }
@@ -316,12 +336,16 @@ enum MySQLCatalogKeys {
     }
 
     /// The statement that makes an index as it is: `ALTER TABLE … ADD PRIMARY KEY (…)` for the primary key,
-    /// `CREATE [UNIQUE|FULLTEXT|SPATIAL] INDEX … ON … (…)` for the rest, with its comment and visibility.
-    static func definition(_ facts: MySQLIndexFacts, table: RelationalObjectRef) -> String {
+    /// `CREATE [UNIQUE|FULLTEXT|SPATIAL] INDEX … ON … (…)` for the rest, with its comment and visibility. On MariaDB, a
+    /// vector index is `CREATE VECTOR INDEX`, and one the optimizer doesn’t use is IGNORED.
+    static func definition(_ facts: MySQLIndexFacts, table: RelationalObjectRef, server: MySQLServerInfo? = nil) -> String {
         let parts = facts.parts.map(partSQL).joined(separator: ", ")
         if facts.isPrimary { return "ALTER TABLE \(MySQLCatalogText.qualified(table)) ADD PRIMARY KEY (\(parts))" }
+        let isMariaDB = isMariaDBServer(server)
         var text = "CREATE "
-        if facts.isFullText {
+        if isMariaDB, facts.type.caseInsensitiveCompare("VECTOR") == .orderedSame {
+            text += "VECTOR "
+        } else if facts.isFullText {
             text += "FULLTEXT "
         } else if facts.isSpatial {
             text += "SPATIAL "
@@ -331,7 +355,7 @@ enum MySQLCatalogKeys {
         text += "INDEX \(MySQLCatalogText.quote(facts.name)) ON \(MySQLCatalogText.qualified(table)) (\(parts))"
         if facts.type == "HASH" { text += " USING HASH" }
         if let comment = facts.comment { text += " COMMENT " + MySQLCatalogText.scriptLiteral(comment) }
-        if !facts.isVisible { text += " INVISIBLE" }
+        if !facts.isVisible { text += isMariaDB ? " IGNORED" : " INVISIBLE" }
         return text
     }
 
@@ -413,7 +437,9 @@ enum MySQLCatalogKeys {
             guard let name = row.optional("name") else { return nil }
             let clause = MySQLCatalogText.expression(MySQLCatalogText.unescapedExpression(row.optional("check_clause") ?? ""), shown: shown[Array(name.utf8)])
             let enforced = row.optional("enforced").map { $0.uppercased() != "NO" } ?? true
-            return RelationalConstraint(name: name, kind: .check, columns: [], definition: clause, isEnabled: enforced, isTrusted: enforced)
+            // MariaDB’s level: one written on a column is named after it.
+            let columns = row.optional("level")?.caseInsensitiveCompare("Column") == .orderedSame ? [name] : []
+            return RelationalConstraint(name: name, kind: .check, columns: columns, definition: clause, isEnabled: enforced, isTrusted: enforced)
         }
     }
 

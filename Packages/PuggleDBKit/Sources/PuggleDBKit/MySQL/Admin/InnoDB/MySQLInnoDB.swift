@@ -108,10 +108,11 @@ public enum MySQLInnoDB {
         guard lines.contains(where: { $0.hasPrefix("*** (") }) else { return nil }
         var deadlock = MySQLInnoDBDeadlock(text: body)
         deadlock.timeText = lines.first { !$0.trimmingCharacters(in: .whitespaces).isEmpty && !$0.hasPrefix("***") }?.trimmingCharacters(in: .whitespaces)
-        enum Part { case facts, query, holds, waits, none }
+        enum Part { case facts, query, holds, waits, conflicts, none }
         var current: MySQLDeadlockTransaction?
         var part = Part.none
         var queryLines: [String] = []
+        var conflicting: [MySQLDeadlockLock] = []
         func finish() {
             guard var transaction = current else { return }
             let query = queryLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -149,6 +150,11 @@ public enum MySQLInnoDB {
                 }
                 continue
             }
+            if line.hasPrefix(MariaDBInnoDB.waitHeading) || line.hasPrefix(MariaDBInnoDB.conflictHeading), current != nil {
+                if part == .query || part == .facts { flushQuery(&current, &queryLines) }
+                part = line.hasPrefix(MariaDBInnoDB.waitHeading) ? .waits : .conflicts
+                continue
+            }
             guard current != nil else { continue }
             switch part {
             case .facts, .query:
@@ -156,15 +162,22 @@ public enum MySQLInnoDB {
                 if line.hasPrefix("RECORD LOCKS") || line.hasPrefix("TABLE LOCK") { continue }
                 part = .query
                 queryLines.append(line)
-            case .holds, .waits:
+            case .holds, .waits, .conflicts:
                 guard line.hasPrefix("RECORD LOCKS") || line.hasPrefix("TABLE LOCK") else { continue }
                 let lock = parseLock(line)
-                if part == .holds { current?.holds.append(lock) } else { current?.waitsFor.append(lock) }
+                if part == .conflicts {
+                    conflicting.append(lock)
+                } else if part == .holds {
+                    current?.holds.append(lock)
+                } else {
+                    current?.waitsFor.append(lock)
+                }
             case .none:
                 break
             }
         }
         finish()
+        MariaDBInnoDB.giveConflictingLocks(conflicting, to: &deadlock.transactions)
         deadlock.transactions.sort { $0.number < $1.number }
         return deadlock
     }
@@ -207,8 +220,8 @@ public enum MySQLInnoDB {
             }
             return true
         }
-        if line.hasPrefix("MySQL thread id") {
-            // MySQL thread id 8, OS thread handle 1407, query id 100 172.17.0.1 admin updating
+        if line.hasPrefix("MySQL thread id") || line.hasPrefix("MariaDB thread id") {
+            // MySQL thread id 8, OS thread handle 1407, query id 100 172.17.0.1 admin updating (MariaDB says “MariaDB thread id”)
             transaction?.processID = firstWholeNumber(in: line)
             if let range = line.range(of: "query id ") {
                 let words = line[range.upperBound...].split(separator: " ", omittingEmptySubsequences: true).map(String.init)
@@ -288,6 +301,7 @@ public enum MySQLInnoDB {
 
     /// InnoDB’s locks, the waited-for first, at most `limit` rows (a busy server can hold millions of row locks).
     public static func locks(limit: Int = 5_000, session: any MySQLSession) async throws -> [MySQLDataLock] {
+        if session.server.isMariaDB { return try await MariaDBInnoDB.locks(limit: limit, session: session) }
         try Admin.require(Admin.performanceSchemaRefusal("locks", server: session.server))
         let sql = """
             SELECT l.ENGINE_LOCK_ID AS lock_id, l.ENGINE_TRANSACTION_ID AS trx_id, t.PROCESSLIST_ID AS process_id, l.THREAD_ID AS thread_id,
@@ -310,6 +324,7 @@ public enum MySQLInnoDB {
 
     /// Every connection waiting for a lock and the one holding it, with both statements, the longest wait first.
     public static func lockWaits(session: any MySQLSession) async throws -> [MySQLLockWait] {
+        if session.server.isMariaDB { return try await MariaDBInnoDB.lockWaits(session: session) }
         try Admin.require(Admin.performanceSchemaRefusal("lock waits", server: session.server))
         let rows = try await Admin.rows(lockWaitsQuery(server: session.server), session: session,
                                         refusal: Admin.refusal("Reading lock waits", needs: "SELECT on performance_schema and the PROCESS privilege"))
@@ -350,6 +365,7 @@ public enum MySQLInnoDB {
     /// Metadata locks on tables, schemas and routines (not the server’s own internal ones), the pending first: what a
     /// waiting ALTER TABLE is waiting for. Needs the metadata lock instrument, which MySQL 8 turns on by default.
     public static func metadataLocks(session: any MySQLSession) async throws -> [MySQLMetadataLock] {
+        if session.server.isMariaDB { return try await MariaDBInnoDB.metadataLocks(session: session) }
         try Admin.require(Admin.performanceSchemaRefusal("metadata locks", server: session.server))
         let sql = """
             SELECT m.OBJECT_TYPE AS object_type, m.OBJECT_SCHEMA AS db, m.OBJECT_NAME AS name, m.LOCK_TYPE AS lock_type, m.LOCK_DURATION AS duration,

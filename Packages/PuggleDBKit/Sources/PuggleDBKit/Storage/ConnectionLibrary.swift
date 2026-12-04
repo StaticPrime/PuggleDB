@@ -11,6 +11,7 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
     case azureSQL = "azuresql"
     case auroraMySQL = "auroramysql"
     case redis
+    case mariaDB = "mariadb"
 
     /// The database's own name.
     public var displayName: String {
@@ -23,23 +24,24 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
         case .azureSQL: "Azure SQL Database"
         case .auroraMySQL: "Amazon Aurora MySQL"
         case .redis: "Redis"
+        case .mariaDB: "MariaDB"
         }
     }
 
     /// Whether PuggleDB connects to it yet. The rest are offered as coming soon, and can't be chosen.
     public var isSupported: Bool {
         switch self {
-        case .mongoDB, .mySQL, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL: true
+        case .mongoDB, .mySQL, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mariaDB: true
         case .sqlite: false
         }
     }
 
     /// The kind of window its connections open in: Azure SQL Database’s open in SQL Server windows, and Amazon Aurora
-    /// MySQL’s in MySQL windows.
+    /// MySQL’s and MariaDB’s in MySQL windows.
     public var windowKind: DatabaseKind {
         switch self {
         case .azureSQL: .sqlServer
-        case .auroraMySQL: .mySQL
+        case .auroraMySQL, .mariaDB: .mySQL
         case .mongoDB, .mySQL, .postgreSQL, .sqlite, .sqlServer, .redis: self
         }
     }
@@ -78,7 +80,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case redis(RedisProfile)
         /// A SQL Server or Azure SQL Database connection: the profile’s `kind` says which.
         case sqlServer(SQLServerProfile)
-        /// An Amazon Aurora MySQL or MySQL connection: the profile’s `kind` says which.
+        /// An Amazon Aurora MySQL, MariaDB or MySQL connection: the profile’s `kind` says which.
         case mySQL(MySQLProfile)
     }
 
@@ -513,10 +515,10 @@ private struct LibraryEntry: Codable {
                 profile.kind = kind == DatabaseKind.azureSQL.rawValue ? .azureSQL : .sqlServer
                 return SavedConnection(sqlServer: profile, folderID: folder)
             }
-        case DatabaseKind.mySQL.rawValue?, DatabaseKind.auroraMySQL.rawValue?:
+        case DatabaseKind.mySQL.rawValue?, DatabaseKind.auroraMySQL.rawValue?, DatabaseKind.mariaDB.rawValue?:
             connection = (try? container.decode(MySQLProfile.self, forKey: .mysql)).map { profile in
                 var profile = profile
-                profile.kind = kind == DatabaseKind.auroraMySQL.rawValue ? .auroraMySQL : .mySQL
+                profile.kind = kind == DatabaseKind.auroraMySQL.rawValue ? .auroraMySQL : kind == DatabaseKind.mariaDB.rawValue ? .mariaDB : .mySQL
                 if profile.kind == .auroraMySQL, profile.aws == nil {
                     profile.aws = MySQLAWSSettings(region: RDSAuthToken.region(fromHost: profile.host) ?? MySQLAWSSettings.defaultRegion)
                 }

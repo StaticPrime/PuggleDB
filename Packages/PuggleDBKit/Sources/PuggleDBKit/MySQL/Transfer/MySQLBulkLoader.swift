@@ -254,7 +254,7 @@ public struct MySQLBulkLoader: RelationalBulkLoading, Sendable {
     /// was read, so the rows can still go in as INSERTs.
     private func loadData(_ source: MySQLRowSource, into table: RelationalObjectRef, columns: [RelationalColumnInfo],
                           on connection: any MySQLConnection) async throws -> MySQLLoadOutcome? {
-        let plan = MySQLLoadDataPlan(table: table, columns: columns)
+        let plan = MySQLLoadDataPlan(table: table, columns: columns, isMariaDB: isMariaDBServer((dialect as? MySQLDialect)?.server))
         let asked = LockedValue(false)
         let name = plan.fileName
         await connection.setLocalFileProvider { requested in
@@ -309,7 +309,8 @@ public struct MySQLBulkLoader: RelationalBulkLoading, Sendable {
                 guard rows.count > 1 else {
                     let size = statements.map(\.utf8.count).max() ?? 0
                     throw TransferError("A row needs a statement of \(MySQLTransferSQL.size(size)), more than the server takes in one (max_allowed_packet is "
-                                        + "\(MySQLTransferSQL.size(maxPacket))). " + MySQLAdvice.raisePacketLimit(isAurora: server?.isAurora ?? false, isAmazonRDS: server?.isAmazonRDS ?? false))
+                                        + "\(MySQLTransferSQL.size(maxPacket))). " + MySQLAdvice.raisePacketLimit(isAurora: server?.isAurora ?? false, isAmazonRDS: server?.isAmazonRDS ?? false,
+                                                                                                   isMariaDB: isMariaDBServer(server)))
                 }
                 try await open()
                 try await send(Array(rows[..<(rows.count / 2)]))

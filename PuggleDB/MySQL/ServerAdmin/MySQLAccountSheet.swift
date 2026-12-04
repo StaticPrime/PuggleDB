@@ -89,6 +89,13 @@ final class MySQLAccountSheetState {
 
     var server: MySQLServerInfo? { connection.mySQLServerInfo }
 
+    /// Whether the server is MariaDB: one password per account, no password history, reuse or current-password rules
+    /// and no locking after failed sign-ins per account, no comments, one default role, and a statement time limit.
+    var isMariaDB: Bool { connection.isMariaDB }
+
+    /// An account's name as the form shows it: MariaDB's roles by their name alone.
+    func shownName(_ name: MySQLAccountName) -> String { name.shown(on: server) }
+
     /// The sections the form has: a role has no password, limits or TLS of its own.
     var sections: [Section] { isRole ? [.general, .roles] : Section.allCases }
 
@@ -141,7 +148,7 @@ final class MySQLAccountSheetState {
     }
 
     var title: String {
-        if let existing { return "Edit \(existing.name)" }
+        if let existing { return "Edit \(shownName(existing.name))" }
         return isRole ? "New Role" : "New User"
     }
 
@@ -184,7 +191,7 @@ final class MySQLAccountSheetState {
     var usesPassword: Bool { !isRole && plugin.usesPassword }
 
     /// Whether the server can keep the current password as a second one (MySQL 8.0.14 and later).
-    var offersRetainedPassword: Bool { !isNew && (server?.isAtLeast(8, 0, 14) ?? false) }
+    var offersRetainedPassword: Bool { !isNew && !isMariaDB && (server?.isAtLeast(8, 0, 14) ?? false) }
 
     /// Whether the account is the one PuggleDB is signed in as.
     private var isSignedIn: Bool {
@@ -342,7 +349,11 @@ final class MySQLAccountSheetState {
     func isDefault(_ role: MySQLAccountName) -> Bool { draft.defaultRoles.contains(role) }
 
     func setDefault(_ role: MySQLAccountName, _ on: Bool) {
-        if on {
+        if on, isMariaDB {
+            // MariaDB turns on one default role at sign-in: choosing one replaces the other.
+            setRole(role, true)
+            draft.defaultRoles = [role]
+        } else if on {
             setRole(role, true)
             if !draft.defaultRoles.contains(role) { draft.defaultRoles.append(role) }
         } else {
@@ -358,13 +369,13 @@ final class MySQLAccountSheetState {
         let newPassword = setsConnectionsPassword ? password : nil, keeps = offersToKeepPassword && keepsPassword
         // What's said after it is about this try, not one before.
         runner.problem = nil
-        guard await runner.run(change, on: connection, area: .accounts, risk: .edit, title: isNew ? "Create \(name)?" : "Change \(name)?",
+        guard await runner.run(change, on: connection, area: .accounts, risk: .edit, title: isNew ? "Create \(shownName(name))?" : "Change \(shownName(name))?",
                                action: actionTitle, window: window) else {
             await goOn(after: change, newPassword: newPassword, keeps: keeps)
             return false
         }
         close()
-        var text = isNew ? "\(name) was made." : "\(name) was changed."
+        var text = isNew ? "\(shownName(name)) was made." : "\(shownName(name)) was changed."
         if let newPassword {
             let problem = await use(newPassword, keeps: keeps)
             if let problem {
@@ -576,7 +587,9 @@ struct MySQLAccountSheet: View {
                 }
             }
             row("") { Toggle("Locked: it can’t sign in", isOn: $state.draft.isLocked).toggleStyle(.checkbox) }
-            row("Comment") { TextField("", text: $state.comment).textFieldStyle(.roundedBorder).frame(width: 360).accessibilityLabel("Comment") }
+            if !state.isMariaDB {
+                row("Comment") { TextField("", text: $state.comment).textFieldStyle(.roundedBorder).frame(width: 360).accessibilityLabel("Comment") }
+            }
         }
     }
 
@@ -595,48 +608,55 @@ struct MySQLAccountSheet: View {
                 }
             }
         }
-        heading("Reuse")
-        row("Can’t reuse the last") {
-            HStack(spacing: 8) {
-                Toggle("The server’s default", isOn: $state.followsHistoryDefault).toggleStyle(.checkbox)
-                    .accessibilityLabel("Can’t reuse the last: the server’s default")
-                if !state.followsHistoryDefault {
-                    number($state.history, in: 0...65_535, "Passwords that can’t be reused",
-                           unit: state.history == 0 ? "(no limit)" : state.history == 1 ? "password" : "passwords")
-                }
+        if state.isMariaDB {
+            row("") {
+                Text("MariaDB has no password history, reuse or current-password rules per account, and doesn’t lock one account after failed sign-ins: its password_reuse_check plug-in and max_password_errors setting apply to every account.")
+                    .font(.db(11)).foregroundStyle(Theme.textTertiary).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 420, alignment: .leading)
             }
-        }
-        row("Can’t reuse for") {
-            HStack(spacing: 8) {
-                Toggle("The server’s default", isOn: $state.followsReuseDefault).toggleStyle(.checkbox)
-                    .accessibilityLabel("Can’t reuse for: the server’s default")
-                if !state.followsReuseDefault {
-                    number($state.reuseDays, in: 0...65_535, "Days before a password can be reused",
-                           unit: state.reuseDays == 0 ? "(no limit)" : state.reuseDays == 1 ? "day" : "days")
-                }
-            }
-        }
-        row("Changing it needs the current one") {
-            Picker("Changing it needs the current one", selection: $state.draft.passwordOptions.requiresCurrent) {
-                Text("The server’s default").tag(MySQLPasswordRequireCurrent.serverDefault)
-                Text("Yes").tag(MySQLPasswordRequireCurrent.required)
-                Text("No").tag(MySQLPasswordRequireCurrent.optional)
-            }
-            .labelsHidden()
-            .frame(width: 190, alignment: .leading)
-        }
-        heading("Failed Sign-Ins")
-        row("Lock after") {
-            let attempts = state.draft.passwordOptions.failedLoginAttempts
-            number($state.draft.passwordOptions.failedLoginAttempts, in: 0...32_767, "Failed sign-ins in a row that lock the account",
-                   unit: attempts == 0 ? "(never)" : attempts == 1 ? "failure" : "failures in a row")
-        }
-        if state.draft.passwordOptions.failedLoginAttempts > 0 {
-            row("For") {
+        } else {
+            heading("Reuse")
+            row("Can’t reuse the last") {
                 HStack(spacing: 8) {
-                    Toggle("Until it’s unlocked", isOn: $state.locksUntilUnlocked).toggleStyle(.checkbox)
-                    if !state.locksUntilUnlocked {
-                        number($state.lockDays, in: 1...32_767, "Days it stays locked", unit: state.lockDays == 1 ? "day" : "days")
+                    Toggle("The server’s default", isOn: $state.followsHistoryDefault).toggleStyle(.checkbox)
+                        .accessibilityLabel("Can’t reuse the last: the server’s default")
+                    if !state.followsHistoryDefault {
+                        number($state.history, in: 0...65_535, "Passwords that can’t be reused",
+                               unit: state.history == 0 ? "(no limit)" : state.history == 1 ? "password" : "passwords")
+                    }
+                }
+            }
+            row("Can’t reuse for") {
+                HStack(spacing: 8) {
+                    Toggle("The server’s default", isOn: $state.followsReuseDefault).toggleStyle(.checkbox)
+                        .accessibilityLabel("Can’t reuse for: the server’s default")
+                    if !state.followsReuseDefault {
+                        number($state.reuseDays, in: 0...65_535, "Days before a password can be reused",
+                               unit: state.reuseDays == 0 ? "(no limit)" : state.reuseDays == 1 ? "day" : "days")
+                    }
+                }
+            }
+            row("Changing it needs the current one") {
+                Picker("Changing it needs the current one", selection: $state.draft.passwordOptions.requiresCurrent) {
+                    Text("The server’s default").tag(MySQLPasswordRequireCurrent.serverDefault)
+                    Text("Yes").tag(MySQLPasswordRequireCurrent.required)
+                    Text("No").tag(MySQLPasswordRequireCurrent.optional)
+                }
+                .labelsHidden()
+                .frame(width: 190, alignment: .leading)
+            }
+            heading("Failed Sign-Ins")
+            row("Lock after") {
+                let attempts = state.draft.passwordOptions.failedLoginAttempts
+                number($state.draft.passwordOptions.failedLoginAttempts, in: 0...32_767, "Failed sign-ins in a row that lock the account",
+                       unit: attempts == 0 ? "(never)" : attempts == 1 ? "failure" : "failures in a row")
+            }
+            if state.draft.passwordOptions.failedLoginAttempts > 0 {
+                row("For") {
+                    HStack(spacing: 8) {
+                        Toggle("Until it’s unlocked", isOn: $state.locksUntilUnlocked).toggleStyle(.checkbox)
+                        if !state.locksUntilUnlocked {
+                            number($state.lockDays, in: 1...32_767, "Days it stays locked", unit: state.lockDays == 1 ? "day" : "days")
+                        }
                     }
                 }
             }
@@ -660,6 +680,15 @@ struct MySQLAccountSheet: View {
         row("Updates an hour") { limitField($state.draft.limits.updatesPerHour, "Updates an hour") }
         row("Connections an hour") { limitField($state.draft.limits.connectionsPerHour, "Connections an hour") }
         row("Connections at once") { limitField($state.draft.limits.userConnections, "Connections at once") }
+        if state.isMariaDB {
+            row("Statement time") {
+                HStack(spacing: 4) {
+                    TextField("", value: $state.draft.limits.statementSeconds, format: .number).textFieldStyle(.roundedBorder).monospacedDigit()
+                        .frame(width: 120).accessibilityLabel("Seconds a statement may run")
+                    Text("seconds a statement may run (MAX_STATEMENT_TIME)").fixedSize()
+                }
+            }
+        }
         row("") {
             Text("0 means no limit; connections at once then follow the server’s max_user_connections.")
                 .font(.db(11)).foregroundStyle(Theme.textTertiary).fixedSize(horizontal: false, vertical: true)
@@ -699,22 +728,23 @@ struct MySQLAccountSheet: View {
         } else {
             GridRow {
                 Text(state.isRole ? "A role can be given other roles; their privileges add up."
+                     : state.isMariaDB ? "MariaDB turns on one default role as soon as it signs in; the others need SET ROLE."
                      : "Default roles are on as soon as it signs in; the others need SET ROLE.")
                     .font(.db(11)).foregroundStyle(Theme.textTertiary).gridCellColumns(2)
             }
             ForEach(state.availableRoles) { role in
                 GridRow {
-                    Toggle(role.name.description, isOn: Binding(get: { state.hasRole(role.name) }, set: { state.setRole(role.name, $0) }))
+                    Toggle(state.shownName(role.name), isOn: Binding(get: { state.hasRole(role.name) }, set: { state.setRole(role.name, $0) }))
                         .font(.code(12))
                     HStack(spacing: 14) {
                         Toggle("Can grant", isOn: Binding(get: { state.hasAdminOption(role.name) }, set: { state.setAdminOption(role.name, $0) }))
                             .disabled(!state.hasRole(role.name))
                             .help("WITH ADMIN OPTION: it may give the role to others")
-                            .accessibilityLabel("Can grant \(role.name.description)")
+                            .accessibilityLabel("Can grant \(state.shownName(role.name))")
                         if !state.isRole {
                             Toggle("On at sign-in", isOn: Binding(get: { state.isDefault(role.name) }, set: { state.setDefault(role.name, $0) }))
-                                .help("A default role")
-                                .accessibilityLabel("\(role.name.description) on at sign-in")
+                                .help(state.isMariaDB ? "The default role: MariaDB turns on one" : "A default role")
+                                .accessibilityLabel("\(state.shownName(role.name)) on at sign-in")
                         }
                     }
                 }

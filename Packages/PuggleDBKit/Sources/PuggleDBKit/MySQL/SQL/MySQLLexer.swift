@@ -10,6 +10,8 @@ struct MySQLSyntaxMode: Hashable, Sendable {
     var backslashEscapes: Bool
     /// `"…"` quotes a name, as `` `…` `` does; otherwise it quotes a string.
     var ansiQuotes: Bool
+    /// The server is MariaDB, which runs the text of `/*M!` comments (`/*M!100500 …`, from its version) as code.
+    var isMariaDB = false
 
     /// The mode with these settings; the default is MySQL’s own.
     init(backslashEscapes: Bool = true, ansiQuotes: Bool = false) {
@@ -543,6 +545,14 @@ struct MySQLLexer {
     /// follow).
     private mutating func blockComment() -> MySQLToken {
         let start = index
+        if mode.isMariaDB, peek(2) == ascii("M"), peek(3) == ascii("!") {
+            // MariaDB’s own version comment: six digits of version, when it has one.
+            let digits = Self.versionDigits(units, at: start + 4, readsSix: true)
+            if let skipped = reading?.skippedVersion, digits > 0, Self.version(units, at: start + 4, digits: digits) >= skipped { return skippedComment() }
+            index += 4 + digits
+            inConditional = true
+            return emit(.conditionalStart, from: start)
+        }
         if peek(2) == ascii("!") {
             let digits = Self.versionDigits(units, at: start + 3, readsSix: reading?.readsSixDigitVersions ?? true)
             if let skipped = reading?.skippedVersion, digits > 0, Self.version(units, at: start + 3, digits: digits) >= skipped { return skippedComment() }
@@ -616,7 +626,17 @@ struct MySQLLexer {
 
     /// The versions of a text’s version comments, as servers that take six digits for one do or don’t: 80023 for
     /// `/*!80023`.
-    static func versions(in units: [UInt16], readsSix: Bool) -> Set<Int> {
+    static func versions(in units: [UInt16], readsSix: Bool, mariaDB: Bool = false) -> Set<Int> {
+        if mariaDB {
+            // MariaDB’s `/*M!100500` too.
+            var versions = versions(in: units, readsSix: readsSix)
+            for position in units.indices.dropLast(3) where units[position] == ascii("/") && units[position + 1] == ascii("*")
+                && units[position + 2] == ascii("M") && units[position + 3] == ascii("!") {
+                let digits = versionDigits(units, at: position + 4, readsSix: true)
+                if digits > 0 { versions.insert(version(units, at: position + 4, digits: digits)) }
+            }
+            return versions
+        }
         var versions: Set<Int> = []
         for position in units.indices.dropLast(2) where units[position] == ascii("/") && units[position + 1] == ascii("*") && units[position + 2] == ascii("!") {
             let digits = versionDigits(units, at: position + 3, readsSix: readsSix)

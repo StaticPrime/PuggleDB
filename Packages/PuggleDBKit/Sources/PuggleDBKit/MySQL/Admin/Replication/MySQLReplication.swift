@@ -169,6 +169,7 @@ public enum MySQLReplication {
     /// user has it).
     public static func replicaChannels(session: any MySQLSession) async throws -> [MySQLReplicaChannel] {
         let server = session.server
+        if server.isMariaDB { return try await MariaDBReplication.replicaChannels(session: session) }
         let rows = try await Admin.rows(server.usesReplicaTerminology ? "SHOW REPLICA STATUS" : "SHOW SLAVE STATUS", session: session,
                                         refusal: Admin.refusal("Reading replication status", needs: "REPLICATION CLIENT"))
         return rows.map(channel(from:))
@@ -211,6 +212,7 @@ public enum MySQLReplication {
     /// (`SHOW BINARY LOG STATUS` from MySQL 8.2, `SHOW MASTER STATUS` before).
     public static func binaryLogStatus(session: any MySQLSession) async throws -> MySQLBinaryLogStatus {
         let server = session.server
+        if server.isMariaDB { return try await MariaDBReplication.binaryLogStatus(session: session) }
         let settings = try await Admin.rows("""
             SELECT @@log_bin AS log_bin, @@binlog_format AS binlog_format, @@gtid_mode AS gtid_mode, @@enforce_gtid_consistency AS enforce_gtid,
             @@binlog_expire_logs_seconds AS expire_seconds, @@server_id AS server_id, @@server_uuid AS server_uuid
@@ -231,7 +233,7 @@ public enum MySQLReplication {
     public static func binaryLogs(session: any MySQLSession) async throws -> [MySQLBinaryLogFile] {
         try Admin.require(binaryLogsUnavailableReason(server: session.server))
         do {
-            let rows = try await Admin.rows("SHOW BINARY LOGS", session: session, refusal: Admin.refusal("Listing binary logs", needs: "REPLICATION CLIENT"))
+            let rows = try await Admin.rows("SHOW BINARY LOGS", session: session, refusal: Admin.refusal("Listing binary logs", needs: session.server.isMariaDB ? "BINLOG MONITOR" : "REPLICATION CLIENT"))
             return rows.map { row in
                 MySQLBinaryLogFile(name: row.string("Log_name"), sizeBytes: row.int64("File_size") ?? 0, isEncrypted: row.optionalFlag("Encrypted"))
             }
@@ -245,6 +247,7 @@ public enum MySQLReplication {
     /// Amazon Aurora’s own settings (`CALL mysql.rds_show_configuration`): binary log retention among them. Throws a
     /// sentence on servers that aren’t Aurora.
     public static func auroraConfiguration(session: any MySQLSession) async throws -> [AuroraConfigurationSetting] {
+        try Admin.require(session.server.isMariaDB ? MariaDBReplication.retentionRefusal : nil)
         try Admin.require(session.server.isAurora ? nil : "mysql.rds_show_configuration is Amazon Aurora’s; this MySQL server doesn’t have it.")
         do {
             let rows = try await Admin.rows("CALL mysql.rds_show_configuration", session: session,
@@ -270,7 +273,9 @@ public enum MySQLReplication {
                                       notes: [hours.map { "Amazon Aurora keeps binary logs for \($0) hours; they use the cluster’s storage meanwhile." }
                                           ?? "Amazon Aurora goes back to cleaning binary logs up when it can, usually within a day."],
                                       privilegeAdvice: "Setting the retention needs EXECUTE on Amazon Aurora’s mysql.rds_set_configuration, which this account doesn’t have.")
-        if !server.isAurora {
+        if server.isMariaDB {
+            change.refusal = MariaDBReplication.retentionRefusal
+        } else if !server.isAurora {
             change.refusal = "Binary log retention through mysql.rds_set_configuration is Amazon Aurora’s; on MySQL, binlog_expire_logs_seconds sets it."
         } else if let hours, !(1...2_160).contains(hours) {
             change.refusal = "Amazon Aurora keeps binary logs for 1 to 2,160 hours (90 days)."

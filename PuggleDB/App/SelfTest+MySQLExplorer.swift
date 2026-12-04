@@ -486,11 +486,13 @@ extension SelfTest {
             _ = await show(procedure)
             let parameters = MySQLExplorerFacts.lists(of: procedure, subject: model.subject(for: .node(connection.id, procedure))).first
             check("mysql explorer: a routine's parameters are listed with their direction and type",
-                  parameters?.items.map { "\($0.title) \($0.detail)" } == ["how_many IN · int"], parameters?.items.map(\.detail).joined(separator: ", ") ?? "no list")
+                  parameters?.items.map { mySQLTypeText("\($0.title) \($0.detail)") } == ["how_many IN · int"], parameters?.items.map(\.detail).joined(separator: ", ") ?? "no list")
         }
         let database = await show(pugshop)
         check("mysql explorer: a database's Details say its defaults, what it holds and how big it is",
-              database["Character set"] == "utf8mb4" && database["Collation"] == "utf8mb4_0900_ai_ci" && database["Tables"] == "6" && database["Views"] == "2"
+              database["Character set"] == "utf8mb4" && database["Views"] == "2"
+                  // MariaDB's sample has four more tables (a versioned one among them), in MariaDB's own collation.
+                  && database["Collation"] == (runsMariaDB ? "utf8mb4_uca1400_ai_ci" : "utf8mb4_0900_ai_ci") && database["Tables"] == (runsMariaDB ? "10" : "6")
                   && database["Procedures"] == "1" && database["Functions"] == "2" && database["Triggers"] == "1" && database["Events"] == "1", text(database))
         if let user = connection.mySQLServerInfo?.currentUser, let account = await node(.user, user) {
             let rows = await show(account)

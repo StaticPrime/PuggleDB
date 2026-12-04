@@ -25,14 +25,23 @@ enum SelfTest {
 
     /// The kinds of database `-DBSelfTestOnly` names (a comma-separated list such as "sqlserver" or
     /// "postgresql,sqlserver"), or nil to check every kind. The checks every kind shares always run.
+    /// MariaDB is a kind of its own here ("mariadb" checks MariaDB's area alone, never MySQL's), though its connections
+    /// open in MySQL windows.
     static let onlyKinds: Set<DatabaseKind>? = UserDefaults.standard.string(forKey: "DBSelfTestOnly").map { list in
-        Set(list.split(separator: ",").compactMap { DatabaseKind(rawValue: $0.trimmingCharacters(in: .whitespaces).lowercased())?.windowKind })
+        Set(list.split(separator: ",").compactMap { name in
+            DatabaseKind(rawValue: name.trimmingCharacters(in: .whitespaces).lowercased()).map { $0 == .mariaDB ? .mariaDB : $0.windowKind }
+        })
     }
 
     /// Whether this run checks `kind`’s windows: always, unless `-DBSelfTestOnly` leaves that kind out.
-    static func checks(_ kind: DatabaseKind) -> Bool { onlyKinds?.contains(kind.windowKind) ?? true }
+    static func checks(_ kind: DatabaseKind) -> Bool {
+        guard let onlyKinds else { return true }
+        return kind == .mariaDB ? onlyKinds.contains(.mariaDB) : onlyKinds.contains(kind.windowKind)
+    }
 
     static func check(_ name: String, _ condition: Bool, _ detail: @autoclosure () -> String = "") {
+        // The MariaDB self-test runs MySQL's checks too, under MariaDB's name.
+        let name = runsMariaDB && name.hasPrefix("mysql ") ? "mariadb " + name.dropFirst(6) : name
         if condition {
             passed += 1
             print("SELFTEST PASS \(name)")

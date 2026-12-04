@@ -531,7 +531,9 @@ private struct MySQLTransferLiveChecks {
         let script = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
         check("a database is dumped with its tables, rows, view and trigger, dropping each first and leaving definers out",
               (report?.documents ?? 0) >= 4 && script.contains("CREATE TABLE `puggledb_t_pets`") && script.contains("INSERT INTO")
-                  && script.contains("VIEW `puggledb_t_pet_names`") && script.contains("TRIGGER `puggledb_t_pets_trim`") && script.contains("DROP TABLE IF EXISTS")
+                  // MariaDB keeps a trigger's statement as it was written.
+                  && script.contains("VIEW `puggledb_t_pet_names`") && script.contains(SelfTest.runsMariaDB ? "TRIGGER puggledb_t_pets_trim" : "TRIGGER `puggledb_t_pets_trim`")
+                  && script.contains("DROP TABLE IF EXISTS")
                   && !script.contains("DEFINER="), "\(report?.documents ?? -1) objects: \(String(script.prefix(160)))")
         await SelfTest.endTransferSheets(on: window)
 

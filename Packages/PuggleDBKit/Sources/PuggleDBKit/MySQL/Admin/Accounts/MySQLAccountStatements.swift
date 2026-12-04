@@ -402,10 +402,11 @@ enum MySQLAccountStatements {
     }
 
     /// The grants, roles and partial revokes in SHOW GRANTS’ statements (see `MySQLParsedGrants`).
-    static func parse(_ statements: [String]) -> MySQLParsedGrants {
+    static func parse(_ statements: [String], bareNameHost: String = "%") -> MySQLParsedGrants {
         var parsed = MySQLParsedGrants()
         for statement in statements {
             var scanner = MySQLGrantScanner(statement)
+            scanner.bareNameHost = bareNameHost
             if scanner.keyword("GRANT") {
                 if !parseGrant(&scanner, into: &parsed) { parsed.unread.append(statement) }
             } else if scanner.keyword("REVOKE") {
@@ -1013,7 +1014,8 @@ enum MySQLAccountStatements {
 
     /// The sentence for an account statement the server refuses for want of a privilege.
     static func accountAdvice(_ server: MySQLServerInfo) -> String {
-        server.isAurora
+        if server.isMariaDB { return MariaDBAccounts.accountAdvice(server) }
+        return server.isAurora
             ? "Amazon Aurora’s master user can manage accounts with CREATE USER, ALTER USER, GRANT and the other account statements; this account lacks a privilege they need, or the account belongs to Aurora."
             : "Changing accounts needs CREATE USER (and to grant roles, ROLE_ADMIN or the roles with ADMIN OPTION), which this account doesn’t have."
     }

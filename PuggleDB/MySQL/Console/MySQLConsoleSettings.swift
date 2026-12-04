@@ -34,7 +34,7 @@ extension MySQLDialect {
         let (session, warnings) = MySQLConsoleOptions.merged(options, inEffect: inEffect)
         let shown = MySQLConsoleSessionSettings(options: session, fetchesWarnings: warnings)
         let chosen = await RelationalConsoleSheets.present("Session Settings", over: window) { finish in
-            MySQLConsoleSessionOptionsView(settings: shown, finish: finish)
+            MySQLConsoleSessionOptionsView(settings: shown, isMariaDB: server?.isMariaDB == true, finish: finish)
         }
         guard let chosen, chosen != shown else { return nil }
         return MySQLConsoleOptions.options(from: chosen.options, fetchesWarnings: chosen.fetchesWarnings)
@@ -56,11 +56,12 @@ nonisolated struct MySQLConsoleSessionSettings: Hashable, Sendable {
 /// A console's own Session Settings, starting from what's in effect on its session; Done sends them.
 private struct MySQLConsoleSessionOptionsView: View {
     @State var settings: MySQLConsoleSessionSettings
+    let isMariaDB: Bool
     let finish: (MySQLConsoleSessionSettings?) -> Void
 
     var body: some View {
         MySQLSessionOptionsSheet(title: "Session Settings", options: $settings.options, fetchesWarnings: $settings.fetchesWarnings,
-                                 cancel: { finish(nil) }, done: { finish(settings) })
+                                 isMariaDB: isMariaDB, cancel: { finish(nil) }, done: { finish(settings) })
     }
 }
 
@@ -70,13 +71,15 @@ struct MySQLSessionOptionsSheet: View {
     let title: String
     @Binding var options: MySQLSessionOptions
     @Binding var fetchesWarnings: Bool
+    /// A MariaDB console's sheet: its time limit is MariaDB's own.
+    var isMariaDB = false
     var cancel: (() -> Void)?
     let done: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             Text(title).font(.db(14, .bold)).frame(maxWidth: .infinity, alignment: .leading).padding([.horizontal, .top], 20).padding(.bottom, 4)
-            MySQLSessionOptionsForm(options: $options, fetchesWarnings: $fetchesWarnings)
+            MySQLSessionOptionsForm(options: $options, fetchesWarnings: $fetchesWarnings, isMariaDB: isMariaDB)
             Divider()
             HStack(spacing: 8) {
                 Button("Reset to Defaults") {
@@ -104,6 +107,7 @@ struct MySQLSessionOptionsSheet: View {
 struct MySQLSessionOptionsForm: View {
     @Binding var options: MySQLSessionOptions
     @Binding var fetchesWarnings: Bool
+    var isMariaDB = false
 
     var body: some View {
         Form {
@@ -115,7 +119,11 @@ struct MySQLSessionOptionsForm: View {
                     labeled("Refuse UPDATE and DELETE without a key in their WHERE or a LIMIT", "SET sql_safe_updates = 1")
                 }
                 Toggle(isOn: Binding(get: { options.maxExecutionTimeMs != nil }, set: { options.maxExecutionTimeMs = $0 ? (options.maxExecutionTimeMs ?? 30_000) : nil })) {
-                    labeled("Stop a SELECT that runs longer than a time limit", "SET max_execution_time")
+                    if isMariaDB {
+                        labeled("Stop a statement that runs longer than a time limit", "SET max_statement_time")
+                    } else {
+                        labeled("Stop a SELECT that runs longer than a time limit", "SET max_execution_time")
+                    }
                 }
                 if options.maxExecutionTimeMs != nil {
                     LabeledContent {
@@ -125,7 +133,7 @@ struct MySQLSessionOptionsForm: View {
                             .multilineTextAlignment(.trailing)
                             .frame(width: 110)
                     } label: {
-                        labeled("Milliseconds a SELECT may run", "0 for no limit")
+                        labeled(isMariaDB ? "Milliseconds a statement may run" : "Milliseconds a SELECT may run", "0 for no limit")
                     }
                 }
             }

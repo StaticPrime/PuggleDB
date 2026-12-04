@@ -125,7 +125,7 @@ final class MySQLDatabasePrivilegesModel: MySQLServerTool, RelationalDatabaseTab
         let level = MySQLPrivilegeLevel.database(exactly: database, partialRevokes: partialRevokes)
         MySQLGrantEditorState.open(for: account.name, isRole: account.isRole, focus: level, connection: connection, over: hostWindow,
                                    partlyApplied: { [weak self] in self?.refresh() }, done: { [weak self] in
-            self?.changed("\(account.name)’s privileges were changed.")
+            self?.changed("\(account.name.shown(on: self?.server))’s privileges were changed.")
         })
     }
 
@@ -155,7 +155,7 @@ struct MySQLDatabasePrivilegesView: View {
                           isDisabled: editRefusal != nil) { model.editSelected() }
                 Menu {
                     ForEach(model.grantable) { account in
-                        Button(account.name.description) { model.grant(to: account) }
+                        Button(account.name.shown(on: model.server)) { model.grant(to: account) }
                     }
                 } label: {
                     Label("Grant on This Database…", systemImage: "plus")
@@ -180,7 +180,7 @@ struct MySQLDatabasePrivilegesView: View {
             }
             Table(model.shown, selection: $model.selection, sortOrder: $model.sortOrder) {
                 TableColumn("Account", value: \.grantee) { grant in
-                    Text(grant.grantee.description).lineLimit(1)
+                    Text(grant.grantee.shown(on: model.server)).lineLimit(1)
                         .foregroundStyle(model.reservation(of: grant.grantee) == nil ? Theme.textPrimary : Theme.textSecondary)
                 }
                 .width(min: 80, ideal: 110, max: 220)

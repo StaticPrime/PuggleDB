@@ -72,6 +72,12 @@ public struct MySQLColumnFacts: Hashable, Sendable, Codable {
         case stored = "STORED"
     }
 
+    /// Which end of a MariaDB system-versioned row’s life a period column holds (`GENERATED ALWAYS AS ROW START`).
+    public enum SystemTime: String, Hashable, Sendable, Codable {
+        case rowStart = "ROW START"
+        case rowEnd = "ROW END"
+    }
+
     public var name: String
     /// `DATA_TYPE`: "varchar", "int", "enum".
     public var dataType: String
@@ -98,10 +104,14 @@ public struct MySQLColumnFacts: Hashable, Sendable, Codable {
     public var key: String
     /// `EXTRA` as MySQL writes it: "auto_increment", "DEFAULT_GENERATED on update CURRENT_TIMESTAMP".
     public var extra: String
+    /// A MariaDB system-versioned table’s period column: when each row version began or ended. The server writes it;
+    /// nil for other columns.
+    public var systemTime: SystemTime?
 
     public init(name: String, dataType: String, columnType: String, characterSet: String? = nil, isUnsigned: Bool = false, isZerofill: Bool = false,
                 isAutoIncrement: Bool = false, isInvisible: Bool = false, generation: Generation? = nil, defaultValue: String? = nil,
-                hasExpressionDefault: Bool = false, onUpdate: String? = nil, srid: UInt32? = nil, key: String = "", extra: String = "") {
+                hasExpressionDefault: Bool = false, onUpdate: String? = nil, srid: UInt32? = nil, key: String = "", extra: String = "",
+                systemTime: SystemTime? = nil) {
         self.name = name
         self.dataType = dataType
         self.columnType = columnType
@@ -117,6 +127,7 @@ public struct MySQLColumnFacts: Hashable, Sendable, Codable {
         self.srid = srid
         self.key = key
         self.extra = extra
+        self.systemTime = systemTime
     }
 }
 
@@ -321,11 +332,16 @@ public struct MySQLTableDetails: Hashable, Sendable {
     /// The instant column changes made since the table was last rebuilt (8.0.29; `INNODB_TABLES.TOTAL_ROW_VERSIONS`);
     /// nil when unknown.
     public var rowVersions: Int?
+    /// How a MariaDB system-versioned table keeps its history; nil for other tables.
+    public var systemVersioning: MySQLSystemVersioning?
+    /// A MariaDB sequence’s settings, for a sequence’s details (which have no columns); nil for tables and views.
+    public var sequence: MySQLSequenceInfo?
 
     public init(details: RelationalTableDetails, options: MySQLTableOptions = MySQLTableOptions(), columnFacts: [MySQLColumnFacts] = [],
                 indexFacts: [MySQLIndexFacts] = [], partitioning: MySQLPartitioning? = nil, view: MySQLViewInfo? = nil, triggers: [MySQLTriggerInfo] = [],
                 createStatement: String = "", estimatedRows: Int64? = nil, averageRowLength: Int64? = nil, dataLength: Int64? = nil, indexLength: Int64? = nil,
-                dataFree: Int64? = nil, createTime: String? = nil, updateTime: String? = nil, rowVersions: Int? = nil) {
+                dataFree: Int64? = nil, createTime: String? = nil, updateTime: String? = nil, rowVersions: Int? = nil,
+                systemVersioning: MySQLSystemVersioning? = nil, sequence: MySQLSequenceInfo? = nil) {
         self.details = details
         self.options = options
         self.columnFacts = columnFacts
@@ -342,6 +358,8 @@ public struct MySQLTableDetails: Hashable, Sendable {
         self.createTime = createTime
         self.updateTime = updateTime
         self.rowVersions = rowVersions
+        self.systemVersioning = systemVersioning
+        self.sequence = sequence
     }
 
     /// A column’s facts, by name (MySQL compares column names ignoring case).

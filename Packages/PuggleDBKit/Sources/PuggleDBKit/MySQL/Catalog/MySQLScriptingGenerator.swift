@@ -260,17 +260,30 @@ struct MySQLScriptingOrder {
         var orderedViews = views
         var notes: [String] = []
         if views.count > 1 {
-            let rows = try await session.query(MySQLCatalogSQL.viewTableUsage(in: database), in: database).mySQLCatalogRows
+            let uses: [(view: String?, schema: String?, used: String?)]
+            if isMariaDBServer((session as? any MySQLSession)?.server) {
+                // MariaDB doesn’t track what views use: their definitions say.
+                uses = try await session.query(MariaDBCatalogSQL.views(in: database), in: database).mySQLCatalogRows.flatMap { row in
+                    MariaDBCatalogSQL.qualifiedNames(in: row.optional("definition") ?? "").map { (row.optional("view_name"), $0.database, $0.name) }
+                }
+            } else {
+                uses = try await session.query(MySQLCatalogSQL.viewTableUsage(in: database), in: database).mySQLCatalogRows.map {
+                    ($0.optional("view_name"), $0.optional("table_schema"), $0.optional("table_name"))
+                }
+            }
             var edges: [[UInt8]: Set<[UInt8]>] = [:]
             let names = Set(views.map { key($0.name) })
-            for row in rows {
-                guard let view = row.optional("view_name").map(key), let used = row.optional("table_name").map(key), isHere(row.optional("table_schema")),
+            for row in uses {
+                guard let view = row.view.map(key), let used = row.used.map(key), isHere(row.schema),
                       names.contains(view), names.contains(used), view != used else { continue }
                 edges[view, default: []].insert(used)
             }
             let (sorted, cycle) = topological(views, key: { key($0.name) }, uses: edges)
             orderedViews = sorted
-            if cycle { notes.append("Some views use each other in a circle, which MySQL doesn’t allow; they’re in name order.") }
+            if cycle {
+                let server = (session as? any MySQLSession)?.server
+                notes.append("Some views use each other in a circle, which \(mySQLOrMariaDB(server)) doesn’t allow; they’re in name order.")
+            }
         }
         // Triggers of one timing and event fire in the order they’re made.
         if triggers.count > 1 {

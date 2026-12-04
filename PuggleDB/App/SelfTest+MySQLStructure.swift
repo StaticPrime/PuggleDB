@@ -101,7 +101,7 @@ extension SelfTest {
             let byName = Dictionary(data.relationships.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
             let customerColumns = data.tables.first { $0.ref.name == "customers" }?.columns ?? []
             check("mysql structure: the diagram draws the database's tables, their keys, generated columns and foreign keys with their rules",
-                  data.tables.count == 6 && byName["orders_customer_fk"]?.to.name == "customers" && byName["orders_customer_fk"]?.fromIsMany == true
+                  data.tables.count == (runsMariaDB ? 10 : 6) && byName["orders_customer_fk"]?.to.name == "customers" && byName["orders_customer_fk"]?.fromIsMany == true
                       && byName["order_items_order_fk"]?.onDelete == .cascade && customerColumns.first { $0.name == "id" }?.isIdentity == true
                       && customerColumns.first { $0.name == "email_domain" }?.isComputed == true,
                   "\(data.tables.count) tables, \(data.relationships.map(\.name).sorted().joined(separator: ", "))")

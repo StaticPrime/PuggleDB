@@ -101,7 +101,8 @@ public struct MySQLScriptRestore: Sendable {
         let limits = await Self.limits(on: connection)
         let server = (dialect as? MySQLDialect)?.server
         let guarded = MySQLStatementSizeGuard(base: connection, limit: limits.packet, keepsTransaction: options.singleTransaction, verbs: dialect.transactionVerbs,
-                                              isAurora: server?.isAurora ?? false, isAmazonRDS: server?.isAmazonRDS ?? false, rollsBackOnTimeout: limits.rollsBackOnTimeout)
+                                              isAurora: server?.isAurora ?? false, isAmazonRDS: server?.isAmazonRDS ?? false, isMariaDB: isMariaDBServer(server),
+                                              rollsBackOnTimeout: limits.rollsBackOnTimeout)
         let first = LockedValue<Failure?>(nil)
         let ending = LockedValue<Failure?>(nil)
         let runner = RelationalScriptRunner(script: script, database: database,
@@ -114,7 +115,7 @@ public struct MySQLScriptRestore: Sendable {
             }
             statement(result)
         }, progress: progress)
-        guard let ending = ending.value else { return Self.outcome(report, firstFailure: first.value, options: options) }
+        guard let ending = ending.value else { return Self.outcome(report, firstFailure: first.value, options: options, isMariaDB: isMariaDBServer(server)) }
         // The statements the server undid with the transaction weren’t applied after all.
         let undone = min(guarded.undone, report.documents)
         report.documents -= undone
@@ -129,9 +130,10 @@ public struct MySQLScriptRestore: Sendable {
     }
 
     /// The outcome of a run’s report, with its summary.
-    static func outcome(_ report: TransferReport, firstFailure: Failure?, options: Options) -> Outcome {
+    static func outcome(_ report: TransferReport, firstFailure: Failure?, options: Options, isMariaDB: Bool = false) -> Outcome {
         Outcome(report: report, applied: report.documents, failed: report.failed, firstFailure: firstFailure, wasStopped: report.wasStopped,
-                summary: summary(applied: report.documents, failed: report.failed, firstFailure: firstFailure, wasStopped: report.wasStopped, options: options))
+                summary: summary(applied: report.documents, failed: report.failed, firstFailure: firstFailure, wasStopped: report.wasStopped, options: options,
+                                 isMariaDB: isMariaDB))
     }
 
     /// What the server undid with the script’s transaction, as a clause: “, so the 2 statements since the last structure
@@ -143,12 +145,12 @@ public struct MySQLScriptRestore: Sendable {
     }
 
     /// What a run did, in a sentence or two.
-    static func summary(applied: Int, failed: Int, firstFailure: Failure?, wasStopped: Bool, options: Options) -> String {
+    static func summary(applied: Int, failed: Int, firstFailure: Failure?, wasStopped: Bool, options: Options, isMariaDB: Bool = false) -> String {
         let statements = { (count: Int) in TransferText.number(count) + (count == 1 ? " statement" : " statements") }
         if let firstFailure, options.stopsOnError {
             let place = "Stopped at line \(TransferText.number(firstFailure.line)): " + sentence(firstFailure.message)
             if options.singleTransaction {
-                return place + " The script’s transaction was rolled back; what MySQL committed before it stays (each structure change commits what came before it)."
+                return place + " The script’s transaction was rolled back; what \(mySQLOrMariaDB(isMariaDB: isMariaDB)) committed before it stays (each structure change commits what came before it)."
             }
             let before = applied == 0 ? "Nothing before it ran" : applied == 1 ? "The statement before it was applied" : "The \(statements(applied)) before it were applied"
             return place + " " + before + ", and the rest of the script wasn’t run."
@@ -199,6 +201,8 @@ final class MySQLStatementSizeGuard: RelationalConnection {
     /// The server is Amazon Aurora or Amazon RDS for MySQL, whose packet limit changes in a parameter group.
     let isAurora: Bool
     let isAmazonRDS: Bool
+    /// The server is MariaDB, whose advice names it.
+    let isMariaDB: Bool
     /// The statements that begin, commit and roll back a transaction, after which nothing starts again.
     let verbs: Set<String>
     /// A lock wait that times out ends the whole transaction.
@@ -216,12 +220,13 @@ final class MySQLStatementSizeGuard: RelationalConnection {
 
     init(base: any RelationalConnection, limit: Int?, keepsTransaction: Bool = false,
          verbs: (begin: String, commit: String, rollback: String) = ("START TRANSACTION", "COMMIT", "ROLLBACK"), isAurora: Bool = false, isAmazonRDS: Bool = false,
-         rollsBackOnTimeout: Bool = false) {
+         isMariaDB: Bool = false, rollsBackOnTimeout: Bool = false) {
         self.base = base
         self.limit = limit
         self.keepsTransaction = keepsTransaction
         self.isAurora = isAurora
         self.isAmazonRDS = isAmazonRDS
+        self.isMariaDB = isMariaDB
         self.rollsBackOnTimeout = rollsBackOnTimeout
         self.verbs = Set([verbs.begin, verbs.commit, verbs.rollback, "BEGIN"].map { $0.uppercased() })
         begin = verbs.begin
@@ -243,7 +248,7 @@ final class MySQLStatementSizeGuard: RelationalConnection {
         if let limit, sql.utf8.count + 1 > limit {
             let message = "This statement is \(MySQLTransferSQL.size(sql.utf8.count)), more than the server takes in one (max_allowed_packet is "
                 + "\(MySQLTransferSQL.size(limit))), so it wasn’t sent. Split the statement, or let the server take bigger ones. "
-                + MySQLAdvice.raisePacketLimit(isAurora: isAurora, isAmazonRDS: isAmazonRDS)
+                + MySQLAdvice.raisePacketLimit(isAurora: isAurora, isAmazonRDS: isAmazonRDS, isMariaDB: isMariaDB)
             return AsyncThrowingStream { continuation in
                 continuation.yield(.message(RelationalMessage(severity: .error, code: "08S01", number: 1153, message: message)))
                 continuation.finish()

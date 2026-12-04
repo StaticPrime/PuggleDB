@@ -11,6 +11,8 @@ struct MySQLBuilderTokens {
         var ansiQuotes = false
         /// Backslashes escape characters in strings (unless `NO_BACKSLASH_ESCAPES`).
         var backslashEscapes = true
+        /// The server is MariaDB, whose functions for vectors, JSON and patterns differ from MySQL’s.
+        var isMariaDB = false
 
         /// The mode a `sql_mode` value sets: `ANSI_QUOTES` (which `ANSI` includes) and `NO_BACKSLASH_ESCAPES`.
         init(sqlMode: String?) {

@@ -3,21 +3,23 @@ import Foundation
 extension MySQLExplorerTree {
     // MARK: Databases
 
-    /// A database’s folders: Tables, Views, Stored Procedures, Functions and Events (badged when the event scheduler is
-    /// off, so events don’t run).
+    /// A database’s folders: Tables, Views, (on MariaDB) Sequences, Stored Procedures, Functions and Events (badged when
+    /// the event scheduler is off, so events don’t run).
     func databaseFolders(_ node: RelationalExplorerNode, _ context: MySQLExplorerContext) async throws -> [RelationalExplorerNode] {
         var eventBadges: [RelationalExplorerBadge] = []
         let scheduler = try? await context.session.query("SELECT @@event_scheduler AS event_scheduler", in: "").mySQLCatalogRows.first?.optional("event_scheduler")
         if let scheduler, scheduler.uppercased() != "ON" { eventBadges.append(RelationalExplorerBadge("Scheduler off", style: .warning)) }
-        return [MySQLExplorerNodes.folder(.tables, under: node), MySQLExplorerNodes.folder(.views, under: node),
-                MySQLExplorerNodes.folder(.storedProcedures, under: node), MySQLExplorerNodes.folder(.functions, under: node),
-                MySQLExplorerNodes.folder(.events, under: node, badges: eventBadges)]
+        var folders = [MySQLExplorerNodes.folder(.tables, under: node), MySQLExplorerNodes.folder(.views, under: node)]
+        if isMariaDBServer(context.server) { folders.append(MySQLExplorerNodes.folder(.sequences, under: node)) }
+        return folders + [MySQLExplorerNodes.folder(.storedProcedures, under: node), MySQLExplorerNodes.folder(.functions, under: node),
+                          MySQLExplorerNodes.folder(.events, under: node, badges: eventBadges)]
     }
 
-    /// A database’s tables (with their row estimates, engines and partitioning) or views.
+    /// A database’s tables (with their row estimates, engines and partitioning; MariaDB’s system-versioned ones badged) or
+    /// views.
     func objects(under node: RelationalExplorerNode, views: Bool, _ context: MySQLExplorerContext) async throws -> [RelationalExplorerNode] {
         guard let database = node.database else { return [] }
-        let types = views ? ["VIEW", "SYSTEM VIEW"] : ["BASE TABLE"]
+        let types = views ? ["VIEW", "SYSTEM VIEW"] : MySQLTableType.tables(server: context.server)
         let rows = try await listing(views ? "the views" : "the tables") {
             try await context.session.query(MySQLCatalogSQL.objects(in: database, tableTypes: types), in: database).mySQLCatalogRows
         }
@@ -26,6 +28,16 @@ extension MySQLExplorerTree {
             let object = try MySQLCatalogReader.object(row, database: database, sizes: true)
             return MySQLExplorerNodes.object(object, under: databaseNode, engine: row.optional("engine"))
         }
+    }
+
+    /// A MariaDB database’s sequences, by name.
+    func sequences(under node: RelationalExplorerNode, _ context: MySQLExplorerContext) async throws -> [RelationalExplorerNode] {
+        guard let database = node.database else { return [] }
+        let rows = try await listing("the sequences") {
+            try await context.session.query(MySQLCatalogSQL.objects(in: database, tableTypes: ["SEQUENCE"]), in: database).mySQLCatalogRows
+        }
+        let databaseNode = parentDatabase(of: node, context)
+        return try rows.map { MySQLExplorerNodes.sequence(try MySQLCatalogReader.object($0, database: database, sizes: false), under: databaseNode) }
     }
 
     /// The database node a folder sits under, with the id the folder’s own id gives it, so children get the tree’s ids.
@@ -41,7 +53,7 @@ extension MySQLExplorerTree {
     /// Partitions.
     func tableFolders(_ node: RelationalExplorerNode, _ context: MySQLExplorerContext) -> [RelationalExplorerNode] {
         var kinds: [MySQLExplorerKind] = [.columns, .indexes, .foreignKeys]
-        if context.server?.supportsCheckConstraints ?? true { kinds.append(.checks) }
+        if context.server?.enforcesChecks ?? true { kinds.append(.checks) }
         kinds.append(.triggers)
         if Self.traits(of: node).contains(.partitioned) { kinds.append(.partitions) }
         return kinds.map { MySQLExplorerNodes.folder($0, under: node) }
@@ -76,7 +88,8 @@ extension MySQLExplorerTree {
             try await context.session.query(MySQLCatalogSQL.indexes(object, server: context.server), in: object.database).mySQLCatalogRows
         }
         let engine = node.values["engine"]
-        return MySQLCatalogKeys.indexes(rows, table: object, isInnoDB: engine.map { $0.caseInsensitiveCompare("InnoDB") == .orderedSame } ?? true).map { index, facts in
+        return MySQLCatalogKeys.indexes(rows, table: object, isInnoDB: engine.map { $0.caseInsensitiveCompare("InnoDB") == .orderedSame } ?? true,
+                                       server: context.server).map { index, facts in
             var badges: [RelationalExplorerBadge] = []
             if !facts.isVisible { badges.append(RelationalExplorerBadge("Invisible")) }
             return MySQLExplorerNodes.item(.index, [index.name], under: node, title: index.name, detail: MySQLExplorerNodes.indexDetail(facts),
@@ -112,7 +125,7 @@ extension MySQLExplorerTree {
     /// A table’s CHECK constraints, NOT ENFORCED ones dimmed and badged.
     func checks(under node: RelationalExplorerNode, _ context: MySQLExplorerContext) async throws -> [RelationalExplorerNode] {
         guard let object = node.object else { return [] }
-        let rows = try await listing("the checks") { try await context.session.query(MySQLCatalogSQL.checks(object), in: object.database).mySQLCatalogRows }
+        let rows = try await listing("the checks") { try await context.session.query(MySQLCatalogSQL.checks(object, server: context.server), in: object.database).mySQLCatalogRows }
         return MySQLCatalogKeys.checks(rows).map { check in
             MySQLExplorerNodes.item(.checkConstraint, [check.name], under: node, title: check.name, detail: check.definition,
                                     badges: check.isEnabled ? [] : [RelationalExplorerBadge("Not enforced")], isDimmed: !check.isEnabled,

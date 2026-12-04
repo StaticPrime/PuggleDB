@@ -89,6 +89,10 @@ final class MySQLTableHealthModel: MySQLServerTool, RelationalDatabaseTabModel {
                 let unused = try await MySQLSchemaHealth.unusedIndexes(in: database, session: session)
                 return .indexes(unused: unused, redundant: try await MySQLSchemaHealth.redundantIndexes(in: database, session: session), problem: nil)
             } catch let error as DatabaseError where !error.isConnectionFailure {
+                // MariaDB starts with its Performance Schema off: the indexes another one covers don't need it.
+                if session.server.isMariaDB, let redundant = try? await MySQLSchemaHealth.redundantIndexes(in: database, session: session) {
+                    return .indexes(unused: [], redundant: redundant, problem: MySQLServerText.message(error))
+                }
                 return .indexes(unused: [], redundant: [], problem: MySQLServerText.message(error))
             }
         case .keys:

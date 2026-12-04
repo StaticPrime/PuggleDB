@@ -6,7 +6,11 @@ import Foundation
 extension MySQLDialect {
     /// How the session reads quotes and backslashes in the filter bar’s text, from the server’s `sql_mode`
     /// (`ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`); MySQL’s defaults before connecting.
-    var builderMode: MySQLBuilderTokens.Mode { MySQLBuilderTokens.Mode(sqlMode: server?.sqlMode) }
+    var builderMode: MySQLBuilderTokens.Mode {
+        var mode = MySQLBuilderTokens.Mode(sqlMode: server?.sqlMode)
+        mode.isMariaDB = isMariaDBServer(server)
+        return mode
+    }
 
     /// Whether the server has what compares values exactly, `CAST(… AS FLOAT)`, `CAST(… AS DOUBLE)` and the
     /// `utf8mb4_0900_bin` collation, all of which MySQL 8.0.17 added; true before connecting.
@@ -119,7 +123,8 @@ extension MySQLDialect {
     /// a changed row can’t be found by anything, or not for sure (a TIMESTAMP key at a time the session’s zone shows twice).
     public func rowChangeStatements(_ changes: RelationalRowChanges, table: RelationalTableDetails, literals: Bool) throws
         -> [(sql: String, parameters: [RelationalParameter])] {
-        try MySQLRowChangeStatements(changes: changes, table: table, literals: literals, comparesExactly: comparesExactly, sessionTimeZone: sessionTimeZone)
+        try MySQLRowChangeStatements(changes: changes, table: table, literals: literals, comparesExactly: comparesExactly, sessionTimeZone: sessionTimeZone,
+                                     isMariaDB: isMariaDBServer(server))
             .statements()
     }
 
@@ -151,6 +156,6 @@ extension MySQLDialect {
     /// the tree EXPLAIN ANALYZE and FORMAT=TREE give, or the traditional table), with the rewritten query and warnings that
     /// `SHOW WARNINGS` gave. Throws a sentence when there’s none.
     public func plan(from results: [RelationalResult], analyze: Bool) throws -> RelationalPlan {
-        try MySQLExplain.plan(fromResults: results, isActual: analyze)
+        try MySQLExplain.plan(fromResults: results, isActual: analyze, server: server)
     }
 }

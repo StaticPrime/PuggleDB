@@ -18,8 +18,9 @@ public struct MySQLDialect: RelationalDialect, RelationalScripting {
         self.server = server
     }
 
-    /// `.auroraMySQL` when the server is Aurora, otherwise `.mySQL`. A session’s own `kind` is its profile’s.
-    public var kind: DatabaseKind { server?.isAurora == true ? .auroraMySQL : .mySQL }
+    /// `.auroraMySQL` when the server is Aurora, `.mariaDB` when it’s MariaDB, otherwise `.mySQL`. A session’s own `kind`
+    /// is its profile’s.
+    public var kind: DatabaseKind { server?.isAurora == true ? .auroraMySQL : server?.isMariaDB == true ? .mariaDB : .mySQL }
 
     /// The catalog reader for this server.
     public var catalog: any RelationalCatalogReader { MySQLCatalogReader(server: server) }
@@ -38,6 +39,13 @@ public struct MySQLDialect: RelationalDialect, RelationalScripting {
             .spatialIndexes, .events, .unsignedIntegers, .enumTypes,
         ]
         guard let server else { return capabilities.union([.explainAnalyze, .functionalIndexes, .invisibleColumns, .bulkLoad]) }
+        if server.isMariaDB {
+            // MariaDB (10.11 and later) has INVISIBLE columns but no index parts on expressions, and its ANALYZE
+            // statement isn’t MySQL’s EXPLAIN ANALYZE.
+            capabilities.insert(.invisibleColumns)
+            if server.localInfile { capabilities.insert(.bulkLoad) }
+            return capabilities
+        }
         if server.supportsExplainAnalyze { capabilities.insert(.explainAnalyze) }
         if server.supportsFunctionalIndexes { capabilities.insert(.functionalIndexes) }
         if server.supportsInvisibleColumns { capabilities.insert(.invisibleColumns) }

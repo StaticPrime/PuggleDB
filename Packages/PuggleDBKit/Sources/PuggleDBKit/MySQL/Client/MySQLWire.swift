@@ -57,6 +57,18 @@ struct MySQLCapabilities: OptionSet, Hashable, Sendable {
     static let capabilityExtension = MySQLCapabilities(rawValue: 1 << 29)
     static let sslVerifyServerCertificate = MySQLCapabilities(rawValue: 1 << 30)
     static let rememberOptions = MySQLCapabilities(rawValue: 1 << 31)
+
+    // MariaDB’s own capabilities, past the first 32 bits: its greeting and a client’s handshake response keep them in four
+    // bytes of their filler, read only when CLIENT_MYSQL (`longPassword`, bit 0) is clear.
+
+    /// Progress reports during long statements (never asked for: they’d arrive as errors).
+    static let mariaDBProgress = MySQLCapabilities(rawValue: 1 << 32)
+    /// Bulk operations on prepared statements.
+    static let mariaDBStatementBulkOperations = MySQLCapabilities(rawValue: 1 << 34)
+    /// Column definitions carry the column’s extended type name and format (uuid, inet6, json…).
+    static let mariaDBExtendedMetadata = MySQLCapabilities(rawValue: 1 << 35)
+    /// Prepared statements may leave out column definitions the client cached (never asked for).
+    static let mariaDBCacheMetadata = MySQLCapabilities(rawValue: 1 << 36)
 }
 
 /// The commands a client sends, by their first byte.
@@ -568,8 +580,9 @@ struct MySQLErrorPacket: Hashable, Sendable {
 // MARK: Columns
 
 extension MySQLColumnDefinition {
-    /// Reads a protocol 41 column definition.
-    init(packet payload: [UInt8]) throws(MySQLProtocolError) {
+    /// Reads a protocol 41 column definition. With `extendedMetadata` (a MariaDB connection that asked for
+    /// `mariaDBExtendedMetadata`), the block of extended type information after the names is read too.
+    init(packet payload: [UInt8], extendedMetadata: Bool = false) throws(MySQLProtocolError) {
         var reader = MySQLReader(payload)
         let catalog = try reader.readLengthEncodedString()
         let schema = try reader.readLengthEncodedString()
@@ -577,6 +590,8 @@ extension MySQLColumnDefinition {
         let orgTable = try reader.readLengthEncodedString()
         let name = try reader.readLengthEncodedString()
         let orgName = try reader.readLengthEncodedString()
+        var extended: (typeName: String?, format: String?) = (nil, nil)
+        if extendedMetadata { extended = try Self.mariaDBExtendedMetadata(try reader.readLengthEncodedBytes() ?? []) }
         let fixedLength = try reader.readLength()
         guard fixedLength >= 10 else { throw MySQLProtocolError("a column definition’s fixed fields are too short") }
         let characterSetID = try reader.readUInt16()
@@ -587,6 +602,48 @@ extension MySQLColumnDefinition {
         self.init(catalog: catalog, schema: schema, table: table, orgTable: orgTable, name: name, orgName: orgName,
                   characterSetID: characterSetID, columnLength: columnLength, type: MySQLFieldType(rawValue: typeByte) ?? .invalid,
                   flags: MySQLColumnFlags(rawValue: flags), decimals: decimals)
+        mariaDBTypeName = extended.typeName
+        mariaDBFormat = extended.format
+    }
+
+    /// MariaDB’s extended metadata: entries of a kind byte (0 the type’s name, 1 its format) and a length-encoded value.
+    static func mariaDBExtendedMetadata(_ block: [UInt8]) throws(MySQLProtocolError) -> (typeName: String?, format: String?) {
+        var reader = MySQLReader(block)
+        var result: (typeName: String?, format: String?) = (nil, nil)
+        while !reader.isAtEnd {
+            let kind = try reader.readUInt8()
+            let value = try reader.readLengthEncodedString()
+            switch kind {
+            case 0: result.typeName = value
+            case 1: result.format = value
+            default: break
+            }
+        }
+        return result
+    }
+
+    /// The column definition’s packet with MariaDB’s extended metadata, as a MariaDB server sends it to a client that asked
+    /// for it (the scripted server in tests writes these).
+    var mariaDBPacket: [UInt8] {
+        var writer = MySQLWriter()
+        for text in [catalog, schema, table, orgTable, name, orgName] {
+            writer.writeLengthEncodedString(text)
+        }
+        var block = MySQLWriter()
+        for (kind, value) in [(UInt8(0), mariaDBTypeName), (1, mariaDBFormat)] {
+            guard let value else { continue }
+            block.write(kind)
+            block.writeLengthEncodedString(value)
+        }
+        writer.writeLengthEncodedBytes(block.bytes)
+        writer.writeLengthEncodedInteger(0x0C)
+        writer.writeUInt16(characterSetID)
+        writer.writeUInt32(columnLength)
+        writer.write(type.rawValue)
+        writer.writeUInt16(flags.rawValue)
+        writer.write(decimals)
+        writer.writeUInt16(0)
+        return writer.bytes
     }
 
     /// The column definition’s packet, as a server sends it (the scripted server in tests writes these).

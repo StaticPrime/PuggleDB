@@ -8,11 +8,13 @@ enum MySQLDatabaseDumpObject: Hashable, Sendable {
     case routine(database: String, name: String, kind: String)
     case trigger(table: RelationalObjectRef, name: String)
     case event(database: String, name: String)
+    /// A MariaDB sequence.
+    case sequence(RelationalObjectRef)
 
     /// The database it’s in.
     var database: String {
         switch self {
-        case .table(let ref), .view(let ref): ref.database
+        case .table(let ref), .view(let ref), .sequence(let ref): ref.database
         case .routine(let database, _, _), .event(let database, _): database
         case .trigger(let table, _): table.database
         }
@@ -21,7 +23,7 @@ enum MySQLDatabaseDumpObject: Hashable, Sendable {
     /// `SHOW CREATE …`, which gives the statement that makes it.
     var showCreate: String {
         let name = switch self {
-        case .table(let ref), .view(let ref): ref.name
+        case .table(let ref), .view(let ref), .sequence(let ref): ref.name
         case .routine(_, let name, _), .trigger(_, let name), .event(_, let name): name
         }
         return "SHOW CREATE " + keyword + " " + MySQLTransferSQL.qualifiedName(RelationalObjectRef(database: database, schema: "", name: name))
@@ -30,13 +32,13 @@ enum MySQLDatabaseDumpObject: Hashable, Sendable {
     /// "shop.orders": how progress and issues name it.
     var displayName: String {
         switch self {
-        case .table(let ref), .view(let ref): ref.database + "." + ref.name
+        case .table(let ref), .view(let ref), .sequence(let ref): ref.database + "." + ref.name
         case .routine(let database, let name, _), .event(let database, let name): database + "." + name
         case .trigger(let table, let name): table.database + "." + name
         }
     }
 
-    /// The word its DROP takes: "TABLE", "VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "EVENT".
+    /// The word its DROP takes: "TABLE", "VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "EVENT", "SEQUENCE".
     var keyword: String {
         switch self {
         case .table: "TABLE"
@@ -44,6 +46,7 @@ enum MySQLDatabaseDumpObject: Hashable, Sendable {
         case .routine(_, _, let kind): kind == "FUNCTION" ? "FUNCTION" : "PROCEDURE"
         case .trigger: "TRIGGER"
         case .event: "EVENT"
+        case .sequence: "SEQUENCE"
         }
     }
 
@@ -51,14 +54,14 @@ enum MySQLDatabaseDumpObject: Hashable, Sendable {
     var isCompound: Bool {
         switch self {
         case .routine, .trigger, .event: true
-        case .table, .view: false
+        case .table, .view, .sequence: false
         }
     }
 
     /// Its name as a DROP writes it (unqualified: a dump restores into the database it’s in).
     var dropName: String {
         switch self {
-        case .table(let ref), .view(let ref): MySQLTransferSQL.quote(ref.name)
+        case .table(let ref), .view(let ref), .sequence(let ref): MySQLTransferSQL.quote(ref.name)
         case .routine(_, let name, _), .trigger(_, let name), .event(_, let name): MySQLTransferSQL.quote(name)
         }
     }
