@@ -87,7 +87,7 @@ private struct WelcomeView: View {
                 Text("Not Connected")
                     .font(.db(19, .bold))
                     .foregroundStyle(Theme.textPrimary)
-                Text("Connect to a MongoDB server to browse its databases. Its collections open here as tabs.")
+                Text("Connect to a wide variety of database servers to browse their databases. Its collections and tables open here as tabs.")
                     .font(.db(13))
                     .foregroundStyle(Theme.textSecondary)
                     .multilineTextAlignment(.center)
