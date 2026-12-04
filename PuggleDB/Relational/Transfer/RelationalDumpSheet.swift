@@ -35,9 +35,18 @@ final class RelationalDumpState {
     let session: any RelationalSession
     let app: AppModel
     let closer: SheetCloser
-    var database: String
+    /// The database chosen, by its name's scalars: choosing `é` after `e` with U+0301 (two databases where a binary
+    /// collation tells them apart) is a change the sheet sees, and lists that database's schemas, though a `String`'s
+    /// `==` takes the two for one.
+    var chosenDatabase: ScalarName
+    /// The database chosen, as written.
+    var database: String {
+        get { chosenDatabase.text }
+        set { chosenDatabase = ScalarName(newValue) }
+    }
     var scopeKind: ScopeKind
-    var chosenSchemas: Set<String>
+    /// The schemas chosen, by their names' scalars: `é` and `e` with U+0301 are two schemas.
+    var chosenSchemas: Set<ScalarName>
     /// The tables the dump was asked for, when it was.
     let tables: [RelationalObjectRef]
     var options: RelationalScriptOptions
@@ -54,19 +63,19 @@ final class RelationalDumpState {
                                           includeIndexes: true, includeTriggers: true, data: .schemaAndData)
         switch scope {
         case .database(let database):
-            self.database = database
+            chosenDatabase = ScalarName(database)
             scopeKind = .database
             chosenSchemas = []
             tables = []
         case .schemas(let database, let schemas):
-            self.database = database
+            chosenDatabase = ScalarName(database)
             scopeKind = .schemas
-            chosenSchemas = Set(schemas)
+            chosenSchemas = Set(schemas.map(ScalarName.init))
             tables = []
         case .objects(let refs):
-            database = refs.first?.database ?? connection.initialDatabase
+            chosenDatabase = ScalarName(refs.first?.database ?? connection.initialDatabase)
             scopeKind = .tables
-            chosenSchemas = Set(refs.map(\.schema))
+            chosenSchemas = Set(refs.map { ScalarName($0.schema) })
             tables = refs
         }
     }
@@ -75,10 +84,13 @@ final class RelationalDumpState {
 
     var databaseNames: [String] { RelationalTransferDatabases.names(on: connection, keeping: database) }
 
+    /// The schemas listed that are chosen, in the list's order.
+    var chosenSchemaNames: [String] { schemaNames.filter { chosenSchemas.contains(ScalarName($0)) } }
+
     var scope: RelationalDumpScope {
         switch scopeKind {
         case .database: .database(database)
-        case .schemas: .schemas(database: database, schemaNames.filter(chosenSchemas.contains))
+        case .schemas: .schemas(database: database, chosenSchemaNames)
         case .tables: .objects(tables)
         }
     }
@@ -88,7 +100,7 @@ final class RelationalDumpState {
         switch scopeKind {
         case .database: return database
         case .schemas:
-            let chosen = schemaNames.filter(chosenSchemas.contains)
+            let chosen = chosenSchemaNames
             return chosen.count == 1 ? "\(database).\(chosen[0])" : database
         case .tables: return tables.count == 1 ? tables[0].name : "\(database) \(tables.count) tables"
         }
@@ -113,13 +125,13 @@ final class RelationalDumpState {
         Task {
             let schemas = (try? await session.dialect.catalog.schemas(in: database, session: session)) ?? []
             schemaNames = schemas.filter { !$0.isSystem }.map(\.name)
-            if scopeKind == .schemas { chosenSchemas = chosenSchemas.intersection(schemaNames) }
+            if scopeKind == .schemas { chosenSchemas = chosenSchemas.intersection(schemaNames.map(ScalarName.init)) }
         }
     }
 
     private func check() -> Bool {
         problem = nil
-        if scopeKind == .schemas, schemaNames.filter(chosenSchemas.contains).isEmpty {
+        if scopeKind == .schemas, chosenSchemaNames.isEmpty {
             problem = "Choose at least one schema."
             return false
         }
@@ -221,13 +233,13 @@ private struct RelationalDumpView: View {
                 if state.scopeKind != .tables {
                     FieldRow("Database", width: 64) {
                         RelationalTransferDatabasePicker(database: $state.database, names: state.databaseNames)
-                            .onChange(of: state.database) { _, _ in state.loadSchemas() }
+                            .onChange(of: state.chosenDatabase) { _, _ in state.loadSchemas() }
                     }
                 }
                 if state.scopeKind == .schemas {
-                    List(state.schemaNames, id: \.self) { name in
-                        Toggle(name, isOn: Binding(get: { state.chosenSchemas.contains(name) },
-                                                   set: { on in if on { state.chosenSchemas.insert(name) } else { state.chosenSchemas.remove(name) } }))
+                    List(state.schemaNames.map(ScalarName.init), id: \.self) { name in
+                        Toggle(name.text, isOn: Binding(get: { state.chosenSchemas.contains(name) },
+                                                        set: { on in if on { state.chosenSchemas.insert(name) } else { state.chosenSchemas.remove(name) } }))
                             .toggleStyle(.checkbox)
                             .font(.db(12))
                     }

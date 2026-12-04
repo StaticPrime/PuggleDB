@@ -33,14 +33,15 @@ enum SQLServerQueryText {
 
     // MARK: Literals
 
-    /// A Unicode string literal: `N'it''s'`.
+    /// A Unicode string literal: `N'it''s'`, joined on where T-SQL would lose characters (`TSQLText.stringLiteral`).
     static func unicodeLiteral(_ text: String) -> String {
-        "N'" + ScalarText.doubling("'", in: text) + "'"
+        TSQLText.stringLiteral(text)
     }
 
-    /// A string literal of the database’s code page: `'abc'`. Only for text that’s ASCII, which every code page holds.
+    /// A string literal of the database’s code page: `'abc'`, joined on where T-SQL would lose characters
+    /// (`TSQLText.stringLiteral`). Only for text that’s ASCII, which every code page holds.
     static func asciiLiteral(_ text: String) -> String {
-        "'" + ScalarText.doubling("'", in: text) + "'"
+        TSQLText.stringLiteral(text, national: false)
     }
 
     /// Whether every character is ASCII and printable or white space, so a non-Unicode literal keeps it whole.

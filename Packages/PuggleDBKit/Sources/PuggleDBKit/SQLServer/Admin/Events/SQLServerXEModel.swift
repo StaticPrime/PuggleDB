@@ -129,6 +129,16 @@ public indirect enum SQLServerXEPredicate: Hashable, Sendable {
     static func fieldSQL(_ field: String) -> String {
         field.split(separator: ".", maxSplits: 1).map { AdminDataSQL.name(String($0)) }.joined(separator: ".")
     }
+
+    /// The text values it compares with, at every level (not those inside `.raw`, which is written as it is).
+    var textValues: [String] {
+        switch self {
+        case .compare(_, _, .text(let text)), .function(_, _, .text(let text)): [text]
+        case .compare, .function, .raw: []
+        case .and(let parts), .or(let parts): parts.flatMap(\.textValues)
+        case .not(let part): part.textValues
+        }
+    }
 }
 
 /// An event an event session collects, with the global fields (actions) it adds, its filter and the fields it sets.
@@ -362,6 +372,32 @@ public struct SQLServerXESessionDefinition: Hashable, Sendable {
         if !server.engineEdition.isCloud, scope == .database { problems.append("SQL Server has only server-scoped event sessions.") }
         if options.maxDurationSeconds != nil, !server.engineEdition.isCloud, server.majorVersion < 17 {
             problems.append("A maximum duration needs SQL Server 2025 or later.")
+        }
+        return problems + quotedOnlyProblems
+    }
+
+    /// What the session holds that SQL Server takes only as quoted text (its filters’ values, its events’ and targets’
+    /// settings) but one literal can’t hold, each in a sentence; empty when there’s none.
+    public var quotedOnlyProblems: [String] {
+        var problems: [String] = []
+        for event in events {
+            for value in event.predicate?.textValues ?? [] {
+                if let problem = TSQLText.quotedOnlyProblem(value, "A value in the filter of the event “\(event.name)”", takes: "the values in an event’s filter") {
+                    problems.append(problem)
+                }
+            }
+            for (field, value) in event.fields.sorted(by: { $0.key < $1.key }) {
+                if let problem = TSQLText.quotedOnlyProblem(value, "The value of “\(field)” for the event “\(event.name)”", takes: "an event’s settings") {
+                    problems.append(problem)
+                }
+            }
+        }
+        for target in targets {
+            for (field, value) in target.fields.sorted(by: { $0.key < $1.key }) {
+                if let problem = TSQLText.quotedOnlyProblem(value, "The value of “\(field)” for the target “\(target.name)”", takes: "a target’s settings") {
+                    problems.append(problem)
+                }
+            }
         }
         return problems
     }

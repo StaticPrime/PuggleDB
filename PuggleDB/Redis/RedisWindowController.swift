@@ -274,7 +274,12 @@ final class RedisWindowController: DatabaseWindowController, NSToolbarDelegate, 
     /// (`toolsAllowDisconnecting`).
     @objc func disconnectSelected(_ sender: Any?) {
         guard let connection = selectedConnection else { return }
-        toolsAllowDisconnecting(connection) { [weak self] in self?.workspace.disconnect(connection.id) }
+        askBeforeDisconnecting(connection.id) { [weak self] in self?.workspace.disconnect(connection.id) }
+    }
+
+    override func askBeforeDisconnecting(_ id: ConnectionProfile.ID, then disconnect: @escaping () -> Void) {
+        guard let connection = workspace.connection(id) else { return disconnect() }
+        toolsAllowDisconnecting(connection, then: disconnect)
     }
 
     /// Refresh (⌘R): the selected tab reads what it shows again (from the menu, or with the keyboard in the tabs);

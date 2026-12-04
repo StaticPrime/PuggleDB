@@ -96,16 +96,17 @@ enum PGServerActivity {
     static func locks(session: any PostgresSession) async throws -> [PGLock] {
         let initialDatabase = session.profile.initialDatabase
         let rows = PGNamedRows(try await session.query(locksQuery, in: initialDatabase)).all
-        var elsewhere: [String: Set<Int64>] = [:]
+        // By database name, scalar by scalar: two databases whose names differ only in how an accent is written are two.
+        var elsewhere: [ScalarName: Set<Int64>] = [:]
         for row in rows where row.text("relname") == nil {
-            guard let oid = row.int64("oid"), let database = row.text("datname"), database != initialDatabase else { continue }
-            elsewhere[database, default: []].insert(oid)
+            guard let oid = row.int64("oid"), let database = row.text("datname"), !ScalarName.same(database, initialDatabase) else { continue }
+            elsewhere[ScalarName(database), default: []].insert(oid)
         }
-        var names: [String: [Int64: String]] = [:]
+        var names: [ScalarName: [Int64: String]] = [:]
         for (database, oids) in elsewhere {
-            names[database] = await relationNames(oids, in: database, session: session)
+            names[database] = await relationNames(oids, in: database.text, session: session)
         }
-        var seen: Set<String> = []
+        var seen: Set<PGLock.ID> = []
         var locks: [PGLock] = []
         for row in rows {
             let lock = try lock(from: row, names: names)
@@ -129,13 +130,13 @@ enum PGServerActivity {
 
     /// A `locksQuery` row. A relation whose name can't be read is its OID, as `regclass` writes one it can't find; a
     /// prepared transaction's lock, which no process holds, is process 0.
-    static func lock(from row: PGNamedRow, names: [String: [Int64: String]]) throws -> PGLock {
+    static func lock(from row: PGNamedRow, names: [ScalarName: [Int64: String]]) throws -> PGLock {
         let pid = row.text("pid").flatMap { Int32($0) } ?? 0
         var relation: String?
         if let schema = row.text("nspname"), let name = row.text("relname") {
             relation = PostgresSQL.quoteIdentifier(schema) + "." + PostgresSQL.quoteIdentifier(name)
         } else if let oid = row.int64("oid") {
-            relation = row.text("datname").flatMap { names[$0]?[oid] } ?? String(oid)
+            relation = row.text("datname").flatMap { names[ScalarName($0)]?[oid] } ?? String(oid)
         }
         return PGLock(processID: pid, lockType: try row.required("locktype"), mode: try row.required("mode"), isGranted: row.flag("granted"),
                       relation: relation, database: row.text("datname"))

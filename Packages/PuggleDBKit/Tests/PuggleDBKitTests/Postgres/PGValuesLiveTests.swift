@@ -4,7 +4,7 @@ import Testing
 
 /// Values against a real server (`PUGGLEDB_LIVE_PG_URI`): what `PGValues.problem` refuses the server refuses too, and
 /// `PGValues.compare` puts values in the order `ORDER BY` does.
-@Suite("Live: PostgreSQL values", .enabled(if: PGLive.isAvailable), .timeLimit(.minutes(3)))
+@Suite("Live: PostgreSQL values", .enabled(if: PGLive.isAvailable), .inPGTurns, .timeLimit(.minutes(3)))
 struct PGValuesLiveTests {
     /// Text typed into a cell of each type, accepted and not (some only by newer servers).
     static let inputs: [(type: String, values: [String])] = [

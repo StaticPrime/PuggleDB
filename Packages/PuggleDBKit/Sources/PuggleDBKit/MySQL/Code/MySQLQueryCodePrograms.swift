@@ -2,9 +2,10 @@ import Foundation
 
 /// The programs, one per language. Each connects with the profile’s settings (a password from `MYSQL_PASSWORD`, an IAM
 /// token made with the language’s AWS library, or a Secrets Manager secret read with it), with TLS as the profile says
-/// (Amazon RDS’s bundle as `global-bundle.pem`), sets the profile’s session settings, runs the statement with its
-/// parameters sent as text, and prints every result set’s rows, or how many rows the statement changed. Where a library
-/// can’t do something the connection’s way, a comment at the top says so and what the program does instead.
+/// (Amazon RDS’s bundle as `global-bundle.pem`; an IAM token only over TLS, as PuggleDB sends it), sets the profile’s
+/// session settings, runs the statement with its parameters sent as text, and prints every result set’s rows, or how
+/// many rows the statement changed. Where a library can’t do something the connection’s way, a comment at the top says
+/// so and what the program does instead.
 enum MySQLQueryCodePrograms {
     /// What a program states.
     typealias Input = MySQLQueryCodeInput
@@ -25,8 +26,9 @@ enum MySQLQueryCodePrograms {
             notes.add("Keep Amazon RDS’s CA certificate bundle, \(MySQLQueryCode.amazonRDSBundleFile), beside this program: AWS publishes it at "
                 + "\(MySQLQueryCode.amazonRDSBundleURL) for every commercial region.")
         }
-        if case .awsIAM = input.authentication, input.verification == .none {
-            notes.add("An IAM sign-in token is sent as the password in clear, so the server takes it only over TLS: turn TLS on.")
+        if case .awsIAM = input.authentication, input.tlsMode != input.connectionTLSMode {
+            notes.add("An IAM sign-in token goes in clear, so PuggleDB sends it only over TLS, and this program connects with the TLS mode Required "
+                + "in place of the connection’s \(input.connectionTLSMode.displayName).")
         }
         let lines: [String] = switch language {
         case .python: python(input, notes: &notes)
@@ -54,9 +56,14 @@ enum MySQLQueryCodePrograms {
         let hasValues = !input.values.isEmpty
         // PyMySQL formats the statement with % when it has parameters: %s marks each, and other % are doubled.
         let sql = hasValues ? input.sql(marking: { _ in "%s" }, escapingPercent: true) : input.sql
+        let iam = if case .awsIAM = input.authentication { true } else { false }
+        // PyMySQL 1.2 and later try TLS by default, checking no certificate, and go on without it when the server offers
+        // none, as Preferred does; given an SSL context, they require TLS. Earlier versions use TLS only when given a
+        // context, and go on without it when the server offers none.
+        let usesContext = input.tlsMode == .required || input.tlsMode == .verifyCA || input.tlsMode == .verifyIdentity
         var imports: [String] = []
         if input.authentication.usesPassword { imports.append("import os") }
-        if input.verification != .none { imports.append("import ssl") }
+        if usesContext { imports.append("import ssl") }
         if case .secretsManager = input.authentication { imports.append("import json") }
         var external = ["import pymysql"]
         if input.authentication.usesAWS { external.append("import boto3") }
@@ -79,8 +86,10 @@ enum MySQLQueryCodePrograms {
             arguments += ["user=secret[\"username\"]", "password=secret[\"password\"]"]
         }
         if !input.database.isEmpty { arguments.append("database=" + PythonQueryCode.string(input.database)) }
-        if input.verification != .none {
-            lines.append("context = ssl.create_default_context(" + (input.caFile.map { "cafile=" + PythonQueryCode.string($0) } ?? "") + ")")
+        if usesContext {
+            // TLS that checks no certificate needs no CA file, and loading one that isn’t there would stop the program.
+            let caFile = input.verification == .encrypt ? nil : input.caFile
+            lines.append("context = ssl.create_default_context(" + (caFile.map { "cafile=" + PythonQueryCode.string($0) } ?? "") + ")")
             switch input.verification {
             case .encrypt: lines += ["context.check_hostname = False", "context.verify_mode = ssl.CERT_NONE"]
             case .authority: lines.append("context.check_hostname = False")
@@ -88,14 +97,20 @@ enum MySQLQueryCodePrograms {
             }
             lines.append("")
             arguments.append("ssl=context")
-        }
-        if input.tlsMode == .preferred {
-            notes.add("PyMySQL has no preferred TLS mode, so this program uses TLS without checking the server’s certificate.")
+            // An IAM program says so with the token.
+            if !iam { notes.add("Use PyMySQL 1.2 or later: earlier versions go on without TLS when the server offers none.") }
+        } else if input.tlsMode == .disabled {
+            arguments.append("ssl_disabled=True")
+        } else {
+            notes.add("PyMySQL 1.2 and later try TLS first without checking the certificate, as Preferred does; earlier versions connect without TLS.")
         }
         arguments += ["charset=\"utf8mb4\"", "autocommit=True"]
         if let session = input.sessionStatement { arguments.append("init_command=" + PythonQueryCode.string(session)) }
-        if case .awsIAM = input.authentication {
-            notes.add("PyMySQL sends the token in clear when the server asks for it (mysql_clear_password), which it does only over TLS.")
+        if iam {
+            // Neither PyMySQL nor MySQL holds the token back without TLS: MySQL checks an account’s REQUIRE SSL only after
+            // the sign-in’s exchange.
+            notes.add("PyMySQL sends the token in clear (mysql_clear_password) whenever the server asks for it, with or without TLS.")
+            notes.add("Use PyMySQL 1.2 or later: earlier versions go on without TLS when the server offers none, and would then send the token in clear.")
         }
         lines.append("connection = pymysql.connect(")
         lines += arguments.map { "    " + $0 + "," }
@@ -150,7 +165,7 @@ enum MySQLQueryCodePrograms {
                         + JavaScriptQueryCode.string(user) + ", region: " + JavaScriptQueryCode.string(input.region) + " });",
                       "  const token = await signer.getAuthToken();"]
             config += ["    user: " + JavaScriptQueryCode.string(user) + ",", "    password: token,",
-                       "    // The token goes in clear (mysql_clear_password), which the server asks for only over TLS.",
+                       "    // The token goes in clear (mysql_clear_password) whenever the server asks for it, so ssl below requires TLS.",
                        "    authPlugins: { mysql_clear_password: () => () => Buffer.from(token + \"\\0\") },"]
         case .secretsManager(let secretID):
             lines += ["  const secrets = new SecretsManagerClient({ region: " + JavaScriptQueryCode.string(input.region) + " });",
@@ -234,7 +249,7 @@ enum MySQLQueryCodePrograms {
                         + GoQueryCode.string(user) + ", awsConfig.Credentials)",
                       "\tcheck(err)",
                       "\tsettings.User = " + GoQueryCode.string(user), "\tsettings.Passwd = token",
-                      "\t// The token goes in clear (mysql_clear_password), which the server asks for only over TLS.",
+                      "\t// The token goes in clear (mysql_clear_password) whenever the server asks for it, so TLSConfig below requires TLS.",
                       "\tsettings.AllowCleartextPasswords = true"]
         case .secretsManager(let secretID):
             lines += ["\tout, err := secretsmanager.NewFromConfig(awsConfig).GetSecretValue(ctx, &secretsmanager.GetSecretValueInput{SecretId: aws.String("
@@ -246,9 +261,14 @@ enum MySQLQueryCodePrograms {
         }
         if !input.database.isEmpty { lines.append("\tsettings.DBName = " + GoQueryCode.string(input.database)) }
         if !input.sessionSettings.isEmpty {
-            // The driver sets system variables from Params, each value as SQL.
+            // The driver sets system variables from Params, each value as SQL. Lined up the way gofmt lines up a map literal’s
+            // values.
             lines.append("\tsettings.Params = map[string]string{")
-            lines += input.sessionSettings.map { "\t\t" + GoQueryCode.string($0.name) + ": " + GoQueryCode.string(MySQLQueryText.literal($0.value)) + "," }
+            let keys = input.sessionSettings.map { GoQueryCode.string($0.name) + ":" }
+            let width = keys.map(\.count).max() ?? 0
+            for (key, setting) in zip(keys, input.sessionSettings) {
+                lines.append("\t\t" + key + String(repeating: " ", count: width - key.count + 1) + GoQueryCode.string(MySQLQueryText.literal(setting.value)) + ",")
+            }
             lines.append("\t}")
         }
         switch input.verification {
@@ -398,7 +418,7 @@ enum MySQLQueryCodePrograms {
             ]
             set("user", JavaQueryCode.string(user))
             set("password", "token")
-            notes.add("Connector/J sends the token in clear (mysql_clear_password) when the server asks for it, which it does only over TLS.")
+            notes.add("Connector/J sends the token in clear (mysql_clear_password) when the server asks for it, and only over TLS.")
         case .secretsManager(let secretID):
             lines += [
                 "        String secretText;",
@@ -513,7 +533,7 @@ enum MySQLQueryCodePrograms {
                       "var token = RDSAuthTokenGenerator.GenerateAuthToken(RegionEndpoint.GetBySystemName(" + CSharpQueryCode.string(input.region) + "), "
                         + CSharpQueryCode.string(input.host) + ", \(input.port), " + CSharpQueryCode.string(user) + ");", ""]
             builder += ["    UserID = " + CSharpQueryCode.string(user) + ",", "    Password = token,"]
-            notes.add("MySqlConnector sends the token in clear (mysql_clear_password) when the server asks for it, which it does only over TLS.")
+            notes.add("MySqlConnector sends the token in clear (mysql_clear_password) when the server asks for it, and only over TLS or to this machine.")
         case .secretsManager(let secretID):
             lines += ["using var secrets = new AmazonSecretsManagerClient(RegionEndpoint.GetBySystemName(" + CSharpQueryCode.string(input.region) + "));",
                       "var response = await secrets.GetSecretValueAsync(new GetSecretValueRequest { SecretId = " + CSharpQueryCode.string(secretID) + " });",
@@ -606,7 +626,7 @@ enum MySQLQueryCodePrograms {
                         + PHPQueryCode.string(name) + ");", ""]
             user = PHPQueryCode.string(name)
             password = "$token"
-            notes.add("mysqlnd sends the token in clear (mysql_clear_password) when the server asks for it, which it does only over TLS.")
+            notes.add("mysqlnd sends the token in clear (mysql_clear_password) whenever the server asks for it, with or without TLS, so this program requires TLS.")
         case .secretsManager(let secretID):
             lines += ["$secrets = new SecretsManagerClient(['region' => " + PHPQueryCode.string(input.region) + ", 'version' => 'latest']);",
                       "$secret = json_decode($secrets->getSecretValue(['SecretId' => " + PHPQueryCode.string(secretID) + "])['SecretString'], true);", ""]
@@ -614,17 +634,19 @@ enum MySQLQueryCodePrograms {
             password = "$secret['password']"
         }
         var options = ["    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,"]
+        // A MySQL setting of PDO’s by the name the PHP running it gives it: PHP 8.5 deprecates PDO::MYSQL_ATTR_… for
+        // Pdo\Mysql::ATTR_…, which earlier versions don’t have.
+        func mysql(_ name: String) -> String { "    ($php85 ? Pdo\\Mysql::ATTR_" + name + " : PDO::MYSQL_ATTR_" + name + ") => " }
         switch input.verification {
         case .none:
             break
         case .encrypt:
-            // mysqlnd turns TLS on when it’s given a TLS setting: the CA file when there is one, else the default cipher list.
-            if let caFile = input.caFile {
-                options.append("    PDO::MYSQL_ATTR_SSL_CA => " + PHPQueryCode.string(caFile) + ",")
-            } else {
-                options.append("    PDO::MYSQL_ATTR_SSL_CIPHER => 'DEFAULT',")
-            }
-            options.append("    PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT => false,")
+            // mysqlnd turns TLS on when it’s given any TLS setting: pdo_mysql hands a key, certificate, CA file, CA folder
+            // or cipher list to mysql_ssl_set (mysql_driver.c), and mysqlnd asks for TLS (CLIENT_SSL) when any of them is
+            // set (mysqlnd_connection.c’s get_updated_connect_flags). The cipher list DEFAULT, OpenSSL’s own, turns it on
+            // without naming a CA file, which a program that checks no certificate doesn’t need.
+            options += ["    // Any TLS setting turns TLS on; this one asks for OpenSSL’s default cipher list.",
+                        mysql("SSL_CIPHER") + "'DEFAULT',", mysql("SSL_VERIFY_SERVER_CERT") + "false,"]
             if input.tlsMode == .preferred {
                 notes.add("PDO has no preferred TLS mode, so this program uses TLS without checking the server’s certificate.")
             }
@@ -632,10 +654,13 @@ enum MySQLQueryCodePrograms {
             if input.verification == .authority {
                 notes.add("PDO checks the server’s name whenever it checks its certificate, so this program does both (VERIFY_IDENTITY rather than VERIFY_CA).")
             }
-            if input.caFile == nil { notes.add("Name the file of the CA certificates this Mac trusts in PDO::MYSQL_ATTR_SSL_CA.") }
-            options += ["    PDO::MYSQL_ATTR_SSL_CA => " + PHPQueryCode.string(input.caFile ?? "ca.pem") + ",", "    PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT => true,"]
+            if input.caFile == nil { notes.add("Name the file of the CA certificates this Mac trusts in the SSL_CA setting.") }
+            options += [mysql("SSL_CA") + PHPQueryCode.string(input.caFile ?? "ca.pem") + ",", mysql("SSL_VERIFY_SERVER_CERT") + "true,"]
         }
-        if let session = input.sessionStatement { options.append("    PDO::MYSQL_ATTR_INIT_COMMAND => " + PHPQueryCode.string(session) + ",") }
+        if let session = input.sessionStatement { options.append(mysql("INIT_COMMAND") + PHPQueryCode.string(session) + ",") }
+        if options.count > 1 {
+            lines += ["// PHP 8.5 deprecates PDO::MYSQL_ATTR_… for Pdo\\Mysql::ATTR_…, which earlier versions don’t have.", "$php85 = PHP_VERSION_ID >= 80500;"]
+        }
         lines.append("$pdo = new PDO(" + PHPQueryCode.string("mysql:" + dsn.joined(separator: ";")) + ", " + user + ", " + password + ", [")
         lines += options + ["]);", "", "$statement = $pdo->prepare($query);"]
         if !input.values.isEmpty { lines.append("// The ? parameters, in order, are sent as text, which MySQL converts to the type each use needs.") }
@@ -691,7 +716,8 @@ enum MySQLQueryCodePrograms {
                       "  user_name: " + RubyQueryCode.string(user) + ",",
                       ")", ""]
             settings += ["  username: " + RubyQueryCode.string(user), "  password: token",
-                         "  # The token goes in clear (mysql_clear_password), which the server asks for only over TLS.", "  enable_cleartext_plugin: true"]
+                         "  # The token goes in clear (mysql_clear_password) whenever the server asks for it, so ssl_mode below requires TLS.",
+                         "  enable_cleartext_plugin: true"]
         case .secretsManager(let secretID):
             lines += ["secrets = Aws::SecretsManager::Client.new(region: " + RubyQueryCode.string(input.region) + ")",
                       "secret = JSON.parse(secrets.get_secret_value(secret_id: " + RubyQueryCode.string(secretID) + ").secret_string)", ""]

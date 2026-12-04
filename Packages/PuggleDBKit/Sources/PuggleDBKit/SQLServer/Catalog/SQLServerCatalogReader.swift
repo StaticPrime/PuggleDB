@@ -134,13 +134,14 @@ public struct SQLServerCatalogReader: RelationalCatalogReader {
         return try results[1].catalogRows.map { try Self.column($0, database: object.database) }
     }
 
-    /// The columns of a schema’s tables, external tables and views, by object name.
-    public func columnsByObject(in schema: String, database: String, session: any RelationalSession) async throws -> [String: [RelationalColumnInfo]] {
+    /// The columns of a schema’s tables, external tables and views, by object.
+    public func columnsByObject(in schema: String, database: String, session: any RelationalSession) async throws -> [RelationalObjectRef: [RelationalColumnInfo]] {
         let features = await SQLServerCatalogFeatures.of(session, in: database)
         let sql = SQLServerCatalogSQL.columns(filter: "o.schema_id = SCHEMA_ID(@schema) AND o.type IN ('U', 'ET', 'V')", features: features)
-        var byObject: [String: [RelationalColumnInfo]] = [:]
+        var byObject: [RelationalObjectRef: [RelationalColumnInfo]] = [:]
         for row in try await session.query(sql, parameters: [SQLServerCatalogText.name("@schema", schema)], in: database).catalogRows {
-            byObject[try row.text("object_name"), default: []].append(try Self.column(row, database: database).column)
+            let object = RelationalObjectRef(database: database, schema: schema, name: try row.text("object_name"))
+            byObject[object, default: []].append(try Self.column(row, database: database).column)
         }
         return byObject
     }
@@ -183,7 +184,9 @@ public struct SQLServerCatalogReader: RelationalCatalogReader {
             encryptionType: encryption, encryptionKey: encryption == nil ? nil : row.optional("encryption_key"),
             encryptionAlgorithm: encryption == nil ? nil : row.optional("encryption_algorithm_name"), graphColumn: graph,
             identityLastValue: isIdentity ? row.optional("identity_last_value") : nil, isIdentityNotForReplication: row.bool("identity_not_for_replication"),
-            boundDefault: row.optional("bound_default"), boundRule: row.optional("bound_rule"), ledgerViewColumn: ledgerView)
+            boundDefault: row.optional("bound_default"), boundRule: row.optional("bound_rule"), ledgerViewColumn: ledgerView,
+            userTypeSchema: userType != nil && row.bool("type_is_user_defined") ? row.optional("type_schema") ?? "sys" : nil,
+            xmlSchemaCollectionSchema: xmlCollection == nil ? nil : row.optional("xml_collection_schema"))
         return (column, facts)
     }
 

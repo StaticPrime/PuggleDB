@@ -110,14 +110,15 @@ public struct SQLServerRestoreTimeline: Hashable, Sendable {
 /// fork, up to the one holding the point; and a tail-log backup when the point is past the newest log backup and the
 /// database can give one. Each step says why it’s there.
 public enum SQLServerRestorePlanner {
-    /// A plan to restore `database` (the newest family of that name among `sets`; nil: the database of the newest full
-    /// backup) to `point`. `tailLog` is the tail-log backup to take when the point needs one, which only a restore over
-    /// the same online database in the full or bulk-logged recovery model can; without it, a point past the newest log
-    /// backup is a `problem`. Times in sentences are written in `timeZone` (the server’s) and `locale`.
-    public static func plan(_ sets: [SQLServerBackupSet], database: String? = nil, to point: SQLServerRestorePoint, tailLog: SQLServerTailLogBackup? = nil,
-                            timeZone: TimeZone = .current, locale: Locale = .current) -> SQLServerRestorePlan {
+    /// A plan to restore `database` (the newest family of that name among `sets`, as `server`’s collation compares
+    /// names; nil: the database of the newest full backup) to `point`. `tailLog` is the tail-log backup to take when the
+    /// point needs one, which only a restore over the same online database in the full or bulk-logged recovery model
+    /// can; without it, a point past the newest log backup is a `problem`. Times in sentences are written in `timeZone`
+    /// (the server’s) and `locale`.
+    public static func plan(_ sets: [SQLServerBackupSet], database: String? = nil, server: SQLServerServerInfo? = nil, to point: SQLServerRestorePoint,
+                            tailLog: SQLServerTailLogBackup? = nil, timeZone: TimeZone = .current, locale: Locale = .current) -> SQLServerRestorePlan {
         let words = { (date: Date) in AdminDataTime.words(date, zone: timeZone, locale: locale) }
-        let (candidates, name, familyWarnings) = family(sets, database: database)
+        let (candidates, name, familyWarnings) = family(sets, database: database, server: server)
         var warnings = familyWarnings
         var plan = SQLServerRestorePlan(sourceDatabase: name, point: point)
         let usable = candidates.filter { set in
@@ -231,10 +232,11 @@ public enum SQLServerRestorePlanner {
         return plan
     }
 
-    /// The time line of `database`’s backups (the newest family of that name; nil: the database of the newest full
-    /// backup): full and differential backups, and the spans unbroken log backups cover from each full backup’s end.
-    public static func timeline(_ sets: [SQLServerBackupSet], database: String? = nil) -> SQLServerRestoreTimeline {
-        let usable = family(sets, database: database).sets.filter { !$0.isDamaged && $0.finished != nil && $0.lastLSN != nil }
+    /// The time line of `database`’s backups (the newest family of that name, as `server`’s collation compares names;
+    /// nil: the database of the newest full backup): full and differential backups, and the spans unbroken log backups
+    /// cover from each full backup’s end.
+    public static func timeline(_ sets: [SQLServerBackupSet], database: String? = nil, server: SQLServerServerInfo? = nil) -> SQLServerRestoreTimeline {
+        let usable = family(sets, database: database, server: server).sets.filter { !$0.isDamaged && $0.finished != nil && $0.lastLSN != nil }
         let fulls = usable.filter { $0.type == .full }.sorted { $0.finished! < $1.finished! }
         let logs = usable.filter { $0.type == .log && !$0.isCopyOnly }.sorted { $0.firstLSN! < $1.firstLSN! }
         var coverage: [ClosedRange<Date>] = []
@@ -256,12 +258,14 @@ public enum SQLServerRestorePlanner {
 
     // MARK: Pieces
 
-    /// The sets of one database family: of `database` (or, without one, of the newest full backup’s database), and of
-    /// those the family with the newest full backup, with a warning when more than one family has that name.
-    static func family(_ sets: [SQLServerBackupSet], database: String?) -> (sets: [SQLServerBackupSet], name: String, warnings: [String]) {
+    /// The sets of one database family: of `database` (or, without one, of the newest full backup’s database), its
+    /// name compared as `server`’s collation compares names (the usual collations’ rule without one), and of those the
+    /// family with the newest full backup, with a warning when more than one family has that name.
+    static func family(_ sets: [SQLServerBackupSet], database: String?, server: SQLServerServerInfo? = nil)
+        -> (sets: [SQLServerBackupSet], name: String, warnings: [String]) {
         let name = database ?? sets.filter { $0.type == .full }.max { ($0.finished ?? .distantPast) < ($1.finished ?? .distantPast) }?.database
             ?? sets.first?.database ?? ""
-        let named = sets.filter { $0.database.caseInsensitiveCompare(name) == .orderedSame }
+        let named = sets.filter { RelationalDatabaseNames.areSame($0.database, name, sqlServer: server) }
         let families = Set(named.compactMap(\.familyGUID))
         guard families.count > 1 else { return (named, name, []) }
         let newest = named.filter { $0.type == .full && $0.familyGUID != nil }.max { ($0.finished ?? .distantPast) < ($1.finished ?? .distantPast) }

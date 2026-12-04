@@ -266,6 +266,18 @@ struct SQLServerSafetyTests {
                                                               SQLServerParameter(name: "", typeName: "varchar(5)", value: "true")]) != nil)
     }
 
+    @Test("A procedure called by name with a dot inside its brackets is named as an EXEC of it names it: catches [shop.v2] split at its dot into two parts")
+    func bracketedDotsInProcedureNames() {
+        for name in ["[shop.v2].[sp_load]", "[my.db].[shop.v2].sp_load", "\"shop.v2\".[sp.load]", "[a]]b.c].sp_load"] {
+            let called = SQLServerStatementSafety.refusal(forProcedure: name, parameters: [])
+            let executed = SQLServerStatementSafety.check(batch: "EXEC " + name)?.message
+            #expect(called != nil && called == executed, "\(name): \(called ?? "allowed") / \(executed ?? "allowed")")
+        }
+        #expect(SQLServerStatementSafety.refusal(forProcedure: "[shop.v2].[sp_load]", parameters: [])?.contains("shop.v2.sp_load") == true)
+        // A reading procedure in a database whose name has a dot still runs.
+        #expect(SQLServerStatementSafety.refusal(forProcedure: "[my.db].[sys].[sp_help]", parameters: []) == nil)
+    }
+
     @Test("The allowlist leaves out procedures that write, even ones that look like they only show something: catches sp_monitor’s update of its own table let through")
     func allowlist() {
         let list = SQLServerStatementSafety.readOnlyProcedures

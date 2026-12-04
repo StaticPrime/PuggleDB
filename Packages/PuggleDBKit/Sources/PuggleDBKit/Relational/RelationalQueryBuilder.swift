@@ -138,6 +138,11 @@ public struct RelationalQueryBuilder: Hashable, Sendable, Codable {
         isWhereEnabled ? dialect.whereClause(root, types: types) : ""
     }
 
+    /// The same, with the columns’ types told apart scalar by scalar (`RelationalColumnTypes`).
+    public func whereClause(using dialect: any RelationalQueryWriting, types: RelationalColumnTypes) -> String {
+        isWhereEnabled ? dialect.whereClause(root, types: types) : ""
+    }
+
     /// The ORDER BY list, as `dialect` writes it ("" for none, or when the section is switched off).
     public func orderByClause(using dialect: any RelationalQueryWriting) -> String {
         isSortEnabled ? dialect.orderByClause(sort) : ""
@@ -187,8 +192,10 @@ public struct RelationalQueryBuilder: Hashable, Sendable, Codable {
         }
     }
 
+    /// A sort's column is the name the server gave, so the earlier sort on it is found by its scalars: of two columns
+    /// whose names differ only in how an accent is written, sorting by one leaves the sort by the other in.
     mutating func sort(by column: String, ascending: Bool, at index: Int?) {
-        if let existing = sort.firstIndex(where: { $0.column == column && !$0.isExpression }) {
+        if let existing = sort.firstIndex(where: { ScalarName.same($0.column, column) && !$0.isExpression }) {
             var item = sort[existing]
             item.ascending = ascending
             guard let index else {

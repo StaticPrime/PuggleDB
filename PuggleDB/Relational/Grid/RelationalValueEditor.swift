@@ -149,14 +149,16 @@ final class RelationalValueEditorState {
         text = values.editingText(text, type: column.type)
     }
 
-    /// Sets the value (only what changed) and closes.
+    /// Sets the value (only what changed) and closes. Text is compared scalar by scalar: text that differs only in how
+    /// an accent is written is a change, which the server stores as it’s written.
     func commit() {
         guard let commitHandler, problem == nil else { return }
         if isDefault {
             if !wasDefault { commitHandler(.setDefault) }
         } else if isNull {
             if original != nil || wasDefault { commitHandler(.value(nil)) }
-        } else if let original, !wasDefault, text == original || text == values.editingText(original, type: column.type) {
+        } else if let original, !wasDefault,
+                  ScalarName.same(text, original) || ScalarName.same(text, values.editingText(original, type: column.type)) {
             // Unchanged.
         } else {
             commitHandler(.value(text))

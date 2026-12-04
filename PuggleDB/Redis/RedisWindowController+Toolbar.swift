@@ -5,7 +5,8 @@ import SwiftUI
 /// The Redis window's toolbar: Connect and the sidebar button over the sidebar; then Disconnect, the database picker,
 /// Browser, Workbench, Search and the Analysis menu; the overview of the connection in front and Pub/Sub on the right;
 /// and over the inspector, Tips and Operations. It can be customized, like the other windows' toolbars. Each button is
-/// a menu command's, so it's enabled when the command is (`validateToolbarItem`).
+/// a menu command's, so it's enabled when the command is (`validateToolbarItem`). When the window runs short of room,
+/// Disconnect goes to the » menu first and Analysis and the overview last.
 extension RedisWindowController {
     enum ToolbarItem {
         static let connect = NSToolbarItem.Identifier("Connect")
@@ -37,7 +38,8 @@ extension RedisWindowController {
         case ToolbarItem.connect:
             toolbarButton(identifier, "Connect", "powerplug", "Connection Manager (⌘N)", #selector(showConnectionManager(_:)))
         case ToolbarItem.disconnect:
-            toolbarButton(identifier, "Disconnect", "eject", "Disconnect the Selected Connection (⌃⌥D)", #selector(disconnectSelected(_:)))
+            toolbarButton(identifier, "Disconnect", "eject", "Disconnect the Selected Connection (⌃⌥D)", #selector(disconnectSelected(_:)),
+                          priority: .low)
         case ToolbarItem.database:
             databaseToolbarItem(identifier)
         case ToolbarItem.browser:
@@ -65,7 +67,7 @@ extension RedisWindowController {
     }
 
     private func toolbarButton(_ identifier: NSToolbarItem.Identifier, _ label: String, _ symbol: String, _ tooltip: String,
-                               _ action: Selector) -> NSToolbarItem {
+                               _ action: Selector, priority: NSToolbarItem.VisibilityPriority = .standard) -> NSToolbarItem {
         let item = NSToolbarItem(itemIdentifier: identifier)
         item.label = label
         item.paletteLabel = label
@@ -74,11 +76,11 @@ extension RedisWindowController {
         item.target = self
         item.action = action
         item.isBordered = true
+        item.visibilityPriority = priority
         return item
     }
 
-    /// The database picker: the logical database in front, the others to switch to, and the Production and Read-Only
-    /// signs.
+    /// The database picker: the logical database in front, the others to switch to, and the Read-Only lock.
     private func databaseToolbarItem(_ identifier: NSToolbarItem.Identifier) -> NSToolbarItem {
         let item = NSToolbarItem(itemIdentifier: identifier)
         item.label = "Database"
@@ -111,6 +113,8 @@ extension RedisWindowController {
         item.toolTip = "Database Analysis, the Slow Log, Cluster Details, Clients and the Server’s Configuration"
         item.image = NSImage(systemSymbolName: "chart.bar.xaxis", accessibilityDescription: "Analysis")
         item.showsIndicator = true
+        // The server's tools (clients, the slow log, its configuration): a main tool, like a SQL window's Status.
+        item.visibilityPriority = .high
         let menu = NSMenu(title: "Analysis")
         menu.delegate = RedisToolsMenuDelegate.shared
         for (title, symbol, action) in Self.analysisTools {
@@ -147,7 +151,8 @@ final class RedisMenuToolbarItem: NSMenuToolbarItem {
 }
 
 /// The toolbar's database picker: the logical database in front (the selected tab's, else the explorer's) with how
-/// many keys it holds, and every other database to switch to; then a Production capsule and a lock when they apply.
+/// many keys it holds, and every other database to switch to; then a lock when the connection is read-only. (A
+/// production connection says so in its tabs' headers, once.)
 struct RedisDatabaseToolbarView: View {
     let workspace: RedisWorkspaceModel
     let choose: (Int) -> Void
@@ -175,9 +180,6 @@ struct RedisDatabaseToolbarView: View {
                 .labelsHidden()
                 .fixedSize()
                 .disabled(true)
-            }
-            if connection?.isProduction == true {
-                RedisProductionCapsule()
             }
             if connection?.isReadOnly == true {
                 Image(systemName: "lock.fill")

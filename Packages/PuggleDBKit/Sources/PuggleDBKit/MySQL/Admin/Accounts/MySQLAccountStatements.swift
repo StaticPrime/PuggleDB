@@ -377,6 +377,13 @@ enum MySQLAccountStatements {
         String(String.UnicodeScalarView(Array(name.utf8).withUnsafeBytes { MySQLText.latin1($0) }.unicodeScalars.prefix(length)))
     }
 
+    /// How MySQL writes an account in `mysql.procs_priv` when that isn’t its name (its user name isn’t ASCII). RENAME USER
+    /// and DROP USER leave those rows, and only DROP USER of that spelling removes them. Nil for a name written as it is.
+    static func routineTableSpelling(of name: MySQLAccountName) -> MySQLAccountName? {
+        let written = routineTableName(name.user, length: 32)
+        return written.utf8.elementsEqual(name.user.utf8) ? nil : MySQLAccountName(user: written, host: name.host)
+    }
+
     /// The name a row of `mysql.procs_priv` means; one that isn’t written that way is as it stands.
     static func name(fromRoutineTable written: String) -> String {
         var bytes: [UInt8] = []
@@ -724,15 +731,36 @@ enum MySQLAccountStatements {
     /// The statements that take an account to the draft: RENAME USER first, then one ALTER USER with each changed option
     /// (how it signs in or a new password, with REPLACE and RETAIN CURRENT PASSWORD as asked, TLS, limits, password
     /// rules, the lock, the comment), DISCARD OLD PASSWORD, the roles and default roles, and PASSWORD EXPIRE last. Empty
-    /// when nothing changed.
-    static func alter(_ account: MySQLAccount, to draft: MySQLAccountDraft, server: MySQLServerInfo, settings: MySQLAccountSettings? = nil) -> MySQLServerAdminChange {
+    /// when nothing changed. Renaming an account whose user name isn’t ASCII grants its privileges on routines (those
+    /// among `routineGrants`) again to the new name right after RENAME USER, and removes what MySQL leaves of it in
+    /// mysql.procs_priv (`routineTableSpelling`) when `accounts` show that no account has that spelling.
+    static func alter(_ account: MySQLAccount, to draft: MySQLAccountDraft, server: MySQLServerInfo, settings: MySQLAccountSettings? = nil,
+                      routineGrants: [MySQLGrant] = [], accounts: [MySQLAccountName]? = nil) -> MySQLServerAdminChange {
         var change = accountChange(account.name, server: server)
         change.errorAdvice[passwordRefused] = passwordRefusal(settings)
+        var routineWarnings: [String] = []
         if draft.name != account.name {
             change.errorAdvice[operationFailed] = "The server couldn’t rename \(account.name.description): it isn’t there any more (dropped or renamed since the list was read), "
                 + "or there’s already a user or role named \(draft.name.description)."
             change.statements.append("RENAME USER \(account.name.sqlName) TO \(draft.name.sqlName)")
             change.notes.append("Views, routines, triggers and events whose DEFINER is \(account.name.description) keep that name, so they stop working until their DEFINER is changed.")
+            if let written = routineTableSpelling(of: account.name) {
+                let regranted = grantChanges(for: draft.name, from: [], to: routineGrants.compactMap { grant in
+                    guard grant.grantee == account.name, routineNames(grant.level) != nil else { return nil }
+                    var grant = grant
+                    grant.grantee = draft.name
+                    return grant
+                }, server: server)
+                change.statements += regranted.statements
+                routineWarnings = regranted.warnings
+                let removes = written != draft.name && accounts.map { !$0.contains(written) } ?? false
+                if removes { change.statements.append("DROP USER IF EXISTS \(written.sqlName)") }
+                var note = "MySQL keeps \(account.name.description)’s privileges on routines under a misspelling of its name, \(written.description), "
+                    + "which RENAME USER leaves behind: "
+                note += regranted.isEmpty ? "" : "they’re granted again to \(draft.name.description)" + (removes ? ", and " : ".")
+                note += removes ? "the misspelled rows are removed." : ""
+                if !regranted.isEmpty || removes { change.notes.append(note) }
+            }
         }
         let name = draft.name.sqlName
         var clauses: [String] = []
@@ -792,14 +820,21 @@ enum MySQLAccountStatements {
             if draft.isLocked, !account.isLocked { consequences.append(lockedConsequence) }
             if draft.kind == .user, draft.expiresPasswordNow { consequences.append(expiredConsequence) }
             change.warnings = signedInWarnings(account.name, consequences.isEmpty ? ["the change applies to this connection too."] : consequences, server: server)
+                + routineWarnings
         }
         return change
     }
 
-    /// DROP USER, or DROP ROLE for a role.
-    static func drop(_ account: MySQLAccount, server: MySQLServerInfo? = nil) -> MySQLServerAdminChange {
+    /// DROP USER, or DROP ROLE for a role; for an account whose user name isn’t ASCII, then what MySQL leaves of it in
+    /// mysql.procs_priv (`routineTableSpelling`), when `accounts` show that no account has that spelling.
+    static func drop(_ account: MySQLAccount, server: MySQLServerInfo? = nil, accounts: [MySQLAccountName]? = nil) -> MySQLServerAdminChange {
         var change = MySQLServerAdminChange(statements: [(account.isRole ? "DROP ROLE " : "DROP USER ") + account.name.sqlName],
                                             errorAdvice: [operationFailed: goneAdvice(account.name)])
+        if let accounts, let left = routinePrivilegesLeftByDrop(of: account.name, isRole: account.isRole, accounts: accounts) {
+            change.statements.append(left.statement)
+            change.notes.append("MySQL keeps the \(account.isRole ? "role" : "account")’s privileges on routines under a misspelling of its name, "
+                + "\(left.spelling.description), which \(account.isRole ? "DROP ROLE" : "DROP USER") leaves behind: the second statement removes them.")
+        }
         if account.isRole {
             if !account.members.isEmpty {
                 change.notes.append("The role is taken from the \(account.members.count == 1 ? "account" : "\(account.members.count) accounts") it’s granted to.")
@@ -809,6 +844,15 @@ enum MySQLAccountStatements {
             change.notes.append("Objects the account made stay. If it’s the DEFINER of views, routines, triggers or events, MySQL refuses to drop it unless this account may set any definer (SET_USER_ID, or SET_ANY_DEFINER from MySQL 8.2), and those objects stop working.")
         }
         return change
+    }
+
+    /// What DROP USER (DROP ROLE for a role) leaves in mysql.procs_priv of an account whose user name isn’t ASCII: the
+    /// spelling MySQL writes there (`routineTableSpelling`) and the DROP USER IF EXISTS (DROP ROLE IF EXISTS) that removes
+    /// it. Nil for a name written as it is, and when `accounts` show that an account has that spelling.
+    static func routinePrivilegesLeftByDrop(of name: MySQLAccountName, isRole: Bool, accounts: [MySQLAccountName])
+        -> (statement: String, spelling: MySQLAccountName)? {
+        guard let written = routineTableSpelling(of: name), !accounts.contains(written) else { return nil }
+        return ((isRole ? "DROP ROLE IF EXISTS " : "DROP USER IF EXISTS ") + written.sqlName, written)
     }
 
     /// `ALTER USER … ACCOUNT LOCK` or `ACCOUNT UNLOCK`.

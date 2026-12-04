@@ -197,18 +197,26 @@ final class PostgresColumnForm {
     let details: PGTableDetails
     /// The column being edited; nil when adding one.
     let original: PGColumnInfo?
-    var name: String
+    /// The name as it's typed. It's held by its scalars (`typedName`), so retyping it only in how an accent is written is
+    /// a change the sheet sees at once: what it says of the change, and whether it can be saved.
+    var name: String {
+        get { typedName.text }
+        set { typedName = ScalarName(newValue) }
+    }
     var type: String
     var isNotNull: Bool
     var defaultExpression: String
     var identity: PostgresChangeSQL.Column.Identity = .none
     var comment: String
     var typeChoices = PostgresColumnTypes.common
+    /// The name, by its scalars: one written the other way isn't equal to it, so setting it is a change Observation
+    /// passes on rather than one it takes for none.
+    private var typedName: ScalarName
 
     init(details: PGTableDetails, original: PGColumnInfo?) {
         self.details = details
         self.original = original
-        name = original?.name ?? ""
+        typedName = ScalarName(original?.name ?? "")
         type = original?.type.name ?? "text"
         isNotNull = original.map { !$0.isNullable } ?? false
         defaultExpression = original?.defaultExpression ?? ""
@@ -238,17 +246,23 @@ final class PostgresColumnForm {
     }
 
     var problem: String? {
-        // A name the column has already is one it can have.
-        if name != original?.name {
+        // A name the column has already is one it can have. Names are told apart scalar by scalar, as PostgreSQL does:
+        // another column's name written the other way is free.
+        if !Self.isName(name, of: original) {
             if let problem = PostgresChangeSQL.problem(withName: name, what: "column") { return problem }
             let trimmed = name.trimmingCharacters(in: .whitespaces)
-            if trimmed != original?.name, details.columns.contains(where: { $0.name == trimmed }) {
+            if !Self.isName(trimmed, of: original), details.columns.contains(where: { ScalarName.same($0.name, trimmed) }) {
                 return "\(relation.name) already has a column named “\(trimmed)”."
             }
         }
         if type.trimmingCharacters(in: .whitespaces).isEmpty { return "Give the column a type." }
         if original == nil { return column.problem }
         return statements().isEmpty ? "Nothing has been changed yet." : nil
+    }
+
+    /// Whether `name` is the column's own name, scalar by scalar (never, when adding one).
+    private static func isName(_ name: String, of column: PGColumnInfo?) -> Bool {
+        column.map { ScalarName.same(name, $0.name) } ?? false
     }
 
     /// What's worth knowing before the change runs.
@@ -369,7 +383,7 @@ final class PostgresIndexForm {
     var suggestedName: String {
         let parts = [relation.name] + filledKeys.map { key in
             let text = key.text.trimmingCharacters(in: .whitespaces)
-            return columnNames.contains(text) ? text : "expr"
+            return columnNames.containsByScalars(text) ? text : "expr"
         }
         return String((parts.joined(separator: "_") + "_idx").utf8.prefix(63)) ?? relation.name + "_idx"
     }
@@ -457,10 +471,17 @@ private struct PostgresIndexFormView: View {
 /// deleted or changed.
 @Observable
 final class PostgresForeignKeyForm {
-    struct Pair: Identifiable {
+    /// A column of this table and the one it refers to. Names are compared scalar by scalar, as PostgreSQL compares
+    /// them: a pair whose column becomes the one whose name differs only in how an accent is written has changed, so
+    /// its picker shows the new choice.
+    struct Pair: Identifiable, Equatable {
         let id = UUID()
         var column: String
         var referenced: String
+
+        static func == (lhs: Pair, rhs: Pair) -> Bool {
+            lhs.id == rhs.id && ScalarName.same(lhs.column, rhs.column) && ScalarName.same(lhs.referenced, rhs.referenced)
+        }
     }
 
     static let actions: [PGConstraint.Action] = [.noAction, .restrict, .cascade, .setNull, .setDefault]
@@ -511,7 +532,7 @@ final class PostgresForeignKeyForm {
         guard !key.isEmpty else { return }
         let chosen = pairs.map(\.column).filter { !$0.isEmpty }
         pairs = key.enumerated().map { index, referenced in
-            let column = chosen.indices.contains(index) ? chosen[index] : (columnNames.contains(referenced) ? referenced : "")
+            let column = chosen.indices.contains(index) ? chosen[index] : (columnNames.containsByScalars(referenced) ? referenced : "")
             return Pair(column: column, referenced: referenced)
         }
     }
@@ -522,7 +543,7 @@ final class PostgresForeignKeyForm {
         if pairs.isEmpty || pairs.contains(where: { $0.column.isEmpty || $0.referenced.isEmpty }) {
             return "Pair each of this table’s columns with the column it refers to."
         }
-        if Set(pairs.map(\.column)).count < pairs.count { return "Use each of this table’s columns once." }
+        if pairs.map(\.column).uniqueByScalars().count < pairs.count { return "Use each of this table’s columns once." }
         if name.trimmingCharacters(in: .whitespaces).utf8.count > 63 { return "PostgreSQL keeps only the first 63 bytes of a name: make it shorter." }
         return nil
     }
@@ -565,15 +586,15 @@ private struct PostgresForeignKeyFormView: View {
                     }
                     ForEach($form.pairs) { $pair in
                         HStack(spacing: 8) {
-                            Picker("Column", selection: $pair.column) {
-                                Text("Choose").tag("")
-                                ForEach(form.columnNames, id: \.self) { Text($0).tag($0) }
+                            Picker("Column", selection: $pair.column.scalarName) {
+                                Text("Choose").tag(ScalarName(""))
+                                ForEach(form.columnNames, id: \.scalarName) { Text($0).tag($0.scalarName) }
                             }
                             .labelsHidden()
                             Image(systemName: "arrow.right").foregroundStyle(Theme.textTertiary)
-                            Picker("Refers to", selection: $pair.referenced) {
-                                Text("Choose").tag("")
-                                ForEach(form.targetColumns.map(\.name), id: \.self) { Text($0).tag($0) }
+                            Picker("Refers to", selection: $pair.referenced.scalarName) {
+                                Text("Choose").tag(ScalarName(""))
+                                ForEach(form.targetColumns.map(\.name), id: \.scalarName) { Text($0).tag($0.scalarName) }
                             }
                             .labelsHidden()
                             .disabled(form.target == nil)
@@ -581,6 +602,7 @@ private struct PostgresForeignKeyFormView: View {
                                 form.pairs.removeAll { $0.id == pair.id }
                             }
                         }
+                        .id([form.columnNames.twinPosition(of: pair.column), form.targetColumns.map(\.name).twinPosition(of: pair.referenced)])
                     }
                 }
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 8) {
@@ -617,6 +639,16 @@ private struct PostgresForeignKeyFormView: View {
     }
 }
 
+private extension Array where Element == String {
+    /// Where `name` is among the names here written alike with it, told apart scalar by scalar: names that differ only in
+    /// how an accent is written (`é`, and `e` followed by U+0301, which `==` takes for one) are 0, 1… in order, and a
+    /// name without such a twin is 0. A form's row is identified by its pickers' places, so a choice moving to another of
+    /// such names draws the row anew: SwiftUI takes their labels for one, and would go on showing the old one's.
+    func twinPosition(of name: String) -> Int {
+        filter { $0 == name }.firstIndex { ScalarName.same($0, name) } ?? 0
+    }
+}
+
 // MARK: - Add Check and Unique Constraints
 
 /// Add Check Constraint… (an expression every row must pass) and Add Unique Constraint… (columns no two rows may
@@ -625,9 +657,14 @@ private struct PostgresForeignKeyFormView: View {
 final class PostgresConstraintForm {
     enum Kind { case check, unique }
 
-    struct Column: Identifiable {
+    /// A column of a unique constraint, its name compared scalar by scalar, as a foreign key's pair is.
+    struct Column: Identifiable, Equatable {
         let id = UUID()
         var name: String
+
+        static func == (lhs: Column, rhs: Column) -> Bool {
+            lhs.id == rhs.id && ScalarName.same(lhs.name, rhs.name)
+        }
     }
 
     let details: PGTableDetails
@@ -652,7 +689,7 @@ final class PostgresConstraintForm {
         case .unique:
             let chosen = columns.map(\.name).filter { !$0.isEmpty }
             if chosen.isEmpty { return "Choose the columns." }
-            return Set(chosen).count < chosen.count ? "Use each column once." : nil
+            return chosen.uniqueByScalars().count < chosen.count ? "Use each column once." : nil
         }
     }
 
@@ -701,15 +738,16 @@ private struct PostgresConstraintFormView: View {
                         }
                         ForEach($form.columns) { $column in
                             HStack(spacing: 8) {
-                                Picker("Column", selection: $column.name) {
-                                    Text("Choose").tag("")
-                                    ForEach(form.columnNames, id: \.self) { Text($0).tag($0) }
+                                Picker("Column", selection: $column.name.scalarName) {
+                                    Text("Choose").tag(ScalarName(""))
+                                    ForEach(form.columnNames, id: \.scalarName) { Text($0).tag($0.scalarName) }
                                 }
                                 .labelsHidden()
                                 IconButton(symbol: "minus.circle", help: "Remove this column", size: 22, isDisabled: form.columns.count < 2) {
                                     form.columns.removeAll { $0.id == column.id }
                                 }
                             }
+                            .id(form.columnNames.twinPosition(of: column.name))
                         }
                     }
                 }
@@ -718,3 +756,20 @@ private struct PostgresConstraintFormView: View {
         }
     }
 }
+
+#if DEBUG
+extension PostgresStructureActions {
+    /// The sheets' forms as they're shown, for the self-test's checks, which lay them out where nothing is on screen.
+    static func formView(_ form: PostgresColumnForm) -> AnyView {
+        AnyView(PostgresColumnFormView(form: form, flow: PostgresFormFlow()))
+    }
+
+    static func formView(_ form: PostgresForeignKeyForm) -> AnyView {
+        AnyView(PostgresForeignKeyFormView(form: form, flow: PostgresFormFlow()))
+    }
+
+    static func formView(_ form: PostgresConstraintForm) -> AnyView {
+        AnyView(PostgresConstraintFormView(form: form, flow: PostgresFormFlow()))
+    }
+}
+#endif

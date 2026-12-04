@@ -365,6 +365,12 @@ public struct SQLServerAgentStep: Hashable, Sendable, Identifiable {
         copy.lastRunDuration = nil
         return copy
     }
+
+    /// Whether `other` is defined as this step is (`definition`), its database’s name compared scalar by scalar: `==`
+    /// takes two names that differ only in how an accent is written for one, which a binary collation keeps apart.
+    func isDefined(like other: SQLServerAgentStep) -> Bool {
+        definition == other.definition && ScalarName.same(database ?? "", other.database ?? "")
+    }
 }
 
 // MARK: Schedules

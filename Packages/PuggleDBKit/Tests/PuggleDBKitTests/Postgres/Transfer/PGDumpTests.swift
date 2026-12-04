@@ -248,4 +248,61 @@ struct PGDumpTests {
             #expect(try JSONDecoder().decode(PGDumpJob.Scope.self, from: JSONEncoder().encode(scope)) == scope)
         }
     }
+
+    @Test("Names holding OWNER TO, ON ONLY and AS IDENTITY, and a generated column's string holding a parenthesis, are dumped as they are: catches a domain's check left out, an index or a column renamed, and a CREATE TABLE the restore refuses")
+    func wordsInNames() async throws {
+        let parent = PGRelationRef(database: "shop", schema: "public", name: "p ON ONLY q")
+        let tickets = PGRelationRef(database: "shop", schema: "public", name: "tickets")
+        let partitioned = PGTableDetails(
+            relation: PGRelation(ref: parent, kind: .partitionedTable, oid: 16_700),
+            columns: [PGTransferTest.info("at", 1, PGTypeOID.date, "date")],
+            indexes: [PGIndex(name: "i ON ONLY j", keys: ["at"], definition: "CREATE INDEX \"i ON ONLY j\" ON ONLY public.\"p ON ONLY q\" USING btree (at)")]
+        )
+        let table = PGTableDetails(
+            relation: PGRelation(ref: tickets, kind: .table, oid: 16_710),
+            columns: [
+                PGTransferTest.info("id AS IDENTITY", 1, PGTypeOID.int4, "integer", nullable: false, identity: .always),
+                PGTransferTest.info("code", 2, PGTypeOID.text, "text"),
+                PGTransferTest.info("label", 3, PGTypeOID.varchar, "character varying(10)", generated: "((code || '('::text))::character varying(10)"),
+            ]
+        )
+        let positive = PGUserType(schema: "public", name: "positive", oid: 17_200, kind: .domain)
+        let services = PGTransferTest.services(
+            details: [partitioned, table],
+            definitions: [.type(database: "shop", oid: 17_200): "CREATE DOMAIN public.positive AS integer;\n"
+                + "ALTER DOMAIN public.positive ADD CONSTRAINT \"positive OWNER TO nobody\" CHECK ((VALUE > 0)) NOT VALID;\n"
+                + "ALTER DOMAIN public.positive /* its owner */ OWNER TO app;\n"],
+            schemas: [PGSchema(name: "public", owner: "pg_database_owner")],
+            relations: ["public": [partitioned.relation, table.relation]],
+            types: ["public": [positive]]
+        )
+        let session = FakePostgresSession(respond: { sql, _, _ in
+            if sql == "SHOW search_path" { return [PGResult.rows(["search_path"], [["public"]])] }
+            if sql.contains("WITH RECURSIVE tree") {
+                return [PGResult.rows(["a", "b", "c", "d", "e", "f", "g", "h"], [["public", "p ON ONLY q", "p", "RANGE (at)", nil, nil, nil, "0"]])]
+            }
+            if sql.contains("FROM pg_catalog.pg_sequence s") {
+                return [PGResult.rows(Array(repeating: "x", count: 15), [
+                    ["public", "tickets_id AS IDENTITY_seq", "integer", "1", "1", "1", "2147483647", "1", "false", "i", "public", "tickets", "id AS IDENTITY", nil, "app"],
+                ])]
+            }
+            if sql.contains("has_table_privilege") || sql.contains("has_sequence_privilege") { return [PGResult.rows(["may"], [["true"]])] }
+            if sql.contains("reltuples") { return [PGResult.rows(["reltuples"], [["-1"]])] }
+            if sql.hasPrefix("SELECT count(*)") { return [PGResult.rows(["count"], [["0"]])] }
+            return [PGResult()]
+        })
+        let folder = try TransferTest.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let job = PGDumpJob(scope: .database("shop"), file: folder.appendingPathComponent("shop.sql"))
+        let report = try await job.run(session: session, stop: TransferStopSignal(), progress: { _ in }, services: services, now: TaskTest.runTime)
+        let text = (try? String(contentsOf: job.file, encoding: .utf8)) ?? ""
+        #expect(report.issues.isEmpty, "\(report.issues)")
+        #expect(text.contains("CREATE DOMAIN public.positive AS integer;"))
+        #expect(text.contains("ALTER DOMAIN public.positive ADD CONSTRAINT \"positive OWNER TO nobody\" CHECK ((VALUE > 0)) NOT VALID;"))
+        #expect(!text.contains("OWNER TO app"))
+        #expect(text.contains("CREATE INDEX \"i ON ONLY j\" ON public.\"p ON ONLY q\" USING btree (at);"))
+        #expect(text.contains("CREATE TABLE public.tickets (\n"
+            + "    \"id AS IDENTITY\" integer GENERATED ALWAYS AS IDENTITY (START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 CACHE 1) NOT NULL,\n"))
+        #expect(text.contains("    code text,\n    label character varying(10) GENERATED ALWAYS AS (((code || '('::text))::character varying(10)) STORED\n);"))
+    }
 }

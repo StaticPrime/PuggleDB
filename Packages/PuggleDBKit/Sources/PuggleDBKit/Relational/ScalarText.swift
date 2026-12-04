@@ -7,9 +7,9 @@ import Foundation
 /// is one character with it, and isn’t equal to the quote. Code that compares characters, or calls
 /// `replacingOccurrences`, leaves such a quote as it is, and the server, which sees the quote and the mark apart, ends the
 /// name or the string there and runs what follows.
-enum ScalarText {
+public enum ScalarText {
     /// `text` with every `mark` (a quote, a bracket, a backslash) written twice.
-    static func doubling(_ mark: Unicode.Scalar, in text: String) -> String {
+    public static func doubling(_ mark: Unicode.Scalar, in text: String) -> String {
         rewriting(text) { $0 == mark ? String(mark) + String(mark) : nil }
     }
 
@@ -31,7 +31,7 @@ enum ScalarText {
     }
 
     /// Whether `text` holds `mark` as a scalar of its own, with or without a mark joined to it.
-    static func contains(_ mark: Unicode.Scalar, in text: String) -> Bool {
+    public static func contains(_ mark: Unicode.Scalar, in text: String) -> Bool {
         text.unicodeScalars.contains(mark)
     }
 

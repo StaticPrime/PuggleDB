@@ -36,13 +36,13 @@ struct RelationalConsolePreferences: Equatable {
 nonisolated struct RelationalConsolePlainSyntax: RelationalSyntax {
     static let shared = RelationalConsolePlainSyntax()
 
-    func quoteIdentifier(_ name: String) -> String { "\"" + name.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
+    func quoteIdentifier(_ name: String) -> String { "\"" + ScalarText.doubling("\"", in: name) + "\"" }
 
     func qualifiedName(_ object: RelationalObjectRef) -> String {
         object.schema.isEmpty ? quoteIdentifier(object.name) : quoteIdentifier(object.schema) + "." + quoteIdentifier(object.name)
     }
 
-    func stringLiteral(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "''") + "'" }
+    func stringLiteral(_ text: String) -> String { "'" + ScalarText.doubling("'", in: text) + "'" }
 
     func typedLiteral(_ text: String?, type: RelationalColumnType) -> String { text.map(stringLiteral) ?? "NULL" }
 

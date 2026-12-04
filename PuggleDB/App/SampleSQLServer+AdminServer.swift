@@ -241,8 +241,10 @@ nonisolated enum SampleSQLServerAdmin {
             table(["specification_id", "name", "audit_name", "is_enabled", "create_date", "modify_date"], [["65536", "pug_logins", "pug_audit", "1", before(60 * 86_400), nil]])
                 + table(["specification_id", "audit_action_name"], [["65536", "FAILED_LOGIN_GROUP"], ["65536", "SUCCESSFUL_LOGIN_GROUP"]])
         },
-        Rule(fragments: ["has_dbaccess(name) = 1"]) { _ in
-            table(["name"], [["master"], ["model"], ["msdb"], ["tempdb"], ["analytics"], ["pugshop"]])
+        Rule(fragments: ["has_dbaccess(name) = 1"]) { request in
+            // The twins host's server has its two databases whose names differ only in how an accent is written too.
+            let twins: [[String?]] = request.server.collation == SampleSQLServer.twinsCollation ? SampleSQLServer.twinDatabases.map { [$0.name] } : []
+            return table(["name"], [["master"], ["model"], ["msdb"], ["tempdb"], ["analytics"], ["pugshop"]] + twins)
         },
         Rule(fragments: ["from (select 1 as one) as o", "guest_enabled"]) { request in
             request.database == "pugshop" && request.key.contains("dp.sid = 0x")
@@ -474,9 +476,12 @@ nonisolated enum SampleSQLServerAdmin {
                 ["sales", "Invoices", "IX_Invoices_Date", "3", "0", "0", "0", nil, "0", before(40 * 86_400), "130000", "26000", "200", "41000", nil, names(["issued_at"])],
             ])
         },
-        Rule(fragments: ["'lastgoodcheckdbtime'"]) { _ in
-            table(["name", "last_good"], [["analytics", "1900-01-01T00:00:00.000"], ["master", before(6 * 86_400)], ["msdb", before(6 * 86_400)],
-                                          ["pugshop", before(2 * 86_400)]])
+        Rule(fragments: ["'lastgoodcheckdbtime'"]) { request in
+            // The twins host's two databases whose names differ only in how an accent is written were checked days apart.
+            let twins: [[String?]] = request.server.collation == SampleSQLServer.twinsCollation
+                ? [[SampleSQLServer.twinDatabases[0].name, before(5 * 86_400)], [SampleSQLServer.twinDatabases[1].name, before(86_400)]] : []
+            return table(["name", "last_good"], [["analytics", "1900-01-01T00:00:00.000"], ["master", before(6 * 86_400)], ["msdb", before(6 * 86_400)],
+                                                 ["pugshop", before(2 * 86_400)]] + twins)
         },
         Rule(fragments: ["dbcc checkdb ("], excluded: ["xp_readerrorlog"]) { request in
             let name = request.key.components(separatedBy: "(n'").dropFirst().first?.prefix { $0 != "'" } ?? "pugshop"
@@ -500,6 +505,22 @@ nonisolated enum SampleSQLServerAdmin {
         (9 * 86_400, "spid66", "DBCC CHECKDB (pugshop) executed by sa found 0 errors and repaired 0 errors. Elapsed time: 0 hours 0 minutes 5 seconds."),
     ]
 
+    /// `SampleSQLServer.twinsHost`'s log adds a check of each of its two databases whose names differ only in how an
+    /// accent is written, at their last good checks, one of the second run with an option, and more than a page of the
+    /// first's failing checks every 20 minutes since: a search for the second's name finds them all, as SQL Server's may.
+    static let twinLogLines: [(seconds: Double, source: String, text: String)] = {
+        let twins = SampleSQLServer.twinDatabases.map(\.name)
+        let failing = (1...55).map { index -> (seconds: Double, source: String, text: String) in
+            (Double(index) * 1200, "spid7\(index % 10)",
+             "DBCC CHECKDB (\(twins[0])) WITH no_infomsgs executed by sa found 3 errors and repaired 0 errors. Elapsed time: 0 hours 0 minutes 2 seconds.")
+        }
+        return failing + [
+            (86_400, "spid64", "DBCC CHECKDB (\(twins[1])) executed by sa found 0 errors and repaired 0 errors. Elapsed time: 0 hours 0 minutes 2 seconds."),
+            (4 * 86_400, "spid62", "DBCC CHECKDB (\(twins[1]), noindex) executed by sa found 0 errors and repaired 0 errors. Elapsed time: 0 hours 0 minutes 1 seconds."),
+            (5 * 86_400, "spid65", "DBCC CHECKDB (\(twins[0])) executed by sa found 0 errors and repaired 0 errors. Elapsed time: 0 hours 0 minutes 2 seconds."),
+        ]
+    }()
+
     static let logRules: [Rule] = [
         Rule(fragments: ["exec sys.xp_enumerrorlogs"]) { _ in
             table(["utc_offset_seconds"], [["0"]])
@@ -515,7 +536,13 @@ nonisolated enum SampleSQLServerAdmin {
             let terms = arguments.dropFirst(2).prefix(2).compactMap { argument -> String? in
                 argument.hasPrefix("n'") ? String(argument.dropFirst(2).dropLast()) : nil
             }
-            let lines = logLines.filter { line in terms.allSatisfy { line.text.lowercased().contains($0) } }
+            let log = request.server.collation == SampleSQLServer.twinsCollation ? (logLines + twinLogLines).sorted { $0.seconds < $1.seconds } : logLines
+            // From the second page on, the lines at or before the time the last page ended (`@end`, in UTC here).
+            let end = request.key.components(separatedBy: "@end datetime = dateadd(second, @offset, convert(datetime2, '").dropFirst().first
+                .map { String($0.prefix(23)).uppercased() }
+            let lines = log.filter { line in
+                terms.allSatisfy { line.text.lowercased().contains($0) } && (end.map { before(line.seconds) <= $0 } ?? true)
+            }
             return table(["utc_offset_seconds"], [["0"]])
                 + table(["LogDate", "ProcessInfo", "Text"], lines.map { [before($0.seconds).replacingOccurrences(of: "T", with: " "), $0.source, $0.text] })
         },

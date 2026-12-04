@@ -73,9 +73,10 @@ extension SQLServerExplorerTree {
     }
 
     /// One database’s search: objects, columns of tables and views, schemas and users and roles whose names match
-    /// `@pattern`, at most `@limit` of them, best matches first. `prefix` is `[database].` for a batch run elsewhere
-    /// (three-part names), empty in the database itself. With `systemObjects`, the system’s views, procedures and
-    /// functions are searched too.
+    /// `@pattern`, at most `@limit` of them, best matches first, each with the database’s name and collation (which
+    /// compares the names in it, as the tree’s ids do). `prefix` is `[database].` for a batch run elsewhere (three-part
+    /// names), empty in the database itself. With `systemObjects`, the system’s views, procedures and functions are
+    /// searched too.
     static func searchSQL(database: String, prefix: String, systemObjects: Bool, features: SQLServerCatalogFeatures) -> String {
         let ledger = features.ledger
             ? "t.ledger_type, t.is_dropped_ledger_table, v.ledger_view_type, v.is_dropped_ledger_view"
@@ -111,7 +112,8 @@ extension SQLServerExplorerTree {
               """
             : ""
         return """
-            SELECT TOP (@limit) \(SQLServerCatalogText.literal(database)) AS database_name, hits.*
+            SELECT TOP (@limit) \(SQLServerCatalogText.literal(database)) AS database_name,
+                   CONVERT(nvarchar(128), DATABASEPROPERTYEX(\(SQLServerCatalogText.literal(database)), 'Collation')) AS database_collation, hits.*
             FROM (
                 SELECT N'object' AS hit, \(objectColumns), CAST(NULL AS sysname) AS column_name, CAST(NULL AS int) AS column_id,
                        \(rank.replacingOccurrences(of: "{name}", with: "o.name")) AS match_rank
@@ -157,7 +159,9 @@ extension SQLServerExplorerTree {
         let parameters = [SQLServerCatalogText.text("@pattern", pattern), SQLServerCatalogText.text("@text", trimmed),
                           SQLServerCatalogText.text("@prefix", SQLServerCatalogText.likeEscaped(trimmed) + "%"), SQLServerCatalogText.int("@limit", limit)]
         let databases = await searchableDatabases(context)
-        let places = Dictionary(databases.map { ($0.name, $0.place) }, uniquingKeysWith: { first, _ in first })
+        // By the names’ scalars: each row names its database as it was sent, and under a binary collation two databases
+        // whose names differ only in how an accent is written are two.
+        let places = Dictionary(databases.map { (ScalarName($0.name), $0.place) }, uniquingKeysWith: { first, _ in first })
         var sets: [[SQLServerCatalogRow]] = []
         if context.isAzureSQLDatabase || databases.count == 1 {
             for (name, _) in databases {
@@ -183,11 +187,14 @@ extension SQLServerExplorerTree {
         }
         var hits: [(rank: Int, order: Int, node: RelationalExplorerNode)] = []
         for row in sets.joined() {
-            guard let database = row.optional("database_name"), let node = searchNode(row, database: database, place: places[database] ?? .user, context) else { continue }
+            guard let database = row.optional("database_name"),
+                  let node = searchNode(row, database: database, place: places[ScalarName(database)] ?? .user, context) else { continue }
             let order = ["object": 0, "column": 1, "schema": 2, "principal": 3][row.optional("hit") ?? ""] ?? 4
             hits.append((row.int("match_rank") ?? 2, order, node))
         }
         hits += await loginHits(parameters: parameters, context)
+        // Reads that fail are skipped, and a stopped task’s end without an error: what was found isn’t all there is.
+        try Task.checkCancellation()
         hits.sort { lhs, rhs in
             if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
             if lhs.order != rhs.order { return lhs.order < rhs.order }
@@ -206,7 +213,7 @@ extension SQLServerExplorerTree {
             ORDER BY match_rank, p.name
             """
         guard let rows = try? await context.session.query(sql, parameters: parameters, in: context.master).catalogRows else { return [] }
-        let folder = SQLServerExplorerNodes.folder(.logins, under: SQLServerExplorerNodes.folder(.serverSecurity, under: nil))
+        let folder = SQLServerExplorerNodes.folder(.logins, under: SQLServerExplorerNodes.folder(.serverSecurity, under: nil, values: context.rootValues))
         return rows.compactMap { row in
             guard let name = row.optional("name") else { return nil }
             let isDisabled = row.bool("is_disabled")
@@ -232,6 +239,8 @@ extension SQLServerExplorerTree {
         } catch {
             // What arrived before the connection failed is still worth showing.
         }
+        // A stopped task’s run ends early without an error: what came isn’t all there is.
+        try Task.checkCancellation()
         return collector.finish().filter(\.hasResultSet).map(\.catalogRows)
     }
 
@@ -239,7 +248,7 @@ extension SQLServerExplorerTree {
 
     /// The node a search row stands for, with the id the tree gives it.
     func searchNode(_ row: SQLServerCatalogRow, database: String, place: DatabasePlace, _ context: SQLServerExplorerContext) -> RelationalExplorerNode? {
-        let databaseNode = databaseAnchor(database, place: place, context)
+        let databaseNode = databaseAnchor(database, place: place, collation: row.optional("database_collation"), context)
         let security = SQLServerExplorerNodes.folder(.databaseSecurity, under: databaseNode)
         guard let name = row.optional("name") else { return nil }
         switch row.optional("hit") {
@@ -276,13 +285,16 @@ extension SQLServerExplorerTree {
         }
     }
 
-    /// The database’s node as the tree places it: under Databases, System Databases, or alone.
-    func databaseAnchor(_ database: String, place: DatabasePlace, _ context: SQLServerExplorerContext) -> RelationalExplorerNode {
-        let databases = SQLServerExplorerNodes.folder(.databases, under: nil)
+    /// The database’s node as the tree places it: under Databases, System Databases, or alone; with its `collation`
+    /// (nil: the server’s), which the ids of the nodes in it follow.
+    func databaseAnchor(_ database: String, place: DatabasePlace, collation: String?, _ context: SQLServerExplorerContext) -> RelationalExplorerNode {
+        let databases = SQLServerExplorerNodes.folder(.databases, under: nil, values: context.rootValues)
         let parent = place == .system && context.options.showsAllDatabases ? SQLServerExplorerNodes.folder(.systemDatabases, under: databases) : databases
+        var values = ["name": database]
+        if let collation { values[SQLServerExplorerNodes.nameCollation] = collation }
         return SQLServerExplorerNodes.item(.database, [database], under: parent, title: database, isExpandable: true, database: database,
                                            target: .other(kind: SQLServerExplorerKind.database.rawValue, database: database, schema: nil, name: database, parent: nil),
-                                           values: ["name": database])
+                                           values: values)
     }
 
     /// The folder a schema-scoped object’s folder sits in: the database, or its schema’s node when objects are grouped
@@ -366,8 +378,11 @@ extension SQLServerExplorerTree {
     }
 
     /// Each database’s catalog stamp, by name, read cheaply in one batch where the server allows it (each database on
-    /// its own on Azure SQL Database). A database that can’t be read now is left out.
-    public func catalogStamps(of databases: [String], session: any RelationalSession) async throws -> [String: SQLServerCatalogStamp] {
+    /// its own on Azure SQL Database). Names are told apart scalar by scalar, so of two databases whose names differ only
+    /// in how an accent is written, which a binary collation keeps apart, each has a stamp of its own. A database that
+    /// can’t be read now is left out.
+    public func catalogStamps(of databases: [String], session: any RelationalSession) async throws -> [ScalarName: SQLServerCatalogStamp] {
+        let databases = databases.uniqueByScalars()
         guard !databases.isEmpty else { return [:] }
         let context = await context(session)
         var sets: [[SQLServerCatalogRow]] = []
@@ -379,12 +394,13 @@ extension SQLServerExplorerTree {
             let sql = databases.map { Self.stampQuery(database: $0, prefix: SQLServerCatalogText.quote($0) + ".") }.joined(separator: ";\n") + ";"
             sets = try await tolerantResults(sql, parameters: [], in: context.master, context)
         }
-        var stamps: [String: SQLServerCatalogStamp] = [:]
+        var stamps: [ScalarName: SQLServerCatalogStamp] = [:]
         for row in sets.joined() {
             guard let name = row.optional("database_name") else { continue }
-            stamps[name] = SQLServerCatalogStamp(database: name, objects: row.int64("objects") ?? 0, lastModified: row.optional("last_modified"),
-                                                 schemas: row.int64("schemas") ?? 0, principals: row.int64("principals") ?? 0,
-                                                 principalsModified: row.optional("principals_modified"), types: row.int64("types") ?? 0)
+            let stamp = SQLServerCatalogStamp(database: name, objects: row.int64("objects") ?? 0, lastModified: row.optional("last_modified"),
+                                              schemas: row.int64("schemas") ?? 0, principals: row.int64("principals") ?? 0,
+                                              principalsModified: row.optional("principals_modified"), types: row.int64("types") ?? 0)
+            stamps[ScalarName(name)] = stamp
         }
         return stamps
     }

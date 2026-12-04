@@ -38,11 +38,16 @@ enum TSQLText {
 
     // MARK: Literals
 
-    /// A Unicode string literal that’s always safe in a statement: `N'it''s'`. A NUL character, and a line break right
-    /// after a backslash (which T-SQL would take for a line continuation), are joined on as `NCHAR(…)`. Characters
-    /// beyond the Basic Multilingual Plane (emoji) stay whole, as the surrogate pair the server stores.
+    /// A Unicode string literal that’s always safe in a statement: `N'it''s'` (`'it''s'`, of the database’s code page,
+    /// when not `national`, for ASCII text). A NUL character, and a line break right after a backslash (which T-SQL would
+    /// take for a line continuation, dropping both), are joined on as `NCHAR(…)` (`CHAR(…)`), and the first piece is made
+    /// a max type when the text is longer than the server keeps of joined pieces that aren’t (4,000 characters, or 8,000
+    /// of a code page). Characters beyond the Basic Multilingual Plane (emoji) stay whole, as the surrogate pair the
+    /// server stores. Where only a constant may stand, such as a procedure’s argument, text that `needsJoining` goes
+    /// through a variable.
     static func stringLiteral(_ text: String, national: Bool = true) -> String {
         let prefix = national ? "N'" : "'"
+        let character = national ? "NCHAR" : "CHAR"
         var pieces: [String] = []
         var current = ""
         var previousWasBackslash = false
@@ -54,7 +59,7 @@ enum TSQLText {
             let value = scalar.value
             if value == 0 || ((value == 0x0A || value == 0x0D) && previousWasBackslash) {
                 close()
-                pieces.append("NCHAR(\(value))")
+                pieces.append("\(character)(\(value))")
                 previousWasBackslash = false
                 continue
             }
@@ -66,7 +71,38 @@ enum TSQLText {
             previousWasBackslash = value == 0x5C
         }
         if !current.isEmpty || pieces.isEmpty { close() }
+        if pieces.count > 1, text.utf16.count > (national ? 4_000 : 8_000) {
+            pieces[0] = "CAST(" + pieces[0] + (national ? " AS nvarchar(max))" : " AS varchar(max))")
+        }
         return pieces.joined(separator: " + ")
+    }
+
+    /// Whether `stringLiteral` writes the text as pieces joined with `+` rather than as one literal: it has a NUL
+    /// character, or a line break right after a backslash.
+    static func needsJoining(_ text: String) -> Bool {
+        var previousWasBackslash = false
+        for scalar in text.unicodeScalars {
+            if scalar.value == 0 || ((scalar == "\n" || scalar == "\r") && previousWasBackslash) { return true }
+            previousWasBackslash = scalar == "\\"
+        }
+        return false
+    }
+
+    /// Why `text` can’t go where T-SQL takes only quoted text, not even a variable (a password, a file’s path in CREATE
+    /// DATABASE, an event session’s filter), as a sentence naming it `subject` (“The password”) and what the place takes
+    /// (“a password”); nil when it can. Text that `needsJoining` can only be written as an expression.
+    static func quotedOnlyProblem(_ text: String, _ subject: String, takes what: String) -> String? {
+        guard needsJoining(text) else { return nil }
+        if text.unicodeScalars.contains("\u{0}") {
+            return "\(subject) can’t hold a NUL character: SQL Server takes \(what) only as quoted text, which can’t hold one."
+        }
+        return lineEndProblem(subject, takes: what)
+    }
+
+    /// The sentence for text with a backslash right before a line break where T-SQL takes only quoted text.
+    static func lineEndProblem(_ subject: String, takes what: String) -> String {
+        "\(subject) can’t end a line with a backslash: SQL Server takes \(what) only as quoted text, where it drops a backslash at the end of a line "
+            + "along with the line break."
     }
 
     /// A value written for T-SQL with its type: numbers as they are (`42`, `12.50`), `1`/`0` for bit, text as `N'…'`
@@ -258,5 +294,59 @@ enum TSQLText {
             if let token = list.token(position) { problems.append(("This parenthesis isn’t closed.", token.range)) }
         }
         return problems.min { $0.1.location < $1.1.location }.map { (message: $0.0, range: $0.1) }
+    }
+}
+
+/// Text for the places in a statement that take a constant or a variable but no expression: a procedure’s argument,
+/// BACKUP’s and RESTORE’s options and devices, DBCC’s arguments. Text whose literal would be an expression (for the
+/// dialect’s literal, text that `TSQLText.needsJoining`) is set in a variable declared before the statement (`@text1`
+/// and on), of the type one literal of it would have had (`nvarchar(4000)`, or `nvarchar(max)` past 4,000
+/// characters); the rest is written in place as one literal.
+struct TSQLVariables {
+    /// The DECLAREs to put before the statement, each ending with a line break; empty when nothing needed one.
+    private(set) var declarations = ""
+    /// The number of the last variable the batch declared, an earlier statement’s included: the next is
+    /// `@text<count + 1>`, or the first number after it that names nothing in `taken`.
+    private(set) var count: Int
+    /// Variables the batch declares itself (a procedure’s output parameters), folded as `folded` folds them.
+    private let taken: Set<String>
+    /// How text is written as a literal: the dialect’s by default, a script’s in scripts.
+    private let literal: (String) -> String
+    /// Whether `literal` would write the text as an expression, so it needs a variable.
+    private let needsVariable: (String) -> Bool
+
+    /// Variables for a batch that has declared `count` of them already and declares `avoiding` itself.
+    init(after count: Int = 0, avoiding taken: [String] = [], literal: @escaping (String) -> String = { TSQLText.stringLiteral($0) },
+         needsVariable: @escaping (String) -> Bool = { TSQLText.needsJoining($0) }) {
+        self.count = count
+        self.taken = Set(taken.map(Self.folded))
+        self.literal = literal
+        self.needsVariable = needsVariable
+    }
+
+    /// `text` as one literal, or as the variable it’s set in.
+    mutating func text(_ text: String) -> String {
+        guard needsVariable(text) else { return literal(text) }
+        repeat { count += 1 } while taken.contains(Self.folded("@text\(count)"))
+        declarations += "DECLARE @text\(count) nvarchar(\(text.utf16.count > 4_000 ? "max" : "4000")) = \(literal(text));\n"
+        return "@text\(count)"
+    }
+
+    /// `statement` after the DECLAREs it needs.
+    func statement(_ statement: String) -> String {
+        declarations + statement
+    }
+
+    /// A batch of its own: `write` gets the variables, and the ones it uses are declared before what it writes.
+    static func declaring(_ write: (inout TSQLVariables) -> String) -> String {
+        var variables = TSQLVariables()
+        let statement = write(&variables)
+        return variables.statement(statement)
+    }
+
+    /// A variable’s name as loosely as any collation compares names (case, width and accents ignored), so a name a
+    /// batch declares is skipped whatever the server’s collation.
+    private static func folded(_ name: String) -> String {
+        name.folding(options: [.caseInsensitive, .widthInsensitive, .diacriticInsensitive], locale: nil)
     }
 }

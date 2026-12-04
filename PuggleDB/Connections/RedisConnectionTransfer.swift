@@ -106,14 +106,20 @@ enum RedisConnectionTransfer {
     // MARK: Exporting
 
     /// The connections as the file Export writes (others than Redis's are passed over). With `includingSecrets`, their
-    /// passwords, SSH keys and client certificates are read from the keychain and written too, in plain text.
+    /// passwords, SSH keys and client certificates are read from the keychain and written too, in plain text, each
+    /// connection's with the settings they were saved with: a save under way, or made while a slow keychain is read, is
+    /// waited for, so the file never pairs a connection's old host with its new password.
     static func exportData(_ ids: [ConnectionProfile.ID], includingSecrets: Bool, library: LibraryModel) async throws -> Data {
-        let connections = ids.compactMap { library[$0] }.filter { $0.kind == .redis }
-        var secrets: [ConnectionProfile.ID: ConnectionSecrets]?
-        if includingSecrets {
-            var read: [ConnectionProfile.ID: ConnectionSecrets] = [:]
-            for connection in connections { read[connection.id] = try await library.secrets(for: connection.id) }
-            secrets = read
+        guard includingSecrets else {
+            return try RedisConnectionExport.json(ids.compactMap { library[$0] }.filter { $0.kind == .redis })
+        }
+        var connections: [SavedConnection] = []
+        var secrets: [ConnectionProfile.ID: ConnectionSecrets] = [:]
+        for id in ids where library[id]?.kind == .redis {
+            let now = try await library.settingsAndSecrets(for: id)
+            guard let saved = now.saved, saved.kind == .redis else { continue }
+            connections.append(saved)
+            secrets[id] = now.secrets
         }
         return try RedisConnectionExport.json(connections, secrets: secrets)
     }

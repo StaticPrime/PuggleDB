@@ -17,8 +17,9 @@ import SwiftUI
 ///   them in Edit Connection.
 ///
 /// A MySQL connection whose server is Aurora has the view too, from the server, but no AWS keys to ask Amazon RDS with:
-/// the view says so and offers to make it an Amazon Aurora MySQL connection (`makeAuroraConnection`). Once the
-/// connection's settings close after either, Amazon RDS is read again with what they hold.
+/// the view says so and offers to make it an Amazon Aurora MySQL connection (`makeAuroraConnection`). Each time the
+/// connection's settings are saved, wherever that is (this window, a Connection Manager open over another window),
+/// Amazon RDS is read again with what they hold (`followSavedSettings`).
 @Observable
 final class AuroraClusterModel: RelationalToolTabModel {
     /// What's under way from the view.
@@ -71,9 +72,13 @@ final class AuroraClusterModel: RelationalToolTabModel {
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var awsTask: Task<Void, Never>?
     @ObservationIgnored private var actionTask: Task<Void, Never>?
-    /// Waits for the connection's settings, opened from the view, to close (`readAWSWhenSettingsClose`).
-    @ObservationIgnored private var settingsObserver: NSObjectProtocol?
     @ObservationIgnored private(set) var hasReadAWS = false
+    /// Whether the view is shown (between `appeared` and `disappeared`).
+    @ObservationIgnored private var isShown = false
+    /// The tab closed: the connection's saves aren't followed any more.
+    @ObservationIgnored private var isClosed = false
+    /// How many times the connection's settings had been saved when the view last looked (`LibraryModel.revisions`).
+    @ObservationIgnored private var savedRevision = 0
     #if DEBUG
     /// Made-up values for a screenshot: nothing is read.
     @ObservationIgnored private(set) var isSample = false
@@ -89,6 +94,7 @@ final class AuroraClusterModel: RelationalToolTabModel {
         self.connection = connection
         self.window = window
         instance = window?.mySQL.auroraInstance(of: connection)
+        followSavedSettings()
     }
 
     var tabArea: RelationalTabArea { .tool }
@@ -104,10 +110,10 @@ final class AuroraClusterModel: RelationalToolTabModel {
     }
 
     func close() {
+        isClosed = true
         pollTask?.cancel()
         awsTask?.cancel()
         actionTask?.cancel()
-        stopWaitingForSettings()
     }
 
     func canPerformSharedCommand(_ action: Selector) -> Bool? { nil }
@@ -121,6 +127,7 @@ final class AuroraClusterModel: RelationalToolTabModel {
         #if DEBUG
         if isSample { return }
         #endif
+        isShown = true
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -133,8 +140,36 @@ final class AuroraClusterModel: RelationalToolTabModel {
 
     /// The view is hidden (another tab in front, or closing): the server isn't asked while nobody looks.
     func disappeared() {
+        isShown = false
         pollTask?.cancel()
         pollTask = nil
+    }
+
+    /// Follows the library's saves of the connection's settings, wherever they're made (Edit AWS Keys…, Make It an
+    /// Aurora Connection…, Edit Connection in this window, or a Connection Manager open over another window): after each,
+    /// Amazon RDS is read again with what they hold, at once while the view is shown, or the next time it's shown.
+    private func followSavedSettings() {
+        guard let library = connection.workspace?.app?.library else { return }
+        let id = connection.id
+        savedRevision = library.revisions[id] ?? 0
+        withObservationTracking {
+            _ = library[id]
+        } onChange: { [weak self] in
+            // Told as the library changes: the save counts once it's done.
+            DispatchQueue.main.async {
+                guard let self, !self.isClosed else { return }
+                if library.revisions[id] ?? 0 != self.savedRevision { self.settingsSaved() }
+                self.followSavedSettings()
+            }
+        }
+    }
+
+    /// The connection's settings were saved: Amazon RDS is read again with what they hold now.
+    private func settingsSaved() {
+        #if DEBUG
+        if isSample { return }
+        #endif
+        if isShown { readAWS() } else { hasReadAWS = false }
     }
 
     // MARK: Reading the server
@@ -179,10 +214,14 @@ final class AuroraClusterModel: RelationalToolTabModel {
         awsTask = Task { [weak self] in await self?.readAWSNow() }
     }
 
-    /// Reads the cluster from Amazon RDS again, and waits until it's read (or couldn't be).
+    /// Reads the cluster from Amazon RDS again, and waits until it's read (or couldn't be). A read that starts meanwhile
+    /// (the connection's settings were saved) takes this one's place, and is waited for instead.
     func readAWSAndWait() async {
         readAWS()
-        await awsTask?.value
+        while let task = awsTask {
+            await task.value
+            if awsTask == task { return }
+        }
     }
 
     private func readAWSNow() async {
@@ -418,45 +457,23 @@ final class AuroraClusterModel: RelationalToolTabModel {
     }
 
     /// Edit Connection on the Cluster tab, where the AWS keys are, saying what AWS said about them. Once the settings
-    /// close, Amazon RDS is read again with what they hold.
+    /// are saved, Amazon RDS is read again with what they hold (`followSavedSettings`).
     func editAWSKeys(problem: String?) {
-        let window = hostWindow ?? self.window?.window
-        AuroraConnectionSettings.showAWSKeys(of: connection, over: window, problem: problem)
-        readAWSWhenSettingsClose(on: window)
+        AuroraConnectionSettings.showAWSKeys(of: connection, over: hostWindow ?? window?.window, problem: problem)
     }
 
     /// Make It an Aurora Connection…: the MySQL connection becomes an Amazon Aurora MySQL one (its kind, with AWS
-    /// settings in its host's region), and its settings open at the AWS keys; once they close, Amazon RDS is read with
-    /// what they hold.
+    /// settings in its host's region), Amazon RDS is read with what it has, and its settings open at the AWS keys. When it
+    /// can't be made one, the view says why.
     func makeAuroraConnection() {
         Task {
-            guard await AuroraConnectionSettings.makeAurora(connection) else { return }
-            readAWS()
+            if let problem = await AuroraConnectionSettings.makeAurora(connection) {
+                note(problem, failed: true)
+                return
+            }
+            if action == nil { note(nil, failed: false) }
             editAWSKeys(problem: nil)
         }
-    }
-
-    /// Reads Amazon RDS again once the window has no sheet left: the connection's settings (the Connection Manager),
-    /// and an alert that led to them, have closed.
-    private func readAWSWhenSettingsClose(on window: NSWindow?) {
-        stopWaitingForSettings()
-        guard let window else { return }
-        let center = NotificationCenter.default
-        settingsObserver = center.addObserver(forName: NSWindow.didEndSheetNotification, object: window, queue: .main) { [weak self, weak window] _ in
-            MainActor.assumeIsolated {
-                // The sheet that ended may have had the settings queued behind it: wait until none is left.
-                DispatchQueue.main.async {
-                    guard let self, window?.attachedSheet == nil else { return }
-                    self.stopWaitingForSettings()
-                    self.readAWS()
-                }
-            }
-        }
-    }
-
-    private func stopWaitingForSettings() {
-        if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
-        settingsObserver = nil
     }
 }
 

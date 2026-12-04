@@ -166,6 +166,29 @@ struct PGImportTests {
         #expect(statements.filter { $0 == "INSERT INTO public.orders (id, name) VALUES ($1, $2)" }.count == 3)
     }
 
+    @Test("A batch, or a row, that waits longer than lock_timeout for another session’s lock stops the import, with the server’s words and where to find the session: catches a locked batch sent again a row at a time, each row waiting the timeout again, and reported as refused rows")
+    func lockTimeout() async throws {
+        let (folder, url) = try file("id,name\n1,a\n2,b\n3,locked\n4,d\n5,e\n")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let stopped = "The import stopped, as another session held a lock it needed for longer than the server waits: canceling statement due to lock timeout. "
+            + "Connection ▸ Locks shows which session it is: most often a transaction left open in a console. End its transaction, or stop it there, then import again."
+        for (bad, batchSize) in [("", 2), ("b", 3)] {
+            let session = FakePostgresSession(tracksTransactions: true, respond: { sql, parameters, _ in
+                guard sql.hasPrefix("INSERT") else { return [PGResult(commandTag: "INSERT 0 1")] }
+                if parameters.contains(bad) { throw PGError(PGNotice(severity: "ERROR", code: "23514", message: "check failed")) }
+                if parameters.contains("locked") { throw PGError(PGNotice(severity: "ERROR", code: "55P03", message: "canceling statement due to lock timeout")) }
+                return [PGResult(commandTag: "INSERT 0 1")]
+            })
+            let error = await #expect(throws: TransferError.self) {
+                _ = try await run(PGImportJob(file: url, format: Self.csv, target: PGTransferTest.orders, method: .insert, batchSize: batchSize), session: session)
+            }
+            #expect(error?.message == stopped, "\(error?.message ?? "")")
+            // Two batches, or a batch with a bad row then its rows to the locked one; nothing after it, and nothing kept.
+            let statements = session.executed.map(\.sql)
+            #expect(statements.filter { $0.hasPrefix("INSERT") }.count == (bad.isEmpty ? 2 : 4) && statements.last == "ROLLBACK", "\(statements)")
+        }
+    }
+
     @Test("A JSON value going into a jsonb column goes as JSON, a string in its quotes: catches a string that jsonb can't read")
     func jsonIntoJSONB() async throws {
         let (folder, url) = try file("{\"id\": 1, \"doc\": \"just a string\"}\n{\"id\": 2, \"doc\": {\"a\": [1, 2.50]}}\n{\"id\": 3, \"doc\": null}\n", name: "rows.jsonl")

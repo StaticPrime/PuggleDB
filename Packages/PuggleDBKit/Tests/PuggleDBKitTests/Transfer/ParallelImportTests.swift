@@ -82,6 +82,23 @@ struct ParallelImportTests {
         #expect(schedule.isDone)
     }
 
+    @Test("A file that comes after two targets whose names differ only in how an accent is written waits for both, whichever finishes first: catches one of them dropped from its list, and the file started before the rows it refers to are in")
+    func afterTwoTargetsWrittenTwoWays() {
+        let composed = "shop.caf\u{E9}", decomposed = "shop.cafe\u{301}"
+        let menus = ParallelImport.Item(name: "menus.csv", bytes: 1, target: "shop.menus", after: [ScalarName(composed), ScalarName(decomposed)])
+        #expect(menus.after.count == 2)
+        let items = [menus, Self.item("caf\u{E9}.csv", 5, target: composed), Self.item("cafe\u{301}.csv", 5, target: decomposed)]
+        for first in [1, 2] {
+            var schedule = ImportSchedule(items: items, concurrency: ImportConcurrency(maxRunning: 8, byteBudget: 1 << 40))
+            #expect(schedule.isFirstOfTarget(1) && schedule.isFirstOfTarget(2))
+            #expect(schedule.nextToStart() == 1 && schedule.nextToStart() == 2 && schedule.nextToStart() == nil)
+            schedule.finished(first, readied: true)
+            #expect(schedule.nextToStart() == nil && schedule.waiting(for: 0) == 3 - first, "after \(first)")
+            schedule.finished(3 - first, readied: true)
+            #expect(schedule.waiting(for: 0) == nil && schedule.nextToStart() == 0, "after \(first)")
+        }
+    }
+
     // MARK: Running
 
     /// Work that takes a moment and counts how many run at once.

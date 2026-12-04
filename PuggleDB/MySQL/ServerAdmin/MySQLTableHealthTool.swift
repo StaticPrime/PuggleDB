@@ -36,6 +36,16 @@ final class MySQLTableHealthModel: MySQLServerTool, RelationalDatabaseTabModel {
     var notice: (text: String, isError: Bool)?
     var selectedTables: Set<MySQLTableSize.ID> = []
     var selectedIndex: String?
+    /// Each list's columns it's sorted by, from clicks on their headers; empty for the server's order.
+    var sizesSortOrder: [KeyPathComparator<MySQLTableSize>] = []
+    var keysSortOrder: [KeyPathComparator<MySQLTableWithoutPrimaryKey>] = []
+    var autoIncrementSortOrder: [KeyPathComparator<MySQLAutoIncrementUsage>] = []
+
+    var shownSizes: [MySQLTableSize] { sizesSortOrder.isEmpty ? sizes : sizes.sorted(using: sizesSortOrder) }
+    var shownWithoutKey: [MySQLTableWithoutPrimaryKey] { keysSortOrder.isEmpty ? withoutKey : withoutKey.sorted(using: keysSortOrder) }
+    var shownAutoIncrement: [MySQLAutoIncrementUsage] {
+        autoIncrementSortOrder.isEmpty ? autoIncrement : autoIncrement.sorted(using: autoIncrementSortOrder)
+    }
 
     init(connection: RelationalOpenConnection, database: String, pane: Pane = .sizes) {
         self.connection = connection
@@ -240,29 +250,29 @@ struct MySQLTableHealthView: View {
     }
 
     private var sizes: some View {
-        Table(model.sizes, selection: $model.selectedTables) {
-            TableColumn("Table") { size in Text(size.table).lineLimit(1) }
-                .width(min: 90, ideal: 110)
-            TableColumn("Engine") { size in Text(size.engine ?? "").foregroundStyle(size.engine == "InnoDB" ? Theme.textSecondary : Theme.warning) }
-                .width(min: 50, ideal: 52, max: 85)
-            TableColumn("Rows") { size in Text(size.estimatedRows.map { "~" + $0.formatted() } ?? "").monospacedDigit() }
-                .width(min: 45, ideal: 52, max: 95)
-            TableColumn("Data") { size in Text(MySQLServerText.bytes(size.dataBytes)).monospacedDigit() }
-                .width(min: 50, ideal: 54, max: 90)
-            TableColumn("Indexes") { size in Text(MySQLServerText.bytes(size.indexBytes)).monospacedDigit() }
-                .width(min: 50, ideal: 54, max: 90)
-            TableColumn("Free") { size in
+        Table(model.shownSizes, selection: $model.selectedTables, sortOrder: $model.sizesSortOrder) {
+            TableColumn("Table", value: \.table) { size in Text(size.table).lineLimit(1) }
+                .width(min: 60, ideal: 72)
+            TableColumn("Engine", value: \.engineText) { size in Text(size.engine ?? "").foregroundStyle(size.engine == "InnoDB" ? Theme.textSecondary : Theme.warning) }
+                .width(min: 38, ideal: 44, max: 85)
+            TableColumn("Rows", value: \.rowEstimate) { size in Text(size.estimatedRows.map { "~" + $0.formatted() } ?? "").monospacedDigit() }
+                .width(min: 38, ideal: 44, max: 95)
+            TableColumn("Data", value: \.dataBytes) { size in Text(MySQLServerText.bytes(size.dataBytes)).monospacedDigit() }
+                .width(min: 38, ideal: 44, max: 90)
+            TableColumn("Indexes", value: \.indexBytes) { size in Text(MySQLServerText.bytes(size.indexBytes)).monospacedDigit() }
+                .width(min: 40, ideal: 46, max: 90)
+            TableColumn("Free", value: \.freeBytes) { size in
                 Text("\(MySQLServerText.bytes(size.freeBytes)) (\(MySQLServerText.percent(size.freePercent)))").monospacedDigit()
                     .foregroundStyle(size.freePercent >= 20 && size.freeBytes > 10_485_760 ? Theme.warning : Theme.textSecondary)
                     .help(size.freePercent >= 20 ? "Optimize reclaims this space" : "")
             }
-            .width(min: 60, ideal: 66, max: 130)
-            TableColumn("Row Format") { size in Text(size.rowFormat ?? "").foregroundStyle(Theme.textSecondary) }
-                .width(min: 50, ideal: 54, max: 95)
-            TableColumn("Next ID") { size in Text(size.autoIncrement.map { $0.formatted() } ?? "").monospacedDigit().foregroundStyle(Theme.textSecondary) }
-                .width(min: 45, ideal: 48, max: 95)
-            TableColumn("Changed") { size in Text(MySQLServerText.when(size.updated)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
-                .width(min: 55, ideal: 58, max: 140)
+            .width(min: 48, ideal: 56, max: 130)
+            TableColumn("Row Format", value: \.rowFormatText) { size in Text(size.rowFormat ?? "").foregroundStyle(Theme.textSecondary) }
+                .width(min: 36, ideal: 42, max: 95)
+            TableColumn("Next ID", value: \.nextID) { size in Text(size.autoIncrement.map { $0.formatted() } ?? "").monospacedDigit().foregroundStyle(Theme.textSecondary) }
+                .width(min: 34, ideal: 40, max: 95)
+            TableColumn("Changed", value: \.changed) { size in Text(MySQLServerText.when(size.updated)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                .width(min: 36, ideal: 42, max: 140)
         }
         .font(.db(12))
         .contextMenu(forSelectionType: MySQLTableSize.ID.self) { ids in
@@ -292,7 +302,7 @@ struct MySQLTableHealthView: View {
                             Text(index.table).font(.code(12))
                             Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(Theme.textTertiary)
                             Text(index.index).font(.code(12, .semibold))
-                            if index.isUnique { RelationalBadge(text: "Unique", color: Theme.accent).help("It also keeps the values unique") }
+                            if index.isUnique { RelationalBadge(text: "Unique", color: Theme.accentText).help("It also keeps the values unique") }
                         }
                         .tag("unused/" + index.id)
                     }
@@ -321,14 +331,14 @@ struct MySQLTableHealthView: View {
     }
 
     private var keys: some View {
-        Table(model.withoutKey) {
-            TableColumn("Table") { table in Text(table.table).lineLimit(1) }
+        Table(model.shownWithoutKey, sortOrder: $model.keysSortOrder) {
+            TableColumn("Table", value: \.table) { table in Text(table.table).lineLimit(1) }
                 .width(min: 90, ideal: 130)
-            TableColumn("Engine") { table in Text(table.engine ?? "").foregroundStyle(Theme.textSecondary) }
+            TableColumn("Engine", value: \.engineText) { table in Text(table.engine ?? "").foregroundStyle(Theme.textSecondary) }
                 .width(min: 50, ideal: 60, max: 100)
-            TableColumn("Rows") { table in Text(table.estimatedRows.map { "~" + $0.formatted() } ?? "").monospacedDigit() }
+            TableColumn("Rows", value: \.rowEstimate) { table in Text(table.estimatedRows.map { "~" + $0.formatted() } ?? "").monospacedDigit() }
                 .width(min: 50, ideal: 60, max: 110)
-            TableColumn("Unique Key") { table in
+            TableColumn("Unique Key", value: \.uniqueKeyFirst) { table in
                 Text(table.hasUniqueNotNullKey ? "A unique key on columns that can’t be empty stands in for one" : "None: InnoDB adds a hidden row ID")
                     .foregroundStyle(table.hasUniqueNotNullKey ? Theme.textSecondary : Theme.warning).lineLimit(1)
             }
@@ -339,16 +349,16 @@ struct MySQLTableHealthView: View {
     }
 
     private var autoIncrement: some View {
-        Table(model.autoIncrement) {
-            TableColumn("Table") { usage in Text(usage.table).lineLimit(1) }
-                .width(min: 80, ideal: 110)
-            TableColumn("Column") { usage in Text(usage.column).font(.code(11.5)).lineLimit(1) }
-                .width(min: 55, ideal: 75, max: 190)
-            TableColumn("Type") { usage in
+        Table(model.shownAutoIncrement, sortOrder: $model.autoIncrementSortOrder) {
+            TableColumn("Table", value: \.table) { usage in Text(usage.table).lineLimit(1) }
+                .width(min: 70, ideal: 92)
+            TableColumn("Column", value: \.column) { usage in Text(usage.column).font(.code(11.5)).lineLimit(1) }
+                .width(min: 50, ideal: 66, max: 190)
+            TableColumn("Type", value: \.typeText) { usage in
                 Text(usage.dataType + (usage.isUnsigned ? " unsigned" : "")).font(.code(11)).foregroundStyle(Theme.textSecondary)
             }
-            .width(min: 55, ideal: 75, max: 140)
-            TableColumn("Used") { usage in
+            .width(min: 50, ideal: 66, max: 140)
+            TableColumn("Used", value: \.usedPercent) { usage in
                 HStack(spacing: 6) {
                     ProgressView(value: min(usage.usedPercent, 100), total: 100)
                         .tint(usage.usedPercent >= 80 ? Theme.danger : usage.usedPercent >= 50 ? Theme.warning : Theme.accent)
@@ -359,14 +369,33 @@ struct MySQLTableHealthView: View {
                 .accessibilityElement(children: .combine)
             }
             .width(min: 100, ideal: 118, max: 140)
-            TableColumn("Next Value") { usage in Text(usage.nextValue.formatted()).monospacedDigit() }
-                .width(min: 55, ideal: 68, max: 150)
-            TableColumn("Left") { usage in Text(usage.remaining.formatted()).monospacedDigit().foregroundStyle(Theme.textSecondary) }
-                .width(min: 55, ideal: 75, max: 190)
+            TableColumn("Next Value", value: \.nextValue) { usage in Text(usage.nextValue.formatted()).monospacedDigit() }
+                .width(min: 50, ideal: 64, max: 150)
+            TableColumn("Left", value: \.remaining) { usage in Text(usage.remaining.formatted()).monospacedDigit().foregroundStyle(Theme.textSecondary) }
+                .width(min: 50, ideal: 70, max: 190)
         }
         .font(.db(12))
         .overlay {
             overlay(isEmpty: model.autoIncrement.isEmpty, symbol: "number", title: "No Auto-Increment Columns", message: "\(model.database) has no auto-increment columns.")
         }
     }
+}
+
+/// What Table Health's columns sort by where a table may have no value.
+extension MySQLTableSize {
+    var engineText: String { engine ?? "" }
+    var rowEstimate: Int64 { estimatedRows ?? 0 }
+    var rowFormatText: String { rowFormat ?? "" }
+    var nextID: UInt64 { autoIncrement ?? 0 }
+    var changed: Date { updated ?? .distantPast }
+}
+
+extension MySQLTableWithoutPrimaryKey {
+    var engineText: String { engine ?? "" }
+    var rowEstimate: Int64 { estimatedRows ?? 0 }
+    var uniqueKeyFirst: Int { hasUniqueNotNullKey ? 0 : 1 }
+}
+
+extension MySQLAutoIncrementUsage {
+    var typeText: String { dataType + (isUnsigned ? " unsigned" : "") }
 }

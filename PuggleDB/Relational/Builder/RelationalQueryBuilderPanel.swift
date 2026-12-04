@@ -26,7 +26,7 @@ protocol RelationalQueryBuilderHost: AnyObject {
     /// The table’s columns and their types, in order, for the column menus.
     var builderColumns: [RelationalBuilderColumn] { get }
     /// The columns’ types by name, for writing conditions and fitting value fields to them.
-    var builderTypes: [String: RelationalColumnType] { get }
+    var builderTypes: RelationalColumnTypes { get }
     /// The kind’s SQL: the operators it offers, and each condition’s SQL.
     var builderDialect: any RelationalQueryWriting { get }
     /// The kind’s values, for checking what’s typed.
@@ -706,14 +706,14 @@ extension RelationalConditionOperator {
 extension RelationalCondition {
     /// The condition’s SQL as the WHERE writes it in the dialect, or nil when it writes nothing (incomplete, switched
     /// off).
-    func sql(types: [String: RelationalColumnType], using dialect: any RelationalQueryWriting) -> String? {
+    func sql(types: RelationalColumnTypes, using dialect: any RelationalQueryWriting) -> String? {
         let text = dialect.whereClause(RelationalConditionGroup(items: [.condition(self)]), types: types)
         return text.isEmpty ? nil : text
     }
 
     /// Changes the operator, keeping the values where they still make sense: one value becomes a one-item list (or
     /// both ends of a range) and back; SQL (custom) takes the condition as the dialect writes it.
-    mutating func change(to newOperator: RelationalConditionOperator, types: [String: RelationalColumnType], using dialect: any RelationalQueryWriting) {
+    mutating func change(to newOperator: RelationalConditionOperator, types: RelationalColumnTypes, using dialect: any RelationalQueryWriting) {
         guard newOperator != op else { return }
         if newOperator == .custom {
             values = [sql(types: types, using: dialect) ?? ""]
@@ -950,7 +950,7 @@ private struct DropZone: View {
                 .lineLimit(1)
         }
         .font(.db(11.5))
-        .foregroundStyle(isTargeted ? Theme.accent : Theme.textTertiary)
+        .foregroundStyle(isTargeted ? Theme.accentText : Theme.textTertiary)
         .frame(maxWidth: .infinity, minHeight: 30)
         .padding(.horizontal, 6)
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(isTargeted ? Theme.dropTarget : Theme.surface))

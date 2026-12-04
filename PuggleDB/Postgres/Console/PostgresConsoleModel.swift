@@ -59,7 +59,13 @@ final class PostgresConsoleModel {
     @ObservationIgnored let queries: QueryLibraryModel
 
     /// The database the console's connection is to; the header's chooser changes it.
-    private(set) var database: String
+    private(set) var database: String {
+        get { databaseName.text }
+        set { databaseName = ScalarName(newValue) }
+    }
+    /// `database` by its name's scalars, so that a move to the other of two names that differ only in how an accent is
+    /// written (PostgreSQL keeps both) is a change those watching it see.
+    private var databaseName: ScalarName
     var script: String {
         didSet {
             guard script != oldValue else { return }
@@ -74,8 +80,18 @@ final class PostgresConsoleModel {
     private(set) var connectionState: ConnectionState = .connecting
     /// The schemas the search path finds, in order (`$user` and schemas that aren't there left out), and the
     /// setting as written.
-    private(set) var searchPath: [String] = []
-    private(set) var searchPathSetting = ""
+    private(set) var searchPath: [String] {
+        get { searchPathNames.map(\.text) }
+        set { searchPathNames = newValue.map { ScalarName($0) } }
+    }
+    private(set) var searchPathSetting: String {
+        get { searchPathSettingText.text }
+        set { searchPathSettingText = ScalarName(newValue) }
+    }
+    /// `searchPath` and `searchPathSetting` by their names' scalars: a SET to a schema whose name differs only in how
+    /// an accent is written from the one first in the path is a change, so the header shows the new one.
+    private var searchPathNames: [ScalarName] = []
+    private var searchPathSettingText = ScalarName("")
     /// The database's schemas, for the schema chooser (system ones left out when the connection hides them).
     var schemas: [String] = []
     /// Auto-commit (each statement commits by itself) or manual (BEGIN first, then Commit or Roll Back).
@@ -115,9 +131,10 @@ final class PostgresConsoleModel {
     @ObservationIgnored private(set) var isClosed = false
     /// What completions read: the database's schemas, tables, views and functions, and columns as they're needed.
     @ObservationIgnored var completionCatalog = PostgresSQL.CompletionCatalog()
-    /// The schemas whose columns are being read or have been read, and those whose columns have been read.
-    @ObservationIgnored var loadingColumns: Set<String> = []
-    @ObservationIgnored var loadedColumns: Set<String> = []
+    /// The schemas whose columns are being read or have been read, and those whose columns have been read, scalar by
+    /// scalar.
+    @ObservationIgnored var loadingColumns: Set<ScalarName> = []
+    @ObservationIgnored var loadedColumns: Set<ScalarName> = []
     @ObservationIgnored var catalogTask: Task<Void, Never>?
     /// Output has said this run reached `resultLimit`.
     @ObservationIgnored var isNotingResultLimit = false
@@ -129,7 +146,7 @@ final class PostgresConsoleModel {
     init(connection: PostgresOpenConnection, workspace: PostgresWorkspaceModel, database: String, script: String) {
         self.connection = connection
         self.workspace = workspace
-        self.database = database
+        databaseName = ScalarName(database)
         self.script = script
         settings = workspace.app.settings
         queries = workspace.app.queries
@@ -186,7 +203,7 @@ final class PostgresConsoleModel {
         let database = database
         do {
             let opened = try await session.openConnection(to: database)
-            guard !isClosed, database == self.database else {
+            guard !isClosed, ScalarName.same(database, self.database) else {
                 await opened.close()
                 return nil
             }
@@ -205,7 +222,7 @@ final class PostgresConsoleModel {
             loadCatalog()
             return opened
         } catch {
-            guard !isClosed, database == self.database else { return nil }
+            guard !isClosed, ScalarName.same(database, self.database) else { return nil }
             let message = OpenConnection.message(error)
             connectionState = .failed(message)
             appendNote("The console couldn’t connect to \(database): \(message)", isError: true)
@@ -246,8 +263,10 @@ final class PostgresConsoleModel {
             self.connectTask = nil
             self.transactionStatus = .idle
             self.appendNote("Reconnecting: the console’s session starts over.")
+            // The old connection gone from the server first, so a role at its connection limit has room for the new one.
+            self.connectionState = .connecting
+            if let old { await old.closeAndWaitForServer() }
             self.connect()
-            if let old { await old.close() }
         }
     }
 
@@ -298,7 +317,7 @@ final class PostgresConsoleModel {
     /// Opens the console on another database: a connection to it replaces this one. A transaction open here is
     /// committed or rolled back first, as asked.
     func switchDatabase(to name: String) {
-        guard name != database, !isBusy else { return }
+        guard !ScalarName.same(name, database), !isBusy else { return }
         Task { [weak self] in
             guard let self else { return }
             if self.hasOpenTransaction {
@@ -321,8 +340,10 @@ final class PostgresConsoleModel {
             self.loadingColumns = []
             self.loadedColumns = []
             self.problem = nil
+            // The old connection gone from the server first, so a role at its connection limit has room for the new one.
+            self.connectionState = .connecting
+            if let old { await old.closeAndWaitForServer() }
             self.connect()
-            if let old { await old.close() }
         }
     }
 

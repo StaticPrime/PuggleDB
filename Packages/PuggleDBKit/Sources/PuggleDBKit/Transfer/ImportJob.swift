@@ -349,7 +349,8 @@ public struct DumpFolder: Hashable, Sendable {
             self.bytes = bytes
         }
 
-        public var id: String { database + "." + name }
+        /// "database.collection", told apart scalar by scalar: `é` and `e` with U+0301 are two collections.
+        public var id: ScalarName { ScalarName(database + "." + name) }
         public var isView: Bool { metadata?.type == "view" }
     }
 
@@ -362,9 +363,9 @@ public struct DumpFolder: Hashable, Sendable {
         self.collections = collections
     }
 
+    /// The databases, each once (told apart by their names' scalars), in the collections' order.
     public var databases: [String] {
-        var seen = Set<String>()
-        return collections.map(\.database).filter { seen.insert($0).inserted }
+        collections.map(\.database).uniqueByScalars()
     }
 
     /// Reads a dump folder: a folder of database folders, or one database's folder (named for the database). Files

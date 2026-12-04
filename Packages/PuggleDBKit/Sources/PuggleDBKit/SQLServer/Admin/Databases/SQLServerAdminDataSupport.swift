@@ -160,9 +160,9 @@ enum AdminDataSQL {
         "[" + ScalarText.doubling("]", in: name) + "]"
     }
 
-    /// `N'text'`, with `'` doubled.
+    /// `N'text'`, with `'` doubled, joined on where T-SQL would lose characters (`TSQLText.stringLiteral`).
     static func literal(_ text: String) -> String {
-        "N'" + ScalarText.doubling("'", in: text) + "'"
+        TSQLText.stringLiteral(text)
     }
 
     /// `N'text'`, or NULL.
@@ -222,10 +222,26 @@ enum AdminDataSQL {
         }
     }
 
-    /// `EXEC msdb.dbo.sp_x @a = N'…', @b = 1;`, the arguments in the order given.
+    /// `EXEC msdb.dbo.sp_x @a = N'…', @b = 1;`, the arguments in the order given, after the DECLAREs they need
+    /// (`arguments(_:counting:)`).
     static func exec(_ procedure: String, _ arguments: [(String, Argument)]) -> String {
         guard !arguments.isEmpty else { return "EXEC \(procedure);" }
-        return "EXEC \(procedure) " + arguments.map { "@\($0.0) = \($0.1.sql)" }.joined(separator: ", ") + ";"
+        var count = 0
+        let written = Self.arguments(arguments, counting: &count)
+        return written.declarations + "EXEC \(procedure) " + written.list + ";"
+    }
+
+    /// Arguments as `@a = N'…', @b = 1`, and the DECLAREs to put before the call. A procedure’s argument can only be a
+    /// constant or a variable, so text written as pieces joined on (`TSQLText.needsJoining`) is set in a variable of its
+    /// own (`TSQLVariables`), `@text1` and on: `count` counts the batch’s variables so far.
+    static func arguments(_ arguments: [(String, Argument)], counting count: inout Int) -> (declarations: String, list: String) {
+        var variables = TSQLVariables(after: count)
+        let list = arguments.map { name, argument in
+            if case .text(let value?) = argument { return "@\(name) = " + variables.text(value) }
+            return "@\(name) = \(argument.sql)"
+        }
+        count = variables.count
+        return (variables.declarations, list.joined(separator: ", "))
     }
 }
 

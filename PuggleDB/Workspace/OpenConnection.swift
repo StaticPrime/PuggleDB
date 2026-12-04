@@ -130,8 +130,9 @@ final class OpenConnection: Identifiable {
         }
     }
 
+    /// The database of that name, scalar by scalar: `é` and `e` with U+0301 are two databases.
     func database(_ name: String) -> DatabaseNode? {
-        databases?.first { $0.name == name }
+        databases?.first { ScalarName.same($0.name, name) }
     }
 
     /// Adds a database the server doesn't list yet (one made in PuggleDB holds nothing until a collection is added).

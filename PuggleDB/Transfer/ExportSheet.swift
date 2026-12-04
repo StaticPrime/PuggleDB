@@ -66,7 +66,8 @@ final class ExportSheetState {
     struct FieldChoice: Identifiable, Hashable {
         var path: String
         var isIncluded = true
-        var id: String { path }
+        /// The path, scalar by scalar: fields `é` and `e` with U+0301 are two rows.
+        var id: ScalarName { ScalarName(path) }
     }
 
     let choices: [SourceChoice]
@@ -78,8 +79,9 @@ final class ExportSheetState {
     let closer: SheetCloser
 
     var choiceID: UUID
-    /// For several collections: the ones chosen, of `collectionNames`.
-    var chosenCollections: Set<String> = []
+    /// For several collections: the ones chosen, of `collectionNames`, by their names' scalars (`é` and `e` with U+0301
+    /// are two collections).
+    var chosenCollections: Set<ScalarName> = []
     var format: FormatKind = .json
     var flavor: JSONExportFlavor = .relaxed
     var layout: JSONExportLayout = .documents
@@ -107,7 +109,7 @@ final class ExportSheetState {
         self.closer = closer
         choiceID = choices[0].id
         if case .collections(let namespaces) = choices[0].source {
-            chosenCollections = Set(namespaces.map(\.collection))
+            chosenCollections = Set(namespaces.map { ScalarName($0.collection) })
         }
     }
 
@@ -123,7 +125,7 @@ final class ExportSheetState {
     /// The source as chosen: for several collections, only the ones ticked.
     var source: ExportSource {
         if case .collections(let namespaces) = choice.source {
-            return .collections(namespaces.filter { chosenCollections.contains($0.collection) })
+            return .collections(namespaces.filter { chosenCollections.contains(ScalarName($0.collection)) })
         }
         return choice.source
     }
@@ -181,8 +183,8 @@ final class ExportSheetState {
             defer { isScanningFields = false }
             do {
                 let paths = try await FieldScan.scan(source, session: session, limit: all ? nil : FieldScan.defaultLimit)
-                let known = Set(fields.map(\.path))
-                fields += paths.filter { !known.contains($0) }.map { FieldChoice(path: $0) }
+                let known = Set(fields.map(\.id))
+                fields += paths.filter { !known.contains(ScalarName($0)) }.map { FieldChoice(path: $0) }
             } catch {
                 problem = OpenConnection.message(error)
             }
@@ -191,7 +193,7 @@ final class ExportSheetState {
 
     func addField(_ path: String) {
         let path = path.trimmingCharacters(in: .whitespaces)
-        guard !path.isEmpty, !fields.contains(where: { $0.path == path }) else { return }
+        guard !path.isEmpty, !fields.contains(where: { ScalarName.same($0.path, path) }) else { return }
         fields.append(FieldChoice(path: path))
     }
 
@@ -403,12 +405,12 @@ private struct ExportSheetView: View {
                     HStack {
                         Text("Collections").font(.db(11.5)).foregroundStyle(Theme.textSecondary)
                         Spacer()
-                        Button("All") { state.chosenCollections = Set(state.collectionNames) }.buttonStyle(.link)
+                        Button("All") { state.chosenCollections = Set(state.collectionNames.map(ScalarName.init)) }.buttonStyle(.link)
                         Button("None") { state.chosenCollections = [] }.buttonStyle(.link)
                     }
                     .font(.db(11.5))
-                    List(state.collectionNames, id: \.self) { name in
-                        Toggle(name, isOn: Binding(
+                    List(state.collectionNames.map(ScalarName.init), id: \.self) { name in
+                        Toggle(name.text, isOn: Binding(
                             get: { state.chosenCollections.contains(name) },
                             set: { on in if on { state.chosenCollections.insert(name) } else { state.chosenCollections.remove(name) } }
                         ))

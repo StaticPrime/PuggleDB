@@ -31,10 +31,12 @@ enum MySQLNumberText {
         return zeroFilled(text, column: column)
     }
 
-    /// An integer’s text with the leading zeros a ZEROFILL column shows, to its width.
+    /// An integer’s text with the leading zeros a ZEROFILL column shows, to its width: at most 255, MySQL’s widest, however
+    /// wide the server says the column is.
     static func zeroFilled(_ text: String, column: MySQLColumnDefinition) -> String {
-        guard column.flags.contains(.zerofill), text.utf8.count < Int(column.columnLength) else { return text }
-        return String(repeating: "0", count: Int(column.columnLength) - text.utf8.count) + text
+        let width = Swift.min(Int(column.columnLength), 255)
+        guard column.flags.contains(.zerofill), text.utf8.count < width else { return text }
+        return String(repeating: "0", count: width - text.utf8.count) + text
     }
 
     /// A whole number’s sign and size, read as MySQL reads an integer (spaces around and a sign allowed); nil for text
@@ -231,14 +233,15 @@ enum MySQLNumberText {
 
 /// BIT(n) values: binary digits, n wide.
 enum MySQLBits {
-    /// A BIT value’s bytes (most significant first) as `width` binary digits; more when bits are set past the width.
+    /// A BIT value’s bytes (most significant first) as `width` binary digits, at most 64 (BIT’s widest, however wide the
+    /// server says the column is); more when bits are set past the width.
     static func text(_ bytes: UnsafeRawBufferPointer, width: Int) -> String {
         var digits: [UInt8] = []
         digits.reserveCapacity(bytes.count * 8)
         for byte in bytes {
             for shift in stride(from: 7, through: 0, by: -1) { digits.append(byte >> UInt8(shift) & 1 == 1 ? UInt8(ascii: "1") : UInt8(ascii: "0")) }
         }
-        let wanted = Swift.max(width, 1)
+        let wanted = Swift.min(Swift.max(width, 1), 64)
         if digits.count > wanted {
             let extra = digits.count - wanted
             let firstOne = digits.firstIndex(of: UInt8(ascii: "1")) ?? digits.count

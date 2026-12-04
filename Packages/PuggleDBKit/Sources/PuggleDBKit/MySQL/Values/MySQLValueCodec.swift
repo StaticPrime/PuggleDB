@@ -23,24 +23,33 @@ import Foundation
 ///   trailing spaces the server strips); BINARY, VARBINARY and the BLOB types as `0x` and upper-case hex;
 /// - JSON as the server writes it (`{"a": 1, "b": [1, 2]}`);
 /// - spatial values as WKT the way `ST_AsText` writes it, in the SRID’s axis order, led by `SRID=n;` when the SRID
-///   isn’t 0 (`POINT(1 2)`, `SRID=4326;POINT(10 20)`); bytes that aren’t a spatial value as hex;
+///   isn’t 0 (`POINT(1 2)`, `SRID=4326;POINT(10 20)`), as the systems of the server the value comes from or goes to
+///   define the SRID (`MySQLServerInfo.spatialSystems`); bytes that aren’t a spatial value as hex;
 /// - VECTOR (MySQL 9) as a JSON array (`[1,2.5]`).
 public enum MySQLValueCodec {
     /// A text-protocol value’s canonical text (nil for NULL): `bytes` is the value as a row carries it, without its
     /// length prefix. Cut at `limit` characters for text or bytes for binary (nil for no limit), and whether it was
-    /// cut. Throws a sentence for bytes that aren’t a value of the column’s type.
-    public static func text(fromTextProtocol bytes: Data?, column: MySQLColumnDefinition, limit: Int?) throws -> (text: String?, isTruncated: Bool) {
+    /// cut. A spatial value is read in the axis order of its server’s `spatialSystems`. Throws a sentence for bytes that
+    /// aren’t a value of the column’s type.
+    public static func text(fromTextProtocol bytes: Data?, column: MySQLColumnDefinition, limit: Int?,
+                            spatialSystems: MySQLSpatialSystems) throws -> (text: String?, isTruncated: Bool) {
         guard let bytes else { return (nil, false) }
-        let (text, isTruncated) = try bytes.withUnsafeBytes { try MySQLValueDecoder.textProtocol($0, column: column, limit: limit) }
+        let (text, isTruncated) = try bytes.withUnsafeBytes {
+            try MySQLValueDecoder.textProtocol($0, column: column, limit: limit, spatialSystems: spatialSystems)
+        }
         return (text, isTruncated)
     }
 
     /// A binary-protocol value’s canonical text (nil for NULL): `bytes` is the value as `column.type.binaryLayout`
     /// lays it out, without its length byte or length prefix (the 1, 2, 4 or 8 bytes of a number; the 0, 4, 7 or 11
-    /// bytes after a date’s length byte; a string’s bytes). Cut at `limit` like `text(fromTextProtocol:column:limit:)`.
-    public static func text(fromBinaryProtocol bytes: Data?, column: MySQLColumnDefinition, limit: Int?) throws -> (text: String?, isTruncated: Bool) {
+    /// bytes after a date’s length byte; a string’s bytes). Cut at `limit`, and a spatial value read, like
+    /// `text(fromTextProtocol:column:limit:spatialSystems:)`.
+    public static func text(fromBinaryProtocol bytes: Data?, column: MySQLColumnDefinition, limit: Int?,
+                            spatialSystems: MySQLSpatialSystems) throws -> (text: String?, isTruncated: Bool) {
         guard let bytes else { return (nil, false) }
-        let (text, isTruncated) = try bytes.withUnsafeBytes { try MySQLValueDecoder.binaryProtocol($0, column: column, limit: limit) }
+        let (text, isTruncated) = try bytes.withUnsafeBytes {
+            try MySQLValueDecoder.binaryProtocol($0, column: column, limit: limit, spatialSystems: spatialSystems)
+        }
         return (text, isTruncated)
     }
 
@@ -52,12 +61,14 @@ public enum MySQLValueCodec {
     /// By the type: integers and YEAR as BIGINT (unsigned past 9223372036854775807), DECIMAL as its digits written
     /// out, FLOAT and DOUBLE as a DOUBLE, BIT as its value in an unsigned BIGINT, dates and times as binary DATE,
     /// DATETIME and TIME (as strings when they carry an offset or more than six fractional digits, for the server to
-    /// read), binary data from `0x…` as a BLOB, spatial values in MySQL’s internal format as a BLOB, vectors as a BLOB
+    /// read), binary data from `0x…` as a BLOB, spatial values in MySQL’s internal format as a BLOB (read in the axis order
+    /// of the `spatialSystems` of the server they go to), vectors as a BLOB
     /// of floats, and everything else (text, ENUM, SET, JSON) as a UTF-8 string. Whether the value fits its column
     /// (its range, length or labels) is `MySQLValueSemantics.problem`’s to say; this only refuses text that can’t be
     /// sent as the type at all.
-    public static func encodeParameter(_ text: String?, type: RelationalColumnType?) throws -> (type: MySQLFieldType, isUnsigned: Bool, data: Data?) {
-        try MySQLValueEncoder.encode(text, type: type)
+    public static func encodeParameter(_ text: String?, type: RelationalColumnType?,
+                                       spatialSystems: MySQLSpatialSystems) throws -> (type: MySQLFieldType, isUnsigned: Bool, data: Data?) {
+        try MySQLValueEncoder.encode(text, type: type, spatialSystems: spatialSystems)
     }
 
     /// A result column’s type for the shared layer: its name as MySQL writes it ("int unsigned", "varchar(40)",
@@ -88,10 +99,10 @@ public enum MySQLValueCodec {
     }
 
     /// The bytes a spatial value’s canonical text stands for, as a column stores them (the SRID, then WKB with
-    /// coordinates in MySQL’s storage order), for writing `0x…` literals that restore exactly. Throws a sentence for
-    /// text that isn’t WKT MySQL reads.
-    public static func spatialBytes(of text: String) throws -> Data {
-        Data(try MySQLSpatial.bytes(of: text))
+    /// coordinates in MySQL’s storage order), for writing `0x…` literals that restore exactly, the text read in the axis
+    /// order of the `spatialSystems` of the server it goes to. Throws a sentence for text that isn’t WKT MySQL reads.
+    public static func spatialBytes(of text: String, spatialSystems: MySQLSpatialSystems) throws -> Data {
+        Data(try MySQLSpatial.bytes(of: text, systems: spatialSystems))
     }
 }
 
@@ -121,8 +132,10 @@ public struct MySQLValueError: LocalizedError, Hashable, Sendable {
 /// Row bytes to canonical text, per type: the hot path every row’s every value takes. The client calls it with the
 /// bytes it already holds, so nothing is copied into `Data`; `MySQLValueCodec`’s public functions wrap it.
 enum MySQLValueDecoder {
-    /// A text-protocol value’s canonical text, cut at `limit`, and whether it was cut.
-    static func textProtocol(_ bytes: UnsafeRawBufferPointer, column: MySQLColumnDefinition, limit: Int?) throws -> (String?, Bool) {
+    /// A text-protocol value’s canonical text, cut at `limit`, and whether it was cut; a spatial value in the axis order of
+    /// its server’s `spatialSystems`.
+    static func textProtocol(_ bytes: UnsafeRawBufferPointer, column: MySQLColumnDefinition, limit: Int?,
+                             spatialSystems: MySQLSpatialSystems) throws -> (String?, Bool) {
         switch column.type {
         case .tiny, .short, .long, .int24, .longLong, .year, .decimal, .newDecimal, .float, .double, .date, .newDate, .time, .time2, .dateTime,
              .dateTime2, .timestamp, .timestamp2:
@@ -135,7 +148,7 @@ enum MySQLValueDecoder {
         case .json:
             return MySQLText.decode(bytes, encoding: .utf8, limit: limit)
         case .geometry:
-            return MySQLSpatial.text(bytes, limit: limit)
+            return MySQLSpatial.text(bytes, limit: limit, systems: spatialSystems)
         case .vector:
             return MySQLVector.text(bytes, limit: limit)
         default:
@@ -145,8 +158,10 @@ enum MySQLValueDecoder {
         }
     }
 
-    /// A binary-protocol value’s canonical text, cut at `limit`, and whether it was cut.
-    static func binaryProtocol(_ bytes: UnsafeRawBufferPointer, column: MySQLColumnDefinition, limit: Int?) throws -> (String?, Bool) {
+    /// A binary-protocol value’s canonical text, cut at `limit`, and whether it was cut; a spatial value in the axis order
+    /// of its server’s `spatialSystems`.
+    static func binaryProtocol(_ bytes: UnsafeRawBufferPointer, column: MySQLColumnDefinition, limit: Int?,
+                               spatialSystems: MySQLSpatialSystems) throws -> (String?, Bool) {
         switch column.type {
         case .tiny, .short, .long, .int24, .longLong, .year:
             return (try MySQLNumberText.integer(bytes, column: column), false)
@@ -171,7 +186,7 @@ enum MySQLValueDecoder {
         case .null:
             return (nil, false)
         default:
-            return try textProtocol(bytes, column: column, limit: limit)
+            return try textProtocol(bytes, column: column, limit: limit, spatialSystems: spatialSystems)
         }
     }
 }
@@ -180,8 +195,10 @@ enum MySQLValueDecoder {
 
 /// Parameter text to COM_STMT_EXECUTE’s types and bytes.
 enum MySQLValueEncoder {
-    /// A parameter’s type, signedness and bytes (with their length prefix); nil bytes for NULL.
-    static func encode(_ text: String?, type: RelationalColumnType?) throws -> (type: MySQLFieldType, isUnsigned: Bool, data: Data?) {
+    /// A parameter’s type, signedness and bytes (with their length prefix); nil bytes for NULL. A spatial value is read in
+    /// the axis order of the `spatialSystems` of the server it goes to.
+    static func encode(_ text: String?, type: RelationalColumnType?,
+                       spatialSystems: MySQLSpatialSystems) throws -> (type: MySQLFieldType, isUnsigned: Bool, data: Data?) {
         guard let text else { return (.null, false, nil) }
         guard let type else { return string(text) }
         let info = MySQLTypeInfo(columnType: type)
@@ -223,7 +240,7 @@ enum MySQLValueEncoder {
             }
             return (.blob, false, lengthEncoded(bytes))
         case .spatial:
-            return (.blob, false, lengthEncoded(try MySQLSpatial.bytes(of: text)))
+            return (.blob, false, lengthEncoded(try MySQLSpatial.bytes(of: text, systems: spatialSystems)))
         case .vector:
             return (.blob, false, lengthEncoded(try MySQLVector.bytes(of: text)))
         case .char, .varchar, .tinytext, .text, .mediumtext, .longtext, .enumeration, .set, .json, .null, .unknown:

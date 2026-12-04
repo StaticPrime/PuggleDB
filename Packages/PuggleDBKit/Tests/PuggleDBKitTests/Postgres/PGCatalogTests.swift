@@ -138,8 +138,73 @@ struct PGCatalogTests {
             ["b", "z", "1", "16", "boolean", "f", nil, "", nil, nil, nil, "f", nil, nil, nil],
         ])])
         let byRelation = try await PostgresCatalog.columnsByRelation(in: "public", database: "db", session: session)
-        #expect(byRelation.mapValues { $0.map(\.name) } == ["a": ["x", "y"], "b": ["z"]])
+        #expect(byRelation.mapValues { $0.map(\.name) } == [ScalarName("a"): ["x", "y"], ScalarName("b"): ["z"]])
         #expect(session.executed.first?.parameters == ["public"])
+    }
+
+    @Test("Columns by relation keep apart two tables whose names differ only in how an accent is written: catches one's columns offered for both, as a String key takes the two for one")
+    func columnsByRelationOfAccentTwins() async throws {
+        let composed = "caf\u{E9}", decomposed = "cafe\u{301}"
+        let session = catalogSession([PGCatalogSQL.columns(filter: "n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm', 'f')"): .rows(Self.columnNames, [
+            [composed, "x", "1", "23", "integer", "f", nil, "", nil, nil, nil, "f", nil, nil, nil],
+            [decomposed, "y", "1", "25", "text", "f", nil, "", nil, nil, nil, "f", nil, nil, nil],
+        ])])
+        let byRelation = try await PostgresCatalog.columnsByRelation(in: "public", database: "db", session: session)
+        #expect(byRelation.count == 2)
+        #expect(byRelation[ScalarName(composed)]?.map(\.name) == ["x"])
+        #expect(byRelation[ScalarName(decomposed)]?.map(\.name) == ["y"])
+    }
+
+    @Test("Object references tell apart names that differ only in how an accent is written, for every kind, as sets and dictionaries do: catches a DDL or privileges tab on one database, schema or role brought forward for the other")
+    func objectRefsOfAccentTwins() {
+        let composed = "caf\u{E9}", decomposed = "cafe\u{301}"
+        func table(_ name: String) -> PGRelationRef { PGRelationRef(database: "db", schema: "public", name: name) }
+        let pairs: [(PGObjectRef, PGObjectRef)] = [
+            (.database(composed), .database(decomposed)),
+            (.schema(database: composed, name: "s"), .schema(database: decomposed, name: "s")),
+            (.schema(database: "db", name: composed), .schema(database: "db", name: decomposed)),
+            (.relation(table(composed)), .relation(table(decomposed))),
+            (.function(database: composed, oid: 16_500), .function(database: decomposed, oid: 16_500)),
+            (.type(database: composed, oid: 16_500), .type(database: decomposed, oid: 16_500)),
+            (.index(table("t"), name: composed), .index(table("t"), name: decomposed)),
+            (.trigger(table(composed), name: "t"), .trigger(table(decomposed), name: "t")),
+            (.constraint(table("t"), name: composed), .constraint(table("t"), name: decomposed)),
+            (.role(composed), .role(decomposed)),
+            (.extensionNamed(database: "db", name: composed), .extensionNamed(database: "db", name: decomposed)),
+        ]
+        for (one, other) in pairs {
+            #expect(one != other, "\(one)")
+            #expect(Set([one, other]).count == 2, "\(one)")
+            #expect(one == one && Set([one, one]).count == 1, "\(one)")
+        }
+        #expect(PGObjectRef.database("db") != .role("db"))
+        #expect(PGObjectRef.function(database: "db", oid: 1) != .type(database: "db", oid: 1))
+        #expect(PGObjectRef.function(database: "db", oid: 1) != .function(database: "db", oid: 2))
+    }
+
+    @Test("Databases, schemas, columns, constraints, indexes, triggers, extensions, roles, grants, locks and settings whose names differ only in how an accent is written have IDs of their own: catches a table or a list showing one row for both, or selecting the other")
+    func idsOfAccentTwins() {
+        let composed = "caf\u{E9}", decomposed = "cafe\u{301}"
+        let text = PGTestTypes.text
+        let pairs: [(AnyHashable, AnyHashable)] = [
+            (PGDatabase(name: composed).id, PGDatabase(name: decomposed).id),
+            (PGSchema(name: composed).id, PGSchema(name: decomposed).id),
+            (PGColumnInfo(name: composed, position: 1, type: text).id, PGColumnInfo(name: decomposed, position: 2, type: text).id),
+            (PGConstraint(name: composed, kind: .check, columns: [], definition: "CHECK (true)").id,
+             PGConstraint(name: decomposed, kind: .check, columns: [], definition: "CHECK (true)").id),
+            (PGIndex(name: composed, keys: ["id"]).id, PGIndex(name: decomposed, keys: ["id"]).id),
+            (PGTrigger(name: composed, definition: "", function: "f").id, PGTrigger(name: decomposed, definition: "", function: "f").id),
+            (PGExtension(name: composed, version: "1.0", schema: "public").id, PGExtension(name: decomposed, version: "1.0", schema: "public").id),
+            (PGRole(name: composed).id, PGRole(name: decomposed).id),
+            (PGGrant(grantee: composed, privilege: "SELECT").id, PGGrant(grantee: decomposed, privilege: "SELECT").id),
+            (PGLock(processID: 1, lockType: "relation", mode: "AccessShareLock", isGranted: true, relation: composed).id,
+             PGLock(processID: 1, lockType: "relation", mode: "AccessShareLock", isGranted: true, relation: decomposed).id),
+            (PGSetting(name: composed, value: "on").id, PGSetting(name: decomposed, value: "on").id),
+        ]
+        for (one, other) in pairs {
+            #expect(one != other && Set([one, other]).count == 2, "\(one)")
+        }
+        #expect(PGRole(name: composed).id == PGRole(name: "caf\u{E9}").id && PGRole(name: decomposed).id.text.unicodeScalars.count == 5)
     }
 
     @Test("Result types: built-in ones from PuggleDB's own table, others from one query; unknown ones left out")

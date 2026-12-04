@@ -438,16 +438,24 @@ enum PostgresConsoleText {
             }
         }
         guard fromStdin else { return nil }
-        // The data starts on the line after the command, and ends at a line of its own that's `\.`. A line feed ends a
-        // line whatever mark starts the next.
-        var lines = text.substring(from: end).unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map { String($0) }.dropFirst()
-        if let stop = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "\\." }) {
-            lines = lines[..<stop]
-        } else if lines.last?.isEmpty == true {
-            lines = lines.dropLast()
+        // The data starts on the line after the command, and ends at a line of its own that's `\.`. A line ends as the
+        // server ends it, at a line feed, a carriage return or both, whatever mark starts the next, and keeps its own end;
+        // the last, when nothing ends it, gets the first's.
+        let rest = Array(text.substring(from: end).unicodeScalars)
+        var lines: [(body: String, end: String)] = []
+        var start = 0, index = 0
+        while index < rest.count {
+            guard rest[index] == "\n" || rest[index] == "\r" else { index += 1; continue }
+            let length = rest[index] == "\r" && index + 1 < rest.count && rest[index + 1] == "\n" ? 2 : 1
+            lines.append((String(String.UnicodeScalarView(rest[start..<index])), String(String.UnicodeScalarView(rest[index..<index + length]))))
+            index += length
+            start = index
         }
-        let data = lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
-        return (text.substring(to: end), Data(data.utf8))
+        if start < rest.count { lines.append((String(String.UnicodeScalarView(rest[start...])), "")) }
+        var data = lines.dropFirst()
+        if let stop = data.firstIndex(where: { $0.body.trimmingCharacters(in: .whitespaces) == "\\." }) { data = data[..<stop] }
+        let ending = data.first(where: { !$0.end.isEmpty })?.end ?? "\n"
+        return (text.substring(to: end), Data(data.map { $0.body + ($0.end.isEmpty ? ending : $0.end) }.joined().utf8))
     }
 
     /// Whether the statement may change what the search path is.

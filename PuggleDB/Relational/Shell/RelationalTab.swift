@@ -35,7 +35,7 @@ protocol RelationalTabModel: AnyObject {
     /// An SF Symbol's name for the tab.
     var tabSymbol: String { get }
     /// What it shows, so asking for the same thing again brings it forward rather than opening another tab:
-    /// "table:pugshop.dbo.Orders". Nil for a tab that opens anew every time (a console).
+    /// `table:"pugshop"."dbo"."Orders"` (`RelationalTabIdentity`). Nil for a tab that opens anew every time (a console).
     var tabIdentity: String? { get }
     /// Refresh (⌘R) while the tab is in front: reads what it shows again.
     func refresh()
@@ -135,5 +135,14 @@ final class RelationalTab: Identifiable, TabStripTab {
     /// Stops what the tab is doing, as it closes.
     func close() {
         model.close()
+    }
+}
+
+/// The identity of a tab that shows what several names name (`RelationalTab.tabIdentity`): its kind, then each name as
+/// Swift writes a string literal (in quotes, its own quotes and backslashes escaped), so names that hold a dot never make
+/// another tab's: the schema “a.b” with the table “c” isn't the schema “a” with the table “b.c”. A missing name is `*`.
+enum RelationalTabIdentity {
+    static func make(_ kind: String, _ names: String?...) -> String {
+        kind + ":" + names.map { $0?.debugDescription ?? "*" }.joined(separator: ".")
     }
 }

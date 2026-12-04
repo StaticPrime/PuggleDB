@@ -13,6 +13,10 @@ struct MySQLCreateStatement: Hashable, Sendable {
     var collationConnection: String?
     /// An event’s time zone.
     var timeZone: String?
+    /// What MySQL gave back without its emoji in an index’s or check’s statement PuggleDB writes from the catalog, which has
+    /// question marks there, as `SHOW CREATE TABLE` does (`MySQLLostText`): scripts say so above it. Empty for `SHOW CREATE`’s
+    /// own statements, whose question marks `MySQLLostText.find` reads.
+    var lostText: [MySQLLostText.Part] = []
 
     /// The statement in a `SHOW CREATE …` result: the column whose name starts with "Create" (or "SQL Original
     /// Statement" for a trigger). Throws a sentence naming `what` when the account may not see it (the column is NULL).
@@ -323,6 +327,130 @@ struct MySQLCreateStatement: Hashable, Sendable {
     /// Whether a table definition line is a foreign key.
     static func isForeignKey(_ line: String) -> Bool {
         line.uppercased().hasPrefix("CONSTRAINT ") && range(of: " FOREIGN KEY ", outsideQuotesIn: line) != nil
+    }
+
+    // MARK: Table definitions
+
+    /// What a table statement writes for each column after its name (` varchar(40) DEFAULT 0x6120F09F9982`), by the column’s
+    /// name: its UTF-8, as MySQL keeps canonically equivalent names apart. Names are in backticks, or in double quotes from a
+    /// session with ANSI_QUOTES.
+    var columnLines: [[UInt8]: String] {
+        var lines: [[UInt8]: String] = [:]
+        for line in tableParts?.definitions ?? [] {
+            guard let (name, rest) = Self.leadingName(line) else { continue }
+            lines[Array(name.utf8)] = rest
+        }
+        return lines
+    }
+
+    /// Each CHECK constraint’s condition as a table statement writes it inside `CHECK (…)`, by the constraint’s name (UTF-8).
+    var checkConditions: [[UInt8]: String] {
+        var conditions: [[UInt8]: String] = [:]
+        for line in tableParts?.definitions ?? [] where line.uppercased().hasPrefix("CONSTRAINT ") {
+            guard let (name, rest) = Self.leadingName(String(line.unicodeScalars.dropFirst("CONSTRAINT ".count))),
+                  let condition = Self.parenthesized(after: " CHECK ", in: rest) else { continue }
+            conditions[Array(name.utf8)] = condition
+        }
+        return conditions
+    }
+
+    /// Each index’s parts as a table statement writes them between its parentheses (`` `a`(10) ``, `(lower(`b`)) DESC`), by
+    /// the index’s name (UTF-8); the primary key’s is "PRIMARY".
+    var indexParts: [[UInt8]: [String]] {
+        var parts: [[UInt8]: [String]] = [:]
+        for line in tableParts?.definitions ?? [] {
+            let upper = line.uppercased()
+            var name = "PRIMARY"
+            var rest: String
+            if upper.hasPrefix("PRIMARY KEY ") {
+                rest = String(line.unicodeScalars.dropFirst("PRIMARY KEY ".count))
+            } else if let words = ["KEY ", "UNIQUE KEY ", "FULLTEXT KEY ", "SPATIAL KEY "].first(where: { upper.hasPrefix($0) }),
+                      let named = Self.leadingName(String(line.unicodeScalars.dropFirst(words.count))) {
+                (name, rest) = named
+            } else {
+                continue
+            }
+            guard let list = Self.group(in: rest, from: rest.startIndex) else { continue }
+            parts[Array(name.utf8)] = Self.topLevelParts(list)
+        }
+        return parts
+    }
+
+    /// The quoted name a definition line starts with, and what follows it; nil when it doesn’t start with one.
+    static func leadingName(_ line: String) -> (name: String, rest: String)? {
+        let scalars = line.unicodeScalars
+        guard let first = scalars.first, first == "`" || first == "\"" else { return nil }
+        let end = skipQuoted(line, from: scalars.startIndex)
+        return (MySQLQuoting.unquoted(String(scalars[..<end])), String(scalars[end...]))
+    }
+
+    /// What a definition line holds in the parentheses that follow `words` (ASCII, outside quotes): the expression of
+    /// `DEFAULT (…)`, `GENERATED ALWAYS AS (…)` or `CHECK (…)`; nil when no parenthesis follows them.
+    static func parenthesized(after words: String, in line: String) -> String? {
+        guard let range = range(of: words, outsideQuotesIn: line) else { return nil }
+        return group(in: line, from: range.upperBound)
+    }
+
+    /// The text inside the parenthesized group that starts at `start` (after spaces), quotes and inner groups skipped; nil
+    /// when none starts there, or it isn’t closed.
+    static func group(in text: String, from start: String.Index) -> String? {
+        let scalars = text.unicodeScalars
+        var index = start
+        while index < scalars.endIndex, isSpace(scalars[index]) { index = scalars.index(after: index) }
+        guard index < scalars.endIndex, scalars[index] == "(" else { return nil }
+        let inside = scalars.index(after: index)
+        var depth = 0
+        while index < scalars.endIndex {
+            let scalar = scalars[index]
+            if isQuote(scalar) {
+                index = skipQuoted(text, from: index)
+                continue
+            }
+            if scalar == "(" {
+                depth += 1
+            } else if scalar == ")" {
+                depth -= 1
+                if depth == 0 { return String(scalars[inside..<index]) }
+            }
+            index = scalars.index(after: index)
+        }
+        return nil
+    }
+
+    /// A list split at its commas outside quotes and parentheses, each part without the spaces around it.
+    static func topLevelParts(_ list: String) -> [String] {
+        let scalars = list.unicodeScalars
+        var parts: [String] = []
+        var start = scalars.startIndex
+        var index = start
+        var depth = 0
+        while index < scalars.endIndex {
+            let scalar = scalars[index]
+            if isQuote(scalar) {
+                index = skipQuoted(list, from: index)
+                continue
+            }
+            if scalar == "(" {
+                depth += 1
+            } else if scalar == ")" {
+                depth -= 1
+            } else if scalar == ",", depth == 0 {
+                parts.append(String(scalars[start..<index]))
+                start = scalars.index(after: index)
+            }
+            index = scalars.index(after: index)
+        }
+        parts.append(String(scalars[start...]))
+        return parts.map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// The bytes of a default a column line writes in hexadecimal (`DEFAULT 0x6120F09F9982`), as `SHOW CREATE TABLE` writes a
+    /// text, ENUM or SET default that utf8mb3 can’t hold; nil for any other default.
+    static func hexadecimalDefault(in line: String) -> [UInt8]? {
+        guard let range = range(of: " DEFAULT 0X", outsideQuotesIn: line) else { return nil }
+        let digits = Array(line.unicodeScalars[range.upperBound...].prefix { $0.properties.isASCIIHexDigit })
+        guard !digits.isEmpty, digits.count.isMultiple(of: 2) else { return nil }
+        return stride(from: 0, to: digits.count, by: 2).compactMap { UInt8(String(String.UnicodeScalarView(digits[$0...$0 + 1])), radix: 16) }
     }
 
     // MARK: Compound bodies

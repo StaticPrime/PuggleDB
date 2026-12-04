@@ -65,11 +65,14 @@ final class SQLServerServerStatusModel: SQLServerAdminTool {
     private(set) var processes: [SQLServerProcess] = []
     private(set) var chains: [SQLServerBlockingChain] = []
     private(set) var hasLoadedProcesses = false
-    private(set) var processesProblem: String?
+    var processesProblem: String?
     var showsSystemSessions = false
     var showsSleeping = true
     var onlyBlocking = false
     var processSearch = ""
+    /// The columns Processes is sorted by, the first first; none keeps the server's order.
+    var processOrder: [KeyPathComparator<SQLServerProcess>] = []
+    var detailLockOrder: [KeyPathComparator<SQLServerLock>] = []
     var selectedProcessIDs: Set<String> = [] { didSet { if selectedProcessIDs != oldValue { selectionChanged() } } }
     private(set) var details: SQLServerProcessDetails?
     private(set) var detailsProblem: String?
@@ -77,37 +80,56 @@ final class SQLServerServerStatusModel: SQLServerAdminTool {
 
     // Waits
     private(set) var waitRates: [SQLServerWaitRate] = []
-    private(set) var waitsProblem: String?
+    var waitsProblem: String?
     var showsIdleWaits = false
+    var waitOrder: [KeyPathComparator<SQLServerWaitRate>] = []
     @ObservationIgnored private var previousWaits: SQLServerWaitSample?
 
     // File I/O
     private(set) var fileRates: [SQLServerFileIORate] = []
-    private(set) var filesProblem: String?
+    var filesProblem: String?
+    var fileOrder: [KeyPathComparator<SQLServerFileIORate>] = []
     @ObservationIgnored private var previousFiles: [SQLServerFileIOCounter]?
 
     // Expensive queries
     var queryMode: QueryMode = .recent { didSet { if queryMode != oldValue { refreshNow() } } }
-    /// The database whose Query Store recent queries come from; nil for the plan cache, across every database.
-    var queryDatabase: String? { didSet { if queryDatabase != oldValue { querySourceChanged() } } }
+    /// The database whose Query Store recent queries come from, kept by its scalars; nil for the plan cache, across
+    /// every database. Choosing the other of two whose names differ only in how an accent is written (which a binary
+    /// collation keeps apart) is a change, which views see too (`String`'s `==` takes the two for one, so a change
+    /// between them as text isn't one Observation passes on).
+    var queryDatabaseName: ScalarName? { didSet { if queryDatabaseName != oldValue { querySourceChanged() } } }
+    /// The database whose Query Store recent queries come from, as written; nil for the plan cache.
+    var queryDatabase: String? {
+        get { queryDatabaseName?.text }
+        set { queryDatabaseName = newValue.map(ScalarName.init) }
+    }
     private(set) var querySource: SQLServerQueryStatsSource = .planCache
     private(set) var recentQueries: [SQLServerExpensiveQuery] = []
     private(set) var activeQueries: [SQLServerActiveQuery] = []
-    private(set) var queriesProblem: String?
+    var queriesProblem: String?
+    var recentQueryOrder: [KeyPathComparator<SQLServerExpensiveQuery>] = []
+    var activeQueryOrder: [KeyPathComparator<SQLServerActiveQuery>] = []
     private(set) var isMeasuringQueries = false
     var selectedQueryIDs: Set<String> = []
+    /// The expensive queries, in the order of the column chosen.
+    var shownRecentQueries: [SQLServerExpensiveQuery] { recentQueries.sorted(using: recentQueryOrder) }
+    var shownActiveQueries: [SQLServerActiveQuery] { activeQueries.sorted(using: activeQueryOrder) }
     @ObservationIgnored private var baseSnapshot: SQLServerPlanCacheSnapshot?
     @ObservationIgnored private var lastQueryStoreRead: Date?
 
     // Locks
     private(set) var locks: [SQLServerLock] = []
     private(set) var hasLoadedLocks = false
-    private(set) var locksProblem: String?
+    var locksProblem: String?
     var onlyWaitedLocks = false
     var includesDatabaseLocks = false { didSet { if includesDatabaseLocks != oldValue { refreshNow() } } }
     var lockSearch = ""
+    var lockOrder: [KeyPathComparator<SQLServerLock>] = []
 
     private(set) var isRefreshing = false
+    /// Readings asked for and not yet made: the one going and those waiting their turn (a pane chosen, the queries'
+    /// source or mode changed, a session revealed, Try Again…); the refresh loop's own aren't counted.
+    @ObservationIgnored private(set) var pendingReadings = 0
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var detailsTask: Task<Void, Never>?
     @ObservationIgnored private var isStarted = false
@@ -180,7 +202,11 @@ final class SQLServerServerStatusModel: SQLServerAdminTool {
 
     /// Reads what the pane shows now, whatever the interval says.
     func refreshNow() {
-        Task { await tick() }
+        pendingReadings += 1
+        Task {
+            await tick()
+            pendingReadings -= 1
+        }
     }
 
     /// One refresh: the charts, then what the pane in front shows. A refresh asked for while one is going waits for it,
@@ -295,6 +321,7 @@ final class SQLServerServerStatusModel: SQLServerAdminTool {
                     process.clientAddress]
                     .contains { $0?.localizedCaseInsensitiveContains(text) == true }
         }
+        .sorted(using: processOrder)
     }
 
     static func sessionIDs(in chain: SQLServerBlockingChain) -> [Int] {
@@ -453,8 +480,11 @@ final class SQLServerServerStatusModel: SQLServerAdminTool {
     }
 
     var shownWaits: [SQLServerWaitRate] {
-        waitRates.filter { showsIdleWaits || !$0.category.isHiddenByDefault }
+        waitRates.filter { showsIdleWaits || !$0.category.isHiddenByDefault }.sorted(using: waitOrder)
     }
+
+    /// The files, in the order of the column chosen.
+    var shownFileRates: [SQLServerFileIORate] { fileRates.sorted(using: fileOrder) }
 
     var hasWaitBaseline: Bool { previousWaits != nil }
 
@@ -483,12 +513,13 @@ final class SQLServerServerStatusModel: SQLServerAdminTool {
         lastQueryStoreRead = nil
         guard let session else { return }
         let database = queryDatabase
+        pendingReadings += 1
         Task {
-            do {
-                querySource = try await SQLServerServerStatus.expensiveQuerySource(for: database, session: session)
-            } catch {
-                querySource = .planCache
-            }
+            defer { pendingReadings -= 1 }
+            let source = (try? await SQLServerServerStatus.expensiveQuerySource(for: database, session: session)) ?? .planCache
+            // A database chosen while this one was asked about is asked about on its own.
+            guard database?.scalarName == queryDatabase?.scalarName else { return }
+            querySource = source
             refreshNow()
         }
     }
@@ -525,9 +556,11 @@ final class SQLServerServerStatusModel: SQLServerAdminTool {
         }
     }
 
-    /// The databases whose Query Store can be asked, for the source picker: the online user databases.
+    /// The databases whose Query Store can be asked, for the source picker: the online user databases, with the one
+    /// chosen among them (`databaseChoices`).
     var queryDatabases: [String] {
-        (connection.databases ?? []).filter { !$0.isSystem && $0.state.uppercased() == "ONLINE" }.map(\.name)
+        connection.databaseChoices((connection.databases ?? []).filter { !$0.isSystem && $0.state.uppercased() == "ONLINE" }.map(\.name),
+                                   keeping: queryDatabase ?? "")
     }
 
     var selectedRecentQuery: SQLServerExpensiveQuery? {
@@ -561,6 +594,7 @@ final class SQLServerServerStatusModel: SQLServerAdminTool {
                 || [lock.resourceType, lock.mode, lock.object, lock.database, lock.resourceDescription, lock.status]
                     .contains { $0?.localizedCaseInsensitiveContains(text) == true }
         }
+        .sorted(using: lockOrder)
     }
 
     var waitedLockCount: Int { locks.filter(\.isWaiting).count }

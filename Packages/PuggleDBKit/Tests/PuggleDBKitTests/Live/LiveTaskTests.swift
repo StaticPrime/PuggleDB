@@ -76,7 +76,7 @@ struct LiveTaskTests {
             let copy = TaskDefinition(name: "Archive", job: .copy(CopyTask(
                 sourceConnectionID: from, targetConnectionID: to,
                 sources: [CollectionNamespace(database: source, collection: "orders"), CollectionNamespace(database: source, collection: "people")],
-                targetDatabase: target, renames: ["\(source).orders": "orders_2026"]
+                targetDatabase: target, renames: [CollectionNamespace(database: source, collection: "orders"): "orders_2026"]
             )))
             let run = await runner([from: sessions[0], to: sessions[1]]).run(copy, scheduled: false)
             #expect(run.outcome == .succeeded)

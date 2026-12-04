@@ -88,7 +88,8 @@ struct PGImportReader {
     /// The file's columns: a CSV header's names (`column1`, `column2`… without one), a JSON file's keys as they're
     /// first found.
     private(set) var columns: [String]
-    private var columnIndex: [String: Int]
+    /// Each column's place, by its name's scalars: a JSON object's keys `é` and `e` with U+0301 are two columns.
+    private var columnIndex: [ScalarName: Int]
 
     /// Opens the file. `columns` are the file's columns found by a scan; nil reads a CSV header's, or for JSON finds
     /// them as they come.
@@ -110,7 +111,7 @@ struct PGImportReader {
             json = JSONValueSplitter(text)
             self.columns = columns ?? []
         }
-        columnIndex = Dictionary(self.columns.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        columnIndex = Dictionary(self.columns.enumerated().map { (ScalarName($1), $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// The delimiter given, or for none, the one the file's first lines use.
@@ -119,9 +120,9 @@ struct PGImportReader {
         return try CSVDelimiterDetection.detect(in: .file(url), skippedLines: 0, qualifier: "\"", chunkSize: chunkSize)
     }
 
-    /// A header's names, trimmed: an empty one is `column<n>`, and one used before gets `_2`, `_3`…
+    /// A header's names, trimmed: an empty one is `column<n>`, and one used before (scalar by scalar) gets `_2`, `_3`…
     static func columnNames(_ header: [String]) -> [String] {
-        var used = Set<String>()
+        var used = Set<ScalarName>()
         return header.enumerated().map { index, cell in
             let trimmed = cell.trimmingCharacters(in: .whitespacesAndNewlines)
             return CSVColumnNames.claim(trimmed.isEmpty ? placeholder(index) : trimmed, in: &used)
@@ -179,11 +180,11 @@ struct PGImportReader {
         }
         var values = [String?](repeating: nil, count: columns.count)
         for member in members {
-            if columnIndex[member.key] == nil, growing {
+            if columnIndex[ScalarName(member.key)] == nil, growing {
                 add(member.key)
                 values.append(nil)
             }
-            guard let index = columnIndex[member.key] else { continue }
+            guard let index = columnIndex[ScalarName(member.key)] else { continue }
             values[index] = member.value.columnText
         }
         lastJSON = members
@@ -194,7 +195,7 @@ struct PGImportReader {
     private(set) var lastJSON: [PGJSONMember] = []
 
     private mutating func add(_ column: String) {
-        columnIndex[column] = columns.count
+        columnIndex[ScalarName(column)] = columns.count
         columns.append(column)
     }
 }
@@ -383,19 +384,21 @@ struct PGImportPlan {
     ///   - table: the table's columns that can be written (not generated), in order, with their types.
     ///   - mapping: the job's mapping: by position, nil to skip; empty for by name, then by position.
     static func make(fileColumns: [String], table: [(name: String, type: String)], mapping: [String?], target: PGRelationRef) throws -> PGImportPlan {
-        let types = Dictionary(table.map { ($0.name, $0.type) }, uniquingKeysWith: { first, _ in first })
+        // By the names' scalars, as PostgreSQL tells columns apart; a file's name in another case finds a column only
+        // when one alone matches.
+        let types = Dictionary(table.map { (ScalarName($0.name), $0.type) }, uniquingKeysWith: { first, _ in first })
         var pairs: [(Int, String)] = []
         if !mapping.isEmpty {
             for (index, name) in mapping.enumerated() {
                 guard let name else { continue }
-                guard types[name] != nil else {
+                guard types[ScalarName(name)] != nil else {
                     throw TransferError("\(TransferText.quoted(name)) isn’t a column of \(target.qualifiedName) that can be written.")
                 }
                 pairs.append((index, name))
             }
         } else {
             for (index, name) in fileColumns.enumerated() {
-                if types[name] != nil {
+                if types[ScalarName(name)] != nil {
                     pairs.append((index, name))
                     continue
                 }
@@ -406,14 +409,14 @@ struct PGImportPlan {
                 pairs = (0..<min(fileColumns.count, table.count)).map { ($0, table[$0].name) }
             }
         }
-        var seen = Set<String>()
-        for (_, name) in pairs where !seen.insert(name).inserted {
+        var seen = Set<ScalarName>()
+        for (_, name) in pairs where !seen.insert(ScalarName(name)).inserted {
             throw TransferError("Two of the file’s columns go into \(TransferText.quoted(name)). Choose one of them.")
         }
         guard !pairs.isEmpty else {
             throw TransferError("None of the file’s columns go into a column of \(target.qualifiedName).")
         }
-        return PGImportPlan(columns: pairs.map { Column(fileIndex: $0.0, name: $0.1, type: types[$0.1] ?? "") })
+        return PGImportPlan(columns: pairs.map { Column(fileIndex: $0.0, name: $0.1, type: types[ScalarName($0.1)] ?? "") })
     }
 
     /// A row's values in the plan's order: NULL for a column the row doesn't have. From a JSON file, a value going into
@@ -511,7 +514,7 @@ struct PGImportRunner {
         var reader = try PGImportReader(job.file, format: job.format, columns: scan.columns, chunkSize: chunkSize)
         let table: [(name: String, type: String)]
         var createColumns: [(name: String, type: String)] = []
-        var alwaysIdentity = Set<String>()
+        var alwaysIdentity = Set<ScalarName>()
         if job.createsTable {
             createColumns = job.createColumns.isEmpty ? scan.columns.indices.map { (name: scan.columns[$0], type: scan.guessedTypes[$0]) } : job.createColumns
             if let empty = createColumns.first(where: { $0.name.isEmpty || $0.type.trimmingCharacters(in: .whitespaces).isEmpty }) {
@@ -525,7 +528,7 @@ struct PGImportRunner {
                 throw TransferError("\(job.target.qualifiedName) isn’t there. Choose a table that is, or create it from the file.")
             }
             table = columns.filter { $0.generatedExpression == nil }.map { (name: $0.name, type: $0.type.name) }
-            alwaysIdentity = Set(columns.filter { $0.identity == .always }.map(\.name))
+            alwaysIdentity = Set(columns.filter { $0.identity == .always }.map { ScalarName($0.name) })
         }
         let plan = try PGImportPlan.make(fileColumns: scan.columns, table: table, mapping: job.mapping, target: job.target)
         reporter.progress.expectedBytes = reader.total
@@ -545,7 +548,7 @@ struct PGImportRunner {
                 switch job.method {
                 case .copy: committed = try await copy(&reader, plan: plan, fileColumns: scan.columns, on: connection)
                 case .insert:
-                    let overrides = plan.columns.contains { alwaysIdentity.contains($0.name) }
+                    let overrides = plan.columns.contains { alwaysIdentity.contains(ScalarName($0.name)) }
                     committed = try await insert(&reader, plan: plan, fileColumns: scan.columns, overridesIdentity: overrides, on: connection)
                 }
                 if committed {
@@ -713,7 +716,8 @@ struct PGImportRunner {
             _ = try await connection.execute("RELEASE SAVEPOINT puggledb_batch", parameters: [])
             report.documents += batch.count
             return
-        } catch is PGError {
+        } catch let error as PGError {
+            try Self.stopOnLockWait(error)
             _ = try await connection.execute("ROLLBACK TO SAVEPOINT puggledb_batch", parameters: [])
         }
         // One row at a time, to find the ones the server refuses.
@@ -725,11 +729,18 @@ struct PGImportRunner {
                 _ = try await connection.execute("RELEASE SAVEPOINT puggledb_row", parameters: [])
                 report.documents += 1
             } catch let error as PGError {
+                try Self.stopOnLockWait(error)
                 _ = try await connection.execute("ROLLBACK TO SAVEPOINT puggledb_row", parameters: [])
                 report.failed += 1
                 report.record(TransferIssue(location: row.location.description, message: PGTransferErrors.message(error)))
             }
         }
         _ = try await connection.execute("RELEASE SAVEPOINT puggledb_batch", parameters: [])
+    }
+
+    /// Throws when the server stopped a statement for waiting longer than `lock_timeout` for another session’s lock
+    /// (55P03): sent again a row at a time, the rows would only wait as long again.
+    private static func stopOnLockWait(_ error: PGError) throws {
+        if error.code == "55P03" { throw TransferError(TransferText.lockWait(PGTransferErrors.message(error))) }
     }
 }

@@ -398,12 +398,16 @@ enum SQLServerAuditStatements {
         case .file(let folder, let maxSize, _, _, _):
             if server.isManagedInstance { problems.append("Azure SQL Managed Instance writes audits only to Azure Blob storage or Azure Monitor.") }
             if folder.trimmingCharacters(in: .whitespaces).isEmpty { problems.append("Enter the folder on the server the audit writes its files to.") }
+            if let problem = TSQLText.quotedOnlyProblem(folder, "The folder", takes: "an audit’s folder") { problems.append(problem) }
             if let maxSize, maxSize < 2 { problems.append("An audit file must be allowed at least 2 MB.") }
         case .applicationLog, .securityLog:
             if server.hostPlatform.lowercased() != "windows" || server.engineEdition.isCloud {
                 problems.append("Only SQL Server on Windows writes audits to a Windows event log.")
             }
-        case .url, .externalMonitor:
+        case .url(let path, _):
+            if !server.isManagedInstance { problems.append("Only Azure SQL Managed Instance writes audits to Azure.") }
+            if let problem = TSQLText.quotedOnlyProblem(path, "The storage path", takes: "an audit’s storage path") { problems.append(problem) }
+        case .externalMonitor:
             if !server.isManagedInstance { problems.append("Only Azure SQL Managed Instance writes audits to Azure.") }
         }
         if audit.queueDelay != 0 && audit.queueDelay < 1000 { problems.append("The queue delay is 0 (write each record at once) or at least 1,000 milliseconds.") }

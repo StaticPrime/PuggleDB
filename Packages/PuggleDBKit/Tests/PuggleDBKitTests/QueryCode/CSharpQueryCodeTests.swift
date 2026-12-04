@@ -198,6 +198,25 @@ struct CSharpQueryCodeTests {
         #expect(code.contains(#"new BsonBinaryData(Convert.FromBase64String("AQ=="), (BsonBinarySubType)0x02)"#))
     }
 
+    @Test("A UUID (binary subtype 3 or 4) that isn't 16 bytes long, which BsonBinaryData refuses with an exception, is written as subtype 0 with a comment saying so")
+    func uuidLengths() {
+        let input = QueryCodeFixtures.find(.array([
+            .binary(BSONBinary(subtype: 4, data: Data([1, 2, 3]))), .binary(BSONBinary(subtype: 3, data: Data())),
+            .binary(QueryCodeFixtures.uuid), .binary(BSONBinary(subtype: 3, data: Data(repeating: 7, count: 16))),
+        ]))
+        let code = QueryCode.generate(input, language: .csharp)
+        #expect(code.contains("""
+
+            // The C# driver refuses a UUID (binary subtype 3 or 4) that isn't 16 bytes
+            // long, so it's written as subtype 0.
+            var filter = new BsonDocument
+            """))
+        #expect(code.contains(#"new BsonBinaryData(Convert.FromBase64String("AQID"), BsonBinarySubType.Binary)"#))
+        #expect(code.contains(#"new BsonBinaryData(Convert.FromBase64String(""), BsonBinarySubType.Binary)"#))
+        #expect(code.contains(#"new BsonBinaryData(Guid.Parse("0e3b2a7c-91d4-4f6a-8b5e-2c1d0f9a8b7e"), GuidRepresentation.Standard)"#))
+        #expect(code.contains(#"new BsonBinaryData(Convert.FromBase64String("BwcHBwcHBwcHBwcHBwcHBw=="), BsonBinarySubType.UuidLegacy)"#))
+    }
+
     @Test("A document or array value breaking over lines is indented under its field name, its element closing on its own line")
     func nestedInitializers() {
         let input = QueryCodeFixtures.find(.document([

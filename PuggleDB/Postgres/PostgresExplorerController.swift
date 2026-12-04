@@ -284,20 +284,21 @@ final class PostgresExplorerController: NSViewController, NSOutlineViewDataSourc
                 }
             } else {
                 let relations = schema.relations(in: folder)
-                // A partition is listed under its partitioned table, when that's in the same folder.
-                let names = Set(relations.map(\.ref.name))
-                func parent(_ relation: PGRelation) -> String? {
+                // A partition is listed under its partitioned table, when that's in the same folder. Names are told
+                // apart scalar by scalar, as PostgreSQL does.
+                let names = Set(relations.map { ScalarName($0.ref.name) })
+                func parent(_ relation: PGRelation) -> ScalarName? {
                     guard let parent = relation.partitionOf else { return nil }
-                    if names.contains(parent) { return parent }
-                    let unqualified = parent.split(separator: ".").last.map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
+                    if names.contains(ScalarName(parent)) { return ScalarName(parent) }
+                    let unqualified = parent.split(separator: ".").last.map { ScalarName(String($0).trimmingCharacters(in: CharacterSet(charactersIn: "\""))) }
                     return unqualified.flatMap { names.contains($0) ? $0 : nil }
                 }
-                let partitions = Dictionary(grouping: relations.filter { parent($0) != nil }) { parent($0) ?? "" }
+                let partitions = Dictionary(grouping: relations.filter { parent($0) != nil }) { parent($0) ?? ScalarName("") }
                 func rows(_ relations: [PGRelation], under parentKey: String) -> [PostgresTreeItem] {
                     relations.map { relation in
                         let relationKey = parentKey + "/" + Self.escape(relation.ref.name)
                         var own = relationRows(relation, schema: schema, connectionID: id, key: relationKey, make: make, children: &children)
-                        if let partitions = partitions[relation.ref.name], !partitions.isEmpty {
+                        if let partitions = partitions[ScalarName(relation.ref.name)], !partitions.isEmpty {
                             let partitionsKey = relationKey + "/rf/" + PostgresRelationFolder.partitions.key
                             children[partitionsKey] = rows(partitions, under: partitionsKey)
                             own.append(make(partitionsKey, .relationFolder(id, relation, .partitions)))
@@ -321,13 +322,13 @@ final class PostgresExplorerController: NSViewController, NSOutlineViewDataSourc
                               children: inout [String: [PostgresTreeItem]]) -> [PostgresTreeItem] {
         guard relation.kind != .sequence else { return [] }
         let name = relation.ref.name
-        guard let details = schema.details[name] else {
-            if let error = schema.detailErrors[name] {
+        guard let details = schema.details[ScalarName(name)] else {
+            if let error = schema.detailErrors[ScalarName(name)] {
                 return [make(key + "/error", .message(error, isError: true, retry: { [weak schema] in
                     Task { await schema?.loadDetails(of: name) }
                 }))]
             }
-            return [make(key + "/loading", .message(schema.loadingDetails.contains(name) ? "Loading…" : "", isError: false, retry: nil))]
+            return [make(key + "/loading", .message(schema.loadingDetails.contains(ScalarName(name)) ? "Loading…" : "", isError: false, retry: nil))]
         }
         let ref = relation.ref
         var rows: [PostgresTreeItem] = []
@@ -359,9 +360,20 @@ final class PostgresExplorerController: NSViewController, NSOutlineViewDataSourc
 
     // MARK: Keys
 
-    /// A name as part of a key: "/" (and "%", which escapes it) can't stand for themselves.
+    /// A name as part of a key: "/" (and "%", which escapes it) can't stand for themselves, and a scalar outside ASCII
+    /// is written as its UTF-8 bytes, so two names that differ only in how an accent is written (two objects to
+    /// PostgreSQL) make two keys, which as `String`s they wouldn't.
     nonisolated private static func escape(_ name: String) -> String {
-        name.replacingOccurrences(of: "%", with: "%25").replacingOccurrences(of: "/", with: "%2F")
+        var escaped = ""
+        for scalar in name.unicodeScalars {
+            switch scalar {
+            case "%": escaped += "%25"
+            case "/": escaped += "%2F"
+            case _ where scalar.isASCII: escaped.unicodeScalars.append(scalar)
+            default: for byte in String(scalar).utf8 { escaped += String(format: "%%%02X", byte) }
+            }
+        }
+        return escaped
     }
 
     private static func connectionKey(_ id: ConnectionProfile.ID) -> String { "c/\(id)" }
@@ -505,7 +517,7 @@ final class PostgresExplorerController: NSViewController, NSOutlineViewDataSourc
         case .relation(let id, let relation):
             // Opening a table or view reads its columns, keys, indexes and triggers.
             guard relation.kind != .sequence, let schema = workspace.schemaNode(of: relation.ref, in: id),
-                  schema.details[relation.ref.name] == nil, !schema.loadingDetails.contains(relation.ref.name) else { return }
+                  schema.details[ScalarName(relation.ref.name)] == nil, !schema.loadingDetails.contains(ScalarName(relation.ref.name)) else { return }
             Task { await schema.loadDetails(of: relation.ref.name) }
         default:
             break
@@ -585,7 +597,7 @@ final class PostgresExplorerController: NSViewController, NSOutlineViewDataSourc
             guard let node = workspace.schemaNode(of: relation.ref, in: id) else { return }
             Task {
                 await node.loadObjects(reloadingDetails: false)
-                if node.details[relation.ref.name] != nil || node.detailErrors[relation.ref.name] != nil {
+                if node.details[ScalarName(relation.ref.name)] != nil || node.detailErrors[ScalarName(relation.ref.name)] != nil {
                     await node.loadDetails(of: relation.ref.name)
                 }
             }
@@ -713,7 +725,7 @@ extension TreeCellView {
             // The planner's estimate, for what keeps rows of its own (a partitioned table's are in its partitions).
             let rows = relation.kind == .table || relation.kind == .materializedView ? relation.estimatedRows : -1
             if rows >= 0 { detail.stringValue = rows.formatted() }
-            if workspace.schemaNode(of: relation.ref, in: id)?.loadingDetails.contains(relation.ref.name) == true {
+            if workspace.schemaNode(of: relation.ref, in: id)?.loadingDetails.contains(ScalarName(relation.ref.name)) == true {
                 detail.stringValue = ""
                 spinner.startAnimation(nil)
             }

@@ -32,6 +32,7 @@ enum ConnectionManager {
         }
         let state = ConnectionManagerState(app: app)
         state.sourceWindow = window
+        if let window { fit(state, to: window, with: nil) }
         state.open(start, askingIn: nil)
         shownState = state
         let host = NSHostingController(rootView: ConnectionManagerView(state: state))
@@ -42,11 +43,13 @@ enum ConnectionManager {
         sheet = panel
         state.close = { [weak panel] in
             guard let panel else { return }
+            stopFollowingWindow()
             if let parent = panel.sheetParent { parent.endSheet(panel) } else { panel.close() }
             sheet = nil
         }
         if let window {
             window.beginSheet(panel)
+            follow(window, with: panel, for: state)
         } else {
             panel.center()
             panel.makeKeyAndOrderFront(nil)
@@ -55,8 +58,42 @@ enum ConnectionManager {
 
     static func closeIfOpen() {
         guard let sheet else { return }
+        stopFollowingWindow()
         if let parent = sheet.sheetParent { parent.endSheet(sheet) } else { sheet.close() }
         self.sheet = nil
+    }
+
+    /// How much of the window the Connection Manager shows over stays in sight below it, at the least: the Connection
+    /// Manager, and the sheets that open over it, are never taller than the window's content less this.
+    static let marginBelow: CGFloat = 20
+    /// How much of the window stays in sight on each side of the Connection Manager, at the least.
+    static let marginBeside: CGFloat = 20
+    /// Watches the window the Connection Manager shows over for a new size.
+    private static var windowResizes: (any NSObjectProtocol)?
+
+    /// Sets the most the Connection Manager may take of `window`: its width less `marginBeside` on each side, and its
+    /// content under its toolbar less `marginBelow`, each less whatever of the sheet's own frame isn't content.
+    private static func fit(_ state: ConnectionManagerState, to window: NSWindow, with panel: NSWindow?) {
+        let frame = panel.map { CGSize(width: $0.frame.width - $0.contentLayoutRect.width, height: $0.frame.height - $0.contentLayoutRect.height) } ?? .zero
+        state.widthLimit = max(0, window.frame.width - 2 * marginBeside - frame.width)
+        state.heightLimit = max(0, window.contentLayoutRect.height - marginBelow - frame.height)
+    }
+
+    /// Keeps the Connection Manager, and the sheets over it, to `window`'s size as the window is resized.
+    private static func follow(_ window: NSWindow, with panel: NSWindow, for state: ConnectionManagerState) {
+        fit(state, to: window, with: panel)
+        stopFollowingWindow()
+        windowResizes = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak window, weak panel, weak state] _ in
+            MainActor.assumeIsolated {
+                guard let window, let state else { return }
+                fit(state, to: window, with: panel)
+            }
+        }
+    }
+
+    private static func stopFollowingWindow() {
+        if let windowResizes { NotificationCenter.default.removeObserver(windowResizes) }
+        windowResizes = nil
     }
 }
 
@@ -97,6 +134,12 @@ final class ConnectionManagerState {
     /// The window the Connection Manager shows over, which connections are made from (see `AppModel.connect`).
     @ObservationIgnored weak var sourceWindow: NSWindow?
     var close: () -> Void = {}
+    /// The tallest the Connection Manager, and each sheet that opens over it, may be: its window's content less
+    /// `ConnectionManager.marginBelow`, so their buttons stay in the window; nil when it shows on its own.
+    var heightLimit: CGFloat?
+    /// The widest the Connection Manager may be: its window's width less `ConnectionManager.marginBeside` on each side;
+    /// nil when it shows on its own.
+    var widthLimit: CGFloat?
 
     /// Goes to the page a request asked for. Leaving a connection whose changes aren't saved asks first, in `window`.
     func open(_ start: ConnectionManager.Start, askingIn window: NSWindow?) {
@@ -351,14 +394,19 @@ final class ConnectionManagerState {
         alert.addButton(withTitle: "Cancel")
         Task {
             guard await CollectionTabModel.confirm(alert, over: window) else { return }
-            for connection in doomed { app.disconnect(connection.id) }
-            await library.delete(doomed.map(\.id))
-            // A Redis connection's Workbench runs, CLI lines, analysis reports and tips go with it.
-            for connection in doomed where connection.kind == .redis {
-                RedisCommandHistories.deleteHistory(of: connection.id)
-                RedisToolsStorage.deleteData(of: connection.id)
+            // A window that has one of them open asks what its Disconnect asks first; Cancel there keeps them all.
+            app.askBeforeDisconnecting(doomed.map(\.id)) { [self] in
+                Task {
+                    for connection in doomed { app.disconnect(connection.id) }
+                    await library.delete(doomed.map(\.id))
+                    // A Redis connection's Workbench runs, CLI lines, analysis reports and tips go with it.
+                    for connection in doomed where connection.kind == .redis {
+                        RedisCommandHistories.deleteHistory(of: connection.id)
+                        RedisToolsStorage.deleteData(of: connection.id)
+                    }
+                    selection = []
+                }
             }
-            selection = []
         }
     }
 
@@ -381,8 +429,9 @@ final class ConnectionManagerState {
         }
     }
 
-    /// Copies the selected connections' strings (without passwords) to the clipboard.
-    func copyConnectionStrings() {
+    /// Copies the selected connections' strings (without passwords) to the clipboard, or to another pasteboard when one is
+    /// given (the self-test's own, which other apps don't change).
+    func copyConnectionStrings(to pasteboard: NSPasteboard = .general) {
         let strings = library.connections.filter { selection.contains($0.id) }.compactMap { connection -> String? in
             switch connection.settings {
             case .mongoDB(let profile): ConnectionString.format(profile)
@@ -395,8 +444,8 @@ final class ConnectionManagerState {
             }
         }
         guard !strings.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(strings.joined(separator: "\n"), forType: .string)
+        pasteboard.clearContents()
+        pasteboard.setString(strings.joined(separator: "\n"), forType: .string)
     }
 
     /// The kind of database a connection string is for, or nil when it isn't one: MongoDB's (`mongodb://`,
@@ -421,22 +470,27 @@ final class ConnectionManagerState {
     static var clipboardConnectionString: String? { clipboardConnection?.text }
 
     /// The clipboard's connection string and the kind of database it's for, when it holds one.
-    static var clipboardConnection: (text: String, kind: DatabaseKind)? {
-        let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    static var clipboardConnection: (text: String, kind: DatabaseKind)? { connection(on: .general) }
+
+    /// A pasteboard's connection string and the kind of database it's for, when it holds one: the clipboard's, or the
+    /// self-test's own pasteboard's, which other apps don't change.
+    static func connection(on pasteboard: NSPasteboard) -> (text: String, kind: DatabaseKind)? {
+        let text = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return kind(ofConnectionString: text).map { (text, $0) }
     }
 
     /// The clipboard's connection string for a tile's paste page, when it holds one the tile takes: one of the tile's
     /// kind, or on either MySQL tile any MySQL string, since the MySQL and Amazon Aurora MySQL tiles each take the
-    /// other's.
-    static func clipboardString(for kind: DatabaseKind) -> String? {
-        guard let clipboard = clipboardConnection else { return nil }
+    /// other's. Another pasteboard is read instead when one is given.
+    static func clipboardString(for kind: DatabaseKind, on pasteboard: NSPasteboard = .general) -> String? {
+        guard let clipboard = connection(on: pasteboard) else { return nil }
         let bothMySQL = clipboard.kind.windowKind == .mySQL && kind.windowKind == .mySQL
         return clipboard.kind == kind || bothMySQL ? clipboard.text : nil
     }
 
-    func importFromClipboard() {
-        guard let text = Self.clipboardConnectionString else { return }
+    /// Paste URI: the editor for the clipboard's connection string (another pasteboard's when one is given), filled in.
+    func importFromClipboard(_ pasteboard: NSPasteboard = .general) {
+        guard let text = Self.connection(on: pasteboard)?.text else { return }
         page = editorPage(forConnectionString: text)
     }
 
@@ -596,6 +650,8 @@ private struct ConnectionManagerView: View {
                 MySQLConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
             }
         }
+        .frame(maxWidth: state.widthLimit, maxHeight: state.heightLimit, alignment: .top)
+        .environment(\.sheetHeightLimit, state.heightLimit)
     }
 }
 
@@ -610,10 +666,10 @@ private struct ConnectionListPage: View {
             toolbar
             Divider()
             if let problem = state.library.loadProblem {
-                problemBar(problem) { state.library.loadProblem = nil }
+                problemBar(problem, closing: "Close the warning about reading your connections") { state.library.loadProblem = nil }
             }
             if let problem = state.library.saveProblem {
-                problemBar(problem) { state.library.saveProblem = nil }
+                problemBar(problem, closing: "Close the warning about saving your connections") { state.library.saveProblem = nil }
             }
             if state.library.connections.isEmpty && state.library.folders.isEmpty {
                 EmptyStateView(symbol: "powerplug", title: "No Connections Yet",
@@ -625,11 +681,12 @@ private struct ConnectionListPage: View {
             Divider()
             footer
         }
-        .frame(minWidth: 900, idealWidth: 920, minHeight: 420, idealHeight: 500)
+        .frame(minWidth: 800, idealWidth: 920, minHeight: 420, idealHeight: 500)
         .background(WindowReader(window: $window))
     }
 
-    private var toolbar: some View {
+    /// The toolbar's buttons, each as wide as it needs.
+    private var toolbarButtons: some View {
         HStack(spacing: 6) {
             Group {
                 Button {
@@ -637,11 +694,13 @@ private struct ConnectionListPage: View {
                 } label: {
                     Label("New Connection", systemImage: "plus")
                 }
+                .help("Make a new connection")
                 Button {
                     state.newFolder(over: window)
                 } label: {
                     Label("New Folder", systemImage: "folder.badge.plus")
                 }
+                .help("Make a folder to keep connections in")
                 Divider().frame(height: 18)
                 Button("Edit…") { state.edit(nil) }
                     .disabled(state.selection.count != 1)
@@ -669,7 +728,7 @@ private struct ConnectionListPage: View {
                     Button("Export Redis Connections…") { state.exportRedisConnections(over: window) }
                         .disabled(!state.hasRedisConnections)
                 } label: {
-                    Image(systemName: "square.and.arrow.up.on.square")
+                    Image(systemName: "square.and.arrow.up.on.square", describedAs: "Import or export Redis connections")
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.visible)
@@ -677,11 +736,24 @@ private struct ConnectionListPage: View {
                 .accessibilityLabel("Import or export Redis connections")
             }
             .fixedSize()
+        }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 6) {
+            // On a narrow window the buttons with icons show only their icons (VoiceOver still reads their names).
+            ViewThatFits(in: .horizontal) {
+                toolbarButtons.labelStyle(.titleAndIcon)
+                toolbarButtons.labelStyle(.iconOnly)
+            }
+            // Offered the toolbar's room before the filter field, so the names show whenever they fit.
+            .layoutPriority(1)
             Spacer(minLength: 8)
             tagFilterMenu
             TextField("Filter connections", text: $state.filter)
                 .textFieldStyle(.roundedBorder)
                 .frame(minWidth: 120, maxWidth: 200)
+                .accessibilityLabel("Filter connections")
         }
         .controlSize(.small)
         .padding(.horizontal, 12)
@@ -705,9 +777,9 @@ private struct ConnectionListPage: View {
         } label: {
             // The icon, and how many tags are chosen: the rows show which.
             if state.tagFilter.isEmpty {
-                Image(systemName: "tag")
+                Image(systemName: "tag", describedAs: tagFilterName)
             } else {
-                Label("\(state.tagFilter.count)", systemImage: "tag.fill")
+                Label { Text("\(state.tagFilter.count)") } icon: { Image(systemName: "tag.fill", describedAs: tagFilterName) }
                     .labelStyle(.titleAndIcon)
             }
         }
@@ -716,7 +788,12 @@ private struct ConnectionListPage: View {
         .disabled(state.tagChoices.isEmpty)
         .help(state.tagChoices.isEmpty ? "Tag connections in their settings to filter by tag"
               : state.tagFilter.isEmpty ? "Show only connections with these tags" : "Showing connections tagged \(state.tagFilter.sorted().map(\.description).joined(separator: ", "))")
-        .accessibilityLabel(state.tagFilter.isEmpty ? "Filter by tag" : "Filter by tag: \(state.tagFilterTitle)")
+        .accessibilityLabel(tagFilterName)
+    }
+
+    /// What VoiceOver calls the tag filter, with the tags chosen when there are some.
+    private var tagFilterName: String {
+        state.tagFilter.isEmpty ? "Filter by tag" : "Filter by tag: \(state.tagFilterTitle)"
     }
 
     private func tagBinding(_ tag: ConnectionTag) -> Binding<Bool> {
@@ -725,12 +802,16 @@ private struct ConnectionListPage: View {
         })
     }
 
-    private func problemBar(_ text: String, dismiss: @escaping () -> Void) -> some View {
+    /// A warning about the library, with OK to close it; `name` is what VoiceOver calls its OK, saying which warning it
+    /// closes, as both can show at once. VoiceOver skips the icon, as on the app's other warning bars: the text says
+    /// what's wrong.
+    private func problemBar(_ text: String, closing name: String, dismiss: @escaping () -> Void) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning).accessibilityHidden(true)
             Text(text).font(.db(12)).fixedSize(horizontal: false, vertical: true)
             Spacer()
             Button("OK", action: dismiss).controlSize(.small)
+                .accessibilityLabel(name)
         }
         .padding(10)
         .background(Theme.warning.opacity(0.1))
@@ -1055,6 +1136,7 @@ private struct ChooseKindPage: View {
                     KindTile(kind: kind, isDefault: kind == DatabaseKind.offered.first) { choose(kind) }
                 }
             }
+            .scrollsWhenShort()
             HStack {
                 Button("Cancel") { state.page = .list }
                     .keyboardShortcut(.cancelAction)

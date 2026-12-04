@@ -69,22 +69,22 @@ enum RedisTypeStyle {
         }
     }
 
-    /// The type's color, light and dark.
+    /// The type's color, light and dark: its words read at 4.5:1 or more on its badge's tint.
     static func colorNS(_ type: RedisKeyType?) -> NSColor {
         let (light, dark): (UInt32, UInt32) = switch type {
-        case .string?: (0x1E8E3E, 0x81C995)
-        case .hash?: (0x1967D2, 0x8AB4F8)
-        case .list?: (0xB06000, 0xFDD663)
+        case .string?: (0x187232, 0x81C995)
+        case .hash?: (0x175FC3, 0x8AB4F8)
+        case .list?: (0x955200, 0xFDD663)
         case .set?: (0x8430CE, 0xD7AEFB)
-        case .sortedSet?: (0xC2185B, 0xFF8BCB)
-        case .stream?: (0x00838F, 0x78D9EC)
-        case .json?: (0xE37400, 0xFCAD70)
+        case .sortedSet?: (0xBB1758, 0xFF8BCB)
+        case .stream?: (0x006D77, 0x78D9EC)
+        case .json?: (0xA94109, 0xFCAD70)
         case .timeSeries?: (0x3949AB, 0x9FA8DA)
         case .vectorSet?: (0x6D4C41, 0xD7B8AA)
-        case arrayType?: (0x558B2F, 0xC5E1A5)
-        case .bloomFilter?, .cuckooFilter?, .countMinSketch?, .topK?, .tDigest?: (0x546E7A, 0xB0BEC5)
+        case arrayType?: (0x446E25, 0xC5E1A5)
+        case .bloomFilter?, .cuckooFilter?, .countMinSketch?, .topK?, .tDigest?: (0x4F6773, 0xB0BEC5)
         case .graph?: (0x00695C, 0x80CBC4)
-        default: (0x80868D, 0x9AA0A6)
+        default: (0x5F646A, 0xA2A8AD)
         }
         return Theme.dynamicNS(light: light, dark: dark)
     }

@@ -89,7 +89,8 @@ extension RelationalExplorerNode {
 // MARK: The row's view
 
 /// A row of the explorer, in the sidebar's style: an icon (a connection's color dot), the name, a lock for read-only
-/// connections, a funnel for a filtered connection, badges ("Offline", "System-Versioned"), and the detail on the right
+/// connections, a red shield for production ones (whose tabs' headers say “Production”), a funnel for a filtered
+/// connection, badges ("Offline", "System-Versioned"), and the detail on the right
 /// (a folder's count, a column's type, a table's rows) or a spinner while its children are read. Dimmed nodes (an
 /// offline database, a disabled login) are drawn in a lighter color.
 final class RelationalExplorerCellView: NSTableCellView {
@@ -100,6 +101,7 @@ final class RelationalExplorerCellView: NSTableCellView {
     let detail = NSTextField(labelWithString: "")
     let spinner = NSProgressIndicator()
     private let lock = NSImageView()
+    private let shield = NSImageView()
     private let funnel = NSImageView()
     private let line = NSStackView()
     private var badgeViews: [RelationalExplorerBadgeView] = []
@@ -119,10 +121,13 @@ final class RelationalExplorerCellView: NSTableCellView {
         lock.image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: "read-only")
         lock.symbolConfiguration = .init(pointSize: 10, weight: .regular)
         lock.contentTintColor = .secondaryLabelColor
+        shield.image = NSImage(systemSymbolName: "exclamationmark.shield.fill", accessibilityDescription: "production")
+        shield.symbolConfiguration = .init(pointSize: 10, weight: .regular)
+        shield.contentTintColor = Theme.dangerNS
         funnel.image = NSImage(systemSymbolName: "line.3.horizontal.decrease.circle.fill", accessibilityDescription: "filtered")
         funnel.symbolConfiguration = .init(pointSize: 10, weight: .regular)
         funnel.contentTintColor = Theme.accentNS
-        for view in [lock, funnel] {
+        for view in [lock, shield, funnel] {
             view.setContentCompressionResistancePriority(.required, for: .horizontal)
             view.setContentHuggingPriority(.required, for: .horizontal)
         }
@@ -132,7 +137,7 @@ final class RelationalExplorerCellView: NSTableCellView {
         line.detachesHiddenViews = true
         line.translatesAutoresizingMaskIntoConstraints = false
         line.setHuggingPriority(.defaultHigh, for: .horizontal)
-        for view in [label, lock, funnel] as [NSView] { line.addArrangedSubview(view) }
+        for view in [label, lock, shield, funnel] as [NSView] { line.addArrangedSubview(view) }
         detail.translatesAutoresizingMaskIntoConstraints = false
         detail.textColor = .secondaryLabelColor
         detail.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
@@ -174,6 +179,7 @@ final class RelationalExplorerCellView: NSTableCellView {
         icon.image = nil
         icon.contentTintColor = Theme.accentNS
         lock.isHidden = true
+        shield.isHidden = true
         funnel.isHidden = true
         spinner.stopAnimation(nil)
         detail.stringValue = ""
@@ -195,12 +201,11 @@ final class RelationalExplorerCellView: NSTableCellView {
         dot.layer?.backgroundColor = Theme.connectionColorNS(connection?.color ?? .default).cgColor
         dot.layer?.borderColor = NSColor.separatorColor.cgColor
         lock.isHidden = connection?.isReadOnly != true
+        shield.isHidden = connection?.isProduction != true
         funnel.isHidden = !isFiltered
         if isBusy { spinner.startAnimation(nil) }
-        var badges: [RelationalExplorerBadge] = []
-        if connection?.isProduction == true { badges.append(RelationalExplorerBadge("Production", style: .critical)) }
-        setBadges(badges)
         toolTip = connection?.serverDescription
+        if connection?.isProduction == true { toolTip = (toolTip.map { $0 + "\n" } ?? "") + "Production: changes are confirmed before they’re made" }
         var spoken = name
         if connection?.isReadOnly == true { spoken += ", read-only" }
         if connection?.isProduction == true { spoken += ", production" }
@@ -220,8 +225,8 @@ final class RelationalExplorerCellView: NSTableCellView {
             icon.contentTintColor = Theme.objectIdNS
         }
         if node.isDimmed {
-            label.textColor = .tertiaryLabelColor
-            icon.contentTintColor = .tertiaryLabelColor
+            label.textColor = .secondaryLabelColor
+            icon.contentTintColor = .secondaryLabelColor
         }
         detail.stringValue = location ?? count ?? node.detail ?? ""
         if isLoading {
@@ -275,13 +280,16 @@ final class RelationalExplorerCellView: NSTableCellView {
     /// Whether the connection's funnel (a filter is on) shows.
     var showsFilterFunnel: Bool { !funnel.isHidden }
 
+    /// Whether the connection's shield (it's a production one) shows.
+    var showsProductionShield: Bool { !shield.isHidden }
+
     /// Keeps the whole name in a cell `width` wide: the badges and the detail show when they fit beside it, the badges
     /// first (they say what state something is in); what doesn't fit is left out (the tooltip, the inspector and
     /// VoiceOver still say it).
     func fitDetail(within width: CGFloat) {
         for view in badgeViews { view.isHidden = false }
         let available = width - 25 - 4
-        let name = label.intrinsicContentSize.width + (lock.isHidden ? 0 : 14) + (funnel.isHidden ? 0 : 14)
+        let name = label.intrinsicContentSize.width + (lock.isHidden ? 0 : 14) + (shield.isHidden ? 0 : 14) + (funnel.isHidden ? 0 : 14)
         let badges = badgeViews.reduce(0) { $0 + $1.fittingSize.width + line.spacing }
         let detailWidth = detail.stringValue.isEmpty || detail.isHidden ? 0 : detail.intrinsicContentSize.width + 6
         if name + badges + detailWidth <= available { return }
@@ -350,9 +358,9 @@ final class RelationalExplorerBadgeView: NSView {
         switch style {
         case .neutral: .secondaryLabelColor
         case .info: Theme.dynamicNS(light: 0x1557B0, dark: 0x8CBDFF)
-        case .warning: Theme.dynamicNS(light: 0xA05A00, dark: 0xF6C26B)
+        case .warning: Theme.warningNS
         case .critical: Theme.dangerNS
-        case .accent: Theme.accentNS
+        case .accent: Theme.accentTextNS
         }
     }
 }

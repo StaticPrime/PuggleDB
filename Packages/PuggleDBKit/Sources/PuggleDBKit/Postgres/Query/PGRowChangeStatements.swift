@@ -15,8 +15,10 @@ struct PGRowChangeStatements {
     /// Literals in place of parameters, for reading.
     let literals: Bool
 
-    private var columns: [String: PGColumnInfo] {
-        Dictionary(table.columns.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+    /// The table's columns by name, scalar by scalar: of two whose names differ only in how an accent is written, each
+    /// value is cast to its own column's type.
+    private var columns: [ScalarName: PGColumnInfo] {
+        Dictionary(table.columns.map { (ScalarName($0.name), $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     func statements() throws -> [(sql: String, parameters: [String?])] {
@@ -35,7 +37,7 @@ struct PGRowChangeStatements {
         for (key, edits) in changes.updates.sorted(by: { Self.keyOrder(identity)($0.key, $1.key) }) where !edits.isEmpty {
             var values = Values(literals: literals)
             let assignments = ordered(Array(edits.keys)).map { name in
-                PostgresSQL.quoteIdentifier(name) + " = " + values.add(edits[name] ?? nil, type: castName(name))
+                PostgresSQL.quoteIdentifier(name.text) + " = " + values.add(edits[name] ?? nil, type: castName(name))
             }
             let condition = try self.condition(for: key, identity: identity, values: &values)
             statements.append(("UPDATE \(relation) SET \(assignments.joined(separator: ", ")) WHERE \(condition) RETURNING *", values.parameters))
@@ -55,7 +57,7 @@ struct PGRowChangeStatements {
                         if column.identity == .always { overriding = true }
                     }
                 }
-                names.append(PostgresSQL.quoteIdentifier(name))
+                names.append(PostgresSQL.quoteIdentifier(name.text))
                 written.append(values.add(value, type: castName(name)))
             }
             if names.isEmpty {
@@ -72,37 +74,37 @@ struct PGRowChangeStatements {
     /// `key = $n::type AND …`.
     private func condition(for key: PGRowChanges.RowKey, identity: [String], values: inout Values) throws -> String {
         try identity.map { name in
-            guard let value = key.values[name] else {
+            guard let value = key.values[ScalarName(name)] else {
                 throw DatabaseError.invalidWrite(message: "A changed row has no “\(name)” value to find it by, so nothing was changed.")
             }
             guard let value else { return PostgresSQL.quoteIdentifier(name) + " IS NULL" }
-            return PostgresSQL.quoteIdentifier(name) + " = " + values.add(value, type: castName(name))
+            return PostgresSQL.quoteIdentifier(name) + " = " + values.add(value, type: castName(ScalarName(name)))
         }.joined(separator: " AND ")
     }
 
     /// Column names in the table's order, then any it doesn't have, by name.
-    private func ordered(_ names: [String]) -> [String] {
+    private func ordered(_ names: [ScalarName]) -> [ScalarName] {
         let columns = self.columns
         return names.sorted { left, right in
             switch (columns[left]?.position, columns[right]?.position) {
             case let (l?, r?): l < r
             case (_?, nil): true
             case (nil, _?): false
-            case (nil, nil): left < right
+            case (nil, nil): ScalarName.precedes(left.text, right.text)
             }
         }
     }
 
-    private func castName(_ column: String) -> String? {
+    private func castName(_ column: ScalarName) -> String? {
         columns[column].map { PGCastTypes.castName($0.type.name) }.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// Keys in a steady order: by their identity values.
     private static func keyOrder(_ identity: [String]) -> (PGRowChanges.RowKey, PGRowChanges.RowKey) -> Bool {
         { left, right in
-            let l = identity.map { (left.values[$0] ?? nil) ?? "\u{0}" }
-            let r = identity.map { (right.values[$0] ?? nil) ?? "\u{0}" }
-            return l.lexicographicallyPrecedes(r)
+            let l = identity.map { (left.values[ScalarName($0)] ?? nil) ?? "\u{0}" }
+            let r = identity.map { (right.values[ScalarName($0)] ?? nil) ?? "\u{0}" }
+            return l.lexicographicallyPrecedes(r, by: ScalarName.precedes)
         }
     }
 

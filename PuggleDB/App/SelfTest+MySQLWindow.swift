@@ -55,10 +55,18 @@ extension SelfTest {
         let isWaking = await waitFor(10) { window.mySQL.isWakingUp(wakingOpen) }
         check("mysql window: a paused serverless instance waking up shows in the explorer and the toolbar’s badge",
               isWaking && window.connectingMessage(for: wakingOpen) == "Waking up (20 s so far)…", window.connectingMessage(for: wakingOpen))
+        await checkMySQLToolbarRoomWithBadge(window: window, waking: wakingOpen)
         workspace.disconnect(waking.id)
         check("mysql window: disconnecting stops the wait, which is forgotten",
               await waitFor(10) { MySQLConnectActivity.shared.progress[waking.id] == nil } && workspace.connection(waking.id) == nil)
-        check("mysql window: a connection that isn’t connecting says Connecting… no more", window.connectingMessage(for: open) == "Connecting…")
+        // A step reported for a connection that isn't connecting (it failed) isn't shown: its row says just Connecting….
+        let attempt = UUID()
+        MySQLConnectActivity.begin(open.id, attempt: attempt)
+        MySQLConnectActivity.shared.report(.waitingForServer(elapsed: .seconds(20)), for: open.id, attempt: attempt)
+        let stale = window.connectingMessage(for: open)
+        MySQLConnectActivity.finish(open.id, attempt: attempt)
+        check("mysql window: a connection that isn’t connecting shows no step reported for it, only Connecting…",
+              stale == "Connecting…" && window.mySQL.connectProgress(of: open) == nil, stale)
 
         // MARK: The toolbar
         if let toolbar = nsWindow.toolbar {
@@ -96,7 +104,8 @@ extension SelfTest {
             check("mysql window: …and runs it", tool.runs == 1)
         }
         workspace.closeTabs { _ in true }
-        check("mysql window: closing the tabs shows the welcome again", workspace.tabs.isEmpty)
+        check("mysql window: closing the tabs leaves none, nor a selected one (the window shows its welcome then)",
+              workspace.tabs.isEmpty && workspace.selectedTabID == nil && workspace.selectedTab == nil)
 
         // MARK: Commands
         workspace.treeSelection = .connection(open.id)
@@ -107,7 +116,8 @@ extension SelfTest {
             #selector(MySQLWindowController.analyzeTables(_:)), #selector(MySQLWindowController.showSecurity(_:)),
         ]
         let enabledUnbuilt = unbuilt.filter { isEnabled($0, in: nsWindow) }.map { NSStringFromSelector($0) }
-        check("mysql window: the areas’ commands are disabled until their areas build them", enabledUnbuilt.isEmpty, enabledUnbuilt.joined(separator: ", "))
+        check("mysql window: the window’s own tools’ commands are disabled while the selected connection isn’t connected",
+              open.session == nil && enabledUnbuilt.isEmpty, enabledUnbuilt.joined(separator: ", "))
         let unused: [Selector] = [
             #selector(RelationalWindowController.runBatch(_:)), #selector(RelationalWindowController.toggleScriptCommands(_:)),
             #selector(RelationalWindowController.toggleActualPlan(_:)), #selector(RelationalWindowController.newSchema(_:)),
@@ -141,8 +151,15 @@ extension SelfTest {
         // MARK: Production connections
         app.connect([production], from: nsWindow, inNewWindow: false)
         workspace.treeSelection = .connection(production.id)
-        check("mysql window: a production, read-only connection says so in the window’s subtitle",
-              await waitFor { nsWindow.subtitle == "Production · Read-Only" } && workspace.connection(production.id)?.isProduction == true, nsWindow.subtitle)
+        check("mysql window: a read-only connection says so in the window’s subtitle, and a production one leaves “Production” to its tabs’ headers",
+              await waitFor { nsWindow.subtitle == "Read-Only" } && workspace.connection(production.id)?.isProduction == true, nsWindow.subtitle)
+        window.explorer.reload()
+        let productionRow = window.explorer.row(RelationalExplorerItem.connectionKey(production.id)).flatMap(window.explorer.cell)
+        check("mysql window: the explorer marks a production connection with a shield, not a second “Production”",
+              productionRow?.showsProductionShield == true && productionRow?.badgeTexts.isEmpty == true
+                  && productionRow?.toolTip?.hasSuffix("Production: changes are confirmed before they’re made") == true,
+              productionRow.map { "shield: \($0.showsProductionShield); badges: \($0.badgeTexts); tip: \($0.toolTip ?? "")" } ?? "no row")
+        await checkMySQLToolbarRoom(window: window, nsWindow: nsWindow)
         workspace.disconnect(production.id)
 
         // MARK: Each area's checks without a server
@@ -157,6 +174,7 @@ extension SelfTest {
         await checkMySQLAuroraOffline(app: app, controller: window)
         await checkMySQLExpiredOffline(app: app, controller: window)
         await checkMySQLWordsOffline(app: app, controller: window)
+        await checkMySQLNamesWrittenTwoWays(app: app, controller: window)
 
         // MARK: The menu bar, pasted strings and the editor
         checkMenusForFiveKinds()
@@ -184,10 +202,37 @@ extension SelfTest {
         mongoWindow.bringForward()
     }
 
-    /// Puts back the text the clipboard held before a check copied to it, so the checks leave it as they found it.
-    private static func restoreClipboard(_ text: String?) {
-        NSPasteboard.general.clearContents()
-        if let text { NSPasteboard.general.setString(text, forType: .string) }
+    /// The toolbar at 1,280 points, the sidebar 280 as it first is, with the inspector closed and open, while a production,
+    /// read-only connection is in front: Export, Processes and Status keep their places rather than going to the » menu.
+    private static func checkMySQLToolbarRoom(window: MySQLWindowController, nsWindow: NSWindow) async {
+        let inspector = window.workspace.inspector
+        await checkToolbarRoom("mysql", "Export, Processes and Status", controller: window, sidebarWidth: 280,
+                               tools: ["Export", "MySQLProcesses", "MySQLServerStatus"],
+                               inspector: ToolbarCheckInspector(isShown: { inspector.isShown }, show: { inspector.isShown = $0 }))
+    }
+
+    /// The toolbar at 1,280 points, the sidebar 280 as it first is, with the inspector closed and open, while the
+    /// connection in front is waking up, so the Aurora badge shows (“Waking Up”, the widest it is): the badge, Export,
+    /// Processes and Status keep their places rather than going to the » menu. The explorer's selection is put back.
+    private static func checkMySQLToolbarRoomWithBadge(window: MySQLWindowController, waking: RelationalOpenConnection) async {
+        let workspace = window.workspace, inspector = workspace.inspector
+        let selection = workspace.treeSelection
+        workspace.treeSelection = .connection(waking.id)
+        let shows = await waitFor(5) { workspace.frontConnection === waking && window.showsAuroraBadge }
+        check("mysql window: the toolbar’s badge shows while the connection in front wakes up", shows,
+              "in front: \(workspace.frontConnection?.name ?? "none"), waking: \(window.mySQL.isWakingUp(waking))")
+        if shows {
+            await checkToolbarRoom("mysql", "the Aurora badge (Waking Up), Export, Processes and Status", controller: window, sidebarWidth: 280,
+                                   tools: ["AuroraStatus", "Export", "MySQLProcesses", "MySQLServerStatus"],
+                                   inspector: ToolbarCheckInspector(isShown: { inspector.isShown }, show: { inspector.isShown = $0 }))
+        }
+        workspace.treeSelection = selection
+    }
+
+    /// A pasteboard of the checks' own, standing in for the clipboard: other apps (another self-test among them) don't
+    /// change it while a check reads it, and the clipboard is left as it was. Released when the check is done.
+    private static func privatePasteboard() -> NSPasteboard {
+        NSPasteboard(name: NSPasteboard.Name("PuggleDB self-test clipboard \(UUID().uuidString)"))
     }
 
     /// A saved Amazon Aurora MySQL connection for the checks: a password sign-in to the host as typed, in us-east-1.
@@ -394,16 +439,16 @@ extension SelfTest {
                             "REQUIRED Amazon RDS eu-west-1", "VERIFY_IDENTITY Amazon RDS eu-west-1"],
               auroraTLS.joined(separator: " | "))
         // The paste page fills in a MySQL string from the clipboard on either MySQL tile, since each takes the other's.
-        let heldClipboard = NSPasteboard.general.string(forType: .string)
+        let clipboard = privatePasteboard()
         func filled(from text: String) -> [String] {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
-            return [DatabaseKind.mySQL, .auroraMySQL, .redis].map { ConnectionManagerState.clipboardString(for: $0) ?? "nothing" }
+            clipboard.clearContents()
+            clipboard.setString(text, forType: .string)
+            return [DatabaseKind.mySQL, .auroraMySQL, .redis].map { ConnectionManagerState.clipboardString(for: $0, on: clipboard) ?? "nothing" }
         }
         let auroraLink = "mysql://admin@puggledb-test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com/pugshop"
         let mySQLLink = "mysql://pug@db.pugshop.example/pugshop", redisLink = "redis://cache.pugshop.example:6379/0"
         let fills = [filled(from: auroraLink), filled(from: mySQLLink), filled(from: redisLink)]
-        restoreClipboard(heldClipboard)
+        clipboard.releaseGlobally()
         check("mysql window: the paste page fills in a MySQL string from the clipboard on either MySQL tile, and another kind’s only on its own tile",
               fills == [[auroraLink, auroraLink, "nothing"], [mySQLLink, mySQLLink, "nothing"], ["nothing", "nothing", redisLink]],
               fills.map { $0.joined(separator: ", ") }.joined(separator: " | "))
@@ -427,13 +472,12 @@ extension SelfTest {
 
         // Copy URI and Copy Connection String: the saved Aurora connection's mysql:// link, never its password ("pug").
         if let saved = app.library.connections.first(where: { $0.kind == .auroraMySQL && $0.displayName == "Self-Test Aurora" }), let manager = ConnectionManager.shownState {
-            let held = NSPasteboard.general.string(forType: .string)
-            NSPasteboard.general.clearContents()
+            let clipboard = privatePasteboard()
             manager.selection = [saved.id]
-            manager.copyConnectionStrings()
+            manager.copyConnectionStrings(to: clipboard)
             manager.selection = []
-            let copied = NSPasteboard.general.string(forType: .string) ?? ""
-            restoreClipboard(held)
+            let copied = clipboard.string(forType: .string) ?? ""
+            clipboard.releaseGlobally()
             let read = try? MySQLConnectionString.parse(copied)
             check("mysql window: Copy Connection String writes an Aurora connection’s mysql:// link, never its password",
                   copied.hasPrefix("mysql://admin@puggledb-test.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com") && read?.password == nil
@@ -780,15 +824,14 @@ extension SelfTest {
         // Copy Connection String: the mysql:// link, never the password.
         ConnectionManager.show(app: app, over: window)
         _ = await waitFor { window.attachedSheet != nil }
-        let held = NSPasteboard.general.string(forType: .string)
+        let clipboard = privatePasteboard()
         if let manager = ConnectionManager.shownState {
-            NSPasteboard.general.clearContents()
             manager.selection = [saved.id]
-            manager.copyConnectionStrings()
+            manager.copyConnectionStrings(to: clipboard)
             manager.selection = []
         }
-        let copied = NSPasteboard.general.string(forType: .string) ?? ""
-        restoreClipboard(held)
+        let copied = clipboard.string(forType: .string) ?? ""
+        clipboard.releaseGlobally()
         check("mysql window: Copy Connection String writes a MySQL connection’s mysql:// link, never its password",
               copied == "mysql://admin@db.pugshop.example:3307?ssl-mode=VERIFY_CA", copied)
 
@@ -820,9 +863,12 @@ extension SelfTest {
         refused.test()
         _ = await waitFor(10) { !refused.isTesting && refused.testSteps.contains { $0.kind == .connecting && $0.outcome == .failed } }
         let connecting = refused.testSteps.first { $0.kind == .connecting }
+        // The MySQL client's own sentence for MariaDB's greeting, which the made-up server is refused with.
+        let sentence = MySQLServerSupport.refusal(greetingVersion: "5.5.5-11.4.2-MariaDB-log", kind: .mySQL) ?? "none"
         check("mysql window: Test Connection to MariaDB fails on Connecting with the sentence saying PuggleDB doesn’t support it, before signing in",
-              refused.showsTest && connecting?.outcome == .failed && connecting?.detail == MadeUpMySQLConnector.mariaDBMessage
-                  && refused.testFailure == MadeUpMySQLConnector.mariaDBMessage && refused.testResult == nil
+              sentence.contains("MariaDB 11.4.2") && sentence.contains("PuggleDB doesn’t support")
+                  && refused.showsTest && connecting?.outcome == .failed && connecting?.detail == sentence
+                  && refused.testFailure == sentence && refused.testResult == nil
                   && !refused.testSteps.contains { $0.kind == .authenticating },
               refused.testSteps.map { "\($0.kind.rawValue) \($0.outcome): \($0.detail)" }.joined(separator: " | ") + " · " + (refused.testFailure ?? "no failure"))
         refused.close()
@@ -855,15 +901,15 @@ extension SelfTest {
                   && app.library.connections.count == before, opened.joined(separator: " | "))
 
         // Paste URI: the clipboard's string to an Amazon RDS host opens Aurora's editor, with Aurora's TLS.
-        let heldBeforePaste = NSPasteboard.general.string(forType: .string)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("mysql://admin@puggledb-test.cluster-c0ffee123abc.us-west-2.rds.amazonaws.com/pugshop", forType: .string)
+        let uriClipboard = privatePasteboard()
+        uriClipboard.clearContents()
+        uriClipboard.setString("mysql://admin@puggledb-test.cluster-c0ffee123abc.us-west-2.rds.amazonaws.com/pugshop", forType: .string)
         ConnectionManager.show(app: app, over: window)
         _ = await waitFor { window.attachedSheet != nil }
-        ConnectionManager.shownState?.importFromClipboard()
+        ConnectionManager.shownState?.importFromClipboard(uriClipboard)
         var fromClipboard: MySQLConnectionEditorState?
         if case .mySQLEditor(let editor)? = ConnectionManager.shownState?.page { fromClipboard = editor }
-        restoreClipboard(heldBeforePaste)
+        uriClipboard.releaseGlobally()
         check("mysql window: Paste URI with a string to an Amazon RDS host opens Aurora’s editor, verifying the identity against Amazon RDS’s authorities",
               fromClipboard?.draft.profile.kind == .auroraMySQL && fromClipboard?.draft.profile.tlsMode == .verifyIdentity
                   && fromClipboard?.draft.profile.certificateAuthorities == .amazonRDS && fromClipboard?.draft.profile.aws?.region == "us-west-2",

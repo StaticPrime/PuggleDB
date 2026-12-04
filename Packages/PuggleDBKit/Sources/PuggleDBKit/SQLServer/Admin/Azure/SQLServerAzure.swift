@@ -309,7 +309,10 @@ enum SQLServerAzureStatements {
         var notes = databaseLevel ? [] : ["Server rules apply to every database on the logical server; a rule of the same name is replaced."]
         if start == "0.0.0.0" && end == "0.0.0.0" { notes.append("0.0.0.0 to 0.0.0.0 lets Azure’s own services connect, those of other customers included.") }
         return SQLServerAdminChange(
-            batches: ["EXEC sys.\(procedure) @name = \(Admin.literal(name)), @start_ip_address = \(Admin.literal(start)), @end_ip_address = \(Admin.literal(end))"],
+            // A procedure’s argument takes no expression, so a name one literal can’t hold goes in a variable.
+            batches: [TSQLVariables.declaring {
+                "EXEC sys.\(procedure) @name = \($0.text(name)), @start_ip_address = \($0.text(start)), @end_ip_address = \($0.text(end))"
+            }],
             database: databaseLevel ? database : "master", notes: notes)
     }
 
@@ -317,7 +320,8 @@ enum SQLServerAzureStatements {
         let procedure = databaseLevel ? "sp_delete_database_firewall_rule" : "sp_delete_firewall_rule"
         var notes: [String] = []
         if !databaseLevel { notes.append("If this is the rule that lets PuggleDB in, the connection works until it closes and can’t connect again.") }
-        return SQLServerAdminChange(batches: ["EXEC sys.\(procedure) @name = \(Admin.literal(name))"], database: databaseLevel ? database : "master", notes: notes)
+        return SQLServerAdminChange(batches: [TSQLVariables.declaring { "EXEC sys.\(procedure) @name = \($0.text(name))" }], database: databaseLevel ? database : "master",
+                                    notes: notes)
     }
 
     static func resourceHistoryQuery(database: String, hours: Int) -> String {

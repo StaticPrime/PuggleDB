@@ -39,12 +39,43 @@ public struct MySQLTableDraft: Hashable, Sendable {
         [table.name] + columns.map(\.name) + indexes.map(\.name) + constraints.map(\.name)
     }
 
+    /// The comments the statement gives: the table’s, its columns’ and indexes’, and its partitions’ (as written, quotes
+    /// and all).
+    var comments: [String?] {
+        [options.comment] + columns.map(\.comment) + indexes.map(\.comment) + Self.commentLiterals(in: partitioning)
+    }
+
+    /// The string literals that follow `COMMENT` (or `COMMENT =`) in a clause, outside its other literals and names.
+    static func commentLiterals(in clause: String) -> [String] {
+        var literals: [String] = []
+        let scalars = clause.unicodeScalars
+        var index = scalars.startIndex
+        var before = String.UnicodeScalarView()
+        while index < scalars.endIndex {
+            let scalar = scalars[index]
+            guard scalar == "'" || scalar == "\"" || scalar == "`" else {
+                before.append(scalar)
+                index = scalars.index(after: index)
+                continue
+            }
+            let end = MySQLCreateStatement.skipQuoted(clause, from: index)
+            var lead = String(before).trimmingCharacters(in: .whitespacesAndNewlines)
+            if lead.hasSuffix("=") { lead = String(lead.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) }
+            let isWord = lead.uppercased().hasSuffix("COMMENT") && !(lead.dropLast(7).last.map { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "$" } ?? false)
+            if scalar != "`", isWord { literals.append(String(scalars[index..<end])) }
+            before = String.UnicodeScalarView()
+            index = end
+        }
+        return literals
+    }
+
     /// Why MySQL can’t make the table as drafted, in a sentence; nil when it can.
     public var problem: String? {
         if table.name.trimmingCharacters(in: .whitespaces).isEmpty { return "Enter the table’s name." }
         if table.name.count > 64 { return "MySQL names are at most 64 characters long." }
         if columns.isEmpty { return "Add a column." }
         if let problem = names.lazy.compactMap(MySQLQuoting.nameProblem).first { return problem }
+        if let problem = comments.lazy.compactMap({ $0.flatMap(MySQLQuoting.commentProblem) }).first { return problem }
         let names = columns.map { $0.name.trimmingCharacters(in: .whitespaces).lowercased() }
         if names.contains(where: \.isEmpty) { return "Enter each column’s name." }
         if columns.contains(where: { $0.type.trimmingCharacters(in: .whitespaces).isEmpty }) { return "Enter each column’s type." }

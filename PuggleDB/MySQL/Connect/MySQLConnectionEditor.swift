@@ -66,6 +66,8 @@ final class MySQLConnectionEditorState {
     @ObservationIgnored let environment: [String: String]
     @ObservationIgnored private var testTask: Task<Void, Never>?
     @ObservationIgnored private var secretsTask: Task<Void, Never>?
+    /// Choose Cluster… waiting for the saved secrets.
+    @ObservationIgnored private var chooserTask: Task<Void, Never>?
     @ObservationIgnored private var isClosed = false
     /// Counts tests, so that a test that was stopped doesn't change what a newer one shows.
     @ObservationIgnored private var testGeneration = 0
@@ -349,8 +351,17 @@ final class MySQLConnectionEditorState {
 
     // MARK: Choose Cluster…
 
-    /// Choose Cluster…: the region's clusters, listed with the AWS keys the settings give.
+    /// Choose Cluster…: the region's clusters, listed with the AWS keys the settings give. The saved secret access key
+    /// may still be on its way from a keychain that asks first: the sheet waits for it.
     func chooseCluster() {
+        guard !isReadingSecrets else {
+            chooserTask?.cancel()
+            chooserTask = Task {
+                await secretsTask?.value
+                if !Task.isCancelled, !isClosed { chooseCluster() }
+            }
+            return
+        }
         let profile = draft.makeProfile()
         let aws = profile.aws ?? MySQLAWSSettings()
         let credentials = Result<AWSCredentials, any Error> { try aws.resolveCredentials(secrets: draft.secrets, environment: environment) }
@@ -442,9 +453,11 @@ final class MySQLConnectionEditorState {
                                               isSaved: keepsPassword(of: saved), expiredPassword: draft.password) { newPassword in
             try await changer.changeExpiredPassword(of: saved, secrets: secrets, to: newPassword)
         }
+        model.otherConnections = MySQLExpiredPassword.sameAccountConnections(as: model.profile, except: saved.id, in: app.library)
         Task {
             guard let newPassword = await MySQLExpiredPassword.ask(model, app: app, over: { DatabaseWindowController.frontmost?.presentingWindow }) else { return }
             await passwordChanged(to: newPassword, for: saved)
+            await MySQLExpiredPassword.passwordTaken(newPassword, asked: model, app: app, over: { DatabaseWindowController.frontmost?.presentingWindow })
         }
     }
 
@@ -602,10 +615,11 @@ struct MySQLConnectionEditorView: View {
                 .padding(.bottom, 12)
             }
             // A long tab scrolls rather than making the sheet taller than its window, or than a small display.
-            .frame(minHeight: 330, maxHeight: 460)
+            .editorTabsHeight()
             if let problem = editor.secretsProblem {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: "key.slash").foregroundStyle(Theme.warning)
+                        .accessibilityHidden(true)
                     Text(problem).font(.db(12)).foregroundStyle(Theme.textPrimary).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("Try Again") { editor.readSecrets() }
@@ -662,7 +676,7 @@ extension AuroraClusterChooserModel: Identifiable {
 /// Test Connection's sheet: its steps (for Aurora the AWS ones too: finding the keys, reading the secret, making the IAM
 /// token; and how long a paused serverless instance takes to wake up), then the server's version and TLS, and when the
 /// connection names no database, the databases found, to choose the one it opens.
-private struct MySQLTestConnectionView: View {
+struct MySQLTestConnectionView: View {
     @Bindable var editor: MySQLConnectionEditorState
 
     var body: some View {
@@ -690,7 +704,7 @@ private struct MySQLNewPasswordOffer: View {
         HStack(spacing: 8) {
             Label("The account’s password has expired", systemImage: "key.fill")
                 .font(.db(12.5, .semibold))
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(Theme.accentText)
             Spacer()
             Button("Change Password…") { editor.askForNewPassword() }
                 .help("Choose a new password for the account, and sign in with it")
@@ -720,7 +734,8 @@ private struct MySQLDatabaseChosen: View {
 private struct MySQLDatabaseOffer: View {
     @Bindable var editor: MySQLConnectionEditorState
     let databases: [String]
-    @State private var chosen = ""
+    /// By the name's scalars: of two names that differ only in how an accent is written, each is a choice.
+    @State private var chosen = ScalarName("")
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -729,12 +744,12 @@ private struct MySQLDatabaseOffer: View {
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                Picker("Database", selection: Binding(get: { chosen.isEmpty ? (databases.first ?? "") : chosen }, set: { chosen = $0 })) {
-                    ForEach(databases, id: \.self) { name in Text(name).tag(name) }
+                Picker("Database", selection: Binding(get: { chosen.text.isEmpty ? (databases.first ?? "").scalarName : chosen }, set: { chosen = $0 })) {
+                    ForEach(databases, id: \.scalarName) { name in Text(name).tag(name.scalarName) }
                 }
                 .labelsHidden()
                 .fixedSize()
-                Button("Open This Database") { editor.open(database: chosen.isEmpty ? (databases.first ?? "") : chosen) }
+                Button("Open This Database") { editor.open(database: chosen.text.isEmpty ? (databases.first ?? "") : chosen.text) }
                 .help("Make the chosen database the one the connection opens")
                 Spacer()
             }

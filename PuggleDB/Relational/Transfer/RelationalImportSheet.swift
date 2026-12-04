@@ -83,6 +83,20 @@ final class RelationalImportState {
         var fields: FileFields
     }
 
+    /// Whether two of a new table's column names are one column's, as the server compares column names: MySQL in any case
+    /// but scalar by scalar (two names that differ only in how an accent is written are two columns), the others in any
+    /// case as Swift compares text.
+    static func repeatsColumnName(_ names: [String], kind: DatabaseKind) -> Bool {
+        let names = names.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+        if kind == .mySQL || kind == .auroraMySQL { return Set(names.map(ScalarName.init)).count != names.count }
+        return Set(names).count != names.count
+    }
+
+    /// Whether two of a file's columns go into one column of the table: its columns as listed, told apart scalar by scalar.
+    static func repeatsMapping(_ mapped: [String]) -> Bool {
+        Set(mapped.map(ScalarName.init)).count != mapped.count
+    }
+
     let connection: RelationalOpenConnection
     let session: any RelationalSession
     let app: AppModel
@@ -100,7 +114,14 @@ final class RelationalImportState {
     var delimiter = ""
     var hasHeader = true
     var nullText = ""
-    var database: String
+    /// The database the rows go into.
+    var database: String {
+        get { chosenDatabase.text }
+        set { chosenDatabase = ScalarName(newValue) }
+    }
+    /// `database` by its name's scalars: of two names that differ only in how an accent is written (MySQL keeps both),
+    /// choosing the other from the field's menu is a change, which lists its tables.
+    var chosenDatabase: ScalarName
     var schema: String
     var table: String
     var method: RelationalImportMethod
@@ -144,7 +165,7 @@ final class RelationalImportState {
         self.app = app
         self.closer = closer
         choices = RelationalTransferChoices.choices(for: connection.kind)
-        self.database = database ?? connection.initialDatabase
+        chosenDatabase = ScalarName(database ?? connection.initialDatabase)
         self.schema = schema ?? choices.defaultSchema
         self.table = table ?? ""
         givenTable = table
@@ -168,10 +189,22 @@ final class RelationalImportState {
 
     var databaseNames: [String] { RelationalTransferDatabases.names(on: connection, keeping: database) }
 
-    /// Whether the import makes its table: the schema has none of that name.
+    /// Whether the import makes its table: the schema has none of that name (`listed`).
     var isNewTable: Bool {
-        let name = table.trimmingCharacters(in: .whitespaces)
-        return !tableNames.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+        Self.listed(table.trimmingCharacters(in: .whitespaces), in: tableNames) == nil
+    }
+
+    /// The name among `names` (tables, or a table's columns) a typed one stands for, as the server lists it: the one written
+    /// exactly so, scalar by scalar, as MySQL keeps two names that differ only in how an accent is written apart; else the
+    /// only one that differs by case (a server that folds case); else the only one that differs by case or in how an accent
+    /// is written (a file's name or header written the other way). Nil when none is, or more than one.
+    static func listed(_ name: String, in names: [String]) -> String? {
+        if let exact = names.first(where: { ScalarName.same($0, name) }) { return exact }
+        let lowered = name.lowercased()
+        let byCase = names.filter { ScalarName.same($0.lowercased(), lowered) }
+        if !byCase.isEmpty { return byCase.count == 1 ? byCase[0] : nil }
+        let alike = names.filter { $0.caseInsensitiveCompare(name) == .orderedSame }
+        return alike.count == 1 ? alike[0] : nil
     }
 
     var format: RelationalImportFormat {
@@ -182,9 +215,11 @@ final class RelationalImportState {
         }
     }
 
+    /// The table, named as the server lists it when it's there (`listed`).
     var target: RelationalObjectRef {
-        RelationalObjectRef(database: database.trimmingCharacters(in: .whitespaces), schema: usesSchemas ? schema.trimmingCharacters(in: .whitespaces) : "",
-                            name: table.trimmingCharacters(in: .whitespaces))
+        let name = table.trimmingCharacters(in: .whitespaces)
+        return RelationalObjectRef(database: database.trimmingCharacters(in: .whitespaces), schema: usesSchemas ? schema.trimmingCharacters(in: .whitespaces) : "",
+                                   name: Self.listed(name, in: tableNames) ?? name)
     }
 
     /// The table's columns rows can be written to: not computed, row version or generated-always ones.
@@ -203,12 +238,11 @@ final class RelationalImportState {
             if included.isEmpty { return "Choose at least one column for the new table." }
             if included.contains(where: { $0.newName.trimmingCharacters(in: .whitespaces).isEmpty }) { return "Every column of the new table needs a name." }
             if included.contains(where: { $0.type.trimmingCharacters(in: .whitespaces).isEmpty }) { return "Every column of the new table needs a type." }
-            let names = included.map { $0.newName.trimmingCharacters(in: .whitespaces).lowercased() }
-            if Set(names).count != names.count { return "Two columns of the new table have the same name." }
+            if Self.repeatsColumnName(included.map(\.newName), kind: connection.kind) { return "Two columns of the new table have the same name." }
         } else {
             let mapped = columns.compactMap(\.mapping)
             if mapped.isEmpty { return "Choose the table’s column for at least one of the file’s columns." }
-            if Set(mapped).count != mapped.count { return "Two of the file’s columns go into the same column of the table." }
+            if Self.repeatsMapping(mapped) { return "Two of the file’s columns go into the same column of the table." }
         }
         return nil
     }
@@ -437,9 +471,7 @@ final class RelationalImportState {
         } else {
             columnsTask = Task {
                 guard !isNewTable else { return }
-                var ref = target
-                if let listed = tableNames.first(where: { $0.caseInsensitiveCompare(ref.name) == .orderedSame }) { ref.name = listed }
-                tableColumns = (try? await dialect.catalog.columns(of: ref, session: session)) ?? []
+                tableColumns = (try? await dialect.catalog.columns(of: target, session: session)) ?? []
             }
         }
     }
@@ -455,21 +487,28 @@ final class RelationalImportState {
         files.map { ($0.id, $0.id == selectedFileID ? currentFields : $0.fields) }
     }
 
-    /// A file's table, named as the server lists it when it's there (names don't differ by case).
+    /// A file's table, named as the server lists it when it's there (`listed`).
     private func target(of fields: FileFields) -> RelationalObjectRef {
-        var name = fields.table.trimmingCharacters(in: .whitespaces)
-        if let listed = tableNames.first(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) { name = listed }
+        let name = fields.table.trimmingCharacters(in: .whitespaces)
         return RelationalObjectRef(database: database.trimmingCharacters(in: .whitespaces), schema: usesSchemas ? schema.trimmingCharacters(in: .whitespaces) : "",
-                                   name: name)
+                                   name: Self.listed(name, in: tableNames) ?? name)
     }
 
     private func isNewTable(_ fields: FileFields) -> Bool {
-        let name = fields.table.trimmingCharacters(in: .whitespaces)
-        return !tableNames.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+        Self.listed(fields.table.trimmingCharacters(in: .whitespaces), in: tableNames) == nil
     }
 
+    /// Whether two files' tables are one: tables that are there by their names as the server lists them, scalar by scalar;
+    /// new ones as the server takes two names, the import's own rule (`RelationalDatabaseNames.areSame`): MySQL's in any
+    /// case only where `lower_case_table_names` folds it, and never two ways of writing an accent as one; SQL Server's by
+    /// its collation.
     private func sameTable(_ lhs: RelationalObjectRef, _ rhs: RelationalObjectRef) -> Bool {
-        lhs.database == rhs.database && lhs.schema.caseInsensitiveCompare(rhs.schema) == .orderedSame && lhs.name.caseInsensitiveCompare(rhs.name) == .orderedSame
+        guard ScalarName.same(lhs.database, rhs.database) else { return false }
+        if tableNames.containsByScalars(lhs.name) || tableNames.containsByScalars(rhs.name) {
+            return ScalarName.same(lhs.schema, rhs.schema) && ScalarName.same(lhs.name, rhs.name)
+        }
+        func same(_ one: String, _ other: String) -> Bool { RelationalDatabaseNames.areSame(one, other, kind: session.kind, dialect: dialect) }
+        return same(lhs.schema, rhs.schema) && same(lhs.name, rhs.name)
     }
 
     /// The first file before `id` going into the same new table: it makes the table, and `id`'s file adds to it.
@@ -496,12 +535,11 @@ final class RelationalImportState {
             if included.isEmpty { return "Choose at least one column for the new table." }
             if included.contains(where: { $0.newName.trimmingCharacters(in: .whitespaces).isEmpty }) { return "Every column of the new table needs a name." }
             if included.contains(where: { $0.type.trimmingCharacters(in: .whitespaces).isEmpty }) { return "Every column of the new table needs a type." }
-            let names = included.map { $0.newName.trimmingCharacters(in: .whitespaces).lowercased() }
-            if Set(names).count != names.count { return "Two columns of the new table have the same name." }
+            if Self.repeatsColumnName(included.map(\.newName), kind: connection.kind) { return "Two columns of the new table have the same name." }
         } else {
             let mapped = fields.columns.compactMap(\.mapping)
             if mapped.isEmpty { return "Choose the table’s column for at least one of the file’s columns." }
-            if Set(mapped).count != mapped.count { return "Two of the file’s columns go into the same column of the table." }
+            if Self.repeatsMapping(mapped) { return "Two of the file’s columns go into the same column of the table." }
         }
         return nil
     }
@@ -530,12 +568,12 @@ final class RelationalImportState {
         var targets: [RelationalObjectRef] = []
         let together = emptiedTogether
         return allFields.map { _, fields in
-            // Files whose tables differ only by case share their target, as the server sees one table.
+            // Files going into one table share its target: new tables are one when the server takes their names for one.
             var target = target(of: fields)
             if let same = targets.first(where: { sameTable($0, target) }) { target = same } else { targets.append(target) }
             return ParallelImport.Item(name: fields.fileName, bytes: fields.fileSize ?? 0, target: target.database + "." + target.displayName,
                                        preparesTarget: isNewTable(fields) || truncatesFirst,
-                                       after: Set((precedents[target] ?? []).map { $0.database + "." + $0.displayName }),
+                                       after: Set((precedents[target] ?? []).map { ScalarName($0.database + "." + $0.displayName) }),
                                        preparedBy: together[target]?.last.map { $0.database + "." + $0.displayName })
         }
     }
@@ -666,9 +704,8 @@ final class RelationalImportState {
             rowsStayBecause = nil
             return
         }
-        // The table as the server names it, whatever case it was typed in.
-        var ref = target
-        if let listed = tableNames.first(where: { $0.caseInsensitiveCompare(ref.name) == .orderedSame }) { ref.name = listed }
+        // The table as the server names it, whatever case it was typed in (`target`).
+        let ref = target
         tableColumns = (try? await dialect.catalog.columns(of: ref, session: session)) ?? []
         matchColumns()
         rowsStayBecause = await RelationalImportJob.rowsStayBecause(in: ref, session: session)
@@ -697,17 +734,15 @@ final class RelationalImportState {
         }
     }
 
-    /// Matches the file's columns to the table's: by name (exactly, or in any case when only one matches), else by
-    /// position when no name matches at all (leaving out identity columns, which the server numbers).
+    /// Matches the file's columns to the table's: by name (exactly, or in any case or way of writing an accent when only
+    /// one matches so: `listed`), else by position when no name matches at all (leaving out identity columns, which the
+    /// server numbers).
     func matchColumns() {
         let writable = writableColumns
         guard !writable.isEmpty else { return }
         let names = writable.map(\.name)
-        var matched = columns.map { column -> String? in
-            if names.contains(column.name) { return column.name }
-            let loose = names.filter { $0.caseInsensitiveCompare(column.name) == .orderedSame }
-            return loose.count == 1 ? loose[0] : nil
-        }
+        // Each the table's own name (`listed`), so rows go into the column as the server spells it.
+        var matched = columns.map { Self.listed($0.name, in: names) }
         if matched.allSatisfy({ $0 == nil }) {
             let positional = writable.filter { $0.identity == .none }.map(\.name)
             matched = columns.indices.map { positional.indices.contains($0) ? positional[$0] : nil }
@@ -927,7 +962,7 @@ private struct RelationalImportView: View {
             FieldRow("Database", width: 70) {
                 ComboField(text: $state.database, choices: state.databaseNames, placeholder: "Database")
                     .onSubmit { state.loadTargets() }
-                    .onChange(of: state.database) { _, _ in state.loadTargets(after: .milliseconds(300)) }
+                    .onChange(of: state.chosenDatabase) { _, _ in state.loadTargets(after: .milliseconds(300)) }
             }
             if state.usesSchemas {
                 FieldRow("Schema", width: 70) {

@@ -159,7 +159,8 @@ struct AmazonRDSCertificatesTests {
         #expect(!names.contains { $0.contains("Beta") || $0.contains("Preview") })
         let regions = Set(names.compactMap { $0.split(separator: " ").dropFirst(2).first.map(String.init) })
         #expect(regions.count == 36)
-        #expect(regions == Set(AWSRegion.commercial.map(\.code)), "Every region with roots can be chosen, and every region that can be chosen has roots.")
+        #expect(regions.isSuperset(of: AWSRegion.commercial.map(\.code)), "Every region that can be chosen has roots.")
+        #expect(regions.subtracting(AWSRegion.commercial.map(\.code)) == ["me-west-1", "sa-west-1"], "The bundle’s two codes that AWS doesn’t list as regions are the only ones the menu leaves out.")
         for region in AWSRegion.commercial {
             for kind in ["RSA2048", "RSA4096", "ECC384"] {
                 #expect(names.contains("Amazon RDS \(region.code) Root CA \(kind) G1"), "\(region.code) \(kind)")

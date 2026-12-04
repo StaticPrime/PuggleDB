@@ -24,6 +24,16 @@ protocol RelationalTransferDialect: Sendable {
     /// object’s own identities), so a copy can refuse to write a table onto itself reached through another connection;
     /// nil when the kind can’t tell. A row with a NULL in it means the object isn’t there.
     func transferIdentitySQL(for object: RelationalObjectRef) -> String?
+
+    /// Whether a failure says a statement waited longer than the server allows for another session’s lock (MySQL’s lock
+    /// wait timeout, SQL Server’s `SET LOCK_TIMEOUT`), rather than refusing its rows: an import stops there, as its rows
+    /// sent again in parts would only wait as long again.
+    func transferIsLockWait(_ error: any Error) -> Bool
+}
+
+extension RelationalTransferDialect {
+    /// No failure is a lock wait unless the kind says so.
+    func transferIsLockWait(_ error: any Error) -> Bool { false }
 }
 
 /// The transfers’ view of a dialect: its own `RelationalTransferDialect` answers, else the plain defaults.
@@ -50,6 +60,10 @@ struct RelationalTransferKind: Sendable {
 
     func identitySQL(for object: RelationalObjectRef) -> String? {
         extra?.transferIdentitySQL(for: object)
+    }
+
+    func isLockWait(_ error: any Error) -> Bool {
+        extra?.transferIsLockWait(error) ?? false
     }
 
     /// The session’s or the dialect’s bulk loader, when the dialect says the kind has one (`.bulkLoad`).
@@ -174,9 +188,9 @@ enum RelationalTransferNames {
     /// A constraint’s or index’s name for a copy of its table under another name: the table’s name in it, as a word of
     /// its own, becomes the copy’s (`PK_orders` → `PK_orders_copy`, `orders_pkey` → `orders_copy_pkey`), and a name
     /// without it gets the copy’s name after it, so it doesn’t clash with the original’s in the same schema. Cut to
-    /// `maxLength` characters.
+    /// `maxLength` characters. A name that differs only in how an accent is written is another name, scalar by scalar.
     static func renamed(_ name: String, from oldTable: String, to newTable: String, maxLength: Int) -> String {
-        guard oldTable != newTable, !name.isEmpty, !oldTable.isEmpty else { return name }
+        guard !ScalarName.same(oldTable, newTable), !name.isEmpty, !oldTable.isEmpty else { return name }
         let result: String
         if let range = wordRange(of: oldTable, in: name) {
             result = name.replacingCharacters(in: range, with: newTable)

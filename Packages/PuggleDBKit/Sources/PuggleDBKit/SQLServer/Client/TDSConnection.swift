@@ -196,15 +196,19 @@ final class TDSClientConnection: SQLServerConnection {
         state.withLock { $0.failure == nil && !$0.isClosed && $0.transactionStatus == .idle && $0.running == nil } && !turns.isLocked
     }
 
-    /// The connection moved to another database (`USE`), so a pool resets it before lending it again.
-    var needsReset: Bool { state.withLock { $0.currentDatabase != database } }
+    /// The connection moved to another database (`USE`), so a pool resets it before lending it again. Both names are
+    /// the server’s, compared scalar by scalar: under a binary collation a database whose name differs only in how an
+    /// accent is written is another one.
+    var needsReset: Bool { state.withLock { !ScalarName.same($0.currentDatabase, database) } }
 
     /// Applies a change the server reported, returning what a run streams for it.
     func apply(_ change: TDSEnvironmentChange) -> [RelationalEvent] {
         state.withLock { state in
             switch change {
             case .database(let name):
-                guard name != state.currentDatabase else { return [] }
+                // Scalar by scalar, as `needsReset` compares: a move to a database whose name differs only in how an
+                // accent is written is a move.
+                guard !ScalarName.same(name, state.currentDatabase) else { return [] }
                 state.currentDatabase = name
                 return [.databaseChanged(name)]
             case .collation(let collation):

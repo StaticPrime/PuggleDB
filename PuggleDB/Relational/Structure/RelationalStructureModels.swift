@@ -72,7 +72,7 @@ final class RelationalStructureModel: RelationalDatabaseTabModel {
 
     /// What a structure tab shows, so opening the same object's structure again brings it forward.
     static func identity(for object: RelationalObjectRef) -> String {
-        "structure:\(object.database).\(object.schema).\(object.name)"
+        RelationalTabIdentity.make("structure", object.database, object.schema, object.name)
     }
 
     var database: String { object.database }
@@ -427,7 +427,7 @@ final class RelationalDiagramModel: RelationalDatabaseTabModel {
 
     /// What a diagram tab shows, so asking for the same diagram again brings it forward.
     static func identity(database: String, schema: String?) -> String {
-        "diagram:\(database).\(schema ?? "*")"
+        RelationalTabIdentity.make("diagram", database, schema)
     }
 
     var tabArea: RelationalTabArea { .structure }

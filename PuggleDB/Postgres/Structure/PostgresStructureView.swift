@@ -60,10 +60,10 @@ struct PostgresStructureView: View {
         case .columns where model.isTable:
             BarButton(title: "Add Column", symbol: "plus", help: "Add a column", isDisabled: cannotChange) { model.addColumn() }
             BarButton(symbol: "pencil", help: "Edit the selected column", isDisabled: cannotChange || model.selectedColumn == nil) {
-                if let name = model.selectedColumn { model.editColumn(name) }
+                if let name = model.selectedColumn { model.editColumn(name.text) }
             }
             BarButton(symbol: "trash", help: "Drop the selected column", isDisabled: cannotChange || model.selectedColumn == nil) {
-                if let name = model.selectedColumn { model.dropColumn(name) }
+                if let name = model.selectedColumn { model.dropColumn(name.text) }
             }
         case .constraints where model.isTable:
             Menu {
@@ -78,19 +78,19 @@ struct PostgresStructureView: View {
             .disabled(cannotChange)
             .help("Add a foreign key, a check or a unique constraint")
             BarButton(symbol: "trash", help: "Drop the selected constraint", isDisabled: cannotChange || model.selectedConstraint == nil) {
-                if let name = model.selectedConstraint { model.dropConstraint(name) }
+                if let name = model.selectedConstraint { model.dropConstraint(name.text) }
             }
         case .indexes:
             BarButton(title: "Add Index", symbol: "plus", help: "Add an index", isDisabled: cannotChange) { model.addIndex() }
             BarButton(symbol: "trash", help: "Drop the selected index", isDisabled: cannotChange || selectedIndex?.constraint != nil || selectedIndex == nil) {
-                if let name = model.selectedIndex { model.dropIndex(name) }
+                if let name = model.selectedIndex { model.dropIndex(name.text) }
             }
         case .triggers:
             BarButton(symbol: "chevron.left.forwardslash.chevron.right", help: "Show the selected trigger’s SQL", isDisabled: model.selectedTrigger == nil) {
-                if let name = model.selectedTrigger { model.showDDL(.trigger(model.relation, name: name), named: name) }
+                if let name = model.selectedTrigger?.text { model.showDDL(.trigger(model.relation, name: name), named: name) }
             }
             BarButton(symbol: "trash", help: "Drop the selected trigger", isDisabled: cannotChange || model.selectedTrigger == nil) {
-                if let name = model.selectedTrigger { model.dropTrigger(name) }
+                if let name = model.selectedTrigger { model.dropTrigger(name.text) }
             }
         case .references:
             BarButton(title: "Open Structure", symbol: "list.bullet.rectangle", help: "Open the structure of the table the selected foreign key is in",
@@ -102,10 +102,10 @@ struct PostgresStructureView: View {
         }
     }
 
-    private var selectedIndex: PGIndex? { model.details?.indexes.first { $0.name == model.selectedIndex } }
+    private var selectedIndex: PGIndex? { model.details?.indexes.first { $0.id == model.selectedIndex } }
 
     private var selectedReference: PGConstraintReference? {
-        model.details?.referencedBy.first { Self.key($0) == model.selectedReference }
+        model.details?.referencedBy.first { ReferenceRow(reference: $0).id == model.selectedReference }
     }
 
     // MARK: Content
@@ -167,8 +167,8 @@ struct PostgresStructureView: View {
             .width(min: 100, ideal: 180)
         }
         .font(.db(12))
-        .contextMenu(forSelectionType: String.self) { names in
-            if let name = names.first {
+        .contextMenu(forSelectionType: ScalarName.self) { names in
+            if let name = names.first?.text {
                 Button("Edit Column…") { model.editColumn(name) }.disabled(!model.canChange || !model.isTable)
                 Button("Add Index on It…") { model.addIndex(on: name) }.disabled(!model.canChange)
                 if model.isTable {
@@ -182,7 +182,7 @@ struct PostgresStructureView: View {
                 Button("Add Column…") { model.addColumn() }.disabled(!model.canChange)
             }
         } primaryAction: { names in
-            if let name = names.first, model.canChange, model.isTable { model.editColumn(name) }
+            if let name = names.first?.text, model.canChange, model.isTable { model.editColumn(name) }
         }
     }
 
@@ -218,8 +218,9 @@ struct PostgresStructureView: View {
                 .width(min: 60, ideal: 100)
             }
             .font(.db(12))
-            .contextMenu(forSelectionType: String.self) { names in
-                if let name = names.first, let constraint = model.constraints.first(where: { $0.name == name }) {
+            .contextMenu(forSelectionType: ScalarName.self) { names in
+                if let id = names.first, let constraint = model.constraints.first(where: { $0.id == id }) {
+                    let name = constraint.name
                     Button("Show DDL") { model.showDDL(.constraint(model.relation, name: name), named: name) }
                     Button("Copy Definition") { model.copy(constraint.definition) }
                     Button("Copy Name") { model.copy(name) }
@@ -227,7 +228,7 @@ struct PostgresStructureView: View {
                     Button("Drop Constraint…") { model.dropConstraint(name) }.disabled(!model.canChange || !model.isTable)
                 }
             } primaryAction: { names in
-                if let name = names.first { model.showDDL(.constraint(model.relation, name: name), named: name) }
+                if let name = names.first?.text { model.showDDL(.constraint(model.relation, name: name), named: name) }
             }
         }
     }
@@ -282,8 +283,9 @@ struct PostgresStructureView: View {
                 .width(min: 80, ideal: 160)
             }
             .font(.db(12))
-            .contextMenu(forSelectionType: String.self) { names in
-                if let name = names.first, let index = details.indexes.first(where: { $0.name == name }) {
+            .contextMenu(forSelectionType: ScalarName.self) { names in
+                if let id = names.first, let index = details.indexes.first(where: { $0.id == id }) {
+                    let name = index.name
                     Button("Show DDL") { model.showDDL(.index(model.relation, name: name), named: name) }
                     Button("Copy Definition") { model.copy(index.definition) }
                     Button("Copy Name") { model.copy(name) }
@@ -291,7 +293,7 @@ struct PostgresStructureView: View {
                     Button(index.constraint == nil ? "Drop Index…" : "Drop It with Its Constraint") {
                         if let constraint = index.constraint {
                             model.section = .constraints
-                            model.selectedConstraint = constraint
+                            model.selectedConstraint = ScalarName(constraint)
                         } else {
                             model.dropIndex(name)
                         }
@@ -301,7 +303,7 @@ struct PostgresStructureView: View {
                     Button("Add Index…") { model.addIndex() }.disabled(!model.canChange)
                 }
             } primaryAction: { names in
-                if let name = names.first { model.showDDL(.index(model.relation, name: name), named: name) }
+                if let name = names.first?.text { model.showDDL(.index(model.relation, name: name), named: name) }
             }
         }
     }
@@ -334,8 +336,9 @@ struct PostgresStructureView: View {
                 .width(min: 160, ideal: 260)
             }
             .font(.db(12))
-            .contextMenu(forSelectionType: String.self) { names in
-                if let name = names.first, let trigger = details.triggers.first(where: { $0.name == name }) {
+            .contextMenu(forSelectionType: ScalarName.self) { names in
+                if let id = names.first, let trigger = details.triggers.first(where: { $0.id == id }) {
+                    let name = trigger.name
                     Button("Show DDL") { model.showDDL(.trigger(model.relation, name: name), named: name) }
                     Button("Copy Definition") { model.copy(trigger.definition) }
                     Button("Copy Name") { model.copy(name) }
@@ -343,7 +346,7 @@ struct PostgresStructureView: View {
                     Button("Drop Trigger…") { model.dropTrigger(name) }.disabled(!model.canChange)
                 }
             } primaryAction: { names in
-                if let name = names.first { model.showDDL(.trigger(model.relation, name: name), named: name) }
+                if let name = names.first?.text { model.showDDL(.trigger(model.relation, name: name), named: name) }
             }
         }
     }
@@ -369,13 +372,13 @@ struct PostgresStructureView: View {
                 .width(min: 120, ideal: 240)
             }
             .font(.db(12))
-            .contextMenu(forSelectionType: String.self) { keys in
-                if let key = keys.first, let row = details.referencedBy.first(where: { Self.key($0) == key }) {
+            .contextMenu(forSelectionType: ScalarName.self) { keys in
+                if let key = keys.first, let row = details.referencedBy.first(where: { ReferenceRow(reference: $0).id == key }) {
                     Button("Open Structure of \(row.table.name)") { model.openStructure(of: row.table) }
                     Button("Copy Name") { model.copy(row.constraint) }
                 }
             } primaryAction: { keys in
-                if let key = keys.first, let row = details.referencedBy.first(where: { Self.key($0) == key }) { model.openStructure(of: row.table) }
+                if let key = keys.first, let row = details.referencedBy.first(where: { ReferenceRow(reference: $0).id == key }) { model.openStructure(of: row.table) }
             }
         }
     }
@@ -472,6 +475,8 @@ struct PostgresStructureView: View {
     /// A foreign key pointing here, as a table row.
     struct ReferenceRow: Identifiable {
         let reference: PGConstraintReference
-        var id: String { PostgresStructureView.key(reference) }
+        /// Its table and name, by their scalars: two foreign keys whose names differ only in how an accent is written
+        /// are two rows.
+        var id: ScalarName { ScalarName(PostgresStructureView.key(reference)) }
     }
 }

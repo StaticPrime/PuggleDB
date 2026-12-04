@@ -34,8 +34,11 @@ nonisolated extension SampleSQLServerData {
         ]
         canned.respond = { request in
             let sql = request.sql
-            // What the explorer's checks change: nothing happens, and it succeeds.
-            if sql.range(of: "puggledb_t_", options: .caseInsensitive) != nil { return [] }
+            // What the explorer's checks change: nothing happens, and it succeeds. A search of the error log for such a
+            // name is a read, which the AdminServer area answers.
+            if sql.range(of: "puggledb_t_", options: .caseInsensitive) != nil, sql.range(of: "readerrorlog", options: .caseInsensitive) == nil {
+                return []
+            }
             if sql.contains("sys.fn_listextendedproperty(NULL, @level0type") { return extendedProperties(request.parameters) }
             if sql.contains("SELECT RTRIM(o.type) AS type FROM sys.objects AS o WHERE o.object_id = OBJECT_ID(@name)") { return objectType(request) }
             if sql.contains("OUTER APPLY sys.dm_db_stats_properties"), parameter("@name", in: request.parameters) == "[dbo].[Customers]" {

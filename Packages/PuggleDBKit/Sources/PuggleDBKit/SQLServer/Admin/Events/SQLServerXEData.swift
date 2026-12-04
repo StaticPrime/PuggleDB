@@ -37,6 +37,9 @@ public final class SQLServerXELiveReader: Sendable {
     public let sessionName: String
     /// Where the session lives.
     public let scope: SQLServerXEScope
+    /// The database a database’s session belongs to (Azure SQL Database), whose connections read it; nil for the
+    /// session’s own database, and for the server’s sessions.
+    public let database: String?
     /// Where its events are read from.
     public let source: Source
     /// The first reading of event files keeps at most this many of the newest events.
@@ -51,16 +54,18 @@ public final class SQLServerXELiveReader: Sendable {
         var counter = 0
     }
 
-    public init(sessionName: String, scope: SQLServerXEScope = .server, source: Source = .ringBuffer, initialLimit: Int = 1000) {
+    public init(sessionName: String, scope: SQLServerXEScope = .server, database: String? = nil, source: Source = .ringBuffer, initialLimit: Int = 1000) {
         self.sessionName = sessionName
         self.scope = scope
+        self.database = database
         self.source = source
         self.initialLimit = max(initialLimit, 1)
     }
 
-    /// The events since the last reading (on the first, what the target holds), read on a pooled connection.
+    /// The events since the last reading (on the first, what the target holds), read on a pooled connection to the
+    /// session’s database (`SQLServerXESessions.place`).
     public func read(session: any SQLServerSession) async throws -> SQLServerXEReading {
-        let database = AdminDataSQL.serverDatabase(session)
+        let database = SQLServerXESessions.place(scope, database, session: session)
         return try await AdminDataFailure.explaining("read the session’s events", permission: "allowed VIEW SERVER STATE") {
             try await reading { sql in
                 try await session.execute(sql, parameters: [], in: database, options: RelationalExecuteOptions(timeout: .seconds(60)))

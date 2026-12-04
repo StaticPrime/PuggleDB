@@ -179,6 +179,66 @@ struct SQLServerXETests {
         #expect(waits.map(\.value) == ["UNKNOWN", "LCK_M_SCH_S"] && session.sentSQL[1].contains("p.name = N'sqlos'"))
     }
 
+    /// A session that answers everything the events tab, the session sheet and the live tab send, on a server of
+    /// `server`; the session `waits` has one event and a ring buffer.
+    private static func everywhere(_ server: SQLServerServerInfo) -> AdminDataSession {
+        let definition = AdminDataTest.table([["name": "waits", "event_retention_mode_desc": "ALLOW_SINGLE_EVENT_LOSS", "max_dispatch_latency": "5000",
+                                               "max_memory": "4096", "max_event_size": "0", "memory_partition_mode_desc": "NONE", "track_causality": "0",
+                                               "startup_state": "0"]])
+            + AdminDataTest.table([["event_id": "1", "package": "sqlserver", "name": "error_reported", "predicate": nil]]) + AdminDataTest.table([])
+            + AdminDataTest.table([["target_id": "2", "package": "package0", "name": "ring_buffer"]]) + AdminDataTest.table([])
+        return AdminDataTest.session(server: server, [
+            ("_event_sessions AS s", AdminDataTest.table([])),
+            ("_event_session_fields", definition),
+            ("sys.dm_xe_map_values AS kw", AdminDataTest.table([]) + AdminDataTest.table([]) + AdminDataTest.table([])),
+            ("c.column_type IN", AdminDataTest.table([])),
+            ("sys.dm_xe_map_values AS m", AdminDataTest.table([])),
+            ("AS target_data, s.dropped_event_count", Self.ring([1])),
+            ("t.target_data) AS target_data\nFROM", AdminDataTest.table([["target_data": "<RingBufferTarget truncated=\"0\"></RingBufferTarget>"]])),
+            ("EVENT SESSION", []),
+        ])
+    }
+
+    /// Everything the events tab, the session sheet and the live tab do with the session `waits` of `scope` (nine runs),
+    /// the tab being for `database`.
+    private static func useEverything(scope: SQLServerXEScope, database: String, session: AdminDataSession) async throws {
+        _ = try await SQLServerXESessions.sessions(scope: scope, clock: AdminDataTest.utcClock, database: database, session: session)
+        let old = try await SQLServerXESessions.definition(of: "waits", scope: scope, database: database, session: session)
+        var changed = old
+        changed.options.maxDispatchLatencySeconds = 10
+        try await SQLServerXESessions.save(changed, over: old, isRunning: false, database: database, session: session)
+        let new = SQLServerXESessionDefinition(name: "errors", scope: scope, events: [SQLServerXEEventSpec(name: "error_reported")], targets: [.ringBuffer()])
+        try await SQLServerXESessions.create(new, starting: true, database: database, session: session)
+        try await SQLServerXESessions.setRunning("waits", scope: scope, false, database: database, session: session)
+        try await SQLServerXESessions.drop("waits", scope: scope, database: database, session: session)
+        _ = try await SQLServerXESessions.targetData(of: "waits", target: "ring_buffer", scope: scope, database: database, session: session)
+        _ = try await SQLServerXELiveReader(sessionName: "waits", scope: scope, database: database).read(session: session)
+    }
+
+    @Test("A database’s sessions are listed, read, changed, made, started, stopped, dropped and watched on connections to that database, and the server’s where the server is read: catches another Azure SQL Database’s sessions looked for in the connection’s own")
+    func sessionsInTheirDatabase() async throws {
+        let azure = Self.everywhere(AdminDataTest.azure)
+        try await Self.useEverything(scope: .database, database: "other", session: azure)
+        _ = try await SQLServerXESessions.library(database: "other", session: azure)
+        _ = try await SQLServerXESessions.columns(of: SQLServerXEEventInfo(package: "sqlserver", name: "error_reported"), database: "other", session: azure)
+        _ = try await SQLServerXESessions.mapValues("wait_types", database: "other", session: azure)
+        let sent = azure.sentSQL
+        #expect(azure.calls.count == 12 && azure.calls.allSatisfy { $0.database == "other" }, "\(azure.calls.map(\.database))")
+        #expect(sent.contains { $0.hasPrefix("ALTER EVENT SESSION [waits] ON DATABASE WITH (") } && sent.contains { $0.hasPrefix("CREATE EVENT SESSION [errors] ON DATABASE") }
+                    && sent.contains("ALTER EVENT SESSION [errors] ON DATABASE STATE = START;") && sent.contains("ALTER EVENT SESSION [waits] ON DATABASE STATE = STOP;")
+                    && sent.contains("DROP EVENT SESSION [waits] ON DATABASE;"), "\(sent)")
+
+        let own = Self.everywhere(AdminDataTest.azure)
+        _ = try await SQLServerXESessions.sessions(scope: .database, clock: AdminDataTest.utcClock, session: own)
+        _ = try await SQLServerXESessions.library(session: own)
+        #expect(own.calls.map(\.database) == ["shop", "shop"])
+
+        let box = Self.everywhere(AdminDataTest.sql2022)
+        try await Self.useEverything(scope: .server, database: "other", session: box)
+        #expect(box.calls.count == 9 && box.calls.allSatisfy { $0.database == "master" } && box.sentSQL.contains("DROP EVENT SESSION [waits] ON SERVER;"),
+                "\(box.calls.map(\.database))")
+    }
+
     // MARK: Event XML
 
     static let ringBuffer = """

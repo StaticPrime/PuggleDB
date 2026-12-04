@@ -7,7 +7,9 @@ import Foundation
 /// Idle connections are reused, or closed by the session's sweep once they've sat for its idle limit. Broken ones,
 /// and ones given back with a transaction, watch or subscription left over (or on another database), are closed
 /// instead of reused. When a connection is lost, the idle ones are closed too (a server that restarted dropped them
-/// all), so the next caller starts fresh. When every connection is lent, callers wait in line.
+/// all), so the next caller starts fresh. When every connection is lent, callers wait in line; when the server has no
+/// room for another, a caller waits up to `waitLimit` for one another caller has to come back, never for one it holds
+/// itself.
 actor RedisPool {
     /// The server the connections go to.
     let node: RedisNode
@@ -15,6 +17,8 @@ actor RedisPool {
     let database: Int
     /// The most connections open at once.
     let maxSize: Int
+    /// How long a caller waits for a connection to come back when the server has no room for another.
+    let waitLimit: Duration
     private let open: @Sendable () async throws -> RedisClientConnection
     private let clock = ContinuousClock()
     private var idle: [(connection: RedisClientConnection, since: ContinuousClock.Instant)] = []
@@ -25,10 +29,11 @@ actor RedisPool {
     private var isClosed = false
 
     /// A pool that opens connections with `open`.
-    init(node: RedisNode, database: Int, maxSize: Int, open: @escaping @Sendable () async throws -> RedisClientConnection) {
+    init(node: RedisNode, database: Int, maxSize: Int, waitLimit: Duration = .seconds(15), open: @escaping @Sendable () async throws -> RedisClientConnection) {
         self.node = node
         self.database = database
         self.maxSize = max(maxSize, 1)
+        self.waitLimit = waitLimit
         self.open = open
     }
 
@@ -36,7 +41,7 @@ actor RedisPool {
     nonisolated func withConnection<T: Sendable>(_ body: @Sendable (RedisClientConnection) async throws -> T) async throws -> T {
         let connection = try await checkOut()
         do {
-            let value = try await body(connection)
+            let value = try await PooledConnections.holding(connection) { try await body(connection) }
             await checkIn(connection)
             return value
         } catch {
@@ -47,6 +52,7 @@ actor RedisPool {
 
     /// A connection for one caller; hand it back with `checkIn`.
     func checkOut() async throws -> RedisClientConnection {
+        var deadline: ContinuousClock.Instant?
         while true {
             guard !isClosed else { throw CancellationError() }
             try Task.checkCancellation()
@@ -57,11 +63,23 @@ actor RedisPool {
                 }
                 entry.connection.closeNow()
             }
-            if lent.count + opening < maxSize {
+            // A caller holding every lent connection (a use inside its own) would wait for itself: it gets one more.
+            if lent.count + opening < maxSize || (opening == 0 && !anotherCallerHoldsOne) {
                 opening += 1
                 let connection: RedisClientConnection
                 do {
                     connection = try await open()
+                } catch let refusal as PoolRoomRefusal {
+                    opening -= 1
+                    let limit = deadline ?? clock.now + waitLimit
+                    deadline = limit
+                    if !idle.isEmpty { continue }
+                    guard anotherCallerHoldsOne || opening > 0, clock.now < limit else {
+                        wakeWaiter()
+                        throw refusal.error
+                    }
+                    if let handed = try await waitInLine(until: limit, failure: refusal.error) { return handed }
+                    continue
                 } catch {
                     opening -= 1
                     wakeWaiter()
@@ -80,6 +98,11 @@ actor RedisPool {
         }
     }
 
+    /// Whether a connection is lent to a caller other than the running task: one that will come back without it.
+    private var anotherCallerHoldsOne: Bool {
+        lent.values.contains { !PooledConnections.isHeld($0) }
+    }
+
     /// Takes a connection back: kept for the next caller when it's idle and healthy, closed otherwise. A lost
     /// connection closes the idle ones too.
     func checkIn(_ connection: RedisClientConnection) {
@@ -94,6 +117,9 @@ actor RedisPool {
         if let waiter = popWaiter() {
             lent[connection.id] = connection
             waiter.resume(returning: connection)
+        } else if lent.count + idle.count + opening >= maxSize {
+            // One more than the pool holds, opened for a use inside another.
+            connection.closeNow()
         } else {
             idle.append((connection, clock.now))
         }
@@ -150,13 +176,23 @@ actor RedisPool {
 
     // MARK: Waiting
 
-    /// Waits for a connection someone gives back (returned), or for room to open one (nil).
-    private func waitInLine() async throws -> RedisClientConnection? {
+    /// Waits for a connection someone gives back (returned), or for room to open one (nil), until `deadline` when there is
+    /// one, after which it throws `failure`.
+    private func waitInLine(until deadline: ContinuousClock.Instant? = nil, failure: any Error = CancellationError()) async throws -> RedisClientConnection? {
         nextWaiter += 1
         let id = nextWaiter
+        var timer: Task<Void, Never>?
+        defer { timer?.cancel() }
         let handed = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<RedisClientConnection?, any Error>) in
                 waiters.append((id, continuation))
+                timer = deadline.map { deadline in
+                    Task.detached { [weak self] in
+                        try? await Task.sleep(until: deadline, clock: .continuous)
+                        guard !Task.isCancelled else { return }
+                        await self?.leaveLine(id, throwing: failure)
+                    }
+                }
             }
         } onCancel: {
             Task { await self.leaveLine(id) }
@@ -168,9 +204,9 @@ actor RedisPool {
         return handed
     }
 
-    private func leaveLine(_ id: Int) {
+    private func leaveLine(_ id: Int, throwing error: any Error = CancellationError()) {
         guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
-        waiters.remove(at: index).continuation.resume(throwing: CancellationError())
+        waiters.remove(at: index).continuation.resume(throwing: error)
     }
 
     private func popWaiter() -> CheckedContinuation<RedisClientConnection?, any Error>? {

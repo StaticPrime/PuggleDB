@@ -39,9 +39,15 @@ struct PGQueryCodeInput {
     var port: Int
     var database: String
     var user: String
+    /// The SSL mode the program connects with: the connection’s, except that IAM sign-in, which PuggleDB does only over
+    /// TLS, takes require in place of a mode that can go on without it (disable, allow, prefer).
     var sslMode: PostgresSSLMode
+    /// The connection’s own SSL mode, which `sslMode` differs from only for IAM sign-in.
+    var connectionSSLMode: PostgresSSLMode
     /// Whether the connection signs in with a password, read from `PGPASSWORD`.
     var usesPassword: Bool
+    /// For IAM sign-in, the region the program’s token is signed for; it makes the token for `host`, `port` and `user`.
+    var iamRegion: String?
 
     init(sql: String, parameters: [String?], profile: PostgresProfile, database: String) {
         var trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -54,10 +60,32 @@ struct PGQueryCodeInput {
         self.database = database.isEmpty ? profile.initialDatabase : database
         user = profile.username
         sslMode = profile.sslMode
-        usesPassword = profile.auth == .password || profile.auth == .awsIAM
+        connectionSSLMode = profile.sslMode
+        usesPassword = profile.auth == .password
+        if profile.auth == .awsIAM {
+            // As PuggleDB signs it: for the endpoint’s name in lower case, and for this Mac’s user when the profile names none.
+            host = host.lowercased()
+            if user.isEmpty { user = NSUserName() }
+            iamRegion = profile.awsRegion.flatMap { $0.isEmpty ? nil : $0 } ?? PGRDSAuthToken.region(forHost: host) ?? "us-east-1"
+            // The token works like a password, so, as PuggleDB sends it, it goes only over TLS: a library given prefer
+            // (or allow) goes on in plain text with a server that takes no TLS, and one with no prefer never tries TLS.
+            if !sslMode.requiresTLS { sslMode = .require }
+        }
     }
 
     static let passwordVariable = "PGPASSWORD"
+
+    /// For IAM sign-in, the comment over the code that makes the token, each line starting with `prefix` (an indent and
+    /// the comment marker): how long the token lasts and, where the connection’s SSL mode can go on without TLS, that
+    /// the program uses require in its place.
+    func tokenComment(_ prefix: String) -> [String] {
+        var lines = [prefix + "A sign-in token lasts 15 minutes; it’s made for the host and port connected to."]
+        if sslMode != connectionSSLMode {
+            lines += [prefix + "The token works like a password, so it goes only over TLS: this program uses the SSL mode require",
+                      prefix + "in place of the connection’s " + connectionSSLMode.rawValue + "."]
+        }
+        return lines
+    }
 }
 
 /// A statement's SQL as the libraries take it: `$n` parameters found outside strings, quoted names, comments and
@@ -81,10 +109,6 @@ enum PGQueryCodeSQL {
         func flush() {
             if !text.isEmpty { pieces.append(.text(String(text))) }
             text = String.UnicodeScalarView()
-        }
-        // Any scalar outside ASCII is a letter to PostgreSQL.
-        func isWord(_ scalar: Unicode.Scalar) -> Bool {
-            scalar == "_" || scalar == "$" || !scalar.isASCII || scalar.properties.isAlphabetic || ("0"..."9").contains(scalar)
         }
         func take(through end: Int) {
             flush()
@@ -177,6 +201,11 @@ enum PGQueryCodeSQL {
         return pieces
     }
 
+    /// Whether PostgreSQL reads `scalar` as part of a word, a name or a keyword: any scalar outside ASCII is a letter to it.
+    private static func isWord(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == "_" || scalar == "$" || !scalar.isASCII || scalar.properties.isAlphabetic || ("0"..."9").contains(scalar)
+    }
+
     /// The highest `$n` the statement names: how many parameters it takes.
     static func highestParameter(in sql: String) -> Int {
         pieces(sql).reduce(0) { highest, piece in
@@ -200,6 +229,302 @@ enum PGQueryCodeSQL {
             }
         }
         return (result, order)
+    }
+
+    /// For PDO: the statement as `questionMarks` writes it, with what PDO’s own reading of SQL gets wrong written so PDO
+    /// reads it right. Each dollar-quoted string becomes an E'…' string of the same text: PDO reads a quote or a comment
+    /// inside a dollar quote as part of the statement, and before PHP 8.4 a `?` too. A colon PDO would take for the
+    /// start of a `:name` placeholder (one before a letter, digit or `_`, after anything but a letter or digit, as in
+    /// `[:2]`) gets a space after it. A string or quoted name with a backslash right before a quote is written as
+    /// `backslashQuotes` says. The flags say whether each was done: `backslashes` for strings and names written with
+    /// their backslashes doubled, `unicodeEscapes` for Unicode ones written with their UESCAPE character’s 005C, and
+    /// `defaultEscapes` for a UESCAPE '\' left out.
+    static func pdo(_ sql: String)
+        -> (sql: String, order: [Int], dollarQuotes: Bool, colons: Bool, backslashes: Bool, unicodeEscapes: Bool, defaultEscapes: Bool) {
+        let all = pieces(sql)
+        let rewritten = backslashQuotes(all)
+        var result = String.UnicodeScalarView()
+        var order: [Int] = []
+        var dollarQuotes = false
+        var colons = false
+        var backslashes = false
+        var unicodeEscapes = false
+        var defaultEscapes = false
+        func isNamePart(_ scalar: Unicode.Scalar) -> Bool {
+            scalar == "_" || ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar) || ("0"..."9").contains(scalar)
+        }
+        for (number, piece) in all.enumerated() {
+            switch piece {
+            case .text(let text):
+                // The keyword of a UESCAPE '\' left out, its line breaks kept.
+                if let rewrite = rewritten[number] {
+                    result.append(contentsOf: rewrite.text.unicodeScalars)
+                    continue
+                }
+                let scalars = Array(text.unicodeScalars)
+                for (index, scalar) in scalars.enumerated() {
+                    let previous = result.last
+                    result.append(scalar)
+                    guard scalar == ":", index + 1 < scalars.count, isNamePart(scalars[index + 1]), previous != ":" else { continue }
+                    if let previous, previous != "_", isNamePart(previous) { continue }
+                    result.append(" ")
+                    colons = true
+                }
+            case .quoted(let text):
+                if let rewrite = rewritten[number] {
+                    result.append(contentsOf: rewrite.text.unicodeScalars)
+                    switch rewrite.form {
+                    case .doubled: backslashes = true
+                    case .unicodeEscapes: unicodeEscapes = true
+                    case .leftOut: defaultEscapes = true
+                    }
+                } else if let string = escapeString(dollarQuoted: text) {
+                    result.append(contentsOf: string.unicodeScalars)
+                    dollarQuotes = true
+                } else {
+                    result.append(contentsOf: text.unicodeScalars)
+                }
+            case .parameter(let number):
+                result.append("?")
+                order.append(number)
+            case .questionMark: result.append(contentsOf: "??".unicodeScalars)
+            }
+        }
+        return (String(result), order, dollarQuotes, colons, backslashes, unicodeEscapes, defaultEscapes)
+    }
+
+    /// A piece written another way for PDO before PHP 8.4: the text in its place, and how it’s written.
+    private struct Rewrite {
+        enum Form {
+            /// An E'…' string, U&"…" name or NCHAR E'…' string with its backslashes doubled, or a later part of the string.
+            case doubled
+            /// A Unicode string or name with each backslash as its UESCAPE character and 005C.
+            case unicodeEscapes
+            /// A UESCAPE '\' left out: its keyword (only the line breaks around it written) and its string.
+            case leftOut
+        }
+
+        var text: String
+        var form: Form
+    }
+
+    /// What PDO before PHP 8.4 misreads, rewritten, by the pieces’ indices. It reads a backslash before a quote as
+    /// escaping it, so it reads on past a string or quoted name with an odd run of backslashes right before a quote
+    /// (`'C:\'`, `ESCAPE '\'`). Such a string becomes the E'…' string of the same text, its backslashes doubled, with the
+    /// parts it continues with on later lines (which PostgreSQL then reads as part of the E'…' string, so theirs are
+    /// doubled too); such a name becomes `U&"…"`, the same name with its backslashes doubled. A national string, N'…',
+    /// becomes NCHAR E'…', which PostgreSQL reads as the same; an E'…', B'…' or X'…' string is left as written.
+    ///
+    /// A Unicode string or name, U&'…' or U&"…", whose UESCAPE names another escape character than the backslash has
+    /// each backslash (there just itself) written as that character and 005C, in every part, whether UESCAPE names it
+    /// as `'!'` or, as PostgreSQL 13 and later also take, `E'!'` or `$$!$$`. Without UESCAPE a backslash right before a
+    /// quote is no escape PostgreSQL takes, so it’s left as written; and a UESCAPE '\', which names the escape character
+    /// such a string or name has anyway, is left out, since PDO reads `'\'` on past its end and PostgreSQL 12 takes no
+    /// other string there. Written `E'\\'` or `$$\$$`, which PDO reads to their end, it stays.
+    private static func backslashQuotes(_ pieces: [Piece]) -> [Int: Rewrite] {
+        var rewritten: [Int: Rewrite] = [:]
+        // The statement’s last three scalars before the piece.
+        var before: [Unicode.Scalar] = []
+        var index = 0
+        while index < pieces.count {
+            var parts = [index]
+            // The last piece read at this step: the string’s last part, or the string of its UESCAPE.
+            var end = index
+            if case .quoted(let text) = pieces[index], let quote = text.unicodeScalars.first, quote == "'" || quote == "\"" {
+                while quote == "'", let next = continuation(pieces, after: parts[parts.count - 1]) { parts.append(next) }
+                end = parts[parts.count - 1]
+                let escapes = parts.contains { escapesQuote(pieces[$0]) }
+                if unicodePrefix(before) {
+                    if let clause = uescape(pieces, after: end) {
+                        end = clause.string
+                        if clause.character == "\\" {
+                            // The keyword’s line breaks stay, in case a line comment ends with one.
+                            if clause.plain, case .text(let keyword) = pieces[clause.keyword] {
+                                let lineBreaks = String(keyword.unicodeScalars.filter { $0 == "\n" || $0 == "\r" })
+                                rewritten[clause.keyword] = Rewrite(text: lineBreaks, form: .leftOut)
+                                rewritten[clause.string] = Rewrite(text: "", form: .leftOut)
+                            }
+                        } else if escapes {
+                            let escape = String(clause.character) + "005C"
+                            for part in parts {
+                                guard case .quoted(let quoted) = pieces[part] else { continue }
+                                rewritten[part] = Rewrite(text: ScalarText.replacing("\\", with: escape, in: quoted), form: .unicodeEscapes)
+                            }
+                        }
+                    }
+                } else if let space = plainStart(after: before, quote: quote), escapes {
+                    for part in parts {
+                        guard case .quoted(let quoted) = pieces[part] else { continue }
+                        let prefix = part == index ? space + (quote == "'" ? "E" : "U&") : ""
+                        rewritten[part] = Rewrite(text: prefix + ScalarText.replacing("\\", with: "\\\\", in: quoted), form: .doubled)
+                    }
+                }
+            }
+            for part in index...end { before = Array((before + Array(written(pieces[part]).unicodeScalars)).suffix(3)) }
+            index = end + 1
+        }
+        return rewritten
+    }
+
+    /// The UESCAPE after the Unicode string or name that ends with the piece at `index`, past spaces and comments as
+    /// PostgreSQL reads it: the pieces of its keyword and its string, the escape character the string names, and whether
+    /// that string is a plain `'x'` (not E'…' or dollar-quoted, as `uescapeCharacter` reads them). Nil when none follows,
+    /// as the string or name then has the backslash as its escape character, or when its string names no one character.
+    private static func uescape(_ pieces: [Piece], after index: Int) -> (keyword: Int, string: Int, character: Unicode.Scalar, plain: Bool)? {
+        var keyword: Int?
+        // The text before the string ends in the E of an E'…' string.
+        var escapeString = false
+        for next in (index + 1)..<pieces.count {
+            switch pieces[next] {
+            case .text(let text):
+                var words = text.unicodeScalars.split(whereSeparator: isSpace).map { String(String.UnicodeScalarView($0)).lowercased() }[...]
+                if words.isEmpty { continue }
+                if keyword == nil {
+                    guard words.first == "uescape" else { return nil }
+                    keyword = next
+                    words = words.dropFirst()
+                    if words.isEmpty { continue }
+                }
+                guard words == ["e"], let last = text.unicodeScalars.last, !isSpace(last) else { return nil }
+                escapeString = true
+            case .quoted(let text) where !escapeString && (text.unicodeScalars.starts(with: "--".unicodeScalars) || text.unicodeScalars.starts(with: "/*".unicodeScalars)):
+                continue
+            case .quoted(let text):
+                guard let keyword, let character = uescapeCharacter(text, escapeString: escapeString) else { return nil }
+                return (keyword, next, character, !escapeString && text.unicodeScalars.first == "'")
+            default:
+                return nil
+            }
+        }
+        return nil
+    }
+
+    /// The one character a UESCAPE’s string names, as PostgreSQL reads the string: that of `'x'`; for an E'…' string
+    /// (`escapeString`), the one it makes with or without an escape (`'!'`, `'\\'`, `'\!'`, `'\x21'`, `'\041'`,
+    /// `'\u0021'`); or that of a dollar-quoted `$$x$$` or `$tag$x$tag$`. Nil for anything else, and for a character
+    /// PostgreSQL refuses there: one outside ASCII, a hexadecimal digit, +, a quote or white space.
+    private static func uescapeCharacter(_ text: String, escapeString: Bool) -> Unicode.Scalar? {
+        let scalars = Array(text.unicodeScalars)
+        var character: Unicode.Scalar?
+        if !escapeString, scalars.first == "$", let tagEnd = scalars.dropFirst().firstIndex(of: "$") {
+            let tag = Array(scalars[0...tagEnd])
+            if scalars.count == tag.count * 2 + 1, Array(scalars.suffix(tag.count)) == tag { character = scalars[tag.count] }
+        } else if scalars.count >= 3, scalars.first == "'", scalars.last == "'" {
+            let inner = Array(scalars[1..<(scalars.count - 1)])
+            if inner.count == 1 {
+                character = inner[0]
+            } else if escapeString, inner.count >= 2, inner[0] == "\\" {
+                // An escape: octal digits, or hexadecimal ones after x, u or U, for a code; a letter for a control
+                // character; any other character for itself.
+                let letter = inner[1]
+                let rest = Array(inner.dropFirst(2))
+                func code(_ digits: [Unicode.Scalar], radix: UInt32, counts: ClosedRange<Int>) -> UInt32? {
+                    guard counts.contains(digits.count) else { return nil }
+                    var value: UInt32 = 0
+                    for digit in digits {
+                        guard digit.properties.isASCIIHexDigit, let number = Character(digit).hexDigitValue, UInt32(number) < radix else { return nil }
+                        value = value * radix + UInt32(number)
+                    }
+                    return value
+                }
+                let value: UInt32? = switch letter {
+                case "0"..."7": code([letter] + rest, radix: 8, counts: 1...3)
+                case "x" where !rest.isEmpty: code(rest, radix: 16, counts: 1...2)
+                case "u": code(rest, radix: 16, counts: 4...4)
+                case "U": code(rest, radix: 16, counts: 8...8)
+                case "b": rest.isEmpty ? 0x08 : nil
+                // White space, which PostgreSQL refuses there.
+                case "f", "n", "r", "t": nil
+                default: rest.isEmpty ? letter.value : nil
+                }
+                character = value.flatMap { Unicode.Scalar($0) }
+            }
+        }
+        guard let character, character.isASCII, !character.properties.isASCIIHexDigit, !"+'\"".unicodeScalars.contains(character), !isSpace(character)
+        else { return nil }
+        return character
+    }
+
+    /// Whether `before` (the statement’s last scalars) ends in the U& of a Unicode string or name, not the end of a word.
+    private static func unicodePrefix(_ before: [Unicode.Scalar]) -> Bool {
+        guard before.count >= 2, before[before.count - 1] == "&", before[before.count - 2] == "u" || before[before.count - 2] == "U" else { return false }
+        return before.count == 2 || !isWord(before[before.count - 3])
+    }
+
+    /// A space, tab, line break, vertical tab or form feed: what PostgreSQL reads as white space.
+    private static func isSpace(_ scalar: Unicode.Scalar) -> Bool {
+        " \t\n\r\u{0B}\u{0C}".unicodeScalars.contains(scalar)
+    }
+
+    /// The index of the string that continues the one at `index`: PostgreSQL joins a string to the next when only spaces
+    /// and line comments, with a line break among them, come between. Nil when none does.
+    private static func continuation(_ pieces: [Piece], after index: Int) -> Int? {
+        var lineBreak = false
+        for next in (index + 1)..<pieces.count {
+            switch pieces[next] {
+            case .text(let text) where text.unicodeScalars.allSatisfy(isSpace):
+                lineBreak = lineBreak || text.unicodeScalars.contains { $0 == "\n" || $0 == "\r" }
+            case .quoted(let text) where text.unicodeScalars.starts(with: "--".unicodeScalars):
+                continue
+            case .quoted(let text) where text.unicodeScalars.first == "'":
+                return lineBreak ? next : nil
+            default:
+                return nil
+            }
+        }
+        return nil
+    }
+
+    /// What goes before the E or U& a string or quoted name takes, when its opening `quote` comes after `before` (the
+    /// statement’s last scalars): nothing; a space after a letter, digit or `_` the E or U& would join; or after the N of
+    /// a national string, N'…' (to PostgreSQL the type NCHAR and a string), the rest of NCHAR in the N’s case and a
+    /// space. Nil for one with another prefix already: E'…', B'…', X'…' (the letter alone, not the end of a word), U&'…'
+    /// or U&"…".
+    private static func plainStart(after before: [Unicode.Scalar], quote: Unicode.Scalar) -> String? {
+        func alone(_ offset: Int) -> Bool { before.count <= offset || !isWord(before[before.count - 1 - offset]) }
+        let last = before.last
+        if quote == "'", let last, alone(1) {
+            if last == "N" { return "CHAR " }
+            if last == "n" { return "char " }
+            if "eEbBxX".unicodeScalars.contains(last) { return nil }
+        }
+        if unicodePrefix(before) { return nil }
+        return last.map(isWord) == true ? " " : ""
+    }
+
+    /// Whether a string or quoted name holds an odd run of backslashes right before a quote, its closing one or one of a
+    /// doubled pair: what PDO before PHP 8.4 reads as an escaped quote.
+    private static func escapesQuote(_ piece: Piece) -> Bool {
+        guard case .quoted(let text) = piece else { return false }
+        let scalars = Array(text.unicodeScalars)
+        guard let quote = scalars.first, quote == "'" || quote == "\"" else { return false }
+        var run = 0
+        for scalar in scalars.dropFirst() {
+            if scalar == quote, run % 2 == 1 { return true }
+            run = scalar == "\\" ? run + 1 : 0
+        }
+        return false
+    }
+
+    /// A piece as the statement writes it.
+    private static func written(_ piece: Piece) -> String {
+        switch piece {
+        case .text(let text), .quoted(let text): text
+        case .parameter(let number): "$\(number)"
+        case .questionMark: "?"
+        }
+    }
+
+    /// A dollar-quoted string (`$$…$$` or `$tag$…$tag$`, closed) as the E'…' string of the same text, each `\` and `'`
+    /// doubled; nil for anything else.
+    private static func escapeString(dollarQuoted text: String) -> String? {
+        let scalars = Array(text.unicodeScalars)
+        guard scalars.first == "$", let tagEnd = scalars.dropFirst().firstIndex(of: "$") else { return nil }
+        let tag = Array(scalars[0...tagEnd])
+        guard scalars.count >= tag.count * 2, Array(scalars.suffix(tag.count)) == tag else { return nil }
+        var body = String.UnicodeScalarView()
+        body.append(contentsOf: scalars[tag.count..<(scalars.count - tag.count)])
+        return "E'" + ScalarText.rewriting(String(body)) { $0 == "\\" || $0 == "'" ? String($0) + String($0) : nil } + "'"
     }
 
     /// For psycopg: each `$n` a `%s` when they come in order once each (otherwise `%(pn)s`), and every `%` doubled,
@@ -250,8 +575,9 @@ enum PGQueryCodeSQL {
 // MARK: Programs
 
 /// The programs, one per language. Each connects with the profile's settings (the password from the `PGPASSWORD`
-/// environment variable), runs the statement with its parameters bound and sent untyped so the server reads each as
-/// the type it needs, and prints each row (or, for a statement without rows, what it did).
+/// environment variable, or for IAM sign-in a token made with the language’s AWS library), runs the statement with its
+/// parameters bound and sent untyped so the server reads each as the type it needs, and prints each row (or, for a
+/// statement without rows, what it did).
 enum PGQueryCodePrograms {
     static func program(_ input: PGQueryCodeInput, language: PGQueryCode.Language) -> String {
         let lines: [String] = switch language {
@@ -273,14 +599,21 @@ enum PGQueryCodePrograms {
         let (sql, named) = input.parameters.isEmpty ? (input.sql, false) : PGQueryCodeSQL.pyformat(input.sql)
         var lines: [String] = []
         if input.usesPassword { lines += ["import os", ""] }
+        if input.iamRegion != nil { lines.append("import boto3") }
         lines += ["import psycopg", "from psycopg.rows import dict_row", ""]
         lines += ["QUERY = " + pythonQuery(sql), ""]
+        if let region = input.iamRegion {
+            lines += input.tokenComment("# ")
+            lines += ["token = boto3.client(\"rds\", region_name=" + PythonQueryCode.string(region) + ").generate_db_auth_token(",
+                      "    DBHostname=" + PythonQueryCode.string(input.host) + ", Port=\(input.port), DBUsername=" + PythonQueryCode.string(input.user), ")", ""]
+        }
         lines.append("with psycopg.connect(")
         lines.append("    host=" + PythonQueryCode.string(input.host) + ",")
         lines.append("    port=\(input.port),")
         lines.append("    dbname=" + PythonQueryCode.string(input.database) + ",")
         if !input.user.isEmpty { lines.append("    user=" + PythonQueryCode.string(input.user) + ",") }
         if input.usesPassword { lines.append("    password=os.environ[" + PythonQueryCode.string(PGQueryCodeInput.passwordVariable) + "],") }
+        if input.iamRegion != nil { lines.append("    password=token,") }
         lines.append("    sslmode=" + PythonQueryCode.string(input.sslMode.rawValue) + ",")
         lines.append("    row_factory=dict_row,")
         lines.append(") as conn:")
@@ -318,13 +651,21 @@ enum PGQueryCodePrograms {
     // MARK: JavaScript
 
     static func javascript(_ input: PGQueryCodeInput) -> [String] {
-        var lines = ["const { Client } = require(\"pg\");", "", "const query = " + javascriptQuery(input.sql) + ";", ""]
+        var lines = ["const { Client } = require(\"pg\");"]
+        if input.iamRegion != nil { lines.append("const { Signer } = require(\"@aws-sdk/rds-signer\");") }
+        lines += ["", "const query = " + javascriptQuery(input.sql) + ";", ""]
+        if let region = input.iamRegion {
+            lines += input.tokenComment("// ")
+            lines += ["const signer = new Signer({ hostname: " + JavaScriptQueryCode.string(input.host) + ", port: \(input.port), username: "
+                + JavaScriptQueryCode.string(input.user) + ", region: " + JavaScriptQueryCode.string(region) + " });", ""]
+        }
         lines.append("const client = new Client({")
         lines.append("  host: " + JavaScriptQueryCode.string(input.host) + ",")
         lines.append("  port: \(input.port),")
         lines.append("  database: " + JavaScriptQueryCode.string(input.database) + ",")
         if !input.user.isEmpty { lines.append("  user: " + JavaScriptQueryCode.string(input.user) + ",") }
         if input.usesPassword { lines.append("  password: process.env." + PGQueryCodeInput.passwordVariable + ",") }
+        if input.iamRegion != nil { lines.append("  password: () => signer.getAuthToken(),") }
         switch input.sslMode {
         case .disable, .allow, .prefer: break
         case .require: lines.append("  ssl: { rejectUnauthorized: false },")
@@ -380,7 +721,13 @@ enum PGQueryCodePrograms {
             "import java.sql.ResultSetMetaData;",
         ]
         if order.contains(where: { input.parameters[$0 - 1] == nil }) { lines.append("import java.sql.Types;") }
-        lines += ["import java.util.LinkedHashMap;", "import java.util.Map;", "import java.util.Properties;", ""]
+        lines += ["import java.util.LinkedHashMap;", "import java.util.Map;", "import java.util.Properties;"]
+        if input.iamRegion != nil {
+            lines += ["import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;", "import software.amazon.awssdk.regions.Region;",
+                      "import software.amazon.awssdk.services.rds.RdsUtilities;",
+                      "import software.amazon.awssdk.services.rds.model.GenerateAuthenticationTokenRequest;"]
+        }
+        lines.append("")
         lines += ["public class Query {", "    static final String QUERY = " + javaQuery(sql) + ";", ""]
         lines.append("    public static void main(String[] args) throws Exception {")
         lines.append("        String url = " + JavaQueryCode.string("jdbc:postgresql://" + host + ":\(input.port)/" + database) + ";")
@@ -391,6 +738,18 @@ enum PGQueryCodePrograms {
             lines.append("        if (password != null) {")
             lines.append("            properties.setProperty(\"password\", password);")
             lines.append("        }")
+        }
+        if let region = input.iamRegion {
+            lines += input.tokenComment("        // ")
+            lines += [
+                "        RdsUtilities utilities = RdsUtilities.builder()",
+                "            .region(Region.of(" + JavaQueryCode.string(region) + "))",
+                "            .credentialsProvider(DefaultCredentialsProvider.create())",
+                "            .build();",
+                "        String token = utilities.generateAuthenticationToken(GenerateAuthenticationTokenRequest.builder()",
+                "            .hostname(" + JavaQueryCode.string(input.host) + ").port(\(input.port)).username(" + JavaQueryCode.string(input.user) + ").build());",
+                "        properties.setProperty(\"password\", token);",
+            ]
         }
         lines.append("        properties.setProperty(\"sslmode\", " + JavaQueryCode.string(input.sslMode.rawValue) + ");")
         if !order.isEmpty {
@@ -445,7 +804,13 @@ enum PGQueryCodePrograms {
     static func csharp(_ input: PGQueryCodeInput) -> [String] {
         var lines = ["using System;", "using System.Collections.Generic;", "using Npgsql;"]
         if !input.parameters.isEmpty { lines.append("using NpgsqlTypes;") }
+        if input.iamRegion != nil { lines += ["using Amazon;", "using Amazon.RDS.Util;"] }
         lines += ["", "const string query = " + csharpQuery(input.sql) + ";", ""]
+        if let region = input.iamRegion {
+            lines += input.tokenComment("// ")
+            lines += ["var token = RDSAuthTokenGenerator.GenerateAuthToken(RegionEndpoint.GetBySystemName(" + CSharpQueryCode.string(region) + "), "
+                + CSharpQueryCode.string(input.host) + ", \(input.port), " + CSharpQueryCode.string(input.user) + ");", ""]
+        }
         lines.append("var builder = new NpgsqlConnectionStringBuilder")
         lines.append("{")
         lines.append("    Host = " + CSharpQueryCode.string(input.host) + ",")
@@ -453,6 +818,7 @@ enum PGQueryCodePrograms {
         lines.append("    Database = " + CSharpQueryCode.string(input.database) + ",")
         if !input.user.isEmpty { lines.append("    Username = " + CSharpQueryCode.string(input.user) + ",") }
         if input.usesPassword { lines.append("    Password = Environment.GetEnvironmentVariable(\"" + PGQueryCodeInput.passwordVariable + "\"),") }
+        if input.iamRegion != nil { lines.append("    Password = token,") }
         lines.append("    SslMode = SslMode." + csharpSSLMode(input.sslMode) + ",")
         lines += ["};", "", "await using var connection = new NpgsqlConnection(builder.ConnectionString);", "await connection.OpenAsync();", ""]
         lines.append("await using var command = new NpgsqlCommand(query, connection);")
@@ -518,6 +884,11 @@ enum PGQueryCodePrograms {
             "\t\"fmt\"",
             "\t\"os\"",
             "",
+        ]
+        if input.iamRegion != nil {
+            lines += ["\tawsconfig \"github.com/aws/aws-sdk-go-v2/config\"", "\t\"github.com/aws/aws-sdk-go-v2/feature/rds/auth\""]
+        }
+        lines += [
             "\t\"github.com/jackc/pgx/v5\"",
             ")",
             "",
@@ -529,6 +900,14 @@ enum PGQueryCodePrograms {
             "\tcheck(err)",
         ]
         if input.usesPassword { lines.append("\tconfig.Password = os.Getenv(\"" + PGQueryCodeInput.passwordVariable + "\")") }
+        if let region = input.iamRegion {
+            let address = (input.host.contains(":") ? "[" + input.host + "]" : input.host) + ":\(input.port)"
+            lines += input.tokenComment("\t// ")
+            lines += ["\tawsConfig, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(" + GoQueryCode.string(region) + "))", "\tcheck(err)",
+                      "\ttoken, err := auth.BuildAuthToken(ctx, " + GoQueryCode.string(address) + ", " + GoQueryCode.string(region) + ", "
+                        + GoQueryCode.string(input.user) + ", awsConfig.Credentials)",
+                      "\tcheck(err)", "\tconfig.Password = token"]
+        }
         lines += ["\tconn, err := pgx.ConnectConfig(ctx, config)", "\tcheck(err)", "\tdefer conn.Close(ctx)", ""]
         if input.parameters.isEmpty {
             lines.append("\trows, err := conn.Query(ctx, query)")
@@ -587,9 +966,20 @@ enum PGQueryCodePrograms {
     // MARK: Ruby
 
     static func ruby(_ input: PGQueryCodeInput) -> [String] {
-        var lines = ["require \"pg\"", ""]
+        var lines = ["require \"pg\""]
+        if input.iamRegion != nil { lines.append("require \"aws-sdk-rds\"") }
+        lines.append("")
         lines += rubyQuery(input.sql)
         lines.append("")
+        if let region = input.iamRegion {
+            lines += input.tokenComment("# ")
+            lines += ["credentials = Aws::RDS::Client.new(region: " + RubyQueryCode.string(region) + ").config.credentials",
+                      "token = Aws::RDS::AuthTokenGenerator.new(credentials: credentials).auth_token(",
+                      "  region: " + RubyQueryCode.string(region) + ",",
+                      "  endpoint: " + RubyQueryCode.string(input.host + ":\(input.port)") + ",",
+                      "  user_name: " + RubyQueryCode.string(input.user) + ",",
+                      ")", ""]
+        }
         lines.append("connection = PG.connect(")
         var settings = [
             "  host: " + RubyQueryCode.string(input.host),
@@ -598,6 +988,7 @@ enum PGQueryCodePrograms {
         ]
         if !input.user.isEmpty { settings.append("  user: " + RubyQueryCode.string(input.user)) }
         if input.usesPassword { settings.append("  password: ENV[\"" + PGQueryCodeInput.passwordVariable + "\"]") }
+        if input.iamRegion != nil { settings.append("  password: token") }
         settings.append("  sslmode: " + RubyQueryCode.string(input.sslMode.rawValue))
         lines.append(settings.joined(separator: ",\n"))
         lines += [")", "begin"]
@@ -633,15 +1024,47 @@ enum PGQueryCodePrograms {
     // MARK: PHP
 
     static func php(_ input: PGQueryCodeInput) -> [String] {
-        let (sql, order) = PGQueryCodeSQL.questionMarks(input.sql)
-        var settings = ["host=" + PGQueryCodeSQL.connectionStringValue(input.host), "port=\(input.port)", "dbname=" + PGQueryCodeSQL.connectionStringValue(input.database)]
+        let (sql, order, dollarQuotes, colons, backslashes, unicodeEscapes, defaultEscapes) = PGQueryCodeSQL.pdo(input.sql)
+        // pdo_pgsql turns every semicolon in its DSN into a space, quoted or not; libpq reads a database the DSN doesn’t name
+        // from PGDATABASE.
+        let databaseInEnvironment = input.database.unicodeScalars.contains(";")
+        var settings = ["host=" + PGQueryCodeSQL.connectionStringValue(input.host), "port=\(input.port)"]
+        if !databaseInEnvironment { settings.append("dbname=" + PGQueryCodeSQL.connectionStringValue(input.database)) }
         settings.append("sslmode=" + input.sslMode.rawValue)
         var lines = ["<?php", ""]
+        if input.iamRegion != nil {
+            lines += ["require 'vendor/autoload.php';", "", "use Aws\\Credentials\\CredentialProvider;", "use Aws\\Rds\\AuthTokenGenerator;", ""]
+        }
+        if dollarQuotes { lines.append("// PDO doesn’t read dollar-quoted strings as PostgreSQL does, so they’re written as E'…' strings.") }
+        if colons { lines.append("// A space after a colon keeps PDO from taking what follows for a :name placeholder.") }
+        if backslashes {
+            lines.append("// PDO before PHP 8.4 reads a backslash before a quote as an escape, so a string or quoted name with one is")
+            lines.append("// written as E'…' or U&\"…\" with its backslashes doubled.")
+        }
+        if unicodeEscapes {
+            lines.append("// PDO before PHP 8.4 reads a backslash before a quote as an escape, so in a U&'…' string or U&\"…\" name with")
+            lines.append("// UESCAPE each backslash is written as that escape character and 005C.")
+        }
+        if defaultEscapes {
+            lines.append("// PDO before PHP 8.4 reads '\\' as a string that doesn’t end, so UESCAPE '\\' is left out: a U&'…' string or")
+            lines.append("// U&\"…\" name has the backslash as its escape character without it.")
+        }
         lines += phpQuery(sql)
         lines.append("")
+        if databaseInEnvironment {
+            lines.append("// PDO turns every semicolon in a DSN into a space, so the database’s name goes to libpq in PGDATABASE.")
+            lines.append("putenv(" + PHPQueryCode.string("PGDATABASE=" + input.database) + ");")
+        }
         lines.append("$dsn = " + PHPQueryCode.string("pgsql:" + settings.joined(separator: ";")) + ";")
         let user = input.user.isEmpty ? "null" : PHPQueryCode.string(input.user)
-        let password = input.usesPassword ? "getenv(\"" + PGQueryCodeInput.passwordVariable + "\") ?: null" : "null"
+        var password = input.usesPassword ? "getenv(\"" + PGQueryCodeInput.passwordVariable + "\") ?: null" : "null"
+        if let region = input.iamRegion {
+            lines += input.tokenComment("// ")
+            lines += ["$generator = new AuthTokenGenerator(CredentialProvider::defaultProvider());",
+                      "$token = $generator->createToken(" + PHPQueryCode.string(input.host + ":\(input.port)") + ", " + PHPQueryCode.string(region) + ", "
+                        + PHPQueryCode.string(input.user) + ");"]
+            password = "$token"
+        }
         lines.append("$pdo = new PDO($dsn, " + user + ", " + password + ", [")
         lines.append("    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,")
         lines.append("]);")
@@ -676,8 +1099,12 @@ enum PGQueryCodePrograms {
         let usesTLS = input.sslMode.requiresTLS
         let rows = PGQueryCodeSQL.returnsRows(input.sql)
         var lines = ["// Cargo.toml: tokio (with the \"macros\" and \"rt-multi-thread\" features), tokio-postgres" + (input.parameters.isEmpty ? "" : ", bytes")
-            + (usesTLS ? ", native-tls, postgres-native-tls" : "") + "."]
+            + (usesTLS ? ", native-tls, postgres-native-tls" : "") + (input.iamRegion == nil ? "" : ", aws-config, aws-sdk-rds") + "."]
         // In the order rustfmt sorts them.
+        if input.iamRegion != nil {
+            lines += ["use aws_config::BehaviorVersion;", "use aws_sdk_rds::auth_token::{AuthTokenGenerator, Config as AuthTokenConfig};",
+                      "use aws_sdk_rds::config::Region;"]
+        }
         if !input.parameters.isEmpty { lines.append("use bytes::BytesMut;") }
         if usesTLS { lines += ["use native_tls::TlsConnector;", "use postgres_native_tls::MakeTlsConnector;"] }
         lines.append("use std::error::Error;")
@@ -722,12 +1149,34 @@ enum PGQueryCodePrograms {
                 "",
             ]
         }
-        lines += ["#[tokio::main]", "async fn main() -> Result<(), Box<dyn Error>> {", "    let mut config = Config::new();", "    config"]
+        lines += ["#[tokio::main]", "async fn main() -> Result<(), Box<dyn Error>> {"]
+        if let region = input.iamRegion {
+            // The library’s errors are boxed as Send and Sync, which `?` doesn’t turn into main’s error, so they go on as text.
+            lines += input.tokenComment("    // ")
+            lines += [
+                "    let aws_config = aws_config::defaults(BehaviorVersion::latest())",
+                "        .region(Region::new(" + rustString(region) + "))",
+                "        .load()",
+                "        .await;",
+                "    let token_config = AuthTokenConfig::builder()",
+                "        .hostname(" + rustString(input.host) + ")",
+                "        .port(\(input.port))",
+                "        .username(" + rustString(input.user) + ")",
+                "        .build()",
+                "        .map_err(|error| error.to_string())?;",
+                "    let token = AuthTokenGenerator::new(token_config)",
+                "        .auth_token(&aws_config)",
+                "        .await",
+                "        .map_err(|error| error.to_string())?;",
+            ]
+        }
+        lines += ["    let mut config = Config::new();", "    config"]
         lines.append("        .host(" + rustString(input.host) + ")")
         lines.append("        .port(\(input.port))")
         lines.append("        .dbname(" + rustString(input.database) + ")")
         if !input.user.isEmpty { lines.append("        .user(" + rustString(input.user) + ")") }
         if input.usesPassword { lines.append("        .password(std::env::var(\"" + PGQueryCodeInput.passwordVariable + "\").unwrap_or_default())") }
+        if input.iamRegion != nil { lines.append("        .password(token.as_str())") }
         lines.append("        .ssl_mode(SslMode::" + (input.sslMode == .disable ? "Disable" : usesTLS ? "Require" : "Prefer") + ");")
         if usesTLS {
             let builder = input.sslMode == .require ? "TlsConnector::builder().danger_accept_invalid_certs(true).build()?" : "TlsConnector::builder().build()?"

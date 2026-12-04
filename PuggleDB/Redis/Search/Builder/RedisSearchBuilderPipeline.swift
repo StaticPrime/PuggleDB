@@ -75,10 +75,10 @@ private struct RedisSearchStepCard: View {
                     .font(.db(10, .bold).monospacedDigit())
                     .foregroundStyle(Theme.onAccent)
                     .frame(width: 16, height: 16)
-                    .background(Circle().fill(Theme.accent))
+                    .background(Circle().fill(Theme.accentFill))
                 Text(step.operation.displayName.uppercased())
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(Theme.accentText)
                 Text(Self.keyword(step.operation)).font(.code(10.5)).foregroundStyle(Theme.textTertiary)
                 Spacer(minLength: 0)
                 RedisSearchEnableBox(isOn: step.isEnabled, what: "step") { on in

@@ -13,9 +13,9 @@ import os
 /// `KILL QUERY`, and accounts whose password has expired, changed with `ALTER USER USER() IDENTIFIED BY …`.
 ///
 /// Each test scripts the replies to its own statements with `Settings.respond`; the client’s own queries (the server’s
-/// facts and which server it is, `aurora_version`, the `SET NAMES …` each connection starts with, `SHOW WARNINGS`,
-/// `KILL QUERY`, `USE`, BEGIN/COMMIT/ROLLBACK) are answered here from the settings. Everything the client sends is
-/// recorded in `events` and `requests`.
+/// facts and which server it is, `aurora_version` and `aurora_server_id`, the `SET NAMES …` each connection starts with,
+/// `SHOW WARNINGS`, `KILL QUERY`, `USE`, BEGIN/COMMIT/ROLLBACK) are answered here from the settings. Everything the
+/// client sends is recorded in `events` and `requests`.
 ///
 ///     let server = try await ScriptedMySQLServer.start { settings in
 ///         settings.respond = { request in
@@ -92,6 +92,19 @@ final class ScriptedMySQLServer: Sendable {
         var auroraServerID = "puggledb-test-instance-1"
         /// `@@server_uuid`: which server it is.
         var serverUUID = UUID().uuidString.lowercased()
+        /// The number `CONNECTION_ID()` gives a connection, from the one its greeting gave: the same, as a server’s are, unless
+        /// a test stands in for something in between that numbers connections its own way, such as a proxy.
+        var connectionNumber: @Sendable (UInt32) -> UInt32 = { $0 }
+        /// What a connection’s question of which server it reached (`MySQLConnectionFactory.identityQuery`) gets, given the
+        /// answer the server has for it: that answer, unless a test has it wait, or refused, as by something in between
+        /// that won’t pass the question on.
+        var identityAnswer: @Sendable (ScriptedMySQLReply) -> ScriptedMySQLReply = { $0 }
+        /// What the question whether the server is Aurora (`MySQLConnectionFactory.auroraCheck`) gets, given the answer the
+        /// server has for it: that answer, unless a test has it refused.
+        var auroraCheckAnswer: @Sendable (ScriptedMySQLReply) -> ScriptedMySQLReply = { $0 }
+        /// Sent in place of the OK for `BEGIN` and `START TRANSACTION`, as by a server that won’t keep a transaction; nil
+        /// takes them.
+        var transactionRefusal: ScriptedMySQLError?
         /// `information_schema.replica_host_status`’s rows: SERVER_ID, SESSION_ID, CPU, REPLICA_LAG_IN_MILLISECONDS,
         /// LAST_UPDATE_TIMESTAMP. Empty: one row, the writer reached, updated now.
         var replicas: [[String?]] = []
@@ -110,6 +123,14 @@ final class ScriptedMySQLServer: Sendable {
         var killDelay = Duration.zero
         /// Sent instead of the greeting (1040 too many connections, 1130 host not allowed).
         var greetingError: ScriptedMySQLError?
+        /// The sequence ID the greeting goes out with: 0, as the protocol has it, unless a test numbers it wrongly.
+        var greetingSequence: UInt8 = 0
+        /// How far past its due sequence ID the sign-in’s OK goes out: 0, as the protocol has it, unless a test numbers
+        /// it wrongly.
+        var signInOKShift: UInt8 = 0
+        /// Asked once a sign-in’s password has passed: an error to refuse it with all the same (1203 or 1226 for an account
+        /// with no connections left), or nil to let it in.
+        var signInRefusal: @Sendable () -> ScriptedMySQLError? = { nil }
         /// Sent in place of `KILL QUERY`’s OK: 1095, as Aurora answers its master user stopping another account’s
         /// statement. `CALL mysql.rds_kill_query` stops it only when `auroraVersion` is set; elsewhere the procedure
         /// doesn’t exist (1305).
@@ -118,6 +139,9 @@ final class ScriptedMySQLServer: Sendable {
         var deprecatesEOF = true
         /// `SHOW WARNINGS`’s rows.
         var warnings: [ScriptedMySQLWarning] = []
+        /// The geographic spatial reference systems a session reads as it starts (`MySQLSpatial.systemsSQL`): each one’s
+        /// SRID and first axis (`"Lat",NORTH`).
+        var spatialSystems: [[String?]] = []
         /// Replacements for the client’s facts query (`sql_mode`, `time_zone`, `hostname`…, by variable name). A `sql_mode`
         /// with `NO_BACKSLASH_ESCAPES` shows in the status flags too.
         var variables: [String: String] = [:]
@@ -648,6 +672,8 @@ indirect enum ScriptedMySQLReply: Sendable {
     case delay(Duration, then: ScriptedMySQLReply)
     /// Ends the connection without a word, as a lost network does.
     case dropConnection
+    /// Numbered `by` past where it’s due, as a server or a proxy that loses count sends it.
+    case misnumbered(ScriptedMySQLReply, by: UInt8)
 
     /// A result of VARCHAR columns.
     static func text(_ names: [String], _ rows: [[String?]]) -> ScriptedMySQLReply {
@@ -707,7 +733,7 @@ final class ScriptedMySQLGreetingFramer: NWProtocolFramerImplementation {
         }
         let record = server.makeGreeting(for: Self.key(framer.remote))
         self.record = record
-        framer.writeOutput(data: Data(MySQLPackets.frame(record.greeting.packet, sequenceID: 0).bytes))
+        framer.writeOutput(data: Data(MySQLPackets.frame(record.greeting.packet, sequenceID: server.settings.greetingSequence).bytes))
     }
 
     func wakeup(framer: NWProtocolFramer.Instance) {
@@ -965,6 +991,9 @@ final class ScriptedMySQLSession: @unchecked Sendable {
         guard passed else {
             return try await refuse(1045, "28000", "Access denied for user '\(account.user)'@'localhost' (using password: YES)")
         }
+        if let refusal = settings.signInRefusal() {
+            return try await refuse(refusal.code, refusal.sqlState, refusal.message)
+        }
         if account.plugin == .cachingSHA2Password { server.cache(account.user) }
         self.account = account
         if account.isExpired {
@@ -978,7 +1007,7 @@ final class ScriptedMySQLSession: @unchecked Sendable {
             database = name
         }
         server.record(.signedIn(user: account.user))
-        try await send(ok(), sequence: sequence)
+        try await send(ok(), sequence: sequence &+ settings.signInOKShift)
         return true
     }
 
@@ -1203,6 +1232,10 @@ final class ScriptedMySQLSession: @unchecked Sendable {
             reply = .rows(columns: [.varchar("SCHEMA_NAME"), .decimal("size_bytes", precision: 41, scale: 0)], rows: names.map { [$0, nil] })
         } else if trimmed == MySQLServerFacts.auroraSQL {
             reply = .text(["Variable_name", "Value"], settings.auroraVersion.map { [["aurora_version", $0]] } ?? [])
+        } else if trimmed == MySQLConnectionFactory.auroraCheck {
+            reply = settings.auroraCheckAnswer(.text(["Variable_name", "Value"], settings.auroraVersion == nil ? [] : [["aurora_server_id", settings.auroraServerID]]))
+        } else if trimmed == MySQLSpatial.systemsSQL {
+            reply = .text(["SRS_ID", "AXIS"], settings.spatialSystems)
         } else if upper == "SHOW WARNINGS" {
             reply = .rows(columns: [.varchar("Level"), .int("Code", unsigned: true), .varchar("Message")],
                           rows: settings.warnings.map { [$0.level, String($0.code), $0.message] })
@@ -1226,6 +1259,14 @@ final class ScriptedMySQLSession: @unchecked Sendable {
         } else if upper == "SELECT @@SERVER_UUID, @@AURORA_SERVER_ID" {
             reply = settings.auroraVersion == nil ? .error(1193, "Unknown system variable 'aurora_server_id'")
                 : .text(["@@server_uuid", "@@aurora_server_id"], [[settings.serverUUID, settings.auroraServerID]])
+        } else if upper == "SELECT @@SERVER_UUID AS SERVER_UUID, CONNECTION_ID() AS CONNECTION_ID" {
+            // Which server a connection reached, with the number it knows the connection by: the one its greeting gave,
+            // unless the settings number it another way.
+            reply = settings.identityAnswer(.text(["server_uuid", "connection_id"], [[settings.serverUUID, String(settings.connectionNumber(id))]]))
+        } else if upper == "SELECT @@SERVER_UUID AS SERVER_UUID, @@AURORA_SERVER_ID AS AURORA_SERVER_ID, CONNECTION_ID() AS CONNECTION_ID" {
+            reply = settings.identityAnswer(settings.auroraVersion == nil ? .error(1193, "Unknown system variable 'aurora_server_id'")
+                : .text(["server_uuid", "aurora_server_id", "connection_id"],
+                        [[settings.serverUUID, settings.auroraServerID, String(settings.connectionNumber(id))]]))
         } else if upper.hasPrefix("SET NAMES UTF8MB4 COLLATE UTF8MB4_0900_AI_CI") {
             // What each of a session’s connections starts with.
             reply = .ok()
@@ -1239,9 +1280,13 @@ final class ScriptedMySQLSession: @unchecked Sendable {
                 return
             }
             reply = .error(1049, "Unknown database '\(name)'", sqlState: "42000")
-        } else if upper == "BEGIN" || upper == "START TRANSACTION" {
-            inTransaction = true
-            reply = .ok()
+        } else if upper == "BEGIN" || upper == "START TRANSACTION" || upper == "START TRANSACTION READ ONLY" {
+            if let refusal = settings.transactionRefusal {
+                reply = .error(refusal)
+            } else {
+                inTransaction = true
+                reply = .ok()
+            }
         } else if upper == "COMMIT" || upper == "ROLLBACK" {
             inTransaction = false
             reply = .ok()
@@ -1299,7 +1344,7 @@ final class ScriptedMySQLSession: @unchecked Sendable {
             "lower_case_table_names": "0", "time_zone": "SYSTEM", "system_time_zone": "UTC", "current_user": "admin@%",
             "character_set_connection": "utf8mb4", "collation_connection": "utf8mb4_0900_ai_ci", "read_only": settings.readOnly ? "1" : "0",
             "super_read_only": "0", "innodb_read_only": settings.innoDBReadOnly ? "1" : "0", "require_secure_transport": settings.requiresTLS ? "1" : "0",
-            "local_infile": settings.localInfile ? "1" : "0", "performance_schema": "1",
+            "local_infile": settings.localInfile ? "1" : "0", "performance_schema": "1", "basedir": "/usr/", "datadir": "/var/lib/mysql/",
         ]
         return Self.factNames.map { settings.variables[$0] ?? defaults[$0] }
     }
@@ -1307,7 +1352,7 @@ final class ScriptedMySQLSession: @unchecked Sendable {
     /// The facts query’s columns, in order.
     static let factNames = ["version", "version_comment", "hostname", "sql_mode", "lower_case_table_names", "time_zone", "system_time_zone",
                             "current_user", "character_set_connection", "collation_connection", "read_only", "super_read_only", "innodb_read_only",
-                            "require_secure_transport", "local_infile", "performance_schema"]
+                            "require_secure_transport", "local_infile", "performance_schema", "basedir", "datadir"]
 
     private func send(_ reply: ScriptedMySQLReply, binary: Bool, more: Bool, sequence: inout UInt8) async throws {
         switch reply {
@@ -1358,6 +1403,9 @@ final class ScriptedMySQLSession: @unchecked Sendable {
             }
         case .dropConnection:
             close()
+        case .misnumbered(let inner, let shift):
+            sequence = sequence &+ shift
+            try await send(inner, binary: binary, more: more, sequence: &sequence)
         }
     }
 

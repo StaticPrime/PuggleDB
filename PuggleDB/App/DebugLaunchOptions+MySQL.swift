@@ -280,9 +280,9 @@ nonisolated struct MadeUpMySQLConnector: RelationalConnecting, MySQLPasswordChan
     /// The sentence an unreachable made-up server fails with.
     static let unreachableMessage = "The made-up server can’t be reached: nothing is listening at its address."
 
-    /// The sentence the made-up MariaDB server is refused with: the one PuggleDB's MySQL client says for MariaDB 11.4.2.
-    static let mariaDBMessage = "This server is MariaDB 11.4.2, which PuggleDB doesn’t support yet. PuggleDB’s MySQL connections work with MySQL 8.0 "
-        + "and later and with Amazon Aurora MySQL."
+    /// The sentence the made-up MariaDB server is refused with: the one PuggleDB's MySQL client says for MariaDB 11.4.2's
+    /// greeting.
+    static let mariaDBMessage = MySQLServerSupport.refusal(greetingVersion: "5.5.5-11.4.2-MariaDB-log", kind: .mySQL) ?? ""
 
     /// The sentence a new password is refused with.
     static let policyRefusal = "db.pugshop.example:3306 refused the new password: it doesn’t meet the server’s password policy. Choose a longer or more varied one."

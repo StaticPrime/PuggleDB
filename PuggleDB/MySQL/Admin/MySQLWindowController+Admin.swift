@@ -117,7 +117,7 @@ extension MySQLWindowController {
     }
 
     /// Whether a node of the explorer is a view or one of its own (its Columns folder, a column), by the path its ID is.
-    private static func isViews(_ node: RelationalExplorerNode) -> Bool {
+    static func isViews(_ node: RelationalExplorerNode) -> Bool {
         node.id.split(separator: "/").contains { $0.hasPrefix("view:") }
     }
 
@@ -392,9 +392,9 @@ extension MySQLWindowController {
     var adminToolbarButtons: [RelationalToolbarButton] {
         [
             RelationalToolbarButton(identifier: NSToolbarItem.Identifier("MySQLProcesses"), label: "Processes", symbol: MySQLToolKind.processes.symbol,
-                                    toolTip: "What the Server’s Connections Are Running", action: #selector(showServerActivity(_:))),
+                                    toolTip: "What the Server’s Connections Are Running", action: #selector(showServerActivity(_:)), visibilityPriority: .high),
             RelationalToolbarButton(identifier: NSToolbarItem.Identifier("MySQLServerStatus"), label: "Status", symbol: MySQLToolKind.serverStatus.symbol,
-                                    toolTip: "Server Status (⌥⌘S)", action: #selector(showServerStatus(_:))),
+                                    toolTip: "Server Status (⌥⌘S)", action: #selector(showServerStatus(_:)), visibilityPriority: .high),
         ]
     }
 }

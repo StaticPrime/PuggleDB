@@ -57,6 +57,13 @@ enum TransferText {
         let shown = text.count > limit ? String(text.prefix(limit)) + "…" : String(text)
         return "“" + shown + "”"
     }
+
+    /// What an SQL import stops with when its rows waited longer than the server allows for another session’s lock
+    /// (sent again in parts, they would only wait as long again): the server’s words, and where to find the session.
+    static func lockWait(_ serverWords: String) -> String {
+        "The import stopped, as another session held a lock it needed for longer than the server waits: " + serverWords + (serverWords.hasSuffix(".") ? "" : ".")
+            + " Connection ▸ Locks shows which session it is: most often a transaction left open in a console. End its transaction, or stop it there, then import again."
+    }
 }
 
 /// Where a document came from, as a person would look for it, made into words only when an issue needs them.
@@ -134,9 +141,9 @@ enum TransferFileNames {
     }
 
     /// A collection's name in a JSON or CSV file's name: as it is, except `/` (`%2F`) and `%` (`%25`), which a file
-    /// name can't hold or which would make the escaping ambiguous.
+    /// name can't hold or which would make the escaping ambiguous, a mark joined to them or not.
     static func plainName(_ name: String) -> String {
-        let escaped = name.replacingOccurrences(of: "%", with: "%25").replacingOccurrences(of: "/", with: "%2F")
+        let escaped = ScalarText.replacing("/", with: "%2F", in: ScalarText.replacing("%", with: "%25", in: name))
         return escaped.isEmpty ? "documents" : escaped
     }
 }

@@ -15,13 +15,6 @@ extension SelfTest {
         let workspace = controller.workspace
         let id = connection.id
         _ = explorer.view
-        let pasteboard = NSPasteboard.general.string(forType: .string)
-        defer {
-            if let pasteboard {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(pasteboard, forType: .string)
-            }
-        }
         // The tree as the person sees it.
         let shown = await waitFor(10) {
             guard let connectionItem = explorer.row(RelationalExplorerItem.connectionKey(id)), explorer.isExpanded(connectionItem) else { return false }
@@ -41,8 +34,9 @@ extension SelfTest {
               explorer.cell(for: databasesItem)?.detail.stringValue == "4", explorer.cell(for: databasesItem)?.detail.stringValue ?? "")
         if let archive = databases.first(where: { $0.node?.title == "archive" }), let cell = explorer.cell(for: archive) {
             check("sqlserver explorer: an offline database is badged, dimmed and doesn't open",
-                  cell.badgeTexts == ["Offline"] && cell.label.textColor == .tertiaryLabelColor
-                      && explorer.outlineView(explorer.outline, isItemExpandable: archive) == false, cell.badgeTexts.joined(separator: ", "))
+                  cell.badgeTexts == ["Offline"] && cell.label.textColor == .secondaryLabelColor
+                      && explorer.outlineView(explorer.outline, isItemExpandable: archive) == false,
+                  cell.badgeTexts.joined(separator: ", ") + " · " + String(describing: cell.label.textColor))
         } else {
             check("sqlserver explorer: an offline database is badged, dimmed and doesn't open", false)
         }
@@ -134,10 +128,12 @@ extension SelfTest {
                   columnWriter?.data(forType: .queryPart) != nil && columnWriter?.string(forType: .string) == dialect.quoteIdentifier("Email"))
             if let emailNode = email?.node {
                 explorer.select([.node(id, emailNode)])
-                controller.copyQualifiedName(nil)
+                let clipboard = sqlServerCheckPasteboard()
+                controller.copyQualifiedNames(to: clipboard)
                 check("sqlserver explorer: Copy Qualified Name writes a column with its table",
-                      NSPasteboard.general.string(forType: .string) == dialect.qualifiedName(customersRef) + "." + dialect.quoteIdentifier("Email"),
-                      NSPasteboard.general.string(forType: .string) ?? "")
+                      clipboard.string(forType: .string) == dialect.qualifiedName(customersRef) + "." + dialect.quoteIdentifier("Email"),
+                      clipboard.string(forType: .string) ?? "")
+                clipboard.releaseGlobally()
                 let properties = SQLServerPropertiesModel(node: emailNode, connection: connection)
                 await properties.load()
                 check("sqlserver explorer: a column's description is found on its table's column, as the server keeps it",
@@ -287,10 +283,12 @@ extension SelfTest {
         let workspace = controller.workspace
         let id = connection.id
         explorer.select([.node(id, customers)])
-        controller.copyQualifiedName(nil)
+        let clipboard = sqlServerCheckPasteboard()
+        controller.copyQualifiedNames(to: clipboard)
         check("sqlserver explorer: Copy Qualified Name writes the object's schema-qualified name, quoted as T-SQL needs",
-              customers.object.map { NSPasteboard.general.string(forType: .string) == connection.dialect?.qualifiedName($0) } == true,
-              NSPasteboard.general.string(forType: .string) ?? "")
+              customers.object.map { clipboard.string(forType: .string) == connection.dialect?.qualifiedName($0) } == true,
+              clipboard.string(forType: .string) ?? "")
+        clipboard.releaseGlobally()
         controller.openSelectedCollection(nil)
         check("sqlserver explorer: Open Table in New Tab opens the selected table", workspace.selectedTab?.table?.object == customers.object)
         workspace.closeTabs { _ in true }

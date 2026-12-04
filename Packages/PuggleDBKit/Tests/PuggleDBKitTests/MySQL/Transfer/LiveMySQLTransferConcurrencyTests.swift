@@ -283,8 +283,64 @@ struct LiveMySQLTransferConcurrencyTests {
             try await LiveMySQLTransfer.run(["CREATE TABLE bills (id INT PRIMARY KEY, owner_id INT NOT NULL, CONSTRAINT bills_owner FOREIGN KEY (owner_id) REFERENCES owners (id))",
                                              "INSERT INTO bills VALUES (1, 20500)"], in: database, session: session)
             let error = await #expect(throws: (any Error).self) { _ = try await Self.importFiles(files(from: 30_001), into: database, session: session, emptiesFirst: true) }
-            #expect(error?.localizedDescription.contains("a foreign key constraint fails") == true, "\(error?.localizedDescription ?? "")")
+            #expect(error?.localizedDescription == "\(database).owners can’t be emptied first: \(database).bills refers to it (key bills_owner), and the import doesn’t empty \(database).bills.",
+                    "\(error?.localizedDescription ?? "")")
             #expect(try await LiveMySQLTransfer.query(counts, in: database, session: session) == [["1000", "1000", "1000", "1000", "20001"]])
+        }
+    }
+
+    @Test("Rows that refer to themselves, through a column that may be NULL or one that may not, and tables whose rows refer to one another in a circle are emptied first and filled, the new rows checked; a table another refers to isn’t emptied, naming the key, nor for an account without PROCESS, saying so: catches “Empty the table first” refused (1451) for a row that is its own manager, or another table’s rows left pointing at nothing",
+          arguments: MySQLLive.Server.allCases)
+    func circlesEmptiedFirst(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await MySQLLive.withScratchDatabase("transfer_circles", on: server) { session, database in
+            try await LiveMySQLTransfer.run([
+                "CREATE TABLE staff (id INT PRIMARY KEY, boss_id INT NOT NULL, CONSTRAINT staff_boss FOREIGN KEY (boss_id) REFERENCES staff (id))",
+                "INSERT INTO staff VALUES (1, 1), (2, 1), (3, 2)",
+                "CREATE TABLE mentors (id INT PRIMARY KEY, mentor_id INT NULL, CONSTRAINT mentors_mentor FOREIGN KEY (mentor_id) REFERENCES mentors (id))",
+                "INSERT INTO mentors VALUES (1, 1), (2, NULL)",
+                "CREATE TABLE departments (id INT PRIMARY KEY, manager_id INT NULL)",
+                "CREATE TABLE people (id INT PRIMARY KEY, department_id INT NOT NULL, CONSTRAINT people_department FOREIGN KEY (department_id) REFERENCES departments (id))",
+                "ALTER TABLE departments ADD CONSTRAINT departments_manager FOREIGN KEY (manager_id) REFERENCES people (id)",
+                "INSERT INTO departments VALUES (1, NULL)", "INSERT INTO people VALUES (1, 1)", "UPDATE departments SET manager_id = 1",
+            ], in: database, session: session)
+            func ids(_ table: String) async throws -> [String] {
+                try await LiveMySQLTransfer.query("SELECT id FROM \(table) ORDER BY id", in: database, session: session).map { $0[0] ?? "NULL" }
+            }
+            // An account without PROCESS can’t see whether another table refers to them.
+            if let limited = try await MySQLLive.limitedSession(for: server, database: database) {
+                let error = await #expect(throws: (any Error).self) {
+                    _ = try await Self.importFiles([("mentors.csv", "id,mentor_id\n7,7\n", "mentors")], into: database, session: limited, emptiesFirst: true)
+                }
+                #expect(error?.localizedDescription == "\(database).mentors can’t be emptied first: its rows can only go with the foreign keys unchecked, "
+                    + "and only an account with the PROCESS privilege can see that no other table refers to it.", "\(error?.localizedDescription ?? "")")
+                await limited.disconnect()
+                #expect(try await ids("mentors") == ["1", "2"])
+            }
+            // A row that is its own boss (NOT NULL), and one that is its own mentor (NULL allowed); the new rows are checked.
+            let staff = try await Self.importFiles([("staff.csv", "id,boss_id\n10,10\n11,10\n12,99\n", "staff")], into: database, session: session, emptiesFirst: true)
+            #expect(staff.documents == 2 && staff.issues.map(\.location) == ["row 4"] && staff.issues.first?.message.contains("foreign key constraint fails") == true,
+                    "\(staff.issues)")
+            #expect(try await ids("staff") == ["10", "11"])
+            let mentors = try await Self.importFiles([("mentors.csv", "id,mentor_id\n7,7\n8,\n", "mentors")], into: database, session: session, emptiesFirst: true)
+            #expect(mentors.documents == 2 && mentors.failed == 0, "\(mentors.issues)")
+            #expect(try await ids("mentors") == ["7", "8"])
+            // Departments and the people who manage them, a file each.
+            let circle = try await Self.importFiles([("people.csv", "id,department_id\n50,5\n51,5\n", "people"), ("departments.csv", "id,manager_id\n5,\n", "departments")],
+                                                    into: database, session: session, emptiesFirst: true)
+            #expect(circle.documents == 3 && circle.failed == 0 && circle.parts.allSatisfy { $0.problem == nil }, "\(circle.issues) \(circle.parts.compactMap(\.problem))")
+            #expect(try await ids("departments") == ["5"])
+            #expect(try await ids("people") == ["50", "51"])
+            // Another table refers to the staff: nothing changes.
+            try await LiveMySQLTransfer.run(["CREATE TABLE badges (id INT PRIMARY KEY, staff_id INT NOT NULL, CONSTRAINT badges_staff FOREIGN KEY (staff_id) REFERENCES staff (id))",
+                                             "INSERT INTO badges VALUES (1, 11)"], in: database, session: session)
+            let error = await #expect(throws: (any Error).self) {
+                _ = try await Self.importFiles([("staff.csv", "id,boss_id\n20,20\n", "staff")], into: database, session: session, emptiesFirst: true)
+            }
+            #expect(error?.localizedDescription == "\(database).staff can’t be emptied first: \(database).badges refers to it (key badges_staff), and the import doesn’t empty \(database).badges.",
+                    "\(error?.localizedDescription ?? "")")
+            #expect(try await ids("staff") == ["10", "11"])
+            #expect(try await ids("badges") == ["1"])
         }
     }
 

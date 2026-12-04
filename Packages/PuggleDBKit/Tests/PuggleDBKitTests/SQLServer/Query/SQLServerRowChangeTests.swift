@@ -15,7 +15,7 @@ struct SQLServerRowChangeTests {
         try dialect.rowChangeStatements(changes, table: details, literals: literals)
     }
 
-    private static func key(_ values: [String: String?]) -> RelationalRowChanges.RowKey {
+    private static func key(_ values: [ScalarName: String?]) -> RelationalRowChanges.RowKey {
         RelationalRowChanges.RowKey(values: values)
     }
 
@@ -27,6 +27,32 @@ struct SQLServerRowChangeTests {
         #expect(result[0].sql == "UPDATE [dbo].[Orders] SET [name] = @p1, [total] = NULL OUTPUT inserted.* WHERE [id] = @p2;\n" + Self.keyNotFound)
         #expect(result[0].parameters.map(\.name) == ["@p1", "@p2"] && result[0].parameters.map(\.value) == ["Pug", "7"])
         #expect(result[0].parameters.allSatisfy { $0.type?.name == "nvarchar(max)" })
+    }
+
+    @Test("Of two columns whose names differ only in how an accent is written, which a binary collation keeps apart, both edits of one row are written, each to its own column and converted as its own type, and so are both in a new row; rows of a table without a key whose values differ that way are two rows: catches one edit dropped, or written to the other column")
+    func accentTwinColumns() throws {
+        let (composed, decomposed) = ("Caf" + EquivalentNames.composed, "Caf" + EquivalentNames.decomposed)
+        let details = RelationalTableDetails(object: RelationalObject(ref: RelationalObjectRef(database: "shop", schema: "dbo", name: "Twins"), kind: .table), columns: [
+            RelationalColumnInfo(name: "id", position: 1, type: SQLServerQueryTypes.int, isNullable: false, isPrimaryKey: true),
+            RelationalColumnInfo(name: composed, position: 2, type: SQLServerQueryTypes.nvarchar),
+            RelationalColumnInfo(name: decomposed, position: 3, type: SQLServerQueryTypes.varbinary),
+        ], constraints: [RelationalConstraint(name: "PK_Twins", kind: .primaryKey, columns: ["id"])])
+        let update = try statements(RelationalRowChanges(updates: [Self.key(["id": "7"]): [ScalarName(decomposed): "0x01", ScalarName(composed): "a"]]), details)
+        #expect(EquivalentNames.bytes(update.map(\.sql)) == EquivalentNames.bytes([
+            "UPDATE [dbo].[Twins] SET [\(composed)] = @p1, [\(decomposed)] = CONVERT(varbinary(max), @p2, 1) OUTPUT inserted.* WHERE [id] = @p3;\n"
+                + Self.keyNotFound,
+        ]))
+        #expect(update.first?.parameters.map(\.value) == ["a", "0x01", "7"])
+        let insert = try statements(RelationalRowChanges(inserts: [[ScalarName(decomposed): "0x01", ScalarName(composed): "a"]]), details)
+        #expect(EquivalentNames.bytes(insert.map(\.sql)) == EquivalentNames.bytes([
+            "INSERT INTO [dbo].[Twins] ([\(composed)], [\(decomposed)]) OUTPUT inserted.* VALUES (@p1, CONVERT(varbinary(max), @p2, 1));",
+        ]))
+        #expect(insert.first?.parameters.map(\.value) == ["a", "0x01"])
+        // Rows of a table without a key whose values differ only in how an accent is written: two rows, the smaller bytes first.
+        let keyless = SQLServerQueryTables.ordersDetails(primaryKey: false)
+        let deletes = try statements(RelationalRowChanges(deletes: [Self.key(["name": .some(composed)]), Self.key(["name": .some(decomposed)])]), keyless)
+        #expect(deletes.count == 2)
+        #expect(EquivalentNames.bytes(deletes.compactMap { $0.parameters.first?.value }) == EquivalentNames.bytes([decomposed, composed]))
     }
 
     @Test("Binary and datetime values are converted where SQL Server’s own conversion goes wrong: catches 0x… stored as its characters and dates read day-first")

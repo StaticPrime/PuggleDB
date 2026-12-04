@@ -9,14 +9,17 @@ import Foundation
 enum MySQLExplorerNodes {
     // MARK: Ids
 
-    /// A name made safe for an id’s component.
+    /// A name made safe for an id’s component: `%`, `/`, `:`, `.` and every scalar past ASCII as its UTF-8 bytes
+    /// (`%2F`, `%C3%A9`). Ids are compared as Swift compares text, which takes canonically equivalent names (`é`, and `e`
+    /// with U+0301) for one, while MySQL keeps both: in ASCII they stay two.
     static func escape(_ name: String) -> String {
         var escaped = String.UnicodeScalarView()
         for scalar in name.unicodeScalars {
-            switch scalar {
-            case "%", "/", ":", ".": escaped.append(contentsOf: String(format: "%%%02X", scalar.value).unicodeScalars)
-            default: escaped.append(scalar)
+            guard !scalar.isASCII || ["%", "/", ":", "."].contains(scalar) else {
+                escaped.append(scalar)
+                continue
             }
+            for byte in String(scalar).utf8 { escaped.append(contentsOf: String(format: "%%%02X", byte).unicodeScalars) }
         }
         return String(escaped)
     }

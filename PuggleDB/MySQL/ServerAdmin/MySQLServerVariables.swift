@@ -24,6 +24,8 @@ final class MySQLServerVariablesModel: MySQLServerTool {
     var search = ""
     var onlyChanged = false
     var onlyDiffering = false
+    /// The columns the list is sorted by, from clicks on their headers; empty for the server's order.
+    var sortOrder: [KeyPathComparator<MySQLVariable>] = []
     var selection: MySQLVariable.ID?
 
     init(connection: RelationalOpenConnection) {
@@ -50,7 +52,7 @@ final class MySQLServerVariablesModel: MySQLServerTool {
     @discardableResult
     func load() async -> Bool {
         guard let read = await reading.read(on: connection, { session in
-            try await access.findAmazonRDS(with: session)
+            access.findAmazonRDS(with: session)
             return try await MySQLVariables.variables(session: session)
         }) else { return false }
         variables = read
@@ -59,10 +61,11 @@ final class MySQLServerVariablesModel: MySQLServerTool {
 
     /// The variables the search and the filters let through.
     var shown: [MySQLVariable] {
-        variables.filter { variable in
+        let shown = variables.filter { variable in
             (!onlyChanged || (variable.source != nil && variable.source != .compiled)) && (!onlyDiffering || variable.differsInSession)
                 && MySQLServerText.matches(search, variable.name, variable.globalValue, variable.sessionValue)
         }
+        return sortOrder.isEmpty ? shown : shown.sorted(using: sortOrder)
     }
 
     var selected: MySQLVariable? { variables.first { $0.id == selection } }
@@ -318,25 +321,25 @@ struct MySQLServerVariablesView: View {
     }
 
     private var table: some View {
-        Table(model.shown, selection: $model.selection) {
-            TableColumn("Name") { variable in Text(variable.name).font(.code(11.5)).lineLimit(1) }
+        Table(model.shown, selection: $model.selection, sortOrder: $model.sortOrder) {
+            TableColumn("Name", value: \.name) { variable in Text(variable.name).font(.code(11.5)).lineLimit(1) }
                 .width(min: 110, ideal: 140, max: 340)
-            TableColumn("Value") { variable in
+            TableColumn("Value", value: \.valueText, comparator: .localizedStandard) { variable in
                 Text(variable.globalValue ?? "session only").font(.code(11.5)).lineLimit(1)
                     .foregroundStyle(variable.globalValue == nil ? Theme.textTertiary : Theme.textPrimary).help(variable.globalValue ?? "")
             }
             .width(min: 70, ideal: 95)
-            TableColumn("This Session") { variable in
-                Text(variable.differsInSession ? variable.sessionValue ?? "" : "").font(.code(11.5)).foregroundStyle(Theme.accent).lineLimit(1)
+            TableColumn("This Session", value: \.sessionText) { variable in
+                Text(variable.differsInSession ? variable.sessionValue ?? "" : "").font(.code(11.5)).foregroundStyle(Theme.accentText).lineLimit(1)
                     .help(variable.sessionValue ?? "")
             }
             .width(min: 55, ideal: 65, max: 170)
-            TableColumn("Source") { variable in
+            TableColumn("Source", value: \.sourceText) { variable in
                 Text(variable.source?.displayName ?? "").foregroundStyle(variable.source == .compiled ? Theme.textTertiary : Theme.textPrimary)
                     .lineLimit(1).help(variable.path ?? "")
             }
             .width(min: 65, ideal: 72, max: 130)
-            TableColumn("Last Set") { variable in
+            TableColumn("Last Set", value: \.lastSet) { variable in
                 Text(changedText(variable)).foregroundStyle(Theme.textSecondary).lineLimit(1).help(MySQLServerText.full(variable.setTime))
             }
             .width(min: 55, ideal: 62, max: 190)
@@ -387,7 +390,7 @@ private struct MySQLVariableDetailView: View {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(variable.name).font(.code(13, .semibold)).textSelection(.enabled)
                             if let source = variable.source { RelationalBadge(text: source.displayName, color: Theme.textSecondary) }
-                            if let scope = variable.scope { RelationalBadge(text: scope.capitalized, color: Theme.accent) }
+                            if let scope = variable.scope { RelationalBadge(text: scope.capitalized, color: Theme.accentText) }
                             if let type = variable.dataType { Text(type).font(.db(11)).foregroundStyle(Theme.textTertiary) }
                         }
                         if let documentation = variable.documentation, !documentation.isEmpty {
@@ -422,4 +425,12 @@ private struct MySQLVariableDetailView: View {
 private extension String {
     /// The text with a prefix before it, or nothing when it's empty.
     func prefixed(_ prefix: String) -> String { isEmpty ? "" : prefix + self }
+}
+
+/// What Server Variables' columns sort by where a setting may have no value.
+extension MySQLVariable {
+    var valueText: String { globalValue ?? "" }
+    var sessionText: String { differsInSession ? sessionValue ?? "" : "" }
+    var sourceText: String { source?.displayName ?? "" }
+    var lastSet: Date { setTime ?? .distantPast }
 }

@@ -186,6 +186,16 @@ enum MySQLStoredProgramText {
         return body.isEmpty ? nil : Trigger(header: header, body: body)
     }
 
+    /// The body of `CREATE [DEFINER = …] EVENT [IF NOT EXISTS] name ON SCHEDULE … DO body`: what follows its first `DO`
+    /// outside strings, names and comments; nil for text that isn’t laid out so.
+    static func eventBody(_ text: String, sqlMode: String) -> String? {
+        let list = MySQLTokenList(text, mode: MySQLSyntaxMode(sqlMode: sqlMode))
+        guard list.isWord(0, "create"), let kind = (1..<list.count).first(where: { list.isWord($0, "event") }),
+              let start = ((kind + 1)..<list.count).first(where: { list.isWord($0, "do") }), let word = list.token(start) else { return nil }
+        let body = list.source.text(NSRange(location: word.end, length: list.source.units.count - word.end)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return body.isEmpty ? nil : body
+    }
+
     /// The parameters of a list: each its kind (a procedure’s `IN`, `OUT` or `INOUT`; IN without one, and for a
     /// function), name and type; nil when one has no name or type.
     private static func parameters(_ list: MySQLTokenList, positions: Range<Int>, isFunction: Bool) -> [MySQLRoutineParameter]? {

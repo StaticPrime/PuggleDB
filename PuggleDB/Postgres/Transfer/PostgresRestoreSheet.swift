@@ -94,7 +94,7 @@ final class PostgresRestoreState {
         if file == nil { return "Choose a SQL file to run." }
         if connection.isReadOnly { return "“\(connection.name)” is read-only: PuggleDB never writes to a read-only connection." }
         if targetDatabase.isEmpty { return createsDatabase ? "Name the new database." : "Choose the database to run it in." }
-        if createsDatabase, databaseNames.contains(targetDatabase) { return "There’s already a database named “\(targetDatabase)”." }
+        if createsDatabase, databaseNames.containsByScalars(targetDatabase) { return "There’s already a database named “\(targetDatabase)”." }
         return nil
     }
 
@@ -306,9 +306,9 @@ private struct PostgresRestoreView: View {
                         }
                     } else {
                         FieldRow("Database", width: 60) {
-                            Picker("Database", selection: $state.database) {
-                                ForEach(state.databaseNames, id: \.self) { name in Text(name).tag(name) }
-                                if !state.databaseNames.contains(state.database) { Text(state.database).tag(state.database) }
+                            Picker("Database", selection: $state.database.scalarName) {
+                                ForEach(state.databaseNames.map(ScalarName.init), id: \.self) { name in Text(name.text).tag(name) }
+                                if !state.databaseNames.containsByScalars(state.database) { Text(state.database).tag(state.database.scalarName) }
                             }
                             .labelsHidden()
                             .fixedSize()

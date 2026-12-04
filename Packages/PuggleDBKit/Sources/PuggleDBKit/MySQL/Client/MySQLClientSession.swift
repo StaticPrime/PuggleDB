@@ -5,10 +5,13 @@ import os
 /// caller at a time. Every connection signs in to the pool’s database itself. Idle ones are reused (put back in the
 /// pool’s database first when a caller left them in another), or closed by the session’s sweep once they’ve sat for its
 /// idle limit; broken ones, ones given back in a transaction or still busy, and ones that can’t go back to the pool’s
-/// database are closed.
+/// database are closed. When the server has no room for another connection, a caller waits up to `waitLimit` for one
+/// another caller has to come back; it never waits for one it holds itself.
 actor MySQLPool {
     let database: String
     let maxSize: Int
+    /// How long a caller waits for a connection to come back when the server has no room for another.
+    let waitLimit: Duration
     private let open: @Sendable () async throws -> MySQLClientConnection
     private let clock = ContinuousClock()
     private var idle: [(connection: MySQLClientConnection, since: ContinuousClock.Instant)] = []
@@ -18,14 +21,17 @@ actor MySQLPool {
     private var nextWaiter = 0
     private var isClosed = false
 
-    init(database: String, maxSize: Int, open: @escaping @Sendable () async throws -> MySQLClientConnection) {
+    init(database: String, maxSize: Int, waitLimit: Duration = .seconds(MySQLProfile.defaultConnectTimeoutSeconds),
+         open: @escaping @Sendable () async throws -> MySQLClientConnection) {
         self.database = database
         self.maxSize = max(maxSize, 1)
+        self.waitLimit = waitLimit
         self.open = open
     }
 
     /// A connection for one caller; hand it back with `checkIn`.
     func checkOut() async throws -> MySQLClientConnection {
+        var deadline: ContinuousClock.Instant?
         while true {
             guard !isClosed else { throw CancellationError() }
             try Task.checkCancellation()
@@ -35,7 +41,8 @@ actor MySQLPool {
                     continue
                 }
                 lent[entry.connection.id] = entry.connection
-                if entry.connection.currentDatabaseNow != database {
+                // Scalar by scalar: `é` and `e` with U+0301 are two databases to MySQL, one to Swift’s `!=`.
+                if !ScalarName.same(entry.connection.currentDatabaseNow, database) {
                     do {
                         guard !database.isEmpty else { throw CancellationError() }
                         try await entry.connection.selectDatabase(database)
@@ -47,11 +54,23 @@ actor MySQLPool {
                 }
                 return entry.connection
             }
-            if lent.count + opening < maxSize {
+            // A caller holding every lent connection (a use inside its own) would wait for itself: it gets one more.
+            if lent.count + opening < maxSize || (opening == 0 && !anotherCallerHoldsOne) {
                 opening += 1
                 let connection: MySQLClientConnection
                 do {
                     connection = try await open()
+                } catch let refusal as PoolRoomRefusal {
+                    opening -= 1
+                    let limit = deadline ?? clock.now + waitLimit
+                    deadline = limit
+                    if !idle.isEmpty { continue }
+                    guard anotherCallerHoldsOne || opening > 0, clock.now < limit else {
+                        wakeWaiter()
+                        throw refusal.error
+                    }
+                    if let handed = try await waitInLine(until: limit, failure: refusal.error) { return handed }
+                    continue
                 } catch {
                     opening -= 1
                     wakeWaiter()
@@ -70,6 +89,11 @@ actor MySQLPool {
         }
     }
 
+    /// Whether a connection is lent to a caller other than the running task: one that will come back without it.
+    private var anotherCallerHoldsOne: Bool {
+        lent.values.contains { !PooledConnections.isHeld($0) }
+    }
+
     /// Takes a connection back: kept for the next caller when it’s idle and healthy, closed otherwise.
     func checkIn(_ connection: MySQLClientConnection) async {
         guard lent.removeValue(forKey: connection.id) != nil else { return }
@@ -83,6 +107,9 @@ actor MySQLPool {
         if let waiter = popWaiter() {
             lent[connection.id] = connection
             waiter.resume(returning: connection)
+        } else if lent.count + idle.count + opening >= maxSize {
+            // One more than the pool holds, opened for a use inside another.
+            await connection.close()
         } else {
             idle.append((connection, clock.now))
         }
@@ -158,12 +185,23 @@ actor MySQLPool {
 
     // MARK: Waiting
 
-    private func waitInLine() async throws -> MySQLClientConnection? {
+    /// Waits for a connection given back (or nil: room to open one), until `deadline` when there is one, after which it
+    /// throws `failure`.
+    private func waitInLine(until deadline: ContinuousClock.Instant? = nil, failure: any Error = CancellationError()) async throws -> MySQLClientConnection? {
         nextWaiter += 1
         let id = nextWaiter
+        var timer: Task<Void, Never>?
+        defer { timer?.cancel() }
         let handed = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<MySQLClientConnection?, any Error>) in
                 waiters.append((id, continuation))
+                timer = deadline.map { deadline in
+                    Task.detached { [weak self] in
+                        try? await Task.sleep(until: deadline, clock: .continuous)
+                        guard !Task.isCancelled else { return }
+                        await self?.leaveLine(id, throwing: failure)
+                    }
+                }
             }
         } onCancel: {
             Task { await self.leaveLine(id) }
@@ -175,9 +213,9 @@ actor MySQLPool {
         return handed
     }
 
-    private func leaveLine(_ id: Int) {
+    private func leaveLine(_ id: Int, throwing error: any Error = CancellationError()) {
         guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
-        waiters.remove(at: index).continuation.resume(throwing: CancellationError())
+        waiters.remove(at: index).continuation.resume(throwing: error)
     }
 
     private func popWaiter() -> CheckedContinuation<MySQLClientConnection?, any Error>? {
@@ -218,7 +256,9 @@ final class MySQLClientSession: MySQLSession {
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     private struct State: Sendable {
-        var pools: [String: MySQLPool] = [:]
+        /// By database name, scalar by scalar: two databases whose names differ only in how an accent is written are two
+        /// to MySQL, which a `String` key takes for one.
+        var pools: [ScalarName: MySQLPool] = [:]
         var dedicated: [Int: WeakConnection] = [:]
         var isDisconnected = false
         /// The disconnect, once it has been asked for: everyone who asks again waits for it too.
@@ -358,8 +398,9 @@ final class MySQLClientSession: MySQLSession {
 
     /// Opens one of the session’s later connections, telling the event handler (when there is one) how it goes. When the
     /// password has expired since the session connected, its sentence says to connect again, which asks for a new one.
-    private static func openTelling(_ factory: MySQLConnectionFactory, database: String?,
-                                    state: OSAllocatedUnfairLock<State>) async throws -> MySQLClientConnection {
+    /// `refused` hears the server’s error when it refuses the connection.
+    private static func openTelling(_ factory: MySQLConnectionFactory, database: String?, state: OSAllocatedUnfairLock<State>,
+                                    refused: (MySQLServerError) -> Void = { _ in }) async throws -> MySQLClientConnection {
         let (id, events) = state.withLock { state -> (Int, (@Sendable (MySQLSessionEvent) -> Void)?) in
             state.openings += 1
             return (state.openings, state.events)
@@ -368,33 +409,38 @@ final class MySQLClientSession: MySQLSession {
         var progress: (@Sendable (MySQLConnectProgress) -> Void)?
         if let events { progress = { events(.opening(id: id, $0)) } }
         do {
-            return try await factory.open(database: database, progress: progress)
+            return try await factory.open(database: database, progress: progress, refused: refused)
         } catch let expired as MySQLPasswordExpired where expired.canChange {
             throw DatabaseError.configuration(message: "The password for \(expired.user) on \(expired.server) has expired. Disconnect, then connect again to choose a new one.")
         }
     }
 
     /// Opens one more connection. One that can’t be opened while others of the session’s are open isn’t a lost connection
-    /// (the server takes no more, or the account may have no more): what’s open goes on.
-    private func openOneMore(in database: String) async throws -> MySQLClientConnection {
+    /// (the server takes no more, or the account may have no more): what’s open goes on. For a pool, one the server has no
+    /// room for is a `PoolRoomRefusal`, so the pool can wait for one of its own to come back.
+    private func openOneMore(in database: String, forPool: Bool = false) async throws -> MySQLClientConnection {
+        var noRoom = false
         do {
-            return try await Self.openTelling(factory, database: database, state: state)
+            return try await Self.openTelling(factory, database: database, state: state, refused: { noRoom = MySQLSignInWords.isNoRoom($0) })
         } catch let error as DatabaseError where error.isConnectionFailure {
             guard await !openConnectionIDs.isEmpty else { throw error }
-            throw DatabaseError.configuration(message: error.errorDescription ?? "")
+            let refusal = DatabaseError.configuration(message: error.errorDescription ?? "")
+            if forPool, noRoom { throw PoolRoomRefusal(error: refusal) }
+            throw refusal
         }
     }
 
     /// The pool for `database` ("" for none), made on first use.
     private func pool(for database: String) throws -> MySQLPool {
-        let made = MySQLPool(database: database, maxSize: poolSize) { [weak self] in
+        let made = MySQLPool(database: database, maxSize: poolSize,
+                             waitLimit: factory.connectTimeout ?? .seconds(MySQLProfile.defaultConnectTimeoutSeconds)) { [weak self] in
             guard let self else { throw CancellationError() }
-            return try await openOneMore(in: database)
+            return try await openOneMore(in: database, forPool: true)
         }
         let pool = state.withLock { state -> MySQLPool? in
             guard !state.isDisconnected else { return nil }
-            if let pool = state.pools[database] { return pool }
-            state.pools[database] = made
+            if let pool = state.pools[ScalarName(database)] { return pool }
+            state.pools[ScalarName(database)] = made
             return made
         }
         guard let pool else { throw CancellationError() }
@@ -409,7 +455,7 @@ final class MySQLClientSession: MySQLSession {
         let pool = try pool(for: database.trimmingCharacters(in: .whitespaces))
         let connection = try await pool.checkOut()
         do {
-            let value = try await body(connection)
+            let value = try await PooledConnections.holding(connection) { try await body(connection) }
             await Self.giveBack(connection, to: pool)
             return value
         } catch {
@@ -490,7 +536,7 @@ final class MySQLClientSession: MySQLSession {
     }
 
     /// The pools, for tests.
-    var pools: [String: MySQLPool] { state.withLock { $0.pools } }
+    var pools: [ScalarName: MySQLPool] { state.withLock { $0.pools } }
 
     // MARK: Databases
 
@@ -569,7 +615,7 @@ enum MySQLServerFacts {
     static let factsSQL = """
         SELECT @@version, @@version_comment, @@hostname, @@sql_mode, @@lower_case_table_names, @@time_zone, @@system_time_zone, CURRENT_USER(), \
         @@character_set_connection, @@collation_connection, @@read_only, @@super_read_only, @@innodb_read_only, @@require_secure_transport, \
-        @@local_infile, @@performance_schema
+        @@local_infile, @@performance_schema, @@basedir, @@datadir
         """
 
     /// The same facts from servers that lack some of those variables (MariaDB, old versions): `SHOW VARIABLES` leaves
@@ -577,7 +623,7 @@ enum MySQLServerFacts {
     static let fallbackSQL = """
         SHOW SESSION VARIABLES WHERE Variable_name IN ('version', 'version_comment', 'hostname', 'sql_mode', 'lower_case_table_names', 'time_zone', \
         'system_time_zone', 'character_set_connection', 'collation_connection', 'read_only', 'super_read_only', 'innodb_read_only', \
-        'require_secure_transport', 'local_infile', 'performance_schema')
+        'require_secure_transport', 'local_infile', 'performance_schema', 'basedir', 'datadir')
         """
 
     /// Aurora’s version; a server that isn’t Aurora has no such variable, so it answers with no rows. (Selecting it would
@@ -593,7 +639,7 @@ enum MySQLServerFacts {
             let result = try await connection.runInternal(factsSQL, options: options).last(where: \.hasResultSet)
             let names = ["version", "version_comment", "hostname", "sql_mode", "lower_case_table_names", "time_zone", "system_time_zone", "current_user",
                          "character_set_connection", "collation_connection", "read_only", "super_read_only", "innodb_read_only",
-                         "require_secure_transport", "local_infile", "performance_schema"]
+                         "require_secure_transport", "local_infile", "performance_schema", "basedir", "datadir"]
             if let row = result?.rows.first {
                 for (index, name) in names.enumerated() where index < row.count {
                     if let value = row[index] { values[name] = value }
@@ -637,7 +683,8 @@ enum MySQLServerFacts {
             timeZone: values["time_zone"] ?? "SYSTEM", systemTimeZone: values["system_time_zone"] ?? "", currentUser: currentUser, tlsVersion: tls,
             tlsCipher: connection.tlsCipher, readOnly: flag("read_only"), superReadOnly: flag("super_read_only"), innoDBReadOnly: flag("innodb_read_only"),
             requiresSecureTransport: flag("require_secure_transport"), localInfile: flag("local_infile"),
-            performanceSchema: values["performance_schema"] == nil ? false : flag("performance_schema")
+            performanceSchema: values["performance_schema"] == nil ? false : flag("performance_schema"),
+            isAmazonRDS: flavor == .mysql && MySQLAmazonRDS.reportsItself(dataDirectory: values["datadir"], baseDirectory: values["basedir"])
         )
     }
 }

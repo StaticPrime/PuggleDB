@@ -193,13 +193,13 @@ struct SQLEditor: NSViewRepresentable {
             storage.endEditing()
         }
 
-        private static func color(_ kind: SQLTokenizer.Kind) -> NSColor? {
+        static func color(_ kind: SQLTokenizer.Kind) -> NSColor? {
             switch kind {
             case .keyword: Theme.keyNS
             case .string: Theme.stringNS
             case .number: Theme.numberNS
             case .comment: Theme.nullNS
-            case .function: Theme.accentNS
+            case .function: Theme.accentTextNS
             case .constructor: Theme.objectIdNS
             case .json: Theme.codeNS
             case .quotedIdentifier: Theme.textPrimaryNS

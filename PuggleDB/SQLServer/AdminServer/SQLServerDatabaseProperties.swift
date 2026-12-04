@@ -48,7 +48,7 @@ final class SQLServerDatabasePropertiesModel: SQLServerAdminTool {
     private(set) var configurations: [SQLServerScopedConfiguration] = []
     private(set) var isLoading = false
     private(set) var problem: String?
-    private(set) var paneProblem: String?
+    var paneProblem: String?
     var notice: (text: String, isError: Bool)?
     /// Option values as edited, before Apply.
     var edits: [SQLServerDatabaseOption: String] = [:]
@@ -57,6 +57,10 @@ final class SQLServerDatabasePropertiesModel: SQLServerAdminTool {
     var selectedFile: Int?
     var selectedFilegroup: Int?
     var selectedConfiguration: Int?
+    /// The columns the lists are sorted by, the first first; none keeps the server's order.
+    var fileOrder: [KeyPathComparator<SQLServerFileProperties>] = []
+    var filegroupOrder: [KeyPathComparator<SQLServerFilegroupProperties>] = []
+    var configurationOrder: [KeyPathComparator<SQLServerScopedConfiguration>] = []
 
     init(connection: RelationalOpenConnection, database: String) {
         self.connection = connection
@@ -305,7 +309,7 @@ struct SQLServerDatabasePropertiesView: View {
                 Divider()
             }
             if let paneProblem = model.paneProblem {
-                NoticeBar(text: paneProblem) { model.loadPane() }
+                SQLServerRetryBar(text: paneProblem, retry: { model.loadPane() }, dismiss: { model.paneProblem = nil })
                 Divider()
             }
             if let properties = model.properties {
@@ -366,7 +370,7 @@ struct SQLServerDatabasePropertiesView: View {
             RelationalToolFilterBar {
                 RelationalSearchField(text: $model.optionSearch, placeholder: "Search options", width: 190)
                 Spacer()
-                if !model.edits.isEmpty { Text(SQLServerAdminText.plural(model.edits.count, "change")).foregroundStyle(Theme.accent) }
+                if !model.edits.isEmpty { Text(SQLServerAdminText.plural(model.edits.count, "change")).foregroundStyle(Theme.accentText) }
             }
             Divider()
             ScrollView {
@@ -447,16 +451,16 @@ struct SQLServerDatabasePropertiesView: View {
                     }
                 }
                 Divider()
-                Table(storage.files, selection: $model.selectedFile) {
-                    TableColumn("File") { file in Text(file.logicalName).font(.db(12, .medium)) }.width(min: 90, ideal: 130)
-                    TableColumn("Kind") { file in Text(file.isLog ? "Log" : "Data").foregroundStyle(Theme.textSecondary) }.width(min: 35, ideal: 50)
-                    TableColumn("Filegroup") { file in Text(file.filegroup ?? "").foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 90)
-                    TableColumn("Size") { file in Text(SQLServerAdminText.megabytes(file.sizeMB)).monospacedDigit() }.width(min: 50, ideal: 80)
-                    TableColumn("Used") { file in Text(file.usedMB.map(SQLServerAdminText.megabytes) ?? "").monospacedDigit().foregroundStyle(Theme.textSecondary) }
+                Table(storage.files.sorted(using: model.fileOrder), selection: $model.selectedFile, sortOrder: $model.fileOrder) {
+                    TableColumn("File", value: \.logicalName) { file in Text(file.logicalName).font(.db(12, .medium)) }.width(min: 90, ideal: 130)
+                    TableColumn("Kind", value: \.kindText) { file in Text(file.isLog ? "Log" : "Data").foregroundStyle(Theme.textSecondary) }.width(min: 35, ideal: 50)
+                    TableColumn("Filegroup", value: \.filegroupText) { file in Text(file.filegroup ?? "").foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 90)
+                    TableColumn("Size", value: \.sizeMB) { file in Text(SQLServerAdminText.megabytes(file.sizeMB)).monospacedDigit() }.width(min: 50, ideal: 80)
+                    TableColumn("Used", value: \.usedOrNone) { file in Text(file.usedMB.map(SQLServerAdminText.megabytes) ?? "").monospacedDigit().foregroundStyle(Theme.textSecondary) }
                         .width(min: 50, ideal: 80)
-                    TableColumn("Grows By") { file in Text(growthText(file.growth)).foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 90)
-                    TableColumn("Up To") { file in Text(maxText(file.maxSize)).foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 90)
-                    TableColumn("Path") { file in
+                    TableColumn("Grows By", value: \.growth.shownText) { file in Text(file.growth.shownText).foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 90)
+                    TableColumn("Up To", value: \.maxSize.shownText) { file in Text(file.maxSize.shownText).foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 90)
+                    TableColumn("Path", value: \.path) { file in
                         Text(file.path).font(.code(11)).foregroundStyle(Theme.textSecondary).lineLimit(1).truncationMode(.middle).help(file.path)
                     }
                 }
@@ -474,8 +478,8 @@ struct SQLServerDatabasePropertiesView: View {
                     BarButton(title: "Add Filegroup…", symbol: "plus", help: "Add a filegroup", isDisabled: readOnly) { model.addFilegroup() }
                 }
                 Divider()
-                Table(storage.filegroups, selection: $model.selectedFilegroup) {
-                    TableColumn("Filegroup") { group in
+                Table(storage.filegroups.sorted(using: model.filegroupOrder), selection: $model.selectedFilegroup, sortOrder: $model.filegroupOrder) {
+                    TableColumn("Filegroup", value: \.name) { group in
                         HStack(spacing: 5) {
                             Text(group.name).font(.db(12, .medium))
                             if group.isDefault { RelationalBadge(text: "Default") }
@@ -483,10 +487,10 @@ struct SQLServerDatabasePropertiesView: View {
                         }
                     }
                     .width(min: 120, ideal: 180)
-                    TableColumn("Holds") { group in Text(kindText(group.kind)).foregroundStyle(Theme.textSecondary) }.width(min: 80, ideal: 140)
-                    TableColumn("Files") { group in Text(String(group.fileCount)).monospacedDigit() }.width(min: 40, ideal: 50)
-                    TableColumn("Growth") { group in
-                        Text(group.autogrowsAllFiles ? "All files together" : "Each file on its own").foregroundStyle(Theme.textSecondary)
+                    TableColumn("Holds", value: \.kind.shownText) { group in Text(group.kind.shownText).foregroundStyle(Theme.textSecondary) }.width(min: 80, ideal: 140)
+                    TableColumn("Files", value: \.fileCount) { group in Text(String(group.fileCount)).monospacedDigit() }.width(min: 40, ideal: 50)
+                    TableColumn("Growth", value: \.growthText) { group in
+                        Text(group.growthText).foregroundStyle(Theme.textSecondary)
                     }
                 }
                 .font(.db(12))
@@ -512,29 +516,6 @@ struct SQLServerDatabasePropertiesView: View {
             }
         } else {
             ProgressView("Reading the files…").controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private func growthText(_ growth: SQLServerFileGrowth) -> String {
-        switch growth {
-        case .none: "Doesn’t grow"
-        case .megabytes(let value): SQLServerAdminText.megabytes(value)
-        case .percent(let value): "\(value)%"
-        }
-    }
-
-    private func maxText(_ size: SQLServerFileMaxSize) -> String {
-        switch size {
-        case .unlimited: "Unlimited"
-        case .megabytes(let value): SQLServerAdminText.megabytes(value)
-        }
-    }
-
-    private func kindText(_ kind: SQLServerFilegroupProperties.Kind) -> String {
-        switch kind {
-        case .rows: "Rows"
-        case .fileStream: "FILESTREAM data"
-        case .memoryOptimized: "Memory-optimized data"
         }
     }
 
@@ -580,14 +561,14 @@ struct SQLServerDatabasePropertiesView: View {
     // MARK: Scoped configurations
 
     private var configurations: some View {
-        Table(model.configurations, selection: $model.selectedConfiguration) {
-            TableColumn("Configuration") { configuration in Text(configuration.name).font(.code(11.5, .medium)) }
+        Table(model.configurations.sorted(using: model.configurationOrder), selection: $model.selectedConfiguration, sortOrder: $model.configurationOrder) {
+            TableColumn("Configuration", value: \.name) { configuration in Text(configuration.name).font(.code(11.5, .medium)) }
                 .width(min: 180, ideal: 300)
-            TableColumn("Value") { configuration in
+            TableColumn("Value", value: \.valueText) { configuration in
                 Text(configuration.value ?? "").font(.code(11.5)).foregroundStyle(configuration.isDefault == false ? Theme.accent : Theme.textPrimary)
             }
             .width(min: 60, ideal: 120)
-            TableColumn("For Secondaries") { configuration in
+            TableColumn("For Secondaries", value: \.secondaryText) { configuration in
                 Text(configuration.valueForSecondary ?? "").font(.code(11.5)).foregroundStyle(Theme.textSecondary)
             }
             .width(min: 60, ideal: 120)
@@ -725,6 +706,8 @@ struct SQLServerFileSheet: View {
         if !unlimited, Double(maxSize) == nil { list.append("Enter its largest size in megabytes.") }
         if let existing, let server = model.server {
             list += SQLServerDatabaseSettings.fileProblems(existing, sizeMB: Double(size), newName: trimmed == existing.logicalName ? nil : trimmed, server: server)
+        } else if !trimmed.isEmpty {
+            list += SQLServerDatabaseSettings.newFileProblems(logicalName: trimmed, path: path.trimmingCharacters(in: .whitespaces).isEmpty ? nil : path)
         }
         return list
     }
@@ -780,4 +763,52 @@ struct SQLServerScopedConfigurationSheet: View {
         return [SQLServerDatabaseSettings.setScopedConfiguration(named: configuration.name, to: value.trimmingCharacters(in: .whitespaces),
                                                                  forSecondary: forSecondary, in: model.database)]
     }
+}
+
+// MARK: What the columns sort by
+
+/// What the lists' columns show, which a click on their header sorts by.
+fileprivate extension SQLServerFileProperties {
+    var kindText: String { isLog ? "Log" : "Data" }
+    var filegroupText: String { filegroup ?? "" }
+    /// The space used; a file that doesn't say goes first.
+    var usedOrNone: Double { usedMB ?? -1 }
+}
+
+fileprivate extension SQLServerFileGrowth {
+    var shownText: String {
+        switch self {
+        case .none: "Doesn’t grow"
+        case .megabytes(let value): SQLServerAdminText.megabytes(value)
+        case .percent(let value): "\(value)%"
+        }
+    }
+}
+
+fileprivate extension SQLServerFileMaxSize {
+    var shownText: String {
+        switch self {
+        case .unlimited: "Unlimited"
+        case .megabytes(let value): SQLServerAdminText.megabytes(value)
+        }
+    }
+}
+
+fileprivate extension SQLServerFilegroupProperties {
+    var growthText: String { autogrowsAllFiles ? "All files together" : "Each file on its own" }
+}
+
+fileprivate extension SQLServerFilegroupProperties.Kind {
+    var shownText: String {
+        switch self {
+        case .rows: "Rows"
+        case .fileStream: "FILESTREAM data"
+        case .memoryOptimized: "Memory-optimized data"
+        }
+    }
+}
+
+fileprivate extension SQLServerScopedConfiguration {
+    var valueText: String { value ?? "" }
+    var secondaryText: String { valueForSecondary ?? "" }
 }

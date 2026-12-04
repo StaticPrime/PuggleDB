@@ -121,8 +121,10 @@ struct MySQLCreateTable: Hashable, Sendable {
             case .foreignKey:
                 return nil
             case .index(let first):
-                return keepsIndexes || (numbered != nil && first == numbered) ? line.text : nil
-            case .check(let name) where !name.isEmpty && source != target.name:
+                // The AUTO_INCREMENT column's own key, named as MySQL compares column names: in any case, but scalar by scalar.
+                let isCounters = first.map { first in numbered.map { MySQLQuoting.isSameName(first, $0) } ?? false } ?? false
+                return keepsIndexes || isCounters ? line.text : nil
+            case .check(let name) where !name.isEmpty && !ScalarName.same(source, target.name):
                 return Self.renaming(line.text, to: RelationalTransferNames.renamed(name, from: source, to: target.name, maxLength: maxNameLength))
             default:
                 return line.text

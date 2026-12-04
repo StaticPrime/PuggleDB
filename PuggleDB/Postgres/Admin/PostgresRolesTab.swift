@@ -21,7 +21,9 @@ final class PostgresRolesModel: PostgresAdminModel {
     var filter: Filter = .all
     var showsBuiltin = false
     var search = ""
-    var selection: Set<String> = []
+    /// The roles selected, by their names' scalars (`PGRole.id`): of two whose names differ only in how an accent is
+    /// written, each is selected on its own.
+    var selection: Set<ScalarName> = []
     private(set) var isLoading = false
     private(set) var hasLoaded = false
     var notice: (text: String, isError: Bool)?
@@ -57,7 +59,7 @@ final class PostgresRolesModel: PostgresAdminModel {
         showsBuiltin && filter != .login ? roles.filter { $0.isPredefined && matchesSearch($0) } : []
     }
 
-    var selectedRoles: [PGRole] { roles.filter { selection.contains($0.name) } }
+    var selectedRoles: [PGRole] { roles.filter { selection.contains($0.id) } }
 
     /// The one role selected, when it can be changed.
     var editableSelection: PGRole? {
@@ -72,13 +74,13 @@ final class PostgresRolesModel: PostgresAdminModel {
             || role.memberOf.contains { $0.localizedCaseInsensitiveContains(text) }
     }
 
-    /// The roles that are members of `name`.
+    /// The roles that are members of `name` (scalar by scalar, as PostgreSQL tells roles apart).
     func members(of name: String) -> [String] {
-        roles.filter { $0.memberOf.contains(name) }.map(\.name)
+        roles.filter { $0.memberOf.containsByScalars(name) }.map(\.name)
     }
 
     func role(named name: String) -> PGRole? {
-        roles.first { $0.name == name }
+        roles.first { ScalarName.same($0.name, name) }
     }
 
     // MARK: Loading
@@ -93,7 +95,7 @@ final class PostgresRolesModel: PostgresAdminModel {
             }
             do {
                 roles = try await PGRoles.roles(session: session)
-                selection = selection.intersection(Set(roles.map(\.name)))
+                selection = selection.intersection(Set(roles.map(\.id)))
             } catch {
                 notice = (PostgresAdmin.message(error), true)
             }
@@ -135,10 +137,10 @@ final class PostgresRolesModel: PostgresAdminModel {
     func addSelectedToGroups() {
         let chosen = selectedRoles.filter { !$0.isPredefined }
         guard !chosen.isEmpty, !isReadOnly else { return }
-        let held = chosen.count == 1 ? Set(chosen[0].memberOf) : []
+        let held = chosen.count == 1 ? Set(chosen[0].memberOf.map(ScalarName.init)) : []
         let title = chosen.count == 1 ? "Add “\(chosen[0].name)” to Groups" : "Add \(chosen.count) Roles to Groups"
         picking = PostgresRolePickerRequest(title: title, message: "Members have the groups’ privileges, and can take on their identity.",
-                                            roles: roles, chosen: held, excluded: Set(chosen.map(\.name)), action: "Add") { [weak self] groups in
+                                            roles: roles, chosen: held, excluded: Set(chosen.map { ScalarName($0.name) }), action: "Add") { [weak self] groups in
             self?.add(chosen.map(\.name), to: groups)
         }
     }
@@ -148,7 +150,7 @@ final class PostgresRolesModel: PostgresAdminModel {
         for name in names {
             guard let role = role(named: name) else { continue }
             var changed = role
-            changed.memberOf = role.memberOf + groups.filter { !role.memberOf.contains($0) }
+            changed.memberOf = role.memberOf + groups.filter { !role.memberOf.containsByScalars($0) }
             statements += PGRoles.alterSQL(from: role, to: changed, password: nil)
         }
         let done = groups.count == 1 ? "Added to “\(groups[0])”." : "Added to \(groups.count) groups."
@@ -161,7 +163,7 @@ final class PostgresRolesModel: PostgresAdminModel {
     func revoke(_ group: String, from role: PGRole) {
         guard !isReadOnly, !role.isPredefined else { return }
         var changed = role
-        changed.memberOf.removeAll { $0 == group }
+        changed.memberOf.removeAll { ScalarName.same($0, group) }
         let statements = PGRoles.alterSQL(from: role, to: changed, password: nil)
         Task {
             if let failure = await run(statements, done: "“\(role.name)” is no longer in “\(group)”.") { notice = (failure, true) }
@@ -191,6 +193,15 @@ final class PostgresRolesModel: PostgresAdminModel {
 
     func close() {}
 }
+
+#if DEBUG
+extension PostgresRolesModel {
+    /// Lists `roles` as if they were read, for the self-test's checks, which have no server to read them from.
+    func show(_ roles: [PGRole]) {
+        self.roles = roles
+    }
+}
+#endif
 
 // MARK: The tab
 
@@ -280,7 +291,7 @@ struct PostgresRolesView: View {
                 HStack(spacing: 6) {
                     Image(systemName: symbol(role)).foregroundStyle(role.isPredefined ? Theme.textTertiary : Theme.accent).frame(width: 16)
                     Text(role.name).font(.db(12.5, .medium)).foregroundStyle(role.isPredefined ? Theme.textSecondary : Theme.textPrimary)
-                    if role.name == model.session.user {
+                    if ScalarName.same(role.name, model.session.user) {
                         PostgresBadge(text: "You", color: Theme.success)
                             .help("The role this connection signed in as")
                     }
@@ -295,7 +306,7 @@ struct PostgresRolesView: View {
                     } else {
                         if role.canLogin { PostgresBadge(text: "Login", color: Theme.success) }
                         ForEach(PostgresRoleText.attributes(role), id: \.self) { attribute in
-                            PostgresBadge(text: attribute, color: attribute == "Superuser" ? Theme.danger : Theme.accent)
+                            PostgresBadge(text: attribute, color: attribute == "Superuser" ? Theme.danger : Theme.accentText)
                         }
                     }
                 }
@@ -340,17 +351,17 @@ struct PostgresRolesView: View {
             }
         }
         .font(.db(12))
-        .contextMenu(forSelectionType: String.self) { names in
+        .contextMenu(forSelectionType: ScalarName.self) { names in
             contextMenu(names)
         } primaryAction: { names in
-            if names.count == 1, let role = names.first.flatMap(model.role(named:)), !role.isPredefined, !model.isReadOnly {
+            if names.count == 1, let role = names.first.flatMap({ model.role(named: $0.text) }), !role.isPredefined, !model.isReadOnly {
                 model.edit(role)
             }
         }
     }
 
-    @ViewBuilder private func contextMenu(_ names: Set<String>) -> some View {
-        let chosen = model.roles.filter { names.contains($0.name) }
+    @ViewBuilder private func contextMenu(_ names: Set<ScalarName>) -> some View {
+        let chosen = model.roles.filter { names.contains($0.id) }
         if chosen.count == 1, let role = chosen.first {
             if !role.isPredefined {
                 Button("Edit Role…") { model.edit(role) }.disabled(model.isReadOnly)
@@ -389,7 +400,7 @@ struct PostgresRoleChips: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            ForEach(names, id: \.self) { name in
+            ForEach(names, id: \.scalarName) { name in
                 HStack(spacing: 3) {
                     Image(systemName: isBuiltin(name) ? "shield.fill" : "person.2.fill").font(.system(size: 8))
                     Text(name)

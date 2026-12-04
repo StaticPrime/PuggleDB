@@ -318,6 +318,27 @@ struct SQLServerScriptPreview: View {
     private var syntax: any RelationalSyntax { connection.dialect ?? SQLServerDialect(server: nil) }
 }
 
+/// A bar over what a tool read before, when reading it again failed: why, Try Again, and × to close the bar (the next
+/// reading shows it again if that fails too).
+struct SQLServerRetryBar: View {
+    let text: String
+    let retry: () -> Void
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "xmark.octagon.fill").foregroundStyle(Theme.danger).accessibilityLabel("Reading failed")
+            Text(text).font(.db(12)).foregroundStyle(Theme.textPrimary).textSelection(.enabled).lineLimit(3)
+            Spacer(minLength: 8)
+            Button("Try Again", action: retry).controlSize(.small)
+            IconButton(symbol: "xmark", help: "Dismiss", size: 20, iconSize: 9, action: dismiss)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Theme.danger.opacity(0.08))
+    }
+}
+
 /// A sentence on why a sheet's change can't run yet, or why the last run stopped.
 struct SQLServerProblemBox: View {
     let text: String

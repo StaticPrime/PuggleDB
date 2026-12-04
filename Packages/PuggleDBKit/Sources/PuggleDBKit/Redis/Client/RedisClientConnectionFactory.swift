@@ -85,9 +85,10 @@ struct RedisClientConnectionFactory: Sendable {
 
     /// A signed-in connection to `node`, using `database`, named `name` (else the factory's client name); a cluster's
     /// replica (`readOnlyReplica`) is asked to serve reads. Throws `DatabaseError` with a sentence, or
-    /// `CancellationError`.
+    /// `CancellationError`. `full` hears when the server refused the connection for want of room.
     func open(_ node: RedisNode, database: Int, name: String? = nil, deliversMessages: Bool = false, guardian: RedisClientCommandGuard? = nil,
-              readOnlyReplica: Bool = false, steps: RedisClientOpenSteps? = nil) async throws -> (connection: RedisClientConnection, hello: RedisClientHello) {
+              readOnlyReplica: Bool = false, steps: RedisClientOpenSteps? = nil,
+              full: () -> Void = {}) async throws -> (connection: RedisClientConnection, hello: RedisClientHello) {
         let clock = ContinuousClock()
         var start = clock.now
         let targets = addresses.targets(for: node, connectTimeout: connectTimeout)
@@ -129,12 +130,18 @@ struct RedisClientConnectionFactory: Sendable {
         }
         defer { watchdog.cancel() }
         do {
-            let hello = try await handshake(connection, database: database, name: name.map(Self.clientName) ?? clientName, readOnlyReplica: readOnlyReplica)
+            let hello = try await handshake(connection, database: database, name: name.map(Self.clientName) ?? clientName, readOnlyReplica: readOnlyReplica,
+                                            full: full)
             connection.adopt(protocolVersion: hello.protocolVersion, clientID: hello.clientID)
             steps?.signedIn(hello)
             return (connection, hello)
         } catch let failure as RedisClientFailure {
             connection.closeNow()
+            // A server that refuses the connection says why before it ends it.
+            if let refusal = connection.refusalBeforeSignIn {
+                if Self.hasNoRoom(refusal) { full() }
+                throw signInError(refusal, place: connection.place)
+            }
             throw failure.error
         } catch {
             connection.closeNow()
@@ -144,8 +151,14 @@ struct RedisClientConnectionFactory: Sendable {
 
     // MARK: Handshake
 
-    private func handshake(_ connection: RedisClientConnection, database: Int, name: String, readOnlyReplica: Bool) async throws -> RedisClientHello {
+    private func handshake(_ connection: RedisClientConnection, database: Int, name: String, readOnlyReplica: Bool,
+                           full: () -> Void) async throws -> RedisClientHello {
         let place = connection.place
+        // The sentence for a refused sign-in, telling `full` when the server has no room.
+        func refused(_ error: RedisError) -> DatabaseError {
+            if Self.hasNoRoom(error) { full() }
+            return signInError(error, place: place)
+        }
         var hello: RedisClientHello?
         if preference == .resp3 || (preference == .automatic && !lacksHello.value) {
             var arguments: [RedisArgument] = ["3"]
@@ -156,7 +169,7 @@ struct RedisClientConnectionFactory: Sendable {
             let reply = try await connection.exchange([RedisCommand("HELLO", arguments: arguments)], timeout: nil)[0]
             if let error = reply.error {
                 let unknown = Self.isUnknownCommand(error)
-                guard unknown || error.code == "NOPROTO" || error.code == "NOPERM" else { throw signInError(error, place: place) }
+                guard unknown || error.code == "NOPROTO" || error.code == "NOPERM" else { throw refused(error) }
                 if preference == .resp3 {
                     throw DatabaseError.configuration(
                         message: "\(place) doesn’t speak RESP3, which Redis 6 and later do. Choose RESP2 or Automatic for the protocol in the connection’s settings."
@@ -188,7 +201,7 @@ struct RedisClientConnectionFactory: Sendable {
         var index = 0
         if hello == nil {
             if signsIn {
-                if let error = replies[index].error, !Self.isNoPasswordSet(error) { throw signInError(error, place: place) }
+                if let error = replies[index].error, !Self.isNoPasswordSet(error) { throw refused(error) }
                 index += 1
             }
             // A proxy may not know CLIENT SETNAME; only a refused sign-in matters.
@@ -218,6 +231,11 @@ struct RedisClientConnectionFactory: Sendable {
     }
 
     // MARK: Errors
+
+    /// Whether the server refused the connection for want of room: it has `maxclients` connections already.
+    static func hasNoRoom(_ error: RedisError) -> Bool {
+        error.message.lowercased().contains("max number of clients reached")
+    }
 
     /// A refused sign-in as a sentence with advice. Server errors never hold the password.
     func signInError(_ error: RedisError, place: String) -> DatabaseError {

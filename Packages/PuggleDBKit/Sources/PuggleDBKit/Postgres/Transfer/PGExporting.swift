@@ -491,7 +491,7 @@ struct PGCSVRowWriter {
             names = columns.map(\.name)
         } else {
             indexes = try options.fields.map { field in
-                guard let index = columns.firstIndex(where: { $0.name == field }) else {
+                guard let index = columns.firstIndex(where: { ScalarName.same($0.name, field) }) else {
                     throw TransferError("\(TransferText.quoted(field)) isn’t one of the result’s columns, so it can’t be exported.")
                 }
                 return index

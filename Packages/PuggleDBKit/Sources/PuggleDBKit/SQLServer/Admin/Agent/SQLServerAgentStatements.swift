@@ -25,7 +25,7 @@ public enum SQLServerAgentStatements {
         let job: Argument = .text(old.job.id.uuidString)
         var calls: [Call] = []
         let oldSteps = old.steps.sorted { $0.id < $1.id }
-        for (index, step) in draft.steps.enumerated() where index < oldSteps.count && oldSteps[index].definition != step.definition {
+        for (index, step) in draft.steps.enumerated() where index < oldSteps.count && !oldSteps[index].isDefined(like: step) {
             calls.append(Call("sp_update_jobstep", stepArguments(step, job: job)))
         }
         if draft.steps.count > oldSteps.count {
@@ -283,11 +283,14 @@ public enum SQLServerAgentStatements {
     }
 
     /// Calls in a transaction, each checked: a procedure that fails (its error goes to the client) rolls everything
-    /// back.
+    /// back. Text an argument can’t hold as a constant is set in a variable first (`AdminDataSQL.arguments`).
     static func transaction(_ calls: [Call], declaring: String) -> String {
         var text = "SET XACT_ABORT ON;\nBEGIN TRANSACTION;\n" + declaring + "DECLARE @rc int;\n"
+        var variables = 0
         for call in calls {
-            let arguments = call.arguments.map { "@\($0.0) = \($0.1.sql)" }.joined(separator: ", ")
+            let written = AdminDataSQL.arguments(call.arguments, counting: &variables)
+            let arguments = written.list
+            text += written.declarations
             text += "EXEC @rc = msdb.dbo.\(call.procedure)\(arguments.isEmpty ? "" : " " + arguments);\n"
             text += "IF @@ERROR <> 0 OR @rc <> 0 GOTO Failed;\n"
         }

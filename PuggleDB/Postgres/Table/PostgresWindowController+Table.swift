@@ -144,7 +144,7 @@ extension PostgresWindowController {
     /// first, and `disconnect` runs once they may go.
     func confirmDiscardingTableChanges(of id: ConnectionProfile.ID, then disconnect: @escaping () -> Void) {
         let changed = workspace.tabs.filter { $0.connection.id == id }.compactMap(\.table).filter(\.hasChanges)
-        guard !changed.isEmpty, let window else { return disconnect() }
+        guard !changed.isEmpty, let window = presentingWindow else { return disconnect() }
         askToDiscard(changed, when: "Disconnect", over: window, then: disconnect)
     }
 

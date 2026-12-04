@@ -146,6 +146,12 @@ enum MySQLQueryText {
 
     // MARK: Types
 
+    /// A column’s type among `types` by name, the name compared as MySQL compares column names: capitals and small
+    /// letters alike, otherwise scalar by scalar (`MySQLQuoting.isSameName`), the name as written first.
+    static func type(of column: String, in types: RelationalColumnTypes) -> RelationalColumnType? {
+        types[column] ?? types.columns.first { MySQLQuoting.isSameName($0.name, column) }?.type
+    }
+
     /// A type’s base name in lower case, without its length, precision or attributes: `varchar` for "varchar(255)",
     /// `int` for "int unsigned", `decimal` for "DECIMAL(10,2) UNSIGNED ZEROFILL".
     static func baseTypeName(_ type: RelationalColumnType) -> String {
@@ -247,6 +253,65 @@ enum MySQLQueryText {
         case .timestamp, .timestampWithTimeZone: return .dateTime
         case .text, .enumeration, .uuid: return .text
         default: return .other
+        }
+    }
+
+    // MARK: Literal forms
+
+    /// How a literal is written, which says what MySQL reads it as beside a column: a string (`'…'`, `"…"`, `N'…'`, or
+    /// with a UTF-8 character set’s introducer, `_utf8mb4'…'` or `_utf8mb4 X'…'`), a number, bytes (`0x…`, `X'…'`), bits
+    /// (`b'…'`, `0b…`), or the form the writer gives a FLOAT’s, a JSON column’s, a vector’s or a geometry’s value
+    /// (`CAST(1.1 AS FLOAT)`, `CAST('…' AS JSON)`, `STRING_TO_VECTOR('…')`, `ST_GeomFromText('…', 4326)`).
+    enum LiteralForm: Hashable {
+        case string, number, bytes, bits, float, json, vector, geometry
+    }
+
+    /// The form the writer writes `text` in as a value compared with a column of `kind` (a string where the type isn’t
+    /// known), as `MySQLConditionWriter` writes values.
+    static func writtenForm(of text: String, kind: ValueKind?) -> LiteralForm {
+        switch kind {
+        case .signedInteger?, .unsignedInteger?, .decimal?, .fixedFloat?, .double?:
+            return isNumber(text) ? .number : .string
+        case .float?:
+            guard isNumber(text) else { return .string }
+            return MySQLNumberText.floatOperand(text) == text ? .number : .float
+        case .boolean?:
+            return booleanLiteral(text) != nil || isNumber(text) ? .number : .string
+        case .binary?:
+            return binaryLiteral(text) != nil ? .bytes : .string
+        case .bit?:
+            if bitDigits(text) != nil { return .bits }
+            return isInteger(text) ? .number : .string
+        case .json?:
+            return .json
+        case .vector?:
+            return .vector
+        case .spatial?:
+            return binaryLiteral(text) != nil ? .bytes : .geometry
+        case .date?, .time?, .dateTime?, .text?, .other?, nil:
+            return .string
+        }
+    }
+
+    /// Whether a literal typed in `form`, whose value reads as `text`, is the builder’s value on a column of `kind`: the
+    /// writer writes that value back in the same form, so it says the same. Typed in another form it says something
+    /// else, so it stays the SQL it was typed as: `data = '0x0A'` compares four characters where the writer’s `0x0A` is
+    /// one byte, `flags = '0101'` is the number 101 where `b'0101'` is 5, `name = 5` compares numbers. Two forms count as
+    /// the writer’s: on a FLOAT column a number the writer casts as FLOAT (no FLOAT equals 1.1, so the builder compares
+    /// the FLOAT that shows it), and on a BIT column a number of 0s and 1s that’s the same number read as bits (0, 1).
+    /// Where the type isn’t known, any literal is the value, as the writer then writes each as a string.
+    static func readsAsValue(_ form: LiteralForm, _ text: String, kind: ValueKind?) -> Bool {
+        guard let kind else { return true }
+        let written = writtenForm(of: text, kind: kind)
+        if form == written { return true }
+        switch (form, written) {
+        case (.number, .float):
+            return true
+        case (.number, .bits):
+            guard let number = Int(text), let bits = Int(text, radix: 2) else { return false }
+            return number == bits
+        default:
+            return false
         }
     }
 

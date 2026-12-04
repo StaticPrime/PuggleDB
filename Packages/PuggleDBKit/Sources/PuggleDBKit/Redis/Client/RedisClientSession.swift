@@ -525,8 +525,13 @@ final class RedisClientSession: RedisSession {
         let key = PoolKey(address: node.address, database: database)
         let factory = factory
         let readOnlyReplica = isCluster && node.role == .replica
-        let made = RedisPool(node: node, database: database, maxSize: poolSize) {
-            try await factory.open(node, database: database, readOnlyReplica: readOnlyReplica).connection
+        let made = RedisPool(node: node, database: database, maxSize: poolSize, waitLimit: factory.connectTimeout) {
+            var full = false
+            do {
+                return try await factory.open(node, database: database, readOnlyReplica: readOnlyReplica, full: { full = true }).connection
+            } catch let error as DatabaseError where full {
+                throw PoolRoomRefusal(error: error)
+            }
         }
         let pool = state.withLock { state -> RedisPool? in
             guard !state.isDisconnected else { return nil }

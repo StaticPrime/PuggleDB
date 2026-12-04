@@ -104,6 +104,10 @@ class RelationalWindowController: DatabaseWindowController, NSToolbarDelegate, N
     /// rather than with a template in a console: MySQL's procedures, functions and triggers. None here.
     class var ownNewObjectKinds: Set<String> { [] }
 
+    /// Whether New Object ▸ offers a kind of object on what's selected now, beyond the kinds the window makes at all (MySQL's
+    /// views have no indexes). Every kind here.
+    func offersNewObject(_ kind: String) -> Bool { true }
+
     /// Makes a new object of one of `ownNewObjectKinds` in a database, on a table when one is selected.
     func makeOwnObject(_ kind: String, in database: String, table: RelationalObjectRef?, on connection: RelationalOpenConnection) {}
 
@@ -167,7 +171,8 @@ class RelationalWindowController: DatabaseWindowController, NSToolbarDelegate, N
     // MARK: Title
 
     /// The window's title and subtitle follow what's in front: the selected tab's connection and where the tab is
-    /// ("pugshop · Orders"), else the explorer's selection; a production or read-only connection says so first.
+    /// ("pugshop · Orders"), else the explorer's selection; a read-only connection says so first. (A production one says
+    /// so once, in its tabs' headers, with a shield beside it in the explorer.)
     private func followTitle() {
         withObservationTracking {
             updateTitle()
@@ -179,8 +184,7 @@ class RelationalWindowController: DatabaseWindowController, NSToolbarDelegate, N
     private func updateTitle() {
         guard let window else { return }
         func subtitle(_ connection: RelationalOpenConnection, _ place: String?) -> String {
-            ([connection.isProduction ? "Production" : nil, connection.isReadOnly ? "Read-Only" : nil, place].compactMap { $0 }
-                .filter { !$0.isEmpty }).joined(separator: " · ")
+            ([connection.isReadOnly ? "Read-Only" : nil, place].compactMap { $0 }.filter { !$0.isEmpty }).joined(separator: " · ")
         }
         if let tab = workspace.selectedTab {
             window.title = tab.connection.name
@@ -368,10 +372,15 @@ class RelationalWindowController: DatabaseWindowController, NSToolbarDelegate, N
     /// structure changes not applied and the kind's running tools on it have been asked about.
     @objc func disconnectSelected(_ sender: Any?) {
         guard let connection = selectedConnection else { return }
+        askBeforeDisconnecting(connection.id) { [weak self] in self?.workspace.disconnect(connection.id) }
+    }
+
+    override func askBeforeDisconnecting(_ id: ConnectionProfile.ID, then disconnect: @escaping () -> Void) {
+        guard let connection = workspace.connection(id) else { return disconnect() }
         settleConsoles(of: connection) { [weak self] in
             self?.confirmDiscardingTableChanges(of: connection.id) { [weak self] in
                 self?.confirmDiscardingStructureChanges(of: connection.id) { [weak self] in
-                    self?.toolsAllowDisconnecting(connection) { [weak self] in self?.workspace.disconnect(connection.id) }
+                    self?.toolsAllowDisconnecting(connection, then: disconnect)
                 }
             }
         }
@@ -519,4 +528,6 @@ struct RelationalToolbarButton {
     let symbol: String
     let toolTip: String
     let action: Selector
+    /// When the window runs short of room: a main tool's `.high` keeps its place while the others go to the » menu.
+    var visibilityPriority: NSToolbarItem.VisibilityPriority = .standard
 }

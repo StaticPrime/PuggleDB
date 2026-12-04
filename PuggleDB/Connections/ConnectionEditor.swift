@@ -226,7 +226,14 @@ final class ConnectionEditorState {
         openedDraft.unseenSecrets = typedOver
     }
 
-    var canSave: Bool { !draft.profile.name.trimmingCharacters(in: .whitespaces).isEmpty && !isSaving }
+    var canSave: Bool { !isSaving }
+
+    /// The name a connection saved without one gets: its first server's with the port (or the seed list's host), that no
+    /// other connection has; nil while it has no host.
+    var suggestedName: String? {
+        let name = draft.makeProfile().endpoint.suggestedConnectionName
+        return name.isEmpty ? nil : app.library.library.unusedName(name)
+    }
 
     /// Checks the settings, saves them (and the secrets), and returns the saved connection. The saved secrets are read
     /// first, so that one that isn't in the form yet is never taken for one removed; when they couldn't be, only those
@@ -239,6 +246,7 @@ final class ConnectionEditorState {
         guard !isClosed else { return nil }
         problem = validate()
         guard problem == nil else { return nil }
+        if draft.profile.name.trimmingCharacters(in: .whitespaces).isEmpty, let name = suggestedName { draft.profile.name = name }
         var saved = SavedConnection(mongoDB: draft.makeProfile(), folderID: draft.folderID)
         saved.tags = draft.tags
         do {
@@ -324,6 +332,17 @@ final class ConnectionEditorState {
         }
     }
 
+    /// What to check when nothing took the connection at a server's port, which the failure's sentence doesn't say; nil
+    /// for any other failure, and through an SSH tunnel or a proxy.
+    var testAdvice: String? {
+        let profile = draft.makeProfile()
+        guard profile.transport != .ssh, profile.proxy == nil, case .hosts(let hosts) = profile.endpoint,
+              hosts.contains(where: { testFailure == "Couldn’t reach \(HostAddress(host: $0.host, port: $0.effectivePort).displayString): connection refused." })
+        else { return nil }
+        return "Nothing takes connections there. Check that the MongoDB server is running, that the port is the one it listens on (net.port), and, on "
+            + "another machine, that it listens on the network (net.bindIp) and no firewall is in the way."
+    }
+
     func stopTest() {
         testTask?.cancel()
         testTask = nil
@@ -350,9 +369,10 @@ struct ConnectionEditorView: View {
             ConnectionEditorHeader(title: editor.isNew ? "New Connection" : "Edit Connection", name: $editor.draft.profile.name,
                                    color: $editor.draft.profile.color, folderID: $editor.draft.folderID, folders: editor.app.library.folders,
                                    tags: $editor.draft.tags,
-                                   tagSuggestions: ConnectionTagInput.suggestions(from: editor.app.library.connections, excluding: editor.draft.profile.id))
+                                   tagSuggestions: ConnectionTagInput.suggestions(from: editor.app.library.connections, excluding: editor.draft.profile.id),
+                                   namePlaceholder: editor.suggestedName ?? "Connection name")
             Divider()
-            Picker("", selection: $editor.tab) {
+            Picker("Settings", selection: $editor.tab) {
                 ForEach(ConnectionEditorState.Tab.allCases) { tab in Text(tab.rawValue).tag(tab) }
             }
             .pickerStyle(.segmented)
@@ -377,7 +397,8 @@ struct ConnectionEditorView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 12)
             }
-            .frame(minHeight: 330)
+            // A long tab scrolls rather than making the sheet taller than its window, or than a small display.
+            .editorTabsHeight()
             if let problem = editor.secretsProblem {
                 ConnectionEditorSecretsProblem(text: problem) { editor.readSecrets() }
             }
@@ -429,9 +450,11 @@ private struct ServerTab: View {
                 FormRow(label: "Server:") {
                     TextField("localhost", text: hostBinding(0))
                         .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 260)
+                        .accessibilityLabel("Server")
                     Text("Port:").font(.db(12.5))
                     TextField("27017", text: portBinding(0))
                         .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 80)
+                        .accessibilityLabel("Port")
                 }
             case .replicaSet, .sharded:
                 FormRow(label: editor.draft.serverType == .replicaSet ? "Members:" : "Routers (mongos):") {
@@ -440,9 +463,11 @@ private struct ServerTab: View {
                             HStack(spacing: 6) {
                                 TextField("host", text: hostBinding(index))
                                     .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 240)
+                                    .accessibilityLabel("Server \(index + 1), its host")
                                 Text(":").foregroundStyle(Theme.textSecondary)
                                 TextField("27017", text: portBinding(index))
                                     .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 70)
+                                    .accessibilityLabel("Server \(index + 1), its port")
                                 Button {
                                     editor.draft.hosts.remove(at: index)
                                 } label: {
@@ -451,6 +476,7 @@ private struct ServerTab: View {
                                 .buttonStyle(.borderless)
                                 .disabled(editor.draft.hosts.count < 2)
                                 .help("Remove this server")
+                                .accessibilityLabel("Remove server \(index + 1)")
                             }
                         }
                         Button {
@@ -465,6 +491,7 @@ private struct ServerTab: View {
                     FormRow(label: "Replica set name:") {
                         TextField("rs0", text: optional(\.replicaSetName))
                             .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 200)
+                            .accessibilityLabel("Replica set name")
                     }
                     Note(text: "List one or more members: PuggleDB finds the others and the primary from them.")
                 }
@@ -472,11 +499,13 @@ private struct ServerTab: View {
                 FormRow(label: "Server:") {
                     TextField("cluster0.example.net", text: $editor.draft.srvHost)
                         .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 340)
+                        .accessibilityLabel("Server")
                 }
                 Note(text: "The cluster’s servers and options come from its DNS records (SRV and TXT). TLS is on unless you turn it off.")
                 FormRow(label: "Replica set name:") {
                     TextField("Optional", text: optional(\.replicaSetName))
                         .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 200)
+                        .accessibilityLabel("Replica set name")
                 }
             }
             if editor.draft.serverType != .standalone {
@@ -544,18 +573,21 @@ private struct AuthenticationTab: View {
                 FormRow(label: "User name:") {
                     TextField("From the certificate", text: $editor.draft.profile.auth.username)
                         .textFieldStyle(.roundedBorder).frame(width: 300)
+                        .accessibilityLabel("User name")
                 }
                 Note(text: "Signs in with the client certificate chosen on the TLS tab. Leave the user name empty to use the certificate’s subject.")
             case .gssapi:
                 FormRow(label: "User principal:") {
                     TextField("user@EXAMPLE.COM", text: $editor.draft.profile.auth.username)
                         .textFieldStyle(.roundedBorder).frame(width: 300)
+                        .accessibilityLabel("User principal")
                 }
                 FormRow(label: "Service name:") {
                     property(Authentication.Property.serviceName, placeholder: Authentication.defaultServiceName, width: 200)
+                        .accessibilityLabel("Service name")
                 }
-                FormRow(label: "Service realm:") { property(Authentication.Property.serviceRealm, placeholder: "The server’s own", width: 200) }
-                FormRow(label: "Service host:") { property(Authentication.Property.serviceHost, placeholder: "Each server’s own", width: 200) }
+                FormRow(label: "Service realm:") { property(Authentication.Property.serviceRealm, placeholder: "The server’s own", width: 200).accessibilityLabel("Service realm") }
+                FormRow(label: "Service host:") { property(Authentication.Property.serviceHost, placeholder: "Each server’s own", width: 200).accessibilityLabel("Service host") }
                 FormRow(label: "Canonical host names:") {
                     Picker("Canonical host names", selection: Binding(
                         get: { Self.canonicalization(editor.draft.profile.auth.properties[Authentication.Property.canonicalizeHostName]) },
@@ -572,21 +604,26 @@ private struct AuthenticationTab: View {
                 FormRow(label: "Access key ID:") {
                     TextField("Optional", text: $editor.draft.profile.auth.username)
                         .textFieldStyle(.roundedBorder).frame(width: 300)
+                        .accessibilityLabel("Access key ID")
                 }
                 FormRow(label: "Secret access key:") {
                     SecureField("", text: $editor.draft.password).textFieldStyle(.roundedBorder).frame(width: 300)
+                        .accessibilityLabel("Secret access key")
                 }
                 FormRow(label: "Session token:") {
                     SecureField("For temporary credentials", text: $editor.draft.awsSessionToken).textFieldStyle(.roundedBorder).frame(width: 300)
+                        .accessibilityLabel("Session token")
                 }
                 Note(text: "Signs in with AWS IAM credentials. The secret access key and the session token are kept in your keychain. Leave all three empty to use AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN from the environment PuggleDB was opened in (only when it’s opened from Terminal).")
             case .oidc:
                 FormRow(label: "User name:") {
                     TextField("Optional", text: $editor.draft.profile.auth.username)
                         .textFieldStyle(.roundedBorder).frame(width: 300)
+                        .accessibilityLabel("User name")
                 }
                 FormRow(label: "Allowed hosts:") {
                     property(Authentication.Property.allowedHosts, placeholder: "*.mongodb.net, localhost and others", width: 300)
+                        .accessibilityLabel("Allowed hosts")
                         .help("Empty allows " + Authentication.defaultAllowedHosts.joined(separator: ", ") + ". Separate hosts with commas; *.example.com allows every host under example.com.")
                 }
                 Note(text: "Signs in with the deployment’s identity provider in your browser, the first time you connect each time PuggleDB opens. PuggleDB asks before it opens the browser, and signs in only to the hosts allowed here. The provider must allow http://localhost:27097/redirect as a redirect address.")
@@ -594,6 +631,7 @@ private struct AuthenticationTab: View {
                 FormRow(label: "User name:") {
                     TextField("", text: $editor.draft.profile.auth.username)
                         .textFieldStyle(.roundedBorder).frame(width: 300)
+                        .accessibilityLabel("User name")
                 }
                 FormRow(label: "Password:") {
                     Group {
@@ -605,6 +643,7 @@ private struct AuthenticationTab: View {
                     }
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 300)
+                    .accessibilityLabel("Password")
                     Button {
                         showsPassword.toggle()
                     } label: {
@@ -612,6 +651,7 @@ private struct AuthenticationTab: View {
                     }
                     .buttonStyle(.borderless)
                     .help(showsPassword ? "Hide the password" : "Show the password")
+                    .accessibilityLabel(showsPassword ? "Hide the password" : "Show the password")
                 }
                 Note(text: "The password is kept in your keychain, never in PuggleDB’s files.")
                 if mechanism != .plain {
@@ -620,6 +660,7 @@ private struct AuthenticationTab: View {
                             get: { editor.draft.profile.auth.source ?? "" },
                             set: { editor.draft.profile.auth.source = $0.isEmpty ? nil : $0 }))
                             .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 200)
+                            .accessibilityLabel("Authentication database")
                     }
                     Note(text: "The database the user is defined in.")
                 } else {
@@ -667,7 +708,7 @@ private struct AuthenticationTab: View {
 
 // MARK: - TLS
 
-private struct TLSTab: View {
+struct TLSTab: View {
     @Bindable var editor: ConnectionEditorState
 
     private enum Trust: String, CaseIterable {
@@ -694,7 +735,7 @@ private struct TLSTab: View {
             }
             Note(text: "On by default for DNS seed lists (mongodb+srv), as hosted clusters require it.")
             FormRow(label: "Server certificate:") {
-                Picker("", selection: trust) {
+                Picker("Server certificate", selection: trust) {
                     Text("Trusted by macOS").tag(Trust.system)
                     Text("Signed by my own certificate authority").tag(Trust.customCA)
                     Text("Accept any certificate (not secure)").tag(Trust.any)
@@ -706,6 +747,7 @@ private struct TLSTab: View {
                 FormRow(label: "Certificate authority:") {
                     Text(ca.fileName).font(.code(12))
                     Button("Choose…", action: chooseCA)
+                        .accessibilityLabel("Choose the certificate authority’s certificate")
                 }
             }
             if editor.draft.profile.tls.allowsInvalidCertificates {
@@ -725,13 +767,16 @@ private struct TLSTab: View {
                         editor.draft.clientCertificateName = nil
                         editor.draft.clientCertificatePassword = ""
                     }
+                    .accessibilityLabel("Remove the client certificate")
                 }
                 Button("Choose…", action: chooseClientCertificate)
+                    .accessibilityLabel("Choose your client certificate")
             }
             if editor.draft.clientCertificate != nil {
                 FormRow(label: "Certificate password:") {
                     SecureField("If it has one", text: $editor.draft.clientCertificatePassword)
                         .textFieldStyle(.roundedBorder).frame(width: 240)
+                        .accessibilityLabel("Certificate password")
                 }
             }
             Note(text: "A .p12 file holding your certificate and its private key, for servers that check client certificates and for X.509 authentication. PuggleDB keeps it in your keychain.")
@@ -739,9 +784,10 @@ private struct TLSTab: View {
         .padding(.top, 4)
     }
 
-    private func chooseCA() {
-        guard let ca = CertificateChooser.certificateAuthority() else { return }
+    func chooseCA() {
+        guard let ca = CertificateChooser.certificateAuthority(refuse: { editor.problem = $0 }) else { return }
         editor.draft.profile.tls.caCertificate = ca
+        editor.problem = nil
     }
 
     private func chooseClientCertificate() {
@@ -761,17 +807,21 @@ private struct AdvancedTab: View {
             FormRow(label: "Default database:") {
                 TextField("None", text: optional(\.defaultDatabase))
                     .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 220)
+                    .accessibilityLabel("Default database")
             }
             Note(text: "Shown when the user may not list databases, and used for signing in when no authentication database is set.")
             FormRow(label: "Application name:") {
                 TextField("PuggleDB", text: optional(\.appName))
                     .textFieldStyle(.roundedBorder).frame(width: 220)
+                    .accessibilityLabel("Application name")
             }
             Note(text: "How the server’s logs and current operations name this connection.")
-            FormRow(label: "Connect timeout (ms):") { number(\.connectTimeoutMS, placeholder: "10000") }
-            FormRow(label: "Server selection timeout (ms):") { number(\.serverSelectionTimeoutMS, placeholder: "15000") }
-            FormRow(label: "Socket timeout (ms):") { number(\.socketTimeoutMS, placeholder: "No limit") }
-            FormRow(label: "Max. connection pool size:") { number(\.maxConnections, placeholder: "10") }
+            FormRow(label: "Connect timeout (ms):") { number(\.connectTimeoutMS, placeholder: "10000").accessibilityLabel("Connect timeout in milliseconds") }
+            FormRow(label: "Server selection timeout (ms):") {
+                number(\.serverSelectionTimeoutMS, placeholder: "15000").accessibilityLabel("Server selection timeout in milliseconds")
+            }
+            FormRow(label: "Socket timeout (ms):") { number(\.socketTimeoutMS, placeholder: "No limit").accessibilityLabel("Socket timeout in milliseconds") }
+            FormRow(label: "Max. connection pool size:") { number(\.maxConnections, placeholder: "10").accessibilityLabel("Maximum connection pool size") }
             Note(text: "Leave a field empty to use the default shown in gray.")
             FormRow(label: "") {
                 Toggle("Connect directly to the server, without discovering other members", isOn: Binding(
@@ -815,14 +865,15 @@ private struct AdvancedTab: View {
 // MARK: - Test Connection
 
 /// Test Connection's sheet for a MongoDB connection: Connected says the server's version and what it is.
-private struct TestConnectionView: View {
+struct TestConnectionView: View {
     @Bindable var editor: ConnectionEditorState
 
     var body: some View {
         ConnectionTestSheet(connectionName: editor.draft.profile.name, color: editor.draft.profile.color, isTesting: editor.isTesting,
                             steps: editor.testSteps,
                             connected: editor.testResult.map { "MongoDB \($0.server.version), \(Self.topology($0.server))" },
-                            failure: editor.testFailure, stop: { editor.stopTest() }, done: { editor.showsTest = false })
+                            failure: editor.testFailure, stop: { editor.stopTest() }, done: { editor.showsTest = false },
+                            saysFailureOnce: true, advice: editor.testAdvice)
     }
 
     static func topology(_ server: ServerSummary) -> String {

@@ -94,16 +94,18 @@ public struct MySQLCatalogReader: RelationalCatalogReader {
         let keys = try await session.query(MySQLCatalogSQL.foreignKeys(in: object.database, table: object.name), in: object.database).mySQLCatalogRows
         let references = MySQLCatalogColumns.references(MySQLCatalogKeys.foreignKeys(keys, table: object))
         return try rows.map { row in
-            try MySQLCatalogColumns.column(row, database: object.database, references: references[try row.text("name")], server: server)
+            try MySQLCatalogColumns.column(row, database: object.database, references: MySQLCatalogColumns.reference(of: try row.text("name"), in: references), server: server)
         }
     }
 
-    /// The columns of every table and view in a database at once, keyed by object name, in one query: for completions.
-    public func columnsByObject(in schema: String, database: String, session: any RelationalSession) async throws -> [String: [RelationalColumnInfo]] {
+    /// The columns of every table and view in a database at once, by object, in one query: for completions. Objects whose
+    /// names differ only in how an accent is written are two, as they are to MySQL (`RelationalObjectRef` compares scalars).
+    public func columnsByObject(in schema: String, database: String, session: any RelationalSession) async throws -> [RelationalObjectRef: [RelationalColumnInfo]] {
         let server = serverInfo(session)
-        var byObject: [String: [RelationalColumnInfo]] = [:]
+        var byObject: [RelationalObjectRef: [RelationalColumnInfo]] = [:]
         for row in try await session.query(MySQLCatalogSQL.columns(in: database), in: database).mySQLCatalogRows {
-            byObject[try row.text("table_name"), default: []].append(try MySQLCatalogColumns.column(row, database: database, server: server).column)
+            let object = RelationalObjectRef(database: database, schema: "", name: try row.text("table_name"))
+            byObject[object, default: []].append(try MySQLCatalogColumns.column(row, database: database, server: server).column)
         }
         return byObject
     }
@@ -131,8 +133,8 @@ public struct MySQLCatalogReader: RelationalCatalogReader {
         let objects = try await allObjects(in: database, session: session)
         let columns = try await columnsByObject(in: "", database: database, session: session)
         let routines = try await self.routines(in: "", database: database, session: session)
-        var byRef: [RelationalObjectRef: [RelationalColumnInfo]] = [:]
-        for object in objects { byRef[object.ref] = columns[object.ref.name] ?? [] }
-        return RelationalCompletionCatalog(database: database, databases: databases, objects: objects, columns: byRef, routines: routines)
+        var byObject: [RelationalObjectRef: [RelationalColumnInfo]] = [:]
+        for object in objects { byObject[object.ref] = columns[object.ref] ?? [] }
+        return RelationalCompletionCatalog(database: database, databases: databases, objects: objects, columns: byObject, routines: routines)
     }
 }

@@ -370,27 +370,30 @@ struct RelationalTransferTypeField: View {
 }
 
 /// A connection's databases for a transfer sheet's picker: those that take connections and aren't the system's, with
-/// the one chosen kept even when it's neither.
+/// the one chosen kept even when it's neither, unless the server takes it for one listed (by its kind's rule:
+/// `RelationalDatabaseNames`).
 @MainActor
 enum RelationalTransferDatabases {
     static func names(on connection: RelationalOpenConnection, keeping chosen: String = "") -> [String] {
         var names = (connection.databases ?? []).filter { $0.allowsConnections && !$0.isSystem }.map(\.name)
         let chosen = chosen.trimmingCharacters(in: .whitespaces)
-        if !chosen.isEmpty, !names.contains(where: { $0.caseInsensitiveCompare(chosen) == .orderedSame }) { names.append(chosen) }
+        let isListed = names.contains { RelationalDatabaseNames.areSame($0, chosen, kind: connection.kind, dialect: connection.dialect) }
+        if !chosen.isEmpty, !isListed { names.append(chosen) }
         return names
     }
 }
 
-/// A picker of a connection's databases.
+/// A picker of a connection's databases, told apart by their names' scalars: of two whose names differ only in how an
+/// accent is written (MySQL's, or a binary collation's), each is a choice of its own.
 struct RelationalTransferDatabasePicker: View {
     @Binding var database: String
     let names: [String]
     var label = "Database"
 
     var body: some View {
-        Picker(label, selection: $database) {
-            ForEach(names, id: \.self) { name in Text(name).tag(name) }
-            if !names.contains(database) { Text(database.isEmpty ? "Choose a database" : database).tag(database) }
+        Picker(label, selection: $database.scalarName) {
+            ForEach(names.map(ScalarName.init), id: \.self) { name in Text(name.text).tag(name) }
+            if !names.containsByScalars(database) { Text(database.isEmpty ? "Choose a database" : database).tag(database.scalarName) }
         }
         .labelsHidden()
         .fixedSize()

@@ -24,7 +24,7 @@ nonisolated extension SQLServerDialect: RelationalExplorerPlanning {
                                           referencingForeignKeys: plan.referencingForeignKeys, runsInTransaction: plan.runsInTransaction)
     }
 
-    func explorerStamps(of databases: [String], session: any RelationalSession) async throws -> [String: String] {
+    func explorerStamps(of databases: [String], session: any RelationalSession) async throws -> [ScalarName: String] {
         try await SQLServerExplorerTree(server: server).catalogStamps(of: databases, session: session).mapValues { String(describing: $0) }
     }
 

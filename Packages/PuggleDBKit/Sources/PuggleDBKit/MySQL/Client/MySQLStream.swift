@@ -552,6 +552,8 @@ final class MySQLGreetingFramer: NWProtocolFramerImplementation {
         } catch {
             return fail(framer, .unreadable("its greeting couldn’t be read"))
         }
+        // Every exchange is numbered from the greeting’s 0, as MySQL’s own client checks.
+        guard header[3] == 0 else { return fail(framer, .unreadable("its greeting was numbered \(header[3]) where 0 was due")) }
         // MariaDB and MySQL before 8.0 are refused here, before the SSLRequest: nothing is sent to them.
         if MySQLServerSupport.refusal(greetingVersion: greeting.serverVersion, kind: .mySQL) != nil {
             return fail(framer, .unsupported(greeting.serverVersion))

@@ -85,11 +85,17 @@ extension SelfTest {
     }
 
     static func checkWindows(app: AppModel, launchWindow: MainWindowController) async {
+        // MARK: Every kind's grid, before any window
+        checkGridValuesWrittenTwoWays()
+
         // MARK: The window PuggleDB opens with
         check("PuggleDB opens with one window, a MongoDB one the first time", app.windows.count == 1 && app.frontmostWindow === launchWindow
               && launchWindow.kind == .mongoDB, "\(app.windows.map(\.kind))")
         check("the first MongoDB window keeps its frame under its autosave name", launchWindow.window?.frameAutosaveName == "PuggleDBMainWindow")
         await checkConnectionSecrets(app: app)
+        await checkConnectionEditors(app: app)
+        checkLinksForNewCopy()
+        checkScalarQuoting()
         guard checks(.postgreSQL) else {
             // As in the full run, the MongoDB window holds a connection when the other kinds' windows open from it, so
             // they open beside it instead of taking over an empty window.
@@ -102,6 +108,7 @@ extension SelfTest {
 
         // MARK: PostgreSQL's SQL
         checkPostgresQuoting()
+        await checkPostgresConsoleModel(app: app)
 
         let shop = SamplePostgres.connection("Self-Test PostgreSQL", color: .teal)
         let ownDatabase = SamplePostgres.connection("Self-Test Own Database", database: "analytics", color: .purple, showsAllDatabases: false)
@@ -130,11 +137,20 @@ extension SelfTest {
             check("the connection is in the PostgreSQL window's explorer", false)
             return
         }
+        await checkPostgresDropRoleTypedName(connection: shopConnection)
         let listed = await waitFor { shopConnection.databases != nil }
         check("a PostgreSQL connection connects and lists its databases, the templates hidden",
               listed && shopConnection.databases?.map(\.name) == ["analytics", "postgres", "pugshop"],
               shopConnection.databases.map { $0.map(\.name).joined(separator: ", ") } ?? "\(shopConnection.state)")
+        checkPostgresRetypedNames(connection: shopConnection)
         check("the window's title follows the selected connection", await waitFor { postgresWindow.title == "Self-Test PostgreSQL" }, postgresWindow.title)
+        await checkPostgresDumpDatabaseWrittenTwoWays(connection: shopConnection, window: postgresWindow)
+        checkPostgresImportNamesWrittenTwoWays(app: app, connection: shopConnection)
+        await checkPostgresFormRowTwins(connection: shopConnection)
+        await checkPostgresWindowNamesWrittenTwoWays(app: app, controller: postgres)
+        await checkPostgresStructureNamesWrittenTwoWays(connection: shopConnection)
+        checkPostgresPrivilegeTabKeys(workspace: postgres.workspace, connection: shopConnection)
+        await checkPostgresRoleNameField(connection: shopConnection)
 
         // MARK: Same kind, other kinds, and connections already open
         app.connect([ownDatabase], from: postgresWindow, inNewWindow: false)
@@ -143,6 +159,7 @@ extension SelfTest {
         _ = await waitFor { ownConnection?.databases != nil }
         check("a connection that doesn't show every database lists only its own", ownConnection?.databases?.map(\.name) == ["analytics"],
               ownConnection?.databases.map { $0.map(\.name).joined(separator: ", ") } ?? "")
+        checkPostgresMovedMembership(connection: shopConnection)
 
         let mongoWindow = app.connect([mongoConnections[0]], from: postgresWindow, inNewWindow: false) as? MainWindowController
         check("a MongoDB connection from a PostgreSQL window opens a MongoDB window", mongoWindow != nil && app.windows.count == 2
@@ -221,6 +238,10 @@ extension SelfTest {
         check("the window's title and subtitle follow the selected tab",
               await waitFor { postgresWindow.title == "Self-Test PostgreSQL" && postgresWindow.subtitle == "pugshop · public.orders" },
               postgresWindow.title + " / " + postgresWindow.subtitle)
+        await checkToolbarRoom("postgresql", "the tools", controller: postgres, sidebarWidth: 280,
+                               tools: ["Disconnect", "NewConsole", "Refresh", "Import", "Export", "Roles", "Activity", "ServerStatus"])
+        await checkToolbarOrder("postgresql", "Disconnect goes to the » menu first, and Export, Activity, Status and Operations last",
+                                controller: postgres, sidebarWidth: 280, first: ["Disconnect"], last: ["Export", "Activity", "ServerStatus", "Operations"])
         workspace.moveTab(console.id, to: 3)
         check("a tab moves", workspace.tabs.map(\.id) == [table.id, structure.id, console.id])
         workspace.selectedTabID = console.id
@@ -332,6 +353,9 @@ extension SelfTest {
 
         // MARK: Settings saved since a connection was tried
         await checkEditedConnections(app: app)
+
+        // MARK: Deleting a connection that's open
+        await checkDeletingOpenConnections(app: app, from: mongoWindow)
     }
 
     /// Whether a menu item for `action` would be enabled with `window` key: something up its responder chain (or its

@@ -167,22 +167,22 @@ private struct SQLServerQueryStoreReportList: View {
     }
 
     private func queryTable(_ rows: [SQLServerQueryStoreQueryStats], metric: SQLServerQueryStoreMetric? = nil) -> some View {
-        Table(rows, selection: $model.selectedQueryID) {
-            TableColumn("Query") { row in Text(String(row.queryID)).monospacedDigit() }
+        Table(rows.sorted(using: model.queryOrder), selection: $model.selectedQueryID, sortOrder: $model.queryOrder) {
+            TableColumn("Query", value: \.queryID) { row in Text(String(row.queryID)).monospacedDigit() }
                 .width(min: 40, ideal: 60)
-            TableColumn("Text") { row in
+            TableColumn("Text", value: \.textWithObject) { row in
                 Text((row.objectName.map { "[\($0)] " } ?? "") + SQLServerDataText.oneLine(row.text)).font(.code(11)).lineLimit(1).help(row.text)
             }
             .width(min: 180, ideal: 340)
-            TableColumn((metric ?? model.metric).title + " (" + (model.report == .highVariation ? "Std Dev" : model.statistic.title) + ")") { row in
+            TableColumn((metric ?? model.metric).title + " (" + (model.report == .highVariation ? "Std Dev" : model.statistic.title) + ")", value: \.value) { row in
                 Text(model.valueText(row.value, metric: metric)).monospacedDigit()
             }
             .width(min: 90, ideal: 130)
-            TableColumn("Executions") { row in Text(row.executions.formatted(.number.precision(.fractionLength(0)))).monospacedDigit() }
+            TableColumn("Executions", value: \.executions) { row in Text(row.executions.formatted(.number.precision(.fractionLength(0)))).monospacedDigit() }
                 .width(min: 60, ideal: 80)
-            TableColumn("Plans") { row in Text("\(row.planCount)").monospacedDigit() }
+            TableColumn("Plans", value: \.planCount) { row in Text("\(row.planCount)").monospacedDigit() }
                 .width(min: 30, ideal: 45)
-            TableColumn("Last Ran") { row in Text(SQLServerDataTime.short(row.lastRun)).foregroundStyle(Theme.textSecondary) }
+            TableColumn("Last Ran", value: \.lastRunOrNever) { row in Text(SQLServerDataTime.short(row.lastRun)).foregroundStyle(Theme.textSecondary) }
                 .width(min: 70, ideal: 110)
         }
         .font(.db(12))
@@ -206,21 +206,21 @@ private struct SQLServerQueryStoreReportList: View {
     }
 
     private var regressionTable: some View {
-        Table(model.regressions, selection: $model.selectedQueryID) {
-            TableColumn("Query") { row in Text(String(row.queryID)).monospacedDigit() }.width(min: 40, ideal: 60)
-            TableColumn("Text") { row in
+        Table(model.regressions.sorted(using: model.regressionOrder), selection: $model.selectedQueryID, sortOrder: $model.regressionOrder) {
+            TableColumn("Query", value: \.queryID) { row in Text(String(row.queryID)).monospacedDigit() }.width(min: 40, ideal: 60)
+            TableColumn("Text", value: \.textWithObject) { row in
                 Text((row.objectName.map { "[\($0)] " } ?? "") + SQLServerDataText.oneLine(row.text)).font(.code(11)).lineLimit(1).help(row.text)
             }
             .width(min: 160, ideal: 300)
-            TableColumn("Recent") { row in Text(model.valueText(row.recentValue)).monospacedDigit() }.width(min: 70, ideal: 100)
-            TableColumn("History") { row in Text(model.valueText(row.historyValue)).monospacedDigit().foregroundStyle(Theme.textSecondary) }.width(min: 70, ideal: 100)
-            TableColumn("Worse By") { row in Text(model.valueText(row.regression)).monospacedDigit().foregroundStyle(Theme.warning) }.width(min: 70, ideal: 100)
-            TableColumn("Runs (recent / history)") { row in
+            TableColumn("Recent", value: \.recentValue) { row in Text(model.valueText(row.recentValue)).monospacedDigit() }.width(min: 70, ideal: 100)
+            TableColumn("History", value: \.historyValue) { row in Text(model.valueText(row.historyValue)).monospacedDigit().foregroundStyle(Theme.textSecondary) }.width(min: 70, ideal: 100)
+            TableColumn("Worse By", value: \.regression) { row in Text(model.valueText(row.regression)).monospacedDigit().foregroundStyle(Theme.warning) }.width(min: 70, ideal: 100)
+            TableColumn("Runs (recent / history)", value: \.recentExecutions) { row in
                 Text("\(row.recentExecutions.formatted(.number.precision(.fractionLength(0)))) / \(row.historyExecutions.formatted(.number.precision(.fractionLength(0))))")
                     .monospacedDigit().foregroundStyle(Theme.textSecondary)
             }
             .width(min: 100, ideal: 140)
-            TableColumn("Plans") { row in Text("\(row.planCount)").monospacedDigit() }.width(min: 30, ideal: 45)
+            TableColumn("Plans", value: \.planCount) { row in Text("\(row.planCount)").monospacedDigit() }.width(min: 30, ideal: 45)
         }
         .font(.db(12))
         .contextMenu(forSelectionType: Int64.self) { ids in queryMenu(ids) }
@@ -232,19 +232,21 @@ private struct SQLServerQueryStoreReportList: View {
     }
 
     private var forcedTable: some View {
-        Table(model.forcedPlans, selection: Binding(get: { model.selectedQueryID.flatMap { id in model.forcedPlans.first { $0.plan.queryID == id }?.id } },
-                                                    set: { id in model.selectedQueryID = model.forcedPlans.first { $0.id == id }?.plan.queryID })) {
-            TableColumn("Query") { row in Text(String(row.plan.queryID)).monospacedDigit() }.width(min: 40, ideal: 60)
-            TableColumn("Plan") { row in Text(String(row.plan.planID)).monospacedDigit() }.width(min: 40, ideal: 60)
-            TableColumn("Text") { row in Text(SQLServerDataText.oneLine(row.text)).font(.code(11)).lineLimit(1).help(row.text) }.width(min: 160, ideal: 320)
-            TableColumn("Forced By") { row in Text(row.plan.forcingType == "AUTO" ? "Automatic tuning" : "Someone").foregroundStyle(Theme.textSecondary) }
+        Table(model.forcedPlans.sorted(using: model.forcedPlanOrder),
+              selection: Binding(get: { model.selectedQueryID.flatMap { id in model.forcedPlans.first { $0.plan.queryID == id }?.id } },
+                                 set: { id in model.selectedQueryID = model.forcedPlans.first { $0.id == id }?.plan.queryID }),
+              sortOrder: $model.forcedPlanOrder) {
+            TableColumn("Query", value: \.plan.queryID) { row in Text(String(row.plan.queryID)).monospacedDigit() }.width(min: 40, ideal: 60)
+            TableColumn("Plan", value: \.plan.planID) { row in Text(String(row.plan.planID)).monospacedDigit() }.width(min: 40, ideal: 60)
+            TableColumn("Text", value: \.oneLineText) { row in Text(SQLServerDataText.oneLine(row.text)).font(.code(11)).lineLimit(1).help(row.text) }.width(min: 160, ideal: 320)
+            TableColumn("Forced By", value: \.forcedByText) { row in Text(row.plan.forcingType == "AUTO" ? "Automatic tuning" : "Someone").foregroundStyle(Theme.textSecondary) }
                 .width(min: 80, ideal: 110)
-            TableColumn("Failures") { row in
+            TableColumn("Failures", value: \.plan.forceFailureCount) { row in
                 Text(row.plan.forceFailureCount == 0 ? "" : "\(row.plan.forceFailureCount): \(row.plan.lastForceFailureReason ?? "")")
                     .foregroundStyle(Theme.danger).lineLimit(1)
             }
             .width(min: 60, ideal: 150)
-            TableColumn("Last Ran") { row in Text(SQLServerDataTime.short(row.plan.lastRun)).foregroundStyle(Theme.textSecondary) }.width(min: 70, ideal: 110)
+            TableColumn("Last Ran", value: \.lastRunOrNever) { row in Text(SQLServerDataTime.short(row.plan.lastRun)).foregroundStyle(Theme.textSecondary) }.width(min: 70, ideal: 110)
         }
         .font(.db(12))
         .overlay {
@@ -270,11 +272,11 @@ private struct SQLServerQueryStoreReportList: View {
     }
 
     private var waitTable: some View {
-        Table(model.waitCategories, selection: $model.selectedWaitCategory) {
-            TableColumn("Category") { category in Text(category.name) }.width(min: 100, ideal: 160)
-            TableColumn("Waited") { category in Text(SQLServerDataTime.milliseconds(category.totalMS)).monospacedDigit() }.width(min: 70, ideal: 100)
-            TableColumn("Per Run") { category in Text(SQLServerDataTime.milliseconds(category.averageMS)).monospacedDigit() }.width(min: 70, ideal: 100)
-            TableColumn("Longest") { category in Text(SQLServerDataTime.milliseconds(category.maximumMS)).monospacedDigit() }.width(min: 70, ideal: 100)
+        Table(model.waitCategories.sorted(using: model.waitCategoryOrder), selection: $model.selectedWaitCategory, sortOrder: $model.waitCategoryOrder) {
+            TableColumn("Category", value: \.name) { category in Text(category.name) }.width(min: 100, ideal: 160)
+            TableColumn("Waited", value: \.totalMS) { category in Text(SQLServerDataTime.milliseconds(category.totalMS)).monospacedDigit() }.width(min: 70, ideal: 100)
+            TableColumn("Per Run", value: \.averageMS) { category in Text(SQLServerDataTime.milliseconds(category.averageMS)).monospacedDigit() }.width(min: 70, ideal: 100)
+            TableColumn("Longest", value: \.maximumMS) { category in Text(SQLServerDataTime.milliseconds(category.maximumMS)).monospacedDigit() }.width(min: 70, ideal: 100)
         }
         .font(.db(12))
     }
@@ -323,18 +325,18 @@ private struct SQLServerQueryStorePlansPane: View {
                 .padding(12)
                 .frame(minWidth: 320, idealWidth: 480)
                 VStack(alignment: .leading, spacing: 6) {
-                    Table(model.plans, selection: $model.selectedPlanID) {
-                        TableColumn("Plan") { plan in
+                    Table(model.plans.sorted(using: model.planOrder), selection: $model.selectedPlanID, sortOrder: $model.planOrder) {
+                        TableColumn("Plan", value: \.planID) { plan in
                             HStack(spacing: 4) {
                                 Text(String(plan.planID)).monospacedDigit()
-                                if plan.isForced { RelationalBadge(text: "Forced", color: Theme.accent, symbol: "pin.fill") }
+                                if plan.isForced { RelationalBadge(text: "Forced", color: Theme.accentText, symbol: "pin.fill") }
                                 if plan.forceFailureCount > 0 { RelationalBadge(text: "Failed", color: Theme.danger) }
                             }
                         }
                         .width(min: 70, ideal: 120)
-                        TableColumn("Parallel") { plan in Text(plan.isParallel ? "Yes" : "").foregroundStyle(Theme.textSecondary) }.width(min: 40, ideal: 55)
-                        TableColumn("Level") { plan in Text(plan.compatibilityLevel.map(String.init) ?? "").foregroundStyle(Theme.textSecondary) }.width(min: 40, ideal: 50)
-                        TableColumn("Last Ran") { plan in Text(SQLServerDataTime.short(plan.lastRun)).foregroundStyle(Theme.textSecondary) }.width(min: 70, ideal: 110)
+                        TableColumn("Parallel", value: \.parallelText) { plan in Text(plan.isParallel ? "Yes" : "").foregroundStyle(Theme.textSecondary) }.width(min: 40, ideal: 55)
+                        TableColumn("Level", value: \.levelOrNone) { plan in Text(plan.compatibilityLevel.map(String.init) ?? "").foregroundStyle(Theme.textSecondary) }.width(min: 40, ideal: 50)
+                        TableColumn("Last Ran", value: \.lastRunOrNever) { plan in Text(SQLServerDataTime.short(plan.lastRun)).foregroundStyle(Theme.textSecondary) }.width(min: 70, ideal: 110)
                     }
                     .font(.db(12))
                     .contextMenu(forSelectionType: Int64.self) { ids in
@@ -623,4 +625,29 @@ struct SQLServerQueryStoreSettingsSheet: View {
             Text(unit).foregroundStyle(Theme.textSecondary)
         }
     }
+}
+
+// MARK: What the columns sort by
+
+/// What the lists' columns show, which a click on their header sorts by, blanks first; a regression's runs sort by its
+/// recent ones, and a forced plan's failures by how many there were.
+fileprivate extension SQLServerQueryStoreQueryStats {
+    var textWithObject: String { (objectName.map { "[\($0)] " } ?? "") + SQLServerDataText.oneLine(text) }
+    var lastRunOrNever: Date { lastRun ?? .distantPast }
+}
+
+fileprivate extension SQLServerQueryStoreRegression {
+    var textWithObject: String { (objectName.map { "[\($0)] " } ?? "") + SQLServerDataText.oneLine(text) }
+}
+
+fileprivate extension SQLServerQueryStoreForcedPlan {
+    var oneLineText: String { SQLServerDataText.oneLine(text) }
+    var forcedByText: String { plan.forcingType == "AUTO" ? "Automatic tuning" : "Someone" }
+    var lastRunOrNever: Date { plan.lastRun ?? .distantPast }
+}
+
+fileprivate extension SQLServerQueryStorePlan {
+    var parallelText: String { isParallel ? "Yes" : "" }
+    var levelOrNone: Int { compatibilityLevel ?? -1 }
+    var lastRunOrNever: Date { lastRun ?? .distantPast }
 }

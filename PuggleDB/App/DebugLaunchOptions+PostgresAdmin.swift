@@ -49,7 +49,7 @@ extension DebugLaunchOptions {
                 roles.editor?.confirmation = "correct horse"
                 roles.editor?.comment = "Reads everything for the monthly reports"
             } else if let role = roles.role(named: name) {
-                roles.selection = [name]
+                roles.selection = [role.id]
                 if tool == "role-edit" { roles.edit(role) } else { roles.drop(role) }
                 if tool == "role-drop" {
                     roles.dropping?.owned = .reassign

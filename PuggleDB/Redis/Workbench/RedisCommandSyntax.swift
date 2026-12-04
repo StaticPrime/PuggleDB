@@ -25,7 +25,7 @@ nonisolated enum RedisCommandSyntax {
     /// The color a kind of token is drawn in.
     @MainActor static func color(_ kind: Kind) -> NSColor {
         switch kind {
-        case .command: Theme.accentNS
+        case .command: Theme.accentTextNS
         case .keyword: Theme.keyNS
         case .string: Theme.stringNS
         case .number: Theme.numberNS

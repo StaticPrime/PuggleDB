@@ -43,6 +43,15 @@ enum MySQLCatalogTypeNames {
         return type
     }
 
+    /// An ENUM’s or SET’s name with its labels written for a session that reads backslashes as text
+    /// (`NO_BACKSLASH_ESCAPES`), where MySQL’s own name for it (escaped in every `sql_mode`) would mean other labels:
+    /// `enum('a\\b')` there is a label with two backslashes. Other names, and names for other sessions, stay as they are.
+    static func sessionName(_ name: String, noBackslashEscapes: Bool) -> String {
+        guard noBackslashEscapes, let info = MySQLTypeInfo(typeName: name), info.kind == .enumeration || info.kind == .set, let labels = info.labels,
+              labels.contains(where: { $0.unicodeScalars.contains { ["\\", "\u{0}", "\n", "\r", "\u{1A}"].contains($0) } }) else { return name }
+        return (info.kind == .enumeration ? "enum(" : "set(") + labels.map { MySQLQuoting.string($0, backslashEscapes: false) }.joined(separator: ",") + ")"
+    }
+
     /// The labels an ENUM or SET type lists: `enum('new','it''s done')` → ["new", "it's done"].
     static func labels(in columnType: String) -> [String] {
         let scalars = columnType.unicodeScalars
@@ -82,29 +91,52 @@ enum MySQLCatalogTypeNames {
 
 /// Columns read from `information_schema.COLUMNS`.
 enum MySQLCatalogColumns {
-    /// A column and its facts from a row of `MySQLCatalogSQL.columns`.
-    static func column(_ row: MySQLCatalogRow, database: String, references: RelationalForeignKeyTarget? = nil, server: MySQLServerInfo?) throws
-        -> (column: RelationalColumnInfo, facts: MySQLColumnFacts) {
+    /// A column and its facts from a row of `MySQLCatalogSQL.columns`. With `line`, what the table’s `SHOW CREATE TABLE` writes
+    /// for it after its name (`MySQLCreateStatement.columnLines`), a default `information_schema` gives with “?” for characters
+    /// past U+FFFF is read whole from there, and an expression it garbles is marked where characters were lost
+    /// (`MySQLCatalogText.expression`).
+    static func column(_ row: MySQLCatalogRow, database: String, references: RelationalForeignKeyTarget? = nil, line: String? = nil,
+                       server: MySQLServerInfo?) throws -> (column: RelationalColumnInfo, facts: MySQLColumnFacts) {
         let name = try row.text("name")
         let columnType = row.optional("column_type") ?? row.optional("data_type") ?? ""
         let dataType = (row.optional("data_type") ?? MySQLCatalogTypeNames.baseType(columnType)).lowercased()
         let extra = row.optional("extra") ?? ""
         let lowerExtra = extra.lowercased()
         let srid = row.optional("srs_id").flatMap { UInt32($0) }
-        let type = MySQLCatalogTypeNames.columnType(columnType, collation: row.optional("collation", emptyIsNil: true), srid: srid)
+        var type = MySQLCatalogTypeNames.columnType(columnType, collation: row.optional("collation", emptyIsNil: true), srid: srid)
+        type.name = MySQLCatalogTypeNames.sessionName(type.name, noBackslashEscapes: MySQLCatalogText.noBackslashEscapes(server))
         let isNullable = row.bool("is_nullable")
         let generation: MySQLColumnFacts.Generation? = lowerExtra.contains("stored generated") ? .stored
             : lowerExtra.contains("virtual generated") ? .virtual : nil
         let hasExpressionDefault = lowerExtra.contains("default_generated")
         let onUpdate = onUpdateValue(extra)
         let rawDefault = row.optional("column_default")
-        let defaultValue = hasExpressionDefault ? rawDefault.map(MySQLCatalogText.unescapedExpression) : rawDefault
+        var defaultValue = hasExpressionDefault ? rawDefault.map(MySQLCatalogText.unescapedExpression) : rawDefault
         let isAutoIncrement = lowerExtra.contains("auto_increment")
         let isInvisible = lowerExtra.split(separator: " ").contains("invisible")
-        let generationExpression = row.optional("generation_expression", emptyIsNil: true).map(MySQLCatalogText.unescapedExpression)
-        let defaultExpression = Self.defaultExpression(defaultValue, isExpression: hasExpressionDefault, onUpdate: onUpdate, category: type.category,
-                                                       isNullable: isNullable, isGenerated: generation != nil,
-                                                       noBackslashEscapes: MySQLCatalogText.noBackslashEscapes(server))
+        var generationExpression = row.optional("generation_expression", emptyIsNil: true).map(MySQLCatalogText.unescapedExpression)
+        // `information_schema` writes these in utf8mb3, which loses emoji: a default `SHOW CREATE TABLE` writes whole, in
+        // hexadecimal, and expressions it loses too, which are marked so they aren’t written back.
+        var hexadecimalDefault: String?
+        if let line {
+            if let expression = generationExpression {
+                generationExpression = MySQLCatalogText.expression(expression, shown: MySQLCreateStatement.parenthesized(after: " GENERATED ALWAYS AS ", in: line))
+            }
+            if let value = defaultValue, hasExpressionDefault {
+                defaultValue = MySQLCatalogText.expression(value, shown: MySQLCreateStatement.parenthesized(after: " DEFAULT ", in: line))
+            } else if let value = defaultValue, value.unicodeScalars.contains("?"), MySQLCatalogTypeNames.hasCharacterSet(dataType),
+                      let bytes = MySQLCreateStatement.hexadecimalDefault(in: line) {
+                if let whole = wholeDefault(value, bytes: bytes, characterSet: row.optional("character_set", emptyIsNil: true)) {
+                    defaultValue = whole
+                } else {
+                    // MySQL reads the bytes back in the column’s character set.
+                    hexadecimalDefault = "0x" + bytes.map { String(format: "%02X", $0) }.joined()
+                }
+            }
+        }
+        let defaultExpression = hexadecimalDefault
+            ?? Self.defaultExpression(defaultValue, isExpression: hasExpressionDefault, onUpdate: onUpdate, category: type.category,
+                                      isNullable: isNullable, isGenerated: generation != nil, noBackslashEscapes: MySQLCatalogText.noBackslashEscapes(server))
         let lowerType = columnType.lowercased()
         let column = RelationalColumnInfo(
             name: name, position: row.int("position") ?? 0, type: type, isNullable: isNullable, defaultExpression: defaultExpression,
@@ -175,45 +207,77 @@ enum MySQLCatalogColumns {
         return MySQLCatalogText.scriptLiteral(value, noBackslashEscapes: noBackslashEscapes)
     }
 
+    /// A default whole, from the bytes `SHOW CREATE TABLE` writes in hexadecimal in the column’s character set, when they
+    /// read as the text `information_schema` gives, a “?” for each character past U+FFFF; nil when they don’t, or the
+    /// character set isn’t a Unicode one.
+    static func wholeDefault(_ value: String, bytes: [UInt8], characterSet: String?) -> String? {
+        let encoding: String.Encoding
+        switch (characterSet ?? "utf8mb4").lowercased() {
+        case "utf8mb4", "utf8mb3", "utf8": encoding = .utf8
+        case "utf16": encoding = .utf16BigEndian
+        case "utf16le": encoding = .utf16LittleEndian
+        case "utf32": encoding = .utf32BigEndian
+        default: return nil
+        }
+        guard let whole = String(bytes: bytes, encoding: encoding) else { return nil }
+        let shown = String(String.UnicodeScalarView(whole.unicodeScalars.map { $0.value > 0xFFFF ? "?" : $0 }))
+        return MySQLQuoting.isSameText(shown, value) ? whole : nil
+    }
+
     /// Whether text is a plain number MySQL reads as one: `-12`, `0.50`, `1e3`.
     static func isNumber(_ text: String) -> Bool {
         guard !text.isEmpty, text.allSatisfy({ $0.isASCII && ($0.isNumber || "+-.eE".contains($0)) }) else { return false }
         return Double(text) != nil
     }
 
-    /// The single-column foreign keys among a table’s, by column: where each column points.
-    static func references(_ foreignKeys: [RelationalConstraint]) -> [String: RelationalForeignKeyTarget] {
-        var targets: [String: RelationalForeignKeyTarget] = [:]
+    /// The single-column foreign keys among a table’s, by column (its name’s UTF-8, as MySQL tells canonically
+    /// equivalent names apart): where each column points.
+    static func references(_ foreignKeys: [RelationalConstraint]) -> [[UInt8]: RelationalForeignKeyTarget] {
+        var targets: [[UInt8]: RelationalForeignKeyTarget] = [:]
         for key in foreignKeys where key.columns.count == 1 {
-            guard let target = key.foreignKey, targets[key.columns[0]] == nil else { continue }
-            targets[key.columns[0]] = target
+            guard let target = key.foreignKey, targets[Array(key.columns[0].utf8)] == nil else { continue }
+            targets[Array(key.columns[0].utf8)] = target
         }
         return targets
+    }
+
+    /// Where a column points, among `references(_:)`’s.
+    static func reference(of column: String, in targets: [[UInt8]: RelationalForeignKeyTarget]) -> RelationalForeignKeyTarget? {
+        targets[Array(column.utf8)]
     }
 }
 
 /// Indexes, keys and constraints read from `information_schema.STATISTICS`, `KEY_COLUMN_USAGE`,
 /// `REFERENTIAL_CONSTRAINTS` and `CHECK_CONSTRAINTS`.
 enum MySQLCatalogKeys {
-    /// The indexes of a table from its rows of `MySQLCatalogSQL.indexes`, PRIMARY first, each with its facts.
-    static func indexes(_ rows: [MySQLCatalogRow], table: RelationalObjectRef, isInnoDB: Bool) -> [(index: RelationalIndex, facts: MySQLIndexFacts)] {
+    /// The indexes of a table from its rows of `MySQLCatalogSQL.indexes`, PRIMARY first, each with its facts. With `shown`,
+    /// each index’s parts as `SHOW CREATE TABLE` writes them (`MySQLCreateStatement.indexParts`), an expression part that
+    /// lost characters is marked where it did (`MySQLCatalogText.expression`).
+    static func indexes(_ rows: [MySQLCatalogRow], table: RelationalObjectRef, isInnoDB: Bool, shown: [[UInt8]: [String]] = [:])
+        -> [(index: RelationalIndex, facts: MySQLIndexFacts)] {
+        // Grouped by the names’ UTF-8: MySQL keeps canonically equivalent names apart, as Swift’s strings don’t.
         var order: [String] = []
-        var grouped: [String: [MySQLCatalogRow]] = [:]
+        var grouped: [[UInt8]: [MySQLCatalogRow]] = [:]
         for row in rows {
             guard let name = row.optional("index_name") else { continue }
-            if grouped[name] == nil { order.append(name) }
-            grouped[name, default: []].append(row)
+            if grouped[Array(name.utf8)] == nil { order.append(name) }
+            grouped[Array(name.utf8), default: []].append(row)
         }
         order = order.filter { $0 == "PRIMARY" } + order.filter { $0 != "PRIMARY" }
         return order.map { name in
-            let parts = (grouped[name] ?? []).sorted { ($0.int("seq") ?? 0) < ($1.int("seq") ?? 0) }
+            let parts = (grouped[Array(name.utf8)] ?? []).sorted { ($0.int("seq") ?? 0) < ($1.int("seq") ?? 0) }
             let first = parts.first
             let type = (first?.optional("index_type") ?? "BTREE").uppercased()
             let isUnique = !(first?.bool("non_unique") ?? true)
             let isSpatial = type == "SPATIAL"
-            let factParts = parts.map { row in
+            let shownParts = shown[Array(name.utf8)] ?? []
+            let factParts = parts.enumerated().map { position, row in
                 MySQLIndexFacts.Part(column: row.optional("column_name"),
-                                     expression: row.optional("expression").map(MySQLCatalogText.unescapedExpression),
+                                     expression: row.optional("expression").map(MySQLCatalogText.unescapedExpression).map { expression in
+                                         guard shownParts.indices.contains(position) else { return expression }
+                                         let part = shownParts[position]
+                                         return MySQLCatalogText.expression(expression, shown: MySQLCreateStatement.group(in: part, from: part.startIndex))
+                                     },
                                      // A spatial index’s parts report an internal length that isn’t a prefix.
                                      prefixLength: isSpatial ? nil : row.int("sub_part"), isDescending: row.optional("collation") == "D",
                                      cardinality: row.int64("cardinality"))
@@ -289,14 +353,14 @@ enum MySQLCatalogKeys {
     /// A table’s foreign keys from its rows of `MySQLCatalogSQL.foreignKeys`.
     static func foreignKeys(_ rows: [MySQLCatalogRow], table: RelationalObjectRef) -> [RelationalConstraint] {
         var order: [String] = []
-        var grouped: [String: [MySQLCatalogRow]] = [:]
+        var grouped: [[UInt8]: [MySQLCatalogRow]] = [:]
         for row in rows {
             guard let name = row.optional("name") else { continue }
-            if grouped[name] == nil { order.append(name) }
-            grouped[name, default: []].append(row)
+            if grouped[Array(name.utf8)] == nil { order.append(name) }
+            grouped[Array(name.utf8), default: []].append(row)
         }
         return order.compactMap { name in
-            let parts = (grouped[name] ?? []).sorted { ($0.int("position") ?? 0) < ($1.int("position") ?? 0) }
+            let parts = (grouped[Array(name.utf8)] ?? []).sorted { ($0.int("position") ?? 0) < ($1.int("position") ?? 0) }
             guard let first = parts.first, let referenced = first.optional("referenced_table") else { return nil }
             let target = RelationalObjectRef(database: first.optional("referenced_schema") ?? table.database, schema: "", name: referenced)
             let columns = parts.compactMap { $0.optional("column_name") }
@@ -323,11 +387,11 @@ enum MySQLCatalogKeys {
 
     /// The foreign keys in other tables that point at a table, from its rows of `MySQLCatalogSQL.referencingKeys`.
     static func references(_ rows: [MySQLCatalogRow]) -> [RelationalConstraintReference] {
-        var order: [String] = []
-        var grouped: [String: [MySQLCatalogRow]] = [:]
+        var order: [[UInt8]] = []
+        var grouped: [[UInt8]: [MySQLCatalogRow]] = [:]
         for row in rows {
             guard let schema = row.optional("table_schema"), let table = row.optional("table_name"), let name = row.optional("name") else { continue }
-            let key = schema + "\u{0}" + table + "\u{0}" + name
+            let key = Array((schema + "\u{0}" + table + "\u{0}" + name).utf8)
             if grouped[key] == nil { order.append(key) }
             grouped[key, default: []].append(row)
         }
@@ -342,11 +406,12 @@ enum MySQLCatalogKeys {
     }
 
     /// A table’s CHECK constraints from its rows of `MySQLCatalogSQL.checks`: enforced ones enabled and trusted, NOT
-    /// ENFORCED ones neither.
-    static func checks(_ rows: [MySQLCatalogRow]) -> [RelationalConstraint] {
+    /// ENFORCED ones neither. With `shown`, their conditions as `SHOW CREATE TABLE` writes them
+    /// (`MySQLCreateStatement.checkConditions`), one that lost characters is marked where it did.
+    static func checks(_ rows: [MySQLCatalogRow], shown: [[UInt8]: String] = [:]) -> [RelationalConstraint] {
         rows.compactMap { row in
             guard let name = row.optional("name") else { return nil }
-            let clause = MySQLCatalogText.unescapedExpression(row.optional("check_clause") ?? "")
+            let clause = MySQLCatalogText.expression(MySQLCatalogText.unescapedExpression(row.optional("check_clause") ?? ""), shown: shown[Array(name.utf8)])
             let enforced = row.optional("enforced").map { $0.uppercased() != "NO" } ?? true
             return RelationalConstraint(name: name, kind: .check, columns: [], definition: clause, isEnabled: enforced, isTrusted: enforced)
         }

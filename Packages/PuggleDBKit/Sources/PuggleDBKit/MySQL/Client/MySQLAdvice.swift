@@ -27,8 +27,8 @@ enum MySQLAdvice {
 
     /// A statement refused for want of a privilege (1227): on MySQL, the privilege the server’s message names and how an
     /// administrator grants it to the account (as `CURRENT_USER()` names it); on Aurora, where even the master user has no
-    /// SUPER, its parameter groups and `mysql.rds_kill`; on Amazon RDS for MySQL its parameter group, for what no account
-    /// there can have.
+    /// SUPER, its parameter groups and `mysql.rds_kill`; on Amazon RDS for MySQL, for what no account there can have, its
+    /// parameter group, and for CONNECTION_ADMIN `mysql.rds_kill` and `mysql.rds_kill_query` too.
     static func missingPrivilege(_ message: String, account: String, isAurora: Bool, isAmazonRDS: Bool = false) -> String {
         if isAurora {
             return "The account lacks the privilege. On Amazon Aurora even the master user has no SUPER: global settings change in its DB cluster or instance parameter group, and sessions end with CALL mysql.rds_kill(id)."
@@ -38,8 +38,10 @@ enum MySQLAdvice {
         if isAmazonRDS {
             let granted = names.filter { !MySQLAmazonRDS.neverGranted.contains($0) }
             if !names.isEmpty, granted.isEmpty {
-                return "The account lacks \(names.joined(separator: " or ")), which no account on Amazon RDS for MySQL has or can be granted: global settings change in "
-                    + MySQLAmazonRDS.parameterGroup + "."
+                let stopping = names.contains("CONNECTION_ADMIN")
+                    ? "another account’s connections and statements stop with CALL mysql.rds_kill(id) and CALL mysql.rds_kill_query(id), and " : ""
+                return "The account lacks \(names.joined(separator: " or ")), which no account on Amazon RDS for MySQL has or can be granted: \(stopping)"
+                    + "global settings change in " + MySQLAmazonRDS.parameterGroup + "."
             }
             names = granted
         }
@@ -68,12 +70,18 @@ enum MySQLAdvice {
             .filter { name in !name.isEmpty && name.allSatisfy { $0.isASCII && ($0.isUppercase || $0.isNumber || $0 == "_" || $0 == " ") } }
     }
 
-    /// Stopping another account’s connection or statement refused (1095, “You are not owner of thread”).
-    static func notOwner(account: String, isAurora: Bool) -> String {
-        isAurora
-            ? "Stopping another account’s connection or statement needs CONNECTION_ADMIN. On Amazon Aurora, the master user stops them with CALL mysql.rds_kill(id) and CALL mysql.rds_kill_query(id)."
-            : "Stopping another account’s connection or statement needs CONNECTION_ADMIN (or SUPER), which this account doesn’t have. "
-                + "An administrator can grant it\(grant("CONNECTION_ADMIN", to: account))."
+    /// Stopping another account’s connection or statement refused (1095, “You are not owner of thread”): on Amazon RDS for
+    /// MySQL, where not even the master user has CONNECTION_ADMIN, with its procedures.
+    static func notOwner(account: String, isAurora: Bool, isAmazonRDS: Bool = false) -> String {
+        if isAurora {
+            return "Stopping another account’s connection or statement needs CONNECTION_ADMIN. On Amazon Aurora, the master user stops them with CALL mysql.rds_kill(id) and CALL mysql.rds_kill_query(id)."
+        }
+        if isAmazonRDS {
+            return "Stopping another account’s connection or statement needs CONNECTION_ADMIN, which not even the master user of Amazon RDS for MySQL has: "
+                + "stop them with CALL mysql.rds_kill(id) and CALL mysql.rds_kill_query(id)."
+        }
+        return "Stopping another account’s connection or statement needs CONNECTION_ADMIN (or SUPER), which this account doesn’t have. "
+            + "An administrator can grant it\(grant("CONNECTION_ADMIN", to: account))."
     }
 
     // MARK: The binary log

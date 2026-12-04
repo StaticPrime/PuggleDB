@@ -107,7 +107,8 @@ final class MainWindowController: DatabaseWindowController, NSToolbarDelegate, N
         case Item.connect:
             return button(identifier, "Connect", "powerplug", "Connection Manager (⌘N)", #selector(showConnectionManager(_:)))
         case Item.disconnect:
-            return button(identifier, "Disconnect", "eject", "Disconnect the Selected Connection (⌃⌥D)", #selector(disconnectSelected(_:)))
+            return button(identifier, "Disconnect", "eject", "Disconnect the Selected Connection (⌃⌥D)", #selector(disconnectSelected(_:)),
+                          priority: .low)
         case Item.refresh:
             return button(identifier, "Refresh", "arrow.clockwise", "Refresh (⌘R)", #selector(refreshSelected(_:)))
         case Item.collection:
@@ -127,11 +128,13 @@ final class MainWindowController: DatabaseWindowController, NSToolbarDelegate, N
         case Item.importData:
             return button(identifier, "Import", "square.and.arrow.down", "Import JSON, CSV, BSON or a Dump (⇧⌘I)", #selector(importDocuments(_:)))
         case Item.export:
-            return button(identifier, "Export", "square.and.arrow.up", "Export to JSON, CSV or a Dump (⇧⌘X)", #selector(exportDocuments(_:)))
+            return button(identifier, "Export", "square.and.arrow.up", "Export to JSON, CSV or a Dump (⇧⌘X)", #selector(exportDocuments(_:)),
+                          priority: .high)
         case Item.operations:
             return makeOperationsItem(identifier, willBeInserted: flag)
         case Item.serverStatus:
-            return button(identifier, "Status", "gauge.with.dots.needle.33percent", "Server Status (⌥⌘S)", #selector(showServerStatus(_:)))
+            return button(identifier, "Status", "gauge.with.dots.needle.33percent", "Server Status (⌥⌘S)", #selector(showServerStatus(_:)),
+                          priority: .high)
         case Item.users:
             return button(identifier, "Users", "person.2", "Manage the Selected Database’s Users", #selector(manageUsers(_:)))
         case Item.roles:
@@ -153,8 +156,10 @@ final class MainWindowController: DatabaseWindowController, NSToolbarDelegate, N
         }
     }
 
+    /// A toolbar button for a menu command; `priority` says how readily it goes to the » menu when the window runs
+    /// short of room (Disconnect first, Export and Status last, as in the other windows).
     private func button(_ identifier: NSToolbarItem.Identifier, _ label: String, _ symbol: String, _ tooltip: String,
-                        _ action: Selector) -> NSToolbarItem {
+                        _ action: Selector, priority: NSToolbarItem.VisibilityPriority = .standard) -> NSToolbarItem {
         let item = NSToolbarItem(itemIdentifier: identifier)
         item.label = label
         item.paletteLabel = label
@@ -163,6 +168,7 @@ final class MainWindowController: DatabaseWindowController, NSToolbarDelegate, N
         item.target = self
         item.action = action
         item.isBordered = true
+        item.visibilityPriority = priority
         return item
     }
 

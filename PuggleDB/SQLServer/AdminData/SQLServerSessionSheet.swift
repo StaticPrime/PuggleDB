@@ -23,6 +23,9 @@ final class SQLServerSessionSheetModel {
 
     let connection: RelationalOpenConnection
     let scope: SQLServerXEScope
+    /// The database whose session this is (Azure SQL Database), where the sheet reads the event library and makes or
+    /// changes the session; nil for the server's sessions.
+    let database: String?
     /// The session as it is on the server; nil for a new one.
     let old: SQLServerXESessionDefinition?
     let wasRunning: Bool
@@ -51,10 +54,11 @@ final class SQLServerSessionSheetModel {
     @ObservationIgnored private let onSaved: (String, Bool) -> Void
     @ObservationIgnored var close: () -> Void = {}
 
-    init(connection: RelationalOpenConnection, scope: SQLServerXEScope, old: SQLServerXESessionDefinition?, isRunning: Bool,
+    init(connection: RelationalOpenConnection, scope: SQLServerXEScope, database: String? = nil, old: SQLServerXESessionDefinition?, isRunning: Bool,
          onSaved: @escaping (String, Bool) -> Void) {
         self.connection = connection
         self.scope = scope
+        self.database = scope == .database ? database : nil
         self.old = old
         wasRunning = isRunning
         self.onSaved = onSaved
@@ -64,9 +68,9 @@ final class SQLServerSessionSheetModel {
     }
 
     @discardableResult
-    static func present(connection: RelationalOpenConnection, scope: SQLServerXEScope, old: SQLServerXESessionDefinition?, isRunning: Bool, over window: NSWindow?,
-                        onSaved: @escaping (String, Bool) -> Void) -> SQLServerSessionSheetModel {
-        let model = SQLServerSessionSheetModel(connection: connection, scope: scope, old: old, isRunning: isRunning, onSaved: onSaved)
+    static func present(connection: RelationalOpenConnection, scope: SQLServerXEScope, database: String? = nil, old: SQLServerXESessionDefinition?,
+                        isRunning: Bool, over window: NSWindow?, onSaved: @escaping (String, Bool) -> Void) -> SQLServerSessionSheetModel {
+        let model = SQLServerSessionSheetModel(connection: connection, scope: scope, database: database, old: old, isRunning: isRunning, onSaved: onSaved)
         shown = model
         RelationalSheet.present(old == nil ? "New Event Session" : "Event Session", over: window, resizable: true) { closer in
             model.close = { [weak model] in
@@ -87,7 +91,7 @@ final class SQLServerSessionSheetModel {
     func loadLibrary() async {
         guard let session = connection.sqlServerSession else { return }
         do {
-            library = try await SQLServerXESessions.library(session: session)
+            library = try await SQLServerXESessions.library(database: database, session: session)
             libraryProblem = nil
         } catch {
             if connection.noteFailure(error) { return }
@@ -137,9 +141,9 @@ final class SQLServerSessionSheetModel {
         defer { isSaving = false }
         do {
             if let old {
-                try await SQLServerXESessions.save(definition, over: old, isRunning: wasRunning, session: session)
+                try await SQLServerXESessions.save(definition, over: old, isRunning: wasRunning, database: database, session: session)
             } else {
-                try await SQLServerXESessions.create(definition, starting: startsNow, session: session)
+                try await SQLServerXESessions.create(definition, starting: startsNow, database: database, session: session)
             }
             close()
             onSaved(definition.name, isNew && startsNow && watchesNow)
@@ -197,7 +201,7 @@ final class SQLServerSessionSheetModel {
         let parts = id.split(separator: ".", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return }
         let info = library?.events.first { $0.id == id } ?? SQLServerXEEventInfo(package: parts[0], name: parts[1])
-        eventColumns[id] = (try? await SQLServerXESessions.columns(of: info, session: session)) ?? []
+        eventColumns[id] = (try? await SQLServerXESessions.columns(of: info, database: database, session: session)) ?? []
     }
 
     /// The selected event's filter changed: it's written into the definition.

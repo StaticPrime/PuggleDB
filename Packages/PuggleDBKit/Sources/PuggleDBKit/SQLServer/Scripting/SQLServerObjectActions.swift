@@ -68,7 +68,7 @@ enum SQLServerObjectActions {
         options.checkExistence = false
         let context = try await SQLServerScriptContext.make(options: options, server: server, session: session, database: probeDatabase)
         func spRename(_ objectName: String, type: String) -> String {
-            "EXEC sys.sp_rename @objname = \(Text.literal(objectName)), @newname = \(Text.literal(name)), @objtype = \(Text.literal(type));"
+            Text.declaring { "EXEC sys.sp_rename @objname = \($0.text(objectName)), @newname = \($0.text(name)), @objtype = \(Text.literal(type));" }
         }
         switch subject {
         case .table(let old), .sequence(let old), .synonym(let old):
@@ -120,7 +120,9 @@ enum SQLServerObjectActions {
         }
         if module.scope == .schema, module.isEncrypted || module.isCLR {
             // Its text can’t be read (or it has none), so sp_rename is the only way; nothing stale is shown.
-            let statement = "EXEC sys.sp_rename @objname = \(Text.literal(module.qualifiedName.sql)), @newname = \(Text.literal(newName)), @objtype = N'OBJECT';"
+            let statement = Text.declaring {
+                "EXEC sys.sp_rename @objname = \($0.text(module.qualifiedName.sql)), @newname = \($0.text(newName)), @objtype = N'OBJECT';"
+            }
             return RelationalChangePlan(statements: [statement], notes: ["“\(module.displayName)” is renamed with sp_rename: its text can’t be read to make it again."])
         }
         var assembler = SQLServerScriptAssembler(current: .standard)

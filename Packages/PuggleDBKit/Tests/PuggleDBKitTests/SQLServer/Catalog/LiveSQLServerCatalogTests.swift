@@ -227,7 +227,7 @@ struct LiveSQLServerExplorerTests {
             let before = try await tree.catalogStamps(of: [database], session: session)
             _ = try await session.execute("CREATE TABLE dbo.Later (id int)", in: database)
             let after = try await tree.catalogStamps(of: [database], session: session)
-            #expect(before[database] != nil && before[database] != after[database])
+            #expect(before[ScalarName(database)] != nil && before[ScalarName(database)] != after[ScalarName(database)])
             #expect(try await tree.serverStamp(session: session).databases > 0)
         }
     }

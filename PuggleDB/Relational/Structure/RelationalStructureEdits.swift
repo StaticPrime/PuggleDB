@@ -269,11 +269,15 @@ extension RelationalStructureModel {
         }
     }
 
-    /// Changes the table’s description (empty removes it); setting it back to what it was loses the edit.
-    func setTableComment(_ text: String) {
-        edits.removeAll { if case .setComment(nil, _) = $0 { true } else { false } }
+    /// Changes the table’s description (empty removes it); setting it back to what it was loses the edit. One the server
+    /// can’t keep as it’s typed (`formWords.commentProblem`) changes nothing, and what’s wrong is returned.
+    @discardableResult
+    func setTableComment(_ text: String) -> String? {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let problem = formWords.commentProblem(value) { return problem }
+        edits.removeAll { if case .setComment(nil, _) = $0 { true } else { false } }
         if value != (details?.object.comment ?? "") { edits.append(.setComment(column: nil, text: value)) }
+        return nil
     }
 
     /// Takes back one pending edit.

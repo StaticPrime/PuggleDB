@@ -146,12 +146,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `mongodb://`, `mongodb+srv://`, `postgresql://`, `postgres://`, `redis://`, `rediss://`, `sqlserver://`,
     /// `mssql://` and `mysql://` links from other apps open a new connection with those settings, in the editor for its
     /// kind (a `mysql://` link to an Amazon RDS host opens Amazon Aurora MySQL's), once PuggleDB has opened (in the new
-    /// version, should PuggleDB restart to finish updating first). Nothing connects, and no password is saved, until
-    /// the person says so in the editor.
+    /// version, without its password, should PuggleDB restart to finish updating first). Nothing connects, and no
+    /// password is saved, until the person says so in the editor.
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where Self.connectionSchemes.contains(url.scheme?.lowercased() ?? "") {
             let handoff = LaunchHandoff.connectionString(url.absoluteString)
-            UpdateController.shared.whenLaunched(handoff: handoff.encoded) { [weak self] in self?.perform(handoff) }
+            UpdateController.shared.whenLaunched(handoff: handoff.forNewCopy) { [weak self] in self?.perform(handoff) }
         }
     }
 
@@ -176,6 +176,26 @@ enum LaunchHandoff: Codable {
     case connectionString(String)
 
     var encoded: String { (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? "" }
+
+    /// What the new copy is given in the defaults, should PuggleDB restart to finish updating before this is opened: the
+    /// link's settings as its kind writes them, never its password or another secret, which the defaults would keep on
+    /// disk (the person types it in the new copy's editor); nothing for a link that can't be read.
+    var forNewCopy: String? {
+        switch self {
+        case let .connectionString(text): Self.withoutSecrets(text).map { LaunchHandoff.connectionString($0).encoded }
+        }
+    }
+
+    private static func withoutSecrets(_ text: String) -> String? {
+        switch ConnectionManagerState.kind(ofConnectionString: text) {
+        case .mongoDB?: (try? ConnectionString.parse(text)).map { ConnectionString.format($0) }
+        case .postgreSQL?: (try? PostgresConnectionString.parse(text)).map { PostgresConnectionString.format($0.profile) }
+        case .redis?: (try? RedisConnectionString.parse(text)).map { RedisConnectionString.format($0.profile) }
+        case .sqlServer?, .azureSQL?: (try? SQLServerConnectionString.parse(text)).map { SQLServerConnectionString.format($0.profile) }
+        case let kind? where kind.windowKind == .mySQL: (try? MySQLConnectionString.parse(text, kind: kind)).map { MySQLConnectionString.format($0.profile) }
+        default: nil
+        }
+    }
 
     init?(_ encoded: String) {
         guard let handoff = try? JSONDecoder().decode(LaunchHandoff.self, from: Data(encoded.utf8)) else { return nil }

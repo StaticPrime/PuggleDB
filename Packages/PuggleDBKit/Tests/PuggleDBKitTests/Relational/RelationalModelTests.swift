@@ -65,6 +65,20 @@ struct RelationalModelTests {
         #expect(builder.condition(isTrue.id)?.op == .equals && builder.condition(isTrue.id)?.column == "total")
     }
 
+    @Test("Sorting by one of two columns whose names differ only in how an accent is written adds its own sort, and sorting by it again changes only that one: catches the other column's sort replaced")
+    func sortByAccentTwinColumns() {
+        let composed = "caf" + EquivalentNames.composed
+        let decomposed = "caf" + EquivalentNames.decomposed
+        var builder = RelationalQueryBuilder()
+        builder.sortBy(composed, ascending: true)
+        builder.sortBy(decomposed, ascending: false)
+        #expect(EquivalentNames.bytes(builder.sort.map(\.column)) == EquivalentNames.bytes([composed, decomposed]))
+        #expect(builder.sort.map(\.ascending) == [true, false])
+        builder.sortBy(decomposed, ascending: true, at: 0)
+        #expect(EquivalentNames.bytes(builder.sort.map(\.column)) == EquivalentNames.bytes([decomposed, composed]))
+        #expect(builder.sort.map(\.ascending) == [true, true])
+    }
+
     // MARK: Tables and columns
 
     @Test("Rows are found by the primary key, else a unique not-null key, else a unique index that isn’t filtered: catches tables wrongly read-only")
@@ -82,6 +96,37 @@ struct RelationalModelTests {
         #expect(RelationalTableDetails(object: object, columns: columns, constraints: [unique]).rowIdentity == ["code"])
         #expect(RelationalTableDetails(object: object, columns: columns, indexes: [filtered, index]).rowIdentity == ["code"])
         #expect(RelationalTableDetails(object: object, columns: columns, indexes: [filtered, nullable]).rowIdentity.isEmpty)
+    }
+
+    @Test("Of two columns whose names differ only in how an accent is written, a key on the one that may be NULL doesn’t identify rows, though the other can’t be NULL: catches a key that finds several rows")
+    func rowIdentityOfAccentTwins() {
+        let (composed, decomposed) = ("caf" + EquivalentNames.composed, "caf" + EquivalentNames.decomposed)
+        let object = RelationalObject(ref: RelationalObjectRef(database: "shop", schema: "dbo", name: "t"), kind: .table)
+        let columns = [RelationalColumnInfo(name: composed, position: 1, type: RelationalTestTypes.nvarchar, isNullable: false),
+                       RelationalColumnInfo(name: decomposed, position: 2, type: RelationalTestTypes.nvarchar)]
+        let onNullable = RelationalConstraint(name: "uq", kind: .unique, columns: [decomposed])
+        let indexOnNullable = RelationalIndex(name: "ix", keys: [RelationalIndexKey(column: decomposed)], isUnique: true)
+        #expect(RelationalTableDetails(object: object, columns: columns, constraints: [onNullable]).rowIdentity.isEmpty)
+        #expect(RelationalTableDetails(object: object, columns: columns, indexes: [indexOnNullable]).rowIdentity.isEmpty)
+        let onNotNull = RelationalConstraint(name: "uq", kind: .unique, columns: [composed])
+        #expect(EquivalentNames.bytes(RelationalTableDetails(object: object, columns: columns, constraints: [onNullable, onNotNull]).rowIdentity)
+            == EquivalentNames.bytes([composed]))
+    }
+
+    @Test("Row keys, edits and new rows are by each column's name as written: two columns whose names differ only in how an accent is written are two, and so are two rows whose keys differ that way: catches one edit or one row's change taking the other's place")
+    func rowChangesByScalars() {
+        let (composed, decomposed) = ("caf" + EquivalentNames.composed, "caf" + EquivalentNames.decomposed)
+        let one = RelationalRowChanges.RowKey(values: ["name": .some(composed)])
+        let other = RelationalRowChanges.RowKey(values: ["name": .some(decomposed)])
+        let again = RelationalRowChanges.RowKey(values: ["name": .some("caf" + EquivalentNames.composed)])
+        #expect(one != other && Set([one, other]).count == 2)
+        #expect(one == again && one.hashValue == again.hashValue)
+        #expect(RelationalRowChanges.RowKey(values: ["name": nil]) != RelationalRowChanges.RowKey(values: ["name": ""]))
+        #expect(RelationalRowChanges.RowKey(values: [ScalarName(composed): "1"]) != RelationalRowChanges.RowKey(values: [ScalarName(decomposed): "1"]))
+        let changes = RelationalRowChanges(updates: [one: [ScalarName(composed): "a", ScalarName(decomposed): "b"], other: ["note": "c"]],
+                                           inserts: [[ScalarName(composed): "a", ScalarName(decomposed): "b"]], insertDefaults: [[ScalarName(decomposed)]])
+        #expect(changes.updates.count == 2 && changes.updates[one]?.count == 2 && changes.updates[other]?.count == 1)
+        #expect(changes.inserts.first?.count == 2 && changes.insertDefaults.first?.contains(ScalarName(composed)) == false)
     }
 
     @Test("Computed, row-version, generated-always and always-identity columns aren’t written, and what may be left out is: catches an INSERT naming a computed column")

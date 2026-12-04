@@ -114,11 +114,21 @@ extension SQLServerDialect {
     /// The batches that get a plan of one batch (`sql`, without `GO` lines), each sent on its own, in order, on one
     /// connection. Estimated: `SET SHOWPLAN_XML ON`, the batch (which doesn’t run), `SET SHOWPLAN_XML OFF`. Actual: the
     /// batch runs with `SET STATISTICS XML ON` inside a transaction that’s rolled back, so it changes nothing (a batch
-    /// that rolls back or commits its own outermost transaction gets out of it). The last batches put the connection
-    /// back, so run them even when an earlier one fails; `SQLServerShowplan.explain` does all of this.
+    /// that rolls back or commits its own outermost transaction gets out of it). The batches after it put the connection
+    /// back, each undoing one before it, the last first, so run each whose counterpart ran, even when the batch fails;
+    /// `SQLServerShowplan.explain` does all of this.
     public func explainScript(for sql: String, analyze: Bool) -> [String] {
+        explainScript(for: sql, analyze: analyze, inTransaction: false)
+    }
+
+    /// `explainScript(for:analyze:)` on a connection that has a transaction open when `inTransaction`: an actual plan’s
+    /// batch then runs behind a savepoint the transaction is rolled back to, so the transaction and its changes stay.
+    public func explainScript(for sql: String, analyze: Bool, inTransaction: Bool) -> [String] {
         guard analyze else { return ["SET SHOWPLAN_XML ON", sql, "SET SHOWPLAN_XML OFF"] }
-        return ["BEGIN TRANSACTION", "SET STATISTICS XML ON", sql, "SET STATISTICS XML OFF", "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION"]
+        guard inTransaction else {
+            return ["BEGIN TRANSACTION", "SET STATISTICS XML ON", sql, "SET STATISTICS XML OFF", "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION"]
+        }
+        return ["SAVE TRANSACTION puggledb_plan", "SET STATISTICS XML ON", sql, "SET STATISTICS XML OFF", "ROLLBACK TRANSACTION puggledb_plan"]
     }
 
     /// The plan in the results of running `explainScript`: every showplan document they hold, read into one plan with

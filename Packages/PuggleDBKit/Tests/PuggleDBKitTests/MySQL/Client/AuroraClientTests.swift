@@ -187,6 +187,26 @@ struct AuroraClientTests {
         #expect(started.duration(to: .now) < .seconds(10))
     }
 
+    @Test("A MySQL connection to an Amazon RDS host name waits only the connect timeout for a greeting, and says nothing of waking: catches a busy Amazon RDS for MySQL instance waited on for 90 seconds as a serverless one")
+    func noWakeUpForAmazonRDS() async throws {
+        let server = try await ScriptedMySQLServer.start { $0.greetingDelay = .milliseconds(4_500) }
+        defer { server.stop() }
+        let host = "shop.c0ffee123abc.eu-west-1.rds.amazonaws.com"
+        try await AWSTestHooks.withOverrides(hosts: [host: ("127.0.0.1", Int(server.port))]) {
+            var profile = server.profile()
+            profile.host = host
+            profile.connectTimeoutSeconds = 3
+            let recorder = MySQLProgressRecorder()
+            await #expect {
+                _ = try await MySQLConnector(appVersion: "9.9.9").connect(profile, secrets: server.secrets, progress: recorder.progress)
+            } throws: { error in
+                guard case .connection(let message) = error as? DatabaseError else { return false }
+                return message.contains("didn’t greet PuggleDB within 3 seconds") && !message.contains("serverless")
+            }
+            #expect(recorder.longestWait == nil)
+        }
+    }
+
     @Test("Losing the connections, as a failover does, drops the pool so the next use connects again: catches a session stuck on dead connections")
     func failoverByLostConnections() async throws {
         let server = try await ScriptedMySQLServer.start { settings in

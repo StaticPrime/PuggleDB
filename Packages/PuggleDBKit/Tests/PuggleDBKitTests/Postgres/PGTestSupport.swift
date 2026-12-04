@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 @testable import PuggleDBKit
 
 /// A PostgreSQL session for unit tests: answers every statement with `respond`, and records what ran. Shared by the
@@ -184,7 +185,8 @@ extension PGResult {
 }
 
 /// A live PostgreSQL server for tests, named by `PUGGLEDB_LIVE_PG_URI` (a `postgresql://` URI with a superuser's
-/// password); tests that need it are skipped without it. With Docker:
+/// password); tests that need it are skipped without it, their suites `.enabled(if: PGLive.isAvailable), .inPGTurns`.
+/// With Docker:
 ///
 ///     docker run -d --rm --name puggledb-test-pg -e POSTGRES_PASSWORD=pug -p 127.0.0.1:55400:5432 postgres:17-alpine
 ///     PUGGLEDB_LIVE_PG_URI='postgresql://postgres:pug@127.0.0.1:55400/postgres?sslmode=disable' swift test
@@ -265,4 +267,31 @@ extension PGLive {
             try await body(session, database)
         }
     }
+}
+
+// MARK: - Turns
+
+/// PostgreSQL's live tests run a few at a time, whichever suite they're in: all at once they ask the server for more
+/// connections than it lets in (`max_connections`, 100 unless set), and refuse one another. The suites' time limits leave
+/// room for the wait.
+struct PGLiveTurns: SuiteTrait, TestTrait, TestScoping {
+    private static let gate = AsyncGate(places: 3)
+
+    var isRecursive: Bool { true }
+
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
+        await Self.gate.enter()
+        do {
+            try await function()
+        } catch {
+            await Self.gate.leave()
+            throw error
+        }
+        await Self.gate.leave()
+    }
+}
+
+extension Trait where Self == PGLiveTurns {
+    /// The suite's tests run a few at a time, with those of every other PostgreSQL suite that says so.
+    static var inPGTurns: Self { Self() }
 }

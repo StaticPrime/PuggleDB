@@ -59,6 +59,23 @@ struct SQLServerAgentStatementsTests {
         #expect(addIndex < startIndex)
     }
 
+    @Test("A step moved to the database whose name differs only in how an accent is written is updated, to that database: catches a binary collation’s other database taken for the step’s own, and the move never sent")
+    func stepMovedToTwinDatabase() throws {
+        let composed = "caf\u{E9}", decomposed = "cafe\u{301}"
+        let old = Self.details(steps: [SQLServerAgentStep(id: 1, name: "One", command: "SELECT 1;", database: composed)])
+        var draft = SQLServerAgentJobDraft(old)
+        #expect(SQLServerAgentStatements.changes(from: old, to: draft) == nil)
+        draft.steps[0].database = decomposed
+        let sql = try #require(SQLServerAgentStatements.changes(from: old, to: draft))
+        #expect(sql.contains("sp_update_jobstep @job_id = N'11111111-2222-3333-4444-555555555555', @step_id = 1,"))
+        /// Whether the batch holds `text` as written, byte by byte (`contains` takes either way of writing the accent).
+        func holds(_ text: String) -> Bool {
+            let bytes = Array(sql.utf8), wanted = Array(text.utf8)
+            return bytes.indices.contains { bytes[$0...].starts(with: wanted) }
+        }
+        #expect(holds("@database_name = N'" + decomposed + "'") && !holds(composed))
+    }
+
     @Test("Schedules removed are detached and deleted when unused, changed ones updated, new ones made and picked ones attached: catches a shared schedule deleted with one job")
     func scheduleChanges() throws {
         let daily = SQLServerAgentSchedule(id: 5, name: "Daily", frequency: .daily(every: 1), dailyFrequency: .once(at: SQLServerAgentTime(hour: 2)), startDate: Self.start, jobCount: 1)

@@ -58,7 +58,7 @@ private struct AggregationHeader: View {
             Text(model.namespace.collection).font(.code(12, .semibold)).foregroundStyle(Theme.textPrimary)
             Text("Aggregation")
                 .font(.db(10.5, .semibold))
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(Theme.accentText)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Capsule().fill(Theme.accent.opacity(0.12)))

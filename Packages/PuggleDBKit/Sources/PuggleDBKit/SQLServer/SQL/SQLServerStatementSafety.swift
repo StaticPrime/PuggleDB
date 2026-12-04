@@ -53,10 +53,15 @@ public enum SQLServerStatementSafety {
     /// statement that only reads.
     public static func refusal(forProcedure name: String, parameters: [SQLServerParameter]) -> String? {
         let arguments = parameters.map { TSQLSafetyChecker.Argument(name: $0.name.isEmpty ? nil : $0.name, value: $0.value, isLiteral: true) }
-        let parts = name.split(separator: ".", omittingEmptySubsequences: false).map { part -> String in
-            var text = String(part)
-            if text.hasPrefix("["), text.hasSuffix("]") { text = String(text.dropFirst().dropLast()).replacingOccurrences(of: "]]", with: "]") }
-            return text
+        // The name’s parts as the server reads them: a dot inside brackets or quotes is part of a name.
+        let source = TSQLSource(name, clientCommands: false)
+        var parts = [""]
+        for token in source.tokens where token.kind != .comment {
+            if source.isMark(token, ".") {
+                parts.append("")
+            } else {
+                parts[parts.count - 1] += source.name(token) ?? source.text(of: token)
+            }
         }
         return TSQLSafetyChecker.procedureRefusal(parts: parts, arguments: arguments, depth: 0)
     }

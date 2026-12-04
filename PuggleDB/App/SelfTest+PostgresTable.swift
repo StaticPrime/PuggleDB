@@ -410,6 +410,7 @@ extension SelfTest {
             if let tab = workspace.tabs.first(where: { $0.table === notes }) { workspace.closeTab(tab.id) }
         }
         _ = try? await session.execute("DROP TABLE IF EXISTS public.table_selftest_notes", in: "pugshop")
+        await checkPostgresTwinColumns(workspace: workspace, connection: connection, session: session)
 
         // MARK: Open in Console
         let consoleSQL = PGTableQuery(relation: relation("orders"), whereClause: "status = 'paid'", orderBy: "id").selectSQL
@@ -419,6 +420,72 @@ extension SelfTest {
         view.openInConsole()
         check("PostgreSQL: Open in Console opens a console on the table's database", workspace.tabs.count == tabCount + 1
               && workspace.selectedTab?.table == nil && workspace.selectedTab?.database == "pugshop")
+    }
+
+    /// A table with two columns whose names differ only in how an accent is written: the grid finds each by its own
+    /// name; editing both in one row sends one UPDATE that sets each to its own value, and each reads back its own;
+    /// sorting by one header, then adding the other, sorts by both; and sorting by one alone, then by the other alone,
+    /// moves the header's arrow to the other. The table is dropped after.
+    private static func checkPostgresTwinColumns(workspace: PostgresWorkspaceModel, connection: PostgresOpenConnection,
+                                                 session: any PostgresSession) async {
+        func bytes(_ text: String?) -> [UInt8] { Array((text ?? "").utf8) }
+        func sortsBy(_ table: PostgresTableModel, _ orderBy: String) -> Bool {
+            !table.isRunning && bytes(table.ranQuery?.orderBy) == bytes(orderBy)
+        }
+        let column = writtenTwoWays("puggledb_t_col")
+        let (composed, decomposed) = (PostgresSQL.quoteIdentifier(column.composed), PostgresSQL.quoteIdentifier(column.decomposed))
+        let dropped = "DROP TABLE IF EXISTS public.table_selftest_twins"
+        _ = try? await session.execute(dropped, in: "pugshop")
+        let made = (try? await session.execute("CREATE TABLE public.table_selftest_twins (id integer PRIMARY KEY, \(composed) text, \(decomposed) text); "
+            + "INSERT INTO public.table_selftest_twins VALUES (1, 'a', 'b')", in: "pugshop")) != nil
+        let ref = PGRelationRef(database: "pugshop", schema: "public", name: "table_selftest_twins")
+        guard made, let table = workspace.openTable(ref, in: connection).table,
+              await waitFor(15, { table.ranQuery != nil && !table.isRunning }), table.runError == nil else {
+            check("PostgreSQL: a table with two columns whose names differ only in how an accent is written is made and opened", false)
+            _ = try? await session.execute(dropped, in: "pugshop")
+            return
+        }
+        let grid = table.grid
+        let one = grid.columnIndex(named: column.composed), other = grid.columnIndex(named: column.decomposed)
+        check("PostgreSQL: the grid finds each of two columns whose names differ only in how an accent is written by its own name",
+              one != nil && other != nil && one != other && one.map { bytes(grid.columns[$0].name) } == bytes(column.composed)
+                  && other.map { bytes(grid.columns[$0].name) } == bytes(column.decomposed), "\(String(describing: one)), \(String(describing: other))")
+        if let one, let other {
+            grid.setValue("x", row: 0, column: one)
+            grid.setValue("y", row: 0, column: other)
+            let planned = (try? table.plannedStatements()) ?? []
+            let update = planned.first?.sql ?? ""
+            check("PostgreSQL: editing both of them in one row sends one UPDATE that sets each to its own value",
+                  planned.count == 1 && Data(update.utf8).range(of: Data("SET \(composed) = $1::text, \(decomposed) = $2::text WHERE".utf8)) != nil
+                      && planned.first?.parameters == ["x", "y", "1"], update)
+            let submitted = await table.submit()
+            table.refresh()
+            _ = await waitFor { !table.isRunning }
+            check("PostgreSQL: …and each reads back its own value", submitted && grid.value(row: 0, column: one) == "x" && grid.value(row: 0, column: other) == "y",
+                  table.notice?.text ?? "")
+            let orderBy = "\(composed), \(decomposed) DESC"
+            grid.controller.sort(PostgresGridSortRequest(column: one, ascending: true, adding: false))
+            _ = await waitFor { sortsBy(table, composed) }
+            grid.controller.sort(PostgresGridSortRequest(column: other, ascending: false, adding: true))
+            _ = await waitFor { sortsBy(table, orderBy) }
+            check("PostgreSQL: sorting by one of their headers, then adding the other, sorts by both",
+                  bytes(table.orderByText) == bytes(orderBy) && grid.sortIndicators.map { bytes($0.column) } == [bytes(column.composed), bytes(column.decomposed)],
+                  table.orderByText)
+            // The header's arrow, drawn by the grid's table view.
+            func arrow(on index: Int) -> Bool {
+                let tableView = grid.controller.tableView
+                return tableView.tableColumns.first { grid.controller.modelColumn($0) == index }.map { tableView.indicatorImage(in: $0) != nil } ?? false
+            }
+            grid.controller.sort(PostgresGridSortRequest(column: one, ascending: true, adding: false))
+            let first = await waitFor { sortsBy(table, composed) } && arrow(on: one) && !arrow(on: other)
+            grid.controller.sort(PostgresGridSortRequest(column: other, ascending: true, adding: false))
+            let moved = await waitFor { sortsBy(table, decomposed) }
+            check("PostgreSQL: sorting by one of them alone, then by the other alone, sorts by the other and moves the header's arrow to it",
+                  first && moved && arrow(on: other) && !arrow(on: one) && grid.sortIndicators.map { bytes($0.column) } == [bytes(column.decomposed)],
+                  "\(table.orderByText); arrow on the first \(arrow(on: one)), on the other \(arrow(on: other))")
+        }
+        if let tab = workspace.tabs.first(where: { $0.table === table }) { workspace.closeTab(tab.id) }
+        _ = try? await session.execute(dropped, in: "pugshop")
     }
 }
 #endif

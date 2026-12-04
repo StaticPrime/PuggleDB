@@ -158,9 +158,12 @@ public enum SQLServerStatistics {
         """
 
     /// DBCC SHOW_STATISTICS for one part of a statistic (`DENSITY_VECTOR`, `HISTOGRAM`), naming the table and
-    /// statistic in the statement as DBCC needs.
+    /// statistic in the statement as DBCC needs: DBCC takes only constants and variables, so a table’s name one literal
+    /// can’t hold is set in a variable first.
     static func showStatistics(_ part: String, statistic: String, on object: RelationalObjectRef) -> String {
-        "DBCC SHOW_STATISTICS (\(SQLServerCatalogText.literal(SQLServerCatalogText.qualified(object))), \(SQLServerCatalogText.quote(statistic))) WITH \(part), NO_INFOMSGS"
+        var variables = TSQLVariables(literal: { SQLServerCatalogText.literal($0) })
+        let table = variables.text(SQLServerCatalogText.qualified(object))
+        return variables.statement("DBCC SHOW_STATISTICS (\(table), \(SQLServerCatalogText.quote(statistic))) WITH \(part), NO_INFOMSGS")
     }
 
     // MARK: Reading

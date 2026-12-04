@@ -3,10 +3,14 @@ import os
 
 /// The pooled connections to one database: at most `maxSize` at once, each lent to one caller at a time. Idle ones are
 /// reused, or closed by the session's sweep once they've sat for `idleLimit`; broken ones, and ones given back in a
-/// transaction, are closed instead of reused. When every connection is lent, callers wait in line.
+/// transaction, are closed instead of reused. When every connection is lent, callers wait in line; when the server has no
+/// room for another, a caller waits up to `waitLimit` for one another caller has to come back, never for one it holds
+/// itself.
 actor PGPool {
     let database: String
     let maxSize: Int
+    /// How long a caller waits for a connection to come back when the server has no room for another.
+    let waitLimit: Duration
     private let open: @Sendable () async throws -> PGClientConnection
     private let clock = ContinuousClock()
     private var idle: [(connection: PGClientConnection, since: ContinuousClock.Instant)] = []
@@ -16,14 +20,16 @@ actor PGPool {
     private var nextWaiter = 0
     private var isClosed = false
 
-    init(database: String, maxSize: Int, open: @escaping @Sendable () async throws -> PGClientConnection) {
+    init(database: String, maxSize: Int, waitLimit: Duration = .seconds(15), open: @escaping @Sendable () async throws -> PGClientConnection) {
         self.database = database
         self.maxSize = max(maxSize, 1)
+        self.waitLimit = waitLimit
         self.open = open
     }
 
     /// A connection for one caller; hand it back with `checkIn`.
     func checkOut() async throws -> PGClientConnection {
+        var deadline: ContinuousClock.Instant?
         while true {
             guard !isClosed else { throw CancellationError() }
             try Task.checkCancellation()
@@ -34,11 +40,23 @@ actor PGPool {
                 }
                 entry.connection.closeNow()
             }
-            if lent.count + opening < maxSize {
+            // A caller holding every lent connection (a use inside its own) would wait for itself: it gets one more.
+            if lent.count + opening < maxSize || (opening == 0 && !anotherCallerHoldsOne) {
                 opening += 1
                 let connection: PGClientConnection
                 do {
                     connection = try await open()
+                } catch let refusal as PoolRoomRefusal {
+                    opening -= 1
+                    let limit = deadline ?? clock.now + waitLimit
+                    deadline = limit
+                    if !idle.isEmpty { continue }
+                    guard anotherCallerHoldsOne || opening > 0, clock.now < limit else {
+                        wakeWaiter()
+                        throw refusal.error
+                    }
+                    if let handed = try await waitInLine(until: limit, failure: refusal.error) { return handed }
+                    continue
                 } catch {
                     opening -= 1
                     wakeWaiter()
@@ -57,6 +75,11 @@ actor PGPool {
         }
     }
 
+    /// Whether a connection is lent to a caller other than the running task: one that will come back without it.
+    private var anotherCallerHoldsOne: Bool {
+        lent.values.contains { !PooledConnections.isHeld($0) }
+    }
+
     /// Takes a connection back: kept for the next caller when it's idle and healthy, closed otherwise.
     func checkIn(_ connection: PGClientConnection) async {
         guard lent.removeValue(forKey: connection.id) != nil else { return }
@@ -70,6 +93,9 @@ actor PGPool {
         if let waiter = popWaiter() {
             lent[connection.id] = connection
             waiter.resume(returning: connection)
+        } else if lent.count + idle.count + opening >= maxSize {
+            // One more than the pool holds, opened for a use inside another.
+            await connection.close()
         } else {
             idle.append((connection, clock.now))
         }
@@ -121,13 +147,23 @@ actor PGPool {
 
     // MARK: Waiting
 
-    /// Waits for a connection someone gives back (returned), or for room to open one (nil).
-    private func waitInLine() async throws -> PGClientConnection? {
+    /// Waits for a connection someone gives back (returned), or for room to open one (nil), until `deadline` when there is
+    /// one, after which it throws `failure`.
+    private func waitInLine(until deadline: ContinuousClock.Instant? = nil, failure: any Error = CancellationError()) async throws -> PGClientConnection? {
         nextWaiter += 1
         let id = nextWaiter
+        var timer: Task<Void, Never>?
+        defer { timer?.cancel() }
         let handed = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<PGClientConnection?, any Error>) in
                 waiters.append((id, continuation))
+                timer = deadline.map { deadline in
+                    Task.detached { [weak self] in
+                        try? await Task.sleep(until: deadline, clock: .continuous)
+                        guard !Task.isCancelled else { return }
+                        await self?.leaveLine(id, throwing: failure)
+                    }
+                }
             }
         } onCancel: {
             Task { await self.leaveLine(id) }
@@ -139,9 +175,9 @@ actor PGPool {
         return handed
     }
 
-    private func leaveLine(_ id: Int) {
+    private func leaveLine(_ id: Int, throwing error: any Error = CancellationError()) {
         guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
-        waiters.remove(at: index).continuation.resume(throwing: CancellationError())
+        waiters.remove(at: index).continuation.resume(throwing: error)
     }
 
     private func popWaiter() -> CheckedContinuation<PGClientConnection?, any Error>? {
@@ -176,7 +212,9 @@ final class PGClientSession: PostgresSession {
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     private struct State: Sendable {
-        var pools: [String: PGPool] = [:]
+        /// By database name, scalar by scalar: two databases whose names differ only in how an accent is written are two
+        /// to PostgreSQL, which a `String` key takes for one.
+        var pools: [ScalarName: PGPool] = [:]
         var dedicated: [Int: WeakConnection] = [:]
         var isDisconnected = false
         var sweeper: Task<Void, Never>?
@@ -224,9 +262,14 @@ final class PGClientSession: PostgresSession {
     }
 
     private func makePool(_ database: String) -> PGPool {
-        PGPool(database: database, maxSize: poolSize) { [weak self] in
+        PGPool(database: database, maxSize: poolSize, waitLimit: factory.connectTimeout ?? .seconds(15)) { [weak self] in
             guard let self else { throw CancellationError() }
-            return try await selector.open(database: database, hasOpen: hasOpenConnection)
+            var full = false
+            do {
+                return try await selector.open(database: database, hasOpen: hasOpenConnection, full: { full = true })
+            } catch where full {
+                throw PoolRoomRefusal(error: error)
+            }
         }
     }
 
@@ -245,8 +288,8 @@ final class PGClientSession: PostgresSession {
         let made = makePool(database)
         let pool = state.withLock { state -> PGPool? in
             guard !state.isDisconnected else { return nil }
-            if let pool = state.pools[database] { return pool }
-            state.pools[database] = made
+            if let pool = state.pools[ScalarName(database)] { return pool }
+            state.pools[ScalarName(database)] = made
             return made
         }
         guard let pool else { throw CancellationError() }
@@ -285,7 +328,7 @@ final class PGClientSession: PostgresSession {
         let pool = try pool(for: database)
         let connection = try await pool.checkOut()
         do {
-            let value = try await body(connection)
+            let value = try await PooledConnections.holding(connection) { try await body(connection) }
             await pool.checkIn(connection)
             return value
         } catch {
@@ -327,5 +370,5 @@ final class PGClientSession: PostgresSession {
     }
 
     /// The pools, for tests.
-    var pools: [String: PGPool] { state.withLock { $0.pools } }
+    var pools: [ScalarName: PGPool] { state.withLock { $0.pools } }
 }

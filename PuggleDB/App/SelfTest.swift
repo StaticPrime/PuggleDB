@@ -65,6 +65,8 @@ enum SelfTest {
         // tied to the main actor stops the app there.
         let resolvedOffMain = await Task.detached { Theme.dynamicNS(light: 0x188038, dark: 0x81C995).usingColorSpace(.sRGB) != nil }.value
         check("the theme's colors resolve off the main thread, as SwiftUI's animation thread resolves them", resolvedOffMain)
+        checkThemeContrast()
+        checkCollectionRename()
         check("the sample connections are listed", app.library.connections.count == 6 && app.library.connections.last?.kind == .sqlServer
               && app.library.connections.dropLast().last?.kind == .redis && app.library.connections.dropLast(2).last?.kind == .postgreSQL)
         if !checks(.mongoDB) {
@@ -92,6 +94,11 @@ enum SelfTest {
         check("GridFS buckets are listed as buckets, not as their collections",
               shop.gridFSBuckets == ["fs"] && !collections.contains("fs.files"), shop.gridFSBuckets.joined(separator: ", "))
         check("connecting again doesn't add it twice", workspace.connect(saved) === open && workspace.connections.count == 1)
+        await checkToolbarRoom("mongodb", "the tools", controller: controller, sidebarWidth: 269,
+                               tools: ["Disconnect", "OpenCollection", "Aggregate", "Shell", "Refresh", "Import", "Export", "SavedQueries",
+                                       "InsertDocument", "QueryBuilder"])
+        await checkToolbarOrder("mongodb", "Disconnect goes to the » menu first, and Export and Operations last", controller: controller,
+                                sidebarWidth: 269, first: ["Disconnect"], last: ["Export", "ServerStatus", "Operations"])
 
         // MARK: A collection tab
         let customers = CollectionNamespace(database: "shop", collection: "customers")
@@ -505,6 +512,7 @@ enum SelfTest {
         if let window = controller.window {
             await checkTools(app: app, open: open, window: window)
             await checkInsight(app: app, open: open, window: window)
+            await checkMongoCompareNamesWrittenTwoWays(app: app, open: open)
         }
 
         // MARK: Saved queries
@@ -570,6 +578,18 @@ enum SelfTest {
 
     private static func countDocuments(_ model: CollectionTabModel) async -> Int {
         (try? await model.session.count(of: model.namespace, spec: QuerySpec())) ?? -1
+    }
+
+    /// Rename Collection takes the name a collection has, white space at its ends and all, for no new name, and trims a name
+    /// typed.
+    static func checkCollectionRename() {
+        let untouched = MainWindowController.newCollectionName(" a ", for: " a ")
+        let typed = MainWindowController.newCollectionName(" b ", for: " a ")
+        let unspaced = MainWindowController.newCollectionName("a", for: " a ")
+        let blank = MainWindowController.newCollectionName("  ", for: " a ")
+        check("Rename Collection takes the name a collection has, white space and all, for no new name, and trims a name typed",
+              untouched == nil && typed == "b" && unspaced == "a" && blank == nil,
+              [untouched, typed, unspaced, blank].map { $0.map { "“\($0)”" } ?? "none" }.joined(separator: " | "))
     }
 }
 #endif

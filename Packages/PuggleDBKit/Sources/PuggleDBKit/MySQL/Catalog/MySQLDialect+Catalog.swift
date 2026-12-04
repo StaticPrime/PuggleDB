@@ -14,16 +14,20 @@ extension MySQLDialect {
     }
 
     /// CREATE TABLE with the columns and comment. An AUTO_INCREMENT column (a draft with `identity`) must be a key, so
-    /// the first one becomes the primary key; `createTable(_ draft: MySQLTableDraft)` writes a whole table at once.
+    /// the first one becomes the primary key; `createTable(_ draft: MySQLTableDraft)` writes a whole table at once (New
+    /// Table…). The columns are taken as read from a table (Duplicate Table…): a default or expression MySQL didn’t give
+    /// back whole, or an ENUM or SET label it shows as “?” in a character set that holds emoji, is refused.
     public func createTable(_ object: RelationalObjectRef, columns: [RelationalColumnDraft], comment: String) -> [String] {
-        MySQLDDLStatements.naming([object.name] + columns.map(\.name)) {
+        if let problem = columns.lazy.compactMap({ MySQLDDLStatements.lostTextProblem($0, isCopy: true) }).first { return [MySQLDDLStatements.refusal(problem)] }
+        return MySQLDDLStatements.naming([object.name] + columns.map(\.name), comments: [comment] + columns.map(\.comment)) {
             MySQLDDLStatements.createTable(object, columns: columns, comment: comment, server: server)
         }
     }
 
     /// ALTER TABLE … ADD COLUMN, letting MySQL pick the fastest way. An AUTO_INCREMENT column gets a unique key.
     public func addColumn(_ column: RelationalColumnDraft, to object: RelationalObjectRef) -> [String] {
-        MySQLDDLStatements.naming(column.name) { MySQLDDLStatements.addColumn(column, to: object, server: server) }
+        if let problem = MySQLDDLStatements.lostTextProblem(column) { return [MySQLDDLStatements.refusal(problem)] }
+        return MySQLDDLStatements.naming([column.name], comments: [column.comment]) { MySQLDDLStatements.addColumn(column, to: object, server: server) }
     }
 
     /// The ALTER TABLE that changes one column to the draft: MODIFY (or CHANGE, for a new name) with the whole column
@@ -94,7 +98,7 @@ extension MySQLDialect {
 
     /// One CREATE TABLE with every column, key, index, foreign key, check, option and partition the draft has.
     public func createTable(_ draft: MySQLTableDraft) -> [String] {
-        MySQLDDLStatements.naming(draft.names) { [draft.createStatement(server: server)] }
+        MySQLDDLStatements.naming(draft.names, comments: draft.comments) { [draft.createStatement(server: server)] }
     }
 
     // MARK: Scripting

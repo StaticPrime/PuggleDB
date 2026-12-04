@@ -19,6 +19,27 @@ nonisolated enum SampleSQLServer {
     /// What connecting to `unreachableHost` says.
     static let unreachableMessage = "Couldn’t connect to \(unreachableHost): the server couldn’t be reached."
 
+    /// A host whose made-up server has a binary collation and also `twinDatabases`, for the self-test's checks of names
+    /// written two ways; the other hosts' servers are as they were.
+    static let twinsHost = "twins.example"
+
+    /// The collation of `twinsHost`'s server, which tells names apart scalar by scalar.
+    static let twinsCollation = "Latin1_General_100_BIN2"
+
+    /// Whether a made-up server compares names and text scalar by scalar, as a binary collation does: `twinsHost`'s.
+    /// The others compare them without case, which takes names written two ways for one.
+    static func comparesByScalars(_ server: SQLServerServerInfo?) -> Bool {
+        server?.collation == twinsCollation
+    }
+
+    /// Two databases whose names differ only in how an accent is written (`é` as one scalar, and `e` with U+0301), which
+    /// a binary collation keeps apart, on `twinsHost`'s server; the second's owner is another, so the two can be told
+    /// apart.
+    static let twinDatabases: [RelationalDatabase] = [
+        RelationalDatabase(name: "puggledb_t_caf\u{E9}", owner: "pug", state: "ONLINE", sizeBytes: 8_388_608),
+        RelationalDatabase(name: "puggledb_t_cafe\u{301}", owner: "ann", state: "ONLINE", sizeBytes: 8_388_608),
+    ]
+
     /// The connector sample runs use, for SQL Server and Azure SQL Database connections.
     static var connector: any RelationalConnecting { SampleSQLServerConnector() }
 
@@ -34,8 +55,8 @@ nonisolated enum SampleSQLServer {
                                                     trustServerCertificate: true, environment: environment, isReadOnly: isReadOnly))
     }
 
-    /// What the made-up server says about itself: SQL Server 2022 on Linux, or Azure SQL Database for an Azure SQL
-    /// Database connection.
+    /// What the made-up server says about itself: SQL Server 2022 on Linux (under a binary collation on `twinsHost`), or
+    /// Azure SQL Database for an Azure SQL Database connection.
     static func serverInfo(for profile: SQLServerProfile) -> SQLServerServerInfo {
         let login = if case .sqlLogin(let user) = profile.authentication, !user.isEmpty { user } else { "pug" }
         if profile.kind == .azureSQL {
@@ -45,7 +66,8 @@ nonisolated enum SampleSQLServer {
                                        hostPlatform: "Windows")
         }
         return SQLServerServerInfo(serverName: "PUGSHOP-SQL", productVersion: "16.0.4135.4", majorVersion: 16, productLevel: "RTM", updateLevel: "CU28",
-                                   edition: "Developer Edition (64-bit)", engineEdition: .enterprise, collation: "SQL_Latin1_General_CP1_CI_AS",
+                                   edition: "Developer Edition (64-bit)", engineEdition: .enterprise,
+                                   collation: profile.host == twinsHost ? twinsCollation : "SQL_Latin1_General_CP1_CI_AS",
                                    login: login, defaultDatabase: "master", tdsVersion: "7.4", isEncrypted: true, hostPlatform: "Linux")
     }
 }
@@ -142,7 +164,8 @@ nonisolated final class SampleSQLServerSession: SQLServerSession {
     var defaultDatabase: String { profile.database.isEmpty ? server.defaultDatabase : profile.database }
 
     func databases() async throws -> [RelationalDatabase] {
-        SampleSQLServerData.merged.databases(azure: server.isAzureSQLDatabase)
+        let databases = SampleSQLServerData.merged.databases(azure: server.isAzureSQLDatabase)
+        return profile.host == SampleSQLServer.twinsHost ? databases + SampleSQLServer.twinDatabases : databases
     }
 
     func withConnection<T: Sendable>(to database: String, _ body: @concurrent @Sendable (any RelationalConnection) async throws -> T) async throws -> T {
@@ -298,16 +321,19 @@ nonisolated final class SampleSQLServerConnection: SQLServerConnection {
 /// SQL Server's dialect for the sample server: everything SQL Server's own does (`SQLServerDialect`), except the catalog,
 /// the explorer tree and scripts, which come from the canned data, since the sample server can't answer the catalog's
 /// queries.
-nonisolated struct SampleSQLServerDialect: RelationalDialect, RelationalScripting {
+nonisolated struct SampleSQLServerDialect: RelationalDialect, RelationalScripting, SQLServerServerDescribing {
     let base: SQLServerDialect
 
     init(server: SQLServerServerInfo) {
         base = SQLServerDialect(server: server)
     }
 
+    /// The made-up server, whose collation says how its databases' names compare.
+    var server: SQLServerServerInfo? { base.server }
+
     var kind: DatabaseKind { base.kind }
     var values: any RelationalValueSemantics { base.values }
-    var catalog: any RelationalCatalogReader { SampleSQLServerCatalog() }
+    var catalog: any RelationalCatalogReader { SampleSQLServerCatalog(exact: SampleSQLServer.comparesByScalars(base.server)) }
     var explorer: any RelationalExplorerTree { SampleSQLServerExplorerTree(server: base.server) }
     var capabilities: RelationalCapabilities { base.capabilities }
 
@@ -410,7 +436,17 @@ nonisolated struct SampleSQLServerDialect: RelationalDialect, RelationalScriptin
 
 /// The sample server's catalog, from the canned data.
 nonisolated struct SampleSQLServerCatalog: RelationalCatalogReader {
+    /// Names are compared scalar by scalar, as a binary collation compares them (`SampleSQLServer.twinsHost`'s server),
+    /// rather than without case: of two databases whose names differ only in how an accent is written, only the one
+    /// that holds an object lists it.
+    var exact = false
+
     private var data: SampleSQLServerData { SampleSQLServerData.merged }
+
+    /// Whether two names are one on this server.
+    private func same(_ lhs: String, _ rhs: String) -> Bool {
+        exact ? ScalarName.same(lhs, rhs) : lhs.caseInsensitiveCompare(rhs) == .orderedSame
+    }
 
     var folders: [RelationalObjectFolder] {
         [
@@ -428,33 +464,32 @@ nonisolated struct SampleSQLServerCatalog: RelationalCatalogReader {
     }
 
     func objects(in schema: String, database: String, session: any RelationalSession) async throws -> [RelationalObject] {
-        data.objects.filter { $0.ref.database.caseInsensitiveCompare(database) == .orderedSame && $0.ref.schema.caseInsensitiveCompare(schema) == .orderedSame }
+        data.objects.filter { same($0.ref.database, database) && same($0.ref.schema, schema) }
             .sorted { $0.ref.name.localizedStandardCompare($1.ref.name) == .orderedAscending }
     }
 
     func allObjects(in database: String, session: any RelationalSession) async throws -> [RelationalObject] {
-        data.objects.filter { $0.ref.database.caseInsensitiveCompare(database) == .orderedSame }
+        data.objects.filter { same($0.ref.database, database) }
     }
 
     func columns(of object: RelationalObjectRef, session: any RelationalSession) async throws -> [RelationalColumnInfo] {
-        try data.details(of: object).columns
+        try data.details(of: object, exact: exact).columns
     }
 
-    func columnsByObject(in schema: String, database: String, session: any RelationalSession) async throws -> [String: [RelationalColumnInfo]] {
-        var columns: [String: [RelationalColumnInfo]] = [:]
-        for details in data.details.values where details.object.ref.database.caseInsensitiveCompare(database) == .orderedSame
-            && details.object.ref.schema.caseInsensitiveCompare(schema) == .orderedSame {
-            columns[details.object.ref.name] = details.columns
+    func columnsByObject(in schema: String, database: String, session: any RelationalSession) async throws -> [RelationalObjectRef: [RelationalColumnInfo]] {
+        var columns: [RelationalObjectRef: [RelationalColumnInfo]] = [:]
+        for details in data.details.values where same(details.object.ref.database, database) && same(details.object.ref.schema, schema) {
+            columns[RelationalObjectRef(database: database, schema: schema, name: details.object.ref.name)] = details.columns
         }
         return columns
     }
 
     func details(of object: RelationalObjectRef, session: any RelationalSession) async throws -> RelationalTableDetails {
-        try data.details(of: object)
+        try data.details(of: object, exact: exact)
     }
 
     func routines(in schema: String, database: String, session: any RelationalSession) async throws -> [RelationalRoutine] {
-        data.routines.filter { $0.database.caseInsensitiveCompare(database) == .orderedSame && $0.schema.caseInsensitiveCompare(schema) == .orderedSame }
+        data.routines.filter { same($0.database, database) && same($0.schema, schema) }
     }
 
     func definition(of target: RelationalDefinitionTarget, session: any RelationalSession) async throws -> String {
@@ -463,7 +498,7 @@ nonisolated struct SampleSQLServerCatalog: RelationalCatalogReader {
 
     func exactRowCount(of object: RelationalObjectRef, session: any RelationalSession, timeout: Duration) async throws -> Int64 {
         if let rows = data.rows[object] { return Int64(rows.count) }
-        let estimated = try data.details(of: object).object.estimatedRows
+        let estimated = try data.details(of: object, exact: exact).object.estimatedRows
         return max(estimated, 0)
     }
 }

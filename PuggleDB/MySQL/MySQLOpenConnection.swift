@@ -20,9 +20,19 @@ extension RelationalOpenConnection {
     var mySQLServerInfo: MySQLServerInfo? { mySQLSession?.server }
 
     /// Whether the server is Amazon Aurora MySQL: once connected, what the server says (`@@aurora_version` answers);
-    /// before that, what the saved connection says it is. Aurora's own parts (the cluster, failover, the badge) show
-    /// only when it is.
-    var isAurora: Bool { mySQLServerInfo?.isAurora ?? (kind == .auroraMySQL) }
+    /// before that, what the saved connection says it is, or, while a lost connection connects again, what its server
+    /// said last (a MySQL connection whose server is Aurora stays Aurora's, so the window follows it through a failover
+    /// and keeps Aurora's commands). Aurora's own parts (the cluster, failover, the badge) show only when it is.
+    var isAurora: Bool { mySQLServerInfo?.isAurora ?? (lastMySQLServer.wasAurora || kind == .auroraMySQL) }
+
+    /// Remembers what the server said it is, for the time the connection is lost (the window's follower tells it each
+    /// time the connection connects). It's let go of when the connection disconnects or its settings change.
+    func noteMySQLServer(_ server: MySQLServerInfo) {
+        lastMySQLServer.wasAurora = server.isAurora
+    }
+
+    /// What the server said it is when the connection last connected.
+    private var lastMySQLServer: MySQLLastServer { areaState("mysql.lastServer") { MySQLLastServer() } }
 
     /// Whether it's saved as a MySQL connection (as saved now), which has no AWS settings or Aurora sign-ins: on an
     /// Aurora server, Aurora's actions that need AWS keys or Aurora's sign-ins say so and offer to make it an Amazon
@@ -33,22 +43,38 @@ extension RelationalOpenConnection {
     /// nil for a MySQL connection, which has none. While the settings saved now are for another host than the one it
     /// connected with (Edit Connection chose another cluster), they're that host's, with the keys as saved now, so Fail
     /// Over… and Reboot Instance… act on the cluster the window shows.
-    var awsSettings: MySQLAWSSettings? {
-        guard let current = currentMySQLProfile, let aws = current.aws else { return nil }
+    var awsSettings: MySQLAWSSettings? { awsSettings(savedNow: currentMySQLProfile) }
+
+    /// `awsSettings`, with `current` as the settings saved now.
+    private func awsSettings(savedNow current: MySQLProfile?) -> MySQLAWSSettings? {
+        guard let current, let aws = current.aws else { return nil }
         guard let connected = mySQLProfile, var kept = connected.aws, connected.host.caseInsensitiveCompare(current.host) != .orderedSame else { return aws }
         kept.credentials = aws.credentials
         return kept
     }
 
     /// The AWS keys the connection's settings say to use, from the keychain or the environment: for the cluster's
-    /// actions (its details, a failover, a reboot). Throws a sentence saying what's missing; for a MySQL connection,
-    /// that it's one, and to make it an Amazon Aurora MySQL connection.
+    /// actions (its details, a failover, a reboot). The settings and the keychain's secrets are read together, a save
+    /// under way waited for, so an access key ID never goes with another's secret. Throws a sentence saying what's
+    /// missing; for a MySQL connection, that it's one, and to make it an Amazon Aurora MySQL connection.
     func awsCredentials() async throws -> (credentials: AWSCredentials, region: String) {
-        guard let aws = awsSettings else {
+        var aws = awsSettings
+        var secrets = ConnectionSecrets()
+        if aws != nil, let library = workspace?.app?.library {
+            let now = try await library.settingsAndSecrets(for: id)
+            (aws, secrets) = (awsSettings(savedNow: now.saved?.mySQL ?? mySQLProfile), now.secrets)
+        }
+        guard let aws else {
             if isSavedAsMySQL { throw DatabaseError.configuration(message: AuroraConnectionSettings.noKeysSentence(name)) }
             throw DatabaseError.configuration(message: "“\(name)” has no AWS settings. Add its region and AWS keys in its connection settings.")
         }
-        let secrets = try await workspace?.app?.library.secrets(for: id) ?? ConnectionSecrets()
         return (try aws.resolveCredentials(secrets: secrets), aws.region)
     }
+}
+
+/// What a MySQL connection's server said it is when the connection last connected, kept with the connection while it's
+/// open (`RelationalOpenConnection.areaState`).
+final class MySQLLastServer {
+    /// Its server said it's Amazon Aurora MySQL.
+    var wasAurora = false
 }

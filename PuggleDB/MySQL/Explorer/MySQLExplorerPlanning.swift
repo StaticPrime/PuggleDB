@@ -81,8 +81,15 @@ nonisolated extension MySQLDialect: RelationalExplorerPlanning {
         } else if !references.isEmpty {
             plan.notes.append("Foreign keys in other tables point at it, so MySQL won’t drop it until they’re dropped too: choose to drop them with it.")
         }
+        let accounts = await Self.accountNames(dropping, session: session)
         for target in dropping {
             plan.statements += drop(Self.mySQLDropTarget(target), cascade: false)
+            // What DROP USER or DROP ROLE leaves in mysql.procs_priv of a name that isn't ASCII, as Accounts and Roles removes it.
+            if let accounts, let account = Self.droppedAccount(target),
+               let cleanup = MySQLAccounts.routinePrivilegesCleanup(afterDropping: account.name, isRole: account.isRole, accounts: accounts) {
+                plan.statements.append(cleanup.statement)
+                plan.notes.append(cleanup.note)
+            }
         }
         // What else uses them (views, and tables' foreign keys), for the review.
         var dependents: [RelationalDefinitionTarget] = []
@@ -114,8 +121,23 @@ nonisolated extension MySQLDialect: RelationalExplorerPlanning {
         return target.dropTarget
     }
 
+    /// A user or role being dropped whose name MySQL writes otherwise in mysql.procs_priv
+    /// (`MySQLAccounts.leavesRoutinePrivilegesBehind`).
+    private static func droppedAccount(_ target: RelationalDefinitionTarget) -> (name: MySQLAccountName, isRole: Bool)? {
+        guard case .other(let kind, _, _, let name, _) = target, kind == MySQLExplorerKind.user.rawValue || kind == MySQLExplorerKind.role.rawValue,
+              let account = MySQLAccountName(parsing: name), MySQLAccounts.leavesRoutinePrivilegesBehind(account) else { return nil }
+        return (account, kind == MySQLExplorerKind.role.rawValue)
+    }
+
+    /// The server's accounts, read only when a user or role being dropped is one `droppedAccount` takes: nil otherwise, and
+    /// when they can't be read, so nothing is dropped under the other spelling without knowing that no account has it.
+    private static func accountNames(_ targets: [RelationalDefinitionTarget], session: any RelationalSession) async -> [MySQLAccountName]? {
+        guard targets.contains(where: { droppedAccount($0) != nil }), let mySQL = session as? any MySQLSession else { return nil }
+        return try? await MySQLAccounts.accounts(session: mySQL).map(\.name)
+    }
+
     /// The explorer doesn't check MySQL's databases for changes made elsewhere: it reads them again when asked.
-    func explorerStamps(of databases: [String], session: any RelationalSession) async throws -> [String: String] { [:] }
+    func explorerStamps(of databases: [String], session: any RelationalSession) async throws -> [ScalarName: String] { [:] }
 
     /// MySQL takes rows with their AUTO_INCREMENT values as they are.
     func explorerIdentityInsert(for table: RelationalObjectRef) -> (enable: [String], disable: [String]) { ([], []) }
@@ -139,7 +161,7 @@ nonisolated extension MySQLDialect: RelationalChangeLocking {
 
     func changeLockAdvice(_ error: any Error) -> String? {
         guard (error as? any RelationalServerError)?.serverMessage.number == MySQLChangeRunning.lockWaitTimeout else { return nil }
-        return "Another session holds a lock the change needs: most often a transaction left open, a console’s say, that has read the table. "
+        return "Another session holds a lock the change needs: most often a transaction someone left open in a console after reading the table. "
             + "Connection ▸ Locks shows which session it is. End its transaction, or stop it there, then run the change again."
     }
 }

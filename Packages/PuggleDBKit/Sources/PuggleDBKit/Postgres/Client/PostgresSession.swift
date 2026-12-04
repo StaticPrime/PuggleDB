@@ -170,7 +170,8 @@ public struct PGDatabase: Hashable, Sendable, Identifiable {
     public var size: Int64?
     public var comment: String?
 
-    public var id: String { name }
+    /// The name by its scalars: of two whose names differ only in how an accent is written, each is a row of its own.
+    public var id: ScalarName { ScalarName(name) }
 
     public init(name: String, owner: String = "", encoding: String = "UTF8", isTemplate: Bool = false, allowsConnections: Bool = true,
                 size: Int64? = nil, comment: String? = nil) {
@@ -241,9 +242,19 @@ public protocol PostgresConnection: AnyObject, Sendable {
     func setNotificationHandler(_ handler: (@Sendable (PGNotification) -> Void)?) async
 
     func close() async
+
+    /// Closes as `close()` does, then waits, a few seconds at most, for the server to end the connection: it does that
+    /// once the process that served it is gone, its temporary tables dropped, so a connection opened next as the same
+    /// role has its place under the role's connection limit.
+    func closeAndWaitForServer() async
 }
 
 extension PostgresConnection {
+    /// Without a way to tell when the server is done, it just closes.
+    public func closeAndWaitForServer() async {
+        await close()
+    }
+
     public func execute(_ sql: String, parameters: [String?] = []) async throws -> [PGResult] {
         try await execute(sql, parameters: parameters, options: PGExecuteOptions())
     }

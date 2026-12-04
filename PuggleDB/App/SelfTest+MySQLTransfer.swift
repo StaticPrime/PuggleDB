@@ -82,7 +82,8 @@ extension SelfTest {
 /// The live checks: commands on the explorer's rows; an export to INSERTs and CSV; an import of the CSV into a new
 /// table (saying which load method ran and why), of a file with a row the server refuses, and of several files at once
 /// into tables that refer to one another; an import saved as a task, its run saying how its rows went in; files dropped
-/// on the explorer; MySQL's dump of a scratch database restored by Run SQL File into a new one, with its summary; a
+/// on the explorer; MySQL's dump of a scratch database restored by Run SQL File into a new one, with its summary; a dump
+/// of two databases whose names differ only in how an accent is written; a
 /// failing script's summary; a paste of tables into another database, and tables dragged from one connection to another
 /// of the same server and, with `-DBMySQLSecondPort <port>` (a second server, with the same account and password), of
 /// another server; Generate Scripts' MySQL groups; and a dump saved as a task and run.
@@ -96,6 +97,8 @@ private struct MySQLTransferLiveChecks {
     private let restored = "puggledb_t_transfer_restored"
     private let copied = "puggledb_t_transfer_copy"
     private let dragged = "puggledb_t_transfer_dragged"
+    /// Two databases whose names differ only in how an accent is written (`é`, and `e` with U+0301): MySQL keeps both.
+    private let twins = SelfTest.writtenTwoWays("puggledb_t_transfer_caf")
 
     private func check(_ name: String, _ condition: Bool, _ detail: @autoclosure () -> String = "") {
         SelfTest.check("mysql transfer: " + name, condition, detail())
@@ -161,7 +164,7 @@ private struct MySQLTransferLiveChecks {
         defer { try? FileManager.default.removeItem(at: folder) }
         workspace.closeTabs { _ in true }
         await SelfTest.endTransferSheets(on: window)
-        for name in [database, restored, copied, dragged] { await drop(name) }
+        for name in [database, restored, copied, dragged, twins.composed, twins.decomposed] { await drop(name) }
         do {
             try await makeScratch()
         } catch {
@@ -181,6 +184,7 @@ private struct MySQLTransferLiveChecks {
         await checkSeveralFiles(window: window, folder: folder, localInfile: localInfile)
         await checkDroppedFiles(window: window, folder: folder)
         let dumpFile = await checkDump(window: window, folder: folder, pets: pets)
+        await checkDumpOfNamesWrittenTwoWays(window: window, folder: folder)
         await checkRunScript(window: window, dumpFile: dumpFile, folder: folder)
         await checkPaste(window: window, pets: pets, owners: owners)
         await checkDraggedTables(window: window)
@@ -387,8 +391,8 @@ private struct MySQLTransferLiveChecks {
             !several.isReading && !several.columns.isEmpty && several.tableNames.contains("puggledb_t_owners") && !several.tableColumns.isEmpty && !several.precedents.isEmpty
         }
         check("…the plan holds the pets back for the owners they refer to, and says so", planned
-              && several.planItems.map(\.after) == [["\(database).puggledb_t_owners"], [], []] && several.planExplanation.contains("wait for that table’s files")
-              && several.canImport, several.planItems.map { $0.after.joined(separator: "+") }.joined(separator: " | ") + " " + (several.manyProblem ?? ""))
+              && several.planItems.map(\.after) == [[ScalarName("\(database).puggledb_t_owners")], [], []] && several.planExplanation.contains("wait for that table’s files")
+              && several.canImport, several.planItems.map { $0.after.map(\.text).joined(separator: "+") }.joined(separator: " | ") + " " + (several.manyProblem ?? ""))
         several.truncatesFirst = true
         check("…and with the tables emptied first, has the owners’ file empty both that are there, and says so",
               several.planItems.map(\.preparedBy) == ["\(database).puggledb_t_owners", "\(database).puggledb_t_owners", nil]
@@ -555,6 +559,58 @@ private struct MySQLTransferLiveChecks {
             app.tasks.edit { $0.remove([task.id]) }
         }
         return file
+    }
+
+    // MARK: Names written two ways
+
+    /// A dump of several databases, two of whose names differ only in how an accent is written: its list gives each a
+    /// checkbox of its own, checking the second keeps the first, and the script makes, uses and fills each.
+    private func checkDumpOfNamesWrittenTwoWays(window: NSWindow, folder: URL) async {
+        let both = [twins.composed, twins.decomposed], tables = ["puggledb_t_one", "puggledb_t_two"]
+        guard let session = connection.session else { return }
+        do {
+            // Named in full, outside any database: the session keeps its connections to a database by the name as a
+            // String, which takes the two for one.
+            for (name, table) in zip(both, tables) {
+                _ = try await session.execute("CREATE DATABASE `\(name)`", in: "")
+                _ = try await session.execute("CREATE TABLE `\(name)`.\(table) (id INT PRIMARY KEY)", in: "")
+                _ = try await session.execute("INSERT INTO `\(name)`.\(table) VALUES (1)", in: "")
+            }
+        } catch {
+            check("two databases whose names differ only in how an accent is written are made, as MySQL keeps both", false, OpenConnection.message(error))
+            return
+        }
+        await connection.refreshDatabases()
+        guard let dump = MySQLDatabaseDumpSheet.show(scope: .database(twins.composed), connection: connection, over: window) else {
+            check("MySQL's dump sheet opens on a database whose name has an accent", false)
+            return
+        }
+        let start = Date()
+        dump.scopeKind = .databases
+        // What checking the second one's checkbox does.
+        dump.chosenDatabases.insert(ScalarName(twins.decomposed))
+        try? await Task.sleep(for: .milliseconds(500))
+        let listed = dump.databaseNames.filter { $0.hasPrefix("puggledb_t_transfer_caf") }
+        let complaints = SelfTest.swiftUIComplaints(since: start, naming: twins)
+        check("a dump of several databases lists two whose names differ only in how an accent is written, a checkbox each, and holds both once both are checked",
+              listed.count == 2 && complaints.isEmpty && Set(dump.databasesChosen.map { Array($0.utf8) }) == Set(both.map { Array($0.utf8) }),
+              "\(listed.count) listed, \(dump.databasesChosen.count) chosen. " + (complaints.first ?? ""))
+        let file = folder.appendingPathComponent("names written two ways.sql")
+        let report = await SelfTest.finishTransfer(dump.start(to: file), seconds: 60)
+        let script = (try? Data(contentsOf: file)) ?? Data()
+        func at(_ text: String) -> Int? { script.range(of: Data(text.utf8))?.lowerBound }
+        let uses = both.map { at("USE `" + $0 + "`;") }, made = tables.map { at("CREATE TABLE `" + $0 + "`") }, filled = tables.map { at("INSERT INTO `" + $0 + "`") }
+        // Each table, and its rows, after its own database's USE, and before the other's when that comes later.
+        let placed = (0..<2).allSatisfy { index in
+            guard let use = uses[index], let table = made[index], let rows = filled[index], table > use, rows > table else { return false }
+            guard let other = uses[1 - index], other > use else { return true }
+            return rows < other
+        }
+        check("…and its script makes and uses each, each one's table and rows under its own USE", report != nil && placed,
+              "USE at \(uses.map { $0.map(String.init) ?? "none" }), tables at \(made.map { $0.map(String.init) ?? "none" })")
+        await SelfTest.endTransferSheets(on: window)
+        for name in both { await drop(name) }
+        await connection.refreshDatabases()
     }
 
     // MARK: Run SQL File
@@ -737,7 +793,7 @@ private struct MySQLTransferLiveChecks {
     }
 
     private func cleanUp() async {
-        for name in [restored, copied, dragged, database] { await drop(name) }
+        for name in [restored, copied, dragged, database, twins.composed, twins.decomposed] { await drop(name) }
         await connection.refreshDatabases()
         check("the scratch databases are dropped afterwards",
               await value("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'puggledb\\_t\\_transfer%'", in: "") == "0")

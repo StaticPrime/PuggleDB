@@ -113,30 +113,35 @@ enum SQLServerErrorLogReading {
     typealias Admin = SQLServerServerAdmin
 
     /// The server’s offset from UTC (for reading the log’s times), then the entries, newest first, at or before the
-    /// cursor’s time. The range is given in the server’s own time.
+    /// cursor’s time. The range is given in the server’s own time. A procedure’s argument takes no expression, so a
+    /// search term one literal can’t hold goes in a variable declared first.
     static func pageQuery(_ query: SQLServerLogQuery, before: Date?) -> String {
         let terms = Array(query.search.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(2))
-        let first = terms.first.map(Admin.literal) ?? "NULL"
-        let second = terms.count > 1 ? Admin.literal(terms[1]) : "NULL"
+        var variables = TSQLVariables()
+        let first = terms.first.map { variables.text($0) } ?? "NULL"
+        let second = terms.count > 1 ? variables.text(terms[1]) : "NULL"
         let end: Date? = [before, query.to].compactMap { $0 }.min()
         func local(_ date: Date?) -> String {
             date.map { "DATEADD(second, @offset, \(Admin.utcLiteral($0)))" } ?? "NULL"
         }
-        return """
+        return variables.statement("""
             DECLARE @offset int = DATEDIFF(second, SYSUTCDATETIME(), SYSDATETIME());
             DECLARE @start datetime = \(local(query.from)), @end datetime = \(local(end));
             SELECT @offset AS utc_offset_seconds;
             EXEC sys.xp_readerrorlog \(max(query.archive, 0)), \(query.kind.rawValue), \(first), \(second), @start, @end, N'desc';
-            """
+            """)
     }
 
     /// The same without a range or order, for servers that refuse `xp_readerrorlog`’s longer form.
     static func fallbackQuery(_ query: SQLServerLogQuery) -> String {
         let terms = Array(query.search.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(2))
-        return """
+        var variables = TSQLVariables()
+        let first = terms.first.map { variables.text($0) } ?? "NULL"
+        let second = terms.count > 1 ? variables.text(terms[1]) : "NULL"
+        return variables.statement("""
             SELECT DATEDIFF(second, SYSUTCDATETIME(), SYSDATETIME()) AS utc_offset_seconds;
-            EXEC sys.sp_readerrorlog \(max(query.archive, 0)), \(query.kind.rawValue), \(terms.first.map(Admin.literal) ?? "NULL"), \(terms.count > 1 ? Admin.literal(terms[1]) : "NULL");
-            """
+            EXEC sys.sp_readerrorlog \(max(query.archive, 0)), \(query.kind.rawValue), \(first), \(second);
+            """)
     }
 
     /// The source column: ProcessInfo for SQL Server’s log, ErrorLevel (1 error, 2 warning, 3 information) for Agent’s.
@@ -207,6 +212,8 @@ enum SQLServerErrorLogReading {
             }
         }
         if let serverError { throw RelationalStatementError(serverError) }
+        // A stopped task’s run ends early without an error: what came isn’t the page.
+        try Task.checkCancellation()
         if !sorted {
             var newest = collected.filter { entry in
                 (query.from.map { entry.date >= $0.addingTimeInterval(-0.001) } ?? true)
@@ -334,8 +341,53 @@ public enum SQLServerErrorLog {
                                     notes: ["The current log becomes Archive #1, and the oldest archive is deleted when there are more than the server keeps."])
     }
 
-    /// The error log’s lines about DBCC CHECKDB on a database, newest first: each check’s outcome and how long it took.
+    /// How many pages `integrityCheckEntries` reads at most; past them, the checks found so far are the list.
+    static let integrityCheckPages = 20
+
+    /// The options DBCC CHECKDB writes in its parentheses after the database’s name (“DBCC CHECKDB (shop, noindex)”).
+    static let integrityCheckOptions: Set<String> = ["noindex", "repair_allow_data_loss", "repair_fast", "repair_rebuild"]
+
+    /// The error log’s lines about DBCC CHECKDB on a database, newest first, up to `limit`: each check’s outcome and
+    /// how long it took. SQL Server’s search finds the lines that hold “(” and the name, so checks run with an option
+    /// too; of those, only the ones about this database as the server compares names (`RelationalDatabaseNames.areSame`)
+    /// are kept, not those of another whose name starts with this one, or differs only in how an accent is written,
+    /// which a binary collation keeps apart. Pages of `limit` lines are read until `limit` are kept, the log ends, or
+    /// `integrityCheckPages` pages have been read, so another database’s many checks don’t hide this one’s.
     public static func integrityCheckEntries(for database: String, limit: Int = 50, session: any SQLServerSession) async throws -> [SQLServerLogEntry] {
-        try await entries(SQLServerLogQuery(search: ["DBCC CHECKDB", "(\(database))"], pageSize: limit), session: session).entries
+        let query = SQLServerLogQuery(search: ["DBCC CHECKDB", "(\(database)"], pageSize: max(limit, 1))
+        var found: [SQLServerLogEntry] = []
+        var cursor: SQLServerLogCursor?
+        for _ in 0..<integrityCheckPages {
+            let page = try await entries(query, after: cursor, session: session)
+            found += page.entries.filter { isIntegrityCheck($0.message, of: database, kind: session.kind, dialect: session.dialect) }
+            guard found.count < limit, let next = page.next else { break }
+            cursor = next
+        }
+        return Array(found.prefix(max(limit, 0)))
+    }
+
+    /// Whether `message` is DBCC CHECKDB’s line about `database`: the name in the parentheses after the command, up to
+    /// the closing parenthesis or to the comma before one of the command’s options, is the same name by the server’s
+    /// rule. Each place the name could end is tried, as a name can hold a parenthesis or a comma; the text is read
+    /// scalar by scalar, since a mark after a parenthesis would join it in one `Character`.
+    static func isIntegrityCheck(_ message: String, of database: String, kind: DatabaseKind, dialect: any RelationalDialect) -> Bool {
+        let scalars = message.unicodeScalars
+        var rest = scalars[...]
+        while let command = rest.firstRange(of: "DBCC CHECKDB (".unicodeScalars) {
+            rest = scalars[command.upperBound...]
+            let named = rest.indices.contains { end in
+                guard rest[end] == ")" || (rest[end] == "," && isIntegrityCheckOption(rest[rest.index(after: end)...])) else { return false }
+                return RelationalDatabaseNames.areSame(String(rest[..<end]), database, kind: kind, dialect: dialect)
+            }
+            if named { return true }
+        }
+        return false
+    }
+
+    /// Whether `text`, which follows a comma in DBCC CHECKDB’s parentheses, is one of the command’s options and then
+    /// the closing parenthesis.
+    private static func isIntegrityCheckOption(_ text: Substring.UnicodeScalarView) -> Bool {
+        guard let close = text.firstIndex(of: ")") else { return false }
+        return integrityCheckOptions.contains(String(text[..<close]).trimmingCharacters(in: .whitespaces).lowercased())
     }
 }

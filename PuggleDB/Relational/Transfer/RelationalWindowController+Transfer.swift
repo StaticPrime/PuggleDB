@@ -298,7 +298,7 @@ extension RelationalWindowController {
             RelationalToolbarButton(identifier: NSToolbarItem.Identifier("Import"), label: "Import", symbol: "square.and.arrow.down",
                                     toolTip: "Import CSV or JSON into a Table (⇧⌘I)", action: #selector(importDocuments(_:))),
             RelationalToolbarButton(identifier: NSToolbarItem.Identifier("Export"), label: "Export", symbol: "square.and.arrow.up",
-                                    toolTip: "Export Rows to a File (⇧⌘X)", action: #selector(exportDocuments(_:))),
+                                    toolTip: "Export Rows to a File (⇧⌘X)", action: #selector(exportDocuments(_:)), visibilityPriority: .high),
         ]
     }
 }

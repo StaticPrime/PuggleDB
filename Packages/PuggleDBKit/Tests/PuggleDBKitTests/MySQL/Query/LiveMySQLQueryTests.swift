@@ -124,14 +124,15 @@ struct LiveMySQLQueryTests {
                         (CONCAT('C:', CHAR(92), 'temp'), 40, NULL, NULL, NULL, NULL, '{"first name": "Pug"}', 'shipped', NULL, NULL)
                     """, in: database)
                 let dialect = MySQLDialect(server: session.server)
-                let types = Dictionary(Self.ordersDetails(database).columns.map { ($0.name, $0.type) }, uniquingKeysWith: { first, _ in first })
+                let types = RelationalColumnTypes(Self.ordersDetails(database).columns.map { ($0.name, $0.type) })
                 func ids(_ conditions: RelationalCondition..., line: Int = #line) async throws -> [String] {
                     let builder = RelationalQueryBuilder(root: RelationalConditionGroup(items: conditions.map(RelationalConditionItem.condition)))
                     let text = builder.whereClause(using: dialect, types: types)
                     let written = Self.ids(try await session.query(dialect.selectSQL(RelationalTableQuery(object: Self.object(database), whereClause: text,
                                                                                                           orderBy: "id")), in: database))
-                    // Read back into rows and written again, it finds the same rows.
-                    let again = dialect.whereClause(dialect.readConditions(text), types: types)
+                    // Read back into rows (by the columns’ types, as a table tab reads its filter bar) and written again, it
+                    // finds the same rows.
+                    let again = dialect.whereClause(dialect.readConditions(text, types: types), types: types)
                     let reread = Self.ids(try await session.query(dialect.selectSQL(RelationalTableQuery(object: Self.object(database), whereClause: again,
                                                                                                          orderBy: "id")), in: database))
                     #expect(written == reread, "\(text) → \(again) (line \(line), \(server))")
@@ -147,6 +148,12 @@ struct LiveMySQLQueryTests {
                 #expect(try await ids(RelationalCondition(column: "created", op: .startsWith, values: ["2024-05-08"])) == ["1"])
                 #expect(try await ids(RelationalCondition(column: "data", values: ["0x0A0B"])) == ["1"])
                 #expect(try await ids(RelationalCondition(column: "data", op: .startsWith, values: ["0x0C"])) == ["2"])
+                // Patterns on bytes match their HEX() digits, the 0x before them matched by PuggleDB.
+                #expect(try await ids(RelationalCondition(column: "data", op: .contains, values: ["0A"])) == ["1"])
+                #expect(try await ids(RelationalCondition(column: "data", op: .endsWith, values: ["0B"])) == ["1"])
+                #expect(try await ids(RelationalCondition(column: "data", op: .contains, values: ["x0C"])) == ["2"])
+                #expect(try await ids(RelationalCondition(column: "data", op: .like, values: ["0x0_"])) == ["2"])
+                #expect(try await ids(RelationalCondition(column: "data", op: .notLike, values: ["%0B"])) == ["2"])
                 #expect(try await ids(RelationalCondition(column: "flags", values: ["00000101"])) == ["1"])
                 #expect(try await ids(RelationalCondition(column: "flags", op: .startsWith, values: ["1111"])) == ["2"])
                 #expect(try await ids(RelationalCondition(column: "doc", op: .containsValue, values: ["{\"tags\": [\"red\"]}"])) == ["1"])
@@ -167,6 +174,43 @@ struct LiveMySQLQueryTests {
         }
     }
 
+    @Test("Filter by Selection on a spatial value finds its row, and its text read back finds the same: points with and without an SRID, a latitude-first one, every digit of a double, a shape: catches a geometry compared with its text, which finds nothing")
+    func spatialSelection() async throws {
+        for server in Self.servers {
+            try await MySQLLive.withScratchDatabase("spatial_filter", on: server) { session, database in
+                _ = try await session.execute("CREATE TABLE places (id INT NOT NULL PRIMARY KEY, place GEOMETRY NULL)", in: database)
+                _ = try await session.execute("""
+                    INSERT INTO places VALUES
+                        (1, ST_GeomFromText('POINT(1 2)')), (2, ST_GeomFromText('POINT(1 2)', 3857)), (3, ST_GeomFromText('POINT(10 20)', 4326)),
+                        (4, ST_GeomFromText('POINT(20 10)', 4326)), (5, POINT(0.1e0 + 0.2e0, 1/3e0)), (6, POINT(1e20, -0e0)),
+                        (7, ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 0))', 4326)), (8, NULL)
+                    """, in: database)
+                let dialect = MySQLDialect(server: session.server)
+                let types = ["place": RelationalColumnType(name: "geometry", category: .spatial)]
+                let table = Self.object(database, "places")
+                func ids(_ condition: RelationalCondition) async throws -> [String] {
+                    let text = dialect.whereClause(RelationalConditionGroup(items: [.condition(condition)]), types: types)
+                    let written = Self.ids(try await session.query(dialect.selectSQL(RelationalTableQuery(object: table, whereClause: text, orderBy: "id")), in: database))
+                    // The filter bar’s text, read back into rows and written again, finds the same rows.
+                    let again = dialect.whereClause(dialect.readConditions(text), types: types)
+                    let reread = Self.ids(try await session.query(dialect.selectSQL(RelationalTableQuery(object: table, whereClause: again, orderBy: "id")), in: database))
+                    #expect(written == reread, "\(text) → \(again) (\(server))")
+                    return written
+                }
+                let all = try await session.query("SELECT id, place FROM places ORDER BY id", in: database)
+                var shown: [String] = []
+                for row in all.rows {
+                    guard let id = all.value("id", in: row), let value = all.value("place", in: row) else { continue }
+                    shown.append(value)
+                    #expect(try await ids(RelationalCondition(column: "place", values: [value])) == [id], "\(value) (\(server))")
+                }
+                #expect(shown.count == 7, "\(shown) (\(server))")
+                #expect(try await ids(RelationalCondition(column: "place", op: .notEquals, values: ["POINT(1 2)"])) == ["2", "3", "4", "5", "6", "7"], "\(server)")
+                #expect(try await ids(RelationalCondition(column: "place", op: .isIn, values: ["SRID=3857;POINT(1 2)", "SRID=4326;POINT(20 10)"])) == ["2", "4"], "\(server)")
+            }
+        }
+    }
+
     // MARK: Row changes
 
     @Test("Edits by key save as the table tab sends them, each read back as stored, with every kind of value converted exactly: catches 0x… stored as characters and a big key compared as a double")
@@ -178,9 +222,9 @@ struct LiveMySQLQueryTests {
                 let dialect = MySQLDialect(server: session.server)
                 let details = Self.ordersDetails(database)
                 let key = RelationalRowChanges.RowKey(values: ["id": "1"])
-                let edits: [String: String?] = ["name": "Pug", "total": "12.50", "weight": "1.1", "created": "2024-05-08 10:00:00.123456", "data": "0x0A0B",
-                                                "flags": "00000101", "doc": "{\"b\": 2, \"a\": [1, 2]}", "status": "paid", "big": "18446744073709551615",
-                                                "active": "true"]
+                let edits: [ScalarName: String?] = ["name": "Pug", "total": "12.50", "weight": "1.1", "created": "2024-05-08 10:00:00.123456", "data": "0x0A0B",
+                                                    "flags": "00000101", "doc": "{\"b\": 2, \"a\": [1, 2]}", "status": "paid", "big": "18446744073709551615",
+                                                    "active": "true"]
                 let statements = try dialect.rowChangeStatements(RelationalRowChanges(updates: [key: edits]), table: details, literals: false)
                 let results = try await Self.save(statements, session: session, database: database)
                 // The UPDATE matched one row, and the read-back returned it as stored, ON UPDATE column and all.
@@ -211,6 +255,76 @@ struct LiveMySQLQueryTests {
                 let missing = try dialect.rowChangeStatements(RelationalRowChanges(updates: [RelationalRowChanges.RowKey(values: ["id": "99"]): ["name": "x"]]),
                                                               table: details, literals: false)
                 await #expect(throws: (any Error).self) { try await Self.save(missing, session: session, database: database) }
+            }
+        }
+    }
+
+    @Test("A new row of a MyISAM table that numbers its rows within a group (PRIMARY KEY (grp, id)) reads back as itself, not as another group’s row with the same number: catches a read-back by LAST_INSERT_ID() alone")
+    func insertReadBackInAGroup() async throws {
+        for server in Self.servers {
+            try await MySQLLive.withScratchDatabase("query_grouped", on: server) { session, database in
+                _ = try await session.execute("CREATE TABLE grouped (grp VARCHAR(4) NOT NULL, id INT NOT NULL AUTO_INCREMENT, name VARCHAR(10) NULL, "
+                                              + "PRIMARY KEY (grp, id)) ENGINE=MyISAM", in: database)
+                _ = try await session.execute("INSERT INTO grouped (grp, name) VALUES ('a', 'first')", in: database)
+                var columns = [RelationalColumnInfo(name: "grp", position: 1, type: RelationalColumnType(name: "varchar(4)", category: .text), isNullable: false),
+                               RelationalColumnInfo(name: "id", position: 2, type: RelationalColumnType(name: "int", category: .integer), isNullable: false),
+                               RelationalColumnInfo(name: "name", position: 3, type: RelationalColumnType(name: "varchar(10)", category: .text), isNullable: true)]
+                columns[0].isPrimaryKey = true
+                columns[1].isPrimaryKey = true
+                columns[1].identity = .byDefault
+                let details = RelationalTableDetails(object: RelationalObject(ref: Self.object(database, "grouped"), kind: .table), columns: columns,
+                                                     constraints: [RelationalConstraint(name: "PRIMARY", kind: .primaryKey, columns: ["grp", "id"])])
+                let insert = try MySQLDialect(server: session.server).rowChangeStatements(RelationalRowChanges(inserts: [["grp": "b", "name": "second"]]),
+                                                                                           table: details, literals: false)
+                let inserted = try #require(try await Self.save(insert, session: session, database: database).last?.last)
+                // MyISAM numbered it 1 within b, as a’s row is numbered within a.
+                #expect(inserted.rows.count == 1 && inserted.value("grp", in: inserted.rows[0]) == "b" && inserted.value("id", in: inserted.rows[0]) == "1"
+                        && inserted.value("name", in: inserted.rows[0]) == "second", "\(server): \(inserted.rows)")
+            }
+        }
+    }
+
+    @Test("A TIMESTAMP key at a time the session’s zone shows twice finds only one of its two moments, so PuggleDB won’t change that row, and changes the row an hour later as before: catches an edit that lands on the other row of that hour")
+    func timestampKeyInARepeatedHour() async throws {
+        for server in Self.servers {
+            try await MySQLLive.withScratchDatabase("repeated_hour", on: server) { session, database in
+                _ = try await session.execute("CREATE TABLE stamps (ts TIMESTAMP NOT NULL PRIMARY KEY, note VARCHAR(10) NOT NULL)", in: database)
+                var columns = [RelationalColumnInfo(name: "ts", position: 1, type: RelationalColumnType(name: "timestamp", category: .timestamp), isNullable: false),
+                               RelationalColumnInfo(name: "note", position: 2, type: RelationalColumnType(name: "varchar(10)", category: .text), isNullable: false)]
+                columns[0].isPrimaryKey = true
+                let details = RelationalTableDetails(object: RelationalObject(ref: Self.object(database, "stamps"), kind: .table), columns: columns,
+                                                     constraints: [RelationalConstraint(name: "PRIMARY", kind: .primaryKey, columns: ["ts"])])
+                var info = session.server
+                info.timeZone = "America/New_York"
+                let dialect = MySQLDialect(server: info)
+                let connection = try await session.openConnection(to: database)
+                do {
+                    _ = try await connection.execute("SET time_zone = '+00:00'")
+                    _ = try await connection.execute("INSERT INTO stamps VALUES ('2026-11-01 05:30:00', 'first'), ('2026-11-01 06:30:00', 'second'), "
+                        + "('2026-11-01 07:30:00', 'later')")
+                    // New York’s clocks go back from 2:00 to 1:00 that night: 5:30 and 6:30 UTC are both 1:30 there.
+                    _ = try await connection.execute("SET time_zone = 'America/New_York'")
+                    let shown = try await connection.execute("SELECT note, CAST(ts AS CHAR) FROM stamps ORDER BY note").last
+                    #expect(shown?.rows == [["first", "2026-11-01 01:30:00"], ["later", "2026-11-01 02:30:00"], ["second", "2026-11-01 01:30:00"]], "\(server)")
+                    let found = try await connection.execute("SELECT note FROM stamps WHERE ts = '2026-11-01 01:30:00'").last
+                    #expect(found?.rows.count == 1, "\(server): the key finds \(found?.rows ?? [])")
+                    let repeated = RelationalRowChanges(updates: [RelationalRowChanges.RowKey(values: ["ts": "2026-11-01 01:30:00"]): ["note": "changed"]])
+                    #expect(throws: DatabaseError.self) { try dialect.rowChangeStatements(repeated, table: details, literals: false) }
+                    let later = RelationalRowChanges(updates: [RelationalRowChanges.RowKey(values: ["ts": "2026-11-01 02:30:00"]): ["note": "changed"]])
+                    _ = try await connection.execute("START TRANSACTION")
+                    var touched: [Int?] = []
+                    for statement in try dialect.rowChangeStatements(later, table: details, literals: false) {
+                        touched.append(try await connection.execute(statement.sql, parameters: statement.parameters).first?.rowsAffected)
+                    }
+                    _ = try await connection.execute("COMMIT")
+                    #expect(touched.first == 1, "\(server)")
+                    let after = try await connection.execute("SELECT note FROM stamps ORDER BY ts").last
+                    #expect(after?.rows == [["first"], ["second"], ["changed"]], "\(server)")
+                } catch {
+                    await connection.close()
+                    throw error
+                }
+                await connection.close()
             }
         }
     }
@@ -289,7 +403,7 @@ struct LiveMySQLQueryTests {
                 let words = RelationalTableDetails(object: RelationalObject(ref: Self.object(database, "words"), kind: .table),
                                                    columns: [column("w", 1, "varchar(20)", .text), column("u", 2, "varchar(20)", .text), column("e", 3, "enum('a','b')", .enumeration)])
                 for (literals, values) in [(false, ["w": "Crème", "u": "p ", "e": "a"]), (true, ["w": "creme", "u": "p ", "e": "a"])] {
-                    let key = RelationalRowChanges.RowKey(values: values.mapValues { Optional($0) })
+                    let key = RelationalRowChanges.RowKey(values: Dictionary(uniqueKeysWithValues: values.map { (ScalarName($0.key), Optional($0.value)) }))
                     let statements = try dialect.rowChangeStatements(RelationalRowChanges(deletes: [key]), table: words, literals: literals)
                     #expect(try await Self.save(statements, session: session, database: database).first?.first?.rowsAffected == 1, "\(server): \(values)")
                 }
@@ -345,7 +459,7 @@ struct LiveMySQLQueryTests {
                             constraints: [RelationalConstraint(name: "PRIMARY", kind: .primaryKey, columns: ["id"])])
                         // Changed by key, each value written by a parameter and as the preview’s literal.
                         for (index, value) in values.reversed().enumerated() {
-                            let change = RelationalRowChanges(updates: [RelationalRowChanges.RowKey(values: ["id": String(index + 1)]): [column: value]])
+                            let change = RelationalRowChanges(updates: [RelationalRowChanges.RowKey(values: ["id": String(index + 1)]): [ScalarName(column): value]])
                             for statement in try dialect.rowChangeStatements(change, table: details, literals: index % 2 == 0) {
                                 _ = try await connection.execute(statement.sql, parameters: statement.parameters)
                             }
@@ -357,7 +471,7 @@ struct LiveMySQLQueryTests {
                         keyless.constraints = []
                         keyless.columns[0].isPrimaryKey = false
                         keyless.columns[0].identity = .none
-                        let key = RelationalRowChanges.RowKey(values: ["id": "1", column: values.last])
+                        let key = RelationalRowChanges.RowKey(values: ["id": "1", ScalarName(column): values.last])
                         for statement in try dialect.rowChangeStatements(RelationalRowChanges(deletes: [key]), table: keyless, literals: true) {
                             #expect(try await connection.execute(statement.sql).first?.rowsAffected == 1, "\(server) \(mode): \(statement.sql)")
                         }

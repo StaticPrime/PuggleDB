@@ -56,6 +56,64 @@ struct MySQLClientWireTests {
         #expect(throws: MySQLProtocolError.self) { _ = try assembler.next() }
     }
 
+    @Test("A long packet’s first piece is numbered from its last and its length, and what’s sent ends with its last packet’s number: catches a long reply, or one after a long write, taken for one numbered wrongly")
+    func sequenceIDs() throws {
+        #expect(MySQLPacket(sequenceID: 4, payload: [1, 2]).firstSequenceID == 4)
+        #expect(MySQLPacket(sequenceID: 1, payload: [UInt8](repeating: 0, count: MySQLPackets.maximumPayload)).firstSequenceID == 0)
+        let (pieces, next) = MySQLPackets.frame([UInt8](repeating: 0x62, count: MySQLPackets.maximumPayload + 5), sequenceID: 255)
+        var assembler = MySQLPacketAssembler()
+        assembler.append(pieces)
+        let packet = try #require(try assembler.next())
+        #expect(packet.sequenceID == 0)
+        #expect(packet.firstSequenceID == 255)
+        #expect(MySQLPacket.lastSequenceID(in: pieces) == 0)
+        #expect(next == 1)
+        #expect(MySQLPacket.lastSequenceID(in: MySQLPackets.frame([3], sequenceID: 0).bytes + MySQLPackets.frame([], sequenceID: 7).bytes) == 7)
+        #expect(MySQLPacket.lastSequenceID(in: []) == nil)
+    }
+
+    @Test("A greeting not numbered 0 is refused with a sentence before PuggleDB signs in: catches a server or proxy that lost count taken at its word")
+    func refusesMisnumberedGreeting() async throws {
+        let server = try await ScriptedMySQLServer.start { $0.greetingSequence = 5 }
+        defer { server.stop() }
+        let refused = await #expect(throws: DatabaseError.self) { _ = try await server.session() }
+        #expect(refused?.errorDescription?.contains("didn’t answer like a MySQL server (its greeting was numbered 5 where 0 was due)") == true,
+                "\(refused?.errorDescription ?? "")")
+        #expect(server.signIns.isEmpty)
+    }
+
+    @Test("A sign-in reply numbered past where it’s due ends the connection with a sentence: catches a server or proxy that lost count taken as signing PuggleDB in")
+    func refusesMisnumberedSignInReply() async throws {
+        let server = try await ScriptedMySQLServer.start { $0.signInOKShift = 3 }
+        defer { server.stop() }
+        let refused = await #expect(throws: DatabaseError.self) { _ = try await server.session() }
+        #expect(refused?.errorDescription?.contains("sent a sign-in reply PuggleDB couldn’t read (a reply was numbered ") == true, "\(refused?.errorDescription ?? "")")
+    }
+
+    @Test("A reply numbered past where it’s due ends the connection with a sentence, and an error numbered so is the server ending it, while the session goes on: catches rows from a server or proxy that lost count taken as the statement’s",
+          arguments: [false, true])
+    func refusesMisnumberedReply(isError: Bool) async throws {
+        let farewell = "The client was disconnected by the server because of inactivity. See wait_timeout and interactive_timeout for configuring this behavior."
+        let server = try await ScriptedMySQLServer.start { settings in
+            settings.respond = { request in
+                guard request.sql == "SELECT lost" else { return .text(["v"], [["1"]]) }
+                // An error a server sent before it read the statement is numbered 0; the reply was due as 1.
+                return isError ? .misnumbered(.error(4031, farewell), by: 255) : .misnumbered(.text(["v"], [["2"]]), by: 76)
+            }
+        }
+        defer { server.stop() }
+        let session = try await server.session()
+        let connection = try await session.openConnection(to: "")
+        let refused = await #expect(throws: DatabaseError.self) { _ = try await connection.query("SELECT lost") }
+        let sentence = isError ? "ended the connection: \(farewell)" : "sent data PuggleDB couldn’t read (a reply was numbered 77 where 1 was due), so the connection was closed."
+        #expect(refused?.errorDescription?.contains(sentence) == true, "\(refused?.errorDescription ?? "")")
+        #expect(refused?.isConnectionFailure == true)
+        await #expect(throws: DatabaseError.self) { _ = try await connection.query("SELECT 1") }
+        #expect(try await session.query("SELECT 1", in: "").rows == [["1"]])
+        await connection.close()
+        await session.disconnect()
+    }
+
     @Test("While signing in, a packet that says it’s larger than a megabyte is refused as soon as it says so, before its bytes come, and so is one put together from pieces: catches a hostile server filling the Mac’s memory before anyone signed in")
     func refusesLargeSignInPackets() throws {
         var signIn = MySQLPacketAssembler(limit: MySQLPackets.largestSignInPayload)
@@ -426,7 +484,7 @@ struct MySQLClientWireTests {
     func greetingLimits() {
         let connector = MySQLConnector(appVersion: "test")
         #expect(connector.greetingLimit(MySQLProfile(kind: .auroraMySQL, host: "x"), host: "x") == .seconds(90))
-        #expect(connector.greetingLimit(MySQLProfile(host: "db.abc123.us-east-1.rds.amazonaws.com"), host: "db.abc123.us-east-1.rds.amazonaws.com") == .seconds(90))
+        #expect(connector.greetingLimit(MySQLProfile(host: "db.abc123.us-east-1.rds.amazonaws.com"), host: "db.abc123.us-east-1.rds.amazonaws.com") == .seconds(30))
         #expect(connector.greetingLimit(MySQLProfile(host: "db.example.com"), host: "db.example.com") == .seconds(30))
         #expect(connector.greetingLimit(MySQLProfile(host: "db", connectTimeoutSeconds: 120), host: "db") == .seconds(120))
         #expect(MySQLConnector.connectTimeout(MySQLProfile(connectTimeoutSeconds: 0)) == nil)

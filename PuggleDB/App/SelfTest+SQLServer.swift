@@ -57,5 +57,12 @@ extension SelfTest {
         await checkSQLServerAdminData(app: app, controller: controller, connection: connection)
         await checkSQLServerConnect(app: app, controller: controller, connection: connection)
     }
+
+    /// A pasteboard of a SQL Server check’s own, standing in for the clipboard: another app (another self-test among
+    /// them) changing the clipboard meanwhile can’t fail the check, and the clipboard is left as it was. The check
+    /// releases it (`releaseGlobally()`) when it’s done.
+    static func sqlServerCheckPasteboard() -> NSPasteboard {
+        NSPasteboard(name: NSPasteboard.Name("PuggleDB SQL Server self-test clipboard \(UUID().uuidString)"))
+    }
 }
 #endif

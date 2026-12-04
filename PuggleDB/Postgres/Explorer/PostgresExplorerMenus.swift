@@ -290,7 +290,7 @@ extension PostgresExplorerController: NSMenuDelegate, NSMenuItemValidation {
         default: return nil
         }
         guard let id = item.connectionID, let connection = workspace.connection(id),
-              let details = workspace.schemaNode(of: relation, in: id)?.details[relation.name] else { return nil }
+              let details = workspace.schemaNode(of: relation, in: id)?.details[ScalarName(relation.name)] else { return nil }
         return (details, connection)
     }
 
@@ -327,7 +327,7 @@ extension PostgresExplorerController: NSMenuDelegate, NSMenuItemValidation {
         guard let request = sender.representedObject as? GenerateRequest, let item = selectedItem, let id = item.connectionID,
               let connection = workspace.connection(id), let session = connection.session else { return }
         let relation = request.relation.ref
-        if let details = workspace.schemaNode(of: relation, in: id)?.details[relation.name] {
+        if let details = workspace.schemaNode(of: relation, in: id)?.details[ScalarName(relation.name)] {
             openTemplate(request.kind, details.columns, details.rowIdentity, relation: relation, connection: connection)
             return
         }

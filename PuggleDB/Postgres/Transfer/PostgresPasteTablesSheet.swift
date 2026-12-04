@@ -77,10 +77,11 @@ enum PostgresPasteTablesSheet {
     /// Duplicate Table: a copy of a table beside it, under a new name, with its rows or without.
     static func duplicate(_ table: PGRelationRef, in connection: PostgresOpenConnection, over window: NSWindow?) {
         guard let session = connection.session, let app = connection.workspace?.app else { return }
-        let existing = Set((connection.database(table.database)?.schema(table.schema)?.relations ?? []).map(\.ref.name))
+        // By the names' scalars, as PostgreSQL tells `é` and `e` with U+0301 apart.
+        let existing = Set((connection.database(table.database)?.schema(table.schema)?.relations ?? []).map { ScalarName($0.ref.name) })
         var name = table.name + "_copy"
         var number = 2
-        while existing.contains(name) {
+        while existing.contains(ScalarName(name)) {
             name = "\(table.name)_copy_\(number)"
             number += 1
         }
@@ -101,8 +102,8 @@ enum PostgresPasteTablesSheet {
         alert.window.initialFirstResponder = field
         let finish: (NSApplication.ModalResponse) -> Void = { response in
             let newName = field.stringValue.trimmingCharacters(in: .whitespaces)
-            guard response == .alertFirstButtonReturn, !newName.isEmpty, newName != table.name else { return }
-            guard !existing.contains(newName) else {
+            guard response == .alertFirstButtonReturn, !newName.isEmpty, !ScalarName.same(newName, table.name) else { return }
+            guard !existing.contains(ScalarName(newName)) else {
                 tell("There’s already a table named “\(newName)”.", "Choose another name for the copy.", over: window)
                 return
             }
@@ -143,7 +144,14 @@ final class PostgresPasteTablesState {
     let targetSession: any PostgresSession
     let app: AppModel
     let closer: SheetCloser
-    var database: String
+    /// The database pasted into, by its name's scalars: choosing `é` after `e` with U+0301 is a change the sheet sees,
+    /// and lists that database's schemas and tables, though a `String`'s `==` takes the two for one.
+    var chosenDatabase: ScalarName
+    /// The database pasted into, as written.
+    var database: String {
+        get { chosenDatabase.text }
+        set { chosenDatabase = ScalarName(newValue) }
+    }
     var schema: String
     var rows: [Row]
     var existing: PGExistingTablePolicy = .append
@@ -151,7 +159,8 @@ final class PostgresPasteTablesState {
     var copiesRows = true
     var copiesForeignKeys = true
     private(set) var schemaNames: [String] = []
-    private(set) var targetTables: Set<String> = []
+    /// The target schema's tables, by their names' scalars.
+    private(set) var targetTables: Set<ScalarName> = []
     private(set) var problem: String?
 
     init(clipboard: PostgresTableClipboard, source: PostgresOpenConnection, sourceSession: any PostgresSession, target: PostgresOpenConnection,
@@ -166,11 +175,11 @@ final class PostgresPasteTablesState {
         let first = clipboard.tables.first
         let database = database ?? (source.id == target.id ? first?.database : nil) ?? targetSession.profile.initialDatabase
         let schema = schema ?? first?.schema ?? "public"
-        self.database = database
+        chosenDatabase = ScalarName(database)
         self.schema = schema
         // Pasted beside itself, a table is named as a copy.
         rows = clipboard.tables.map { table in
-            let ontoItself = source.id == target.id && table.database == database && table.schema == schema
+            let ontoItself = source.id == target.id && ScalarName.same(table.database, database) && ScalarName.same(table.schema, schema)
             return Row(source: table, name: ontoItself ? table.name + "_copy" : table.name)
         }
     }
@@ -193,19 +202,20 @@ final class PostgresPasteTablesState {
             let schemas = (try? await PostgresCatalog.schemas(in: database, session: session)) ?? []
             schemaNames = schemas.filter { !$0.isSystem }.map(\.name)
             let relations = (try? await PostgresCatalog.relations(in: schema, database: database, session: session)) ?? []
-            targetTables = Set(relations.map(\.ref.name))
+            targetTables = Set(relations.map { ScalarName($0.ref.name) })
         }
     }
 
     /// A row pasting onto itself: same connection, same database and schema, same name.
     func pastesOntoItself(_ row: Row) -> Bool {
-        source.id == target.id && row.source.database == database.trimmingCharacters(in: .whitespaces)
-            && row.source.schema == schema.trimmingCharacters(in: .whitespaces) && row.name.trimmingCharacters(in: .whitespaces) == row.source.name
+        source.id == target.id && ScalarName.same(row.source.database, database.trimmingCharacters(in: .whitespaces))
+            && ScalarName.same(row.source.schema, schema.trimmingCharacters(in: .whitespaces))
+            && ScalarName.same(row.name.trimmingCharacters(in: .whitespaces), row.source.name)
     }
 
     var renames: [PGRelationRef: String] {
         var renames: [PGRelationRef: String] = [:]
-        for row in rows where row.name.trimmingCharacters(in: .whitespaces) != row.source.name {
+        for row in rows where !ScalarName.same(row.name.trimmingCharacters(in: .whitespaces), row.source.name) {
             renames[row.source] = row.name.trimmingCharacters(in: .whitespaces)
         }
         return renames
@@ -230,7 +240,7 @@ final class PostgresPasteTablesState {
             problem = "Every table needs a name."
             return false
         }
-        if Set(names).count != names.count {
+        if names.uniqueByScalars().count != names.count {
             problem = "Two tables would get the same name."
             return false
         }
@@ -255,7 +265,7 @@ final class PostgresPasteTablesState {
         let sourceSession = sourceSession
         let targetSession = targetSession
         let target = target
-        let makesSchema = !schemaNames.isEmpty && !schemaNames.contains(copy.targetSchema)
+        let makesSchema = !schemaNames.isEmpty && !schemaNames.containsByScalars(copy.targetSchema)
         let place = "\(copy.targetDatabase).\(PostgresSQL.quoteIdentifier(copy.targetSchema))"
         let detail = source.id == target.id ? "into \(place)" : "into \(target.name) · \(place)"
         let title = rows.count == 1 ? "Copy \(rows[0].source.name)" : "Copy \(rows.count) tables"
@@ -295,13 +305,13 @@ private struct PostgresPasteTablesView: View {
                     HStack(spacing: 4) {
                         Text(state.target.name).foregroundStyle(Theme.textSecondary)
                         Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(Theme.textTertiary)
-                        Picker("Database", selection: $state.database) {
-                            ForEach(state.databaseNames, id: \.self) { name in Text(name).tag(name) }
-                            if !state.databaseNames.contains(state.database) { Text(state.database).tag(state.database) }
+                        Picker("Database", selection: $state.chosenDatabase) {
+                            ForEach(state.databaseNames.map(ScalarName.init), id: \.self) { name in Text(name.text).tag(name) }
+                            if !state.databaseNames.containsByScalars(state.database) { Text(state.database).tag(state.chosenDatabase) }
                         }
                         .labelsHidden()
                         .fixedSize()
-                        .onChange(of: state.database) { _, _ in state.loadTarget() }
+                        .onChange(of: state.chosenDatabase) { _, _ in state.loadTarget() }
                     }
                 }
                 FieldRow("Schema", width: 64) {
@@ -309,7 +319,7 @@ private struct PostgresPasteTablesView: View {
                         .frame(width: 240)
                         .onChange(of: state.schema) { _, _ in state.loadTarget() }
                 }
-                if !state.schemaNames.isEmpty, !state.schemaNames.contains(state.schema.trimmingCharacters(in: .whitespaces)),
+                if !state.schemaNames.isEmpty, !state.schemaNames.containsByScalars(state.schema.trimmingCharacters(in: .whitespaces)),
                    !state.schema.trimmingCharacters(in: .whitespaces).isEmpty {
                     Text("A new schema is made for them.").font(.db(11)).foregroundStyle(Theme.textTertiary).padding(.leading, 72)
                 }
@@ -327,7 +337,7 @@ private struct PostgresPasteTablesView: View {
                             TextField("Name", text: $row.name).textFieldStyle(.plain).font(.db(12, .medium))
                             if state.pastesOntoItself(row) {
                                 Label("Itself", systemImage: "exclamationmark.triangle.fill").font(.db(10.5)).foregroundStyle(Theme.danger)
-                            } else if state.targetTables.contains(row.name.trimmingCharacters(in: .whitespaces)) {
+                            } else if state.targetTables.contains(ScalarName(row.name.trimmingCharacters(in: .whitespaces))) {
                                 Text("exists").font(.db(10.5)).foregroundStyle(Theme.warning)
                             } else {
                                 Text("new").font(.db(10.5)).foregroundStyle(Theme.textTertiary)

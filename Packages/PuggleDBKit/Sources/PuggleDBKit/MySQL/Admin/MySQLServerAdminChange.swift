@@ -136,34 +136,35 @@ extension MySQLServerAdminChange {
         if let refusal { throw DatabaseError.configuration(message: refusal) }
         if session.isReadOnly { throw DatabaseError.readOnly }
         guard !statements.isEmpty else { return [] }
-        let statements = statements
-        let privilegeAdvice = privilegeAdvice
-        let errorAdvice = errorAdvice
-        return try await session.withConnection(to: database ?? "") { connection in
-            var messages: [RelationalMessage] = []
-            for (index, statement) in statements.enumerated() {
-                func failure(_ message: RelationalMessage) -> MySQLServerAdminChangeError {
-                    var advice: String?
-                    if let number = message.number {
-                        advice = MySQLServerAdmin.privilegeErrors.contains(number) ? privilegeAdvice ?? errorAdvice[number] : errorAdvice[number]
-                    }
-                    return MySQLServerAdminChangeError(serverMessage: message, failedStatement: index, statementCount: statements.count, advice: advice)
+        return try await session.withConnection(to: database ?? "") { connection in try await apply(on: connection) }
+    }
+
+    /// Runs the statements in order on `connection`, as `apply(session:)` does on the pooled connection it takes: for a
+    /// change that has to run on one server of several a name leads to (a kill, on the server that listed the connection).
+    func apply(on connection: any RelationalConnection) async throws -> [RelationalMessage] {
+        var messages: [RelationalMessage] = []
+        for (index, statement) in statements.enumerated() {
+            func failure(_ message: RelationalMessage) -> MySQLServerAdminChangeError {
+                var advice: String?
+                if let number = message.number {
+                    advice = MySQLServerAdmin.privilegeErrors.contains(number) ? privilegeAdvice ?? errorAdvice[number] : errorAdvice[number]
                 }
-                do {
-                    for try await event in connection.run(statement, parameters: [], options: RelationalExecuteOptions(timeout: MySQLServerAdminChange.timeout)) {
-                        guard case .message(let message) = event else { continue }
-                        if message.isError { throw failure(message) }
-                        messages.append(message)
-                    }
-                } catch let error as any RelationalServerError {
-                    // A client that throws a statement’s error rather than sending it as a message.
-                    throw failure(error.serverMessage)
-                }
-                // Stopped between its events, a run ends without an error, and the next one wouldn’t be sent.
-                try Task.checkCancellation()
+                return MySQLServerAdminChangeError(serverMessage: message, failedStatement: index, statementCount: statements.count, advice: advice)
             }
-            return messages
+            do {
+                for try await event in connection.run(statement, parameters: [], options: RelationalExecuteOptions(timeout: MySQLServerAdminChange.timeout)) {
+                    guard case .message(let message) = event else { continue }
+                    if message.isError { throw failure(message) }
+                    messages.append(message)
+                }
+            } catch let error as any RelationalServerError {
+                // A client that throws a statement’s error rather than sending it as a message.
+                throw failure(error.serverMessage)
+            }
+            // Stopped between its events, a run ends without an error, and the next one wouldn’t be sent.
+            try Task.checkCancellation()
         }
+        return messages
     }
 
     /// How long one statement may run: long enough for OPTIMIZE TABLE on a large table.

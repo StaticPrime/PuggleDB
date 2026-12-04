@@ -6,16 +6,18 @@ import Foundation
 /// nothing (switched off, incomplete, empty groups) stay where they were among their neighbors. A section that’s switched
 /// off isn’t in the text, so it stays as it is.
 enum MySQLBuilderReading {
-    /// The builder for the filter bar’s WHERE and ORDER BY text, keeping `builder`’s rows where they still say the same.
-    static func reading(_ builder: RelationalQueryBuilder, whereClause: String, orderBy: String, mode: MySQLBuilderTokens.Mode) -> RelationalQueryBuilder {
+    /// The builder for the filter bar’s WHERE and ORDER BY text, keeping `builder`’s rows where they still say the same;
+    /// `types` are the columns’ types by name.
+    static func reading(_ builder: RelationalQueryBuilder, whereClause: String, orderBy: String, mode: MySQLBuilderTokens.Mode,
+                        types: RelationalColumnTypes = [:]) -> RelationalQueryBuilder {
         var read = builder
         if builder.isWhereEnabled {
-            var fresh = MySQLConditionReader.root(from: whereClause, mode: mode)
+            var fresh = MySQLConditionReader.root(from: whereClause, mode: mode, types: types)
             // A NOT (…) written for a none root reads back as a group of its own.
             if builder.root.match == .none, fresh.items.count == 1, case .group(let only) = fresh.items[0], only.match == .none {
                 fresh = RelationalConditionGroup(match: .none, items: only.items)
             }
-            read.root = adopting(fresh, from: builder.root, mode: mode)
+            read.root = adopting(fresh, from: builder.root, mode: mode, types: types)
             read.root.isEnabled = builder.root.isEnabled
         }
         if builder.isSortEnabled {
@@ -43,9 +45,10 @@ enum MySQLBuilderReading {
         }
     }
 
-    /// A group read from text, with `old`’s rows kept where they say the same thing.
-    static func adopting(_ fresh: RelationalConditionGroup, from old: RelationalConditionGroup, mode: MySQLBuilderTokens.Mode) -> RelationalConditionGroup {
-        let writer = MySQLConditionWriter.canonical(mode: mode)
+    /// A group read from text, with `old`’s rows kept where they say the same thing by the columns’ `types`.
+    static func adopting(_ fresh: RelationalConditionGroup, from old: RelationalConditionGroup, mode: MySQLBuilderTokens.Mode,
+                         types: RelationalColumnTypes = [:]) -> RelationalConditionGroup {
+        let writer = MySQLConditionWriter.canonical(mode: mode, types: types)
         func text(_ item: RelationalConditionItem) -> String? {
             writer.write(item).map { MySQLConditionWriter.normalized($0, mode: mode) }
         }
@@ -74,7 +77,7 @@ enum MySQLBuilderReading {
                     result.items[gapFresh] = .condition(condition)
                     freshForOld[gapOld] = gapFresh
                 case (.group(let group), .group(let replaced)):
-                    result.items[gapFresh] = .group(adopting(group, from: replaced, mode: mode))
+                    result.items[gapFresh] = .group(adopting(group, from: replaced, mode: mode, types: types))
                     freshForOld[gapOld] = gapFresh
                 default:
                     break

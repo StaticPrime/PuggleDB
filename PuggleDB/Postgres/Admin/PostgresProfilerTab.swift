@@ -106,7 +106,7 @@ final class PostgresProfilerModel: PostgresAdminModel {
     /// `preferred` when the extension can be read there, else the first of the server's other databases where it can.
     static func databaseWithStatistics(preferring preferred: String, session: any PostgresSession) async throws -> String? {
         if try await PGMonitoring.hasStatementStatistics(in: preferred, session: session) { return preferred }
-        let others = (try? await session.databases())?.filter { $0.allowsConnections && $0.name != preferred } ?? []
+        let others = (try? await session.databases())?.filter { $0.allowsConnections && !ScalarName.same($0.name, preferred) } ?? []
         for database in others where (try? await PGMonitoring.hasStatementStatistics(in: database.name, session: session)) == true {
             return database.name
         }

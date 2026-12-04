@@ -40,15 +40,17 @@ extension SQLServerExplorerTree {
     /// The server’s top folders: Databases and Security everywhere; Server Objects, Always On (not on Managed
     /// Instance), Management and SQL Server Agent (where there is one) everywhere but Azure SQL Database.
     func serverRoots(_ context: SQLServerExplorerContext) async throws -> [RelationalExplorerNode] {
-        var roots = [SQLServerExplorerNodes.folder(.databases, under: nil), SQLServerExplorerNodes.folder(.serverSecurity, under: nil)]
+        let values = context.rootValues
+        var roots = [SQLServerExplorerNodes.folder(.databases, under: nil, values: values), SQLServerExplorerNodes.folder(.serverSecurity, under: nil, values: values)]
         guard !context.isAzureSQLDatabase else { return roots }
-        roots.append(SQLServerExplorerNodes.folder(.serverObjects, under: nil))
+        roots.append(SQLServerExplorerNodes.folder(.serverObjects, under: nil, values: values))
         if !context.isManagedInstance {
             let enabled = context.features.isHadrEnabled
             roots.append(SQLServerExplorerNodes.folder(.alwaysOn, under: nil, detail: enabled ? nil : "Not enabled",
-                                                       badges: enabled ? [] : [RelationalExplorerBadge("Not enabled")], isExpandable: enabled, isDimmed: !enabled))
+                                                       badges: enabled ? [] : [RelationalExplorerBadge("Not enabled")], isExpandable: enabled, isDimmed: !enabled,
+                                                       values: values))
         }
-        roots.append(SQLServerExplorerNodes.folder(.management, under: nil))
+        roots.append(SQLServerExplorerNodes.folder(.management, under: nil, values: values))
         if context.hasAgent { roots.append(try await agentRoot(context)) }
         return roots
     }
@@ -69,7 +71,7 @@ extension SQLServerExplorerTree {
                 badges.append(RelationalExplorerBadge(status.capitalized, style: .warning))
             }
         }
-        return SQLServerExplorerNodes.folder(.agent, under: nil, badges: badges)
+        return SQLServerExplorerNodes.folder(.agent, under: nil, badges: badges, values: context.rootValues)
     }
 
     // MARK: Databases
@@ -130,14 +132,16 @@ extension SQLServerExplorerTree {
             let name = only ?? context.session.defaultDatabase
             return place == .user ? [databaseNode(name, row: nil, under: node, replica: nil, mirroring: nil, context)] : []
         }
-        var replicas: [String: SQLServerCatalogRow] = [:]
-        for row in sets[1] { if let name = row.optional("name") { replicas[name] = row } }
-        var mirrors: [String: SQLServerCatalogRow] = [:]
-        for row in sets[2] { if let name = row.optional("name") { mirrors[name] = row } }
+        // By the names’ scalars: the server wrote both lists’ names, and under a binary collation two databases whose
+        // names differ only in how an accent is written are two.
+        var replicas: [ScalarName: SQLServerCatalogRow] = [:]
+        for row in sets[1] { if let name = row.optional("name") { replicas[ScalarName(name)] = row } }
+        var mirrors: [ScalarName: SQLServerCatalogRow] = [:]
+        for row in sets[2] { if let name = row.optional("name") { mirrors[ScalarName(name)] = row } }
         let rows = sets[0]
         func make(_ row: SQLServerCatalogRow, under parent: RelationalExplorerNode) -> RelationalExplorerNode? {
             guard let name = row.optional("name") else { return nil }
-            return databaseNode(name, row: row, under: parent, replica: replicas[name], mirroring: mirrors[name], context)
+            return databaseNode(name, row: row, under: parent, replica: replicas[ScalarName(name)], mirroring: mirrors[ScalarName(name)], context)
         }
         if only != nil { return place == .user ? rows.compactMap { make($0, under: node) } : [] }
         let isSnapshot: (SQLServerCatalogRow) -> Bool = { $0.optional("source_database_id") != nil }
@@ -212,6 +216,8 @@ extension SQLServerExplorerTree {
                                   ("create_date", "create_date"), ("user_access", "user_access_desc")] {
                 if let value = row.optional(column) { values[key] = value }
             }
+            // The database’s collation compares the names in it; its own name, the server’s.
+            if let collation = row.optional("collation_name") { values[SQLServerExplorerNodes.nameCollation] = collation }
         }
         return SQLServerExplorerNodes.item(.database, [name], under: parent, title: name, badges: badges, isExpandable: canOpen, isDimmed: isDimmed,
                                            database: name, target: .other(kind: SQLServerExplorerKind.database.rawValue, database: name, schema: nil, name: name,

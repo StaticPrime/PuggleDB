@@ -115,6 +115,27 @@ struct SQLServerRestoreTests {
         }
     }
 
+    @Test("Under a binary collation a database whose name differs only in how an accent is written is another database: restoring over it needs WITH REPLACE, and the files are renamed after it; under the usual collations it, and a name in other capitals, is the backup’s own, as before: catches a restore over the other database refused by the server, onto files the original still uses")
+    func binaryCollationTwins() {
+        let twins = ["caf\u{E9}", "cafe\u{301}"]
+        var binary = AdminDataTest.sql2022
+        binary.collation = "Latin1_General_100_BIN2"
+        let sets = [AdminDataTest.set(.full, "full", first: 100, last: 200, finished: "2026-11-28T02:00:00", database: twins[0])]
+        let plan = SQLServerRestorePlanner.plan(sets, server: binary, to: .latest, timeZone: AdminDataTest.newYork, locale: AdminDataTest.posix)
+        func problems(_ target: String, on server: SQLServerServerInfo) -> [String] {
+            SQLServerRestore.problems(plan, options: SQLServerRestoreOptions(targetDatabase: target), server: server, targetExists: true)
+        }
+        #expect(problems(twins[1], on: binary).first?.contains("already on the server") == true && problems(twins[0], on: binary).isEmpty)
+        #expect(problems(twins[1], on: AdminDataTest.sql2022).isEmpty && problems("CAF\u{C9}", on: AdminDataTest.sql2022).isEmpty)
+
+        let files = [SQLServerBackupFile(logicalName: "cafe", physicalName: "/var/opt/mssql/data/" + twins[0] + ".mdf")]
+        let folders = SQLServerServerFolders(style: .posix, data: "/var/opt/mssql/data", log: "/var/opt/mssql/data", backup: "/b")
+        let moves = SQLServerRestore.fileMoves(for: files, sourceDatabase: twins[0], targetDatabase: twins[1], folders: folders, server: binary)
+        #expect(moves.count == 1 && ScalarName.same(moves.first?.path ?? "", "/var/opt/mssql/data/" + twins[1] + ".mdf"), "\(moves)")
+        #expect(SQLServerRestore.fileMoves(for: files, sourceDatabase: twins[0], targetDatabase: twins[0], folders: folders, server: binary).isEmpty)
+        #expect(SQLServerRestore.fileMoves(for: files, sourceDatabase: twins[0], targetDatabase: twins[1], folders: folders, server: AdminDataTest.sql2022).isEmpty)
+    }
+
     // MARK: Moving files
 
     @Test("A Windows backup restored on Linux moves every file to the default folders, keeping its name: catches C:\\ paths sent to a Linux server")

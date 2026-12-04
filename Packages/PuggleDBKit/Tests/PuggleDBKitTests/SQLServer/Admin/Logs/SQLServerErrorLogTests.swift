@@ -12,6 +12,27 @@ struct SQLServerErrorLogTests {
         ServerAdminTest.rows(["LogDate", "ProcessInfo", "Text"], rows)
     }
 
+    /// The time `minutes` before 2026-11-29 23:59 as the log writes it.
+    private static func logTime(minutes: Int) -> String {
+        let time = 23 * 60 + 59 - minutes
+        return String(format: "2026-11-29 %02d:%02d:00.000", time / 60, time % 60)
+    }
+
+    /// A server, its time UTC, whose log search finds `lines` (newest first): each page holds the lines at or before its
+    /// end (the time the last page ended), as `xp_readerrorlog` reads them.
+    private static func pagedLog(_ lines: [(time: String, text: String)], server: SQLServerServerInfo = ServerAdminTest.sql2022) -> ServerAdminSession {
+        ServerAdminSession(server: server) { sql, _ in
+            let end = sql.components(separatedBy: "@end datetime = DATEADD(second, @offset, CONVERT(datetime2, '").dropFirst().first.map { String($0.prefix(23)) }
+            let shown = lines.filter { line in end.map { line.time.replacingOccurrences(of: " ", with: "T") <= $0 } ?? true }
+            return ServerAdminTest.rows(["utc_offset_seconds"], [["0"]]) + Self.log(shown.map { [$0.time, "spid60", $0.text] })
+        }
+    }
+
+    /// DBCC CHECKDB’s line for what its parentheses hold (“shop”, “shop, noindex”), finding `errors`.
+    private static func checkLine(_ inside: String, errors: Int = 0) -> String {
+        "DBCC CHECKDB (\(inside)) WITH no_infomsgs executed by sa found \(errors) errors and repaired 0 errors. Elapsed time: 0 hours 0 minutes 3 seconds."
+    }
+
     @Test("A page reads newest first in the server’s time made UTC, with the search and range sent to SQL Server, and stops when it’s full: catches a 50 MB log read whole for 500 lines")
     func firstPage() async throws {
         let session = ServerAdminSession(replies: [("sys.xp_readerrorlog", Self.offset + Self.log([
@@ -141,6 +162,65 @@ struct SQLServerErrorLogTests {
             ["2026-11-29 02:00:00.000", "spid60", "DBCC CHECKDB (shop) WITH no_infomsgs executed by sa found 0 errors and repaired 0 errors. Elapsed time: 0 hours 0 minutes 3 seconds."],
         ]))])
         let entries = try await SQLServerErrorLog.integrityCheckEntries(for: "shop", session: session)
-        #expect(entries.count == 1 && session.sentSQL[0].contains("N'DBCC CHECKDB', N'(shop)'"))
+        #expect(entries.count == 1 && session.sentSQL[0].contains("N'DBCC CHECKDB', N'(shop', @start"))
+    }
+
+    @Test("The search finds the name after “(” whatever follows, so a check run with an option in the parentheses is found by the name before the comma, and other databases whose names start with this one are left out by the filter: catches a DBCC CHECKDB (shop, noindex) missed, or shop2’s or “shop, b”’s checks shown for shop")
+    func integrityCheckEntriesWithOptions() async throws {
+        let inside = ["shop, noindex", "shop2", "shop, REPAIR_REBUILD", "shopping, noindex", "shop, b", "shop"]
+        let lines = inside.enumerated().map { (time: Self.logTime(minutes: $0.offset * 60), text: Self.checkLine($0.element)) }
+        let shop = Self.pagedLog(lines)
+        let found = try await SQLServerErrorLog.integrityCheckEntries(for: "SHOP", session: shop)
+        #expect(found.map(\.message) == [lines[0].text, lines[2].text, lines[5].text])
+        #expect(shop.sentSQL.first?.contains("N'DBCC CHECKDB', N'(SHOP', @start") == true)
+        let named = try await SQLServerErrorLog.integrityCheckEntries(for: "shop, b", session: Self.pagedLog(lines))
+        #expect(named.map(\.message) == [lines[4].text])
+    }
+
+    @Test("Pages are read on past other databases’ checks until this database has its limit of its own, the log ends, or the most pages have been read: catches a database showing none of its checks once another whose name differs only in how an accent is written has been checked more often since")
+    func integrityCheckEntriesPaging() async throws {
+        let twins = ["caf\u{E9}", "cafe\u{301}"]
+        var binary = ServerAdminTest.sql2022
+        binary.collation = "Latin1_General_100_BIN2"
+        // The other one’s 60 failing checks are newer than this one’s 3, so the first page of 50 holds none of them.
+        let lines = (0..<63).map { (time: Self.logTime(minutes: $0 * 20), text: $0 < 60 ? Self.checkLine(twins[0], errors: 3) : Self.checkLine(twins[1])) }
+        let session = Self.pagedLog(lines, server: binary)
+        let own = try await SQLServerErrorLog.integrityCheckEntries(for: twins[1], session: session)
+        // By bytes: `==` would take the two names for one.
+        #expect(own.count == 3 && own.allSatisfy { Array($0.message.utf8) == Array(Self.checkLine(twins[1]).utf8) } && session.calls.count == 2)
+        #expect(own.map(\.date) == own.map(\.date).sorted(by: >) && Set(own.map(\.id)).count == 3)
+
+        // Reading stops at the limit, and after the most pages, one line a page here.
+        let ownFirst = (0..<63).map { (time: Self.logTime(minutes: $0 * 20), text: $0 < 3 ? Self.checkLine(twins[1]) : Self.checkLine(twins[0], errors: 3)) }
+        let first = Self.pagedLog(ownFirst, server: binary)
+        #expect(try await SQLServerErrorLog.integrityCheckEntries(for: twins[1], limit: 2, session: first).count == 2 && first.calls.count == 1)
+        let bounded = Self.pagedLog(lines, server: binary)
+        #expect(try await SQLServerErrorLog.integrityCheckEntries(for: twins[1], limit: 1, session: bounded).isEmpty
+                && bounded.calls.count == SQLServerErrorLog.integrityCheckPages)
+    }
+
+    @Test("Of the lines the server’s search finds, only those about the database asked for are kept, as the server compares names: catches the checks of another database whose name differs only in how an accent is written, which a binary collation keeps apart, or holds the name in parentheses, taken for this one’s")
+    func integrityCheckEntriesOfThisDatabaseOnly() async throws {
+        func line(_ database: String) -> String {
+            "DBCC CHECKDB (\(database)) WITH no_infomsgs executed by sa found 0 errors and repaired 0 errors. Elapsed time: 0 hours 0 minutes 3 seconds."
+        }
+        let twins = ["caf\u{E9}", "cafe\u{301}"]
+        let twinsLog = Self.offset + Self.log([["2026-11-29 03:00:00.000", "spid61", line(twins[1])], ["2026-11-29 02:00:00.000", "spid60", line(twins[0])]])
+        var binary = ServerAdminTest.sql2022
+        binary.collation = "Latin1_General_100_BIN2"
+        for twin in twins {
+            let session = ServerAdminSession(server: binary, replies: [("sys.xp_readerrorlog", twinsLog)])
+            let entries = try await SQLServerErrorLog.integrityCheckEntries(for: twin, session: session)
+            // By bytes: `==` would take the two lines for one.
+            #expect(entries.map { Array($0.message.utf8) } == [Array(line(twin).utf8)], "\(twin.unicodeScalars.count) scalars")
+        }
+        // Under the usual collations capitals and small letters, and the two ways of writing an accent, name one database.
+        let usual = ServerAdminSession(replies: [("sys.xp_readerrorlog", twinsLog)])
+        #expect(try await SQLServerErrorLog.integrityCheckEntries(for: "CAF\u{C9}", session: usual).count == 2)
+        let nested = Self.offset + Self.log([["2026-11-29 03:00:00.000", "spid61", line("old(shop)")], ["2026-11-29 02:00:00.000", "spid60", line("shop")],
+                                             ["2026-11-29 01:00:00.000", "spid59", line("a)b")]])
+        let shop = try await SQLServerErrorLog.integrityCheckEntries(for: "SHOP", session: ServerAdminSession(replies: [("sys.xp_readerrorlog", nested)]))
+        let parenthesis = try await SQLServerErrorLog.integrityCheckEntries(for: "a)b", session: ServerAdminSession(replies: [("sys.xp_readerrorlog", nested)]))
+        #expect(shop.map(\.message) == [line("shop")] && parenthesis.map(\.message) == [line("a)b")])
     }
 }

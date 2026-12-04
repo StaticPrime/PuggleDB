@@ -33,9 +33,40 @@ enum MySQLDDLStatements {
         naming(names, statements: statements)
     }
 
-    /// The statements, unless MySQL can’t keep one of the new names in them: then a refusal.
-    static func naming(_ names: [String], statements: () -> [String]) -> [String] {
-        names.lazy.compactMap(MySQLQuoting.nameProblem).first.map { [refusal($0)] } ?? statements()
+    /// The statements, unless MySQL can’t keep one of the new names or comments in them: then a refusal.
+    static func naming(_ names: [String], comments: [String?] = [], statements: () -> [String]) -> [String] {
+        let problem = names.lazy.compactMap(MySQLQuoting.nameProblem).first ?? comments.lazy.compactMap { $0.flatMap(MySQLQuoting.commentProblem) }.first
+        return problem.map { [refusal($0)] } ?? statements()
+    }
+
+    // MARK: Lost characters
+
+    /// Why a column can’t be written as the draft has it, in a sentence: its default or expression holds characters MySQL
+    /// didn’t give back (`MySQLCatalogText.lostCharacter`), or it keeps ENUM or SET labels with “?”, which MySQL also writes
+    /// for an emoji in a label, in a character set that holds emoji: the labels of `original` when changing it, or the
+    /// draft’s own when it copies a column read from the server (`isCopy`: Duplicate Table). Nil when it can be.
+    static func lostTextProblem(_ draft: RelationalColumnDraft, original: RelationalColumnInfo? = nil, isCopy: Bool = false) -> String? {
+        let then = isCopy ? "copy the table with CREATE TABLE … LIKE." : "type it again to change the column."
+        if Text.hasLostCharacters(draft.computedExpression) {
+            return "MySQL doesn’t give back the emoji in “\(draft.name)”’s expression (shown as \u{FFFD}): " + then
+        }
+        if Text.hasLostCharacters(draft.defaultExpression) {
+            return "MySQL doesn’t give back the emoji in “\(draft.name)”’s default (shown as \u{FFFD}): " + then
+        }
+        let read: (labels: String, collation: String?)? = original.map { ($0.type.name, $0.collation) } ?? (isCopy ? (draft.type, draft.collation) : nil)
+        guard let read, ["enum", "set"].contains(MySQLCatalogTypeNames.baseType(draft.type)) else { return nil }
+        let doubtful = doubtfulLabels(of: read.labels, collation: read.collation)
+        guard MySQLCatalogTypeNames.labels(in: draft.type).contains(where: { label in doubtful.contains { MySQLQuoting.isSameText($0, label) } }) else { return nil }
+        return "MySQL shows emoji in “\(draft.name)”’s labels as “?”: " + (isCopy ? then : "type them again, or change the column in a console.")
+    }
+
+    /// An ENUM or SET type’s labels with “?”, which MySQL also writes for an emoji in a label, when its character set (from
+    /// `collation`, utf8mb4 without one) holds emoji; none for another type or character set.
+    static func doubtfulLabels(of type: String, collation: String?) -> [String] {
+        guard ["enum", "set"].contains(MySQLCatalogTypeNames.baseType(type)),
+              ["utf8mb4", "utf16", "utf16le", "utf32", "gb18030"].contains(MySQLCatalogTypeNames.characterSet(ofCollation: collation ?? "utf8mb4"))
+        else { return [] }
+        return MySQLCatalogTypeNames.labels(in: type).filter { $0.unicodeScalars.contains("?") }
     }
 
     // MARK: Columns
@@ -220,12 +251,15 @@ enum MySQLDDLStatements {
 
     /// Why MySQL can’t make an index as drafted, in a sentence; nil when it can.
     static func indexProblem(_ index: RelationalIndexDraft) -> String? {
-        if let problem = MySQLQuoting.nameProblem(index.name) { return problem }
+        if let problem = MySQLQuoting.nameProblem(index.name) ?? index.comment.flatMap(MySQLQuoting.commentProblem) { return problem }
         if let predicate = index.predicate, !predicate.trimmingCharacters(in: .whitespaces).isEmpty {
             return "MySQL indexes can’t have a WHERE condition, so the index “\(index.name)” wasn’t made."
         }
         if !index.includedColumns.isEmpty { return "MySQL indexes can’t include columns that aren’t keys, so the index “\(index.name)” wasn’t made." }
         if index.keys.isEmpty { return "Choose at least one column for the index “\(index.name)”." }
+        if index.keys.contains(where: { Text.hasLostCharacters($0.column) }) {
+            return "MySQL doesn’t give back the emoji in the index “\(index.name)” (shown as \u{FFFD}): type its expression again."
+        }
         return nil
     }
 
@@ -269,6 +303,9 @@ enum MySQLDDLStatements {
         }
         if constraint.isDeferrable { return "MySQL checks constraints at once; they can’t be deferred." }
         if constraint.kind != .check, constraint.kind != .default, constraint.columns.isEmpty { return "Choose the constraint’s columns." }
+        if Text.hasLostCharacters(constraint.expression) {
+            return "MySQL doesn’t give back the emoji in “\(constraint.name)” (shown as \u{FFFD}): type its condition again."
+        }
         return nil
     }
 
@@ -426,6 +463,7 @@ enum MySQLDDLStatements {
     /// `plan([.setComment(column:text:)], for:)`, which knows the rest of it; views, indexes and databases have no
     /// comments that can be changed this way.
     static func setComment(_ text: String, on target: RelationalDefinitionTarget, server: MySQLServerInfo?) -> [String] {
+        if let problem = MySQLQuoting.commentProblem(text) { return [refusal(problem)] }
         let literal = Text.scriptLiteral(text, noBackslashEscapes: Text.noBackslashEscapes(server))
         switch target {
         case .object(let ref, let kind) where kind == .table || kind == .partitionedTable:

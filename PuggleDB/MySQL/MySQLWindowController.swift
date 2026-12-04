@@ -56,6 +56,8 @@ final class MySQLWindowController: RelationalWindowController {
 
     override class var ownNewObjectKinds: Set<String> { mySQLOwnNewObjectKinds }
 
+    override func offersNewObject(_ kind: String) -> Bool { offersMySQLObject(kind) }
+
     override func makeOwnObject(_ kind: String, in database: String, table: RelationalObjectRef?, on connection: RelationalOpenConnection) {
         makeMySQLObject(kind, in: database, table: table, on: connection)
     }

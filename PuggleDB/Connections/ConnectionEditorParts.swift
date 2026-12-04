@@ -167,7 +167,7 @@ struct TagsEditor: View {
                 }
             }
         } label: {
-            Image(systemName: "tag")
+            Image(systemName: "tag", describedAs: "Suggested tags")
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -195,6 +195,18 @@ struct TagsEditor: View {
 
     private func remove(_ tag: ConnectionTag) {
         tags.removeAll { $0 == tag }
+    }
+}
+
+extension Image {
+    /// An SF Symbol that VoiceOver calls `name`, for an icon menu's label. SwiftUI labels an icon menu with what its icon
+    /// shows ("tag") and gives the name `.accessibilityLabel` gives it to its title; with this icon both are the name.
+    init(systemName: String, describedAs name: String) {
+        if let image = NSImage(systemSymbolName: systemName, accessibilityDescription: name) {
+            self.init(nsImage: image)
+        } else {
+            self.init(systemName: systemName)
+        }
     }
 }
 
@@ -370,6 +382,7 @@ struct ConnectionEditorSecretsProblem: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: "key.slash").foregroundStyle(Theme.warning)
+                .accessibilityHidden(true)
             Text(text).font(.db(12)).foregroundStyle(Theme.textPrimary).fixedSize(horizontal: false, vertical: true)
             Spacer()
             Button("Try Again", action: tryAgain)
@@ -437,6 +450,128 @@ struct ColorSwatches: View {
             }
         }
         .help("The connection’s color, shown beside it in the tree and on its tabs: red for production, say")
+    }
+}
+
+// MARK: - Fitting the window
+
+extension EnvironmentValues {
+    /// The tallest a sheet over a database window may be: the window's content under its toolbar, less a margin
+    /// (`ConnectionManagerState.heightLimit`); nil where nothing limits it. The Connection Manager's pages and the sheets
+    /// that open over them keep to it, their scrolling parts shorter, so their buttons stay in the window.
+    nonisolated var sheetHeightLimit: CGFloat? {
+        get { self[SheetHeightLimitKey.self] }
+        set { self[SheetHeightLimitKey.self] = newValue }
+    }
+}
+
+private nonisolated struct SheetHeightLimitKey: EnvironmentKey {
+    static let defaultValue: CGFloat? = nil
+}
+
+/// The height of a sheet's scrolling part. With room, it's the part's own height, kept between `minimum` and `maximum`
+/// (taller, up to `maximum`, when `grows` and the sheet is made taller). On a window too short for the whole sheet, it's
+/// what's left above what's under it, down to 80 points, and scrolls: the sheet's buttons and its bottom margin stay in
+/// the window.
+struct SheetScrollHeight: Layout {
+    var minimum: CGFloat = 0
+    var maximum: CGFloat = .infinity
+    var grows = false
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let part = subviews.first else { return .zero }
+        let own = part.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        let asked = min(max(own.height, minimum), maximum)
+        let height = proposal.height.map { min(max($0, 80), grows ? maximum : asked) } ?? asked
+        return CGSize(width: proposal.width ?? own.width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+extension View {
+    /// A connection editor's tabs, which scroll: as tall as the tab, from 330 to 460 points (so no editor's sheet is
+    /// taller than 704), and less on a window too short for that.
+    func editorTabsHeight() -> some View {
+        SheetScrollHeight(minimum: 330, maximum: 460, grows: true) { self }
+    }
+
+    /// A part of a sheet that scrolls only on a window too short for the whole sheet. The scrolling reaches 4 points past
+    /// the part, into the space around it, so a focus ring at the part's edge isn't cut off.
+    func scrollsWhenShort() -> some View {
+        SheetScrollHeight { ScrollView { self.frame(maxWidth: .infinity, alignment: .leading).padding(4) }.padding(-4) }
+    }
+
+    /// A sheet that opens over the Connection Manager, or one AppKit shows with the limit given it, no taller than its
+    /// window allows (`sheetHeightLimit`).
+    func fitsSheetHeightLimit() -> some View {
+        modifier(SheetHeightLimitFrame())
+    }
+}
+
+private struct SheetHeightLimitFrame: ViewModifier {
+    @Environment(\.sheetHeightLimit) private var limit
+
+    func body(content: Content) -> some View {
+        content.frame(maxHeight: limit, alignment: .top)
+    }
+}
+
+extension NSWindow {
+    /// The `sheetHeightLimit` of a titled sheet AppKit shows over this window, or over the sheets on it, which doesn't
+    /// take it from the Connection Manager: the content, under its toolbar, of the window they all hang from, less
+    /// `ConnectionManager.marginBelow` and a titled window's frame.
+    var sheetHeightLimit: CGFloat {
+        var window = self
+        while let parent = window.sheetParent { window = parent }
+        let frame = NSWindow.frameRect(forContentRect: .zero, styleMask: .titled).height
+        return max(0, window.contentLayoutRect.height - ConnectionManager.marginBelow - frame)
+    }
+}
+
+/// The `sheetHeightLimit` of a titled sheet AppKit shows over a window, kept as the window the sheets hang from is
+/// resized while it's up: `limiting(_:)` gives the sheet's view the limit, and `stop()` ends it once the sheet has
+/// closed.
+@Observable
+final class SheetHeightLimitFollower {
+    /// The limit now; nil over no window.
+    private(set) var limit: CGFloat?
+    @ObservationIgnored private var resizes: (any NSObjectProtocol)?
+
+    init(over window: NSWindow?) {
+        guard let window else { return }
+        limit = window.sheetHeightLimit
+        var top = window
+        while let parent = top.sheetParent { top = parent }
+        resizes = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: top, queue: .main) { [weak self, weak window] _ in
+            MainActor.assumeIsolated {
+                guard let self, let window else { return }
+                self.limit = window.sheetHeightLimit
+            }
+        }
+    }
+
+    /// Stops following the window: the sheet has closed.
+    func stop() {
+        if let resizes { NotificationCenter.default.removeObserver(resizes) }
+        resizes = nil
+    }
+
+    /// `view`, given the limit as it changes.
+    func limiting(_ view: some View) -> some View {
+        SheetHeightLimited(follower: self, content: view)
+    }
+}
+
+/// A sheet's view, given the limit a `SheetHeightLimitFollower` follows.
+private struct SheetHeightLimited<Content: View>: View {
+    let follower: SheetHeightLimitFollower
+    let content: Content
+
+    var body: some View {
+        content.environment(\.sheetHeightLimit, follower.limit)
     }
 }
 
@@ -543,10 +678,23 @@ enum CertificateChooser {
         panel.allowedContentTypes = [UTType(filenameExtension: "pem"), UTType(filenameExtension: "crt"), UTType(filenameExtension: "cer"), .x509Certificate]
             .compactMap { $0 }
         panel.message = "Choose the certificate authority’s certificate (PEM)."
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        guard let url = chosenFile(in: panel) else { return nil }
         let certificate = certificateAuthority(at: url)
         if certificate == nil { refuse?(notACertificateAuthority(url)) }
         return certificate
+    }
+
+    #if DEBUG
+    /// The file the self-test chooses, in place of the open panel.
+    static var selfTestFile: URL?
+    #endif
+
+    /// The file chosen in `panel`; in a self-test, the one it chose without showing the panel.
+    private static func chosenFile(in panel: NSOpenPanel) -> URL? {
+        #if DEBUG
+        if let selfTestFile { return selfTestFile }
+        #endif
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     /// The certificate authority's certificate in a file; nil when it isn't one (PEM).
@@ -644,8 +792,10 @@ struct SSHTunnelForm: View {
                                 settings?.privateKeyFileName = nil
                                 passphrase = ""
                             }
+                            .accessibilityLabel("Remove the SSH private key")
                         }
                         Button("Choose…", action: chooseKey)
+                            .accessibilityLabel("Choose your SSH private key")
                     }
                     if privateKey != nil, keyStatus?.needsPassphrase != false {
                         FormRow(label: "Passphrase:") {
@@ -863,6 +1013,7 @@ struct ConnectionTestSheet: View {
                 }
                 .background(RoundedRectangle(cornerRadius: 8).fill(Theme.surface))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.divider))
+                .scrollsWhenShort()
             }
             if let failure {
                 Text(failure).font(.db(12)).foregroundStyle(Theme.danger).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -871,7 +1022,7 @@ struct ConnectionTestSheet: View {
                 }
             }
             if let accessory {
-                accessory
+                accessory.scrollsWhenShort()
             }
             HStack {
                 Button(showsDetails ? "Hide Details" : "Show Details") { showsDetails.toggle() }
@@ -887,6 +1038,7 @@ struct ConnectionTestSheet: View {
         }
         .padding(20)
         .frame(width: 520)
+        .fitsSheetHeightLimit()
     }
 
     private var name: String {

@@ -76,7 +76,7 @@ struct MySQLQueryQuotingTests {
         #expect(Self.names(dialect.whereClause(RelationalConditionGroup(items: [.condition(RelationalCondition(column: column, op: .isNull))]), types: [:]))
             == [Self.scalars(column)])
         for literals in [false, true] {
-            let changes = RelationalRowChanges(updates: [RelationalRowChanges.RowKey(values: ["id": "1"]): [column: "v"]], inserts: [["id": "2", column: "w"]],
+            let changes = RelationalRowChanges(updates: [RelationalRowChanges.RowKey(values: ["id": "1"]): [ScalarName(column): "v"]], inserts: [["id": "2", ScalarName(column): "w"]],
                                                deletes: [RelationalRowChanges.RowKey(values: ["id": "3"])])
             for statement in try dialect.rowChangeStatements(changes, table: Self.details(ref, key: "id", other: column), literals: literals) {
                 let found = Self.names(statement.sql)

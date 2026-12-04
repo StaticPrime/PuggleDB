@@ -8,6 +8,16 @@ nonisolated protocol RelationalTableBuilderReading {
     /// The builder for the filter bar’s text, keeping `builder`’s rows (their IDs, their own way of saying it, and the
     /// rows that write nothing among their neighbors) where the text still says the same.
     func reading(_ builder: RelationalQueryBuilder, whereClause: String, orderBy: String) -> RelationalQueryBuilder
+    /// The same, knowing the columns’ types by name, for a dialect that reads some text by a column’s type (MySQL reads
+    /// `HEX(column) LIKE …` as a binary column’s row only on a binary column).
+    func reading(_ builder: RelationalQueryBuilder, whereClause: String, orderBy: String, types: RelationalColumnTypes) -> RelationalQueryBuilder
+}
+
+nonisolated extension RelationalTableBuilderReading {
+    /// A dialect whose reading doesn’t depend on the columns’ types reads without them.
+    func reading(_ builder: RelationalQueryBuilder, whereClause: String, orderBy: String, types: RelationalColumnTypes) -> RelationalQueryBuilder {
+        reading(builder, whereClause: whereClause, orderBy: orderBy)
+    }
 }
 
 /// Reads a table tab’s filter bar back into its visual query builder, through any SQL kind’s dialect.
@@ -20,9 +30,9 @@ nonisolated enum RelationalTableBuilderReader {
     /// The builder for the filter bar’s WHERE and ORDER BY text, keeping `builder`’s rows where they still say the same.
     /// `types` are the columns’ types, by name: two rows say the same when the dialect writes them the same for them.
     static func reading(_ builder: RelationalQueryBuilder, whereClause: String, orderBy: String, using dialect: any RelationalQueryWriting,
-                        types: [String: RelationalColumnType] = [:]) -> RelationalQueryBuilder {
+                        types: RelationalColumnTypes = [:]) -> RelationalQueryBuilder {
         if let own = dialect as? any RelationalTableBuilderReading {
-            return own.reading(builder, whereClause: whereClause, orderBy: orderBy)
+            return own.reading(builder, whereClause: whereClause, orderBy: orderBy, types: types)
         }
         var read = builder
         if builder.isWhereEnabled {
@@ -42,7 +52,7 @@ nonisolated enum RelationalTableBuilderReader {
 
     /// What an item writes, with its white space evened out, for telling whether two rows say the same; nil for one that
     /// writes nothing.
-    private static func written(_ item: RelationalConditionItem, using dialect: any RelationalQueryWriting, types: [String: RelationalColumnType]) -> String? {
+    private static func written(_ item: RelationalConditionItem, using dialect: any RelationalQueryWriting, types: RelationalColumnTypes) -> String? {
         let text = dialect.whereClause(RelationalConditionGroup(items: [item]), types: types)
         let normalized = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return normalized.isEmpty ? nil : normalized
@@ -69,7 +79,7 @@ nonisolated enum RelationalTableBuilderReader {
 
     /// A group read from text, with `old`’s rows kept where they say the same thing.
     private static func adopting(_ fresh: RelationalConditionGroup, from old: RelationalConditionGroup,
-                                 using dialect: any RelationalQueryWriting, types: [String: RelationalColumnType]) -> RelationalConditionGroup {
+                                 using dialect: any RelationalQueryWriting, types: RelationalColumnTypes) -> RelationalConditionGroup {
         var result = fresh
         result.id = old.id
         // With one item, all and any say the same.

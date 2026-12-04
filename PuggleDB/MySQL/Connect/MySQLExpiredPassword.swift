@@ -11,11 +11,14 @@ nonisolated protocol MySQLPasswordChanging: Sendable {
 
 /// Choosing a new password when MySQL (or Amazon Aurora MySQL) says an account's has expired: asking for it in a sheet,
 /// which has the server take it, keeping it in the keychain, and connecting with it. Windows ask as they connect
-/// (`MySQLWindowConnector`), and the connection editor when Test Connection finds it (`MySQLConnectionEditorState`).
+/// (`MySQLWindowConnector`), and the connection editor when Test Connection finds it (`MySQLConnectionEditorState`). The
+/// sheet offers the new password to the account's other saved connections too (`passwordTaken`).
 enum MySQLExpiredPassword {
     /// The question showing now, if one is, and the sheet it shows in.
     private(set) static var question: MySQLExpiredPasswordModel?
     private(set) static var sheet: NSWindow?
+    /// The sheet's height limit, kept to its window's as the window is resized.
+    private static var heightLimit: SheetHeightLimitFollower?
     /// Connections waiting to ask until the question showing is answered.
     private static var waiting: [CheckedContinuation<Void, Never>] = []
 
@@ -57,10 +60,12 @@ enum MySQLExpiredPassword {
                                               expiredPassword: secrets.password ?? "") { newPassword in
             try await changer.changeExpiredPassword(of: saved, secrets: secrets, to: newPassword)
         }
+        model.otherConnections = sameAccountConnections(as: profile, except: saved.id, in: app.library)
         guard let newPassword = await ask(model, app: app, over: { [weak controller] in controller?.presentingWindow }) else { return nil }
         if let problem = await keep(newPassword, for: saved, in: app.library) {
             tell("The new password isn’t in your keychain", problem, over: controller.presentingWindow)
         }
+        await passwordTaken(newPassword, asked: model, app: app, over: { [weak controller] in controller?.presentingWindow })
         return newPassword
     }
 
@@ -92,13 +97,17 @@ enum MySQLExpiredPassword {
             if let parent = sheet.sheetParent { parent.endSheet(sheet) } else { sheet.close() }
         }
         sheet = nil
+        heightLimit?.stop()
+        heightLimit = nil
         return newPassword
     }
 
     /// Shows the question as a sheet over a window. It can't be closed but by its buttons (Escape is Cancel): the
     /// connection waits for an answer. PuggleDB asks for attention when it isn't in front.
     private static func present(_ view: MySQLExpiredPasswordView, over window: NSWindow) {
-        let host = NSHostingController(rootView: view)
+        let limit = SheetHeightLimitFollower(over: window)
+        heightLimit = limit
+        let host = NSHostingController(rootView: limit.limiting(view))
         host.sizingOptions = .preferredContentSize
         let sheet = NSWindow(contentViewController: host)
         sheet.title = "New Password"
@@ -120,6 +129,32 @@ enum MySQLExpiredPassword {
             return nil
         } catch {
             return "The server has the new password, but PuggleDB couldn’t keep it, so type it in the connection’s settings. \(OpenConnection.message(error))"
+        }
+    }
+
+    /// The account's other saved connections, which the question offers the new password to: those that sign in to the
+    /// same server as the same account, with a password (`isSameAccount`), but for the one with `id`.
+    static func sameAccountConnections(as profile: MySQLProfile, except id: ConnectionProfile.ID, in library: LibraryModel) -> [SavedConnection] {
+        library.connections.filter { $0.id != id && isSameAccount($0.mySQL, profile) }
+    }
+
+    /// The server took the new password the question asked for: the sessions open in MySQL windows that signed in as that
+    /// account sign their later connections in with it, and the account's other saved connections the question offered it
+    /// to keep it in the keychain too, unless the person said not to. Which couldn't keep it is said over `window`.
+    static func passwordTaken(_ newPassword: String, asked model: MySQLExpiredPasswordModel, app: AppModel, over window: () -> NSWindow?) async {
+        for connection in app.mySQLWindows.flatMap(\.workspace.connections) where isSameAccount(connection.mySQLProfile, model.profile) {
+            connection.mySQLSession?.usePassword(newPassword)
+        }
+        guard model.keepsForOthers else { return }
+        var failed: [String] = []
+        var problem: String?
+        for other in model.otherConnections {
+            guard let refusal = await keep(newPassword, for: other, in: app.library) else { continue }
+            failed.append("“\(other.displayName)”")
+            problem = problem ?? refusal
+        }
+        if let problem {
+            tell("The new password isn’t in your keychain for \(ListFormatter.localizedString(byJoining: failed))", problem, over: window())
         }
     }
 

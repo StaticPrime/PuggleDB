@@ -205,9 +205,12 @@ extension SelfTest {
         app.connect([production], from: nsWindow, inNewWindow: false)
         _ = await waitFor { workspace.connection(production.id)?.session != nil }
         workspace.treeSelection = .connection(production.id)
-        check("sqlserver window: a production, read-only connection says so in the window's subtitle",
-              await waitFor { nsWindow.subtitle == "Production · Read-Only" } && workspace.connection(production.id)?.isProduction == true,
+        check("sqlserver window: a read-only connection says so in the window's subtitle, and a production one leaves “Production” to its tabs' headers",
+              await waitFor { nsWindow.subtitle == "Read-Only" } && workspace.connection(production.id)?.isProduction == true,
               nsWindow.subtitle)
+        await checkToolbarRoom("sqlserver", "Export, Activity and Status", controller: window, sidebarWidth: 280,
+                               tools: ["Export", "Activity", "ServerStatus"],
+                               inspector: ToolbarCheckInspector(isShown: { workspace.inspector.isShown }, show: { workspace.inspector.isShown = $0 }))
         workspace.disconnect(production.id)
 
         // MARK: A lost connection
@@ -239,6 +242,8 @@ extension SelfTest {
         await checkSQLServerAdminServerOnSample(app: app, controller: window, connection: open)
         await checkSQLServerAdminDataOnSample(app: app, controller: window, connection: open)
         await checkSQLServerConnectOnSample(app: app, controller: window, connection: open)
+        await checkSQLServerPickerNamesWrittenTwoWays(app: app, controller: window)
+        await checkSQLServerTwinColumns(app: app, controller: window)
 
         // MARK: The menu bar, links, the Connection Manager and sign-in
         checkMenusForFourKinds()

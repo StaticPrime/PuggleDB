@@ -99,10 +99,73 @@ struct MySQLDDLTests {
         for statements in refused { #expect(statements.first?.hasPrefix("SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'MySQL’s names can’t hold emoji") == true, "\(statements)") }
         #expect(MySQLTableDraft(table: table, columns: [RelationalColumnDraft(name: "a", type: "int")]).problem?.contains("emoji") == true)
         #expect(MySQLTriggerDraft(table: Self.orders, name: face, body: "SET @a = 1").problem(server: nil)?.contains("emoji") == true)
-        // Emoji in the first 65,536 characters, and emoji in comments and values, are MySQL’s to keep.
+        // Emoji in the first 65,536 characters, and emoji in values, are MySQL’s to keep.
         #expect(dialect.createDatabase("☃\u{FE0F}", options: [:]) == ["CREATE DATABASE `☃\u{FE0F}`"])
         #expect(dialect.addColumn(RelationalColumnDraft(name: "a", type: "text", defaultExpression: "('🙂')"), to: Self.orders).first?.contains("ADD COLUMN `a` text NULL DEFAULT ('🙂')") == true)
         #expect((MySQLQuoting.nameProblem(face) ?? "").count <= 128)
+    }
+
+    @Test("New comments with characters past U+FFFF are refused before they’re sent, on tables, columns, indexes, routines and events: catches a comment MySQL saves with a question mark for each emoji")
+    func emojiComments() {
+        let face = "a 🙂 face", dialect = Self.dialect
+        let column = RelationalColumnDraft(name: "a", type: "int", comment: face)
+        let plain = RelationalColumnDraft(name: "a", type: "int")
+        let index = RelationalIndexDraft(name: "i", keys: [RelationalIndexKey(column: "a")], comment: face)
+        let routine = RelationalRoutine(database: "shop", schema: "", name: "p", routineID: "PROCEDURE", kind: .procedure)
+        let event = RelationalDefinitionTarget.other(kind: "event", database: "shop", schema: nil, name: "e", parent: nil)
+        let details = RelationalTableDetails(object: RelationalObject(ref: Self.orders, kind: .table),
+                                             columns: [RelationalColumnInfo(name: "a", position: 1, type: RelationalColumnType(name: "int", category: .integer))])
+        let tableDetails = MySQLTableDetails(details: details)
+        let refused: [[String]] = [
+            dialect.createTable(Self.orders, columns: [plain], comment: face), dialect.createTable(Self.orders, columns: [column], comment: ""),
+            dialect.createTable(MySQLTableDraft(table: Self.orders, columns: [column])),
+            dialect.createTable(MySQLTableDraft(table: Self.orders, columns: [plain], options: MySQLTableOptions(comment: face))),
+            dialect.createTable(MySQLTableDraft(table: Self.orders, columns: [plain], indexes: [index])),
+            dialect.createTable(MySQLTableDraft(table: Self.orders, columns: [plain], partitioning: "PARTITION BY HASH (a) (PARTITION p0 COMMENT = '\(face)')")),
+            dialect.addColumn(column, to: Self.orders), dialect.createIndex(index, on: Self.orders),
+            dialect.setComment(face, on: .object(Self.orders, .table)), dialect.setComment(face, on: .routine(routine)), dialect.setComment(face, on: event),
+            dialect.createRoutine(MySQLRoutineDraft(database: "shop", name: "p", comment: face, body: "SELECT 1")),
+            dialect.createEvent(MySQLEventDraft(database: "shop", name: "e", schedule: .at("2030-01-01 00:00:00"), comment: face, body: "DO 1")),
+            dialect.plan([.setComment(column: "a", text: face)], for: details).statements, dialect.plan([.setComment(column: nil, text: face)], for: details).statements,
+            dialect.plan([.addColumn(RelationalColumnDraft(name: "b", type: "int", comment: face))], for: details).statements,
+            dialect.plan([.alterColumn(name: "a", draft: column)], for: details).statements, dialect.plan([.addIndex(index)], for: details).statements,
+            MySQLScripting.optionsPlan(from: MySQLTableOptions(), to: MySQLTableOptions(comment: face), for: tableDetails, server: MySQLCatalogFake.mysql80).statements,
+        ]
+        for statements in refused {
+            #expect(statements.first?.hasPrefix("SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'MySQL’s comments can’t hold emoji") == true, "\(statements)")
+        }
+        // The forms say so before anything is sent.
+        #expect(MySQLTableDraft(table: Self.orders, columns: [column]).problem?.contains("emoji") == true)
+        #expect(MySQLTableDraft(table: Self.orders, columns: [plain], options: MySQLTableOptions(comment: face)).problem?.contains("emoji") == true)
+        #expect(MySQLRoutineDraft(database: "shop", name: "p", comment: face, body: "SELECT 1").problem(server: nil)?.contains("emoji") == true)
+        #expect(MySQLEventDraft(database: "shop", name: "e", schedule: .at("2030-01-01 00:00:00"), comment: face, body: "DO 1").problem?.contains("emoji") == true)
+        // A routine’s comment changed in place says so too.
+        let old = MySQLRoutineDraft(database: "shop", name: "p", body: "SELECT 1")
+        var changed = old
+        changed.comment = face
+        #expect(changed.alterStatement(from: old, server: nil)?.hasPrefix("SIGNAL SQLSTATE '45000'") == true)
+        // Characters up to U+FFFF, emoji among them, and emoji in a partition’s values, are kept.
+        #expect(dialect.setComment("☃\u{FE0F} snow", on: .object(Self.orders, .table)) == ["ALTER TABLE `shop`.`orders` COMMENT = '☃\u{FE0F} snow'"])
+        #expect(MySQLTableDraft(table: Self.orders, columns: [RelationalColumnDraft(name: "s", type: "varchar(9)")],
+                                partitioning: "PARTITION BY LIST COLUMNS (s) (PARTITION p0 VALUES IN ('🙂') COMMENT 'plain')").problem == nil)
+        #expect((MySQLQuoting.commentProblem(face) ?? "").count <= 128 && MySQLQuoting.commentProblem("☃") == nil)
+    }
+
+    @Test("ENUM and SET labels with a backslash, a NUL or a line break are written for a session that reads backslashes as text, so a MODIFY keeps them: catches a label made two backslashes by a change to its column’s comment")
+    func labelsWithBackslashes() async throws {
+        var server = MySQLCatalogFake.mysql80
+        server.sqlMode += ",NO_BACKSLASH_ESCAPES"
+        let columns = [MySQLCatalogFake.column("kind", position: 1, type: "enum('a\\\\b','x\\ny','it''s','z\\0')", collation: "utf8mb4_0900_ai_ci"),
+                       MySQLCatalogFake.column("tags", position: 2, type: "set('p\\\\q','r')", collation: "utf8mb4_0900_ai_ci")]
+        let rules = MySQLCatalogReaderTests.detailRules(indexes: [], columns: columns)
+        for (info, written) in [(server, ["enum('a\\b','x\ny','it''s','z\u{0}')", "set('p\\q','r')"]),
+                                (MySQLCatalogFake.mysql80, ["enum('a\\\\b','x\\ny','it''s','z\\0')", "set('p\\\\q','r')"])] {
+            let details = try await MySQLCatalogReader(server: info).mysqlDetails(of: Self.orders, session: MySQLCatalogFake.session(server: info, rules: rules))
+            #expect(details.details.columns.map(\.type.name) == written)
+            let plan = MySQLDialect(server: info).mySQLPlan([.setComment(column: "kind", text: "k"), .setComment(column: "tags", text: "t")], for: details.details)
+            let statement = plan.statements.joined(separator: "\n")
+            #expect(statement.contains("MODIFY COLUMN `kind` " + written[0]) && statement.contains("MODIFY COLUMN `tags` " + written[1]), "\(statement)")
+        }
     }
 
     @Test("Defaults are bare for literals and timestamp functions and in parentheses for other expressions, with ON UPDATE split off past quotes: catches DEFAULT uuid() failing to parse")

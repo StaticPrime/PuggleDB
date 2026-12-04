@@ -230,7 +230,7 @@ extension RelationalWindowController {
     private func dropped(_ nodes: [RelationalExplorerNode], on connection: RelationalOpenConnection) {
         closeTabs(showing: nodes, on: connection)
         if nodes.contains(where: { $0.kind == RelationalExplorerKinds.database }) {
-            workspace.closeTabs { tab in tab.connection === connection && nodes.contains { $0.database != nil && $0.database == tab.database } }
+            workspace.closeTabs { Self.isInDatabase($0, of: nodes, on: connection) }
             explorer.noteDatabasesChanged(on: connection)
             explorer.select([.connection(connection.id)])
             return
@@ -238,6 +238,16 @@ extension RelationalWindowController {
         let parent = explorer.path(to: nodes[0], in: connection)?.dropLast().last
         for node in nodes { refreshParent(of: node, on: connection) }
         if let parent { explorer.select([.node(connection.id, parent)]) }
+    }
+
+    /// Whether a tab on `connection` shows something in one of the databases `nodes` stand for, by the server's rule for
+    /// database names (`RelationalDatabaseNames`): dropping one of two MySQL databases whose names differ only in how an
+    /// accent is written closes only its own tabs.
+    static func isInDatabase(_ tab: RelationalTab, of nodes: [RelationalExplorerNode], on connection: RelationalOpenConnection) -> Bool {
+        guard tab.connection === connection, let database = tab.database else { return false }
+        return nodes.contains { node in
+            node.database.map { RelationalDatabaseNames.areSame($0, database, kind: connection.kind, dialect: connection.dialect) } ?? false
+        }
     }
 
     // MARK: Truncating
@@ -561,10 +571,15 @@ final class RelationalExplorerNameForm {
     var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
     var trimmedExtra: String { extra.trimmingCharacters(in: .whitespaces) }
 
+    /// Whether `name` is still the name the object has, scalar for scalar: an untouched name is no new name, even when
+    /// white space at its ends makes it another name than the one typed would be (fields trim what's typed).
+    private func isOriginal(_ text: String) -> Bool { !original.isEmpty && text.unicodeScalars.elementsEqual(original.unicodeScalars) }
+
     var problem: String? {
+        if isOriginal(self.name) { return "Type its new name." }
         let name = trimmedName
         if name.isEmpty { return original.isEmpty ? "Type a name for the \(what)." : "Type its new name." }
-        if name == original { return "Type its new name." }
+        if isOriginal(name) { return "Type its new name." }
         if name.count > maxLength { return "Names are at most \(maxLength) characters long." }
         if existing.contains(name.lowercased()) { return "There’s already a \(what) named “\(name)”." }
         return nil

@@ -121,7 +121,7 @@ private struct RedisSearchSampleView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(candidate.title).font(.db(13, .semibold)).foregroundStyle(Theme.textPrimary)
-                        PostgresBadge(text: candidate.keyType == .json ? "JSON" : "Hashes", color: Theme.accent)
+                        PostgresBadge(text: candidate.keyType == .json ? "JSON" : "Hashes", color: Theme.accentText)
                         Text("\(candidate.keys.count) keys · \(candidate.sampleSearches.count) searches")
                             .font(.db(11))
                             .foregroundStyle(Theme.textTertiary)

@@ -43,16 +43,16 @@ extension MySQLCatalogReader {
                                                      what: "the table’s definition")
         let options = tableOptions(tableRow, create: create)
         let indexRows = try await connection.query(MySQLCatalogSQL.indexes(ref, server: server)).mySQLCatalogRows
-        var indexes = MySQLCatalogKeys.indexes(indexRows, table: ref, isInnoDB: options.isInnoDB)
+        var indexes = MySQLCatalogKeys.indexes(indexRows, table: ref, isInnoDB: options.isInnoDB, shown: create?.indexParts ?? [:])
         let foreignKeys = MySQLCatalogKeys.foreignKeys(try await connection.query(MySQLCatalogSQL.foreignKeys(in: ref.database, table: ref.name))
             .mySQLCatalogRows, table: ref)
         let referencedBy = MySQLCatalogKeys.references(try await connection.query(MySQLCatalogSQL.referencingKeys(ref)).mySQLCatalogRows)
         var checks: [RelationalConstraint] = []
         if server?.supportsCheckConstraints ?? true {
-            checks = MySQLCatalogKeys.checks(try await connection.query(MySQLCatalogSQL.checks(ref)).mySQLCatalogRows)
+            checks = MySQLCatalogKeys.checks(try await connection.query(MySQLCatalogSQL.checks(ref)).mySQLCatalogRows, shown: create?.checkConditions ?? [:])
         }
-        let triggers = MySQLCatalogKeys.triggers(try await connection.query(MySQLCatalogSQL.triggers(in: ref.database, table: ref.name)).mySQLCatalogRows,
-                                                  database: ref.database)
+        let triggers = await wholeBodies(MySQLCatalogKeys.triggers(try await connection.query(MySQLCatalogSQL.triggers(in: ref.database, table: ref.name))
+            .mySQLCatalogRows, database: ref.database), on: connection)
         var partitioning: MySQLPartitioning?
         if object.traits.contains(.partitioned) {
             partitioning = Self.partitioning(try await connection.query(MySQLCatalogSQL.partitions(ref)).mySQLCatalogRows,
@@ -64,17 +64,22 @@ extension MySQLCatalogReader {
         }
         if options.isInnoDB, isPlainName(ref.database), isPlainName(ref.name),
            let sizes = try? await connection.query(MySQLCatalogSQL.indexSizes(ref)).mySQLCatalogRows {
-            let byName = Dictionary(sizes.compactMap { row in row.optional("index_name").map { ($0, row.int64("bytes")) } }, uniquingKeysWith: { first, _ in first })
-            for position in indexes.indices { indexes[position].index.size = byName[indexes[position].index.name] ?? nil }
+            // By the names’ UTF-8, as MySQL tells canonically equivalent names apart.
+            let byName = Dictionary(sizes.compactMap { row in row.optional("index_name").map { (Array($0.utf8), row.int64("bytes")) } }, uniquingKeysWith: { first, _ in first })
+            for position in indexes.indices { indexes[position].index.size = byName[Array(indexes[position].index.name.utf8)] ?? nil }
         }
         if let reads = try? await connection.query(MySQLCatalogSQL.indexReads(ref)).mySQLCatalogRows {
-            let byName = Dictionary(reads.compactMap { row in row.optional("index_name").map { ($0, row.int64("read_count")) } }, uniquingKeysWith: { first, _ in first })
-            for position in indexes.indices { indexes[position].index.scans = byName[indexes[position].index.name] ?? nil }
+            let byName = Dictionary(reads.compactMap { row in row.optional("index_name").map { (Array($0.utf8), row.int64("read_count")) } },
+                                    uniquingKeysWith: { first, _ in first })
+            for position in indexes.indices { indexes[position].index.scans = byName[Array(indexes[position].index.name.utf8)] ?? nil }
         }
 
         let references = MySQLCatalogColumns.references(foreignKeys)
+        let lines = create?.columnLines ?? [:]
         let columns = try columnRows.map { row in
-            try MySQLCatalogColumns.column(row, database: ref.database, references: references[try row.text("name")], server: server)
+            let name = try row.text("name")
+            return try MySQLCatalogColumns.column(row, database: ref.database, references: MySQLCatalogColumns.reference(of: name, in: references),
+                                                  line: lines[Array(name.utf8)], server: server)
         }
         let constraints = MySQLCatalogKeys.keyConstraints(indexes) + foreignKeys + checks
         var mySQL = MySQLTableDetails(
@@ -107,6 +112,20 @@ extension MySQLCatalogReader {
             details: RelationalTableDetails(object: object, columns: columns.map(\.column), viewDefinition: view.query.isEmpty ? nil : view.query,
                                             properties: properties),
             columnFacts: columns.map(\.facts), view: view, createStatement: create?.text ?? "")
+    }
+
+    /// Triggers with each body `information_schema` gives with a “?” read whole from `SHOW CREATE TRIGGER`: it keeps bodies
+    /// in utf8mb3, an emoji as “?”. A body without one costs no query; one that can’t be read stays as it was.
+    static func wholeBodies(_ triggers: [MySQLTriggerInfo], on connection: any RelationalConnection) async -> [MySQLTriggerInfo] {
+        var whole = triggers
+        for index in whole.indices where whole[index].body.unicodeScalars.contains("?") {
+            let trigger = whole[index]
+            guard let result = try? await connection.query(MySQLCatalogSQL.showCreate("TRIGGER", database: trigger.database, name: trigger.name)),
+                  let statement = try? MySQLCreateStatement(result: result, what: "the trigger “\(trigger.name)”"),
+                  let text = MySQLStoredProgramText.trigger(statement.text, sqlMode: statement.sqlMode ?? trigger.sqlMode) else { continue }
+            whole[index].body = text.body
+        }
+        return whole
     }
 
     /// Whether a name is kept by InnoDB as it is (letters, digits and underscores), so its statistics can be found by
@@ -207,7 +226,7 @@ extension MySQLCatalogReader {
                                dataLength: row.int64("data_length"), indexLength: row.int64("index_length"),
                                comment: row.optional("comment", emptyIsNil: true))
             }
-            if let index = partitions.firstIndex(where: { $0.name == name }) {
+            if let index = partitions.firstIndex(where: { MySQLQuoting.isSameText($0.name, name) }) {
                 if let sub {
                     partitions[index].subpartitions.append(sub)
                     partitions[index].estimatedRows = (partitions[index].estimatedRows ?? 0) + (sub.estimatedRows ?? 0)

@@ -59,8 +59,9 @@ nonisolated protocol RelationalExplorerPlanning: Sendable {
         -> RelationalExplorerDropPlan
 
     /// A short text for each database that changes whenever its catalog does (objects made, altered or dropped), to tell
-    /// when the explorer shows something stale. A database missing from the answer isn't checked.
-    func explorerStamps(of databases: [String], session: any RelationalSession) async throws -> [String: String]
+    /// when the explorer shows something stale, by the database's name as written (`RelationalCatalogStamps`). A database
+    /// missing from the answer isn't checked.
+    func explorerStamps(of databases: [String], session: any RelationalSession) async throws -> [ScalarName: String]
 
     /// The statements that let rows copied into `table` keep their identity values, and the ones that put it back; empty
     /// when the kind needs none.

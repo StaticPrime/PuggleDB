@@ -50,7 +50,7 @@ struct BarButton: View {
                 // One line always: in a narrow bar a title is cut short rather than broken across lines.
                 if let title { Text(title).font(.db(12, isProminent ? .semibold : .regular)).lineLimit(1) }
             }
-            .foregroundStyle(isProminent ? Theme.onAccent : (isOn ? Theme.accent : Theme.textPrimary))
+            .foregroundStyle(isProminent ? Theme.onAccent : (isOn ? Theme.accentText : Theme.textPrimary))
             .padding(.horizontal, title == nil ? 6 : 9)
             .frame(minWidth: 24, minHeight: 24)
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(background))
@@ -65,7 +65,7 @@ struct BarButton: View {
     }
 
     private var background: Color {
-        if isProminent { return hovering ? Theme.accent.opacity(0.88) : Theme.accent }
+        if isProminent { return hovering ? Theme.accentFill.opacity(0.88) : Theme.accentFill }
         if isOn { return Theme.selection }
         return hovering && !isDisabled ? Theme.hover : .clear
     }

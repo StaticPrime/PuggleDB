@@ -664,8 +664,10 @@ struct RelationalImportRunner {
         batchIssues.append((place, issue))
     }
 
-    /// Throws when the server ended the import’s transaction with a failure, as nothing can be kept then.
+    /// Throws when the server ended the import’s transaction with a failure, as nothing can be kept then, or when the
+    /// rows waited too long for another session’s lock, as sent again in parts they would only wait as long again.
     private func checkTransaction(on connection: any RelationalConnection, after error: any Error) async throws {
+        if kind.isLockWait(error) { throw TransferError(TransferText.lockWait(RelationalTransferErrors.message(error))) }
         let status = await connection.transactionStatus
         guard status != .inTransaction || sending.endsTransaction(error) else { return }
         throw TransferError("The server ended the import’s transaction when a row failed, so nothing was imported: " + RelationalTransferErrors.message(error))

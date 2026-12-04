@@ -674,7 +674,7 @@ extension RelationalConsoleModel {
     /// Show Estimated Plan (⇧⌘E) or Show Actual Plan (⌥⇧⌘E): the Plans area makes the plan of the selection, else of
     /// the statement at the cursor, on the console's own connection (its temporary tables and options count), and the
     /// console's Plan pane shows it. An actual plan runs the batch in a transaction that's rolled back, so while the console
-    /// has a transaction open it's refused, unless the kind can run it behind a savepoint (MySQL).
+    /// has a transaction open it's refused, unless the kind can run it behind a savepoint (MySQL, SQL Server).
     func explain(analyze: Bool) {
         guard !isBusy, !isClosed, let plans = connection.workspace?.plans else { return }
         activity = .explaining

@@ -309,7 +309,7 @@ private struct RedisSearchModifierCapsules: View {
         HStack(spacing: 3) {
             if isNegated { capsule("NOT", Theme.danger, "Documents that match are left out (-)") }
             if isOptional && !isNegated { capsule("OPTIONAL", Theme.groupAny, "Adds to the score without being required (~)") }
-            if let weight { capsule("×\(RedisArgument.text(weight))", Theme.accent, "Counts \(RedisArgument.text(weight)) times toward the score") }
+            if let weight { capsule("×\(RedisArgument.text(weight))", Theme.accentText, "Counts \(RedisArgument.text(weight)) times toward the score") }
         }
     }
 
@@ -1224,7 +1224,7 @@ struct RedisSearchDropHintView: View {
                     .overlay(alignment: .trailing) {
                         Label("Group", systemImage: "rectangle.stack.badge.plus")
                             .font(.db(10.5, .semibold))
-                            .foregroundStyle(Theme.accent)
+                            .foregroundStyle(Theme.accentText)
                             .padding(.trailing, 6)
                     }
                     .frame(width: proxy.size.width * 0.32)

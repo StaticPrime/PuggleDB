@@ -41,14 +41,17 @@ struct SQLServerServerTab: View {
                 TextField(isAzure ? "pugshop.database.windows.net" : "localhost", text: editor.host)
                     .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 270)
                     .onSubmit { editor.draft.tidyServer() }
+                    .accessibilityLabel("Server")
                 Text("Port:").font(.db(12.5))
                 TextField(String(SQLServerProfile.defaultPort), text: Binding(get: { editor.draft.port }, set: { editor.draft.port = $0.filter(\.isNumber) }))
                     .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 70)
+                    .accessibilityLabel("Port")
             }
             if !isAzure {
                 FormRow(label: "Instance:") {
                     TextField("The default instance", text: $editor.draft.instance)
                         .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 200)
+                        .accessibilityLabel("Instance")
                 }
                 Note(text: "Leave the port empty for 1433. A named instance, such as SQLEXPRESS, is found through the SQL Server Browser on UDP port 1434, unless you type its port. You can also type host,port or host\\instance in the Server field, or paste a connection string there.")
                 if editor.draft.hasAzureHost {
@@ -66,6 +69,7 @@ struct SQLServerServerTab: View {
             FormRow(label: "Database:") {
                 TextField(isAzure ? "master" : "The login’s default", text: editor.database)
                     .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 270)
+                    .accessibilityLabel("Database")
             }
             Note(text: isAzure
                  ? "Azure SQL Database connects to one database at a time: name the one to open. A user that exists only in a database, as Microsoft Entra ID users often do, can’t sign in to master."
@@ -152,6 +156,7 @@ struct SQLServerAuthenticationTab: View {
     @ViewBuilder private var sqlLogin: some View {
         FormRow(label: "Login:") {
             TextField("sa", text: $editor.draft.user).textFieldStyle(.roundedBorder).frame(width: 300)
+                .accessibilityLabel("Login")
         }
         passwordRow
         Note(text: "A login of SQL Server’s own, which needs a server that allows SQL Server sign-ins. The password is kept in your keychain, never in PuggleDB’s files.")
@@ -160,9 +165,11 @@ struct SQLServerAuthenticationTab: View {
     @ViewBuilder private var windows: some View {
         FormRow(label: "User name:") {
             TextField("alice, or CORP\\alice", text: $editor.draft.windowsUser).textFieldStyle(.roundedBorder).frame(width: 300)
+                .accessibilityLabel("User name")
         }
         FormRow(label: "Domain:") {
             TextField("CORP", text: $editor.draft.windowsDomain).textFieldStyle(.roundedBorder).frame(width: 200)
+                .accessibilityLabel("Domain")
         }
         passwordRow
         Note(text: "Signs in to a server on a Windows domain with the account’s password, through NTLM. Type the domain here or before the user name (CORP\\alice), or leave it empty for a user name written alice@corp.example.com. The password is kept in your keychain.")
@@ -172,11 +179,13 @@ struct SQLServerAuthenticationTab: View {
     @ViewBuilder private var kerberos: some View {
         FormRow(label: "Principal:") {
             TextField("Your default ticket", text: $editor.draft.kerberosPrincipal).textFieldStyle(.roundedBorder).frame(width: 300)
+                .accessibilityLabel("Principal")
         }
         Note(text: "Signs in with your Kerberos ticket: get one first, with Ticket Viewer or kinit. Leave the principal empty to use your default ticket, or type the one to use, such as alice@CORP.EXAMPLE.COM. PuggleDB keeps no password for it.")
         FormRow(label: "Service principal name:") {
             TextField(spnPlaceholder, text: $editor.draft.serverSPN)
                 .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 300)
+                .accessibilityLabel("Service principal name")
         }
         Note(text: "Kerberos finds the server by its full DNS name, such as sql01.corp.example.com, and asks for the service principal name registered for it, MSSQLSvc/ with that name and the port. Type another only when the server’s account registered a different one.")
         if Self.isAddress(editor.draft.serverParts().host) {
@@ -188,6 +197,7 @@ struct SQLServerAuthenticationTab: View {
     @ViewBuilder private var browser: some View {
         FormRow(label: "Account:") {
             TextField("Optional: you@example.com", text: $editor.draft.loginHint).textFieldStyle(.roundedBorder).frame(width: 300)
+                .accessibilityLabel("Account")
         }
         if isSetUp {
             Note(text: "PuggleDB asks before it opens Microsoft’s sign-in page in your browser, where you sign in (with multifactor authentication, if your organization asks for it). PuggleDB never sees your password, and the sign-in lasts while PuggleDB is open.")
@@ -211,10 +221,12 @@ struct SQLServerAuthenticationTab: View {
         FormRow(label: "Application (client) ID:") {
             TextField("00000000-0000-0000-0000-000000000000", text: $editor.draft.clientID)
                 .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 300)
+                .accessibilityLabel("Application (client) ID")
         }
         FormRow(label: "Directory (tenant) ID:") {
             TextField("A GUID, or pugshop.onmicrosoft.com", text: $editor.draft.tenantID)
                 .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 300)
+                .accessibilityLabel("Directory (tenant) ID")
         }
         FormRow(label: "Client secret:") {
             Group {
@@ -226,6 +238,7 @@ struct SQLServerAuthenticationTab: View {
             }
             .textFieldStyle(.roundedBorder)
             .frame(width: 300)
+            .accessibilityLabel("Client secret")
             Button {
                 showsSecret.toggle()
             } label: {
@@ -267,6 +280,7 @@ struct SQLServerAuthenticationTab: View {
             }
             .textFieldStyle(.roundedBorder)
             .frame(width: 300)
+            .accessibilityLabel("Password")
             Button {
                 showsPassword.toggle()
             } label: {
@@ -296,9 +310,11 @@ private struct SQLServerAccessTokenField: View {
             SecureField("Paste the token", text: $token)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 300)
+                .accessibilityLabel("Access token")
             if !trimmed.isEmpty {
                 Button("Clear") { token = "" }
                     .help("Forget the pasted token")
+                    .accessibilityLabel("Clear the access token")
             }
         }
         if !trimmed.isEmpty {
@@ -383,12 +399,14 @@ struct SQLServerEncryptionTab: View {
                 FormRow(label: "Certificate authority:") {
                     Text(ca.fileName).font(.code(12))
                     Button("Choose…", action: chooseAuthority)
+                        .accessibilityLabel("Choose the certificate authority’s certificate")
                 }
             }
             if let pinned = profile.serverCertificate {
                 FormRow(label: "Pinned certificate:") {
                     Text(pinned.fileName).font(.code(12))
                     Button("Choose…", action: choosePinned)
+                        .accessibilityLabel("Choose the server’s certificate to pin")
                 }
                 if let facts = SQLServerCertificateFile.facts(of: pinned) {
                     Note(text: "Issued to \(facts.subject). SHA-256 fingerprint \(facts.fingerprint).")
@@ -411,6 +429,7 @@ struct SQLServerEncryptionTab: View {
                 TextField(editor.draft.serverParts().host.isEmpty ? "The server’s name" : editor.draft.serverParts().host,
                           text: editor.text(\.hostNameInCertificate))
                     .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 270)
+                    .accessibilityLabel("Host name in certificate")
             }
             Note(text: "The name the server’s certificate is checked against, when it isn’t the server’s name on the Server tab: for a server reached by its address, through an alias or through an SSH tunnel.")
             Note(text: "SQL Server makes a certificate of its own when it’s given none, which macOS never trusts. Strict encryption needs a server with a real certificate: SQL Server 2022 or later, or Azure.")
@@ -418,9 +437,10 @@ struct SQLServerEncryptionTab: View {
         .padding(.top, 4)
     }
 
-    private func chooseAuthority() {
-        guard let ca = CertificateChooser.certificateAuthority() else { return }
+    func chooseAuthority() {
+        guard let ca = CertificateChooser.certificateAuthority(refuse: { editor.problem = $0 }) else { return }
         editor.draft.profile.tls.caCertificate = ca
+        editor.problem = nil
     }
 
     private func choosePinned() {
@@ -521,6 +541,7 @@ struct SQLServerAdvancedTab: View {
             FormRow(label: "Application name:") {
                 TextField("PuggleDB", text: applicationName)
                     .textFieldStyle(.roundedBorder).frame(width: 220)
+                    .accessibilityLabel("Application name")
             }
             Note(text: "How the server names this connection: in its activity lists, and in APP_NAME().")
             FormRow(label: "") {
@@ -535,12 +556,13 @@ struct SQLServerAdvancedTab: View {
                 FormRow(label: "Failover partner:") {
                     TextField("None", text: editor.text(\.failoverPartner))
                         .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 220)
+                        .accessibilityLabel("Failover partner")
                 }
                 Note(text: "A database mirroring partner to try when the server doesn’t answer. Mirroring is being retired: an availability group’s listener with multi-subnet failover replaces it.")
             }
-            FormRow(label: "Connect timeout (s):") { number(\.connectTimeoutSeconds, placeholder: "15") }
-            FormRow(label: "Command timeout (s):") { number(\.commandTimeoutSeconds, placeholder: "No limit") }
-            FormRow(label: "Packet size (bytes):") { number(\.packetSize, placeholder: "8000") }
+            FormRow(label: "Connect timeout (s):") { number(\.connectTimeoutSeconds, placeholder: "15").accessibilityLabel("Connect timeout in seconds") }
+            FormRow(label: "Command timeout (s):") { number(\.commandTimeoutSeconds, placeholder: "No limit").accessibilityLabel("Command timeout in seconds") }
+            FormRow(label: "Packet size (bytes):") { number(\.packetSize, placeholder: "8000").accessibilityLabel("Packet size in bytes") }
             Note(text: "Leave a field empty for the default shown in gray. A connect timeout of 0 waits as long as it takes; a statement still running when the command timeout is up is stopped. Azure may take a minute to wake a paused database: give it a longer connect timeout.")
             Divider().padding(.vertical, 4)
             FormRow(label: "Environment:") {
@@ -577,9 +599,11 @@ struct SQLServerAdvancedTab: View {
                     HStack(spacing: 6) {
                         TextField("keyword", text: keyBinding(index))
                             .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 170)
+                            .accessibilityLabel("Other keyword \(index + 1), its name")
                         Text("=").foregroundStyle(Theme.textSecondary)
                         TextField("value", text: valueBinding(index))
                             .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 210)
+                            .accessibilityLabel("Other keyword \(index + 1), its value")
                         Button {
                             editor.draft.parameters.remove(at: index)
                         } label: {
@@ -587,7 +611,7 @@ struct SQLServerAdvancedTab: View {
                         }
                         .buttonStyle(.borderless)
                         .help("Remove this keyword")
-                        .accessibilityLabel("Remove this keyword")
+                        .accessibilityLabel("Remove other keyword \(index + 1)")
                     }
                 }
                 Button {

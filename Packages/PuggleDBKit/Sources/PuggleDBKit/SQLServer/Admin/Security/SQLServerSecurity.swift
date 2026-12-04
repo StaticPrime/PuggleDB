@@ -25,6 +25,14 @@ public enum SQLServerSecurity {
         SQLServerLoginStatements.problems(draft, existing: existing, server: server)
     }
 
+    /// Why a password can’t be sent, in a sentence naming it `subject` (“The old password”); nil when it can. SQL Server
+    /// takes passwords only as quoted text, which drops a backslash at the end of a line along with the line break and
+    /// can’t hold a NUL, so such a password can’t be set or given at all. `loginProblems` and `userProblems` check their
+    /// drafts’ own; this is for the rest (an application role’s, a user’s old one).
+    public static func passwordProblem(_ password: String, named subject: String = "The password") -> String? {
+        SQLServerLoginStatements.passwordProblem(password, subject)
+    }
+
     /// CREATE LOGIN with every option the draft sets (Azure SQL Database takes only a password and a SID), then its
     /// server roles, then DISABLE or DENY CONNECT SQL when the draft asks. Runs in `master`; the password is one of the
     /// change’s secrets.
@@ -110,6 +118,13 @@ public enum SQLServerSecurity {
         let rows = try await Admin.rows(SQLServerLoginStatements.databaseScopedCredentialsQuery, in: database, session: session,
                                         refusal: Admin.refusal("Reading the database’s credentials", needs: "VIEW DEFINITION"))
         return try rows.map { try SQLServerLoginStatements.credential(from: $0, databaseScoped: true) }
+    }
+
+    /// What’s wrong with a credential’s identity and secret, each in a sentence (empty when nothing is): SQL Server takes
+    /// both only as quoted text, which drops a backslash at the end of a line along with the line break and can’t hold
+    /// a NUL.
+    public static func credentialProblems(identity: String, secret: String?) -> [String] {
+        SQLServerLoginStatements.credentialProblems(identity: identity, secret: secret)
     }
 
     /// CREATE CREDENTIAL on the server, or CREATE DATABASE SCOPED CREDENTIAL in `database` when one is given. The
@@ -335,6 +350,8 @@ public enum SQLServerSecurity {
             }
             result = collector.finish().last(where: \.hasResultSet)
         }
+        // A stopped task’s run ends early without an error: no permissions came, which isn’t having none.
+        try Task.checkCancellation()
         guard let result else { return [] }
         return SQLServerServerAdmin.Rows(result).all.compactMap { row in
             guard let name = row.trimmed("permission_name") else { return nil }

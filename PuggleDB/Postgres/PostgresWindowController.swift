@@ -102,7 +102,7 @@ final class PostgresWindowController: DatabaseWindowController, NSToolbarDelegat
         case Item.connect:
             button(identifier, "Connect", "powerplug", "Connection Manager (⌘N)", #selector(showConnectionManager(_:)))
         case Item.disconnect:
-            button(identifier, "Disconnect", "eject", "Disconnect the Selected Connection (⌃⌥D)", #selector(disconnectSelected(_:)))
+            button(identifier, "Disconnect", "eject", "Disconnect the Selected Connection (⌃⌥D)", #selector(disconnectSelected(_:)), priority: .low)
         case Item.newConsole:
             button(identifier, "Console", "terminal", "New SQL Console on the Selected Database (⌥⌘N)", #selector(newConsole(_:)))
         case Item.refresh:
@@ -114,8 +114,10 @@ final class PostgresWindowController: DatabaseWindowController, NSToolbarDelegat
         }
     }
 
+    /// A toolbar button for a menu command; `priority` says how readily it goes to the » menu when the window runs
+    /// short of room (Disconnect first; Export, Activity and Status last, as in the other SQL windows).
     private func button(_ identifier: NSToolbarItem.Identifier, _ label: String, _ symbol: String, _ tooltip: String,
-                        _ action: Selector) -> NSToolbarItem {
+                        _ action: Selector, priority: NSToolbarItem.VisibilityPriority = .standard) -> NSToolbarItem {
         let item = NSToolbarItem(itemIdentifier: identifier)
         item.label = label
         item.paletteLabel = label
@@ -124,6 +126,7 @@ final class PostgresWindowController: DatabaseWindowController, NSToolbarDelegat
         item.target = self
         item.action = action
         item.isBordered = true
+        item.visibilityPriority = priority
         return item
     }
 
@@ -192,9 +195,14 @@ final class PostgresWindowController: DatabaseWindowController, NSToolbarDelegat
 
     @objc func disconnectSelected(_ sender: Any?) {
         guard let connection = selectedConnection else { return }
+        askBeforeDisconnecting(connection.id) { [weak self] in self?.workspace.disconnect(connection.id) }
+    }
+
+    override func askBeforeDisconnecting(_ id: ConnectionProfile.ID, then disconnect: @escaping () -> Void) {
+        guard let connection = workspace.connection(id) else { return disconnect() }
         // Consoles' open transactions are settled first, then tables' unsubmitted changes are confirmed.
         settleConsoles(of: connection) { [weak self] in
-            self?.confirmDiscardingTableChanges(of: connection.id) { [weak self] in self?.workspace.disconnect(connection.id) }
+            self?.confirmDiscardingTableChanges(of: connection.id, then: disconnect)
         }
     }
 

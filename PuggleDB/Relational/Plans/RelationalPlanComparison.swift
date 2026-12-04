@@ -246,7 +246,7 @@ struct RelationalPlanComparisonView: View {
             HStack(spacing: 8) {
                 Text(side == .left ? "First" : "Second")
                     .font(.db(10.5, .semibold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(Theme.accentText)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Capsule().fill(Theme.accent.opacity(comparison.focused == side ? 0.2 : 0.1)))

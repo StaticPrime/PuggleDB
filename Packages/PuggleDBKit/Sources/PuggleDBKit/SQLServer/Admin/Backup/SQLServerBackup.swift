@@ -292,17 +292,24 @@ public enum SQLServerBackup {
         }
         if let name = options.name, name.count > 128 { problems.append("The backup’s name can be 128 characters at most.") }
         if let description = options.description, description.count > 255 { problems.append("The backup’s description can be 255 characters at most.") }
+        if let credential = options.credential, let problem = TSQLText.quotedOnlyProblem(credential, "The credential’s name", takes: "a backup’s credential") {
+            problems.append(problem)
+        }
         return problems
     }
 
     /// The BACKUP statement: `BACKUP DATABASE [shop] TO DISK = N'…' WITH …, STATS = 5;` (`BACKUP LOG` for log backups),
-    /// with only the options chosen written out. Dates are written in the server’s time (`clock`).
+    /// with only the options chosen written out. Dates are written in the server’s time (`clock`). BACKUP takes only
+    /// constants and variables, so a path, name or description one literal can’t hold is set in a variable first.
     public static func backupSQL(_ options: SQLServerBackupOptions, server: SQLServerServerInfo? = nil, clock: SQLServerServerClock? = nil) -> String {
-        backupStatement(options, clock: clock, devices: options.destinations.map(\.sql).joined(separator: ", "))
+        var variables = TSQLVariables()
+        let devices = options.destinations.map { $0.sql(&variables) }.joined(separator: ", ")
+        return backupStatement(options, clock: clock, devices: devices, variables: &variables)
     }
 
-    /// The BACKUP statement with its devices written as given: `DISK = @path` in a job step that names its file when it runs.
-    static func backupStatement(_ options: SQLServerBackupOptions, clock: SQLServerServerClock?, devices: String) -> String {
+    /// The BACKUP statement with its devices written as given (`DISK = @path` in a job step that names its file when it
+    /// runs), after the DECLAREs of `variables`, which are the batch’s so far.
+    static func backupStatement(_ options: SQLServerBackupOptions, clock: SQLServerServerClock?, devices: String, variables: inout TSQLVariables) -> String {
         let urls = options.destinations.contains { $0.kind == .url }
         var items: [String] = []
         if options.kind == .differential { items.append("DIFFERENTIAL") }
@@ -315,11 +322,11 @@ public enum SQLServerBackup {
         case .newMediaSet(let name, let description):
             items.append("FORMAT")
             if !urls { items.append("INIT") }
-            if let name, !name.isEmpty { items.append("MEDIANAME = " + AdminDataSQL.literal(String(name.prefix(128)))) }
-            if let description, !description.isEmpty { items.append("MEDIADESCRIPTION = " + AdminDataSQL.literal(String(description.prefix(255)))) }
+            if let name, !name.isEmpty { items.append("MEDIANAME = " + variables.text(String(name.prefix(128)))) }
+            if let description, !description.isEmpty { items.append("MEDIADESCRIPTION = " + variables.text(String(description.prefix(255)))) }
         }
-        if let name = options.name, !name.isEmpty { items.append("NAME = " + AdminDataSQL.literal(String(name.prefix(128)))) }
-        if let description = options.description, !description.isEmpty { items.append("DESCRIPTION = " + AdminDataSQL.literal(String(description.prefix(255)))) }
+        if let name = options.name, !name.isEmpty { items.append("NAME = " + variables.text(String(name.prefix(128)))) }
+        if let description = options.description, !description.isEmpty { items.append("DESCRIPTION = " + variables.text(String(description.prefix(255)))) }
         switch options.expiration {
         case .never: break
         case .afterDays(let days): items.append("RETAINDAYS = \(max(days, 0))")
@@ -345,7 +352,7 @@ public enum SQLServerBackup {
         if options.kind == .log, options.leavesRestoring { items.append("NORECOVERY") }
         items.append("STATS = \(max(min(options.statsPercent, 100), 1))")
         let verb = options.kind == .log ? "BACKUP LOG" : "BACKUP DATABASE"
-        return "\(verb) \(AdminDataSQL.name(options.database)) TO \(devices)\n    WITH " + items.joined(separator: ", ") + ";"
+        return variables.statement("\(verb) \(AdminDataSQL.name(options.database)) TO \(devices)\n    WITH " + items.joined(separator: ", ") + ";")
     }
 
     /// The batch that verifies the backup just taken: it finds the backup’s position in its files from msdb’s history,
@@ -354,8 +361,9 @@ public enum SQLServerBackup {
     public static func verifySQL(_ options: SQLServerBackupOptions) -> String? {
         guard options.verify, let first = options.destinations.first else { return nil }
         let database = AdminDataSQL.literal(options.database)
-        let devices = options.destinations.map(\.sql).joined(separator: ", ")
-        return """
+        var variables = TSQLVariables()
+        let devices = options.destinations.map { $0.sql(&variables) }.joined(separator: ", ")
+        return variables.declarations + """
             DECLARE @position int = (SELECT TOP (1) bs.position FROM msdb.dbo.backupset AS bs
                                      JOIN msdb.dbo.backupmediafamily AS bmf ON bmf.media_set_id = bs.media_set_id
                                      WHERE bs.database_name = \(database) AND bmf.physical_device_name = \(AdminDataSQL.literal(first.path))

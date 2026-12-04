@@ -32,14 +32,15 @@ struct SQLServerConditionWriter {
         return join(parts, match: root.match, items: [])
     }
 
-    /// The ORDER BY list the sort columns make, each once, without the words; "" for none.
+    /// The ORDER BY list the sort columns make, each once (scalar by scalar: two columns whose names differ only in how an
+    /// accent is written, which a binary collation keeps apart, are two), without the words; "" for none.
     func orderBy(_ sort: [RelationalSortColumn]) -> String {
-        var seen: Set<String> = []
+        var seen: Set<ScalarName> = []
         return sort.compactMap { item -> String? in
             let column = item.column.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !column.isEmpty else { return nil }
             let written = item.isExpression ? column : SQLServerQueryText.quotedIfNeeded(column)
-            guard seen.insert(written).inserted else { return nil }
+            guard seen.insert(ScalarName(written)).inserted else { return nil }
             let direction = item.ascending ? "" : " DESC"
             // SQL Server puts NULLs first going up and last going down; anything else needs a sort key of its own.
             guard let nullsFirst = item.nullsFirst, nullsFirst != item.ascending else { return written + direction }
@@ -48,10 +49,10 @@ struct SQLServerConditionWriter {
         }.joined(separator: ", ")
     }
 
-    /// The columns to show, each once, quoted as needed.
+    /// The columns to show, each once (scalar by scalar), quoted as needed.
     static func selectList(_ columns: [RelationalSelectColumn]) -> [String] {
-        var seen: Set<String> = []
-        return columns.map(\.column).filter { !$0.isEmpty && seen.insert($0).inserted }.map(SQLServerQueryText.quotedIfNeeded)
+        var seen: Set<ScalarName> = []
+        return columns.map(\.column).filter { !$0.isEmpty && seen.insert(ScalarName($0)).inserted }.map(SQLServerQueryText.quotedIfNeeded)
     }
 
     // MARK: Items

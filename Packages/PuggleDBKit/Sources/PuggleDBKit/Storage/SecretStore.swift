@@ -22,16 +22,146 @@ extension SecretStore {
         return secrets
     }
 
-    /// Saves every secret in `secrets`, removing the kinds it doesn't have.
+    /// Saves every secret in `secrets`, removing the kinds it doesn't have, as one change (`replaceSecrets`).
     public func setSecrets(_ secrets: ConnectionSecrets, for connection: ConnectionProfile.ID) async throws {
-        for kind in SecretKind.allCases {
-            try await setSecret(secrets[kind], kind, for: connection)
+        try await replaceSecrets(secrets, keeping: [], for: connection)
+    }
+
+    /// Saves a connection's secrets as one change: the kinds `secrets` has are stored, and the others are removed, but
+    /// for those in `keeping`, which stay as they are. What's there is read first, and nothing already there is written
+    /// again. New secrets are written before old ones are removed, and those that couldn't be read come last, since they
+    /// can't be put back. When the store refuses one, those it changed before are put back as they were, and
+    /// `SecretsNotSaved` says which it refused (and any it couldn't put back): the connection keeps the secrets it had.
+    public func replaceSecrets(_ secrets: ConnectionSecrets, keeping: Set<SecretKind> = [], for connection: ConnectionProfile.ID) async throws {
+        var changes: [SecretChange] = []
+        for kind in SecretKind.allCases where secrets[kind] != nil || !keeping.contains(kind) {
+            let new = secrets[kind]
+            do {
+                let old = try await secret(kind, for: connection)
+                if old != new { changes.append(SecretChange(kind: kind, new: new, before: .known(old))) }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                changes.append(SecretChange(kind: kind, new: new, before: .unknown))
+            }
+        }
+        changes = changes.filter { $0.canBePutBack && $0.new != nil } + changes.filter { $0.canBePutBack && $0.new == nil }
+            + changes.filter { !$0.canBePutBack && $0.new != nil } + changes.filter { !$0.canBePutBack && $0.new == nil }
+        var done: [SecretChange] = []
+        for change in changes {
+            do {
+                try await setSecret(change.new, change.kind, for: connection)
+                done.append(change)
+            } catch {
+                var notPutBack: [SecretKind] = []
+                for applied in done.reversed() {
+                    guard case .known(let old) = applied.before else {
+                        notPutBack.append(applied.kind)
+                        continue
+                    }
+                    do {
+                        try await setSecret(old, applied.kind, for: connection)
+                    } catch {
+                        notPutBack.append(applied.kind)
+                    }
+                }
+                if error is CancellationError { throw error }
+                throw SecretsNotSaved(kind: change.kind, removing: change.new == nil, reason: error,
+                                      notPutBack: SecretKind.allCases.filter(notPutBack.contains))
+            }
         }
     }
 
     /// Gives a copy of a connection the same secrets.
     public func copySecrets(from source: ConnectionProfile.ID, to target: ConnectionProfile.ID) async throws {
         try await setSecrets(try await secrets(for: source), for: target)
+    }
+}
+
+/// One kind of secret a save changes: what it becomes (nil to remove it), and what it was.
+private struct SecretChange {
+    enum Before {
+        /// It was this (nil when there was none).
+        case known(Data?)
+        /// It couldn't be read.
+        case unknown
+    }
+
+    var kind: SecretKind
+    var new: Data?
+    var before: Before
+
+    var canBePutBack: Bool {
+        if case .known = before { true } else { false }
+    }
+}
+
+/// A connection's secrets that weren't saved because the store (the keychain) refused one: which it refused and why,
+/// and those it had already changed and couldn't put back as they were (none, unless it refused that too). The others
+/// are as they were.
+public struct SecretsNotSaved: Error, LocalizedError {
+    /// The secret the store refused to save, or to remove.
+    public var kind: SecretKind
+    /// Whether it was to be removed.
+    public var removing: Bool
+    /// The store's own error.
+    public var reason: any Error
+    /// The secrets it had already saved or removed and couldn't put back.
+    public var notPutBack: [SecretKind]
+
+    public init(kind: SecretKind, removing: Bool, reason: any Error, notPutBack: [SecretKind] = []) {
+        self.kind = kind
+        self.removing = removing
+        self.reason = reason
+        self.notPutBack = notPutBack
+    }
+
+    public var errorDescription: String? {
+        let why: String
+        if let keychain = reason as? KeychainError {
+            why = "\(keychain.systemMessage) (\(keychain.status))."
+        } else {
+            let text = (reason as? LocalizedError)?.errorDescription ?? reason.localizedDescription
+            why = text.hasSuffix(".") || text.hasSuffix("?") || text.hasSuffix("!") ? text : text + "."
+        }
+        var text = removing ? "Couldn’t remove \(kind.ownName) from the keychain: \(why)" : "Couldn’t save \(kind.ownName) in the keychain: \(why)"
+        if notPutBack.isEmpty {
+            text += " Nothing was saved: the connection keeps the passwords and keys it had."
+        } else {
+            let names = notPutBack.map(\.plainName)
+            let list = names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+            text += " Its \(list) \(names.count == 1 ? "was" : "were") changed already and couldn’t be put back; the others are as they were."
+        }
+        return text
+    }
+}
+
+extension SecretKind {
+    /// What a sentence calls a connection's secret of this kind: "the connection’s SSH password".
+    var ownName: String {
+        switch self {
+        case .clientCertificatePassword: "the client certificate’s password"
+        case .sshPrivateKeyPassphrase: "the SSH private key’s passphrase"
+        case .sentinelPassword: "the sentinels’ password"
+        default: "the connection’s " + plainName
+        }
+    }
+
+    /// The secret's own name, in a list: "SSH password".
+    var plainName: String {
+        switch self {
+        case .password: "password"
+        case .clientCertificate: "client certificate"
+        case .clientCertificatePassword: "client certificate’s password"
+        case .sshPassword: "SSH password"
+        case .sshPrivateKey: "SSH private key"
+        case .sshPrivateKeyPassphrase: "SSH private key’s passphrase"
+        case .proxyPassword: "proxy password"
+        case .awsSessionToken: "AWS session token"
+        case .sentinelPassword: "sentinels’ password"
+        case .clientSecret: "client secret"
+        case .awsSecretAccessKey: "AWS secret access key"
+        }
     }
 }
 
@@ -152,8 +282,12 @@ public struct KeychainError: Error, Hashable, LocalizedError {
         case .write: "save"
         case .delete: "delete"
         }
-        let message = (SecCopyErrorMessageString(status, nil) as String?) ?? "unknown error"
-        return "Couldn’t \(verb) the connection’s password in the keychain: \(message) (\(status))."
+        return "Couldn’t \(verb) the connection’s password in the keychain: \(systemMessage) (\(status))."
+    }
+
+    /// What the system says the status means.
+    var systemMessage: String {
+        (SecCopyErrorMessageString(status, nil) as String?) ?? "unknown error"
     }
 }
 

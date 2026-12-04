@@ -57,7 +57,7 @@ struct RedisTipsPane: View {
                     .foregroundStyle(Theme.onAccent)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1)
-                    .background(Capsule().fill(Theme.accent))
+                    .background(Capsule().fill(Theme.accentFill))
                     .accessibilityLabel("\(tips.unreadCount) unread tips")
             }
             Spacer(minLength: 6)
@@ -154,7 +154,7 @@ struct RedisTipCard: View {
                 HStack(spacing: 4) {
                     PostgresBadge(text: recommendation.category.displayName, color: Theme.textSecondary)
                     ForEach(recommendation.changes.sorted { $0.rawValue < $1.rawValue }, id: \.self) { change in
-                        PostgresBadge(text: change.displayName, color: change == .upgrade ? Theme.warning : Theme.accent)
+                        PostgresBadge(text: change.displayName, color: change == .upgrade ? Theme.warning : Theme.accentText)
                     }
                 }
                 Text(recommendation.explanation)

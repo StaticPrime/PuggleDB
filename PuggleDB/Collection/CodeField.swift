@@ -11,10 +11,10 @@ enum ShellHighlighter {
             (#"\b(?:true|false)\b"#, Theme.boolNS),
             (#"\b(?:null|undefined)\b"#, Theme.nullNS),
             (#"(?<![\w$.])-?(?:\d+\.?\d*(?:[eE][+-]?\d+)?|Infinity|NaN)\b"#, Theme.numberNS),
-            (#"\$[A-Za-z_][\w]*"#, Theme.accentNS),
+            (#"\$[A-Za-z_][\w]*"#, Theme.accentTextNS),
             (#"(?m)(?<=[{,]|^)\s*[A-Za-z_$][\w$.]*(?=\s*:)"#, Theme.keyNS),
             (#""(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?"#, Theme.stringNS),
-            (#"//[^\n]*|/\*[\s\S]*?(?:\*/|$)"#, NSColor.tertiaryLabelColor),
+            (#"//[^\n]*|/\*[\s\S]*?(?:\*/|$)"#, Theme.nullNS),
         ]
         return patterns.compactMap { pattern, color in (try? NSRegularExpression(pattern: pattern)).map { ($0, color) } }
     }()

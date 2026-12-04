@@ -33,6 +33,13 @@ struct LiveMySQLNameTests {
         }
     }
 
+    /// The rows of each query, one after another.
+    static func rows(_ queries: [String], in database: String, session: any MySQLSession) async throws -> [[String?]] {
+        var rows: [[String?]] = []
+        for query in queries { rows += try await session.query(query, in: database).rows }
+        return rows
+    }
+
     /// Runs statements one after another; the one that fails is named.
     static func run(_ statements: [String], in database: String, session: any MySQLSession) async throws {
         for statement in statements {
@@ -176,6 +183,96 @@ struct LiveMySQLNameTests {
         }
     }
 
+    @Test("MySQL turns a comment’s emoji into question marks (tables, columns, indexes, procedures and events alike), so PuggleDB’s statements refuse such a comment before anything changes, and keep one with characters up to U+FFFF: catches a comment saved as “a ? face”",
+          arguments: servers)
+    func emojiComments(_ server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await MySQLLive.withScratchDatabase("comments", on: server) { session, database in
+            let dialect = MySQLDialect(server: session.server)
+            try await Self.run(["CREATE TABLE notes (id INT PRIMARY KEY, body TEXT)", "CREATE PROCEDURE p() SELECT 1",
+                                "CREATE EVENT e ON SCHEDULE AT '2035-01-01 00:00:00' DISABLE DO DO 1"], in: database, session: session)
+            let comments = "SELECT (SELECT TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'notes'), "
+                + "(SELECT COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'notes' AND COLUMN_NAME = 'body'), "
+                + "(SELECT ROUTINE_COMMENT FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME = 'p'), "
+                + "(SELECT EVENT_COMMENT FROM information_schema.EVENTS WHERE EVENT_SCHEMA = DATABASE() AND EVENT_NAME = 'e'), "
+                + "(SELECT MAX(INDEX_COMMENT) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'notes' AND INDEX_NAME = 'said')"
+            func read() async throws -> [String] { try await session.query(comments, in: database).rows.first?.map { $0 ?? "NULL" } ?? [] }
+            // Sent anyway, they’re kept with a question mark for the emoji, with only a warning.
+            try await Self.run(["ALTER TABLE notes COMMENT = 'a 🙂 face'", "ALTER TABLE notes MODIFY body TEXT COMMENT 'a 🙂 face'", "ALTER PROCEDURE p COMMENT 'a 🙂 face'",
+                                "ALTER EVENT e COMMENT 'a 🙂 face'", "CREATE INDEX said ON notes (id) COMMENT 'a 🙂 face'"], in: database, session: session)
+            #expect(try await read() == Array(repeating: "a ? face", count: 5))
+            // PuggleDB’s statements say so instead, and nothing changes.
+            let table = RelationalObjectRef(database: database, schema: "", name: "notes")
+            let procedure = RelationalRoutine(database: database, schema: "", name: "p", routineID: "PROCEDURE", kind: .procedure)
+            let event = RelationalDefinitionTarget.other(kind: "event", database: database, schema: nil, name: "e", parent: nil)
+            let column = try await MySQLScripting.changePlan([.setComment(column: "body", text: "b 😺")], for: table, session: session).statements
+            let index = dialect.createIndex(RelationalIndexDraft(name: "told", keys: [RelationalIndexKey(column: "id")], comment: "b 😺"), on: table)
+            for statements in [dialect.setComment("b 😺", on: .object(table, .table)), dialect.setComment("b 😺", on: .routine(procedure)), dialect.setComment("b 😺", on: event),
+                               column, index] {
+                let error = await #expect(throws: MySQLCatalogError.self) { try await Self.run(statements, in: database, session: session) }
+                #expect(error?.localizedDescription.hasPrefix("MySQL’s comments can’t hold emoji (characters past U+FFFF)") == true, "\(error?.localizedDescription ?? "")")
+            }
+            #expect(try await read() == Array(repeating: "a ? face", count: 5))
+            // Characters up to U+FFFF are kept.
+            let snow = "☃\u{FE0F} snow"
+            try await Self.run(dialect.setComment(snow, on: .object(table, .table)) + dialect.setComment(snow, on: .routine(procedure)) + dialect.setComment(snow, on: event)
+                               + MySQLScripting.changePlan([.setComment(column: "body", text: snow)], for: table, session: session).statements, in: database, session: session)
+            #expect(try await read().prefix(4) == ArraySlice(Array(repeating: snow, count: 4)))
+        }
+    }
+
+    @Test("A default with emoji, which information_schema gives as “?”, is kept whole by changes PuggleDB plans from the table (comments, a rename); an expression, check, index part or ENUM label MySQL gives back without its emoji is marked and refused before anything changes: catches a default saved back as “a ? face”",
+          arguments: servers)
+    func emojiDefaults(_ server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await MySQLLive.withScratchDatabase("emoji", on: server) { session, database in
+            try await Self.run(["CREATE TABLE t (id INT PRIMARY KEY, a VARCHAR(40) DEFAULT 'a 🙂 face', q VARCHAR(40) DEFAULT 'it''s \\\\ 🙂\\n', "
+                                + "w VARCHAR(10) DEFAULT 'why?', e ENUM('x','🙂') DEFAULT 'x', d VARCHAR(40) DEFAULT (concat('🙂', 'x')), "
+                                + "g VARCHAR(80) GENERATED ALWAYS AS (concat(a, '🙂')) VIRTUAL, INDEX fx ((concat(a, '🙂'))), CONSTRAINT ck CHECK (a <> '🙂'))"],
+                               in: database, session: session)
+            let table = RelationalObjectRef(database: database, schema: "", name: "t")
+            let reader = MySQLCatalogReader(server: session.server)
+            let details = try await reader.mysqlDetails(of: table, session: session).details
+            func column(_ name: String) -> RelationalColumnInfo? { details.columns.first { $0.name == name } }
+            #expect(column("a")?.defaultExpression == "'a 🙂 face'" && column("w")?.defaultExpression == "'why?'")
+            #expect(MySQLCatalogText.hasLostCharacters(column("d")?.defaultExpression) && MySQLCatalogText.hasLostCharacters(column("g")?.computedExpression))
+            #expect(MySQLCatalogText.hasLostCharacters(details.constraints.first { $0.name == "ck" }?.definition))
+            let fx = try #require(details.indexes.first { $0.name == "fx" })
+            #expect(fx.keys.contains { MySQLCatalogText.hasLostCharacters($0.column) })
+
+            // Comments and a rename planned from the table keep the defaults whole (`a` is used by the check, the generated
+            // column and the index, so MySQL wouldn’t rename it).
+            let plan = try await MySQLScripting.changePlan([.setComment(column: "a", text: "one"), .setComment(column: "q", text: "two"),
+                                                            .renameColumn(name: "q", to: "q2"), .setComment(column: "w", text: "three")],
+                                                           for: table, session: session)
+            try await Self.run(plan.statements, in: database, session: session)
+            let defaults = "SELECT HEX(a), HEX(q2), w FROM t WHERE id = 1"
+            try await Self.run(["INSERT INTO t (id) VALUES (1)"], in: database, session: session)
+            #expect(try await session.query(defaults, in: database).rows == [["6120F09F99822066616365", "69742773205C20F09F99820A", "why?"]])
+
+            // What MySQL doesn’t give back whole is refused, and nothing changes.
+            func create() async throws -> String? { try await session.query("SHOW CREATE TABLE t", in: database).rows.first?[1] ?? nil }
+            let before = try await create()
+            let changed = try await reader.mysqlDetails(of: table, session: session).details
+            let refused = [[RelationalTableEdit.setComment(column: "d", text: "four")], [.setComment(column: "g", text: "five")], [.setComment(column: "e", text: "six")],
+                           [.dropConstraint(name: "ck"), .addConstraint(RelationalConstraintDraft(name: "ck", kind: .check,
+                                                                                                  expression: changed.constraints.first { $0.name == "ck" }?.definition))],
+                           [.dropIndex(name: "fx"), .addIndex(RelationalIndexDraft(name: "fx", keys: changed.indexes.first { $0.name == "fx" }?.keys ?? []))]]
+            for edits in refused {
+                let statements = MySQLAlterPlanner.plan(edits, for: changed, server: session.server).statements
+                let error = await #expect(throws: MySQLCatalogError.self) { try await Self.run(statements, in: database, session: session) }
+                #expect(error?.localizedDescription.hasPrefix("MySQL ") == true && error?.localizedDescription.contains("emoji") == true,
+                        "\(error?.localizedDescription ?? "")")
+            }
+            #expect(try await create() == before)
+            // A copy made from what was read (Duplicate Table…) is refused too, and isn’t made.
+            let copy = RelationalObjectRef(database: database, schema: "", name: "t_copy")
+            let copied = MySQLDialect(server: session.server).createTable(copy, columns: changed.columns.map(MySQLDDLStatements.draft(of:)), comment: "")
+            await #expect(throws: MySQLCatalogError.self) { try await Self.run(copied, in: database, session: session) }
+            #expect(try await session.query("SHOW TABLES", in: database).rows.count == 1)
+        }
+    }
+
     @Test("Databases with such names are made, opened, scripted and dropped as themselves: catches a database whose name runs the rest of it", arguments: servers)
     func databases(_ server: MySQLLive.Server) async throws {
         guard MySQLLive.isAvailable(server) else { return }
@@ -264,4 +361,90 @@ struct LiveMySQLNameTests {
             await session.disconnect()
         }
     }
+
+    @Test("Script As ▸ Create sets the sql_mode a trigger, procedure or event was made with, the event’s time zone and UTC for a TIMESTAMP default around each CREATE, and puts the console’s own back: catches a body that reads otherwise, or a time that moves, in a console with other settings",
+          arguments: servers)
+    func scriptAsSettings(_ server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await MySQLLive.withScratchDatabase("script_as", on: server) { plain, database in
+            let maker = try await plain.openConnection(to: database)
+            for statement in [
+                "SET SESSION time_zone = '+02:00', sql_mode = 'PIPES_AS_CONCAT'",
+                "CREATE TABLE t (id INT PRIMARY KEY, s VARCHAR(40), at TIMESTAMP NULL DEFAULT '2030-06-01 12:00:00')",
+                "CREATE TRIGGER trg BEFORE INSERT ON t FOR EACH ROW SET NEW.s = NEW.s || '!'",
+                "CREATE PROCEDURE p(OUT ab VARCHAR(10)) SET ab = 'a' || 'b'",
+                "CREATE EVENT e ON SCHEDULE EVERY 1 DAY STARTS '2030-01-01 00:00:00' DISABLE DO INSERT INTO t (id, s) VALUES (9, 'a' || 'b')",
+                "INSERT INTO t (id, s) VALUES (1, 'x')",
+            ] { _ = try await maker.execute(statement) }
+            await maker.close()
+            let facts = [
+                "SELECT s, UNIX_TIMESTAMP(at) FROM t ORDER BY id",
+                "SELECT SQL_MODE FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME = 'trg'",
+                "SELECT SQL_MODE FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME = 'p'",
+                "SELECT SQL_MODE, TIME_ZONE, CAST(STARTS AS CHAR) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = DATABASE() AND EVENT_NAME = 'e'",
+            ]
+            func read() async throws -> [[String?]] { try await Self.rows(facts, in: database, session: plain) }
+            let before = try await read()
+            #expect(before.count == 4 && before[0] == ["x!", "1906538400"] && before[1] == ["PIPES_AS_CONCAT"])
+            let dialect = MySQLDialect(server: plain.server)
+            let targets: [RelationalDefinitionTarget] = [
+                .object(RelationalObjectRef(database: database, schema: "", name: "t"), .table),
+                .routine(RelationalRoutine(database: database, schema: "", name: "p", routineID: "PROCEDURE", kind: .procedure)),
+                .other(kind: "event", database: database, schema: nil, name: "e", parent: nil),
+            ]
+            var scripts: [String] = []
+            for target in targets { scripts.append(try await dialect.script(.create, for: target, options: RelationalScriptOptions(), session: plain)) }
+            try await Self.run(["DROP EVENT e", "DROP PROCEDURE p", "DROP TABLE t"], in: database, session: plain)
+            // Each script runs in a console of the same connection whose settings are other ones, which stay.
+            let console = try await plain.openConnection(to: database)
+            let own = ["-03:00", "ANSI_QUOTES,NO_BACKSLASH_ESCAPES,STRICT_ALL_TABLES"]
+            _ = try await console.execute("SET SESSION time_zone = '\(own[0])', sql_mode = '\(own[1])'")
+            for script in scripts {
+                for statement in try MySQLScript(script).statements {
+                    await Self.checking(statement.text, "Running Script As ▸ Create") { _ = try await console.execute(statement.text) }
+                }
+                #expect(try await console.query("SELECT @@SESSION.time_zone, @@SESSION.sql_mode").rows == [own])
+            }
+            _ = try await console.execute("INSERT INTO t (id, s) VALUES (1, 'x')")
+            await console.close()
+            #expect(try await read() == before)
+        }
+    }
+
+    @Test("An ENUM or SET label with a backslash keeps it when PuggleDB changes its column from a session with NO_BACKSLASH_ESCAPES: catches a label whose backslash the MODIFY doubles",
+          arguments: servers)
+    func labelsWithBackslashes(_ server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await MySQLLive.withScratchDatabase("labels", on: server) { plain, database in
+            try await Self.run(["CREATE TABLE t (id INT PRIMARY KEY, e ENUM('a\\\\b','it''s\\\\','x') DEFAULT 'x', s SET('c\\\\d','y'))",
+                                "INSERT INTO t VALUES (1, 'a\\\\b', 'c\\\\d,y'), (2, 'it''s\\\\', 'y')"], in: database, session: plain)
+            let read = ["SELECT COLUMN_TYPE, COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 't' ORDER BY ORDINAL_POSITION",
+                        "SELECT HEX(e), HEX(s) FROM t ORDER BY id"]
+            func rows() async throws -> [[String?]] { try await Self.rows(read, in: database, session: plain) }
+            let before = try await rows()
+            #expect(before.suffix(2) == [["615C62", "635C642C79"], ["697427735C", "79"]])
+            var profile = MySQLLive.profile(for: server, database: database)
+            profile.sqlMode = "NO_BACKSLASH_ESCAPES,STRICT_ALL_TABLES"
+            let session = try await MySQLConnector(appVersion: "test").connect(profile, secrets: MySQLLive.secrets)
+            do {
+                let table = RelationalObjectRef(database: database, schema: "", name: "t")
+                let plan = try await MySQLScripting.changePlan([.setComment(column: "e", text: "labels"), .setComment(column: "s", text: "labels")],
+                                                               for: table, session: session)
+                let connection = try await session.openConnection(to: database)
+                for statement in plan.statements {
+                    await Self.checking(statement, "Changing the comments") { _ = try await connection.execute(statement) }
+                }
+                await connection.close()
+            } catch {
+                await session.disconnect()
+                throw error
+            }
+            await session.disconnect()
+            var after = before
+            after[1][1] = "labels"
+            after[2][1] = "labels"
+            #expect(try await rows() == after)
+        }
+    }
 }
+

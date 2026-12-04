@@ -127,6 +127,26 @@ struct SQLServerRestorePlanningTests {
         #expect(explicit.sourceDatabase == "shop" && explicit.steps.first?.id == "N1")
     }
 
+    @Test("Under a binary collation the backups of a database whose name differs only in how an accent is written are another database’s, left out of the plan and the time line; under the usual collations both are of one name, as before: catches the other database’s newer backup restored in place of the chosen one’s")
+    func binaryCollationTwins() {
+        let twins = ["caf\u{E9}", "cafe\u{301}"]
+        let other = UUID(uuidString: "22222222-3333-4444-5555-666666666666")!
+        let sets = [AdminDataTest.set(.full, "A", first: 100, last: 200, finished: "2026-11-28T02:00:00", database: twins[0]),
+                    AdminDataTest.set(.full, "B", first: 10, last: 20, finished: "2026-11-28T03:00:00", database: twins[1], family: other)]
+        var binary = AdminDataTest.sql2022
+        binary.collation = "Latin1_General_100_BIN2"
+        func plan(_ database: String, on server: SQLServerServerInfo) -> SQLServerRestorePlan {
+            SQLServerRestorePlanner.plan(sets, database: database, server: server, to: .latest, timeZone: AdminDataTest.newYork, locale: AdminDataTest.posix)
+        }
+        let chosen = plan(twins[0], on: binary)
+        #expect(chosen.steps.map(\.id) == ["A"] && chosen.warnings.isEmpty && ScalarName.same(chosen.sourceDatabase, twins[0]), "\(chosen.warnings)")
+        #expect(plan(twins[1], on: binary).steps.map(\.id) == ["B"])
+        #expect(SQLServerRestorePlanner.timeline(sets, database: twins[0], server: binary).fullBackups == [AdminDataTest.local("2026-11-28T02:00:00")])
+        let usual = plan(twins[0], on: AdminDataTest.sql2022)
+        #expect(usual.steps.map(\.id) == ["B"] && usual.warnings.contains { $0.hasPrefix("Backups of 2 different databases named") }, "\(usual.warnings)")
+        #expect(plan("CAF\u{C9}", on: AdminDataTest.sql2022).steps.map(\.id) == ["B"])
+    }
+
     @Test("Logs from another recovery fork are left out with a warning: catches logs of an earlier point-in-time restore applied after it")
     func forks() {
         let fork = UUID(uuidString: "99999999-2222-3333-4444-555555555555")!

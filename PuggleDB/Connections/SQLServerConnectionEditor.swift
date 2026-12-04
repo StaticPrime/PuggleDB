@@ -223,13 +223,14 @@ struct SQLServerConnectionDraft: Equatable {
         if host.lowercased().hasPrefix("tcp:") { host = String(host.dropFirst(4)).trimmingCharacters(in: .whitespaces) }
         var port = port.trimmingCharacters(in: .whitespaces)
         var instance = instance.trimmingCharacters(in: .whitespaces)
-        if let comma = host.lastIndex(of: ","), port.isEmpty {
-            port = host[host.index(after: comma)...].trimmingCharacters(in: .whitespaces)
-            host = host[..<comma].trimmingCharacters(in: .whitespaces)
+        // By scalars, so a mark typed after the comma or backslash doesn't hide it.
+        if port.isEmpty, let comma = host.unicodeScalars.lastIndex(of: ",") {
+            port = String(host.unicodeScalars[host.unicodeScalars.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
+            host = String(host.unicodeScalars[..<comma]).trimmingCharacters(in: .whitespaces)
         }
-        if let backslash = host.firstIndex(of: "\\"), instance.isEmpty {
-            instance = host[host.index(after: backslash)...].trimmingCharacters(in: .whitespaces)
-            host = host[..<backslash].trimmingCharacters(in: .whitespaces)
+        if instance.isEmpty, let backslash = host.unicodeScalars.firstIndex(of: "\\") {
+            instance = String(host.unicodeScalars[host.unicodeScalars.index(after: backslash)...]).trimmingCharacters(in: .whitespaces)
+            host = String(host.unicodeScalars[..<backslash]).trimmingCharacters(in: .whitespaces)
         }
         if host.hasPrefix("["), host.hasSuffix("]"), host.count > 2 { host = String(host.dropFirst().dropLast()) }
         return (host, port, profile.kind == .azureSQL ? "" : instance)
@@ -261,9 +262,9 @@ struct SQLServerConnectionDraft: Equatable {
         case .windows:
             var user = trimmed(windowsUser)
             var domain = trimmed(windowsDomain)
-            if domain.isEmpty, let backslash = user.firstIndex(of: "\\") {
-                domain = String(user[..<backslash])
-                user = String(user[user.index(after: backslash)...])
+            if domain.isEmpty, let backslash = user.unicodeScalars.firstIndex(of: "\\") {
+                domain = String(user.unicodeScalars[..<backslash])
+                user = String(user.unicodeScalars[user.unicodeScalars.index(after: backslash)...])
             }
             return .windows(user: user, domain: domain)
         case .kerberos:
@@ -451,7 +452,14 @@ final class SQLServerConnectionEditorState {
         openedDraft.unseenSecrets = typedOver
     }
 
-    var canSave: Bool { !draft.profile.name.trimmingCharacters(in: .whitespaces).isEmpty && !isSaving }
+    var canSave: Bool { !isSaving }
+
+    /// The name a connection saved without one gets: its server's, with the database, that no other connection has; nil
+    /// while it has no host.
+    var suggestedName: String? {
+        let profile = draft.makeProfile()
+        return profile.host.isEmpty ? nil : app.library.library.unusedName(profile.suggestedName)
+    }
 
     /// Checks the settings, saves them (with the tags, and the secrets they use), and returns the saved connection. A
     /// pasted access token is kept in memory for this run of PuggleDB, never saved. To connect next, the settings must
@@ -463,6 +471,7 @@ final class SQLServerConnectionEditorState {
         await secretsTask?.value
         // Cancel was pressed while the keychain kept it waiting.
         guard !isClosed, check(connecting: connecting) else { return nil }
+        if draft.profile.name.trimmingCharacters(in: .whitespaces).isEmpty, let name = suggestedName { draft.profile.name = name }
         var saved = SavedConnection(sqlServer: draft.makeProfile(), folderID: draft.folderID)
         saved.tags = draft.tags
         do {
@@ -723,8 +732,9 @@ final class SQLServerConnectionEditorState {
     }
 
     /// Signs in once with the new password, which the server takes in place of the old one; then the form has it, and a
-    /// saved connection's keychain item too, at once (the server's password has changed, whatever becomes of the form).
-    /// Then it tests again. The server's refusal (its password policy) is said as Test Connection's failure.
+    /// saved connection's keychain item too, at once (the server's password has changed, whatever becomes of the form),
+    /// when the form still signs in as the login it's saved with; an alert says when the keychain won't take it. Then it
+    /// tests again. The server's refusal (its password policy) is said as Test Connection's failure.
     func changePassword(to newPassword: String) async {
         guard let changer = connector as? any SQLServerPasswordChanging else {
             testFailure = "PuggleDB can’t change this login’s password here."
@@ -744,9 +754,12 @@ final class SQLServerConnectionEditorState {
         }
         draft.password = newPassword
         passwordChange = nil
-        if !isNew, app.library[draft.profile.id] != nil {
-            await SQLServerPasswordChange.keep(newPassword, for: draft.profile.id, in: app.library)
-            openedDraft.password = newPassword
+        if !isNew, SQLServerPasswordChange.isSameAccount(app.library[profile.id]?.sqlServer, profile) {
+            if let problem = await SQLServerPasswordChange.keep(newPassword, for: profile, in: app.library) {
+                tell("The new password isn’t in your keychain", problem, over: DatabaseWindowController.frontmost?.presentingWindow)
+            } else {
+                openedDraft.password = newPassword
+            }
         }
         isTesting = false
         test()
@@ -770,6 +783,17 @@ final class SQLServerConnectionEditorState {
         } else {
             testSteps.append(step)
         }
+    }
+
+    /// What to check when nothing took the connection at a server's port, which the failure's sentence doesn't say; nil
+    /// for any other failure, and through an SSH tunnel or a proxy.
+    var testAdvice: String? {
+        let profile = draft.makeProfile()
+        let place = HostAddress(host: profile.host, port: profile.port ?? SQLServerProfile.defaultPort).displayString
+        guard profile.transport != .ssh, profile.proxy == nil, testFailure == "Couldn’t reach \(place): connection refused." else { return nil }
+        return profile.kind == .azureSQL ? "Nothing takes connections there. Check the server’s name, and that the port is 1433, the one Azure SQL Database listens on."
+            : "Nothing takes connections there. Check that SQL Server is running and takes TCP/IP connections on that port (1433 unless it’s set to another), "
+                + "and, on another machine, that no firewall is in the way."
     }
 
     func stopTest() {
@@ -839,9 +863,10 @@ struct SQLServerConnectionEditorView: View {
             ConnectionEditorHeader(title: editor.isNew ? "New \(kindName) Connection" : "Edit \(kindName) Connection",
                                    name: $editor.draft.profile.name, color: $editor.draft.profile.color, folderID: $editor.draft.folderID,
                                    folders: editor.app.library.folders, tags: $editor.draft.tags,
-                                   tagSuggestions: ConnectionTagInput.suggestions(from: editor.app.library.connections, excluding: editor.draft.profile.id))
+                                   tagSuggestions: ConnectionTagInput.suggestions(from: editor.app.library.connections, excluding: editor.draft.profile.id),
+                                   namePlaceholder: editor.suggestedName ?? "Connection name")
             Divider()
-            Picker("", selection: $editor.tab) {
+            Picker("Settings", selection: $editor.tab) {
                 ForEach(SQLServerConnectionEditorState.Tab.allCases) { tab in Text(tab.rawValue).tag(tab) }
             }
             .pickerStyle(.segmented)
@@ -866,8 +891,8 @@ struct SQLServerConnectionEditorView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 12)
             }
-            // A long tab scrolls rather than making the sheet taller than its window.
-            .frame(minHeight: 330, maxHeight: 580)
+            // A long tab scrolls rather than making the sheet taller than its window, or than a small display.
+            .editorTabsHeight()
             if let problem = editor.secretsProblem {
                 ConnectionEditorSecretsProblem(text: problem) { editor.readSecrets() }
             }
@@ -909,14 +934,15 @@ struct SQLServerConnectionEditorView: View {
 /// Test Connection's sheet for a SQL Server connection: its steps (a named instance is found through the SQL Server
 /// Browser), then the server's version and TLS, and when the connection names no database, the databases found, to
 /// choose the one it opens.
-private struct SQLServerTestConnectionView: View {
+struct SQLServerTestConnectionView: View {
     @Bindable var editor: SQLServerConnectionEditorState
 
     var body: some View {
         ConnectionTestSheet(connectionName: editor.draft.profile.name, color: editor.draft.profile.color, isTesting: editor.isTesting,
                             steps: editor.testSteps, connected: editor.testResult.map(SQLServerConnectionEditorView.summary),
                             failure: editor.testFailure, stop: { editor.stopTest() }, done: { editor.showsTest = false },
-                            accessory: accessory, stepTitle: SQLServerConnectionEditorState.stepTitle)
+                            accessory: accessory, stepTitle: SQLServerConnectionEditorState.stepTitle,
+                            saysFailureOnce: true, advice: editor.testAdvice)
     }
 
     /// Change Password… when the login's password has expired, else the databases to choose from.
@@ -937,7 +963,7 @@ private struct SQLServerPasswordChangeOffer: View {
             Label(editor.passwordChange?.hasExpired == false ? "The login’s password must be changed" : "The login’s password has expired",
                   systemImage: "key.fill")
                 .font(.db(12.5, .semibold))
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(Theme.accentText)
             Spacer()
             Button("Change Password…") { editor.askForNewPassword() }
                 .help("Choose a new password for the login, and sign in with it")
@@ -952,7 +978,8 @@ private struct SQLServerPasswordChangeOffer: View {
 private struct SQLServerDatabaseOffer: View {
     @Bindable var editor: SQLServerConnectionEditorState
     let databases: [String]
-    @State private var chosen = ""
+    /// By the name's scalars: of two names that differ only in how an accent is written, each is a choice.
+    @State private var chosen = ScalarName("")
 
     private var userDatabases: [String] {
         let system: Set<String> = ["master", "model", "msdb", "tempdb"]
@@ -970,13 +997,13 @@ private struct SQLServerDatabaseOffer: View {
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                Picker("Database", selection: Binding(get: { chosen.isEmpty ? (choices.first ?? "") : chosen }, set: { chosen = $0 })) {
-                    ForEach(choices, id: \.self) { name in Text(name).tag(name) }
+                Picker("Database", selection: Binding(get: { chosen.text.isEmpty ? (choices.first ?? "").scalarName : chosen }, set: { chosen = $0 })) {
+                    ForEach(choices, id: \.scalarName) { name in Text(name).tag(name.scalarName) }
                 }
                 .labelsHidden()
                 .fixedSize()
                 Button("Open This Database") {
-                    editor.draft.profile.database = chosen.isEmpty ? (choices.first ?? "") : chosen
+                    editor.draft.profile.database = chosen.text.isEmpty ? (choices.first ?? "") : chosen.text
                 }
                 .help("Make the chosen database the one the connection opens")
                 Spacer()

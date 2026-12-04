@@ -44,6 +44,15 @@ extension SelfTest {
               opened.isEmpty && changed == ["ALTER TABLE public.t\n    ALTER COLUMN \" a\" SET NOT NULL"] && problem == nil
                   && renamed == changed + ["ALTER TABLE public.t RENAME COLUMN \" a\" TO b"],
               (opened + changed + renamed + [problem ?? ""]).joined(separator: " | "))
+        let rename = PostgresRenameForm(relation: PGRelationRef(database: "shop", schema: "public", name: " a "), kind: .table, existing: [])
+        let untouched = rename.problem
+        rename.name = " b "
+        let typed = (problem: rename.problem, name: rename.trimmedName)
+        rename.name = "a"
+        let unspaced = rename.problem
+        check("PostgreSQL: Rename… takes the name a table has, white space and all, for no new name, and trims a name typed",
+              untouched == "Type its new name." && typed.problem == nil && typed.name == "b" && unspaced == nil,
+              [untouched, typed.problem, unspaced].map { $0 ?? "nil" }.joined(separator: " | "))
 
         // Read back.
         check("PostgreSQL: a result’s tab is named for the table it reads, whatever mark joins its name’s quotes",
@@ -61,6 +70,13 @@ extension SelfTest {
         // Comments end where the server ends a line.
         check("PostgreSQL: a database’s line breaks stay out of the comment Drop Role shows",
               PostgresRoleDropState.note(databases: ["shop", "x\r\nDROP DATABASE shop; --", "y\rz\n" + mark]) == "-- In each database: shop, x DROP DATABASE shop; --, y z " + mark)
+
+        // Names that differ only in how an accent is written are two to the server, and so to an import of several files.
+        let (composed, decomposed) = ("\u{E9}", "e" + mark)
+        let followed = ImportFollowerMapping.mapping([decomposed, composed], first: [(composed, "one"), (decomposed, "other")])
+        let loosely = ImportFollowerMapping.mapping([composed, "id"], first: [(decomposed, "only"), ("id", "id")])
+        check("PostgreSQL: a later file’s columns whose names differ only in how an accent is written go into the first file’s columns of those names",
+              followed == ["other", "one"] && loosely == ["only", "id"], "\(followed), \(loosely)")
     }
 }
 #endif

@@ -120,6 +120,19 @@ struct PGRolesTests {
         #expect(PGRoles.alterSQL(from: limitless, to: PGRole(name: "bo", connectionLimit: -5, comment: ""), password: nil).isEmpty)
     }
 
+    @Test("Groups whose names differ only in how an accent is written are two memberships: each is granted, and taking one away revokes it alone")
+    func accentTwinGroups() {
+        let composed = "caf" + EquivalentNames.composed, decomposed = "caf" + EquivalentNames.decomposed
+        let both = PGRole(name: "bo", memberOf: [composed, decomposed])
+        #expect(EquivalentNames.bytes(Array(PGRoles.createSQL(both, password: nil).dropFirst()))
+            == EquivalentNames.bytes(["GRANT \"\(composed)\" TO bo", "GRANT \"\(decomposed)\" TO bo"]))
+        #expect(PGRoles.alterSQL(from: both, to: both, password: nil).isEmpty)
+        var one = both
+        one.memberOf = [decomposed]
+        #expect(EquivalentNames.bytes(PGRoles.alterSQL(from: both, to: one, password: nil)) == EquivalentNames.bytes(["REVOKE \"\(composed)\" FROM bo"]))
+        #expect(EquivalentNames.bytes(PGRoles.alterSQL(from: one, to: both, password: nil)) == EquivalentNames.bytes(["GRANT \"\(composed)\" TO bo"]))
+    }
+
     @Test("Renaming comes first and the rest names the new name; only changed attributes are written; memberships are revoked and granted; the comment cleared")
     func changing() {
         var changed = Self.ann
@@ -139,6 +152,18 @@ struct PGRolesTests {
         ])
     }
 
+    @Test("A new name that differs only in how an accent is written is a rename, written as it's typed, as PostgreSQL keeps both names; the name as it was is none")
+    func renamingByAccent() {
+        let composed = "caf" + EquivalentNames.composed, decomposed = "caf" + EquivalentNames.decomposed
+        var renamed = Self.ann
+        renamed.name = decomposed
+        var original = Self.ann
+        original.name = composed
+        #expect(EquivalentNames.bytes(PGRoles.alterSQL(from: original, to: renamed, password: nil))
+            == EquivalentNames.bytes(["ALTER ROLE \"\(composed)\" RENAME TO \"\(decomposed)\""]))
+        #expect(PGRoles.alterSQL(from: renamed, to: renamed, password: nil).isEmpty)
+    }
+
     @Test("Every attribute flips both ways, a date is set, and a new comment is written")
     func attributes() {
         let group = PGRole(name: "g")
@@ -154,6 +179,21 @@ struct PGRolesTests {
         ])
     }
 
+    @Test("A role moved from a group to another whose name differs from it only in how an accent is written is a changed role, kept as it's written, which leaves the one group and joins the other: catches the move taken for no change")
+    func membershipsByScalars() {
+        let composed = "caf" + EquivalentNames.composed, decomposed = "caf" + EquivalentNames.decomposed
+        var role = PGRole(name: "bo", canLogin: true, memberOf: [composed])
+        let before = role
+        role.memberOf = [decomposed]
+        #expect(role != before)
+        #expect(EquivalentNames.bytes(role.memberOf) == EquivalentNames.bytes([decomposed]))
+        #expect(EquivalentNames.bytes(PGRoles.alterSQL(from: before, to: role, password: nil))
+            == EquivalentNames.bytes(["REVOKE \"\(composed)\" FROM bo", "GRANT \"\(decomposed)\" TO bo"]))
+        role.memberOf = [composed]
+        #expect(role == before && EquivalentNames.bytes(role.memberOf) == EquivalentNames.bytes([composed]))
+        #expect(Set([before, PGRole(name: "bo", canLogin: true, memberOf: [decomposed])]).count == 2)
+    }
+
     @Test("A nil password keeps the role's, an empty one removes it, and any other is set as its secret")
     func changingPassword() throws {
         #expect(PGRoles.alterSQL(from: Self.ann, to: Self.ann, password: "") == ["ALTER ROLE ann WITH PASSWORD NULL"])
@@ -167,6 +207,20 @@ struct PGRolesTests {
     func dropping() {
         #expect(PGRoles.dropSQL("ann") == "DROP ROLE ann")
         #expect(PGRoles.dropSQL("Ann \"A\" Lee") == "DROP ROLE \"Ann \"\"A\"\" Lee\"")
+    }
+
+    @Test("Two roles are one only when their names are the same scalar by scalar: a name retyped only in how an accent is written is a changed role, kept as it's typed")
+    func equalByScalars() {
+        let composed = "caf" + EquivalentNames.composed, decomposed = "caf" + EquivalentNames.decomposed
+        var role = PGRole(name: composed, canLogin: true)
+        let before = role
+        role.name = decomposed
+        #expect(role != before)
+        #expect(role.id == ScalarName(decomposed) && role.id != before.id)
+        #expect(EquivalentNames.bytes([role.name]) == EquivalentNames.bytes([decomposed]))
+        role.name = composed
+        #expect(role == before)
+        #expect(Set([PGRole(name: composed), PGRole(name: decomposed)]).count == 2)
     }
 
     /// The SCRAM secret a statement sets as the password.

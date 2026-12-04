@@ -175,44 +175,86 @@ final class MySQLOperationLock: Sendable {
 
 /// The stop asked for one running statement: a `KILL QUERY` for its connection, on a side connection. Until that goes out
 /// the stop can be withdrawn (the statement ended by itself), and from then on its answer must be waited for, since it
-/// could otherwise stop the connection’s next statement.
+/// could otherwise stop the connection’s next statement. Where PuggleDB can’t be sure the number reaches the statement’s
+/// connection, the stop is refused instead, and nothing goes out (`MySQLStopRefusal`).
 final class MySQLStatementStop: Sendable {
     private enum Phase {
         case preparing
         case sent
+        /// The server answered the `KILL QUERY`: it has stopped the statement.
+        case answered
         case withdrawn
+        case refused(MySQLStopRefusal)
     }
 
-    /// The connection the statement runs on: its ID, its server’s identity and the address it reached, when they’re known.
+    /// The connection the statement runs on: its ID, its server’s identity and the address it reached, when they’re known,
+    /// and whether that server knows the connection by that ID (`CONNECTION_ID()`), the number `KILL QUERY` takes.
     let connectionID: UInt32
     let server: String?
+    let keepsNumbers: Bool
     let remote: NWEndpoint?
     private let phase = OSAllocatedUnfairLock(initialState: Phase.preparing)
 
-    init(connectionID: UInt32, server: String? = nil, remote: NWEndpoint? = nil) {
+    init(connectionID: UInt32, server: String? = nil, keepsNumbers: Bool = false, remote: NWEndpoint? = nil) {
         self.connectionID = connectionID
         self.server = server
+        self.keepsNumbers = keepsNumbers
         self.remote = remote
     }
 
     /// Whether it has been withdrawn.
-    var isWithdrawn: Bool { phase.withLock { $0 == .withdrawn } }
+    var isWithdrawn: Bool {
+        phase.withLock { if case .withdrawn = $0 { true } else { false } }
+    }
 
-    /// Marks the `KILL QUERY` as going out; false when the stop has been withdrawn, and it must not.
+    /// Why it was refused, when it was.
+    var refusal: MySQLStopRefusal? {
+        phase.withLock { if case .refused(let reason) = $0 { reason } else { nil } }
+    }
+
+    /// Whether the server answered the `KILL QUERY`, having stopped the statement.
+    var isAnswered: Bool {
+        phase.withLock { if case .answered = $0 { true } else { false } }
+    }
+
+    /// Marks the `KILL QUERY` as going out; false when the stop has been withdrawn, refused or answered, and it must not.
     func send() -> Bool {
         phase.withLock { phase in
-            guard phase != .withdrawn else { return false }
-            phase = .sent
-            return true
+            switch phase {
+            case .withdrawn, .refused, .answered:
+                return false
+            case .preparing, .sent:
+                phase = .sent
+                return true
+            }
+        }
+    }
+
+    /// Marks the `KILL QUERY` that went out as answered by the server.
+    func answered() {
+        phase.withLock { phase in
+            if case .sent = phase { phase = .answered }
         }
     }
 
     /// Withdraws the stop; false when the `KILL QUERY` has gone out already.
     func withdraw() -> Bool {
         phase.withLock { phase in
-            guard phase != .sent else { return false }
-            phase = .withdrawn
-            return true
+            switch phase {
+            case .sent, .answered:
+                return false
+            case .preparing, .withdrawn, .refused:
+                phase = .withdrawn
+                return true
+            }
+        }
+    }
+
+    /// Refuses the stop for `reason`: no `KILL QUERY` goes out, and the statement’s connection is closed instead. Once
+    /// it has gone out, or the stop was withdrawn, nothing changes.
+    func refuse(_ reason: MySQLStopRefusal) {
+        phase.withLock { phase in
+            if case .preparing = phase { phase = .refused(reason) }
         }
     }
 
@@ -231,6 +273,46 @@ final class MySQLStatementStop: Sendable {
         }
         // A task of its own, which the caller’s cancellation doesn’t reach.
         await Task { for await _ in ended {} }.value
+    }
+}
+
+/// Why PuggleDB closed a connection rather than stop its statement with `KILL QUERY`: it couldn’t be sure the number would
+/// reach that statement’s connection, and not another client’s.
+public enum MySQLStopRefusal: Sendable, Hashable {
+    /// The server knows the connection by another number than its greeting gave: something in between, such as a proxy,
+    /// numbers connections its own way, and may take the number for one of its own.
+    case renumbered
+    /// The connection hadn’t said which server it reached, and the number that server knows it by, or the server wouldn’t.
+    case unknown
+    /// The server refused the transaction that keeps the check of which server was reached and `KILL QUERY` on one server.
+    case transactionRefused
+    /// Every side connection reached another of the servers the address leads to.
+    case otherServers
+
+    /// What the closed connection says, `place` being the address it reached as the profile names it. With `file`, the
+    /// local file the statement was loading, which the connection closed before it ended: the statement can’t finish then,
+    /// so the sentence says what the server keeps of it, rather than how to stop it.
+    public func sentence(place: String, loadingFile file: String? = nil) -> String {
+        let reason = switch self {
+        case .renumbered:
+            "it reaches \(place) through something that numbers connections its own way, such as a proxy, which may take the statement’s "
+                + "number for another client’s connection"
+        case .unknown:
+            "it couldn’t tell which server the connection reached at \(place), or the number that server knows it by, and the statement’s "
+                + "number may be another client’s connection there"
+        case .transactionRefused:
+            "\(place) refused the transaction that keeps PuggleDB’s check of which server it reached and KILL QUERY on one server, and without "
+                + "it something in between could send KILL QUERY to another server, where the statement’s number may be another client’s connection"
+        case .otherServers:
+            "every connection it opened to \(place) to send it reached another server than the statement’s, where the statement’s number may be "
+                + "another client’s connection"
+        }
+        if let file {
+            return "PuggleDB didn’t send KILL QUERY to stop the statement loading “\(file)”, and closed the connection instead, without ending the file: "
+                + "\(reason). " + MySQLRunOperation.unendedFile
+        }
+        return "PuggleDB didn’t send KILL QUERY to stop the statement, and closed the connection instead: \(reason). The statement may still run to "
+            + "its end on the server; to stop it, find it in Processes on a connection made straight to the server, and use Kill Query."
     }
 }
 

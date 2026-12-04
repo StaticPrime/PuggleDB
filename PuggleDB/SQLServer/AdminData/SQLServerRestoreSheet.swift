@@ -45,13 +45,21 @@ final class SQLServerRestoreSheetModel {
     var source: Source = .history {
         didSet { if source != oldValue { Task { await loadSets() } } }
     }
-    /// The database whose history is read.
-    var historyDatabase: String {
+    /// The database whose history is read, kept by its scalars: choosing the other of two whose names differ only in
+    /// how an accent is written (which a binary collation keeps apart) is a change, which views see too (`String`'s
+    /// `==` takes the two for one, so a change between them as text isn't one Observation passes on); its history is
+    /// read, and the target follows it.
+    var historyDatabaseName: ScalarName {
         didSet {
-            guard historyDatabase != oldValue else { return }
+            guard historyDatabaseName != oldValue else { return }
             if targetFollowsSource { setTarget(historyDatabase) }
             Task { await loadSets() }
         }
+    }
+    /// The database whose history is read, as written.
+    var historyDatabase: String {
+        get { historyDatabaseName.text }
+        set { historyDatabaseName = ScalarName(newValue) }
     }
     /// The backup files read, in the order added.
     private(set) var backupFiles: [String] = []
@@ -65,7 +73,7 @@ final class SQLServerRestoreSheetModel {
     private(set) var loadProblem: String?
     /// The database restored into.
     var target: String {
-        didSet { if target != oldValue { replan(); suggestTailLog() } }
+        didSet { if !ScalarName.same(target, oldValue) { replan(); suggestTailLog() } }
     }
     @ObservationIgnored private var targetFollowsSource = true
     var pointChoice: PointChoice = .latest {
@@ -118,7 +126,7 @@ final class SQLServerRestoreSheetModel {
 
     init(connection: RelationalOpenConnection, database: String, controller: SQLServerWindowController?) {
         self.connection = connection
-        historyDatabase = database
+        historyDatabaseName = ScalarName(database)
         target = database
         self.controller = controller
     }
@@ -154,10 +162,10 @@ final class SQLServerRestoreSheetModel {
     /// The server's time zone, which every time in the sheet is in.
     var zone: TimeZone { clock?.timeZone ?? .current }
 
-    /// The databases whose history can be read.
+    /// The databases whose history can be read, with the one chosen among them (`databaseChoices`).
     var databaseNames: [String] {
         let names = (connection.databases ?? []).map(\.name).filter { $0.caseInsensitiveCompare("tempdb") != .orderedSame }
-        return names.contains(historyDatabase) ? names : [historyDatabase] + names
+        return connection.databaseChoices(names, keeping: historyDatabase)
     }
 
     // MARK: Loading
@@ -189,7 +197,7 @@ final class SQLServerRestoreSheetModel {
             case .history:
                 let database = historyDatabase
                 let found = try await SQLServerBackupHistory.backups(of: database, clock: clock, session: session)
-                guard source == self.source, database == historyDatabase else { return }
+                guard source == self.source, ScalarName.same(database, historyDatabase) else { return }
                 fileProblems = []
                 sets = found
             case .files:
@@ -220,7 +228,7 @@ final class SQLServerRestoreSheetModel {
     private func loadSourceFacts() async {
         guard let session = connection.sqlServerSession else { return }
         let name = plan.sourceDatabase
-        guard !name.isEmpty, connection.database(name) != nil else {
+        guard !name.isEmpty, isOnServer(name) else {
             sourceFacts = nil
             suggestTailLog()
             return
@@ -232,7 +240,7 @@ final class SQLServerRestoreSheetModel {
     /// A tail-log backup is suggested when restoring over the database itself, online and keeping a log: it keeps the
     /// changes since the newest log backup.
     private func suggestTailLog() {
-        let overItself = target.caseInsensitiveCompare(plan.sourceDatabase) == .orderedSame
+        let overItself = connection.isSameDatabase(target, plan.sourceDatabase)
         let keepsLog = sourceFacts.map { $0.state.uppercased() == "ONLINE" && $0.recoveryModel.uppercased() != "SIMPLE" && $0.hasLogChain } ?? false
         takesTailLog = overItself && keepsLog
         if takesTailLog, tailLogPath.isEmpty, let folders {
@@ -245,12 +253,12 @@ final class SQLServerRestoreSheetModel {
 
     /// Whether a tail-log backup can be taken: only of the database itself, online, keeping a log.
     var canTakeTailLog: Bool {
-        target.caseInsensitiveCompare(plan.sourceDatabase) == .orderedSame && sourceFacts.map { $0.state.uppercased() == "ONLINE" && $0.recoveryModel.uppercased() != "SIMPLE" } == true
+        connection.isSameDatabase(target, plan.sourceDatabase) && sourceFacts.map { $0.state.uppercased() == "ONLINE" && $0.recoveryModel.uppercased() != "SIMPLE" } == true
     }
 
     /// Sets the target without it stopping to follow the source.
     private func setTarget(_ name: String) {
-        guard target != name else { return }
+        guard !ScalarName.same(target, name) else { return }
         let follows = targetFollowsSource
         target = name
         targetFollowsSource = follows
@@ -301,8 +309,8 @@ final class SQLServerRestoreSheetModel {
     /// Plans again from the backups and the choices, and reads the first backup's files when it changed.
     func replan() {
         let database = source == .history ? historyDatabase : nil
-        plan = SQLServerRestorePlanner.plan(sets, database: database, to: point, tailLog: tailLog, timeZone: zone, locale: .current)
-        timeline = SQLServerRestorePlanner.timeline(sets, database: database ?? (plan.sourceDatabase.isEmpty ? nil : plan.sourceDatabase))
+        plan = SQLServerRestorePlanner.plan(sets, database: database, server: server, to: point, tailLog: tailLog, timeZone: zone, locale: .current)
+        timeline = SQLServerRestorePlanner.timeline(sets, database: database ?? (plan.sourceDatabase.isEmpty ? nil : plan.sourceDatabase), server: server)
         let base = plan.steps.first { !$0.isTailLog }?.backup
         if base?.id != filesForSet {
             filesForSet = base?.id
@@ -337,7 +345,7 @@ final class SQLServerRestoreSheetModel {
             if !logFolder.trimmingCharacters(in: .whitespaces).isEmpty { folders.log = logFolder.trimmingCharacters(in: .whitespaces) }
         }
         let moves = SQLServerRestore.fileMoves(for: filesInBackup, sourceDatabase: plan.sourceDatabase, targetDatabase: target, folders: folders,
-                                               relocatesAll: relocatesAll)
+                                               server: server, relocatesAll: relocatesAll)
         return Dictionary(moves.map { ($0.logicalName, $0.path) }, uniquingKeysWith: { first, _ in first })
     }
 
@@ -362,7 +370,13 @@ final class SQLServerRestoreSheetModel {
     }
 
     /// Whether the target database is on the server already.
-    var targetExists: Bool { connection.database(target.trimmingCharacters(in: .whitespaces)) != nil }
+    var targetExists: Bool { isOnServer(target.trimmingCharacters(in: .whitespaces)) }
+
+    /// Whether a database of this name is on the server, by its collation (`isSameDatabase`): under a binary one, of two
+    /// names that differ only in capitals or in how an accent is written, only the one written alike.
+    private func isOnServer(_ name: String) -> Bool {
+        (connection.databases ?? []).contains { connection.isSameDatabase($0.name, name) }
+    }
 
     /// Why the restore can't run as it's set, as sentences.
     var problems: [String] {
@@ -386,8 +400,8 @@ final class SQLServerRestoreSheetModel {
 
     /// The span the time line shows: the backups' restorable span, a little wider.
     var timelineRange: ClosedRange<Date>? {
-        guard let range = plan.restorableRange ?? SQLServerRestorePlanner.plan(sets, database: source == .history ? historyDatabase : nil, to: .latest,
-                                                                                timeZone: zone).restorableRange else { return nil }
+        guard let range = plan.restorableRange ?? SQLServerRestorePlanner.plan(sets, database: source == .history ? historyDatabase : nil, server: server,
+                                                                                to: .latest, timeZone: zone).restorableRange else { return nil }
         let span = max(range.upperBound.timeIntervalSince(range.lowerBound), 3600)
         return range.lowerBound.addingTimeInterval(-span * 0.04)...range.upperBound.addingTimeInterval(span * 0.04)
     }

@@ -150,6 +150,9 @@ enum SQLServerScriptGenerator {
     }
 
     /// Targets grouped by database, server-level objects first (nil), then databases in the order they first appear.
+    /// Databases’ names are compared as the server compares them (`RelationalDatabaseNames.areSame`): under the usual
+    /// collations “Shop” and “shop” are one database; under a binary one, two names that differ only in how an accent is
+    /// written are two, each scripted with its own dependencies.
     static func group(_ targets: [RelationalDefinitionTarget], session: any RelationalSession) -> [(String?, [RelationalDefinitionTarget])] {
         var groups: [(String?, [RelationalDefinitionTarget])] = []
         func key(_ target: RelationalDefinitionTarget) -> String? {
@@ -159,9 +162,16 @@ enum SQLServerScriptGenerator {
             }
             return target.database ?? session.defaultDatabase
         }
+        func same(_ one: String?, _ other: String?) -> Bool {
+            switch (one, other) {
+            case let (one?, other?): RelationalDatabaseNames.areSame(one, other, kind: session.kind, dialect: session.dialect)
+            case (nil, nil): true
+            default: false
+            }
+        }
         for target in targets {
             let database = key(target)
-            if let position = groups.firstIndex(where: { $0.0 == database }) {
+            if let position = groups.firstIndex(where: { same($0.0, database) }) {
                 groups[position].1.append(target)
             } else {
                 groups.append((database, [target]))

@@ -29,10 +29,10 @@ public struct AWSRegion: Hashable, Sendable, Codable, Identifiable {
     // MARK: The regions
 
     /// AWS’s commercial regions at the end of 2026, in the order a menu lists them: the United States first, then the
-    /// others by name. Two of the 36 are unconfirmed: me-west-1 and sa-west-1 have roots in Amazon RDS’s certificate
-    /// bundle, and AWS’s own partition data gives them these names, but on 2026-12-02 AWS’s documentation didn’t list them
-    /// among its open regions, so PuggleDB can’t say that every account can use them, or that they offer Aurora MySQL. A
-    /// request to a region the keys’ account can’t use fails with AWS’s own error.
+    /// others by name. They’re the 34 that AWS’s own list of regions had on 2026-12-03, each of which offers Aurora
+    /// MySQL. Amazon RDS’s certificate bundle also has roots for me-west-1 and sa-west-1, which that list doesn’t have,
+    /// so the menu leaves them out; a region code typed in is used as it is (`named(_:)`). A request to a region the keys’
+    /// account can’t use fails with AWS’s own error.
     public static let commercial: [AWSRegion] = [
         AWSRegion(code: "us-east-1", name: "US East (N. Virginia)"),
         AWSRegion(code: "us-east-2", name: "US East (Ohio)"),
@@ -66,9 +66,7 @@ public struct AWSRegion: Hashable, Sendable, Codable, Identifiable {
         AWSRegion(code: "il-central-1", name: "Israel (Tel Aviv)"),
         AWSRegion(code: "mx-central-1", name: "Mexico (Central)"),
         AWSRegion(code: "me-south-1", name: "Middle East (Bahrain)"),
-        AWSRegion(code: "me-west-1", name: "Middle East (Saudi Arabia)"), // Unconfirmed, as above.
         AWSRegion(code: "me-central-1", name: "Middle East (UAE)"),
-        AWSRegion(code: "sa-west-1", name: "South America (Chile)"), // Unconfirmed, as above.
         AWSRegion(code: "sa-east-1", name: "South America (São Paulo)"),
     ]
 

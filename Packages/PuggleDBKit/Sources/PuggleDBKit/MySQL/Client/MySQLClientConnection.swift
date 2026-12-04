@@ -10,7 +10,9 @@ import os
 /// Operations take turns in order. Stopping an operation (a cancel, its time limit, its stream dropped, or closing the
 /// connection) sends `KILL QUERY` on a short side connection, and the operation reads on until its response ends, so the
 /// connection stays usable; a server that doesn’t end it within `stopGrace` gets the connection closed. The turn ends only
-/// once a `KILL QUERY` that went out was answered: one still on its way could stop the next operation instead.
+/// once a `KILL QUERY` that went out was answered: one still on its way could stop the next operation instead. Where
+/// PuggleDB can’t be sure `KILL QUERY` would reach this connection (`MySQLStopRefusal`), it closes the connection instead,
+/// and the operation ends saying why.
 final class MySQLClientConnection: MySQLConnection {
     /// How long a stopped operation may take to end before the connection is closed instead.
     static let stopGrace = Duration.seconds(15)
@@ -21,7 +23,8 @@ final class MySQLClientConnection: MySQLConnection {
     /// a failover.
     struct Hooks: Sendable {
         /// Stops the statement running on a connection (`KILL QUERY`, or Aurora’s `rds_kill_query`), unless the stop is
-        /// withdrawn before that goes out; returns once the server has answered, or can’t be asked.
+        /// withdrawn before that goes out, or refused (`MySQLStatementStop.refuse`); returns once the server has answered,
+        /// or can’t be asked.
         var killQuery: (@Sendable (MySQLStatementStop) async -> Void)?
         /// Who hears about a failover’s signs, read when one shows: the session fills it in once it exists, so its
         /// first connection hears too.
@@ -37,6 +40,8 @@ final class MySQLClientConnection: MySQLConnection {
     enum StopReason: Sendable {
         case cancel
         case timeout(Duration)
+        /// Its stop was refused, and the connection closed instead, with this sentence (`MySQLStopRefusal`).
+        case refused(String)
 
         var error: any Error {
             switch self {
@@ -45,6 +50,8 @@ final class MySQLClientConnection: MySQLConnection {
             case .timeout(let limit):
                 MySQLServerError(code: 3024, sqlState: "HY000",
                                  message: "The statement ran longer than \(limit.wholeSecondsText), so PuggleDB stopped it.", isTimeout: true)
+            case .refused(let message):
+                DatabaseError.connection(message: message)
             }
         }
     }
@@ -70,18 +77,27 @@ final class MySQLClientConnection: MySQLConnection {
     /// Whether the server is Amazon Aurora, as its facts say once read (before that, as the profile’s kind says): its
     /// errors’ advice names Aurora’s ways only then.
     let serverIsAurora: @Sendable () -> Bool
-    /// The host’s name is Amazon RDS’s, so a server that isn’t Aurora is Amazon RDS for MySQL: its errors’ advice names its
-    /// parameter group.
-    let isAmazonRDSHost: Bool
+    /// Whether the server is Amazon RDS for MySQL, as its facts say once read (before that, as the host’s name says): its
+    /// errors’ advice names its parameter group.
+    let serverIsAmazonRDS: @Sendable () -> Bool
     /// The account it’s signed in as, as `CURRENT_USER()` names it; empty until the server’s facts are read.
     let account: @Sendable () -> String
+    /// The geographic spatial reference systems the server defines beyond MySQL’s own, once read (MySQL’s own alone
+    /// before that): its spatial values are read and sent in their axis order.
+    let spatialSystems: @Sendable () -> MySQLSpatialSystems
     /// The statements that put a new (or reset) connection in the profile’s settings.
     let setupStatements: [String]
     let hooks: Hooks
     let turns = MySQLOperationLock()
-    /// Which server it reached, once it has said so (`MySQLConnectionFactory.identity(of:)`): connection IDs are each
-    /// server’s own.
+    /// Which server it reached, as a session’s connection says right after its sign-in
+    /// (`MySQLConnectionFactory.identityQuery`): connection IDs are each server’s own. Nil when it didn’t say.
     let server = LockedValue<String?>(nil)
+    /// Whether that server knows it by `connectionID`, the number `KILL QUERY` takes, as it said with `server`
+    /// (`CONNECTION_ID()`): false when it didn’t say, and behind something that numbers connections its own way, such as a
+    /// proxy.
+    let keepsNumbers = LockedValue(false)
+    /// `keepsNumbers`, as the app sees it.
+    var keepsConnectionID: Bool { keepsNumbers.value }
     private let stream: any MySQLByteStream
     private let inbox: MySQLInbox
     private let state: OSAllocatedUnfairLock<State>
@@ -100,6 +116,9 @@ final class MySQLClientConnection: MySQLConnection {
         var stop: StopReason?
         /// The stop asked for the operation running, and its request to the server on its way.
         var kill: (stop: MySQLStatementStop, request: Task<Void, Never>)?
+        /// The local file the operation running sends the server (`sendingFile(_:operation:)`), until the packet that ends
+        /// it is about to go out.
+        var sendingFile: String?
         var timers: [Task<Void, Never>] = []
         /// The server ended the connection itself, with this error (4031 for an idle connection, 1053 for a shutdown).
         var farewell: MySQLErrorPacket?
@@ -107,6 +126,8 @@ final class MySQLClientConnection: MySQLConnection {
         var signalled = false
         /// A pool must not lend it again.
         var isRetired = false
+        /// The sequence ID the next packet of a reply must have: one on from the last packet sent, then from each that came.
+        var nextReply: UInt8 = 1
     }
 
     struct Startup: Sendable {
@@ -119,10 +140,11 @@ final class MySQLClientConnection: MySQLConnection {
         var commandTimeout: Duration?
         var allowsLocalFiles: Bool
         var setupStatements: [String]
+        var spatialSystems: @Sendable () -> MySQLSpatialSystems = { .builtIn }
         var hooks: Hooks
         var serverIsAurora: @Sendable () -> Bool = { false }
         var account: @Sendable () -> String = { "" }
-        var isAmazonRDSHost = false
+        var serverIsAmazonRDS: @Sendable () -> Bool = { false }
     }
 
     /// Takes over a stream that has just signed in (`leftover` holds whatever arrived after the sign-in’s OK).
@@ -140,9 +162,10 @@ final class MySQLClientConnection: MySQLConnection {
         allowsLocalFiles = startup.allowsLocalFiles
         serverIsAurora = startup.serverIsAurora
         account = startup.account
-        isAmazonRDSHost = startup.isAmazonRDSHost
+        serverIsAmazonRDS = startup.serverIsAmazonRDS
         setupStatements = startup.setupStatements
         hooks = startup.hooks
+        spatialSystems = startup.spatialSystems
         self.stream = stream
         let inbox = MySQLInbox()
         self.inbox = inbox
@@ -172,7 +195,17 @@ final class MySQLClientConnection: MySQLConnection {
             while true {
                 while let packet = try assembler.next() {
                     let arrival = state.withLock { state -> Arrival in
-                        guard state.running == nil else { return .response }
+                        if state.running != nil {
+                            // Numbered on from the last packet, as MySQL’s own client checks.
+                            if packet.firstSequenceID == state.nextReply {
+                                state.nextReply = packet.sequenceID &+ 1
+                                return .response
+                            }
+                            // An error out of turn is the server ending the connection before it read the command.
+                            guard packet.isError, let error = try? MySQLErrorPacket(packet.payload) else { return .misnumbered(due: state.nextReply) }
+                            state.farewell = error
+                            return .farewell
+                        }
                         guard packet.isError, let error = try? MySQLErrorPacket(packet.payload) else { return .stray }
                         state.farewell = error
                         return .farewell
@@ -181,6 +214,7 @@ final class MySQLClientConnection: MySQLConnection {
                     case .response: await inbox.push(packet)
                     case .stray: continue
                     case .farewell: throw ServerEnded()
+                    case .misnumbered(let due): throw MySQLProtocolError("a reply was numbered \(packet.firstSequenceID) where \(due) was due")
                     }
                 }
                 assembler.append(try await stream.receive())
@@ -213,9 +247,9 @@ final class MySQLClientConnection: MySQLConnection {
     /// ER_CLIENT_INTERACTION_TIMEOUT: the server ended the connection because it was idle for too long (`wait_timeout`).
     private static let idleTimeoutCode = 4031
 
-    /// What a packet the reader takes is: part of the running operation’s response, a stray packet between commands, or
-    /// the error the server ends the connection with.
-    private enum Arrival { case response, stray, farewell }
+    /// What a packet the reader takes is: part of the running operation’s response, a stray packet between commands, the
+    /// error the server ends the connection with, or a reply numbered other than `due`.
+    private enum Arrival { case response, stray, farewell, misnumbered(due: UInt8) }
 
     /// The server ended the connection with an error between commands.
     private struct ServerEnded: Error {}
@@ -277,7 +311,7 @@ final class MySQLClientConnection: MySQLConnection {
             var events: [RelationalEvent] = []
             state.serverStatus = status
             for change in changes {
-                if case .schema(let name) = change, name != state.currentDatabase {
+                if case .schema(let name) = change, !ScalarName.same(name, state.currentDatabase) {
                     state.currentDatabase = name
                     events.append(.databaseChanged(name))
                 }
@@ -350,6 +384,7 @@ final class MySQLClientConnection: MySQLConnection {
             state.running = state.operations
             state.stop = nil
             state.kill = nil
+            state.sendingFile = nil
             return .success(state.operations)
         }
         return try started.get()
@@ -370,6 +405,7 @@ final class MySQLClientConnection: MySQLConnection {
             state.running = nil
             state.stop = nil
             state.kill = nil
+            state.sendingFile = nil
             return (timers, stop, kill)
         }
         for timer in timers { timer.cancel() }
@@ -385,8 +421,9 @@ final class MySQLClientConnection: MySQLConnection {
         return next
     }
 
-    /// Sends bytes already framed as packets.
+    /// Sends bytes already framed as packets; the reply goes on numbering from the last of them.
     func sendRaw(_ bytes: [UInt8]) async throws {
+        if let last = MySQLPacket.lastSequenceID(in: bytes) { state.withLock { $0.nextReply = last &+ 1 } }
         do {
             try await stream.send(bytes)
         } catch {
@@ -396,17 +433,21 @@ final class MySQLClientConnection: MySQLConnection {
 
     /// Asks the server to stop the operation running (operation `number`, when one is given): `KILL QUERY` on a side
     /// connection, once; the first reason counts. Returns the request on its way, which ends once the server has answered
-    /// or can’t be asked; nil when that operation isn’t running.
+    /// or can’t be asked, or, the stop refused, once the connection is closed instead; nil when that operation isn’t
+    /// running.
     @discardableResult
     func requestStop(operation number: Int? = nil, reason: StopReason) -> Task<Void, Never>? {
-        let target = (id: connectionID, server: server.value, remote: stream.remote)
+        let target = (id: connectionID, server: server.value, keepsNumbers: keepsNumbers.value, remote: stream.remote)
         let killQuery = hooks.killQuery
         let (request, started) = state.withLock { state -> (Task<Void, Never>?, Int?) in
             guard let running = state.running, number == nil || number == running else { return (nil, nil) }
             if state.stop == nil { state.stop = reason }
             if let kill = state.kill { return (kill.request, nil) }
-            let stop = MySQLStatementStop(connectionID: target.id, server: target.server, remote: target.remote)
-            let request = Task { if let killQuery { await killQuery(stop) } }
+            let stop = MySQLStatementStop(connectionID: target.id, server: target.server, keepsNumbers: target.keepsNumbers, remote: target.remote)
+            let request = Task { [weak self] in
+                if let killQuery { await killQuery(stop) }
+                if let refusal = stop.refusal { self?.refuseStop(refusal, operation: running) }
+            }
             state.kill = (stop, request)
             return (request, running)
         }
@@ -419,6 +460,62 @@ final class MySQLClientConnection: MySQLConnection {
         }
         state.withLock { $0.timers.append(grace) }
         return request
+    }
+
+    /// Closes the connection when operation `number` still runs and its stop was refused: the statement may run on (unless
+    /// it was sending a local file, which is then left unended), so the operation ends as the connection does, saying why
+    /// (after a time limit, that it ran past it).
+    private func refuseStop(_ refusal: MySQLStopRefusal, operation number: Int) {
+        let place = place
+        let failure = state.withLock { state -> DatabaseError? in
+            guard state.running == number, state.failure == nil, !state.isClosed else { return nil }
+            var message = refusal.sentence(place: place, loadingFile: state.sendingFile)
+            if case .timeout(let limit) = state.stop { message = "The statement ran longer than \(limit.wholeSecondsText). " + message }
+            state.stop = .refused(message)
+            return .connection(message: message)
+        }
+        if let failure { fail(failure) }
+    }
+
+    /// Notes that operation `number` sends the server the local file `name`: a stop refused while it’s sent closes the
+    /// connection with the file unended, and says so (`MySQLStopRefusal.sentence(place:loadingFile:)`).
+    func sendingFile(_ name: String, operation number: Int) {
+        state.withLock { state in
+            if state.running == number { state.sendingFile = name }
+        }
+    }
+
+    /// Whether operation `number` may end the file it sends, with the empty packet: nil, and from then on a refused stop
+    /// says the statement may run to its end. Otherwise the error the operation ends with: its stop was refused meanwhile,
+    /// and the connection is closed with the file unended.
+    func endingFile(operation number: Int) -> DatabaseError? {
+        state.withLock { state in
+            if let failure = state.failure { return failure }
+            if case .refused(let message) = state.stop { return .connection(message: message) }
+            if state.running == number { state.sendingFile = nil }
+            return nil
+        }
+    }
+
+    /// Stops operation `number` while it sends a local file, which the server would keep what it has of were the file
+    /// ended, and waits for the stop: nil once the server has stopped the statement (its `KILL QUERY` answered), and the
+    /// file may be ended. Otherwise the connection is closed with the file left unended, so the statement can’t finish
+    /// (`MySQLRunOperation.unendedFile`), and the error the operation ends with is returned: the stop’s refusal
+    /// (`MySQLStopRefusal`), or else `unstopped` (after a time limit, saying it ran past it).
+    func stopSendingFile(operation number: Int, unstopped: String) async -> DatabaseError? {
+        await requestStop(operation: number, reason: .cancel)?.value
+        let place = place
+        let (failure, closes) = state.withLock { state -> (DatabaseError?, Bool) in
+            if let failure = state.failure { return (failure, false) }
+            if state.isClosed { return (.connection(message: "The connection to \(place) was closed."), false) }
+            guard state.running == number, state.kill?.stop.isAnswered != true else { return (nil, false) }
+            var message = unstopped
+            if case .timeout(let limit) = state.stop { message = "The statement ran longer than \(limit.wholeSecondsText). " + message }
+            state.stop = .refused(message)
+            return (.connection(message: message), true)
+        }
+        if closes, let failure { fail(failure) }
+        return failure
     }
 
     /// Starts operation `number`’s time limit: when it passes, the operation is stopped as timed out.

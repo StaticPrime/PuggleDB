@@ -31,7 +31,8 @@ extension TaskExecution {
         let clock = try await SQLServerServerClock.read(session: session)
         let reading = try await SQLServerBackupHistory.read(files.map { SQLServerBackupDevice($0) }, clock: clock, session: session)
         let point: SQLServerRestorePoint = task.stopAt.map { .time($0) } ?? .latest
-        let plan = SQLServerRestorePlanner.plan(reading.sets, to: point, timeZone: clock.timeZone, locale: Locale(identifier: "en_US_POSIX"))
+        let plan = SQLServerRestorePlanner.plan(reading.sets, server: session.server, to: point, timeZone: clock.timeZone,
+                                                locale: Locale(identifier: "en_US_POSIX"))
         guard plan.isRunnable else {
             throw TransferError(plan.problem ?? reading.problems.first ?? "The backup files hold nothing to restore.")
         }
@@ -40,7 +41,8 @@ extension TaskExecution {
             let contents = try await SQLServerBackupHistory.files(of: plan.steps[0].backup, session: session)
             let folders = try await SQLServerServerFiles.folders(session: session)
             let named = Set(moves.map { $0.logicalName.lowercased() })
-            moves += SQLServerRestore.fileMoves(for: contents, sourceDatabase: plan.sourceDatabase, targetDatabase: target, folders: folders)
+            moves += SQLServerRestore.fileMoves(for: contents, sourceDatabase: plan.sourceDatabase, targetDatabase: target, folders: folders,
+                                                server: session.server)
                 .filter { !named.contains($0.logicalName.lowercased()) }
         }
         let options = SQLServerRestoreOptions(targetDatabase: target, replaces: task.replaces, recovery: task.recovery, standbyFile: task.standbyFile,

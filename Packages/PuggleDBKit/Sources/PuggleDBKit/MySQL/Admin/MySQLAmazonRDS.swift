@@ -1,29 +1,29 @@
 import Foundation
 
 /// Amazon RDS for MySQL: a MySQL server that Amazon RDS manages (Amazon Aurora, which it manages too, is
-/// `MySQLServerInfo.isAurora`). No account on it has SUPER or SYSTEM_VARIABLES_ADMIN, or can be granted them: its global
-/// settings change in the instance’s DB parameter group, and its log tables rotate with RDS’s own procedures.
+/// `MySQLServerInfo.isAurora`). No account on it has SUPER, SYSTEM_VARIABLES_ADMIN or CONNECTION_ADMIN, or can be granted
+/// them: its global settings change in the instance’s DB parameter group, and other accounts’ connections end and its log
+/// tables rotate with RDS’s own procedures.
 public enum MySQLAmazonRDS {
-    typealias Admin = MySQLServerAdmin
+    /// Whether the server is Amazon RDS for MySQL: the host connected to is an Amazon RDS name, or the server said so as
+    /// PuggleDB signed in (`MySQLServerInfo.isAmazonRDS`, which also finds it behind a tunnel or a name of one’s own). False
+    /// for Amazon Aurora. Asks the server nothing.
+    public static func manages(session: any MySQLSession) -> Bool {
+        !session.server.isAurora && (session.server.isAmazonRDS || isHost(session.profile.host))
+    }
 
-    /// Whether the server is Amazon RDS for MySQL: the host connected to is an Amazon RDS name, or the server has RDS’s own
-    /// account, `rdsadmin` (which shows it behind a tunnel or a name of one’s own, to an account that may read accounts).
-    /// False for Amazon Aurora.
-    public static func manages(session: any MySQLSession) async throws -> Bool {
-        if session.server.isAurora { return false }
-        if isHost(session.profile.host) { return true }
-        do {
-            return try await !Admin.rows("SELECT 1 AS found FROM mysql.user WHERE User = 'rdsadmin' LIMIT 1", session: session).isEmpty
-        } catch let error as any RelationalServerError where error.serverMessage.number.map(Admin.privilegeErrors.contains) == true {
-            return false
-        }
+    /// Whether a server says it’s Amazon RDS’s by where it keeps its data (`@@datadir`, on RDS’s data volume, `/rdsdbdata/`)
+    /// or its programs (`@@basedir`, under `/rdsdbbin/`): variables every account may read, which the facts read as it
+    /// signs in. Aurora keeps them there too, so its own facts come first.
+    static func reportsItself(dataDirectory: String?, baseDirectory: String?) -> Bool {
+        dataDirectory?.hasPrefix("/rdsdbdata/") == true || baseDirectory?.hasPrefix("/rdsdbbin/") == true
     }
 
     /// Where an instance’s global settings change.
     static let parameterGroup = "the instance’s DB parameter group"
 
     /// The privileges no account has or can be granted there.
-    static let neverGranted: Set<String> = ["SUPER", "SYSTEM_VARIABLES_ADMIN"]
+    static let neverGranted: Set<String> = ["SUPER", "SYSTEM_VARIABLES_ADMIN", "CONNECTION_ADMIN"]
 
     /// Whether a host’s name is Amazon RDS’s.
     static func isHost(_ host: String) -> Bool { RDSAuthToken.region(fromHost: host) != nil }

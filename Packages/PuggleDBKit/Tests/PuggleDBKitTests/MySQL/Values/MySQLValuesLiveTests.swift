@@ -46,6 +46,20 @@ struct LiveMySQLValuesTests {
         guard MySQLLive.isAvailable(server) else { return }
         try await MySQLValuesLiveChecks.tablesMatchTheServer(on: server)
     }
+
+    @Test("A geographic system an administrator makes is read by the next session, which shows and writes its points as the server does: catches its coordinates swapped when saved",
+          arguments: MySQLLive.Server.allCases)
+    func serversOwnSystems(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await MySQLValuesLiveChecks.serversOwnSystems(on: server)
+    }
+
+    @Test("One SRID defined latitude first on one fresh install and longitude first on another, with a session open to each: each session shows, sends and checks its points as its own server reads them: catches one server’s points swapped by the other’s definition")
+    func systemsPerServer() async throws {
+        let fresh = MySQLLive.servers.filter { !$0.isAuroraLike }
+        guard fresh.count >= 2 else { return }
+        try await MySQLValuesLiveChecks.systemsPerServer(on: fresh[0], and: fresh[1])
+    }
 }
 
 /// The live checks, run against each server in scratch databases of their own.
@@ -364,13 +378,108 @@ enum MySQLValuesLiveChecks {
                 let isGeographic = definition.hasPrefix("GEOGCS")
                 let firstAxis = definition.range(of: "AXIS[").flatMap { definition[$0.upperBound...].split(separator: "]").first }
                 let latitudeFirst = isGeographic && (firstAxis?.hasSuffix("NORTH") == true || firstAxis?.hasSuffix("SOUTH") == true)
-                #expect(MySQLSpatial.isLatitudeFirst(id) == latitudeFirst, "SRID \(id)")
-                #expect(MySQLSpatial.isGeographic(id) == isGeographic, "SRID \(id)")
+                #expect(session.server.spatialSystems.isLatitudeFirst(id) == latitudeFirst, "SRID \(id)")
+                #expect(session.server.spatialSystems.isGeographic(id) == isGeographic, "SRID \(id)")
             }
         } catch {
             await session.disconnect()
             throw error
         }
         await session.disconnect()
+    }
+
+    /// A latitude-first geographic system made under an unlikely SRID, read by a session that starts after it: its points
+    /// show and go in as the server reads them. The system is dropped again, also when a check fails.
+    static func serversOwnSystems(on server: MySQLLive.Server) async throws {
+        let srid = UInt32.random(in: 4_100_000..<4_200_000)
+        let name = "puggledb_t_axes_\(srid)"
+        let definition = "GEOGCS[\"\(name)\",DATUM[\"World Geodetic System 1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],"
+            + "UNIT[\"degree\",0.017453292519943278],AXIS[\"Lat\",NORTH],AXIS[\"Lon\",EAST]]"
+        let admin = try await MySQLLive.session(for: server)
+        do {
+            #expect(!admin.server.spatialSystems.isGeographic(srid), "\(server): known before it was made")
+            do {
+                _ = try await admin.execute("CREATE SPATIAL REFERENCE SYSTEM \(srid) NAME '\(name)' DEFINITION '\(definition)'", in: "")
+            } catch let error as RelationalStatementError where error.serverMessage.number == 3631 {
+                // The servers set up like Aurora: their admin, without SUPER, may not make one (3631).
+                await admin.disconnect()
+                return
+            }
+            do {
+                try await MySQLLive.withScratchDatabase("srs_axes", on: server) { session, database in
+                    let systems = session.server.spatialSystems
+                    #expect(systems.isLatitudeFirst(srid) && systems.isGeographic(srid), "\(server)")
+                    _ = try await session.execute("CREATE TABLE places (id INT PRIMARY KEY, place GEOMETRY SRID \(srid))", in: database)
+                    _ = try await session.execute("INSERT INTO places VALUES (1, ST_GeomFromText('POINT(10 20)', \(srid)))", in: database)
+                    // PuggleDB’s own bytes for a point go in as the server reads its text.
+                    let bytes = try MySQLSpatial.bytes(of: "SRID=\(srid);POINT(30 40)", systems: systems).map { String(format: "%02X", $0) }.joined()
+                    _ = try await session.execute("INSERT INTO places VALUES (2, UNHEX('\(bytes)'))", in: database)
+                    let read = try await session.query("SELECT place, ST_AsText(place), ST_Latitude(place) FROM places ORDER BY id", in: database)
+                    #expect(read.rows == [["SRID=\(srid);POINT(10 20)", "POINT(10 20)", "10"], ["SRID=\(srid);POINT(30 40)", "POINT(30 40)", "30"]], "\(server)")
+                }
+            } catch {
+                _ = try? await admin.execute("DROP SPATIAL REFERENCE SYSTEM \(srid)", in: "")
+                throw error
+            }
+            _ = try await admin.execute("DROP SPATIAL REFERENCE SYSTEM \(srid)", in: "")
+        } catch {
+            await admin.disconnect()
+            throw error
+        }
+        await admin.disconnect()
+    }
+
+    /// One unlikely SRID made on two servers, latitude first on the first and longitude first on the second, and a session
+    /// open to each at once: each shows, sends and checks its points as its own server reads them. The systems are dropped
+    /// again, also when a check fails.
+    static func systemsPerServer(on first: MySQLLive.Server, and second: MySQLLive.Server) async throws {
+        let srid = UInt32.random(in: 4_100_000..<4_200_000)
+        let name = "puggledb_t_axes_\(srid)"
+        func definition(_ axes: String) -> String {
+            "GEOGCS[\"\(name)\",DATUM[\"World Geodetic System 1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],"
+                + "UNIT[\"degree\",0.017453292519943278],\(axes)]"
+        }
+        var made: [any MySQLSession] = []
+        var failure: (any Error)?
+        do {
+            for (server, axes) in [(first, "AXIS[\"Lat\",NORTH],AXIS[\"Lon\",EAST]"), (second, "AXIS[\"Lon\",EAST],AXIS[\"Lat\",NORTH]")] {
+                let admin = try await MySQLLive.session(for: server)
+                do {
+                    _ = try await admin.execute("CREATE SPATIAL REFERENCE SYSTEM \(srid) NAME '\(name)' DEFINITION '\(definition(axes))'", in: "")
+                } catch {
+                    await admin.disconnect()
+                    throw error
+                }
+                made.append(admin)
+            }
+            try await MySQLLive.withScratchDatabase("srs_first", on: first) { one, oneDatabase in
+                try await MySQLLive.withScratchDatabase("srs_second", on: second) { other, otherDatabase in
+                    let geometry = MySQLValueCodec.columnType(forTypeName: "geometry")
+                    // POINT(10 20) is latitude 10 on the first server and latitude 20 on the second.
+                    for (session, database, latitude) in [(one, oneDatabase, "10"), (other, otherDatabase, "20")] {
+                        _ = try await session.execute("CREATE TABLE places (id INT PRIMARY KEY, place GEOMETRY SRID \(srid))", in: database)
+                        _ = try await session.execute("INSERT INTO places VALUES (1, ST_GeomFromText('POINT(10 20)', \(srid)))", in: database)
+                        let sent = RelationalParameter(value: "SRID=\(srid);POINT(10 20)", type: geometry)
+                        _ = try await session.execute("INSERT INTO places VALUES (2, ?)", parameters: [sent], in: database)
+                        let read = try await session.query("SELECT place, ST_AsText(place), ST_Latitude(place) FROM places ORDER BY id", in: database)
+                        let row: [String?] = ["SRID=\(srid);POINT(10 20)", "POINT(10 20)", latitude]
+                        #expect(read.rows == [row, row], "\(session.server.serverDescription)")
+                    }
+                    #expect(one.dialect.values.problem(with: "SRID=\(srid);POINT(100 20)", for: geometry) != nil, "\(first)")
+                    #expect(other.dialect.values.problem(with: "SRID=\(srid);POINT(100 20)", for: geometry) == nil, "\(second)")
+                }
+            }
+        } catch {
+            failure = error
+        }
+        for admin in made {
+            do {
+                _ = try await admin.execute("DROP SPATIAL REFERENCE SYSTEM \(srid)", in: "")
+            } catch {
+                Issue.record("\(admin.server.serverDescription) kept SRID \(srid): \(error)")
+            }
+            await admin.disconnect()
+        }
+        if let failure { throw failure }
     }
 }

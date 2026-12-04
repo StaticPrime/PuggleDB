@@ -467,7 +467,11 @@ public enum SQLServerReports {
                 result.notes.append("Failed backups aren’t in msdb’s history; they’re in the error log.")
             }
         case .databaseConsistencyHistory:
-            let records = try await SQLServerHealth.lastGoodIntegrityChecks(session: session).filter { $0.database == target }
+            // The database as the server compares its name: “Shop” finds “shop” under the usual collations, and under a binary
+            // one a database whose name differs only in how an accent is written is another.
+            let records = try await SQLServerHealth.lastGoodIntegrityChecks(session: session).filter {
+                RelationalDatabaseNames.areSame($0.database, target, kind: session.kind, dialect: session.dialect)
+            }
             result.sections.append(SQLServerReportSection(title: "Last good check", table: textTable(["Database", "Last good check (UTC)"],
                                                                                                      records.map { [$0.database, $0.lastGoodCheck.map(Admin.isoText) ?? "Never"] })))
             if SQLServerErrorLog.unavailableReason(server: server) == nil {

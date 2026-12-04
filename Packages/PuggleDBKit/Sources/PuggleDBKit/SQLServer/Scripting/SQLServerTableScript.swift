@@ -15,6 +15,7 @@ enum SQLServerTableScript {
             throw SQLServerScriptingError(.notScriptable, "“\(table.qualifiedName.display)” is a dropped ledger table: SQL Server keeps it for "
                                                           + "verification, and it can’t be made again.")
         }
+        if let problem = quotedOnlyProblem(table) { throw SQLServerScriptingError(.notScriptable, problem) }
         let options = context.options
         var script = SQLServerObjectScript()
         script.create.append(SQLServerScriptBatch(createTable(table, context: context),
@@ -26,8 +27,9 @@ enum SQLServerTableScript {
         if table.lockEscalation != "TABLE", !table.isMemoryOptimized, !table.isExternal {
             after.append("ALTER TABLE \(table.qualifiedName.sql) SET (LOCK_ESCALATION = \(table.lockEscalation));")
         }
-        after += bindings(table)
-        if !after.isEmpty { script.create.append(SQLServerScriptBatch(after.joined(separator: "\n"))) }
+        var variables = SQLServerScriptText.variables()
+        after += bindings(table, variables: &variables)
+        if !after.isEmpty { script.create.append(SQLServerScriptBatch(variables.statement(after.joined(separator: "\n")))) }
 
         let parts = viewParts(of: table, context: context)
         script.indexes = parts.indexes
@@ -598,19 +600,37 @@ enum SQLServerTableScript {
         return text
     }
 
-    /// Rules and default objects bound to the table’s columns.
-    static func bindings(_ table: Table) -> [String] {
-        table.columns.flatMap { column -> [String] in
-            let target = SQLServerScriptText.literal(table.qualifiedName.sql + "." + SQLServerScriptText.quote(column.name))
-            var statements: [String] = []
+    /// Rules and default objects bound to the table’s columns. A procedure’s argument takes no expression, so a name
+    /// a literal can’t hold in one piece goes in one of `variables`, which the batch declares first.
+    static func bindings(_ table: Table, variables: inout TSQLVariables) -> [String] {
+        var statements: [String] = []
+        for column in table.columns where column.boundRule != nil || column.boundDefault != nil {
+            let target = variables.text(table.qualifiedName.sql + "." + SQLServerScriptText.quote(column.name))
             if let rule = column.boundRule {
-                statements.append("EXEC sys.sp_bindrule @rulename = \(SQLServerScriptText.literal(rule.sql)), @objname = \(target);")
+                statements.append("EXEC sys.sp_bindrule @rulename = \(variables.text(rule.sql)), @objname = \(target);")
             }
             if let boundDefault = column.boundDefault {
-                statements.append("EXEC sys.sp_bindefault @defname = \(SQLServerScriptText.literal(boundDefault.sql)), @objname = \(target);")
+                statements.append("EXEC sys.sp_bindefault @defname = \(variables.text(boundDefault.sql)), @objname = \(target);")
             }
-            return statements
         }
+        return statements
+    }
+
+    /// Why the table can’t be scripted, as a sentence: text CREATE TABLE takes only quoted (a FileTable’s directory, an
+    /// external table’s location and remote names) that a literal can’t hold in one piece. Nil when it can.
+    static func quotedOnlyProblem(_ table: Table) -> String? {
+        let name = table.qualifiedName.display
+        if let directory = table.fileTableDirectory,
+           let problem = SQLServerScriptText.quotedOnlyProblem(directory, "The FileTable directory of “\(name)”", takes: "a FileTable’s directory") {
+            return problem
+        }
+        guard let external = table.external else { return nil }
+        let places: [(text: String?, subject: String, takes: String)] = [
+            (external.location, "The location of “\(name)”", "an external table’s location"),
+            (external.remoteSchema, "The remote schema of “\(name)”", "an external table’s remote schema"),
+            (external.remoteObject, "The remote table of “\(name)”", "an external table’s remote table"),
+        ]
+        return places.lazy.compactMap { item in item.text.flatMap { SQLServerScriptText.quotedOnlyProblem($0, item.subject, takes: item.takes) } }.first
     }
 
     // MARK: Triggers

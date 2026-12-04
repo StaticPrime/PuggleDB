@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import PuggleDBKit
+import SwiftUI
 
 /// The Aurora area's self-test checks in a MySQL window: Aurora's own parts (the cluster view, failover, reboot, IAM
 /// sign-in setup, the notices over the tabs), which show only for an Aurora server. Check names start "mysql aurora: ".
@@ -107,7 +108,38 @@ extension SelfTest {
         workspace.notices[connection.id] = nil
 
         await checkMySQLConnectionToAuroraOffline(app: app, controller: controller)
+        await checkMySQLAuroraConnectionOffline(app: app, controller: controller)
+        await checkMySQLAuroraBadgeClick(app: app, controller: controller)
         workspace.treeSelection = .connection(connection.id)
+    }
+
+    /// The toolbar's Aurora badge speaks of the connection in front (the front tab's), so a click on it opens that
+    /// connection's cluster, whichever connection the explorer has selected.
+    private static func checkMySQLAuroraBadgeClick(app: AppModel, controller: MySQLWindowController) async {
+        let workspace = controller.workspace
+        let tabsBefore = Set(workspace.tabs.map(\.id)), selectionBefore = workspace.treeSelection
+        let info = MySQLServerInfo(versionString: "8.0.42", flavor: .auroraMySQL(auroraVersion: "3.10.2"), currentUser: "admin@%")
+        let front = MadeUpMySQLServer("Self-Test Aurora in Front", info: info), selected = MadeUpMySQLServer("Self-Test Aurora Selected", info: info)
+        if let frontConnection = await front.connect(app: app, in: workspace), let selectedConnection = await selected.connect(app: app, in: workspace),
+           let toolbar = controller.window?.toolbar {
+            _ = workspace.openConsole(in: frontConnection)
+            workspace.treeSelection = .connection(selectedConnection.id)
+            let item = controller.toolbar(toolbar, itemForItemIdentifier: MySQLWindowController.MySQLToolbarItem.aurora, willBeInsertedIntoToolbar: false)
+            (item?.view as? NSHostingView<MySQLAuroraBadge>)?.rootView.open()
+            let opened = workspace.selectedTab?.model as? AuroraClusterModel
+            check("mysql aurora: a click on the toolbar’s badge opens the cluster of the connection in front, not the explorer’s selection",
+                  workspace.frontConnection === opened?.connection && opened?.connection === frontConnection,
+                  "opened on \(opened?.connection.name ?? "nothing"), in front: \(frontConnection.name), selected: \(selectedConnection.name)")
+        } else {
+            check("mysql aurora: two made-up Aurora servers connect in one window", false)
+        }
+        workspace.closeTabs { !tabsBefore.contains($0.id) }
+        for server in [front, selected] {
+            workspace.disconnect(server.saved.id)
+            await app.library.delete([server.saved.id])
+        }
+        workspace.treeSelections = []
+        workspace.treeSelection = selectionBefore
     }
 
     /// A MySQL connection whose server turns out to be Aurora (made up here: it never connects): what needs AWS keys or
@@ -182,8 +214,12 @@ extension SelfTest {
               !actions.contains { controller.validateMenuItem(NSMenuItem(title: "", action: $0, keyEquivalent: "")) } && !controller.showsAuroraBadge
                   && !connection.isAurora)
         if !controller.workspace.connections.contains(where: \.isAurora) {
+            // What the window does as it comes in front, then the menu bar's own items.
+            controller.windowDidBecomeMain(Notification(name: NSWindow.didBecomeMainNotification, object: controller.window))
+            let connectionMenu = NSApp.mainMenu?.items.first { $0.submenu?.title == "Connection" }?.submenu
+            let shown = actions.filter { action in connectionMenu?.items.first { $0.action == action }?.isHidden != true }
             check("mysql aurora: …and, with no Aurora connection in the window, they’re out of the menu bar",
-                  controller.hiddenMenuCommands == MySQLWindowController.auroraCommands && !controller.showsAuroraCommands)
+                  shown.isEmpty && !controller.showsAuroraCommands, "in the menu bar: \(shown.map { NSStringFromSelector($0) })")
         }
     }
 }

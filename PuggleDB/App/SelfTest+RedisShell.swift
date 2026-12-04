@@ -126,6 +126,9 @@ extension SelfTest {
         workspace.selectedTabID = browser3?.id
         check("the window's title and subtitle follow the selected tab",
               await waitFor { redisWindow.title == "Self-Test Redis" && redisWindow.subtitle == "db3 · Browser" }, redisWindow.title + " / " + redisWindow.subtitle)
+        await checkToolbarRoom("redis", "the database picker, Browser, Workbench, Analysis and the overview", controller: redis, sidebarWidth: 260,
+                               tools: ["Database", "Browser", "Workbench", "Analysis", "Overview"],
+                               inspector: ToolbarCheckInspector(isShown: { workspace.inspector.isShown }, show: { workspace.inspector.isShown = $0 }))
         check("the connection and database in front are the selected tab's",
               workspace.frontConnection === open && workspace.frontDatabase == 3 && workspace.drawer.connection === open && workspace.inspector.database == 3)
 

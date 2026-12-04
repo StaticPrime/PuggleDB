@@ -125,7 +125,7 @@ final class PostgresOpenConnection: Identifiable {
         do {
             var infos = try await session.databases()
             if !profile.showsAllDatabases {
-                let own = infos.first { $0.name == profile.initialDatabase } ?? PGDatabase(name: profile.initialDatabase)
+                let own = infos.first { ScalarName.same($0.name, profile.initialDatabase) } ?? PGDatabase(name: profile.initialDatabase)
                 infos = [own]
             } else if profile.hidesSystemObjects {
                 infos.removeAll(where: \.isTemplate)
@@ -141,17 +141,20 @@ final class PostgresOpenConnection: Identifiable {
         }
     }
 
+    /// Keeps the node of each database still listed, scalar by scalar: of two databases whose names differ only in how an
+    /// accent is written, each keeps its own.
     private func setDatabases(_ infos: [PGDatabase]) {
-        let old = Dictionary((databases ?? []).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let old = Dictionary((databases ?? []).map { (ScalarName($0.name), $0) }, uniquingKeysWith: { first, _ in first })
         databases = infos.map { info in
-            let node = old[info.name] ?? PostgresDatabaseNode(name: info.name, connection: self)
+            let node = old[ScalarName(info.name)] ?? PostgresDatabaseNode(name: info.name, connection: self)
             node.info = info
             return node
         }
     }
 
+    /// The database of that name, scalar by scalar: `é` and `e` with U+0301 are two databases.
     func database(_ name: String) -> PostgresDatabaseNode? {
-        databases?.first { $0.name == name }
+        databases?.first { ScalarName.same($0.name, name) }
     }
 
     func treeChanged() { workspace?.treeChanged() }
@@ -188,9 +191,9 @@ final class PostgresDatabaseNode: Identifiable {
         do {
             var infos = try await catalog.schemas(name, session)
             if connection.profile.hidesSystemObjects { infos.removeAll(where: \.isSystem) }
-            let old = Dictionary((schemas ?? []).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+            let old = Dictionary((schemas ?? []).map { (ScalarName($0.name), $0) }, uniquingKeysWith: { first, _ in first })
             schemas = infos.map { info in
-                let node = old[info.name] ?? PostgresSchemaNode(info: info, database: name, connection: connection)
+                let node = old[ScalarName(info.name)] ?? PostgresSchemaNode(info: info, database: name, connection: connection)
                 node.info = info
                 return node
             }
@@ -200,8 +203,9 @@ final class PostgresDatabaseNode: Identifiable {
         }
     }
 
+    /// The schema of that name, scalar by scalar.
     func schema(_ name: String) -> PostgresSchemaNode? {
-        schemas?.first { $0.name == name }
+        schemas?.first { ScalarName.same($0.name, name) }
     }
 }
 
@@ -248,48 +252,50 @@ final class PostgresSchemaNode: Identifiable {
             self.error = OpenConnection.message(error)
             return
         }
-        let names = Set((relations ?? []).map(\.ref.name))
+        let names = Set((relations ?? []).map { ScalarName($0.ref.name) })
         details = details.filter { names.contains($0.key) }
         detailErrors = detailErrors.filter { names.contains($0.key) }
         guard reloadingDetails else { return }
         detailErrors = [:]
-        for name in details.keys.sorted() { await loadDetails(of: name) }
+        for name in details.keys.map(\.text).sorted() { await loadDetails(of: name) }
     }
 
-    /// The relation of that name, as the schema last listed it.
+    /// The relation of that name (scalar by scalar), as the schema last listed it.
     func relation(_ name: String) -> PGRelation? {
-        relations?.first { $0.ref.name == name }
+        relations?.first { ScalarName.same($0.ref.name, name) }
     }
 
     // MARK: A relation's columns, keys, indexes and triggers
 
-    /// What the explorer shows under a table or view once it's opened, by the relation's name.
-    private(set) var details: [String: PGTableDetails] = [:]
+    /// What the explorer shows under a table or view once it's opened, by the relation's name, scalar by scalar (two
+    /// tables whose names differ only in how an accent is written each have their own).
+    private(set) var details: [ScalarName: PGTableDetails] = [:]
     /// Why a relation's details couldn't be read, by its name.
-    private(set) var detailErrors: [String: String] = [:]
-    private(set) var loadingDetails: Set<String> = []
+    private(set) var detailErrors: [ScalarName: String] = [:]
+    private(set) var loadingDetails: Set<ScalarName> = []
 
     /// Reads a relation's columns, constraints, indexes and triggers (again).
     func loadDetails(of relation: String) async {
-        guard let connection, let session = connection.session, let catalog = connection.catalog, !loadingDetails.contains(relation) else { return }
-        loadingDetails.insert(relation)
+        let key = ScalarName(relation)
+        guard let connection, let session = connection.session, let catalog = connection.catalog, !loadingDetails.contains(key) else { return }
+        loadingDetails.insert(key)
         connection.treeChanged()
         defer {
-            loadingDetails.remove(relation)
+            loadingDetails.remove(key)
             connection.treeChanged()
         }
         do {
-            details[relation] = try await catalog.details(PGRelationRef(database: database, schema: name, name: relation), session)
-            detailErrors[relation] = nil
+            details[key] = try await catalog.details(PGRelationRef(database: database, schema: name, name: relation), session)
+            detailErrors[key] = nil
         } catch {
-            detailErrors[relation] = OpenConnection.message(error)
+            detailErrors[key] = OpenConnection.message(error)
         }
     }
 
     /// Details read elsewhere (a structure tab), so the explorer shows the same.
     func setDetails(_ new: PGTableDetails) {
-        details[new.relation.ref.name] = new
-        detailErrors[new.relation.ref.name] = nil
+        details[ScalarName(new.relation.ref.name)] = new
+        detailErrors[ScalarName(new.relation.ref.name)] = nil
         connection?.treeChanged()
     }
 

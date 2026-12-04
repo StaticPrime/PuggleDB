@@ -93,6 +93,27 @@ struct PGSessionTests {
         await session.disconnect()
     }
 
+    @Test("Two databases whose names differ only in how an accent is written each get a pool of their own, whose connections signed in to that database: catches a statement for one run in the other, as pools kept under a String take the two for one")
+    func accentTwins() async throws {
+        let composed = "caf\u{E9}", decomposed = "cafe\u{301}"
+        let server = try await ScriptedPostgresServer.start()
+        defer { server.stop() }
+        let session = try await PostgresClientConnector.scripted().connect(request(server.profile())) as! PGClientSession
+        var signedInTo: [String] = []
+        for database in [composed, decomposed, composed, decomposed] {
+            signedInTo.append(try await session.withConnection(to: database) { $0.database })
+            _ = try await session.query("SELECT 1", in: database)
+        }
+        #expect(EquivalentNames.bytes(signedInTo) == EquivalentNames.bytes([composed, decomposed, composed, decomposed]))
+        // One connection to each, signed in by the name as written, and reused.
+        let started = server.startups.compactMap { $0["database"] }.filter { $0 != "postgres" }
+        #expect(EquivalentNames.bytes(started) == EquivalentNames.bytes([composed, decomposed]))
+        let pools = session.pools
+        #expect(pools.count == 3)
+        #expect(pools[ScalarName(composed)] != nil && pools[ScalarName(decomposed)] != nil && pools[ScalarName(composed)] !== pools[ScalarName(decomposed)])
+        await session.disconnect()
+    }
+
     @Test("A connection given back in a transaction is closed, not lent again; handlers set while lent are cleared")
     func checkIn() async throws {
         let server = try await ScriptedPostgresServer.start()
@@ -143,6 +164,29 @@ struct PGSessionTests {
         await #expect(throws: (any Error).self) { _ = try await console.query("SELECT 1") }
         await #expect(throws: CancellationError.self) { _ = try await session.query("SELECT 1", in: "postgres") }
         await #expect(throws: CancellationError.self) { _ = try await session.openConnection(to: "postgres") }
+    }
+
+    @Test("Closing a connection and waiting for the server returns once the server has ended it, which a server process dropping temporary tables takes a moment to do, and waits only so long for one that doesn't: catches a console's Reconnect refused at its role's connection limit")
+    func closeAndWaitForServer() async throws {
+        let server = try await ScriptedPostgresServer.start { $0.endDelay = .milliseconds(400) }
+        defer { server.stop() }
+        let session = try await PostgresClientConnector.scripted().connect(request(server.profile()))
+        let open = server.openSessions
+        let console = try await session.openConnection(to: "shop")
+        #expect(server.openSessions == open + 1)
+        await console.closeAndWaitForServer()
+        #expect(server.openSessions == open)
+        #expect(server.events.contains(.terminate))
+        await session.disconnect()
+
+        let keeping = try await ScriptedPostgresServer.start { $0.endDelay = .seconds(3) }
+        defer { keeping.stop() }
+        let other = try await PostgresClientConnector.scripted().connect(request(keeping.profile()))
+        let kept = try #require(try await other.openConnection(to: "shop") as? PGClientConnection)
+        let started = ContinuousClock.now
+        await kept.close(waitingUpTo: .milliseconds(200))
+        #expect(ContinuousClock.now - started < .seconds(2))
+        await other.disconnect()
     }
 
     // MARK: Several hosts
@@ -281,6 +325,58 @@ struct PGSessionTests {
             })
             #expect(!other.startups.isEmpty)
         }
+        await session.disconnect()
+    }
+
+    @Test("A pooled connection the server has no room for waits, within the connect timeout, for one another caller has to come back, and fails at once when only the caller’s own could: catches a second read refused while the first is out, and a caller waiting for itself")
+    func waitsForRoom() async throws {
+        let refusing = LockedValue(false)
+        let full = PGNotice(severity: "FATAL", code: "53300", message: "too many connections for role \"alice\"")
+        let server = try await ScriptedPostgresServer.start { settings in
+            settings.startupRefusal = { refusing.value ? full : nil }
+            settings.respond = { _, _ in .text(["n"], [["1"]]) }
+        }
+        defer { server.stop() }
+        // The connect timeout bounds the wait, and also every connect and refusal before it, which a busy Mac may take
+        // seconds over: long enough for those, so only the wait is measured against it.
+        let limit = Duration.seconds(10)
+        var profile = server.profile()
+        profile.connectTimeoutSeconds = 10
+        let session = try await PostgresClientConnector.scripted().connect(request(profile)) as! PGClientSession
+        refusing.set(true)
+        let pool = try #require(session.pools[ScalarName("postgres")])
+
+        // Inside its own use of the pool’s only connection, a caller can’t wait for that one to come back.
+        let nested = try await session.withConnection(to: "postgres") { _ in
+            let started = ContinuousClock.now
+            let error = await #expect(throws: DatabaseError.self) { _ = try await session.query("SELECT 1", in: "postgres") }
+            return (error?.errorDescription ?? "", started.duration(to: .now))
+        }
+        #expect(nested.0.contains("has no room for another connection"), "\(nested.0)")
+        #expect(nested.1 < limit / 2, "\(nested.1)")
+
+        // Another caller’s read waits for it.
+        let letGo = LockedValue(false)
+        let first = Task { try await session.withConnection(to: "postgres") { _ in while !letGo.value { try await Task.sleep(for: .milliseconds(20)) } } }
+        #expect(try await Live.eventually { await pool.counts.lent == 1 })
+        let asked = server.startups.count
+        let second = Task { try await session.query("SELECT 1", in: "postgres") }
+        #expect(try await Live.eventually { server.startups.count > asked })
+        letGo.set(true)
+        #expect(try await second.value.rows == [["1"]])
+        try await first.value
+
+        // For no longer than the connect timeout, then it fails with the server’s sentence.
+        let keep = LockedValue(true)
+        let holder = Task { try await session.withConnection(to: "postgres") { _ in while keep.value { try await Task.sleep(for: .milliseconds(20)) } } }
+        #expect(try await Live.eventually { await pool.counts.lent == 1 })
+        let started = ContinuousClock.now
+        let waited = await #expect(throws: DatabaseError.self) { _ = try await session.query("SELECT 1", in: "postgres") }
+        let elapsed = started.duration(to: .now)
+        #expect(waited?.errorDescription?.contains("has no room for another connection") == true, "\(waited?.errorDescription ?? "")")
+        #expect(elapsed >= limit - .milliseconds(100) && elapsed < limit + .seconds(15), "\(elapsed)")
+        keep.set(false)
+        try await holder.value
         await session.disconnect()
     }
 

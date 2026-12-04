@@ -3,8 +3,8 @@ import PuggleDBKit
 import SwiftUI
 
 /// The bar along the top of a Redis tab: where it is (connection › database › item) with the tool's name, a Production
-/// capsule and a Read-Only lock when they apply, and the tool's commands on the right. Every Redis tab starts with one,
-/// as PostgreSQL's tools start with `PostgresToolHeader`.
+/// capsule (the one place the window says it) and a Read-Only lock when they apply, and the tool's commands on the right.
+/// Every Redis tab starts with one, as PostgreSQL's tools start with `PostgresToolHeader`.
 struct RedisToolHeader<Trailing: View>: View {
     let connection: RedisOpenConnection
     /// The logical database, for a tab that works in one.
@@ -35,7 +35,7 @@ struct RedisToolHeader<Trailing: View>: View {
             }
             Text(tool)
                 .font(.db(10.5, .semibold))
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(Theme.accentText)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Capsule().fill(Theme.accent.opacity(0.12)))
@@ -67,17 +67,10 @@ extension RedisToolHeader where Trailing == EmptyView {
     }
 }
 
-/// "Production", in red: the connection is a production one, so every change is confirmed.
+/// "Production", white on red: the connection is a production one, so every change is confirmed.
 struct RedisProductionCapsule: View {
     var body: some View {
-        Text("Production")
-            .font(.db(10.5, .semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(Theme.connectionColor(.red) ?? Theme.danger))
-            .help("A production connection: PuggleDB asks before every change, and bulk deletes are confirmed by typing the connection’s name.")
-            .accessibilityLabel("Production connection")
+        ProductionCapsule(help: "A production connection: PuggleDB asks before every change, and bulk deletes are confirmed by typing the connection’s name.")
     }
 }
 

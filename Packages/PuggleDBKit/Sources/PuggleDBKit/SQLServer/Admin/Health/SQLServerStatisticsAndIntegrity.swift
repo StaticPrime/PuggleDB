@@ -214,8 +214,11 @@ enum SQLServerHealthStatements {
 
     // MARK: Integrity
 
+    /// `DBCC CHECKDB (N'shop') WITH …`; DBCC takes only constants and variables, so a name one literal can’t hold is set in
+    /// a variable first.
     static func checkStatement(database: String, options: SQLServerIntegrityCheckOptions) -> String {
-        var target = Admin.literal(database)
+        var variables = TSQLVariables()
+        var target = variables.text(database)
         if options.skipsNonclusteredIndexes { target += ", NOINDEX" }
         var with = ["NO_INFOMSGS", "ALL_ERRORMSGS"]
         if options.physicalOnly {
@@ -226,7 +229,7 @@ enum SQLServerHealthStatements {
         if options.extendedLogicalChecks && !options.physicalOnly { with.append("EXTENDED_LOGICAL_CHECKS") }
         if options.tableLock { with.append("TABLOCK") }
         if let maxDOP = options.maxDegreeOfParallelism, maxDOP >= 0 { with.append("MAXDOP = \(maxDOP)") }
-        return "DBCC CHECKDB (\(target)) WITH " + with.joined(separator: ", ")
+        return variables.statement("DBCC CHECKDB (\(target)) WITH " + with.joined(separator: ", "))
     }
 
     /// DBCC CHECKDB’s summary (8989) and minimum repair level (8958) read out of its messages; every other error is a

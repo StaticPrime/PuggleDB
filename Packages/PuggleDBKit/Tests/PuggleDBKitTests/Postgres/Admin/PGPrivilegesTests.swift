@@ -84,7 +84,7 @@ struct PGPrivilegesTests {
             return [.rows(Self.aclColumns, [])]
         })
         let database = try await PGRoles.grants(on: .database("shop"), session: session)
-        #expect(database.map(\.id) == ["PUBLIC/CONNECT", "PUBLIC/TEMPORARY", "owner/CREATE"])
+        #expect(database.map(\.id.text) == ["PUBLIC/CONNECT", "PUBLIC/TEMPORARY", "owner/CREATE"])
         _ = try await PGRoles.grants(on: .schema(database: "shop", name: "Sales"), session: session)
         _ = try await PGRoles.grants(on: .function(database: "shop", oid: 16_400), session: session)
         _ = try await PGRoles.grants(on: .type(database: "shop", oid: 16_401), session: session)
@@ -142,6 +142,32 @@ struct PGPrivilegesTests {
             "GRANT TRUNCATE ON public.orders TO ann WITH GRANT OPTION",
             "GRANT INSERT ON public.orders TO \"Bo Lee\" WITH GRANT OPTION",
         ])
+    }
+
+    @Test("Two roles whose names differ only in how an accent is written keep their own grants, and a change to one writes statements for it alone: catches the two merged into one role, or the other's grants revoked with it")
+    func accentTwinRoles() async throws {
+        let composed = "caf\u{E9}", decomposed = "cafe\u{301}"
+        let session = FakePostgresSession(profile: PostgresProfile(name: "Fake", database: "postgres"), respond: { _, _, _ in
+            [.rows(["kind"] + Self.aclColumns, [
+                ["r", "SELECT", "f", composed, "owner"],
+                ["r", "UPDATE", "t", decomposed, "owner"],
+                ["r", "UPDATE", "f", decomposed, "ann"],
+            ])]
+        })
+        let grants = try await PGRoles.grants(on: .relation(Self.orders), session: session)
+        func held(by role: String, in list: [PGGrant]) -> [PGGrant] { list.filter { ScalarName.same($0.grantee, role) } }
+        #expect(grants.count == 2)
+        #expect(held(by: composed, in: grants).map(\.privilege) == ["SELECT"] && held(by: composed, in: grants).first?.isGrantable == false)
+        #expect(held(by: decomposed, in: grants).map(\.privilege) == ["UPDATE"] && held(by: decomposed, in: grants).first?.isGrantable == true)
+        #expect(held(by: decomposed, in: grants).first?.grantor == "owner, ann")
+        // One taken off the grid: only its grant is revoked.
+        let statements = PGRoles.grantSQL(on: .relation(Self.orders), from: grants, to: held(by: decomposed, in: grants))
+        #expect(EquivalentNames.bytes(statements) == EquivalentNames.bytes(["REVOKE SELECT ON public.orders FROM " + PostgresSQL.quoteIdentifier(composed)]))
+        // One given another privilege: a GRANT to it alone.
+        let added = grants + [PGGrant(grantee: composed, privilege: "INSERT")]
+        #expect(EquivalentNames.bytes(PGRoles.grantSQL(on: .relation(Self.orders), from: grants, to: added))
+            == EquivalentNames.bytes(["GRANT INSERT ON public.orders TO " + PostgresSQL.quoteIdentifier(composed)]))
+        #expect(PGRoles.grantSQL(on: .relation(Self.orders), from: grants, to: grants.reversed()).isEmpty)
     }
 
     @Test("Schemas, databases and relations are named; a privilege granted twice in the list is held once, grantable if either is")

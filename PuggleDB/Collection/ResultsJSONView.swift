@@ -75,7 +75,7 @@ final class ResultsJSONController: NSObject, NSTextViewDelegate {
         for (index, document) in documents.enumerated() {
             if index > 0 { result.append(NSAttributedString(string: "\n\n", attributes: base)) }
             result.append(NSAttributedString(string: "/* \(firstNumber + index) */\n",
-                                             attributes: [.font: font, .foregroundColor: NSColor.tertiaryLabelColor]))
+                                             attributes: [.font: font, .foregroundColor: Theme.nullNS]))
             let rendering = ShellSyntax.render([document])
             let start = result.length
             let piece = NSMutableAttributedString(string: rendering.text, attributes: base)
@@ -166,6 +166,9 @@ final class DocumentsTextView: NSTextView {
 
 /// Line numbers beside a text view.
 final class LineNumberRuler: NSRulerView {
+    /// The line numbers' color: the quietest text's, which reads at 4.5:1 or more on the ruler.
+    static let numberColor = Theme.textTertiaryNS
+
     private weak var textView: NSTextView?
 
     init(textView: NSTextView) {
@@ -194,7 +197,7 @@ final class LineNumberRuler: NSRulerView {
         let glyphs = layoutManager.glyphRange(forBoundingRect: visible, in: container)
         let characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular),
-                                                         .foregroundColor: NSColor.tertiaryLabelColor]
+                                                         .foregroundColor: Self.numberColor]
         // The line number of the first visible line.
         var line = 1
         text.enumerateSubstrings(in: NSRange(location: 0, length: characters.location), options: [.byLines, .substringNotRequired]) { _, _, _, _ in

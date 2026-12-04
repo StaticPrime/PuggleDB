@@ -423,7 +423,7 @@ final class MySQLNewEventForm {
             return "Write when it runs as “2026-12-24 03:00:00”."
         }
         if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter what it does: one statement, or a BEGIN … END block." }
-        return nil
+        return draft.problem
     }
 
     private static func optional(_ text: String) -> String? {

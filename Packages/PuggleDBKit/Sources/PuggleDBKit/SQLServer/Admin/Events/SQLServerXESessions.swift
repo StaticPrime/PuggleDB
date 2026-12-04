@@ -3,6 +3,10 @@ import Foundation
 /// Extended Events sessions: listing them, reading one’s definition and the event library, writing CREATE, ALTER, DROP,
 /// START and STOP for the session editor, and reading a target’s data. Server-scoped sessions on SQL Server, database
 /// ones on Azure SQL Database, and both on Managed Instance.
+///
+/// A database’s sessions are its own: what reads or changes them runs on a connection to that database (`database`,
+/// the session’s own database when nil), as Azure SQL Database has no `USE` to reach another. The server’s run where
+/// server-level reads do (`AdminDataSQL.serverDatabase`).
 public enum SQLServerXESessions {
     /// Why event sessions of `scope` aren’t available here, as a sentence; nil when they are.
     public static func unavailableReason(scope: SQLServerXEScope, server: SQLServerServerInfo) -> String? {
@@ -14,8 +18,9 @@ public enum SQLServerXESessions {
     // MARK: Reading
 
     /// Every session of `scope` (the server’s default when nil), in name order, with whether it runs, its events and
-    /// targets, and what it dropped.
-    public static func sessions(scope: SQLServerXEScope? = nil, clock: SQLServerServerClock? = nil, session: any SQLServerSession) async throws -> [SQLServerXESession] {
+    /// targets, and what it dropped; a database’s, of `database`.
+    public static func sessions(scope: SQLServerXEScope? = nil, clock: SQLServerServerClock? = nil, database: String? = nil,
+                                session: any SQLServerSession) async throws -> [SQLServerXESession] {
         let scope = scope ?? .default(for: session.server)
         if let reason = unavailableReason(scope: scope, server: session.server) { throw SQLServerToolsError(.unavailable, reason) }
         let clock = try await SQLServerBackupHistory.clockOrRead(clock, session: session)
@@ -29,7 +34,7 @@ public enum SQLServerXESessions {
                 FROM \(views.sessions) AS s
                 LEFT JOIN \(views.running) AS r ON r.name = s.name
                 ORDER BY s.name
-                """, in: AdminDataSQL.serverDatabase(session))
+                """, in: place(scope, database, session: session))
         }
         return AdminDataRows(result).all.map { row in
             let running = row.flag("is_running")
@@ -42,8 +47,9 @@ public enum SQLServerXESessions {
     }
 
     /// A session’s definition: its events with their global fields, filters and set fields, its targets with their
-    /// fields, and its options.
-    public static func definition(of name: String, scope: SQLServerXEScope? = nil, session: any SQLServerSession) async throws -> SQLServerXESessionDefinition {
+    /// fields, and its options; a database’s session, of `database`.
+    public static func definition(of name: String, scope: SQLServerXEScope? = nil, database: String? = nil,
+                                  session: any SQLServerSession) async throws -> SQLServerXESessionDefinition {
         let scope = scope ?? .default(for: session.server)
         if let reason = unavailableReason(scope: scope, server: session.server) { throw SQLServerToolsError(.unavailable, reason) }
         let views = Views(scope)
@@ -57,7 +63,7 @@ public enum SQLServerXESessions {
                 SELECT event_id, package, name FROM \(views.actions) WHERE event_session_id = @id ORDER BY event_id, package, name;
                 SELECT target_id, package, name FROM \(views.targets) WHERE event_session_id = @id ORDER BY target_id;
                 SELECT object_id, name, CONVERT(nvarchar(4000), value) AS value FROM \(views.fields) WHERE event_session_id = @id;
-                """, in: AdminDataSQL.serverDatabase(session))
+                """, in: place(scope, database, session: session))
         }
         guard results.count >= 5, let row = AdminDataRows(results[0]).all.first else {
             throw SQLServerToolsError(.notFound, "There’s no event session “\(name)” any more.")
@@ -91,8 +97,9 @@ public enum SQLServerXESessions {
     }
 
     /// The event library: events with their categories and channels, global fields, targets with their parameters,
-    /// comparators and predicate sources, private ones left out.
-    public static func library(session: any SQLServerSession) async throws -> SQLServerXELibrary {
+    /// comparators and predicate sources, private ones left out; read in `database` when one is given (a database’s
+    /// sessions’ sheet).
+    public static func library(database: String? = nil, session: any SQLServerSession) async throws -> SQLServerXELibrary {
         let visible = "(o.capabilities_desc IS NULL OR o.capabilities_desc NOT LIKE N'%private%') AND (p.capabilities_desc IS NULL OR p.capabilities_desc NOT LIKE N'%private%')"
         let results = try await AdminDataFailure.explaining("read the event library", permission: "allowed VIEW SERVER STATE") {
             try await session.execute("""
@@ -117,7 +124,7 @@ public enum SQLServerXESessions {
                 JOIN sys.dm_xe_packages AS p ON p.guid = c.object_package_guid
                 WHERE c.column_type = N'customizable'
                 ORDER BY c.object_name, c.column_id;
-                """, in: AdminDataSQL.serverDatabase(session))
+                """, in: database ?? AdminDataSQL.serverDatabase(session))
         }
         guard results.count >= 3 else { throw SQLServerToolsError(.failed, "PuggleDB couldn’t read the event library.") }
         let events = AdminDataRows(results[0]).all.map { row in
@@ -138,8 +145,9 @@ public enum SQLServerXESessions {
         return SQLServerXELibrary(events: events, actions: kind("action"), targets: targets, comparators: kind("pred_compare"), predicateSources: kind("pred_source"))
     }
 
-    /// An event’s fields: those it always carries, then those a session may set, each with its type and description.
-    public static func columns(of event: SQLServerXEEventInfo, session: any SQLServerSession) async throws -> [SQLServerXEColumn] {
+    /// An event’s fields: those it always carries, then those a session may set, each with its type and description;
+    /// read in `database` when one is given.
+    public static func columns(of event: SQLServerXEEventInfo, database: String? = nil, session: any SQLServerSession) async throws -> [SQLServerXEColumn] {
         let result = try await AdminDataFailure.explaining("read the event’s fields") {
             try await session.query("""
                 SELECT c.name, c.type_name, c.column_type, c.column_value, c.description, c.capabilities_desc
@@ -148,14 +156,15 @@ public enum SQLServerXESessions {
                 WHERE c.object_name = \(AdminDataSQL.literal(event.name)) AND p.name = \(AdminDataSQL.literal(event.package))
                   AND c.column_type IN (N'data', N'customizable')
                 ORDER BY CASE c.column_type WHEN N'data' THEN 0 ELSE 1 END, c.name
-                """, in: AdminDataSQL.serverDatabase(session))
+                """, in: database ?? AdminDataSQL.serverDatabase(session))
         }
         return AdminDataRows(result).all.map { column($0, kind: $0.string("column_type") == "customizable" ? .customizable : .data) }
     }
 
     /// The names a map gives its values (`wait_types`, `keyword_map`…), in key order: what a predicate on a mapped field
-    /// compares with.
-    public static func mapValues(_ map: String, package: String? = nil, session: any SQLServerSession) async throws -> [(key: Int, value: String)] {
+    /// compares with; read in `database` when one is given.
+    public static func mapValues(_ map: String, package: String? = nil, database: String? = nil,
+                                 session: any SQLServerSession) async throws -> [(key: Int, value: String)] {
         let filter = package.map { " AND p.name = \(AdminDataSQL.literal($0))" } ?? ""
         let result = try await AdminDataFailure.explaining("read the event map’s values") {
             try await session.query("""
@@ -163,7 +172,7 @@ public enum SQLServerXESessions {
                 FROM sys.dm_xe_map_values AS m JOIN sys.dm_xe_packages AS p ON p.guid = m.object_package_guid
                 WHERE m.name = \(AdminDataSQL.literal(map))\(filter)
                 ORDER BY m.map_key
-                """, in: AdminDataSQL.serverDatabase(session))
+                """, in: database ?? AdminDataSQL.serverDatabase(session))
         }
         return AdminDataRows(result).all.compactMap { row in row.int("map_key").map { ($0, row.string("map_value")) } }
     }
@@ -223,34 +232,41 @@ public enum SQLServerXESessions {
         "ALTER EVENT SESSION \(AdminDataSQL.name(name)) ON \(scope.keyword) STATE = \(start ? "START" : "STOP");"
     }
 
-    /// Makes a session (`createSQL`), starting it when asked, after checking the definition.
-    public static func create(_ definition: SQLServerXESessionDefinition, starting: Bool = false, session: any SQLServerSession) async throws {
+    /// Makes a session (`createSQL`), starting it when asked, after checking the definition; a database’s, in `database`.
+    public static func create(_ definition: SQLServerXESessionDefinition, starting: Bool = false, database: String? = nil,
+                              session: any SQLServerSession) async throws {
         if let problem = definition.problems(server: session.server).first { throw SQLServerToolsError(.invalid, problem) }
         try await run([createSQL(definition)] + (starting ? [stateSQL(definition.name, scope: definition.scope, start: true)] : []),
-                      action: "make the event session", session: session)
+                      action: "make the event session", in: place(definition.scope, database, session: session), session: session)
     }
 
-    /// Changes a session (`alterSQL`), after checking the new definition; nothing is sent when nothing changed.
-    public static func save(_ new: SQLServerXESessionDefinition, over old: SQLServerXESessionDefinition, isRunning: Bool, session: any SQLServerSession) async throws {
+    /// Changes a session (`alterSQL`), after checking the new definition; nothing is sent when nothing changed. A
+    /// database’s session is changed in `database`.
+    public static func save(_ new: SQLServerXESessionDefinition, over old: SQLServerXESessionDefinition, isRunning: Bool, database: String? = nil,
+                            session: any SQLServerSession) async throws {
         if let problem = new.problems(server: session.server).first { throw SQLServerToolsError(.invalid, problem) }
-        try await run(alterSQL(from: old, to: new, isRunning: isRunning), action: "change the event session", session: session)
+        try await run(alterSQL(from: old, to: new, isRunning: isRunning), action: "change the event session", in: place(new.scope, database, session: session),
+                      session: session)
     }
 
-    /// Starts or stops a session.
-    public static func setRunning(_ name: String, scope: SQLServerXEScope, _ running: Bool, session: any SQLServerSession) async throws {
-        try await run([stateSQL(name, scope: scope, start: running)], action: running ? "start the event session" : "stop the event session", session: session)
+    /// Starts or stops a session; a database’s, in `database`.
+    public static func setRunning(_ name: String, scope: SQLServerXEScope, _ running: Bool, database: String? = nil, session: any SQLServerSession) async throws {
+        try await run([stateSQL(name, scope: scope, start: running)], action: running ? "start the event session" : "stop the event session",
+                      in: place(scope, database, session: session), session: session)
     }
 
-    /// Drops a session.
-    public static func drop(_ name: String, scope: SQLServerXEScope, session: any SQLServerSession) async throws {
-        try await run([dropSQL(name, scope: scope)], action: "drop the event session", session: session)
+    /// Drops a session; a database’s, in `database`.
+    public static func drop(_ name: String, scope: SQLServerXEScope, database: String? = nil, session: any SQLServerSession) async throws {
+        try await run([dropSQL(name, scope: scope)], action: "drop the event session", in: place(scope, database, session: session), session: session)
     }
 
     // MARK: Target data
 
     /// What one of a running session’s targets holds now: a ring buffer’s or pair-matching target’s events, a
-    /// histogram’s buckets, an event counter’s counts, or an event file’s file and buffers.
-    public static func targetData(of name: String, target: String, scope: SQLServerXEScope? = nil, session: any SQLServerSession) async throws -> SQLServerXETargetData {
+    /// histogram’s buckets, an event counter’s counts, or an event file’s file and buffers; a database’s session’s, read
+    /// in `database`.
+    public static func targetData(of name: String, target: String, scope: SQLServerXEScope? = nil, database: String? = nil,
+                                  session: any SQLServerSession) async throws -> SQLServerXETargetData {
         let scope = scope ?? .default(for: session.server)
         let views = Views(scope)
         let result = try await AdminDataFailure.explaining("read the target’s data", permission: "allowed VIEW SERVER STATE") {
@@ -258,7 +274,7 @@ public enum SQLServerXESessions {
                 SELECT CONVERT(nvarchar(max), t.target_data) AS target_data
                 FROM \(views.running) AS s JOIN \(views.runningTargets) AS t ON t.event_session_address = s.address
                 WHERE s.name = \(AdminDataSQL.literal(name)) AND t.target_name = \(AdminDataSQL.literal(target))
-                """, in: AdminDataSQL.serverDatabase(session))
+                """, in: place(scope, database, session: session))
         }
         guard let xml = AdminDataRows(result).all.first?.text("target_data") else {
             throw SQLServerToolsError(.notFound, "“\(name)” isn’t running, or has no \(target) target: start it to read what it holds.")
@@ -290,11 +306,18 @@ public enum SQLServerXESessions {
                           isMandatory: row.string("capabilities_desc").lowercased().contains("mandatory"))
     }
 
-    /// Runs statements one after another, turning the server’s refusal into a sentence about `action`.
-    static func run(_ statements: [String], action: String, session: any SQLServerSession) async throws {
+    /// The database statements about a scope’s sessions run in: a database’s sessions, in `database` (the session’s own
+    /// when nil); the server’s, where server-level reads run (`AdminDataSQL.serverDatabase`), whatever `database` says.
+    static func place(_ scope: SQLServerXEScope, _ database: String?, session: any SQLServerSession) -> String {
+        guard scope == .database, let database, !database.isEmpty else { return AdminDataSQL.serverDatabase(session) }
+        return database
+    }
+
+    /// Runs statements one after another in `database`, turning the server’s refusal into a sentence about `action`.
+    static func run(_ statements: [String], action: String, in database: String, session: any SQLServerSession) async throws {
         for statement in statements {
             do {
-                _ = try await session.execute(statement, parameters: [], in: AdminDataSQL.serverDatabase(session), options: RelationalExecuteOptions(timeout: .seconds(60)))
+                _ = try await session.execute(statement, parameters: [], in: database, options: RelationalExecuteOptions(timeout: .seconds(60)))
             } catch let error as any RelationalServerError where !error.isTimeout {
                 throw AdminDataFailure.sentence(for: error.serverMessage, action: action, permission: "allowed ALTER ANY EVENT SESSION")
             }

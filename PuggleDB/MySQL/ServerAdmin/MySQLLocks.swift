@@ -37,6 +37,11 @@ final class MySQLLocksModel: MySQLServerTool {
     var onlyWaiting = false
     var search = ""
     var selectedWait: MySQLLockWait.ID?
+    /// Each pane's columns its list is sorted by, from clicks on their headers; empty for the server's order.
+    var waitsSortOrder: [KeyPathComparator<MySQLLockWait>] = []
+    var dataLocksSortOrder: [KeyPathComparator<MySQLDataLock>] = []
+    var metadataLocksSortOrder: [KeyPathComparator<MySQLMetadataLock>] = []
+    var transactionsSortOrder: [KeyPathComparator<MySQLTransactionInfo>] = []
 
     init(connection: RelationalOpenConnection, pane: Pane = .waits) {
         self.connection = connection
@@ -105,25 +110,33 @@ final class MySQLLocksModel: MySQLServerTool {
         loaded.insert(pane)
     }
 
+    /// The lock waits, sorted as the headers say.
+    var shownWaits: [MySQLLockWait] {
+        waitsSortOrder.isEmpty ? waits : waits.sorted(using: waitsSortOrder)
+    }
+
     var shownDataLocks: [MySQLDataLock] {
-        dataLocks.filter { lock in
+        let shown = dataLocks.filter { lock in
             (!onlyWaiting || !lock.isGranted) && MySQLServerText.matches(search, lock.database, lock.table, lock.index, lock.lockMode, lock.lockType,
                                                                            lock.processID.map(String.init))
         }
+        return dataLocksSortOrder.isEmpty ? shown : shown.sorted(using: dataLocksSortOrder)
     }
 
     var shownMetadataLocks: [MySQLMetadataLock] {
-        metadataLocks.filter { lock in
+        let shown = metadataLocks.filter { lock in
             (!onlyWaiting || !lock.isGranted) && MySQLServerText.matches(search, lock.objectType, lock.database, lock.name, lock.lockType,
                                                                            lock.processID.map(String.init))
         }
+        return metadataLocksSortOrder.isEmpty ? shown : shown.sorted(using: metadataLocksSortOrder)
     }
 
     var shownTransactions: [MySQLTransactionInfo] {
-        transactions.filter { transaction in
+        let shown = transactions.filter { transaction in
             (!onlyWaiting || transaction.state == "LOCK WAIT") && MySQLServerText.matches(search, transaction.id, transaction.state, transaction.query,
                                                                                           transaction.processID.map(String.init))
         }
+        return transactionsSortOrder.isEmpty ? shown : shown.sorted(using: transactionsSortOrder)
     }
 
     /// The lock wait selected, while it's still listed.
@@ -142,13 +155,14 @@ final class MySQLLocksModel: MySQLServerTool {
         return reading.isFromBefore(connection) ? MySQLProcessKill.listFromBefore : nil
     }
 
-    /// Kill Connection… on the selected wait's blocking connection, as the process list has it now (so PuggleDB's own
-    /// connections and the server's threads are refused as in Processes).
+    /// Kill Connection… on the selected wait's blocking connection, as the server that listed the wait lists it now (so
+    /// PuggleDB's own connections and the server's threads are refused as in Processes, and it's stopped only on that
+    /// server, as Processes' kills are).
     func killBlocker() {
         guard let wait = selected, killRefusal(for: wait) == nil, let id = wait.blockingProcessID, let session else { return }
         Task {
             do {
-                guard let process = try await MySQLServerActivity.processes(session: session).first(where: { $0.id == id }) else {
+                guard let process = try await MySQLServerActivity.blockingProcess(of: wait, session: session) else {
                     notice = ("Connection \(id) has already ended.", false)
                     refresh()
                     return
@@ -164,10 +178,12 @@ final class MySQLLocksModel: MySQLServerTool {
         }
     }
 
-    /// Opens Processes on a connection.
-    func showProcess(_ id: UInt64?) {
+    /// Opens Processes on a connection a wait names, selected there only if Processes lists it from `server`, the server
+    /// that listed the wait (a name may lead to several, each numbering its connections its own way); otherwise Processes
+    /// says so.
+    func showProcess(_ id: UInt64?, listedBy server: String?) {
         guard let id, let processes = windowController?.openProcesses(on: connection) else { return }
-        processes.selection = [id]
+        processes.show(id, listedBy: server)
     }
 }
 
@@ -243,46 +259,46 @@ struct MySQLLocksView: View {
     }
 
     private var waitsTable: some View {
-        Table(model.waits, selection: $model.selectedWait) {
-            TableColumn("Waiting") { wait in
+        Table(model.shownWaits, selection: $model.selectedWait, sortOrder: $model.waitsSortOrder) {
+            TableColumn("Waiting", value: \.waitingConnection) { wait in
                 Text(wait.waitingProcessID.map { "Connection \($0)" } ?? wait.waitingTransactionID).font(.db(12)).foregroundStyle(Theme.warning)
             }
-            .width(min: 70, ideal: 84, max: 115)
-            TableColumn("Waiting Statement") { wait in
+            .width(min: 56, ideal: 66, max: 115)
+            TableColumn("Waiting Statement", value: \.waitingStatement) { wait in
                 Text(MySQLServerText.oneLine(wait.waitingQuery)).font(.code(11)).lineLimit(1).help(wait.waitingQuery ?? "")
             }
-            .width(min: 80, ideal: 90)
-            TableColumn("Blocked By") { wait in
+            .width(min: 56, ideal: 62)
+            TableColumn("Blocked By", value: \.blockingConnection) { wait in
                 Text(wait.blockingProcessID.map { "Connection \($0)" } ?? wait.blockingTransactionID).font(.db(12)).foregroundStyle(Theme.danger)
             }
-            .width(min: 70, ideal: 84, max: 115)
-            TableColumn("Blocking Statement") { wait in
+            .width(min: 56, ideal: 66, max: 115)
+            TableColumn("Blocking Statement", value: \.blockingStatement) { wait in
                 Text(MySQLServerText.oneLine(wait.blockingQuery ?? "Not running a statement")).font(.code(11)).lineLimit(1)
                     .foregroundStyle(wait.blockingQuery == nil ? Theme.textTertiary : Theme.textPrimary).help(wait.blockingQuery ?? "")
             }
-            .width(min: 80, ideal: 90)
-            TableColumn("Table") { wait in
+            .width(min: 56, ideal: 62)
+            TableColumn("Table", value: \.tableText) { wait in
                 Text([wait.database, wait.table].compactMap { $0 }.joined(separator: ".")).lineLimit(1)
             }
-            .width(min: 55, ideal: 62, max: 170)
-            TableColumn("Index") { wait in Text(wait.index ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
-                .width(min: 45, ideal: 50, max: 130)
-            TableColumn("Modes") { wait in
+            .width(min: 46, ideal: 54, max: 170)
+            TableColumn("Index", value: \.indexText) { wait in Text(wait.index ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                .width(min: 38, ideal: 44, max: 130)
+            TableColumn("Modes", value: \.modesText) { wait in
                 Text([wait.waitingLockMode, wait.blockingLockMode].compactMap { $0 }.joined(separator: " vs ")).font(.code(11))
                     .foregroundStyle(Theme.textSecondary).lineLimit(1)
             }
-            .width(min: 50, ideal: 54, max: 130)
-            TableColumn("Waited") { wait in
+            .width(min: 40, ideal: 46, max: 130)
+            TableColumn("Waited", value: \.waitedSeconds) { wait in
                 Text(MySQLServerText.elapsed(since: wait.waitStarted)).monospacedDigit().foregroundStyle(Theme.textSecondary)
             }
-            .width(min: 50, ideal: 52, max: 90)
+            .width(min: 38, ideal: 44, max: 90)
         }
         .font(.db(12))
         .contextMenu(forSelectionType: MySQLLockWait.ID.self) { ids in
             if let wait = model.waits.first(where: { ids.contains($0.id) }) {
-                Button("Show Waiting Connection in Processes") { model.showProcess(wait.waitingProcessID) }
+                Button("Show Waiting Connection in Processes") { model.showProcess(wait.waitingProcessID, listedBy: wait.server) }
                     .disabled(wait.waitingProcessID == nil)
-                Button("Show Blocking Connection in Processes") { model.showProcess(wait.blockingProcessID) }
+                Button("Show Blocking Connection in Processes") { model.showProcess(wait.blockingProcessID, listedBy: wait.server) }
                     .disabled(wait.blockingProcessID == nil)
                 Divider()
                 Button("Kill Blocking Connection…") { model.selectedWait = wait.id; model.killBlocker() }
@@ -293,49 +309,49 @@ struct MySQLLocksView: View {
     }
 
     private var dataLocksTable: some View {
-        Table(model.shownDataLocks) {
-            TableColumn("Held") { lock in
+        Table(model.shownDataLocks, sortOrder: $model.dataLocksSortOrder) {
+            TableColumn("Held", value: \.heldFirst) { lock in
                 Image(systemName: lock.isGranted ? "lock.fill" : "hourglass").foregroundStyle(lock.isGranted ? Theme.textSecondary : Theme.warning)
                     .help(lock.isGranted ? "Held" : "Waited for").accessibilityLabel(lock.isGranted ? "Held" : "Waited for")
             }
             .width(38)
-            TableColumn("Connection") { lock in Text(lock.processID.map(String.init) ?? "").font(.code(11)) }
-                .width(min: 50, ideal: 60, max: 85)
-            TableColumn("Transaction") { lock in Text(lock.transactionID).font(.code(11)).foregroundStyle(Theme.textSecondary) }
-                .width(min: 60, ideal: 70, max: 130)
-            TableColumn("Table") { lock in Text([lock.database, lock.table].compactMap { $0 }.joined(separator: ".")).lineLimit(1) }
-                .width(min: 70, ideal: 85)
-            TableColumn("Index") { lock in Text(lock.index ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
-                .width(min: 45, ideal: 55, max: 150)
-            TableColumn("Type") { lock in Text(lock.lockType).foregroundStyle(Theme.textSecondary) }
-                .width(min: 40, ideal: 46, max: 75)
-            TableColumn("Mode") { lock in Text(lock.lockMode).font(.code(11)) }
-                .width(min: 55, ideal: 70, max: 160)
-            TableColumn("Row") { lock in Text(lock.lockData ?? "").font(.code(11)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
-                .width(min: 50, ideal: 60)
+            TableColumn("Connection", value: \.connectionNumber) { lock in Text(lock.processID.map(String.init) ?? "").font(.code(11)) }
+                .width(min: 44, ideal: 52, max: 85)
+            TableColumn("Transaction", value: \.transactionNumber) { lock in Text(lock.transactionID).font(.code(11)).foregroundStyle(Theme.textSecondary) }
+                .width(min: 50, ideal: 60, max: 130)
+            TableColumn("Table", value: \.tableText) { lock in Text([lock.database, lock.table].compactMap { $0 }.joined(separator: ".")).lineLimit(1) }
+                .width(min: 60, ideal: 76)
+            TableColumn("Index", value: \.indexText) { lock in Text(lock.index ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                .width(min: 40, ideal: 50, max: 150)
+            TableColumn("Type", value: \.lockType) { lock in Text(lock.lockType).foregroundStyle(Theme.textSecondary) }
+                .width(min: 40, ideal: 44, max: 75)
+            TableColumn("Mode", value: \.lockMode) { lock in Text(lock.lockMode).font(.code(11)) }
+                .width(min: 50, ideal: 64, max: 160)
+            TableColumn("Row", value: \.rowText) { lock in Text(lock.lockData ?? "").font(.code(11)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                .width(min: 44, ideal: 56)
         }
         .font(.db(12))
         .overlay { overlay(isEmpty: model.shownDataLocks.isEmpty, title: "No Data Locks", message: "InnoDB holds no locks that match.") }
     }
 
     private var metadataLocksTable: some View {
-        Table(model.shownMetadataLocks) {
-            TableColumn("Held") { lock in
+        Table(model.shownMetadataLocks, sortOrder: $model.metadataLocksSortOrder) {
+            TableColumn("Held", value: \.heldFirst) { lock in
                 Image(systemName: lock.isGranted ? "lock.fill" : "hourglass").foregroundStyle(lock.isGranted ? Theme.textSecondary : Theme.warning)
                     .help(lock.isGranted ? "Held" : "Waited for").accessibilityLabel(lock.isGranted ? "Held" : "Waited for")
             }
             .width(38)
-            TableColumn("Connection") { lock in Text(lock.processID.map(String.init) ?? "").font(.code(11)) }
+            TableColumn("Connection", value: \.connectionNumber) { lock in Text(lock.processID.map(String.init) ?? "").font(.code(11)) }
                 .width(min: 50, ideal: 60, max: 85)
-            TableColumn("Object") { lock in
+            TableColumn("Object", value: \.objectText) { lock in
                 Text([lock.database, lock.name].compactMap { $0 }.joined(separator: ".")).lineLimit(1)
             }
             .width(min: 80, ideal: 120)
-            TableColumn("Kind") { lock in Text(lock.objectType).foregroundStyle(Theme.textSecondary) }
+            TableColumn("Kind", value: \.objectType) { lock in Text(lock.objectType).foregroundStyle(Theme.textSecondary) }
                 .width(min: 50, ideal: 66, max: 120)
-            TableColumn("Lock") { lock in Text(lock.lockType).font(.code(11)) }
+            TableColumn("Lock", value: \.lockType) { lock in Text(lock.lockType).font(.code(11)) }
                 .width(min: 60, ideal: 90, max: 190)
-            TableColumn("Held For") { lock in Text(lock.duration).foregroundStyle(Theme.textSecondary) }
+            TableColumn("Held For", value: \.duration) { lock in Text(lock.duration).foregroundStyle(Theme.textSecondary) }
                 .width(min: 50, ideal: 74, max: 130)
         }
         .font(.db(12))
@@ -343,32 +359,69 @@ struct MySQLLocksView: View {
     }
 
     private var transactionsTable: some View {
-        Table(model.shownTransactions) {
-            TableColumn("Transaction") { transaction in Text(transaction.id).font(.code(11)) }
-                .width(min: 55, ideal: 66, max: 130)
-            TableColumn("Connection") { transaction in Text(transaction.processID.map(String.init) ?? "").font(.code(11)) }
-                .width(min: 50, ideal: 60, max: 85)
-            TableColumn("State") { transaction in
+        Table(model.shownTransactions, sortOrder: $model.transactionsSortOrder) {
+            TableColumn("Transaction", value: \.transactionNumber) { transaction in Text(transaction.id).font(.code(11)) }
+                .width(min: 48, ideal: 56, max: 130)
+            TableColumn("Connection", value: \.connectionNumber) { transaction in Text(transaction.processID.map(String.init) ?? "").font(.code(11)) }
+                .width(min: 44, ideal: 52, max: 85)
+            TableColumn("State", value: \.state) { transaction in
                 Text(transaction.state).foregroundStyle(transaction.state == "LOCK WAIT" ? Theme.warning : Theme.textPrimary)
             }
-            .width(min: 55, ideal: 62, max: 110)
-            TableColumn("Running For") { transaction in
+            .width(min: 48, ideal: 56, max: 110)
+            TableColumn("Running For", value: \.runningSeconds) { transaction in
                 Text(MySQLServerText.elapsed(since: transaction.started)).monospacedDigit().foregroundStyle(Theme.textSecondary)
                     .help(MySQLServerText.full(transaction.started))
             }
-            .width(min: 55, ideal: 64, max: 100)
-            TableColumn("Rows Locked") { transaction in Text(transaction.rowsLocked.map { $0.formatted() } ?? "").monospacedDigit() }
-                .width(min: 50, ideal: 60, max: 100)
-            TableColumn("Rows Changed") { transaction in Text(transaction.rowsModified.map { $0.formatted() } ?? "").monospacedDigit() }
-                .width(min: 50, ideal: 62, max: 105)
-            TableColumn("Isolation") { transaction in Text(transaction.isolationLevel ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
-                .width(min: 55, ideal: 62, max: 140)
-            TableColumn("Statement") { transaction in
+            .width(min: 48, ideal: 56, max: 100)
+            TableColumn("Rows Locked", value: \.lockedRows) { transaction in Text(transaction.rowsLocked.map { $0.formatted() } ?? "").monospacedDigit() }
+                .width(min: 44, ideal: 54, max: 100)
+            TableColumn("Rows Changed", value: \.changedRows) { transaction in Text(transaction.rowsModified.map { $0.formatted() } ?? "").monospacedDigit() }
+                .width(min: 44, ideal: 56, max: 105)
+            TableColumn("Isolation", value: \.isolationText) { transaction in Text(transaction.isolationLevel ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                .width(min: 46, ideal: 54, max: 140)
+            TableColumn("Statement", value: \.statementText) { transaction in
                 Text(MySQLServerText.oneLine(transaction.query)).font(.code(11)).lineLimit(1).help(transaction.query ?? "")
             }
-            .width(min: 90, ideal: 100)
+            .width(min: 56, ideal: 60)
         }
         .font(.db(12))
         .overlay { overlay(isEmpty: model.shownTransactions.isEmpty, title: "No Open Transactions", message: "No InnoDB transaction is open.") }
     }
+}
+
+/// What the Locks panes' columns sort by where a value may be missing: numbers by value, times by how long.
+extension MySQLLockWait {
+    var waitingConnection: UInt64 { waitingProcessID ?? 0 }
+    var waitingStatement: String { waitingQuery ?? "" }
+    var blockingConnection: UInt64 { blockingProcessID ?? 0 }
+    var blockingStatement: String { blockingQuery ?? "" }
+    var tableText: String { [database, table].compactMap { $0 }.joined(separator: ".") }
+    var indexText: String { index ?? "" }
+    var modesText: String { [waitingLockMode, blockingLockMode].compactMap { $0 }.joined(separator: " vs ") }
+    var waitedSeconds: TimeInterval { waitStarted.map { -$0.timeIntervalSinceNow } ?? 0 }
+}
+
+extension MySQLDataLock {
+    var heldFirst: Int { isGranted ? 0 : 1 }
+    var connectionNumber: UInt64 { processID ?? 0 }
+    var transactionNumber: UInt64 { UInt64(transactionID) ?? 0 }
+    var tableText: String { [database, table].compactMap { $0 }.joined(separator: ".") }
+    var indexText: String { index ?? "" }
+    var rowText: String { lockData ?? "" }
+}
+
+extension MySQLMetadataLock {
+    var heldFirst: Int { isGranted ? 0 : 1 }
+    var connectionNumber: UInt64 { processID ?? 0 }
+    var objectText: String { [database, name].compactMap { $0 }.joined(separator: ".") }
+}
+
+extension MySQLTransactionInfo {
+    var transactionNumber: UInt64 { UInt64(id) ?? 0 }
+    var connectionNumber: UInt64 { processID ?? 0 }
+    var runningSeconds: TimeInterval { started.map { -$0.timeIntervalSinceNow } ?? 0 }
+    var lockedRows: Int { rowsLocked ?? 0 }
+    var changedRows: Int { rowsModified ?? 0 }
+    var isolationText: String { isolationLevel ?? "" }
+    var statementText: String { query ?? "" }
 }

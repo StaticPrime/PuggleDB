@@ -188,7 +188,8 @@ nonisolated enum PostgresChangeSQL {
 
     /// The statements that turn `column` into `edit`: one ALTER TABLE for its type (converting each value with
     /// `USING`), nullability and default, then its comment, then its new name. Nothing when nothing changed: a name and a
-    /// comment that are what they were stay so, white space and all.
+    /// comment that are what they were stay so, white space and all. Names are compared scalar by scalar, as PostgreSQL
+    /// compares them: a new name that differs only in how an accent is written is another name, and is written.
     static func alterColumn(_ column: PGColumnInfo, to edit: ColumnEdit, on relation: PGRelationRef) -> [String] {
         let name = quote(column.name)
         let type = edit.type.trimmingCharacters(in: .whitespaces)
@@ -212,7 +213,7 @@ nonisolated enum PostgresChangeSQL {
             statements.append(commentOnColumn(column.name, of: relation, comment))
         }
         let newName = edit.name.trimmingCharacters(in: .whitespaces)
-        if edit.name != column.name, !newName.isEmpty, newName != column.name {
+        if !ScalarName.same(edit.name, column.name), !newName.isEmpty, !ScalarName.same(newName, column.name) {
             statements.append("ALTER TABLE \(relation.qualifiedName) RENAME COLUMN \(name) TO \(quote(newName))")
         }
         return statements

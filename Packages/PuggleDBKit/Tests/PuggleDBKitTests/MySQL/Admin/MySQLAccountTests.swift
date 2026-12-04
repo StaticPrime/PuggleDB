@@ -194,6 +194,22 @@ struct MySQLAccountTests {
             == ["a@b", "a@z", "b@%"])
     }
 
+    @Test("Accounts whose names differ only in how a letter is written (é, or e and a combining accent) are two accounts, as MySQL keeps them: in sets, by ID, in order and in the list read: catches the two shown as one")
+    func namesTellCharactersApart() async throws {
+        let composed = MySQLAccountName(user: "caf\u{E9}"), decomposed = MySQLAccountName(user: "cafe\u{301}")
+        #expect(composed != decomposed && Set([composed, decomposed]).count == 2 && composed.id != decomposed.id)
+        #expect((composed < decomposed) != (decomposed < composed))
+        #expect(MySQLAccountName(user: "caf\u{E9}") == composed && Set([composed, MySQLAccountName(user: "caf\u{E9}")]).count == 1)
+        #expect(MySQLAccountName(user: "app", host: "10.0.%").id == "`app`@`10.0.%`")
+        let grants = [MySQLGrant(grantee: composed, level: .database("shop"), privileges: ["SELECT"]),
+                      MySQLGrant(grantee: decomposed, level: .database("shop"), privileges: ["SELECT"])]
+        #expect(Set(grants.map(\.id)).count == 2)
+        let session = Self.session(accounts: [Self.accountRow("caf\u{E9}"), Self.accountRow("cafe\u{301}", locked: "Y")])
+        let accounts = try await MySQLAccounts.accounts(session: session)
+        #expect(accounts.count == 2 && Set(accounts.map(\.id)).count == 2, "\(accounts.map(\.name))")
+        #expect(accounts.first { $0.name == decomposed }?.isLocked == true && accounts.first { $0.name == composed }?.isLocked == false)
+    }
+
     // MARK: Writing
 
     @Test("CREATE USER writes every option set, in the order MySQL takes, then roles, default roles and PASSWORD EXPIRE: catches DEFAULT ROLE set before the role is granted")
@@ -366,6 +382,74 @@ struct MySQLAccountTests {
         #expect(MySQLAccounts.lock(MySQLAccountName(user: "a"), server: MySQLServerAdminTest.mysql80).statements == ["ALTER USER `a`@`%` ACCOUNT LOCK"])
         #expect(MySQLAccounts.unlock(MySQLAccountName(user: "a"), server: MySQLServerAdminTest.mysql80).statements == ["ALTER USER `a`@`%` ACCOUNT UNLOCK"])
         #expect(MySQLAccounts.expirePassword(MySQLAccountName(user: "a"), server: MySQLServerAdminTest.mysql80).statements == ["ALTER USER `a`@`%` PASSWORD EXPIRE"])
+    }
+
+    @Test("Renaming or dropping an account whose user name isn’t ASCII also removes what MySQL leaves of it in mysql.procs_priv (under its name’s UTF-8 read as latin1, cut at 32), and a rename grants its privileges on routines again to the new name; never when an account has that other spelling, or the accounts aren’t known: catches rows left behind, and privileges on routines lost once privileges are flushed")
+    func routinePrivilegesLeftBehind() {
+        let server = MySQLServerAdminTest.mysql84
+        let name = MySQLAccountName(user: "jürgen"), misspelled = MySQLAccountName(user: "jÃ¼rgen")
+        let account = MySQLAccount(name: name)
+        let grants = [MySQLGrant(grantee: name, level: .procedure(database: "shop", name: "p"), privileges: ["EXECUTE"]),
+                      MySQLGrant(grantee: name, level: .function(database: "shop", name: "f"), privileges: ["ALTER ROUTINE", "EXECUTE"], withGrantOption: true),
+                      MySQLGrant(grantee: name, level: .database("shop"), privileges: ["SELECT"])]
+        let accounts = [name, MySQLAccountName(user: "app")]
+        var draft = MySQLAccountDraft(account)
+        draft.name = MySQLAccountName(user: "juergen")
+        let regranted = MySQLAccounts.grantChanges(for: draft.name, from: [], to: grants.prefix(2).map { grant in
+            var grant = grant
+            grant.grantee = MySQLAccountName(user: "juergen")
+            return grant
+        }, server: server).statements
+        #expect(regranted.count == 2, "\(regranted)")
+        let renamed = MySQLAccounts.alter(account, to: draft, server: server, routineGrants: grants, accounts: accounts)
+        #expect(renamed.statements == ["RENAME USER `jürgen`@`%` TO `juergen`@`%`"] + regranted + ["DROP USER IF EXISTS `jÃ¼rgen`@`%`"], "\(renamed.statements)")
+        #expect(renamed.notes.contains { $0.contains("jÃ¼rgen@%") && $0.contains("juergen@%") }, "\(renamed.notes)")
+        #expect(!renamed.warnings.contains { $0.contains("outside ASCII") }, "\(renamed.warnings)")
+        // Renamed to another name outside ASCII, MySQL writes them wrongly again, as the warning says.
+        draft.name = MySQLAccountName(user: "jürgen2")
+        #expect(MySQLAccounts.alter(account, to: draft, server: server, routineGrants: grants, accounts: accounts).warnings.contains { $0.contains("outside ASCII") })
+        // Only the host changes: what’s left under the old host is removed just the same.
+        draft.name = MySQLAccountName(user: "jürgen", host: "10.0.%")
+        #expect(MySQLAccounts.alter(account, to: draft, server: server, routineGrants: grants, accounts: accounts).statements.last == "DROP USER IF EXISTS `jÃ¼rgen`@`%`")
+        // An account by that other spelling isn’t dropped, nor is anything when the accounts aren’t known.
+        draft.name = MySQLAccountName(user: "juergen")
+        let rename = ["RENAME USER `jürgen`@`%` TO `juergen`@`%`"] + regranted
+        #expect(MySQLAccounts.alter(account, to: draft, server: server, routineGrants: grants, accounts: accounts + [misspelled]).statements == rename)
+        #expect(MySQLAccounts.alter(account, to: draft, server: server, routineGrants: grants).statements == rename)
+        // ASCII names, and changes that keep the name, are as before.
+        let app = MySQLAccount(name: MySQLAccountName(user: "app"))
+        var appDraft = MySQLAccountDraft(app)
+        appDraft.name = MySQLAccountName(user: "billing")
+        #expect(MySQLAccounts.alter(app, to: appDraft, server: server, routineGrants: [], accounts: accounts).statements == ["RENAME USER `app`@`%` TO `billing`@`%`"])
+        var locked = MySQLAccountDraft(account)
+        locked.isLocked = true
+        #expect(MySQLAccounts.alter(account, to: locked, server: server, routineGrants: grants, accounts: accounts).statements == ["ALTER USER `jürgen`@`%` ACCOUNT LOCK"])
+
+        // Dropped: DROP USER, or DROP ROLE for a role, then the other spelling, cut at 32 characters.
+        let dropped = MySQLAccounts.drop(account, server: server, accounts: accounts)
+        #expect(dropped.statements == ["DROP USER `jürgen`@`%`", "DROP USER IF EXISTS `jÃ¼rgen`@`%`"] && dropped.notes.contains { $0.contains("jÃ¼rgen@%") }, "\(dropped)")
+        let role = MySQLAccount(name: MySQLAccountName(user: "rö"), isRole: true)
+        #expect(MySQLAccounts.drop(role, server: server, accounts: [role.name]).statements == ["DROP ROLE `rö`@`%`", "DROP ROLE IF EXISTS `rÃ¶`@`%`"])
+        let long = MySQLAccount(name: MySQLAccountName(user: "puggledb_" + String(repeating: "é", count: 20)))
+        #expect(MySQLAccounts.drop(long, server: server, accounts: [long.name]).statements.last
+            == "DROP USER IF EXISTS `puggledb_\(String(repeating: "Ã©", count: 11))Ã`@`%`")
+        #expect(MySQLAccounts.drop(account, server: server, accounts: accounts + [misspelled]).statements == ["DROP USER `jürgen`@`%`"])
+        #expect(MySQLAccounts.drop(account, server: server).statements == ["DROP USER `jürgen`@`%`"])
+        #expect(MySQLAccounts.drop(app, server: server, accounts: accounts).statements == ["DROP USER `app`@`%`"])
+    }
+
+    @Test("A DROP USER or DROP ROLE made elsewhere (the explorer’s Drop…) of an account whose user name isn’t ASCII is followed by what removes the rows MySQL leaves of it in mysql.procs_priv, with a note saying why; never for an ASCII name, nor when an account has that other spelling: catches the explorer leaving those rows behind")
+    func routinePrivilegesCleanupAfterDrop() {
+        let name = MySQLAccountName(user: "jürgen"), misspelled = MySQLAccountName(user: "jÃ¼rgen")
+        let cleanup = MySQLAccounts.routinePrivilegesCleanup(afterDropping: name, isRole: false, accounts: [name, MySQLAccountName(user: "app")])
+        #expect(cleanup?.statement == "DROP USER IF EXISTS `jÃ¼rgen`@`%`")
+        #expect(cleanup?.note.contains("jürgen@%") == true && cleanup?.note.contains("jÃ¼rgen@%") == true, "\(cleanup?.note ?? "no note")")
+        // The same statement Accounts and Roles adds to its Drop….
+        #expect(MySQLAccounts.drop(MySQLAccount(name: name), server: MySQLServerAdminTest.mysql84, accounts: [name]).statements.last == cleanup?.statement)
+        #expect(MySQLAccounts.routinePrivilegesCleanup(afterDropping: MySQLAccountName(user: "rö", host: "10.0.%"), isRole: true, accounts: [])?.statement
+            == "DROP ROLE IF EXISTS `rÃ¶`@`10.0.%`")
+        #expect(MySQLAccounts.routinePrivilegesCleanup(afterDropping: name, isRole: false, accounts: [name, misspelled])?.statement == nil)
+        #expect(MySQLAccounts.routinePrivilegesCleanup(afterDropping: MySQLAccountName(user: "app"), isRole: false, accounts: [])?.statement == nil)
     }
 
     @Test("Refusals MySQL words with nothing to go by are told: 1396 as an account that’s there already or isn’t any more, and 1819 with what the server’s policy asks of a password: catches “Operation CREATE USER failed for …” left to guess at")

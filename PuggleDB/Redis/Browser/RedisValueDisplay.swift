@@ -353,7 +353,7 @@ private struct RedisTreeRowView: View {
             if let tag = row.tag {
                 Text(tag)
                     .font(.db(10.5, .semibold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(Theme.accentText)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
                     .background(Capsule().fill(Theme.accent.opacity(0.12)))

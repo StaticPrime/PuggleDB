@@ -16,12 +16,15 @@ final class MySQLTopQueriesModel: MySQLServerTool {
 
     let connection: RelationalOpenConnection
     @ObservationIgnored weak var hostWindow: NSWindow?
-    var order: MySQLDigestOrder = .totalLatency { didSet { if order != oldValue { refresh() } } }
+    /// The ranking the server lists by; choosing one shows its order again, whatever header was clicked.
+    var order: MySQLDigestOrder = .totalLatency { didSet { if order != oldValue { sortOrder = []; refresh() } } }
     /// The database the statements ran in; nil for every database.
     var database: String? { didSet { if database != oldValue { refresh() } } }
     var includesAdministration = false { didSet { if includesAdministration != oldValue { refresh() } } }
     var limit = 50 { didSet { if limit != oldValue { refresh() } } }
     var search = ""
+    /// The columns the list is sorted by, from clicks on their headers; empty for the ranking's order.
+    var sortOrder: [KeyPathComparator<MySQLStatementDigest>] = []
     private(set) var digests: [MySQLStatementDigest] = []
     let reading = MySQLServerReading()
     var notice: (text: String, isError: Bool)?
@@ -62,7 +65,8 @@ final class MySQLTopQueriesModel: MySQLServerTool {
     }
 
     var shown: [MySQLStatementDigest] {
-        digests.filter { MySQLServerText.matches(search, $0.text, $0.database) }
+        let shown = digests.filter { MySQLServerText.matches(search, $0.text, $0.database) }
+        return sortOrder.isEmpty ? shown : shown.sorted(using: sortOrder)
     }
 
     var selected: MySQLStatementDigest? { digests.first { $0.id == selection } }
@@ -172,41 +176,41 @@ struct MySQLTopQueriesView: View {
     }
 
     private var table: some View {
-        Table(model.shown, selection: $model.selection) {
-            TableColumn("Statement") { digest in
+        Table(model.shown, selection: $model.selection, sortOrder: $model.sortOrder) {
+            TableColumn("Statement", value: \.statementText) { digest in
                 Text(digest.isOverflow ? "Statements the server couldn’t keep apart" : MySQLServerText.oneLine(digest.text))
                     .font(.code(11)).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(digest.isOverflow ? Theme.textTertiary : Theme.textPrimary).help(digest.text ?? "")
             }
-            .width(min: 110, ideal: 120)
-            TableColumn("Database") { digest in Text(digest.database ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
-                .width(min: 45, ideal: 52, max: 120)
-            TableColumn("Runs") { digest in Text(digest.count.formatted()).monospacedDigit() }
-                .width(min: 40, ideal: 42, max: 75)
-            TableColumn("Total") { digest in Text(MySQLServerText.duration(seconds: digest.totalLatency)).monospacedDigit() }
-                .width(min: 45, ideal: 48, max: 75)
-            TableColumn("Average") { digest in Text(MySQLServerText.duration(seconds: digest.averageLatency)).monospacedDigit() }
-                .width(min: 45, ideal: 50, max: 75)
-            TableColumn("Longest") { digest in Text(MySQLServerText.duration(seconds: digest.maximumLatency)).monospacedDigit() }
-                .width(min: 45, ideal: 50, max: 75)
-            TableColumn("95th") { digest in
+            .width(min: 70, ideal: 80)
+            TableColumn("Database", value: \.databaseText) { digest in Text(digest.database ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                .width(min: 34, ideal: 40, max: 120)
+            TableColumn("Runs", value: \.count) { digest in Text(digest.count.formatted()).monospacedDigit() }
+                .width(min: 32, ideal: 36, max: 75)
+            TableColumn("Total", value: \.totalLatency) { digest in Text(MySQLServerText.duration(seconds: digest.totalLatency)).monospacedDigit() }
+                .width(min: 34, ideal: 38, max: 75)
+            TableColumn("Average", value: \.averageLatency) { digest in Text(MySQLServerText.duration(seconds: digest.averageLatency)).monospacedDigit() }
+                .width(min: 34, ideal: 38, max: 75)
+            TableColumn("Longest", value: \.maximumLatency) { digest in Text(MySQLServerText.duration(seconds: digest.maximumLatency)).monospacedDigit() }
+                .width(min: 34, ideal: 40, max: 75)
+            TableColumn("95th", value: \.percentile95) { digest in
                 Text(digest.p95Latency.map { MySQLServerText.duration(seconds: $0) } ?? "").monospacedDigit().foregroundStyle(Theme.textSecondary)
             }
-            .width(min: 40, ideal: 44, max: 70)
-            TableColumn("Rows Examined") { digest in
+            .width(min: 30, ideal: 34, max: 70)
+            TableColumn("Rows Examined", value: \.averageRowsExamined) { digest in
                 Text(MySQLServerText.number(digest.averageRowsExamined)).monospacedDigit().help("On average; \(digest.rowsExamined.formatted()) in all")
             }
-            .width(min: 50, ideal: 54, max: 105)
-            TableColumn("Flags") { digest in
+            .width(min: 36, ideal: 40, max: 105)
+            TableColumn("Flags", value: \.flagCount) { digest in
                 HStack(spacing: 3) {
                     if digest.usesNoIndex { RelationalBadge(text: "No index", color: Theme.warning) }
                     if digest.temporaryDiskTables > 0 { RelationalBadge(text: "Disk temp", color: Theme.warning) }
                     if digest.errors > 0 { RelationalBadge(text: "Errors", color: Theme.danger) }
                 }
             }
-            .width(min: 50, ideal: 60, max: 180)
-            TableColumn("Last Run") { digest in Text(MySQLServerText.when(digest.lastSeen)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
-                .width(min: 55, ideal: 56, max: 130)
+            .width(min: 32, ideal: 34, max: 180)
+            TableColumn("Last Run", value: \.lastRun) { digest in Text(MySQLServerText.when(digest.lastSeen)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                .width(min: 32, ideal: 34, max: 130)
         }
         .font(.db(12))
         .contextMenu(forSelectionType: MySQLStatementDigest.ID.self) { ids in
@@ -272,4 +276,14 @@ private struct MySQLDigestDetailView: View {
     private func fact(_ label: String, _ value: String) -> some View {
         MySQLServerFactRow(label: label, value: value, labelWidth: 110)
     }
+}
+
+/// What Top Queries' columns sort by where a statement may have no value.
+extension MySQLStatementDigest {
+    var statementText: String { text ?? "" }
+    var databaseText: String { database ?? "" }
+    var percentile95: Double { p95Latency ?? 0 }
+    /// How many of the flags it shows.
+    var flagCount: Int { (usesNoIndex ? 1 : 0) + (temporaryDiskTables > 0 ? 1 : 0) + (errors > 0 ? 1 : 0) }
+    var lastRun: Date { lastSeen ?? .distantPast }
 }

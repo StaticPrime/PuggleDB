@@ -44,10 +44,11 @@ enum CollectionMaking {
     // MARK: Views
 
     /// A view's definition for `create`: what it's on, its pipeline and collation. `renamed` maps collections of the
-    /// view's own database that go somewhere else by another name, so the view stays on its own collection's copy.
-    static func viewOptions(_ options: BSONDocument, renamed: [String: String] = [:]) -> BSONDocument {
+    /// view's own database that go somewhere else by another name, so the view stays on its own collection's copy; by
+    /// the names' scalars, as MongoDB tells `é` and `e` with U+0301 apart.
+    static func viewOptions(_ options: BSONDocument, renamed: [ScalarName: String] = [:]) -> BSONDocument {
         var definition: BSONDocument = [:]
-        if case .string(let viewOn)? = options["viewOn"] { definition["viewOn"] = .string(renamed[viewOn] ?? viewOn) }
+        if case .string(let viewOn)? = options["viewOn"] { definition["viewOn"] = .string(renamed[ScalarName(viewOn)] ?? viewOn) }
         definition["pipeline"] = options["pipeline"] ?? .array([])
         if let collation = options["collation"] { definition["collation"] = collation }
         return definition
@@ -92,15 +93,17 @@ enum CollectionMaking {
     }
 }
 
-/// The collections of a session's databases, listed once and listed again after a job changes them.
+/// The collections of a session's databases, listed once and listed again after a job changes them. Databases are told
+/// apart by their names' scalars, as MongoDB tells them apart.
 struct CollectionInfoCache {
-    private var listed: [String: [CollectionInfo]] = [:]
+    private var listed: [ScalarName: [CollectionInfo]] = [:]
 
     mutating func info(_ namespace: CollectionNamespace, session: any MongoSession) async throws -> CollectionInfo? {
-        if listed[namespace.database] == nil {
-            listed[namespace.database] = try await session.collections(in: namespace.database)
+        let database = ScalarName(namespace.database)
+        if listed[database] == nil {
+            listed[database] = try await session.collections(in: namespace.database)
         }
-        return listed[namespace.database]?.first { $0.name.utf8.elementsEqual(namespace.collection.utf8) }
+        return listed[database]?.first { $0.name.utf8.elementsEqual(namespace.collection.utf8) }
     }
 
     /// The collection's entry, or nil when it isn't there or the user may not list the database (the server then
@@ -116,6 +119,6 @@ struct CollectionInfoCache {
 
     /// Forgets a database's listing, after a collection in it was made or dropped.
     mutating func forget(_ database: String) {
-        listed[database] = nil
+        listed[ScalarName(database)] = nil
     }
 }

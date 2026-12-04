@@ -311,20 +311,22 @@ public enum MySQLInnoDB {
     /// Every connection waiting for a lock and the one holding it, with both statements, the longest wait first.
     public static func lockWaits(session: any MySQLSession) async throws -> [MySQLLockWait] {
         try Admin.require(Admin.performanceSchemaRefusal("lock waits", server: session.server))
-        let rows = try await Admin.rows(lockWaitsQuery, session: session,
+        let rows = try await Admin.rows(lockWaitsQuery(server: session.server), session: session,
                                         refusal: Admin.refusal("Reading lock waits", needs: "SELECT on performance_schema and the PROCESS privilege"))
         return rows.map(lockWait(from:))
     }
 
-    /// The waits with both sides’ connections, statements and lock modes. The statements come from the threads
-    /// themselves, which are always current; `INNODB_TRX` (for when the wait began) is a copy InnoDB refreshes only when
-    /// no one has read it for a tenth of a second, so it can lag behind while something polls it.
-    static let lockWaitsQuery = """
+    /// The waits with both sides’ connections, statements and lock modes, each saying which server read it
+    /// (`MySQLServerActivity.identityColumns`). The statements come from the threads themselves, which are always
+    /// current; `INNODB_TRX` (for when the wait began) is a copy InnoDB refreshes only when no one has read it for a tenth
+    /// of a second, so it can lag behind while something polls it.
+    static func lockWaitsQuery(server: MySQLServerInfo) -> String {
+        """
         SELECT w.REQUESTING_ENGINE_TRANSACTION_ID AS waiting_trx, w.BLOCKING_ENGINE_TRANSACTION_ID AS blocking_trx,
         rt.PROCESSLIST_ID AS waiting_pid, bt.PROCESSLIST_ID AS blocking_pid, rl.OBJECT_SCHEMA AS db, rl.OBJECT_NAME AS table_name,
         rl.INDEX_NAME AS index_name, rl.LOCK_TYPE AS lock_type, rl.LOCK_MODE AS waiting_mode, bl.LOCK_MODE AS blocking_mode, rl.LOCK_DATA AS lock_data,
         COALESCE(rt.PROCESSLIST_INFO, rx.trx_query) AS waiting_query, COALESCE(bt.PROCESSLIST_INFO, bx.trx_query) AS blocking_query,
-        UNIX_TIMESTAMP(rx.trx_wait_started) AS wait_started
+        UNIX_TIMESTAMP(rx.trx_wait_started) AS wait_started, \(MySQLServerActivity.identityColumns(server: server))
         FROM performance_schema.data_lock_waits w
         JOIN performance_schema.data_locks rl ON rl.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID
         JOIN performance_schema.data_locks bl ON bl.ENGINE_LOCK_ID = w.BLOCKING_ENGINE_LOCK_ID
@@ -334,6 +336,7 @@ public enum MySQLInnoDB {
         LEFT JOIN information_schema.INNODB_TRX bx ON bx.trx_id = w.BLOCKING_ENGINE_TRANSACTION_ID
         ORDER BY rx.trx_wait_started
         """
+    }
 
     /// A wait from a row of `lockWaitsQuery`.
     static func lockWait(from row: Admin.Row) -> MySQLLockWait {
@@ -341,7 +344,7 @@ public enum MySQLInnoDB {
                       waitingLockMode: row.text("waiting_mode"), blockingProcessID: row.uint64("blocking_pid"), blockingTransactionID: row.string("blocking_trx"),
                       blockingQuery: row.text("blocking_query"), blockingLockMode: row.text("blocking_mode"), database: row.text("db"),
                       table: row.text("table_name"), index: row.text("index_name"), lockType: row.text("lock_type"), lockData: row.text("lock_data"),
-                      waitStarted: row.date("wait_started"))
+                      waitStarted: row.date("wait_started"), server: MySQLServerActivity.listingServer(of: row))
     }
 
     /// Metadata locks on tables, schemas and routines (not the server’s own internal ones), the pending first: what a
@@ -378,11 +381,12 @@ public enum MySQLInnoDB {
         return rows.map(transaction(from:))
     }
 
-    /// INNODB_TRX’s columns, for all transactions or those matching a condition.
-    static func transactionsQuery(where condition: String?) -> String {
+    /// INNODB_TRX’s columns, for all transactions or those matching a condition, each row ending with `columns` when
+    /// given.
+    static func transactionsQuery(where condition: String?, adding columns: String? = nil) -> String {
         """
         SELECT trx_id, trx_mysql_thread_id, trx_state, UNIX_TIMESTAMP(trx_started) AS started, UNIX_TIMESTAMP(trx_wait_started) AS wait_started,
-        trx_isolation_level, trx_rows_locked, trx_rows_modified, trx_tables_locked, trx_query
+        trx_isolation_level, trx_rows_locked, trx_rows_modified, trx_tables_locked, trx_query\(columns.map { ", " + $0 } ?? "")
         FROM information_schema.INNODB_TRX\(condition.map { " WHERE " + $0 } ?? "") ORDER BY trx_started
         """
     }

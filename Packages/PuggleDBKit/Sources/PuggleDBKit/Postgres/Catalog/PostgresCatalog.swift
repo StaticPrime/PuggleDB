@@ -8,7 +8,8 @@ public struct PGSchema: Hashable, Sendable, Identifiable {
     /// `pg_catalog`, `information_schema`, `pg_toast` and the like.
     public var isSystem: Bool
 
-    public var id: String { name }
+    /// The name by its scalars: of two whose names differ only in how an accent is written, each is a row of its own.
+    public var id: ScalarName { ScalarName(name) }
 
     public init(name: String, owner: String = "", comment: String? = nil, isSystem: Bool = false) {
         self.name = name
@@ -43,7 +44,8 @@ public enum PGRelationKind: String, Hashable, Sendable, Codable, CaseIterable {
     public var hasRows: Bool { self != .sequence }
 }
 
-/// A table, view, materialized view, foreign table or sequence, by name: what tabs, drags and tasks refer to.
+/// A table, view, materialized view, foreign table or sequence, by name: what tabs, drags and tasks refer to. Two are
+/// the same when their names are, scalar by scalar, as PostgreSQL compares them: `é` and `e` with U+0301 are two tables.
 public struct PGRelationRef: Hashable, Sendable, Codable, CustomStringConvertible {
     public var database: String
     public var schema: String
@@ -53,6 +55,18 @@ public struct PGRelationRef: Hashable, Sendable, Codable, CustomStringConvertibl
         self.database = database
         self.schema = schema
         self.name = name
+    }
+
+    /// Whether the two name one relation, scalar by scalar.
+    public static func == (lhs: PGRelationRef, rhs: PGRelationRef) -> Bool {
+        ScalarName.same(lhs.database, rhs.database) && ScalarName.same(lhs.schema, rhs.schema) && ScalarName.same(lhs.name, rhs.name)
+    }
+
+    /// Hashes the names' scalars, as `==` compares them.
+    public func hash(into hasher: inout Hasher) {
+        ScalarName.hash(database, into: &hasher)
+        ScalarName.hash(schema, into: &hasher)
+        ScalarName.hash(name, into: &hasher)
     }
 
     /// `schema.name`, each quoted when it needs it: `public.orders`, `"Sales"."Order Lines"`.
@@ -112,7 +126,8 @@ public struct PGColumnInfo: Hashable, Sendable, Identifiable {
     /// The table it refers to through a single-column foreign key, if any.
     public var references: PGForeignKeyTarget?
 
-    public var id: String { name }
+    /// The name by its scalars: of two whose names differ only in how an accent is written, each is a row of its own.
+    public var id: ScalarName { ScalarName(name) }
 
     public init(name: String, position: Int, type: PGType, isNullable: Bool = true, defaultExpression: String? = nil, identity: Identity = .none,
                 generatedExpression: String? = nil, collation: String? = nil, comment: String? = nil, isPrimaryKey: Bool = false,
@@ -162,7 +177,8 @@ public struct PGConstraint: Hashable, Sendable, Identifiable {
     public var isValidated: Bool
     public var comment: String?
 
-    public var id: String { name }
+    /// The name by its scalars: of two whose names differ only in how an accent is written, each is a row of its own.
+    public var id: ScalarName { ScalarName(name) }
 
     public init(name: String, kind: Kind, columns: [String], definition: String, foreignKey: PGForeignKeyTarget? = nil, onUpdate: Action? = nil,
                 onDelete: Action? = nil, isDeferrable: Bool = false, isValidated: Bool = true, comment: String? = nil) {
@@ -201,7 +217,8 @@ public struct PGIndex: Hashable, Sendable, Identifiable {
     /// The primary key, unique or exclusion constraint the index enforces: it's made and dropped with the constraint.
     public var constraint: String?
 
-    public var id: String { name }
+    /// The name by its scalars: of two whose names differ only in how an accent is written, each is a row of its own.
+    public var id: ScalarName { ScalarName(name) }
 
     public init(name: String, keys: [String], method: String = "btree", isUnique: Bool = false, isPrimary: Bool = false, predicate: String? = nil,
                 definition: String = "", size: Int64? = nil, scans: Int64? = nil, isValid: Bool = true, comment: String? = nil,
@@ -231,7 +248,8 @@ public struct PGTrigger: Hashable, Sendable, Identifiable {
     public var isEnabled: Bool
     public var comment: String?
 
-    public var id: String { name }
+    /// The name by its scalars: of two whose names differ only in how an accent is written, each is a row of its own.
+    public var id: ScalarName { ScalarName(name) }
 
     public init(name: String, definition: String, function: String, isEnabled: Bool = true, comment: String? = nil) {
         self.name = name
@@ -271,11 +289,12 @@ public struct PGTableDetails: Hashable, Sendable {
     }
 
     /// The columns that identify a row for editing: the primary key's, else a unique, not-null key's; empty when
-    /// there's none (then rows can't be edited, only added).
+    /// there's none (then rows can't be edited, only added). Columns are told apart by their names' scalars: a column
+    /// that can be NULL isn't taken for another whose name differs only in how an accent is written.
     public var rowIdentity: [String] {
         if let primary = constraints.first(where: { $0.kind == .primaryKey }) { return primary.columns }
-        let notNull = Set(columns.filter { !$0.isNullable }.map(\.name))
-        return constraints.first { $0.kind == .unique && $0.columns.allSatisfy(notNull.contains) }?.columns ?? []
+        let notNull = Set(columns.filter { !$0.isNullable }.map { ScalarName($0.name) })
+        return constraints.first { $0.kind == .unique && $0.columns.allSatisfy { notNull.contains(ScalarName($0)) } }?.columns ?? []
     }
 }
 
@@ -357,7 +376,8 @@ public struct PGExtension: Hashable, Sendable, Identifiable {
     public var schema: String
     public var comment: String?
 
-    public var id: String { name }
+    /// The name by its scalars: of two whose names differ only in how an accent is written, each is a row of its own.
+    public var id: ScalarName { ScalarName(name) }
 
     public init(name: String, version: String, schema: String, comment: String? = nil) {
         self.name = name
@@ -379,6 +399,38 @@ public enum PGObjectRef: Hashable, Sendable {
     case constraint(PGRelationRef, name: String)
     case role(String)
     case extensionNamed(database: String, name: String)
+
+    /// Whether the two name one object, scalar by scalar: two names that differ only in how an accent is written are two
+    /// to PostgreSQL.
+    public static func == (lhs: PGObjectRef, rhs: PGObjectRef) -> Bool {
+        let same = ScalarName.same
+        return switch (lhs, rhs) {
+        case (.database(let a), .database(let b)), (.role(let a), .role(let b)): same(a, b)
+        case (.schema(let a, let x), .schema(let b, let y)), (.extensionNamed(let a, let x), .extensionNamed(let b, let y)): same(a, b) && same(x, y)
+        case (.relation(let a), .relation(let b)): a == b
+        case (.function(let a, let x), .function(let b, let y)), (.type(let a, let x), .type(let b, let y)): same(a, b) && x == y
+        case (.index(let a, let x), .index(let b, let y)), (.trigger(let a, let x), .trigger(let b, let y)),
+             (.constraint(let a, let x), .constraint(let b, let y)):
+            a == b && same(x, y)
+        default: false
+        }
+    }
+
+    /// Hashes the kind and the names' scalars, as `==` compares them.
+    public func hash(into hasher: inout Hasher) {
+        switch self {
+        case .database(let name): hasher.combine(0); ScalarName.hash(name, into: &hasher)
+        case .schema(let database, let name): hasher.combine(1); ScalarName.hash(database, into: &hasher); ScalarName.hash(name, into: &hasher)
+        case .relation(let relation): hasher.combine(2); hasher.combine(relation)
+        case .function(let database, let oid): hasher.combine(3); ScalarName.hash(database, into: &hasher); hasher.combine(oid)
+        case .type(let database, let oid): hasher.combine(4); ScalarName.hash(database, into: &hasher); hasher.combine(oid)
+        case .index(let relation, let name): hasher.combine(5); hasher.combine(relation); ScalarName.hash(name, into: &hasher)
+        case .trigger(let relation, let name): hasher.combine(6); hasher.combine(relation); ScalarName.hash(name, into: &hasher)
+        case .constraint(let relation, let name): hasher.combine(7); hasher.combine(relation); ScalarName.hash(name, into: &hasher)
+        case .role(let name): hasher.combine(8); ScalarName.hash(name, into: &hasher)
+        case .extensionNamed(let database, let name): hasher.combine(9); ScalarName.hash(database, into: &hasher); ScalarName.hash(name, into: &hasher)
+        }
+    }
 }
 
 /// Reads the catalog: what's in a database, and each object's structure and definition. Every call runs on the
@@ -408,8 +460,9 @@ public enum PostgresCatalog {
         try await PGCatalogReader.columns(of: relation, session: session)
     }
 
-    /// Columns of every table and view in `schema` at once, keyed by relation name (completions).
-    public static func columnsByRelation(in schema: String, database: String, session: any PostgresSession) async throws -> [String: [PGColumnInfo]] {
+    /// Columns of every table and view in `schema` at once, keyed by relation name, scalar by scalar (completions): two
+    /// tables whose names differ only in how an accent is written each keep their own.
+    public static func columnsByRelation(in schema: String, database: String, session: any PostgresSession) async throws -> [ScalarName: [PGColumnInfo]] {
         try await PGCatalogReader.columnsByRelation(in: schema, database: database, session: session)
     }
 

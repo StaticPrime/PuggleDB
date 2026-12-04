@@ -157,6 +157,10 @@ enum MySQLAuthenticator {
         var sequence = try await packets.send(response, sequenceID: stream.nextSequenceID)
         for _ in 0..<maximumRounds {
             let packet = try await packets.next()
+            // Numbered on from what was sent, as MySQL’s own client checks; a refusal says why whatever its number.
+            guard packet.firstSequenceID == sequence || packet.isError else {
+                throw MySQLProtocolError("a reply was numbered \(packet.firstSequenceID) where \(sequence) was due")
+            }
             sequence = packet.sequenceID &+ 1
             guard let header = packet.header else { throw MySQLProtocolError("a sign-in reply is empty") }
             switch header {
@@ -305,6 +309,12 @@ enum MySQLSignInWords {
         default:
             return .connection(message: "\(place) refused the connection: \(error.message) (error \(error.code))")
         }
+    }
+
+    /// Whether the server refused the connection for want of room: too many connections open, or too many for the
+    /// account (`max_user_connections`, the server’s or the account’s own); other resource limits last the hour.
+    static func isNoRoom(_ error: MySQLServerError) -> Bool {
+        [1040, 1203].contains(error.code) || (error.code == 1226 && error.message.contains("max_user_connections"))
     }
 }
 

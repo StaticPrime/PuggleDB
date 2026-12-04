@@ -78,7 +78,7 @@ nonisolated struct RelationalPlainValues: RelationalValueSemantics {
     static func insertStatements(into table: RelationalObjectRef, columns: [RelationalColumn], rows: [RelationalRow]) -> [String] {
         func quote(_ name: String) -> String {
             let plain = name.first.map { $0 == "_" || $0.isLetter } == true && name.allSatisfy { $0 == "_" || $0.isLetter || $0.isNumber }
-            return plain ? name : "\"" + name.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            return plain ? name : "\"" + ScalarText.doubling("\"", in: name) + "\""
         }
         let target = table.schema.isEmpty ? quote(table.name) : quote(table.schema) + "." + quote(table.name)
         let names = columns.map { quote($0.name) }.joined(separator: ", ")
@@ -89,7 +89,7 @@ nonisolated struct RelationalPlainValues: RelationalValueSemantics {
                 case .number where Decimal(string: value) != nil: return value
                 case .boolean where ["t", "true", "1"].contains(value.lowercased()): return "TRUE"
                 case .boolean where ["f", "false", "0"].contains(value.lowercased()): return "FALSE"
-                default: return "'" + value.replacingOccurrences(of: "'", with: "''") + "'"
+                default: return "'" + ScalarText.doubling("'", in: value) + "'"
                 }
             }
             return "INSERT INTO \(target) (\(names)) VALUES (\(values.joined(separator: ", ")));"

@@ -103,7 +103,7 @@ extension RelationalWindowController {
 
     /// Whether New Object ▸ can make a kind of object here now.
     private func canMakeObject(_ kind: String, on connection: RelationalOpenConnection) -> Bool {
-        if Self.unusedNewObjectKinds.contains(kind) { return false }
+        if Self.unusedNewObjectKinds.contains(kind) || !offersNewObject(kind) { return false }
         if Self.ownNewObjectKinds.contains(kind) { return true }
         if kind == "schema" { return canPerform(#selector(newSchema(_:))) }
         guard let structureKind = RelationalStructureKind(connection), structureKind.makes(kind) else { return false }
@@ -336,7 +336,7 @@ extension RelationalWindowController {
     /// `disconnect` goes ahead.
     func confirmDiscardingStructureChanges(of id: ConnectionProfile.ID, then disconnect: @escaping () -> Void) {
         let edited = workspace.tabs.filter { $0.connection.id == id }.compactMap(\.structure).filter { !$0.edits.isEmpty }
-        guard !edited.isEmpty, let window else { return disconnect() }
+        guard !edited.isEmpty, let window = presentingWindow else { return disconnect() }
         askToDiscardStructureChanges(edited, when: "Disconnect", over: window, then: disconnect)
     }
 

@@ -4,7 +4,7 @@ import Testing
 
 /// The catalog against a real server (`PUGGLEDB_LIVE_PG_URI`, PostgreSQL 12 or later), over the pug shop sample in a
 /// database of its own.
-@Suite("Live: PostgreSQL catalog", .enabled(if: PGLive.isAvailable), .timeLimit(.minutes(3)))
+@Suite("Live: PostgreSQL catalog", .enabled(if: PGLive.isAvailable), .inPGTurns, .timeLimit(.minutes(3)))
 struct PGCatalogLiveTests {
     @Test("Schemas list the shop's and the system's, the system's marked")
     func schemas() async throws {
@@ -151,11 +151,11 @@ struct PGCatalogLiveTests {
     func columnsByRelation() async throws {
         try await PGLive.withSampleDatabase { session, database in
             let byRelation = try await PostgresCatalog.columnsByRelation(in: "public", database: database, session: session)
-            #expect(byRelation["customers"]?.count == 13)
-            #expect(byRelation["big_spenders"]?.map(\.name) == ["id", "name", "email", "orders", "total_spent"])
-            #expect(byRelation["events_2026_02"]?.count == 6)
-            #expect(byRelation["customers_id_seq"] == nil)
-            #expect(byRelation["orders"]?.first { $0.name == "status" }?.type.enumLabels?.first == "pending")
+            #expect(byRelation[ScalarName("customers")]?.count == 13)
+            #expect(byRelation[ScalarName("big_spenders")]?.map(\.name) == ["id", "name", "email", "orders", "total_spent"])
+            #expect(byRelation[ScalarName("events_2026_02")]?.count == 6)
+            #expect(byRelation[ScalarName("customers_id_seq")] == nil)
+            #expect(byRelation[ScalarName("orders")]?.first { $0.name == "status" }?.type.enumLabels?.first == "pending")
         }
     }
 

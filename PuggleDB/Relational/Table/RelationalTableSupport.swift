@@ -42,7 +42,18 @@ nonisolated struct RelationalTableEditingFacts: Hashable, Sendable {
     /// Why rows can only be added (SQL Server’s append-only ledger tables); nil when they can be changed.
     var insertOnlyReason: String?
     /// The columns PuggleDB can’t write, each with why (SQL Server’s Always Encrypted columns).
-    var readOnlyColumns: [String: String] = [:]
+    var readOnlyColumns = ColumnNotes()
+
+    /// Notes on columns, by name scalar by scalar: of two columns whose names differ only in how an accent is written,
+    /// which `String` takes for one, each has its own note, or none.
+    struct ColumnNotes: Hashable, Sendable {
+        private var notes: [ScalarName: String] = [:]
+
+        subscript(name: String) -> String? {
+            get { notes[ScalarName(name)] }
+            set { notes[ScalarName(name)] = newValue }
+        }
+    }
 }
 
 /// A catalog that reads a table’s details together with what its kind knows about changing its rows, in one go

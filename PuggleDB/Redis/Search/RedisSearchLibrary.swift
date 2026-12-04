@@ -96,7 +96,7 @@ struct RedisSearchLibrary: View {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
                         Text(title).font(.db(12.5, .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
-                        PostgresBadge(text: badge, color: isSample ? Theme.success : Theme.accent)
+                        PostgresBadge(text: badge, color: isSample ? Theme.success : Theme.accentText)
                     }
                     Text(subtitle).font(.db(11)).foregroundStyle(Theme.textTertiary).lineLimit(1)
                 }

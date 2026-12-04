@@ -411,7 +411,7 @@ struct SQLServerExplorerTreeTests {
 
     // MARK: Search
 
-    static let searchColumns = ["database_name", "hit", "object_id", "schema_name", "name", "type", "is_ms_shipped", "is_tools_object", "is_memory_optimized",
+    static let searchColumns = ["database_name", "database_collation", "hit", "object_id", "schema_name", "name", "type", "is_ms_shipped", "is_tools_object", "is_memory_optimized",
                                 "temporal_type", "is_external", "is_node", "is_edge", "is_filetable", "ledger_type", "is_dropped_ledger_table",
                                 "ledger_view_type", "is_dropped_ledger_view", "history_parent_schema", "history_parent_name", "is_encrypted",
                                 "uses_native_compilation", "column_name", "column_id", "match_rank"]
@@ -514,14 +514,35 @@ struct SQLServerExplorerTreeTests {
                 + CatalogFake.rows(["logins", "logins_modified"], [["30", "2026-11-28 08:00:00.000"]])),
         ])
         let stamps = try await tree().catalogStamps(of: ["shop", "crm"], session: session)
-        #expect(stamps["shop"] == SQLServerCatalogStamp(database: "shop", objects: 40, lastModified: "2026-11-29 10:00:00.000", schemas: 12, principals: 15, types: 1))
-        #expect(stamps["crm"]?.objects == 7 && session.calls.last?.sql.contains("FROM [crm].sys.objects") == true)
+        #expect(stamps[ScalarName("shop")] == SQLServerCatalogStamp(database: "shop", objects: 40, lastModified: "2026-11-29 10:00:00.000", schemas: 12,
+                                                                   principals: 15, types: 1))
+        #expect(stamps[ScalarName("crm")]?.objects == 7 && session.calls.last?.sql.contains("FROM [crm].sys.objects") == true)
         let server = try await tree().serverStamp(session: session)
         #expect(server == SQLServerServerStamp(databases: 6, databaseStates: -123, lastCreated: "2026-11-29 09:00:00.000", logins: 30,
                                                loginsModified: "2026-11-28 08:00:00.000"))
         let azure = CatalogFake.session(features: .azure, rules: [.init("FROM sys.objects", in: "sales", CatalogFake.rows(stampColumns, [["sales", "3", nil, "10", "12", nil, "0"]]))])
         let azureStamps = try await tree(.azure).catalogStamps(of: ["sales", "gone"], session: azure)
-        #expect(azureStamps.keys.sorted() == ["sales"] && azure.calls.allSatisfy { !$0.sql.contains("[sales].") })
+        #expect(azureStamps.keys.map(\.text).sorted() == ["sales"] && azure.calls.allSatisfy { !$0.sql.contains("[sales].") })
+    }
+
+    @Test("Catalog stamps keep apart two databases whose names differ only in how an accent is written, which a binary collation keeps apart, each read once through its own name: catches one database’s stamp taken for the other’s, so a change to it goes unseen")
+    func twinStamps() async throws {
+        let names = ["caf\u{E9}", "cafe\u{301}"]
+        let stampColumns = ["database_name", "objects", "last_modified", "schemas", "principals", "principals_modified", "types"]
+        let session = CatalogFake.session(rules: [
+            .init("sys.objects", in: "master", CatalogFake.rows(stampColumns, [[names[0], "40", nil, "12", "15", nil, "1"]])
+                + CatalogFake.rows(stampColumns, [[names[1], "7", nil, "11", "14", nil, "0"]])),
+        ])
+        let stamps = try await tree(Self.binaryServer).catalogStamps(of: [names[0], names[1], names[0]], session: session)
+        #expect(stamps.count == 2 && stamps[ScalarName(names[0])]?.objects == 40 && stamps[ScalarName(names[1])]?.objects == 7, "\(stamps.keys)")
+        #expect(stamps[ScalarName(names[1])].map { ScalarName.same($0.database, names[1]) } == true)
+        // Byte by byte: `contains` would take either way of writing the accent for the other.
+        let batch = Array((session.calls.last?.sql ?? "").utf8)
+        func reads(_ name: String) -> Int {
+            let part = Array("N'\(name)' AS database_name".utf8)
+            return batch.indices.filter { batch[$0...].starts(with: part) }.count
+        }
+        #expect(reads(names[0]) == 1 && reads(names[1]) == 1, "\(reads(names[0])), \(reads(names[1]))")
     }
 
     @Test("Extended properties’ owners come from nodes: a view’s column is a VIEW’s, a table type’s column its TYPE’s: catches a description written to the hidden table of a table type")
@@ -539,6 +560,54 @@ struct SQLServerExplorerTreeTests {
         #expect(SQLServerPropertyOwner(node: schema) == .schema("sales", in: "shop"))
         let folder = RelationalExplorerNode(id: "f", kind: "tables", title: "Tables", symbol: "", database: "shop")
         #expect(SQLServerPropertyOwner(node: folder) == nil)
+    }
+
+    // MARK: Names a binary collation keeps apart
+
+    /// SQL Server 2022 whose server collation is binary.
+    static let binaryServer = SQLServerServerInfo(serverName: "PUG", productVersion: "16.0.4135.4", majorVersion: 16, productLevel: "RTM",
+                                                  edition: "Developer Edition (64-bit)", engineEdition: .enterprise, collation: "Latin1_General_100_BIN2",
+                                                  login: "sa", hostPlatform: "Linux")
+
+    @Test("Under a binary collation two databases, tables and columns whose names differ only in how an accent is written get an id each, and a search finds each where the tree puts it; under the usual collations ids keep names as written: catches two nodes sharing one id, or a search revealing the other twin")
+    func binaryCollationIDs() async throws {
+        let names = ["\u{E9}", "e\u{301}"]
+        #expect(SQLServerExplorerNodes.escape(names[0], binary: true) == "%C3%A9" && SQLServerExplorerNodes.escape(names[1], binary: true) == "e%CC%81")
+        #expect(SQLServerExplorerNodes.escape("a.b/%", binary: true) == "a%2Eb%2F%25" && ScalarName.same(SQLServerExplorerNodes.escape(names[1]), names[1]))
+        // Databases’ names compare by the server’s collation; the names in each, by the database’s own.
+        let session = CatalogFake.session(rules: [
+            .init("FROM sys.databases AS d", in: "master", CatalogFake.rows(Self.databaseColumns, [
+                Self.database(5, names[0], ["collation_name": "Latin1_General_100_BIN2"]), Self.database(6, names[1], ["collation_name": "SQL_Latin1_General_CP1_CI_AS"]),
+            ]) + CatalogFake.empty(["name"]) + CatalogFake.empty(["name"])),
+            // One result set a database, as the batch through three-part names returns them.
+            .init("hits.*", in: "master", CatalogFake.rows(Self.searchColumns, [
+                Self.hit(names[0], "object", "dbo", names[0], type: "U", rank: 0, ["database_collation": "Latin1_General_100_BIN2"]),
+                Self.hit(names[0], "object", "dbo", names[1], type: "U", rank: 0, ["database_collation": "Latin1_General_100_BIN2"]),
+            ]) + CatalogFake.rows(Self.searchColumns, [
+                Self.hit(names[1], "object", "dbo", names[0], type: "U", rank: 0, ["database_collation": "SQL_Latin1_General_CP1_CI_AS"]),
+            ])),
+            .init("FROM sys.server_principals AS p", in: "master", CatalogFake.empty(["name", "type", "is_disabled", "match_rank"])),
+        ])
+        let tree = tree(Self.binaryServer)
+        let roots = try await tree.roots(session: session)
+        #expect(roots.allSatisfy { $0.values[SQLServerExplorerNodes.nameCollation] == "Latin1_General_100_BIN2" })
+        let databases = try await tree.children(of: try #require(roots.first { $0.kind == "databases" }), session: session)
+        #expect(databases.map(\.id) == ["databases/database:%C3%A9", "databases/database:e%CC%81"], "\(databases.map(\.id))")
+        #expect(databases.map { $0.values[SQLServerExplorerNodes.nameCollation] } == ["Latin1_General_100_BIN2", "SQL_Latin1_General_CP1_CI_AS"])
+        let twins = names.map { SQLServerExplorerNodes.item(.table, ["dbo", $0], under: SQLServerExplorerNodes.folder(.tables, under: databases[0]), title: $0) }
+        #expect(twins.map(\.id) == ["databases/database:%C3%A9/tables/table:dbo.%C3%A9", "databases/database:%C3%A9/tables/table:dbo.e%CC%81"])
+        let columns = SQLServerExplorerNodes.folder(.columns, under: twins[1])
+        #expect(SQLServerExplorerNodes.item(.column, [names[1]], under: columns, title: names[1]).id.hasSuffix("/columns/column:e%CC%81"))
+        let usual = SQLServerExplorerNodes.item(.table, ["dbo", names[0]], under: SQLServerExplorerNodes.folder(.tables, under: databases[1]), title: names[0])
+        #expect(ScalarName.same(usual.id, "databases/database:e%CC%81/tables/table:dbo.\u{E9}"), "\(usual.id)")
+        // Search results carry their database’s collation, so they land on the tree’s nodes.
+        let found = try await tree.search("\u{E9}", session: session, limit: 10)
+        #expect(Set(found.map(\.id)) == Set(twins.map(\.id) + [usual.id]), "\(found.map(\.id))")
+        #expect(found.count == 3 && session.calls.first { $0.sql.contains("hits.*") }?.sql.contains("'Collation')) AS database_collation") == true)
+        // Under the usual collations nothing past ASCII is escaped.
+        let plain = SQLServerExplorerNodes.item(.database, [names[1]], under: SQLServerExplorerNodes.folder(.databases, under: nil,
+                                                values: SQLServerExplorerNodes.rootValues(collation: "SQL_Latin1_General_CP1_CI_AS")), title: names[1])
+        #expect(ScalarName.same(plain.id, "databases/database:e\u{301}"))
     }
 
     @Test("Ancestors are every prefix of an id at a slash: catches a reveal that opens the wrong folder")

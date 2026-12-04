@@ -224,6 +224,7 @@ struct SQLServerCredentialSheet: View {
         var list: [String] = []
         if name.trimmingCharacters(in: .whitespaces).isEmpty { list.append("Enter the credential’s name.") }
         if identity.trimmingCharacters(in: .whitespaces).isEmpty { list.append("Enter the identity it signs in as.") }
+        list += SQLServerSecurity.credentialProblems(identity: identity.trimmingCharacters(in: .whitespaces), secret: secret.isEmpty ? nil : secret)
         return list
     }
 

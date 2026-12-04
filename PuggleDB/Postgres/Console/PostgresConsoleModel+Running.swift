@@ -266,7 +266,8 @@ extension PostgresConsoleModel {
 
     /// Explain (⇧⌘E) or Explain Analyze: the plan of the statement at the caret (or the selection's first), in the
     /// Plan pane. ANALYZE runs the statement: one that changes data runs in a transaction (inside the console's own, a
-    /// savepoint) that's rolled back, and the plan says so.
+    /// savepoint) that's rolled back, and the plan says so. Inside the console's transaction every explain runs behind a
+    /// savepoint, so one that fails leaves the transaction going, and in a transaction that failed explaining is refused.
     func explain(analyze: Bool) {
         guard !isBusy, !isClosed else { return }
         guard let statement = statementsToRun()?.statements.first else {
@@ -282,8 +283,8 @@ extension PostgresConsoleModel {
             pane = .plan
             return
         }
-        if changes, transactionStatus == .failed {
-            plan = PostgresPlanState(statement: PostgresConsoleText.firstLine(of: text), analyze: true,
+        if transactionStatus == .failed {
+            plan = PostgresPlanState(statement: PostgresConsoleText.firstLine(of: text), analyze: analyze,
                                      error: "The console’s transaction failed, so nothing more runs in it. Roll it back, then explain again.")
             pane = .plan
             return
@@ -311,19 +312,21 @@ extension PostgresConsoleModel {
         let entryID = beginEntry(sql, line: statement.line)
         let clock = ContinuousClock()
         let start = clock.now
-        // ANALYZE of a change runs between BEGIN and ROLLBACK, or inside the console's transaction between a savepoint
-        // and a rollback to it, so the transaction goes on as it was.
+        // ANALYZE of a change runs between BEGIN and ROLLBACK. Inside the console's transaction every explain runs between
+        // a savepoint and a rollback to it, so the transaction goes on as it was, even when the explain fails (which
+        // would fail the whole transaction).
         let savepoint = transactionStatus == .inTransaction
+        let guarded = rollsBack || savepoint
         let undo = savepoint ? "ROLLBACK TO SAVEPOINT puggledb_explain; RELEASE SAVEPOINT puggledb_explain" : "ROLLBACK"
         do {
-            if rollsBack { _ = try await serverConnection.execute(savepoint ? "SAVEPOINT puggledb_explain" : "BEGIN", parameters: []) }
+            if guarded { _ = try await serverConnection.execute(savepoint ? "SAVEPOINT puggledb_explain" : "BEGIN", parameters: []) }
             let outcome: Result<PGResult, any Error>
             do {
                 outcome = .success(try await serverConnection.query(sql, parameters: prepared.parameters))
             } catch {
                 outcome = .failure(error)
             }
-            if rollsBack {
+            if guarded {
                 // Not to be stopped by Stop: the change must be undone.
                 _ = try await Task { try await serverConnection.execute(undo, parameters: []) }.value
             }

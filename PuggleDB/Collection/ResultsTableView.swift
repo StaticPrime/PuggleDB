@@ -302,7 +302,7 @@ final class ResultsTableController: NSObject, NSTableViewDataSource, NSTableView
         cell.textField?.delegate = self
         cell.textField?.isEditable = false
         if isNumber {
-            cell.show(text: rows[row].label, color: .tertiaryLabelColor, monospaced: true)
+            cell.show(text: rows[row].label, color: Theme.textTertiaryNS, monospaced: true)
             return cell
         }
         guard let value = rows[row].cellValue(key) else {

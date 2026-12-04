@@ -14,6 +14,12 @@ nonisolated extension SampleSQLServerData {
     static var plans: SampleSQLServerCanned {
         var canned = SampleSQLServerCanned()
         canned.runs = ["IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION": [.transactionStatus(.idle)]]
+        // An actual plan in a console's open transaction: the check of the transaction, then the savepoint around the batch.
+        canned.runs[SQLServerShowplan.transactionCheck] = SampleSQLServerData.result(
+            [RelationalColumn(name: "xact_state", type: RelationalColumnType(name: "smallint", category: .integer)),
+             RelationalColumn(name: "xact_abort", type: RelationalColumnType(name: "int", category: .integer))], [["1", "0"]])
+        let savepoint = SQLServerDialect(server: nil).explainScript(for: "", analyze: true, inTransaction: true)
+        for step in [savepoint.first, savepoint.last].compactMap({ $0 }) { canned.runs[step] = [] }
         canned.respond = SampleSQLServerPlans.respond
         return canned
     }
@@ -474,6 +480,7 @@ nonisolated extension SampleSQLServerDialect: RelationalPlanSupport {
     func explain(_ batch: String, analyze: Bool, on connection: any RelationalConnection) async throws -> RelationalPlanExplanation {
         try await base.explain(batch, analyze: analyze, on: connection)
     }
+    var explainsInsideTransactions: Bool { base.explainsInsideTransactions }
     func offersActualPlan(after error: any Error) -> Bool { base.offersActualPlan(after: error) }
     var rolledBackNote: String { base.rolledBackNote }
     func operatorDescription(of node: RelationalPlanNode) -> String? { base.operatorDescription(of: node) }

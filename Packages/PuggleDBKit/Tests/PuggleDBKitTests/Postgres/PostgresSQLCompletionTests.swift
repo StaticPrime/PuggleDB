@@ -175,4 +175,24 @@ struct PostgresSQLCompletionTests {
         #expect(middle.range == NSRange(location: 7, length: 2))
         #expect(middle.texts.first == "status")
     }
+
+    @Test("Tables, schemas, aliases and WITH queries whose names differ only in how an accent is written are each their own, as PostgreSQL keeps them: catches one of two tables left out of the list, or the other’s columns offered for it")
+    func equivalentNames() {
+        let composed = "caf\u{E9}", decomposed = "cafe\u{301}"
+        let schema = "\u{E9}t\u{E9}", otherSchema = "e\u{301}te\u{301}"
+        let catalog = PostgresSQL.CompletionCatalog(
+            schemas: ["public", schema, otherSchema], searchPath: ["public"],
+            relations: [PGRelation(ref: Self.ref("public", composed), kind: .table), PGRelation(ref: Self.ref("public", decomposed), kind: .table),
+                        PGRelation(ref: Self.ref(schema, "menus"), kind: .table), PGRelation(ref: Self.ref(otherSchema, "drinks"), kind: .table)],
+            columns: [Self.ref("public", composed): [Self.column("tables", 1)], Self.ref("public", decomposed): [Self.column("chairs", 1)]])
+        func quoted(_ name: String) -> String { "\"" + name + "\"" }
+        let listed = Self.complete("SELECT * FROM |", catalog: catalog).texts
+        #expect([composed, decomposed].allSatisfy { name in listed.filter { ScalarName.same($0, quoted(name)) }.count == 1 }, "\(listed)")
+        #expect(Self.complete("SELECT | FROM \(quoted(composed))", catalog: catalog).texts.first == "tables")
+        #expect(Self.complete("SELECT | FROM \(quoted(decomposed))", catalog: catalog).texts.first == "chairs")
+        #expect(Self.complete("SELECT \(quoted(decomposed)).| FROM \(quoted(composed)), \(quoted(decomposed))", catalog: catalog).texts == ["chairs"])
+        #expect(Self.complete("SELECT * FROM \(quoted(otherSchema)).|", catalog: catalog).texts == ["drinks"])
+        let with = "WITH \(quoted(composed)) AS (SELECT 1 AS one), \(quoted(decomposed)) AS (SELECT 2 AS two) SELECT | FROM \(quoted(composed))"
+        #expect(Self.complete(with, catalog: catalog).texts.first == "one")
+    }
 }

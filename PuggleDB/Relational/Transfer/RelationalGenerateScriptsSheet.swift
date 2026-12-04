@@ -185,7 +185,14 @@ final class RelationalGenerateScriptsState {
     let app: AppModel
     let closer: SheetCloser
     let choices: RelationalTransferChoices
-    var database: String
+    /// The database scripted, by its name's scalars: choosing `é` after `e` with U+0301 (two databases to MySQL) is a
+    /// change the wizard sees, and lists that database's objects, though a `String`'s `==` takes the two for one.
+    var chosenDatabase: ScalarName
+    /// The database scripted, as written.
+    var database: String {
+        get { chosenDatabase.text }
+        set { chosenDatabase = ScalarName(newValue) }
+    }
     var step: Step = .objects
     var scope: Scope
     private(set) var items: [Item] = []
@@ -214,7 +221,7 @@ final class RelationalGenerateScriptsState {
         self.app = app
         self.closer = closer
         choices = RelationalTransferChoices.choices(for: connection.kind)
-        self.database = database
+        chosenDatabase = ScalarName(database)
         self.chosen = Set(chosen)
         scope = chosen.isEmpty ? .database : .chosen
     }
@@ -736,7 +743,7 @@ private struct RelationalGenerateScriptsView: View {
                     Text("\(step.rawValue + 1)")
                         .font(.db(10.5, .semibold))
                         .frame(width: 17, height: 17)
-                        .background(Circle().fill(state.step == step ? Theme.accent : Theme.divider))
+                        .background(Circle().fill(state.step == step ? Theme.accentFill : Theme.divider))
                         .foregroundStyle(state.step == step ? Theme.onAccent : Theme.textSecondary)
                     Text(step.title).font(.db(11.5, state.step == step ? .semibold : .regular))
                         .foregroundStyle(state.step == step ? Theme.textPrimary : Theme.textSecondary)
@@ -759,7 +766,7 @@ private struct RelationalGenerateScriptsView: View {
             HStack(spacing: 8) {
                 Text("Database").foregroundStyle(Theme.textSecondary)
                 RelationalTransferDatabasePicker(database: $state.database, names: state.databaseNames)
-                    .onChange(of: state.database) { _, _ in state.databaseChanged() }
+                    .onChange(of: state.chosenDatabase) { _, _ in state.databaseChanged() }
                 if state.isLoading { ProgressView().controlSize(.small) }
             }
             .font(.db(12))

@@ -46,6 +46,11 @@ extension SQLServerDialect: RelationalTransferDialect {
                 (SELECT CONVERT(nvarchar(30), create_date, 126) FROM sys.objects WHERE object_id = OBJECT_ID(\(name)))
             """
     }
+
+    /// 1222, a lock waited for longer than the session’s `SET LOCK_TIMEOUT` (1205 is a deadlock’s victim, not a wait).
+    func transferIsLockWait(_ error: any Error) -> Bool {
+        RelationalTransferErrors.serverMessage(error)?.number == 1222
+    }
 }
 
 /// The few bits of T-SQL the transfers write themselves.
@@ -60,8 +65,8 @@ enum SQLServerTransferSQL {
         object.schema.isEmpty ? quote(object.name) : quote(object.schema) + "." + quote(object.name)
     }
 
-    /// `N'text'`, with `'` doubled.
+    /// `N'text'`, with `'` doubled, joined on where T-SQL would lose characters (`TSQLText.stringLiteral`).
     static func literal(_ text: String) -> String {
-        "N'" + ScalarText.doubling("'", in: text) + "'"
+        TSQLText.stringLiteral(text)
     }
 }

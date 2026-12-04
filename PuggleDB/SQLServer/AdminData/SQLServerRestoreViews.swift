@@ -87,8 +87,9 @@ struct SQLServerRestoreGeneralPage: View {
                     .labelsHidden()
                     if model.source == .history {
                         FieldRow("Database", width: 70) {
-                            Picker("Database", selection: $model.historyDatabase) {
-                                ForEach(model.databaseNames, id: \.self) { name in Text(name).tag(name) }
+                            // By the names' scalars: of two that differ only in how an accent is written, each is a choice.
+                            Picker("Database", selection: $model.historyDatabaseName) {
+                                ForEach(model.databaseNames, id: \.scalarName) { name in Text(name).tag(name.scalarName) }
                             }
                             .labelsHidden()
                             .fixedSize()

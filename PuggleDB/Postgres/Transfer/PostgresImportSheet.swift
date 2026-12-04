@@ -57,7 +57,13 @@ final class PostgresImportState {
         let name: String
         let guessedType: String
         /// Into an existing table: the table's column it goes in; nil skips it.
-        var mapping: String?
+        var mapping: String? {
+            get { mappedColumn?.text }
+            set { mappedColumn = newValue.map(ScalarName.init) }
+        }
+        /// `mapping` by the column's name's scalars, for its picker: of two columns whose names differ only in how an
+        /// accent is written (PostgreSQL keeps both), each is a choice, and choosing the other is a change.
+        var mappedColumn: ScalarName?
         /// Into a new table: whether it's one of its columns, with what name and type.
         var isIncluded = true
         var newName: String
@@ -101,7 +107,14 @@ final class PostgresImportState {
     var delimiter = ""
     var hasHeader = true
     var nullText = ""
-    var database: String
+    /// The database the rows go into.
+    var database: String {
+        get { chosenDatabase.text }
+        set { chosenDatabase = ScalarName(newValue) }
+    }
+    /// `database` by its name's scalars: of two names that differ only in how an accent is written (PostgreSQL keeps
+    /// both), choosing the other from the field's menu is a change, which lists its tables.
+    var chosenDatabase: ScalarName
     var schema: String
     var table: String
     var method: PGImportMethod = .copy
@@ -130,7 +143,7 @@ final class PostgresImportState {
         self.session = session
         self.app = app
         self.closer = closer
-        self.database = database ?? session.profile.initialDatabase
+        chosenDatabase = ScalarName(database ?? session.profile.initialDatabase)
         self.schema = schema ?? "public"
         self.table = table ?? ""
         givenTable = table
@@ -141,7 +154,7 @@ final class PostgresImportState {
     }
 
     /// Whether the import makes its table: the schema has none of that name.
-    var isNewTable: Bool { !tableNames.contains(table.trimmingCharacters(in: .whitespaces)) }
+    var isNewTable: Bool { !tableNames.containsByScalars(table.trimmingCharacters(in: .whitespaces)) }
 
     var format: PGImportFormat {
         switch kind {
@@ -171,11 +184,11 @@ final class PostgresImportState {
             if included.contains(where: { $0.newName.trimmingCharacters(in: .whitespaces).isEmpty }) { return "Every column of the new table needs a name." }
             if included.contains(where: { $0.type.trimmingCharacters(in: .whitespaces).isEmpty }) { return "Every column of the new table needs a type." }
             let names = included.map { $0.newName.trimmingCharacters(in: .whitespaces) }
-            if Set(names).count != names.count { return "Two columns of the new table have the same name." }
+            if names.uniqueByScalars().count != names.count { return "Two columns of the new table have the same name." }
         } else {
             let mapped = columns.compactMap(\.mapping)
             if mapped.isEmpty { return "Choose the table’s column for at least one of the file’s columns." }
-            if Set(mapped).count != mapped.count { return "Two of the file’s columns go into the same column of the table." }
+            if mapped.uniqueByScalars().count != mapped.count { return "Two of the file’s columns go into the same column of the table." }
         }
         return nil
     }
@@ -282,11 +295,11 @@ final class PostgresImportState {
             do {
                 let preview = try await offMain { try PGImportJob.preview(of: file, format: format, rows: 20) }
                 guard !Task.isCancelled else { return }
-                let old = Dictionary(columns.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+                let old = Dictionary(columns.map { (ScalarName($0.name), $0) }, uniquingKeysWith: { first, _ in first })
                 columns = preview.columns.enumerated().map { index, column in
-                    var made = FileColumn(index: index, name: column.name, guessedType: column.guessedType, mapping: nil,
+                    var made = FileColumn(index: index, name: column.name, guessedType: column.guessedType, mappedColumn: nil,
                                           newName: column.name, type: column.guessedType)
-                    if let kept = old[column.name] {
+                    if let kept = old[ScalarName(column.name)] {
                         made.isIncluded = kept.isIncluded
                         made.newName = kept.newName
                         made.type = kept.type == kept.guessedType ? column.guessedType : kept.type
@@ -429,7 +442,7 @@ final class PostgresImportState {
                       name: fields.table.trimmingCharacters(in: .whitespaces))
     }
 
-    private func isNewTable(_ fields: FileFields) -> Bool { !tableNames.contains(fields.table.trimmingCharacters(in: .whitespaces)) }
+    private func isNewTable(_ fields: FileFields) -> Bool { !tableNames.containsByScalars(fields.table.trimmingCharacters(in: .whitespaces)) }
 
     /// The first file before `id` going into the same new table: it makes the table, and `id`'s file adds to it.
     func newTableMaker(before id: UUID?) -> FileFields? {
@@ -456,11 +469,11 @@ final class PostgresImportState {
             if included.contains(where: { $0.newName.trimmingCharacters(in: .whitespaces).isEmpty }) { return "Every column of the new table needs a name." }
             if included.contains(where: { $0.type.trimmingCharacters(in: .whitespaces).isEmpty }) { return "Every column of the new table needs a type." }
             let names = included.map { $0.newName.trimmingCharacters(in: .whitespaces) }
-            if Set(names).count != names.count { return "Two columns of the new table have the same name." }
+            if names.uniqueByScalars().count != names.count { return "Two columns of the new table have the same name." }
         } else {
             let mapped = fields.columns.compactMap(\.mapping)
             if mapped.isEmpty { return "Choose the table’s column for at least one of the file’s columns." }
-            if Set(mapped).count != mapped.count { return "Two of the file’s columns go into the same column of the table." }
+            if mapped.uniqueByScalars().count != mapped.count { return "Two of the file’s columns go into the same column of the table." }
         }
         return nil
     }
@@ -588,13 +601,13 @@ final class PostgresImportState {
         }
     }
 
-    /// Matches the file's columns to the table's: by name (exactly, or in any case when only one matches), else by
-    /// position when no name matches at all.
+    /// Matches the file's columns to the table's: by name (exactly, scalar by scalar, or in any case when only one
+    /// matches), else by position when no name matches at all.
     func matchColumns() {
         let writable = writableColumns.map(\.name)
         guard !writable.isEmpty else { return }
         var matched = columns.map { column -> String? in
-            if writable.contains(column.name) { return column.name }
+            if writable.containsByScalars(column.name) { return column.name }
             let loose = writable.filter { $0.caseInsensitiveCompare(column.name) == .orderedSame }
             return loose.count == 1 ? loose[0] : nil
         }
@@ -797,7 +810,7 @@ private struct PostgresImportView: View {
             FieldRow("Database", width: 70) {
                 ComboField(text: $state.database, choices: state.databaseNames, placeholder: "Database")
                     .onSubmit { state.loadTargets() }
-                    .onChange(of: state.database) { _, _ in state.loadTargets(after: .milliseconds(300)) }
+                    .onChange(of: state.chosenDatabase) { _, _ in state.loadTargets(after: .milliseconds(300)) }
             }
             FieldRow("Schema", width: 70) {
                 ComboField(text: $state.schema, choices: state.schemaNames, placeholder: "Schema")
@@ -910,10 +923,11 @@ private struct PostgresImportView: View {
             }
             .width(18)
             TableColumn("Into the Column") { $column in
-                Picker("Column", selection: $column.mapping) {
-                    Text("Skip it").tag(String?.none)
-                    ForEach(state.writableColumns) { info in
-                        Text("\(info.name) (\(info.type.name))").tag(Optional(info.name))
+                // By the columns' names' scalars: of two that differ only in how an accent is written, each is a choice.
+                Picker("Column", selection: $column.mappedColumn) {
+                    Text("Skip it").tag(ScalarName?.none)
+                    ForEach(state.writableColumns, id: \.name.scalarName) { info in
+                        Text("\(info.name) (\(info.type.name))").tag(Optional(info.name.scalarName))
                     }
                 }
                 .labelsHidden()

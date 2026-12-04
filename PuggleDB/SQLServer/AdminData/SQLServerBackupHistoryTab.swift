@@ -29,6 +29,9 @@ final class SQLServerBackupHistoryTabModel: RelationalDatabaseTabModel {
     var selectedBackup: String?
     var selectedRestore: Int?
     var search = ""
+    /// The columns the lists are sorted by, the first first; none keeps the server's order.
+    var backupOrder: [KeyPathComparator<SQLServerBackupSet>] = []
+    var restoreOrder: [KeyPathComparator<SQLServerRestoreHistoryEntry>] = []
     private(set) var isLoading = false
     private(set) var hasLoaded = false
     var notice: (text: String, isError: Bool)?
@@ -76,7 +79,7 @@ final class SQLServerBackupHistoryTabModel: RelationalDatabaseTabModel {
                 let backups = try await SQLServerBackupHistory.backups(of: database, clock: clock, session: session)
                 let restores = azure ? [] : ((try? await SQLServerBackupHistory.restores(of: database, clock: clock, session: session)) ?? [])
                 let last = try? await SQLServerBackupHistory.lastBackups(clock: clock, session: session)
-                    .first { $0.database.caseInsensitiveCompare(database) == .orderedSame }
+                    .first { connection.isSameDatabase($0.database, database) }
                 guard count == loadCount else { return }
                 self.clock = clock
                 connection.adminData.clock = clock
@@ -96,7 +99,7 @@ final class SQLServerBackupHistoryTabModel: RelationalDatabaseTabModel {
     static func refreshOpen(on connection: RelationalOpenConnection, database: String) {
         guard let workspace = connection.workspace else { return }
         for tab in workspace.tabs where tab.connection === connection {
-            guard let model = tab.model as? SQLServerBackupHistoryTabModel, model.database.caseInsensitiveCompare(database) == .orderedSame else { continue }
+            guard let model = tab.model as? SQLServerBackupHistoryTabModel, connection.isSameDatabase(model.database, database) else { continue }
             model.load()
         }
     }
@@ -105,20 +108,22 @@ final class SQLServerBackupHistoryTabModel: RelationalDatabaseTabModel {
 
     var shownBackups: [SQLServerBackupSet] {
         let text = search.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else { return backups }
+        guard !text.isEmpty else { return backups.sorted(using: backupOrder) }
         return backups.filter { set in
             set.type.displayName.localizedCaseInsensitiveContains(text) || (set.name ?? "").localizedCaseInsensitiveContains(text)
                 || set.devices.contains { $0.path.localizedCaseInsensitiveContains(text) } || (set.userName ?? "").localizedCaseInsensitiveContains(text)
         }
+        .sorted(using: backupOrder)
     }
 
     var shownRestores: [SQLServerRestoreHistoryEntry] {
         let text = search.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else { return restores }
+        guard !text.isEmpty else { return restores.sorted(using: restoreOrder) }
         return restores.filter { entry in
             (entry.sourceDatabase ?? "").localizedCaseInsensitiveContains(text) || entry.devices.contains { $0.localizedCaseInsensitiveContains(text) }
                 || (entry.userName ?? "").localizedCaseInsensitiveContains(text)
         }
+        .sorted(using: restoreOrder)
     }
 
     var selected: SQLServerBackupSet? { backups.first { $0.id == selectedBackup } }
@@ -247,8 +252,8 @@ struct SQLServerBackupHistoryView: View {
     }
 
     private var backupTable: some View {
-        Table(model.shownBackups, selection: $model.selectedBackup) {
-            TableColumn("Type") { set in
+        Table(model.shownBackups, selection: $model.selectedBackup, sortOrder: $model.backupOrder) {
+            TableColumn("Type", value: \.typeText) { set in
                 HStack(spacing: 5) {
                     Image(systemName: Self.symbol(set.type)).foregroundStyle(Theme.accent).frame(width: 14)
                     Text(set.type.displayName)
@@ -259,26 +264,26 @@ struct SQLServerBackupHistoryView: View {
                 }
             }
             .width(min: 110, ideal: 180)
-            TableColumn("Finished") { set in Text(SQLServerDataTime.full(set.finished, in: model.zone)) }
+            TableColumn("Finished", value: \.finishedOrNever) { set in Text(SQLServerDataTime.full(set.finished, in: model.zone)) }
                 .width(min: 110, ideal: 150)
-            TableColumn("Took") { set in
+            TableColumn("Took", value: \.tookOrNone) { set in
                 Text(set.started.flatMap { start in set.finished.map { SQLServerDataTime.duration(Int($0.timeIntervalSince(start).rounded())) } } ?? "")
                     .monospacedDigit().foregroundStyle(Theme.textSecondary)
             }
             .width(min: 40, ideal: 60)
-            TableColumn("Size") { set in
+            TableColumn("Size", value: \.writtenSizeOrNone) { set in
                 Text(SQLServerDataText.size(set.compressedSize ?? set.size)).monospacedDigit()
                     .help(set.compressedSize.map { "\(SQLServerDataText.size($0)) written, \(SQLServerDataText.size(set.size)) backed up" } ?? "")
             }
             .width(min: 50, ideal: 70)
-            TableColumn("File") { set in
+            TableColumn("File", value: \.fileText) { set in
                 Text(set.devices.map { SQLServerServerPath.lastComponent($0.path) }.joined(separator: ", "))
                     .font(.code(11)).lineLimit(1).truncationMode(.middle).help(set.devices.map(\.path).joined(separator: "\n"))
             }
             .width(min: 120, ideal: 220)
-            TableColumn("Name") { set in Text(set.name ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Name", value: \.nameText) { set in Text(set.name ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 80, ideal: 150)
-            TableColumn("User") { set in Text(set.userName ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("User", value: \.userText) { set in Text(set.userName ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 50, ideal: 80)
         }
         .font(.db(12))
@@ -305,31 +310,31 @@ struct SQLServerBackupHistoryView: View {
     }
 
     private var restoreTable: some View {
-        Table(model.shownRestores, selection: $model.selectedRestore) {
-            TableColumn("Restored") { entry in Text(SQLServerDataTime.full(entry.date, in: model.zone)) }
+        Table(model.shownRestores, selection: $model.selectedRestore, sortOrder: $model.restoreOrder) {
+            TableColumn("Restored", value: \.dateOrNever) { entry in Text(SQLServerDataTime.full(entry.date, in: model.zone)) }
                 .width(min: 110, ideal: 150)
-            TableColumn("What") { entry in
+            TableColumn("What", value: \.whatText) { entry in
                 Text(entry.backupType?.displayName ?? Self.restoreKind(entry.kind))
             }
             .width(min: 60, ideal: 90)
-            TableColumn("From") { entry in
+            TableColumn("From", value: \.fromText) { entry in
                 Text([entry.sourceDatabase, entry.sourceServer.map { "on " + $0 }].compactMap { $0 }.joined(separator: " ")).foregroundStyle(Theme.textSecondary)
             }
             .width(min: 90, ideal: 160)
-            TableColumn("Backup Finished") { entry in Text(SQLServerDataTime.full(entry.backupFinished, in: model.zone)).foregroundStyle(Theme.textSecondary) }
+            TableColumn("Backup Finished", value: \.backupFinishedOrNever) { entry in Text(SQLServerDataTime.full(entry.backupFinished, in: model.zone)).foregroundStyle(Theme.textSecondary) }
                 .width(min: 100, ideal: 150)
-            TableColumn("How") { entry in
+            TableColumn("How", value: \.howText) { entry in
                 Text([entry.replaced ? "Replaced" : nil, entry.recovered ? "Recovered" : "Left restoring",
                       entry.stopAt.map { "stopped at " + SQLServerDataTime.short($0, in: model.zone) }].compactMap { $0 }.joined(separator: ", "))
                     .foregroundStyle(Theme.textSecondary).lineLimit(1)
             }
             .width(min: 100, ideal: 180)
-            TableColumn("File") { entry in
+            TableColumn("File", value: \.fileText) { entry in
                 Text(entry.devices.map(SQLServerServerPath.lastComponent).joined(separator: ", ")).font(.code(11)).lineLimit(1).truncationMode(.middle)
                     .help(entry.devices.joined(separator: "\n"))
             }
             .width(min: 100, ideal: 200)
-            TableColumn("User") { entry in Text(entry.userName ?? "").foregroundStyle(Theme.textSecondary) }
+            TableColumn("User", value: \.userText) { entry in Text(entry.userName ?? "").foregroundStyle(Theme.textSecondary) }
                 .width(min: 50, ideal: 80)
         }
         .font(.db(12))
@@ -406,4 +411,29 @@ private struct SQLServerBackupDetail: View {
             EmptyStateView(symbol: "shippingbox", title: "Select a Backup", message: "Its files, its place in the log and how it was written show here.")
         }
     }
+}
+
+// MARK: What the columns sort by
+
+/// What the lists' columns show, which a click on their header sorts by, blanks first; How sorts by its words.
+fileprivate extension SQLServerBackupSet {
+    var typeText: String { type.displayName }
+    var finishedOrNever: Date { finished ?? .distantPast }
+    var tookOrNone: Int { started.flatMap { start in finished.map { Int($0.timeIntervalSince(start).rounded()) } } ?? -1 }
+    var writtenSizeOrNone: Int64 { compressedSize ?? size ?? -1 }
+    var fileText: String { devices.map { SQLServerServerPath.lastComponent($0.path) }.joined(separator: ", ") }
+    var nameText: String { name ?? "" }
+    var userText: String { userName ?? "" }
+}
+
+fileprivate extension SQLServerRestoreHistoryEntry {
+    var dateOrNever: Date { date ?? .distantPast }
+    var whatText: String { backupType?.displayName ?? SQLServerBackupHistoryView.restoreKind(kind) }
+    var fromText: String { [sourceDatabase, sourceServer.map { "on " + $0 }].compactMap { $0 }.joined(separator: " ") }
+    var backupFinishedOrNever: Date { backupFinished ?? .distantPast }
+    var howText: String {
+        [replaced ? "Replaced" : nil, recovered ? "Recovered" : "Left restoring", stopAt == nil ? nil : "stopped at"].compactMap { $0 }.joined(separator: ", ")
+    }
+    var fileText: String { devices.map(SQLServerServerPath.lastComponent).joined(separator: ", ") }
+    var userText: String { userName ?? "" }
 }

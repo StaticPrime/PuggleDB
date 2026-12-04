@@ -2,9 +2,9 @@ import Foundation
 
 /// The SQL a table tab sends: its page, its count, its whole SELECT, and what's wrong with the filter bar's text.
 enum PGTableQuerySQL {
-    static func page(_ query: PGTableQuery, offset: Int, limit: Int, identity: [String]) -> String {
-        "SELECT " + selectList(query, identity: identity) + " FROM " + query.relation.qualifiedName + clauses(query, order: true)
-            + " LIMIT \(max(limit, 0)) OFFSET \(max(offset, 0))"
+    static func page(_ query: PGTableQuery, offset: Int, limit: Int, identity: [String], tieBreakers: [String]) -> String {
+        "SELECT " + selectList(query, identity: identity) + " FROM " + query.relation.qualifiedName
+            + clauses(query, order: true, tieBreakers: tieBreakers) + " LIMIT \(max(limit, 0)) OFFSET \(max(offset, 0))"
     }
 
     static func count(_ query: PGTableQuery) -> String {
@@ -15,12 +15,14 @@ enum PGTableQuerySQL {
         "SELECT " + selectList(query, identity: []) + " FROM " + query.relation.qualifiedName + clauses(query, order: true)
     }
 
-    /// `*`, or the columns asked for and the identity columns they leave out.
+    /// `*`, or the columns asked for and the identity columns they leave out, told apart scalar by scalar, as PostgreSQL
+    /// tells names apart: a key column whose name differs only in how an accent is written from one asked for is still
+    /// read, so its rows can be found.
     private static func selectList(_ query: PGTableQuery, identity: [String]) -> String {
         let columns = query.columns.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         guard !columns.isEmpty else { return "*" }
-        let named = Set(columns.map(columnName))
-        let missing = identity.filter { !named.contains($0) }.map(PostgresSQL.quoteIdentifier)
+        let named = Set(columns.map { ScalarName(columnName($0)) })
+        let missing = identity.filter { !named.contains(ScalarName($0)) }.map(PostgresSQL.quoteIdentifier)
         return (columns + missing).joined(separator: ", ")
     }
 
@@ -32,23 +34,44 @@ enum PGTableQuerySQL {
         return written
     }
 
-    /// ` WHERE …` and ` ORDER BY …` as far as there's text for them. A clause that ends in a `--` comment ends its
-    /// line, so the comment can't swallow what follows.
-    private static func clauses(_ query: PGTableQuery, order: Bool) -> String {
+    /// ` WHERE …` and ` ORDER BY …` as far as there's text for them. A sort is followed by the `tieBreakers` columns it
+    /// doesn't name, so rows that tie on it come in one order whatever the LIMIT and OFFSET, and pages neither repeat
+    /// nor skip them; without a sort there's no ORDER BY, and the server's order stands. A clause that ends in a `--`
+    /// comment ends its line, so the comment can't swallow what follows.
+    private static func clauses(_ query: PGTableQuery, order: Bool, tieBreakers identity: [String] = []) -> String {
         var sql = ""
         var endsInComment = false
         func append(_ keyword: String, _ text: String) {
-            sql += (endsInComment ? "\n" : " ") + keyword + " " + text
+            // Text of nothing but comments is no clause, since the keyword with nothing after it is an error.
             let source = PGSource(text)
+            guard PGTokenList(source).count > 0 else { return }
+            sql += (endsInComment ? "\n" : " ") + keyword + " " + text
             endsInComment = source.tokens.last.map(source.isLineComment) ?? false
         }
         let condition = text(query.whereClause, dropping: ["where"])
         if !condition.isEmpty { append("WHERE", condition) }
         if order {
-            let sort = text(query.orderBy, dropping: ["order", "by"])
-            if !sort.isEmpty { append("ORDER BY", sort) }
+            let sort = sortText(query.orderBy)
+            if !sort.isEmpty {
+                append("ORDER BY", sort)
+                let unnamed = columns(identity, notNamedBy: sort)
+                if !unnamed.isEmpty {
+                    sql += (endsInComment ? "\n" : "") + ", " + unnamed.joined(separator: ", ")
+                    endsInComment = false
+                }
+            }
         }
         return sql + (endsInComment ? "\n" : "")
+    }
+
+    /// The columns of `identity` that `sort` doesn't sort by, quoted as needed. The sort's plain column names are read
+    /// as `columnName(_:)` reads them, a quoted one without its quotes and a bare one folded to lower case, and told
+    /// apart scalar by scalar; a reserved word is the server's own (`user` is the user's name), and an expression names
+    /// no column, so the key still follows it.
+    private static func columns(_ identity: [String], notNamedBy sort: String) -> [String] {
+        guard !identity.isEmpty else { return [] }
+        let sorted = Set(PGConditionParser.sort(from: sort).filter { !$0.isExpression }.map { ScalarName($0.column) })
+        return identity.filter { !sorted.contains(ScalarName($0)) }.map(PostgresSQL.quoteIdentifier)
     }
 
     /// The text without the space around it, and without the clause's own keywords when they were typed too
@@ -59,6 +82,13 @@ enum PGTableQuerySQL {
         guard list.count > keywords.count, keywords.indices.allSatisfy({ list.isWord($0, keywords[$0]) }),
               let next = list.token(keywords.count) else { return trimmed }
         return list.source.text(NSRange(location: next.range.location, length: list.source.units.count - next.range.location))
+    }
+
+    /// The sort as `text(_:dropping:)` gives it, or nothing when it's nothing but comments: no sort, since ORDER BY with
+    /// nothing after it is an error.
+    private static func sortText(_ orderBy: String) -> String {
+        let sort = text(orderBy, dropping: ["order", "by"])
+        return PGTokenList(PGSource(sort)).count > 0 ? sort : ""
     }
 
     // MARK: Problems

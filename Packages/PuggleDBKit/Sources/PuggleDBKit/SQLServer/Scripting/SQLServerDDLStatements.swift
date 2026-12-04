@@ -292,7 +292,7 @@ enum SQLServerDDLStatements {
     /// `sp_rename` for a table, view, sequence or synonym. A view keeps its old name in its text; the scripting
     /// actions’ rename re-creates it instead.
     static func rename(_ object: RelationalObjectRef, to name: String) -> [String] {
-        ["EXEC sys.sp_rename @objname = \(Text.literal(Text.qualified(object))), @newname = \(Text.literal(name)), @objtype = N'OBJECT';"]
+        [Text.declaring { "EXEC sys.sp_rename @objname = \($0.text(Text.qualified(object))), @newname = \($0.text(name)), @objtype = N'OBJECT';" }]
     }
 
     static func truncate(_ objects: [RelationalObjectRef]) -> [String] {

@@ -162,6 +162,28 @@ struct PGMonitoringTests {
         #expect(session.executed.count == 1)
     }
 
+    @Test("Locks in databases whose names differ only in how an accent is written are named from each one's own catalog, the twin of the session's own database too: catches one's relations named from the other's, or taken for the session's own and left as OIDs")
+    func locksInAccentTwins() async throws {
+        let home = "caf\u{E9}", homeTwin = "cafe\u{301}", other = "bistr\u{F3}", otherTwin = "bistro\u{301}"
+        // Pairs, not a dictionary: a String-keyed literal takes each pair of twins for one key.
+        let catalogs = [(homeTwin, "twin"), (other, "one"), (otherTwin, "two")]
+        let session = FakePostgresSession(profile: PostgresProfile(name: "Fake", database: home), respond: { sql, _, database in
+            if sql == PGServerActivity.locksQuery {
+                return [.rows(Self.lockColumns, [
+                    ["181", "relation", "AccessShareLock", "t", "16500", homeTwin, nil, nil],
+                    ["182", "relation", "AccessShareLock", "t", "16500", other, nil, nil],
+                    ["183", "relation", "AccessShareLock", "t", "16500", otherTwin, nil, nil],
+                ])]
+            }
+            let name = catalogs.first { ScalarName.same($0.0, database) }?.1
+            return [.rows(["oid", "nspname", "relname"], name.map { [["16500", "s", $0]] } ?? [])]
+        })
+        #expect(try await PGMonitoring.locks(session: session).map(\.relation) == ["s.twin", "s.one", "s.two"])
+        let lookups = session.executed.dropFirst()
+        #expect(Set(EquivalentNames.bytes(lookups.map(\.database))) == Set(EquivalentNames.bytes([homeTwin, other, otherTwin])))
+        #expect(lookups.count == 3)
+    }
+
     // MARK: Samples and rates
 
     private static let totalsColumns = ["time", "commits", "rollbacks", "blocks_read", "blocks_hit", "rows_returned", "rows_fetched", "rows_inserted",

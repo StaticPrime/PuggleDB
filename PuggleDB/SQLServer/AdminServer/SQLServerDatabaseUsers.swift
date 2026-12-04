@@ -35,6 +35,11 @@ final class SQLServerDatabaseUsersModel: SQLServerAdminTool {
     var selectedRole: String?
     var selectedApplicationRole: String?
     var selectedSchema: String?
+    /// The columns the lists are sorted by, the first first; none keeps the server's order.
+    var userOrder: [KeyPathComparator<SQLServerDatabaseUser>] = []
+    var roleOrder: [KeyPathComparator<SQLServerDatabaseRole>] = []
+    var applicationRoleOrder: [KeyPathComparator<SQLServerApplicationRole>] = []
+    var schemaOrder: [KeyPathComparator<SQLServerSecuritySchema>] = []
 
     init(connection: RelationalOpenConnection, database: String) {
         self.connection = connection
@@ -88,16 +93,20 @@ final class SQLServerDatabaseUsersModel: SQLServerAdminTool {
     }
 
     var shownUsers: [SQLServerDatabaseUser] {
-        users.filter { (showsSystem || !$0.isSystem) && matches([$0.name, $0.login, $0.displayKind] + $0.roles) }
+        users.filter { (showsSystem || !$0.isSystem) && matches([$0.name, $0.login, $0.displayKind] + $0.roles) }.sorted(using: userOrder)
     }
 
     var shownRoles: [SQLServerDatabaseRole] {
-        roles.filter { (showsSystem || !$0.isFixed) && matches([$0.name, $0.owner] + $0.members) }
+        roles.filter { (showsSystem || !$0.isFixed) && matches([$0.name, $0.owner] + $0.members) }.sorted(using: roleOrder)
     }
 
-    var shownApplicationRoles: [SQLServerApplicationRole] { applicationRoles.filter { matches([$0.name, $0.defaultSchema]) } }
+    var shownApplicationRoles: [SQLServerApplicationRole] {
+        applicationRoles.filter { matches([$0.name, $0.defaultSchema]) }.sorted(using: applicationRoleOrder)
+    }
 
-    var shownSchemas: [SQLServerSecuritySchema] { schemas.filter { (showsSystem || !$0.isBuiltIn) && matches([$0.name, $0.owner]) } }
+    var shownSchemas: [SQLServerSecuritySchema] {
+        schemas.filter { (showsSystem || !$0.isBuiltIn) && matches([$0.name, $0.owner]) }.sorted(using: schemaOrder)
+    }
 
     var orphanedCount: Int { users.filter(\.isOrphaned).count }
 
@@ -280,8 +289,8 @@ struct SQLServerDatabaseUsersView: View {
     }
 
     private var users: some View {
-        Table(model.shownUsers, selection: $model.selectedUser) {
-            TableColumn("User") { user in
+        Table(model.shownUsers, selection: $model.selectedUser, sortOrder: $model.userOrder) {
+            TableColumn("User", value: \.name) { user in
                 HStack(spacing: 5) {
                     Image(systemName: user.isOrphaned ? "person.crop.circle.badge.questionmark" : "person").foregroundStyle(user.isOrphaned ? Theme.warning : Theme.accent)
                         .frame(width: 15)
@@ -290,17 +299,17 @@ struct SQLServerDatabaseUsersView: View {
                 }
             }
             .width(min: 120, ideal: 170)
-            TableColumn("Kind") { user in Text(user.displayKind).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Kind", value: \.displayKind) { user in Text(user.displayKind).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 90, ideal: 150)
-            TableColumn("Login") { user in Text(user.login ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Login", value: \.loginText) { user in Text(user.login ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 60, ideal: 110)
-            TableColumn("Default Schema") { user in Text(user.defaultSchema ?? "").foregroundStyle(Theme.textSecondary) }
+            TableColumn("Default Schema", value: \.defaultSchemaText) { user in Text(user.defaultSchema ?? "").foregroundStyle(Theme.textSecondary) }
                 .width(min: 60, ideal: 100)
-            TableColumn("Roles") { user in
+            TableColumn("Roles", value: \.rolesText) { user in
                 Text(user.roles.joined(separator: ", ")).foregroundStyle(user.roles.contains("db_owner") ? Theme.warning : Theme.textSecondary).lineLimit(1)
                     .help(user.roles.joined(separator: ", "))
             }
-            TableColumn("Owns") { user in Text(user.ownedSchemas.joined(separator: ", ")).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Owns", value: \.ownsText) { user in Text(user.ownedSchemas.joined(separator: ", ")).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 50, ideal: 90)
         }
         .font(.db(12))
@@ -317,8 +326,8 @@ struct SQLServerDatabaseUsersView: View {
     }
 
     private var roles: some View {
-        Table(model.shownRoles, selection: $model.selectedRole) {
-            TableColumn("Role") { role in
+        Table(model.shownRoles, selection: $model.selectedRole, sortOrder: $model.roleOrder) {
+            TableColumn("Role", value: \.name) { role in
                 HStack(spacing: 5) {
                     Image(systemName: role.isFixed ? "shield" : "person.2").foregroundStyle(Theme.accent).frame(width: 15)
                     Text(role.name).font(.db(12, .medium))
@@ -326,12 +335,12 @@ struct SQLServerDatabaseUsersView: View {
                 }
             }
             .width(min: 140, ideal: 220)
-            TableColumn("Members") { role in
+            TableColumn("Members", value: \.membersText) { role in
                 Text(role.members.joined(separator: ", ")).foregroundStyle(Theme.textSecondary).lineLimit(1).help(role.members.joined(separator: "\n"))
             }
-            TableColumn("Owner") { role in Text(role.owner ?? "").foregroundStyle(Theme.textSecondary) }
+            TableColumn("Owner", value: \.ownerText) { role in Text(role.owner ?? "").foregroundStyle(Theme.textSecondary) }
                 .width(min: 50, ideal: 80)
-            TableColumn("Owns") { role in Text(role.ownedSchemas.joined(separator: ", ")).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Owns", value: \.ownsText) { role in Text(role.ownedSchemas.joined(separator: ", ")).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 50, ideal: 90)
         }
         .font(.db(12))
@@ -348,13 +357,13 @@ struct SQLServerDatabaseUsersView: View {
     }
 
     private var applicationRoles: some View {
-        Table(model.shownApplicationRoles, selection: $model.selectedApplicationRole) {
-            TableColumn("Application Role") { role in Text(role.name).font(.db(12, .medium)) }
+        Table(model.shownApplicationRoles, selection: $model.selectedApplicationRole, sortOrder: $model.applicationRoleOrder) {
+            TableColumn("Application Role", value: \.name) { role in Text(role.name).font(.db(12, .medium)) }
                 .width(min: 140, ideal: 220)
-            TableColumn("Default Schema") { role in Text(role.defaultSchema ?? "").foregroundStyle(Theme.textSecondary) }
+            TableColumn("Default Schema", value: \.defaultSchemaText) { role in Text(role.defaultSchema ?? "").foregroundStyle(Theme.textSecondary) }
                 .width(min: 70, ideal: 110)
-            TableColumn("Owns") { role in Text(role.ownedSchemas.joined(separator: ", ")).foregroundStyle(Theme.textSecondary).lineLimit(1) }
-            TableColumn("Created") { role in Text(SQLServerAdminText.when(role.created)).foregroundStyle(Theme.textSecondary) }
+            TableColumn("Owns", value: \.ownsText) { role in Text(role.ownedSchemas.joined(separator: ", ")).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Created", value: \.createdOrNever) { role in Text(SQLServerAdminText.when(role.created)).foregroundStyle(Theme.textSecondary) }
                 .width(min: 60, ideal: 110)
         }
         .font(.db(12))
@@ -367,17 +376,17 @@ struct SQLServerDatabaseUsersView: View {
     }
 
     private var schemas: some View {
-        Table(model.shownSchemas, selection: $model.selectedSchema) {
-            TableColumn("Schema") { schema in
+        Table(model.shownSchemas, selection: $model.selectedSchema, sortOrder: $model.schemaOrder) {
+            TableColumn("Schema", value: \.name) { schema in
                 HStack(spacing: 5) {
                     Image(systemName: "folder").foregroundStyle(Theme.accent).frame(width: 15)
                     Text(schema.name).font(.db(12, .medium))
                 }
             }
             .width(min: 140, ideal: 220)
-            TableColumn("Owner") { schema in Text(schema.owner ?? "").foregroundStyle(Theme.textSecondary) }
+            TableColumn("Owner", value: \.ownerText) { schema in Text(schema.owner ?? "").foregroundStyle(Theme.textSecondary) }
                 .width(min: 70, ideal: 120)
-            TableColumn("Objects") { schema in Text(schema.objectCount.formatted()).monospacedDigit().foregroundStyle(Theme.textSecondary) }
+            TableColumn("Objects", value: \.objectCount) { schema in Text(schema.objectCount.formatted()).monospacedDigit().foregroundStyle(Theme.textSecondary) }
                 .width(min: 50, ideal: 70)
         }
         .font(.db(12))
@@ -540,6 +549,7 @@ struct SQLServerUserSheet: View {
         guard let server = model.server else { return [sqlServerNotConnected] }
         var list = SQLServerSecurity.userProblems(draft, existing: existing, server: server)
         if kind == .password, password != confirm { list.append("The password and its confirmation don’t match.") }
+        if kind == .password, let problem = SQLServerSecurity.passwordProblem(oldPassword, named: "The old password") { list.append(problem) }
         return list
     }
 
@@ -658,6 +668,7 @@ struct SQLServerApplicationRoleSheet: View {
         if name.trimmingCharacters(in: .whitespaces).isEmpty { list.append("Enter the role’s name.") }
         if existing == nil, password.isEmpty { list.append("Enter a password for the role.") }
         if password != confirm { list.append("The password and its confirmation don’t match.") }
+        if let problem = SQLServerSecurity.passwordProblem(password) { list.append(problem) }
         return list
     }
 
@@ -719,4 +730,30 @@ struct SQLServerSchemaSheet: View {
         if existing != nil { return [SQLServerSecurity.alterSchemaOwner(named: name, to: owner, in: model.database)] }
         return [SQLServerSecurity.createSchema(named: name, owner: owner, in: model.database)]
     }
+}
+
+// MARK: What the columns sort by
+
+/// What the lists' columns show, which a click on their header sorts by.
+fileprivate extension SQLServerDatabaseUser {
+    var loginText: String { login ?? "" }
+    var defaultSchemaText: String { defaultSchema ?? "" }
+    var rolesText: String { roles.joined(separator: ", ") }
+    var ownsText: String { ownedSchemas.joined(separator: ", ") }
+}
+
+fileprivate extension SQLServerDatabaseRole {
+    var membersText: String { members.joined(separator: ", ") }
+    var ownerText: String { owner ?? "" }
+    var ownsText: String { ownedSchemas.joined(separator: ", ") }
+}
+
+fileprivate extension SQLServerApplicationRole {
+    var defaultSchemaText: String { defaultSchema ?? "" }
+    var ownsText: String { ownedSchemas.joined(separator: ", ") }
+    var createdOrNever: Date { created ?? .distantPast }
+}
+
+fileprivate extension SQLServerSecuritySchema {
+    var ownerText: String { owner ?? "" }
 }

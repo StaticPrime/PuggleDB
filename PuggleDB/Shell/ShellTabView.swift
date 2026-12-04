@@ -38,7 +38,7 @@ private struct ShellHeader: View {
                 .help("The database db is; `use <name>` changes it")
             Text("Shell")
                 .font(.db(10.5, .semibold))
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(Theme.accentText)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Capsule().fill(Theme.accent.opacity(0.12)))
@@ -184,7 +184,7 @@ struct ShellEditor: NSViewRepresentable {
             storage.endEditing()
         }
 
-        private static func color(_ kind: JavaScriptTokenizer.Kind) -> NSColor? {
+        static func color(_ kind: JavaScriptTokenizer.Kind) -> NSColor? {
             switch kind {
             case .keyword, .shellCommand: Theme.keyNS
             case .string, .template: Theme.stringNS
@@ -192,7 +192,7 @@ struct ShellEditor: NSViewRepresentable {
             case .regex: Theme.regexNS
             case .comment: Theme.nullNS
             case .constructor: Theme.objectIdNS
-            case .queryOperator: Theme.accentNS
+            case .queryOperator: Theme.accentTextNS
             case .punctuation, .operator: Theme.punctuationNS
             case .identifier: nil
             }

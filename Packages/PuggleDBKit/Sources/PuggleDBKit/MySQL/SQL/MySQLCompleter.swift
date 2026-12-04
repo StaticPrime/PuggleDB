@@ -561,10 +561,13 @@ struct MySQLCompleter {
         name.isEmpty || name.caseInsensitiveCompare(database) == .orderedSame
     }
 
-    /// The catalog’s object a dotted name refers to: `name` in the current database, or `database.name`.
+    /// The catalog’s object a dotted name refers to: `name` in the current database, or `database.name`. One named as
+    /// written comes first: MySQL keeps apart names that differ only in how an accent is written, which a comparison
+    /// that ignores case takes for one.
     private func resolve(_ parts: [String], database: String) -> RelationalObject? {
         guard let name = parts.last, !name.isEmpty else { return nil }
-        let matches = catalog.objects.filter { $0.ref.name.caseInsensitiveCompare(name) == .orderedSame }
+        let alike = catalog.objects.filter { $0.ref.name.caseInsensitiveCompare(name) == .orderedSame }
+        let matches = alike.filter { ScalarName.same($0.ref.name, name) } + alike.filter { !ScalarName.same($0.ref.name, name) }
         if parts.count >= 2 {
             let owner = parts[parts.count - 2]
             return matches.first { $0.ref.database.caseInsensitiveCompare(owner) == .orderedSame }
@@ -599,14 +602,15 @@ struct MySQLCompleter {
     }
 
     /// The candidates that start with the partial word (ignoring backticks and case): those matching its case first, then
-    /// the rest, each once; keywords in lower case when the partial word is.
+    /// the rest, each once; keywords in lower case when the partial word is. Repeats are told apart scalar by scalar, so
+    /// two tables whose names differ only in how an accent is written, which MySQL keeps apart, are each offered.
     private func filter(_ candidates: [ShellCompletion], by partial: String) -> [ShellCompletion] {
-        var seen: Set<String> = []
+        var seen: Set<ScalarName> = []
         let lowercaseKeywords = !partial.isEmpty && partial == partial.lowercased() && partial.contains(where: \.isLetter)
         let unique = candidates.compactMap { candidate -> ShellCompletion? in
             var candidate = candidate
             if lowercaseKeywords, candidate.kind == .keyword, candidate.text == candidate.text.uppercased() { candidate.text = candidate.text.lowercased() }
-            return seen.insert(candidate.text).inserted ? candidate : nil
+            return seen.insert(ScalarName(candidate.text)).inserted ? candidate : nil
         }
         guard !partial.isEmpty else { return unique }
         func bare(_ text: String) -> String {

@@ -36,6 +36,12 @@ final class SQLServerTopologyModel: SQLServerAdminTool {
     private(set) var problem: String?
     var selectedGroup: String?
     var selectedServer: Int?
+    /// The columns the lists are sorted by, the first first; none keeps the server's order.
+    var poolOrder: [KeyPathComparator<SQLServerResourcePool>] = []
+    var groupOrder: [KeyPathComparator<SQLServerWorkloadGroup>] = []
+    var replicaOrder: [KeyPathComparator<SQLServerAvailabilityReplica>] = []
+    var groupDatabaseOrder: [KeyPathComparator<SQLServerAvailabilityDatabase>] = []
+    var linkedServerOrder: [KeyPathComparator<SQLServerLinkedServer>] = []
 
     init(connection: RelationalOpenConnection, view: View) {
         self.connection = connection
@@ -163,41 +169,41 @@ struct SQLServerTopologyView: View {
                 }
                 Divider()
                 VSplitView {
-                    Table(state.pools) {
-                        TableColumn("Pool") { pool in Text(pool.name).font(.db(12, .medium)) }.width(min: 80, ideal: 120)
-                        TableColumn("CPU") { pool in
+                    Table(state.pools.sorted(using: model.poolOrder), sortOrder: $model.poolOrder) {
+                        TableColumn("Pool", value: \.name) { pool in Text(pool.name).font(.db(12, .medium)) }.width(min: 80, ideal: 120)
+                        TableColumn("CPU", value: \.cpuText) { pool in
                             Text("\(pool.minimumCPUPercent)–\(pool.maximumCPUPercent)%" + (pool.capCPUPercent < 100 ? ", cap \(pool.capCPUPercent)%" : ""))
                                 .monospacedDigit()
                         }
                         .width(min: 70, ideal: 110)
-                        TableColumn("Memory") { pool in Text("\(pool.minimumMemoryPercent)–\(pool.maximumMemoryPercent)%").monospacedDigit() }
+                        TableColumn("Memory", value: \.memoryText) { pool in Text("\(pool.minimumMemoryPercent)–\(pool.maximumMemoryPercent)%").monospacedDigit() }
                             .width(min: 60, ideal: 90)
-                        TableColumn("IOPS per Volume") { pool in
+                        TableColumn("IOPS per Volume", value: \.iopsText) { pool in
                             Text(pool.maximumIOPSPerVolume > 0 ? "\(pool.minimumIOPSPerVolume)–\(pool.maximumIOPSPerVolume)" : "No limit").foregroundStyle(Theme.textSecondary)
                         }
                         .width(min: 70, ideal: 110)
-                        TableColumn("CPU Used") { pool in Text(pool.totalCPUMilliseconds.map { SQLServerAdminText.milliseconds(Double($0)) } ?? "").monospacedDigit() }
+                        TableColumn("CPU Used", value: \.cpuUsedOrNone) { pool in Text(pool.totalCPUMilliseconds.map { SQLServerAdminText.milliseconds(Double($0)) } ?? "").monospacedDigit() }
                             .width(min: 60, ideal: 90)
-                        TableColumn("Memory Used") { pool in Text(pool.usedMemoryKB.map(SQLServerAdminText.kilobytes) ?? "").monospacedDigit() }
+                        TableColumn("Memory Used", value: \.memoryUsedOrNone) { pool in Text(pool.usedMemoryKB.map(SQLServerAdminText.kilobytes) ?? "").monospacedDigit() }
                             .width(min: 60, ideal: 90)
-                        TableColumn("Grants") { pool in Text(pool.activeMemoryGrants.map(String.init) ?? "").monospacedDigit() }
+                        TableColumn("Grants", value: \.grantsOrNone) { pool in Text(pool.activeMemoryGrants.map(String.init) ?? "").monospacedDigit() }
                             .width(min: 40, ideal: 60)
                     }
                     .font(.db(12))
                     .frame(minHeight: 110, idealHeight: 160)
-                    Table(state.groups) {
-                        TableColumn("Workload Group") { group in Text(group.name).font(.db(12, .medium)) }.width(min: 90, ideal: 130)
-                        TableColumn("Pool") { group in Text(group.pool ?? "").foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 90)
-                        TableColumn("Importance") { group in Text(group.importance.capitalized).foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 80)
-                        TableColumn("Grant Limit") { group in Text(SQLServerAdminText.percent(group.requestMaxMemoryGrantPercent)).monospacedDigit() }
+                    Table(state.groups.sorted(using: model.groupOrder), sortOrder: $model.groupOrder) {
+                        TableColumn("Workload Group", value: \.name) { group in Text(group.name).font(.db(12, .medium)) }.width(min: 90, ideal: 130)
+                        TableColumn("Pool", value: \.poolText) { group in Text(group.pool ?? "").foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 90)
+                        TableColumn("Importance", value: \.importanceRank) { group in Text(group.importance.capitalized).foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 80)
+                        TableColumn("Grant Limit", value: \.requestMaxMemoryGrantPercent) { group in Text(SQLServerAdminText.percent(group.requestMaxMemoryGrantPercent)).monospacedDigit() }
                             .width(min: 50, ideal: 80)
-                        TableColumn("MAXDOP") { group in Text(group.maxDegreeOfParallelism == 0 ? "Server’s" : String(group.maxDegreeOfParallelism)) }
+                        TableColumn("MAXDOP", value: \.maxDegreeOfParallelism) { group in Text(group.maxDegreeOfParallelism == 0 ? "Server’s" : String(group.maxDegreeOfParallelism)) }
                             .width(min: 50, ideal: 70)
-                        TableColumn("Requests") { group in
+                        TableColumn("Requests", value: \.runningRequests) { group in
                             Text("\(group.activeRequests ?? 0) running, \(group.queuedRequests ?? 0) queued").foregroundStyle(Theme.textSecondary)
                         }
                         .width(min: 90, ideal: 130)
-                        TableColumn("Since Start") { group in
+                        TableColumn("Since Start", value: \.requestsSinceStart) { group in
                             Text("\((group.totalRequests ?? 0).formatted()) requests, \(SQLServerAdminText.milliseconds(Double(group.totalCPUMilliseconds ?? 0))) CPU")
                                 .foregroundStyle(Theme.textSecondary).lineLimit(1)
                         }
@@ -267,51 +273,51 @@ struct SQLServerTopologyView: View {
             }
             Divider()
             VSplitView {
-                Table(group.replicas) {
-                    TableColumn("Replica") { replica in
+                Table(group.replicas.sorted(using: model.replicaOrder), sortOrder: $model.replicaOrder) {
+                    TableColumn("Replica", value: \.server) { replica in
                         HStack(spacing: 4) {
                             Text(replica.server).font(.db(12, .medium))
                             if replica.isLocal { RelationalBadge(text: "This server") }
                         }
                     }
                     .width(min: 100, ideal: 150)
-                    TableColumn("Role") { replica in Text(replica.role?.capitalized ?? "").foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 80)
-                    TableColumn("Mode") { replica in Text(replica.availabilityMode.replacingOccurrences(of: "_", with: " ").lowercased()) }.width(min: 90, ideal: 130)
-                    TableColumn("Failover") { replica in Text(replica.failoverMode.lowercased()).foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 80)
-                    TableColumn("Health") { replica in
+                    TableColumn("Role", value: \.roleText) { replica in Text(replica.role?.capitalized ?? "").foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 80)
+                    TableColumn("Mode", value: \.modeText) { replica in Text(replica.availabilityMode.replacingOccurrences(of: "_", with: " ").lowercased()) }.width(min: 90, ideal: 130)
+                    TableColumn("Failover", value: \.failoverText) { replica in Text(replica.failoverMode.lowercased()).foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 80)
+                    TableColumn("Health", value: \.healthText) { replica in
                         Text(replica.synchronizationHealth?.replacingOccurrences(of: "_", with: " ").lowercased() ?? "")
                             .foregroundStyle(health(replica.synchronizationHealth))
                     }
                     .width(min: 60, ideal: 100)
-                    TableColumn("Connected") { replica in Text(replica.connectedState?.lowercased() ?? "").foregroundStyle(Theme.textSecondary) }
+                    TableColumn("Connected", value: \.connectedText) { replica in Text(replica.connectedState?.lowercased() ?? "").foregroundStyle(Theme.textSecondary) }
                         .width(min: 60, ideal: 90)
-                    TableColumn("Last Error") { replica in
+                    TableColumn("Last Error", value: \.lastErrorText) { replica in
                         Text(replica.lastConnectErrorDescription ?? "").foregroundStyle(Theme.danger).lineLimit(1).help(replica.lastConnectErrorDescription ?? "")
                     }
                 }
                 .font(.db(12))
                 .frame(minHeight: 100, idealHeight: 150)
-                Table(group.databases) {
-                    TableColumn("Database") { database in Text(database.database).font(.db(12, .medium)) }.width(min: 80, ideal: 120)
-                    TableColumn("Replica") { database in Text(database.replica).foregroundStyle(Theme.textSecondary) }.width(min: 80, ideal: 120)
-                    TableColumn("State") { database in
+                Table(group.databases.sorted(using: model.groupDatabaseOrder), sortOrder: $model.groupDatabaseOrder) {
+                    TableColumn("Database", value: \.database) { database in Text(database.database).font(.db(12, .medium)) }.width(min: 80, ideal: 120)
+                    TableColumn("Replica", value: \.replica) { database in Text(database.replica).foregroundStyle(Theme.textSecondary) }.width(min: 80, ideal: 120)
+                    TableColumn("State", value: \.stateText) { database in
                         Text((database.isSuspended ? "suspended" : database.synchronizationState?.lowercased()) ?? "")
                             .foregroundStyle(database.isSuspended ? Theme.warning : health(database.synchronizationHealth))
                             .help(database.suspendReason ?? "")
                     }
                     .width(min: 70, ideal: 110)
-                    TableColumn("Send Queue") { database in Text(database.logSendQueueKB.map(SQLServerAdminText.kilobytes) ?? "").monospacedDigit() }
+                    TableColumn("Send Queue", value: \.sendQueueOrNone) { database in Text(database.logSendQueueKB.map(SQLServerAdminText.kilobytes) ?? "").monospacedDigit() }
                         .width(min: 60, ideal: 90)
-                    TableColumn("Redo Queue") { database in Text(database.redoQueueKB.map(SQLServerAdminText.kilobytes) ?? "").monospacedDigit() }
+                    TableColumn("Redo Queue", value: \.redoQueueOrNone) { database in Text(database.redoQueueKB.map(SQLServerAdminText.kilobytes) ?? "").monospacedDigit() }
                         .width(min: 60, ideal: 90)
-                    TableColumn("Lag") { database in Text(database.secondaryLagSeconds.map { "\($0) s" } ?? "").monospacedDigit() }
+                    TableColumn("Lag", value: \.lagOrNone) { database in Text(database.secondaryLagSeconds.map { "\($0) s" } ?? "").monospacedDigit() }
                         .width(min: 40, ideal: 60)
-                    TableColumn("Could Lose") { database in
+                    TableColumn("Could Lose", value: \.couldLoseOrNone) { database in
                         Text(database.estimatedDataLossSeconds.map { SQLServerAdminText.duration(seconds: $0) } ?? "").monospacedDigit()
                             .help("Estimated data loss if it failed over now")
                     }
                     .width(min: 50, ideal: 80)
-                    TableColumn("Recovery") { database in
+                    TableColumn("Recovery", value: \.recoveryOrNone) { database in
                         Text(database.estimatedRecoverySeconds.map { SQLServerAdminText.duration(seconds: $0) } ?? "").monospacedDigit()
                             .help("Estimated time to catch up on its redo queue")
                     }
@@ -327,13 +333,13 @@ struct SQLServerTopologyView: View {
 
     private var linkedServers: some View {
         VStack(spacing: 0) {
-            Table(model.linkedServers, selection: $model.selectedServer) {
-                TableColumn("Linked Server") { linked in Text(linked.name).font(.db(12, .medium)) }.width(min: 100, ideal: 150)
-                TableColumn("Product") { linked in Text(linked.product).foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 100)
-                TableColumn("Provider") { linked in Text(linked.provider).font(.code(11)).foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 100)
-                TableColumn("Data Source") { linked in Text(linked.dataSource ?? "").font(.code(11)).lineLimit(1) }.width(min: 80, ideal: 140)
-                TableColumn("Catalog") { linked in Text(linked.catalog ?? "").foregroundStyle(Theme.textSecondary) }.width(min: 50, ideal: 80)
-                TableColumn("Allows") { linked in
+            Table(model.linkedServers.sorted(using: model.linkedServerOrder), selection: $model.selectedServer, sortOrder: $model.linkedServerOrder) {
+                TableColumn("Linked Server", value: \.name) { linked in Text(linked.name).font(.db(12, .medium)) }.width(min: 100, ideal: 150)
+                TableColumn("Product", value: \.product) { linked in Text(linked.product).foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 100)
+                TableColumn("Provider", value: \.provider) { linked in Text(linked.provider).font(.code(11)).foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 100)
+                TableColumn("Data Source", value: \.dataSourceText) { linked in Text(linked.dataSource ?? "").font(.code(11)).lineLimit(1) }.width(min: 80, ideal: 140)
+                TableColumn("Catalog", value: \.catalogText) { linked in Text(linked.catalog ?? "").foregroundStyle(Theme.textSecondary) }.width(min: 50, ideal: 80)
+                TableColumn("Allows", value: \.allowsText) { linked in
                     Text([linked.allowsDataAccess ? "data access" : nil, linked.allowsRPCOut ? "RPC out" : nil].compactMap { $0 }.joined(separator: ", "))
                         .foregroundStyle(Theme.textSecondary)
                 }
@@ -387,4 +393,48 @@ struct SQLServerTopologyView: View {
             Button("Test") { model.test(linked) }.controlSize(.small)
         }
     }
+}
+
+// MARK: What the columns sort by
+
+/// What the lists' columns show, which a click on their header sorts by, blanks first; Importance sorts from low to
+/// high. A linked server's Test column holds a button, and doesn't sort.
+fileprivate extension SQLServerResourcePool {
+    var cpuText: String { "\(minimumCPUPercent)–\(maximumCPUPercent)%" + (capCPUPercent < 100 ? ", cap \(capCPUPercent)%" : "") }
+    var memoryText: String { "\(minimumMemoryPercent)–\(maximumMemoryPercent)%" }
+    var iopsText: String { maximumIOPSPerVolume > 0 ? "\(minimumIOPSPerVolume)–\(maximumIOPSPerVolume)" : "No limit" }
+    var cpuUsedOrNone: Int64 { totalCPUMilliseconds ?? -1 }
+    var memoryUsedOrNone: Int64 { usedMemoryKB ?? -1 }
+    var grantsOrNone: Int { activeMemoryGrants ?? -1 }
+}
+
+fileprivate extension SQLServerWorkloadGroup {
+    var poolText: String { pool ?? "" }
+    var importanceRank: Int { ["LOW": 0, "MEDIUM": 1, "HIGH": 2][importance.uppercased()] ?? 1 }
+    var runningRequests: Int { activeRequests ?? 0 }
+    var requestsSinceStart: Int64 { totalRequests ?? 0 }
+}
+
+fileprivate extension SQLServerAvailabilityReplica {
+    var roleText: String { role?.capitalized ?? "" }
+    var modeText: String { availabilityMode.replacingOccurrences(of: "_", with: " ").lowercased() }
+    var failoverText: String { failoverMode.lowercased() }
+    var healthText: String { synchronizationHealth?.replacingOccurrences(of: "_", with: " ").lowercased() ?? "" }
+    var connectedText: String { connectedState?.lowercased() ?? "" }
+    var lastErrorText: String { lastConnectErrorDescription ?? "" }
+}
+
+fileprivate extension SQLServerAvailabilityDatabase {
+    var stateText: String { (isSuspended ? "suspended" : synchronizationState?.lowercased()) ?? "" }
+    var sendQueueOrNone: Int64 { logSendQueueKB ?? -1 }
+    var redoQueueOrNone: Int64 { redoQueueKB ?? -1 }
+    var lagOrNone: Int64 { secondaryLagSeconds ?? -1 }
+    var couldLoseOrNone: Double { estimatedDataLossSeconds ?? -1 }
+    var recoveryOrNone: Double { estimatedRecoverySeconds ?? -1 }
+}
+
+fileprivate extension SQLServerLinkedServer {
+    var dataSourceText: String { dataSource ?? "" }
+    var catalogText: String { catalog ?? "" }
+    var allowsText: String { [allowsDataAccess ? "data access" : nil, allowsRPCOut ? "RPC out" : nil].compactMap { $0 }.joined(separator: ", ") }
 }

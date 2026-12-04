@@ -78,7 +78,7 @@ struct MySQLExplorerDetails: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.fieldBorder))
                 .disabled(!isWritable)
                 .accessibilityLabel("Comment")
-            if let problem = model.commentProblem {
+            if let problem = model.commentProblem ?? model.typedCommentProblem {
                 Text(problem).font(.db(11)).foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true)
             }
             if model.comment != model.savedComment(for: selection) {
@@ -90,7 +90,7 @@ struct MySQLExplorerDetails: View {
                     Button("Review SQL…") { review(node) }
                         .controlSize(.small)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!isWritable || model.isWritingComment)
+                        .disabled(!isWritable || model.isWritingComment || model.typedCommentProblem != nil)
                 }
             } else if connection.isReadOnly {
                 Text("The connection is read-only.").font(.db(11)).foregroundStyle(Theme.textTertiary)
@@ -158,7 +158,7 @@ struct MySQLExplorerDetails: View {
                 } label: {
                     Text(item.title)
                         .font(.db(12))
-                        .foregroundStyle(item.isDimmed ? Theme.textTertiary : Theme.accent)
+                        .foregroundStyle(item.isDimmed ? Theme.textTertiary : Theme.accentText)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -214,6 +214,8 @@ final class MySQLExplorerDetailsModel {
     private var savedComment: String?
     /// Why the comment's change couldn't be written.
     private(set) var commentProblem: String?
+    /// Why MySQL can't keep the comment as it's typed (it would turn emoji into question marks); nil when it can.
+    var typedCommentProblem: String? { MySQLQuoting.commentProblem(comment) }
     /// The comment's change is being written (a column's is planned from its table).
     private(set) var isWritingComment = false
     /// The lists opened or closed against how they start, by title, for the window.
@@ -304,8 +306,12 @@ final class MySQLExplorerDetailsModel {
 
     /// The review of the comment's change, the SQL as it runs: ALTER TABLE, PROCEDURE, FUNCTION or EVENT … COMMENT, or for
     /// a column the change of its definition planned from the table as it is now (with the algorithm MySQL makes it with).
-    /// Nil when it can't be written, with the problem said.
+    /// Nil when it can't be written, with the problem said: one MySQL can't keep as it's typed before anything is read or sent.
     func review(_ node: RelationalExplorerNode, connection: RelationalOpenConnection) async -> RelationalChangeState? {
+        if let refusal = typedCommentProblem {
+            commentProblem = refusal
+            return nil
+        }
         guard let dialect = connection.dialect as? MySQLDialect, let session = connection.session, let runner = RelationalExplorerChangeRunner(connection),
               let target = node.target, savedComment != nil else { return nil }
         commentProblem = nil

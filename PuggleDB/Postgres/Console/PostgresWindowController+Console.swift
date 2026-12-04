@@ -81,7 +81,7 @@ extension PostgresWindowController {
         let open = workspace.tabs.compactMap(\.console).filter { $0.connection.id == connection.id && $0.hasOpenTransaction }
         guard !open.isEmpty else { return disconnect() }
         Task { [weak self] in
-            let choice = await PostgresConsoleModel.ask(about: open, ending: "Disconnecting", over: self?.window)
+            let choice = await PostgresConsoleModel.ask(about: open, ending: "Disconnecting", over: self?.presentingWindow)
             guard await PostgresConsoleModel.settle(open, choice) else { return }
             disconnect()
         }

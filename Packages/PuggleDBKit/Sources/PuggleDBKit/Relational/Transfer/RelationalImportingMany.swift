@@ -67,23 +67,21 @@ extension RelationalImportJob {
 
     /// Imports several files side by side, as many at once as `concurrency` allows, as `ParallelImport.run` runs them;
     /// each opens a connection of its own. `name` names each in the report ("orders.csv"). Files going into the same
-    /// table share it: when it's made or emptied first, the first of them does that, and the others only add to it
-    /// once it has. Files going into a table whose rows refer to another's (`precedents`) wait for that one's files, and
-    /// tables emptied first whose rows refer to one another are emptied together, by one of their files
-    /// (`emptiedTogether`), which the others wait for.
+    /// table share it, as do files making new tables whose names the server takes for one (`sharingTables`): when it's
+    /// made or emptied first, the first of them does that, and the others only add to it once it has. Files going into a
+    /// table whose rows refer to another's (`precedents`) wait for that one's files, and tables emptied first whose rows
+    /// refer to one another are emptied together, by one of their files (`emptiedTogether`), which the others wait for.
     public static func run(_ jobs: [(name: String, job: RelationalImportJob)], session: any RelationalSession, concurrency: ImportConcurrency = .relational(),
                            stopsAtFirstError: Bool = false, stop: TransferStopSignal = TransferStopSignal(),
                            progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }) async throws -> TransferReport {
-        let precedents = await precedents(of: jobs.map(\.job.target), session: session)
+        let files = sharingTables(jobs, kind: session.kind, dialect: session.dialect)
+        let precedents = await precedents(of: files.map(\.job.target), session: session)
         // A table's first file is the one that empties it.
         var firsts: [RelationalObjectRef: RelationalImportJob] = [:]
-        for (_, job) in jobs where firsts[job.target] == nil { firsts[job.target] = job }
-        let together = emptiedTogether(jobs.map(\.job.target).filter { firsts[$0]?.truncatesFirst == true }, precedents: precedents)
-        let items = jobs.map {
-            ParallelImport.Item(name: $0.name, bytes: ImportFileSize.of($0.job.file), target: $0.job.target.importTargetName, preparesTarget: $0.job.preparesTarget,
-                                after: Set((precedents[$0.job.target] ?? []).map(\.importTargetName)), preparedBy: together[$0.job.target]?.last?.importTargetName)
-        }
-        let jobs = jobs.map(\.job)
+        for (_, job) in files where firsts[job.target] == nil { firsts[job.target] = job }
+        let together = emptiedTogether(files.map(\.job.target).filter { firsts[$0]?.truncatesFirst == true }, precedents: precedents)
+        let items = scheduleItems(files, precedents: precedents, together: together)
+        let jobs = files.map(\.job)
         let run = {
             try await ParallelImport.run(items, concurrency: concurrency, stopsAtFirstError: stopsAtFirstError, stop: stop, progress: progress) {
                 index, isFirst, stop, progress in
@@ -95,9 +93,48 @@ extension RelationalImportJob {
         guard let kind = session.dialect as? any RelationalKindImporting else { return try await run() }
         return try await kind.importingSeveral(session: session, run: run)
     }
+
+    /// The files with each that makes its table going into the one an earlier file making its table names, when the server
+    /// takes the two names for one, by its rule for databases’ names (`RelationalDatabaseNames.areSame`), which MySQL’s
+    /// `lower_case_table_names` sets for tables too: SQL Server’s usual collations take two ways of writing an accent, and
+    /// capitals and small letters, for one; MySQL never folds the ways of writing an accent. The schedule, which tells
+    /// names apart scalar by scalar, then sees one new table, made once. A file going into a table that’s there keeps it as
+    /// named, as the catalog listed it: a SQL Server database’s tables follow its own collation, which can keep apart two
+    /// names the server’s takes for one, and rows put into another table would be worse than a table not found.
+    static func sharingTables(_ jobs: [(name: String, job: RelationalImportJob)], kind: DatabaseKind,
+                              dialect: (any RelationalDialect)?) -> [(name: String, job: RelationalImportJob)] {
+        func same(_ one: String, _ other: String) -> Bool { RelationalDatabaseNames.areSame(one, other, kind: kind, dialect: dialect) }
+        var made: [RelationalObjectRef] = []
+        return jobs.map { file in
+            guard file.job.createsTable else { return file }
+            let table = file.job.target
+            guard let first = made.first(where: { same($0.database, table.database) && same($0.schema, table.schema) && same($0.name, table.name) }) else {
+                made.append(table)
+                return file
+            }
+            var shared = file
+            shared.job.target = first
+            return shared
+        }
+    }
+
+    /// The files as `ParallelImport` schedules them: each goes into its table, after the files of the tables its rows refer
+    /// to (`precedents`), named scalar by scalar as the tables are, and a table emptied with others waits for the file
+    /// that empties them (`together`).
+    static func scheduleItems(_ jobs: [(name: String, job: RelationalImportJob)], precedents: [RelationalObjectRef: Set<RelationalObjectRef>],
+                              together: [RelationalObjectRef: [RelationalObjectRef]]) -> [ParallelImport.Item] {
+        jobs.map {
+            ParallelImport.Item(name: $0.name, bytes: ImportFileSize.of($0.job.file), target: $0.job.target.importTargetName, preparesTarget: $0.job.preparesTarget,
+                                after: Set((precedents[$0.job.target] ?? []).map { ScalarName($0.importTargetName) }),
+                                preparedBy: together[$0.job.target]?.last?.importTargetName)
+        }
+    }
 }
 
 extension RelationalObjectRef {
-    /// "shop.dbo.orders": the table an import goes into, as a report names it.
+    /// "shop.dbo.orders": the table an import goes into, as a report names it. `ImportSchedule` tells names apart scalar
+    /// by scalar, so two tables whose names differ only in how an accent is written are two to it, as they are to this
+    /// file's dictionaries of tables (`RelationalObjectRef` compares scalars), unless they're new tables the server takes
+    /// for one, when `sharingTables` has given their files one name first.
     var importTargetName: String { database + "." + displayName }
 }

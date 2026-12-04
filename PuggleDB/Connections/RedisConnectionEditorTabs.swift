@@ -38,6 +38,7 @@ struct RedisServerTab: View {
                 FormRow(label: "Database:") {
                     TextField("0", text: Binding(get: { editor.draft.database }, set: { editor.draft.database = $0.filter(\.isNumber) }))
                         .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 80)
+                        .accessibilityLabel("Database")
                 }
                 Note(text: "The logical database the Browser opens with. The others are a click away.")
             }
@@ -105,9 +106,11 @@ private struct RedisHostRows: View {
                         HStack(spacing: 6) {
                             TextField(index == 0 ? "localhost" : "host", text: hostBinding(index))
                                 .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 240)
+                                .accessibilityLabel("\(itemName) \(index + 1), its host")
                             Text(":").foregroundStyle(Theme.textSecondary)
                             TextField(defaultPort, text: portBinding(index))
                                 .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 70)
+                                .accessibilityLabel("\(itemName) \(index + 1), its port")
                             Button {
                                 editor.draft.hosts.remove(at: index)
                             } label: {
@@ -116,16 +119,18 @@ private struct RedisHostRows: View {
                             .buttonStyle(.borderless)
                             .disabled(editor.draft.hosts.count == 1)
                             .help(removeHelp)
-                            .accessibilityLabel(removeHelp)
+                            .accessibilityLabel("Remove \(itemName.lowercased()) \(index + 1)")
                         }
                     }
                 } else {
                     HStack(spacing: 10) {
                         TextField("localhost", text: hostBinding(0))
                             .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 260)
+                            .accessibilityLabel("Server")
                         Text("Port:").font(.db(12.5))
                         TextField(defaultPort, text: portBinding(0))
                             .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 80)
+                            .accessibilityLabel("Port")
                     }
                 }
                 Button {
@@ -145,6 +150,15 @@ private struct RedisHostRows: View {
         case .cluster: "Seed nodes:"
         case .sentinel: "Sentinels:"
         case .automatic, .standalone: editor.draft.hosts.count > 1 ? "Servers:" : "Server:"
+        }
+    }
+
+    /// What VoiceOver calls each of the servers in the list, with its number.
+    private var itemName: String {
+        switch deployment {
+        case .cluster: "Node"
+        case .sentinel: "Sentinel"
+        case .automatic, .standalone: "Server"
         }
     }
 
@@ -203,6 +217,7 @@ private struct RedisSentinelSettingsForm: View {
         FormRow(label: "Group:") {
             TextField("mymaster", text: editor.groupText)
                 .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 200)
+                .accessibilityLabel("Group")
             Button("Find Groups") { editor.findSentinelGroups() }
                 .disabled(editor.isFindingGroups)
                 .help("Ask the sentinels which groups they watch")
@@ -223,6 +238,7 @@ private struct RedisSentinelSettingsForm: View {
         FormRow(label: "Sentinel user name:") {
             TextField("None", text: editor.sentinelUsername)
                 .textFieldStyle(.roundedBorder).frame(width: 240)
+                .accessibilityLabel("Sentinel user name")
         }
         FormRow(label: "Sentinel password:") {
             Group {
@@ -234,6 +250,7 @@ private struct RedisSentinelSettingsForm: View {
             }
             .textFieldStyle(.roundedBorder)
             .frame(width: 240)
+            .accessibilityLabel("Sentinel password")
             Button {
                 showsPassword.toggle()
             } label: {
@@ -259,6 +276,7 @@ struct RedisAuthenticationTab: View {
             FormRow(label: "User name:") {
                 TextField("default", text: $editor.draft.profile.username)
                     .textFieldStyle(.roundedBorder).frame(width: 300)
+                    .accessibilityLabel("User name")
             }
             FormRow(label: "Password:") {
                 Group {
@@ -270,6 +288,7 @@ struct RedisAuthenticationTab: View {
                 }
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 300)
+                .accessibilityLabel("Password")
                 Button {
                     showsPassword.toggle()
                 } label: {
@@ -335,6 +354,7 @@ struct RedisTLSTab: View {
                     FormRow(label: "Certificate authority:") {
                         Text(ca.fileName).font(.code(12))
                         Button("Choose…", action: chooseCA)
+                            .accessibilityLabel("Choose the certificate authority’s certificate")
                     }
                     Note(text: "The server’s certificate must be signed by this authority: the certificates macOS trusts aren’t used for this connection.")
                 }
@@ -354,6 +374,7 @@ struct RedisTLSTab: View {
                 FormRow(label: "TLS server name:") {
                     TextField(editor.draft.host.isEmpty ? "The host name" : editor.draft.host, text: editor.text(\.tlsServerName))
                         .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 260)
+                        .accessibilityLabel("TLS server name")
                 }
                 Note(text: "The name sent to the server (SNI) and checked against its certificate, when it isn’t the host’s: for a server reached through an SSH tunnel or by its IP address, say.")
                 Divider().padding(.vertical, 4)
@@ -365,13 +386,16 @@ struct RedisTLSTab: View {
                             editor.draft.clientCertificateName = nil
                             editor.draft.clientCertificatePassword = ""
                         }
+                        .accessibilityLabel("Remove the client certificate")
                     }
                     Button("Choose…", action: chooseClientCertificate)
+                        .accessibilityLabel("Choose your client certificate")
                 }
                 if editor.draft.clientCertificate != nil {
                     FormRow(label: "Certificate password:") {
                         SecureField("If it has one", text: $editor.draft.clientCertificatePassword)
                             .textFieldStyle(.roundedBorder).frame(width: 240)
+                            .accessibilityLabel("Certificate password")
                     }
                 }
                 Note(text: "A .p12 file holding your certificate and its private key, for servers that ask for one (tls-auth-clients). PuggleDB keeps it in your keychain.")
@@ -380,9 +404,10 @@ struct RedisTLSTab: View {
         .padding(.top, 4)
     }
 
-    private func chooseCA() {
-        guard let ca = CertificateChooser.certificateAuthority() else { return }
+    func chooseCA() {
+        guard let ca = CertificateChooser.certificateAuthority(refuse: { editor.problem = $0 }) else { return }
         editor.draft.profile.tls.caCertificate = ca
+        editor.problem = nil
     }
 
     private func chooseClientCertificate() {
@@ -414,12 +439,13 @@ struct RedisAdvancedTab: View {
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
             }
-            FormRow(label: "Connect timeout (s):") { number(\.connectTimeoutSeconds, placeholder: "15") }
-            FormRow(label: "Command timeout (s):") { number(\.commandTimeoutSeconds, placeholder: "30") }
+            FormRow(label: "Connect timeout (s):") { number(\.connectTimeoutSeconds, placeholder: "15").accessibilityLabel("Connect timeout in seconds") }
+            FormRow(label: "Command timeout (s):") { number(\.commandTimeoutSeconds, placeholder: "30").accessibilityLabel("Command timeout in seconds") }
             Note(text: "Leave a field empty to use the default shown in gray. The command timeout is how long PuggleDB waits for a reply before giving the connection up; 0 waits as long as it takes.")
             FormRow(label: "Client name:") {
                 TextField("PuggleDB", text: editor.text(\.clientName))
                     .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 220)
+                    .accessibilityLabel("Client name")
             }
             Note(text: "How the server’s client list names PuggleDB’s connections (CLIENT SETNAME).")
             Divider().padding(.vertical, 4)

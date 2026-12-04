@@ -46,9 +46,9 @@ extension MySQLWindowController {
                                                 #selector(rebootAuroraInstance(_:)), #selector(setUpAuroraIAMSignIn(_:))]
 
     /// Whether Aurora's commands belong in the menu bar while this window is in front: one of its connections is Amazon
-    /// Aurora MySQL (by what its server said, or by its saved kind before it connects). A window of plain MySQL
-    /// connections (or none) doesn't show them; they're disabled, not hidden, for a plain MySQL connection beside an
-    /// Aurora one.
+    /// Aurora MySQL (by what its server said, or last said while it's lost, or by its saved kind before it connects,
+    /// `isAurora`). A window of plain MySQL connections (or none) doesn't show them; they're disabled, not hidden, for a
+    /// plain MySQL connection beside an Aurora one.
     var showsAuroraCommands: Bool { workspace.connections.contains { $0.isAurora } }
 
     /// The connected Aurora connection the commands act on: the explorer's selection's, else the selected tab's, else
@@ -65,13 +65,14 @@ extension MySQLWindowController {
 
     // MARK: The cluster view
 
-    /// Connection ▸ Aurora Cluster, and the toolbar's Aurora badge: the cluster view of the selected connection's
-    /// cluster.
+    /// Connection ▸ Aurora Cluster: the cluster view of the selected connection's cluster.
     @objc func showAuroraCluster(_ sender: Any?) { openAuroraCluster() }
 
+    /// The cluster view of `chosen`'s cluster (the toolbar's Aurora badge passes the connection it speaks of), else of the
+    /// selected connection's; nil when that connection isn't connected to Aurora.
     @discardableResult
-    func openAuroraCluster() -> AuroraClusterModel? {
-        guard let connection = auroraConnection else { return nil }
+    func openAuroraCluster(of chosen: RelationalOpenConnection? = nil) -> AuroraClusterModel? {
+        guard let connection = chosen ?? auroraConnection, connection.mySQLSession != nil, connection.isAurora else { return nil }
         return mySQL.openTool(.auroraCluster, in: connection) { AuroraClusterModel(connection: connection, window: self) }
     }
 
@@ -170,15 +171,14 @@ extension MySQLWindowController {
     }
 
     /// Make It an Aurora Connection… from outside the cluster view (Set Up IAM Sign-In…): the MySQL connection becomes an
-    /// Amazon Aurora MySQL one, and its settings open at the AWS keys; an open cluster view reads Amazon RDS again once
-    /// they close.
+    /// Amazon Aurora MySQL one, and its settings open at the AWS keys (an open cluster view reads Amazon RDS again each
+    /// time they're saved); when it can't be made one, an alert says why.
     func makeAuroraConnection(_ connection: RelationalOpenConnection) {
-        if let model = auroraClusterModel(of: connection) {
-            model.makeAuroraConnection()
-            return
-        }
         Task {
-            guard await AuroraConnectionSettings.makeAurora(connection) else { return }
+            if let problem = await AuroraConnectionSettings.makeAurora(connection) {
+                alert("“\(connection.name)” is still a MySQL connection.", problem, style: .informational)
+                return
+            }
             AuroraConnectionSettings.showAWSKeys(of: connection, over: presentingWindow, problem: nil)
         }
     }

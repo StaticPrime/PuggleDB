@@ -138,6 +138,17 @@ struct SQLServerSecurityTests {
         #expect(SQLServerSecurity.dropLogin(strict).batches == ["DROP LOGIN [app]"] && SQLServerSecurity.dropLogin(strict).notes.count == 1)
     }
 
+    @Test("A login’s default database changed to the one whose name differs only in how an accent is written is written, as chosen: catches a binary collation’s other database taken for the login’s own, and the change never sent")
+    func defaultDatabaseWrittenTheOtherWay() {
+        let composed = "caf\u{E9}", decomposed = "cafe\u{301}"
+        let login = SQLServerLogin(name: "app", defaultDatabase: composed)
+        var draft = SQLServerLoginDraft(login)
+        #expect(SQLServerSecurity.alterLogin(login, to: draft, server: ServerAdminTest.sql2022).isEmpty)
+        draft.defaultDatabase = decomposed
+        let batches = SQLServerSecurity.alterLogin(login, to: draft, server: ServerAdminTest.sql2022).batches
+        #expect(batches.map { Array($0.utf8) } == [Array(("ALTER LOGIN [app] WITH DEFAULT_DATABASE = [" + decomposed + "]").utf8)], "\(batches)")
+    }
+
     // MARK: Server roles and credentials
 
     @Test("Server roles read with members, public counts as fixed, and dropping one takes its members out first: catches DROP SERVER ROLE refused for its members")

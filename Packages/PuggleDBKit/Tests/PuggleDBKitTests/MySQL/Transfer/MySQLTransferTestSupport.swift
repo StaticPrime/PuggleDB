@@ -194,6 +194,7 @@ struct MySQLTransferTestDialect: RelationalDialect, RelationalScripting, Relatio
     var transferFractionDigits: Int { 6 }
     var transferBatchSeparator: String? { nil }
     func transferIdentitySQL(for object: RelationalObjectRef) -> String? { MySQLTransferTypes.identitySQL(for: object, server: server) }
+    func transferIsLockWait(_ error: any Error) -> Bool { MySQLDialect(server: server).transferIsLockWait(error) }
 
     func load(_ rows: AsyncThrowingStream<[RelationalRow], any Error>, into table: RelationalObjectRef, columns: [RelationalColumnInfo],
               on connection: any RelationalConnection) async throws -> Int {

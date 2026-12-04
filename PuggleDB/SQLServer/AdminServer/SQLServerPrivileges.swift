@@ -59,10 +59,13 @@ struct SQLServerPermissionGrid: View {
     var grantors: [String: String] = [:]
     var isEditable = true
     var search = ""
+    /// The columns the grid is sorted by, the first first; none keeps the permissions' order. Grant, With Grant and Deny
+    /// don't sort: a row would move from under the pointer as its box is ticked.
+    @State private var order: [KeyPathComparator<SQLServerPermissionGridRow>] = []
 
     var body: some View {
-        Table(shownRows) {
-            TableColumn("Permission") { row in Text(row.name).font(.db(12, .medium)).lineLimit(1) }
+        Table(shownRows, sortOrder: $order) {
+            TableColumn("Permission", value: \.name) { row in Text(row.name).font(.db(12, .medium)).lineLimit(1) }
                 .width(min: 140, ideal: 200)
             TableColumn("Grant") { row in
                 Toggle("Grant \(row.name)", isOn: Binding(get: { cells.isGranted(row.name) }, set: { cells.setGrant(row.name, $0) }))
@@ -82,7 +85,7 @@ struct SQLServerPermissionGrid: View {
                     .help("Denied, whatever a role grants")
             }
             .width(44)
-            TableColumn("Effective") { row in
+            TableColumn("Effective", value: \.inEffect) { row in
                 if let effective {
                     Image(systemName: effective.contains(row.name) ? "checkmark.circle.fill" : "minus")
                         .foregroundStyle(effective.contains(row.name) ? Theme.success : Theme.textTertiary)
@@ -91,20 +94,33 @@ struct SQLServerPermissionGrid: View {
                 }
             }
             .width(60)
-            TableColumn("Grantor") { row in Text(grantors[row.name] ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Grantor", value: \.grantor) { row in Text(row.grantor).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 50, ideal: 80)
-            TableColumn("Implied By") { row in
-                Text([row.covering, row.parent].compactMap { $0 }.joined(separator: ", ")).foregroundStyle(Theme.textTertiary).lineLimit(1)
+            TableColumn("Implied By", value: \.impliedBy) { row in
+                Text(row.impliedBy).foregroundStyle(Theme.textTertiary).lineLimit(1)
                     .help("The wider permissions that include it")
             }
         }
         .font(.db(12))
     }
 
-    private var shownRows: [SQLServerPermissionRow] {
+    private var shownRows: [SQLServerPermissionGridRow] {
         let text = search.trimmingCharacters(in: .whitespaces)
-        return text.isEmpty ? rows : rows.filter { $0.name.localizedCaseInsensitiveContains(text) }
+        return (text.isEmpty ? rows : rows.filter { $0.name.localizedCaseInsensitiveContains(text) })
+            .map { SQLServerPermissionGridRow(row: $0, inEffect: effective?.contains($0.name) == true ? 1 : 0, grantor: grantors[$0.name] ?? "") }
+            .sorted(using: order)
     }
+}
+
+/// A permission grid's row as it shows, with what its columns sort by.
+struct SQLServerPermissionGridRow: Identifiable {
+    let row: SQLServerPermissionRow
+    /// 1 when the principal has the permission in effect.
+    let inEffect: Int
+    let grantor: String
+    var id: String { row.id }
+    var name: String { row.name }
+    var impliedBy: String { [row.covering, row.parent].compactMap { $0 }.joined(separator: ", ") }
 }
 
 // MARK: Choosing principals
@@ -212,8 +228,19 @@ final class SQLServerPrivilegesModel: SQLServerAdminTool {
         self.securable = securable
     }
 
+    /// What the tab shows (`RelationalTabIdentity`): the securable’s class, then its database and names each quoted, so
+    /// names that hold colons or dots never make another securable’s (the database “a:b” with the user “c” isn’t the
+    /// database “a” with the user “b:c”, nor the schema “a.b” with the table “c” the schema “a” with the table “b.c”).
     static func identity(_ securable: SQLServerSecurable) -> String {
-        "sqlserver.privileges:\(securable.className):\(securable.database ?? ""):\(securable.displayName)"
+        let kind = "sqlserver.privileges"
+        switch securable {
+        case .server:
+            return RelationalTabIdentity.make(kind, securable.className)
+        case .object(let object), .type(let object), .xmlSchemaCollection(let object):
+            return RelationalTabIdentity.make(kind, securable.className, object.database, object.schema, object.name)
+        default:
+            return RelationalTabIdentity.make(kind, securable.className, securable.database, securable.displayName)
+        }
     }
 
     var tabTitle: String { securable == .server ? "Server Permissions" : securable.displayName }

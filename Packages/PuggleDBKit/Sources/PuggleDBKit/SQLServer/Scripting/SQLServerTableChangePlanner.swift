@@ -571,7 +571,7 @@ enum SQLServerTableChangePlanner {
     /// through a temporary name first.
     static func renameStatements(_ changes: [ColumnChange], table: RelationalObjectRef) -> [String] {
         func rename(_ from: String, _ to: String) -> String {
-            "EXEC sys.sp_rename @objname = \(Text.literal(Text.qualified(table, from))), @newname = \(Text.literal(to)), @objtype = N'COLUMN';"
+            Text.declaring { "EXEC sys.sp_rename @objname = \($0.text(Text.qualified(table, from))), @newname = \($0.text(to)), @objtype = N'COLUMN';" }
         }
         let oldNames = Set(changes.map(\.original.name))
         guard changes.contains(where: { oldNames.contains($0.column.name) }) else {
@@ -824,10 +824,17 @@ enum SQLServerTableChangePlanner {
                    changes.first(where: { $0.column.name == identity.name })?.identityChanged == false {
                     // The new table goes on from where the old one was, not from its largest row (rows deleted at the end
                     // keep their numbers used). EXEC (…) joins only literals and variables, so the statement is built
-                    // in a variable first.
+                    // in a variable first; DBCC takes no expression either, so inside it a name one literal can’t hold
+                    // is set in a variable of its own.
+                    var start = "N'DBCC CHECKIDENT (' + \(Text.literal(Text.literal(temporary))) + N', RESEED, '"
+                    if Text.splits(temporary) {
+                        var inner = Text.variables()
+                        let target = inner.text(temporary)
+                        start = Text.literal(inner.statement("DBCC CHECKIDENT (\(target), RESEED, "))
+                    }
                     statements.append("""
                         DECLARE @next numeric(38, 0) = IDENT_CURRENT(\(Text.literal(table)));
-                        DECLARE @reseed nvarchar(max) = N'DBCC CHECKIDENT (' + \(Text.literal(Text.literal(temporary))) + N', RESEED, ' + CONVERT(nvarchar(40), @next) + N') WITH NO_INFOMSGS;';
+                        DECLARE @reseed nvarchar(max) = \(start) + CONVERT(nvarchar(40), @next) + N') WITH NO_INFOMSGS;';
                         IF @next IS NOT NULL
                             EXEC (@reseed);
                         """)
@@ -837,7 +844,7 @@ enum SQLServerTableChangePlanner {
             }
         }
         statements.append("DROP TABLE \(table);")
-        statements.append("EXEC sys.sp_rename @objname = \(Text.literal(temporary)), @newname = \(Text.literal(ref.name)), @objtype = N'OBJECT';")
+        statements.append(Text.declaring { "EXEC sys.sp_rename @objname = \($0.text(temporary)), @newname = \($0.text(ref.name)), @objtype = N'OBJECT';" })
 
         // Keys, checks, indexes, foreign keys and triggers on the new table.
         for constraint in model.constraints where constraint.kind == .primaryKey || constraint.kind == .unique {

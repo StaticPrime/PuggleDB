@@ -41,12 +41,21 @@ final class SQLServerBackupSheetModel {
     @ObservationIgnored weak var controller: SQLServerWindowController?
     @ObservationIgnored weak var window: NSWindow?
     var page: Page = .general
-    var database: String {
+    /// The database backed up, kept by its scalars: choosing the other of two whose names differ only in how an accent
+    /// is written (which a binary collation keeps apart) is a change, which views see too (`String`'s `==` takes the
+    /// two for one, so a change between them as text isn't one Observation passes on); its facts are read and the file
+    /// follows it.
+    var databaseName: ScalarName {
         didSet {
-            guard database != oldValue else { return }
+            guard databaseName != oldValue else { return }
             Task { await loadFacts() }
             suggestDestination()
         }
+    }
+    /// The database backed up, as written.
+    var database: String {
+        get { databaseName.text }
+        set { databaseName = ScalarName(newValue) }
     }
     var kind: SQLServerBackupTask.Kind = .full {
         didSet {
@@ -94,7 +103,7 @@ final class SQLServerBackupSheetModel {
 
     init(connection: RelationalOpenConnection, database: String, controller: SQLServerWindowController?) {
         self.connection = connection
-        self.database = database
+        self.databaseName = ScalarName(database)
         self.controller = controller
     }
 
@@ -117,10 +126,11 @@ final class SQLServerBackupSheetModel {
 
     var server: SQLServerServerInfo? { connection.sqlServerInfo }
 
-    /// The databases a backup can be taken of: every one but tempdb.
+    /// The databases a backup can be taken of: every one but tempdb, with the one chosen among them
+    /// (`databaseChoices`).
     var databaseNames: [String] {
         let names = (connection.databases ?? []).map(\.name).filter { $0.caseInsensitiveCompare("tempdb") != .orderedSame }
-        return names.contains(database) ? names : [database] + names
+        return connection.databaseChoices(names, keeping: database)
     }
 
     // MARK: Loading
@@ -145,12 +155,12 @@ final class SQLServerBackupSheetModel {
         let asked = database
         do {
             let read = try await SQLServerBackup.facts(for: asked, session: session)
-            guard asked == database else { return }
+            guard ScalarName.same(asked, database) else { return }
             facts = read
             factsProblem = nil
             if read.recoveryModel.uppercased() == "SIMPLE", kind == .log { kind = .full }
         } catch {
-            guard asked == database else { return }
+            guard ScalarName.same(asked, database) else { return }
             if connection.noteFailure(error) { return }
             facts = nil
             factsProblem = SQLServerDataText.message(error)
@@ -299,8 +309,11 @@ final class SQLServerBackupSheetModel {
                 Task { @MainActor in self?.progress = step }
             }
             result = done
+            // A full backup can start the database's log chain: its facts are read again, so a log backup next isn't
+            // refused for want of one.
+            await loadFacts()
             lastBackups = try? await SQLServerBackupHistory.lastBackups(clock: clock, session: session)
-                .first { $0.database.caseInsensitiveCompare(options.database) == .orderedSame }
+                .first { connection.isSameDatabase($0.database, options.database) }
             SQLServerBackupHistoryTabModel.refreshOpen(on: connection, database: options.database)
         } catch {
             if connection.noteFailure(error) { failure = SQLServerDataText.message(error); return }
@@ -457,8 +470,9 @@ struct SQLServerBackupSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             SQLServerDataSection("Source") {
                 FieldRow("Database") {
-                    Picker("Database", selection: $model.database) {
-                        ForEach(model.databaseNames, id: \.self) { name in Text(name).tag(name) }
+                    // By the names' scalars: of two that differ only in how an accent is written, each is a choice.
+                    Picker("Database", selection: $model.databaseName) {
+                        ForEach(model.databaseNames, id: \.scalarName) { name in Text(name).tag(name.scalarName) }
                     }
                     .labelsHidden()
                     .fixedSize()

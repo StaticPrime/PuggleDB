@@ -283,7 +283,7 @@ private struct RedisCLIConsole: View {
             HStack(spacing: 0) {
                 Text(session.prompt)
                     .font(.code(12, .semibold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(Theme.accentText)
                     .lineLimit(1)
                     .fixedSize()
                     .accessibilityHidden(true)
@@ -316,7 +316,7 @@ private struct RedisCLIOutput: NSViewRepresentable {
             textView.textContainerInset = NSSize(width: 6, height: 6)
             textView.delegate = context.coordinator
             textView.setAccessibilityLabel("CLI output")
-            textView.linkTextAttributes = [.foregroundColor: Theme.accentNS, .underlineStyle: NSUnderlineStyle.single.rawValue,
+            textView.linkTextAttributes = [.foregroundColor: Theme.accentTextNS, .underlineStyle: NSUnderlineStyle.single.rawValue,
                                            .cursor: NSCursor.pointingHand]
             context.coordinator.textView = textView
         }
@@ -428,6 +428,8 @@ final class RedisCLIInputTextView: NSTextView, RedisCommandTarget {
     private var tabChoices: (names: [String], index: Int)?
     /// The gray text after the caret: the arguments still to type.
     private var hint: String?
+    /// The hint's color: the quietest text's, which reads at 4.5:1 or more.
+    static let hintColor = Theme.textTertiaryNS
 
     private var catalog: RedisCommandCatalog? { session.flatMap { RedisCommandKnowledge.shared.catalog(for: $0.connection) } }
 
@@ -552,6 +554,6 @@ final class RedisCLIInputTextView: NSTextView, RedisCommandTarget {
         guard let hint, !hint.isEmpty, selectedRange().location == (string as NSString).length, let layoutManager, let textContainer else { return }
         let used = layoutManager.usedRect(for: textContainer)
         let origin = NSPoint(x: textContainerOrigin.x + (string.isEmpty ? 0 : used.maxX), y: textContainerOrigin.y)
-        (hint as NSString).draw(at: origin, withAttributes: [.font: font ?? Theme.codeFont(12), .foregroundColor: NSColor.tertiaryLabelColor])
+        (hint as NSString).draw(at: origin, withAttributes: [.font: font ?? Theme.codeFont(12), .foregroundColor: Self.hintColor])
     }
 }

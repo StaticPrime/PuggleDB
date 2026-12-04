@@ -579,6 +579,9 @@ extension SelfTest {
         workspace.disconnect(readOnly.id)
         workspace.disconnect(production.id)
         await app.library.delete([readOnly.id, production.id])
+
+        // MARK: Always Encrypted columns' notes
+        checkReadOnlyColumnNotes()
     }
 
     // MARK: On a real server

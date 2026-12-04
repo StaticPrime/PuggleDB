@@ -20,7 +20,8 @@ extension RelationalConnectionDisplay {
 }
 
 /// The bar along the top of a SQL tool’s or object’s tab, as `ToolHeader` is in a MongoDB window: where it is
-/// (connection › database › object) with the tool’s name, and the tool’s commands on the right.
+/// (connection › database › object) with the tool’s name, whether the connection is a production one (the one place the
+/// window says it) or read-only, and the tool’s commands on the right.
 struct RelationalToolHeader<Trailing: View>: View {
     let connection: any RelationalConnectionDisplay
     var database: String?
@@ -45,14 +46,13 @@ struct RelationalToolHeader<Trailing: View>: View {
             }
             Text(tool)
                 .font(.db(10.5, .semibold))
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(Theme.accentText)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Capsule().fill(Theme.accent.opacity(0.12)))
                 .fixedSize()
             if connection.isProduction {
-                RelationalBadge(text: "Production", color: Theme.danger, symbol: "exclamationmark.shield.fill")
-                    .help("A production server: changes are confirmed before they’re made")
+                ProductionCapsule(help: "A production server: changes are confirmed before they’re made")
             }
             if connection.isReadOnly {
                 Label("Read-Only", systemImage: "lock.fill")
@@ -133,7 +133,7 @@ struct RelationalSearchField: View {
 /// A small capsule with a word in it: a role’s attribute, a setting’s “Restart needed”.
 struct RelationalBadge: View {
     let text: String
-    var color: Color = Theme.accent
+    var color: Color = Theme.accentText
     var symbol: String?
 
     var body: some View {

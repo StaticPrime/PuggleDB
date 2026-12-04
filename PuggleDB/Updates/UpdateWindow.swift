@@ -229,7 +229,7 @@ struct UpdateBannerView: View {
                     Button("Click Here") { UpdateController.shared.installFromBanner() }
                         .buttonStyle(.plain)
                         .font(.db(12.5, .semibold))
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(Theme.accentText)
                         .pointingHand()
                         .help(update.isFromAppStore ? "Open \(appName) in the App Store" : "Download and install version \(update.version.description)")
                     Text("to update.")

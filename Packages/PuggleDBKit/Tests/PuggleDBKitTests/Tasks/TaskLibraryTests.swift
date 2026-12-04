@@ -243,7 +243,7 @@ struct TaskLibraryTests {
              .weekly(weekdays: [6, 2, 4], hour: 21, minute: 30)),
             (.importData(ImportTask(connectionID: Self.local, source: try file("/Users/pug/c.csv"), format: .csv, csv: csv, target: Self.orders, mode: .upsert, stopsAtFirstError: true)),
              .monthly(days: [31, 1, 15], hour: 6, minute: 0)),
-            (.copy(CopyTask(sourceConnectionID: Self.local, targetConnectionID: Self.analytics, sources: [Self.orders], targetDatabase: "archive", renames: ["shop.orders": "orders_2026"],
+            (.copy(CopyTask(sourceConnectionID: Self.local, targetConnectionID: Self.analytics, sources: [Self.orders], targetDatabase: "archive", renames: [Self.orders: "orders_2026"],
                             existing: .replace, copiesIndexes: false, copiesOptions: false)), .every(minutes: 60)),
             (.restore(RestoreTask(connectionID: Self.local, folder: try folder("/Users/pug/dump"), items: [RestoreTask.Item(database: "shop", collection: "orders", target: Self.orders)],
                                   mode: .dropFirst, restoresIndexes: false, restoresOptions: false, stopsAtFirstError: true)), .daily(hour: 0, minute: 0)),

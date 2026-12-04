@@ -98,6 +98,10 @@ extension SelfTest {
               console.editorProblemRange == console.lineRange(8) && { console.goToNextError(); return console.editorSelection == console.lineRange(8) }())
         check("sqlserver console: the run ends with its completion time, and errors bring Messages to the front",
               texts(console).last?.hasPrefix("Completion time: ") == true && console.pane == .messages)
+        let finished = Date(timeIntervalSince1970: 1_796_233_376.899)
+        check("sqlserver console: the completion time is written as this Mac writes a date and a time, in its own time zone, as MySQL’s consoles write it too",
+              RelationalConsoleText.completionTime(finished) == "Completion time: " + finished.formatted(date: .abbreviated, time: .standard),
+              RelationalConsoleText.completionTime(finished))
 
         // Keep going: the last batch runs, twice.
         console.keepsGoingAfterErrors = true
@@ -440,9 +444,11 @@ extension SelfTest {
         await setScript(console, SampleSQLServerPlans.joinSQL)
         controller.explainAnalyze(nil)
         _ = await waitFor { !console.isBusy }
-        var refusal = ""
-        if case .failed(let message, _)? = console.plan?.phase { refusal = message }
-        check("sqlserver console: an actual plan is refused while the console has a transaction open", refusal.contains("transaction is open"), refusal)
+        var problem = ""
+        if case .failed(let message, _)? = console.plan?.phase { problem = message }
+        check("sqlserver console: an actual plan while the console has a transaction open runs behind a savepoint, and the transaction stays open",
+              console.plan?.isActual == true && console.plan?.rolledBack == true && console.transactionStatus == .inTransaction,
+              problem + " · \(console.transactionStatus)")
         console.rollBack()
         _ = await waitFor { !console.isBusy }
         console.setAutoCommit(true)

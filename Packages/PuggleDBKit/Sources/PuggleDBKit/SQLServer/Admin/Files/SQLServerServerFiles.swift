@@ -271,7 +271,10 @@ public enum SQLServerServerFiles {
         }
         let result: RelationalResult
         do {
-            result = try await session.query("EXEC master.sys.xp_dirtree \(AdminDataSQL.literal(folder)), 1, 1;", in: "master")
+            // A procedure’s argument takes no expression, so a folder one literal can’t hold goes in a variable.
+            var variables = TSQLVariables()
+            let target = variables.text(folder)
+            result = try await session.query(variables.statement("EXEC master.sys.xp_dirtree \(target), 1, 1;"), in: "master")
         } catch let error as any RelationalServerError where !error.isTimeout {
             throw SQLServerToolsError(.notPermitted, "Your login can’t browse the server’s folders (that usually takes a sysadmin), so type the path "
                                       + "on the server instead.", serverMessage: error.serverMessage)
@@ -295,19 +298,23 @@ public enum SQLServerServerFiles {
     public static func check(_ path: String, session: any SQLServerSession) async throws -> SQLServerPathCheck {
         if let reason = unavailableReason(server: session.server) { throw SQLServerToolsError(.unavailable, reason) }
         if let problem = SQLServerServerPath.problem(path, style: SQLServerPathStyle(server: session.server)) { throw SQLServerToolsError(.invalid, problem) }
-        let literal = AdminDataSQL.literal(path.trimmingCharacters(in: .whitespaces))
+        // The path is a procedure’s argument below, which takes no expression, so a path one literal can’t hold goes in a
+        // variable, which the function takes too.
+        var variables = TSQLVariables()
+        let target = variables.text(path.trimmingCharacters(in: .whitespaces))
+        let fileExists = variables.statement("EXEC master.dbo.xp_fileexist \(target);")
         do {
-            let result = try await session.query("""
+            let result = try await session.query(variables.statement("""
                 SELECT \(AdminDataSQL.flag("file_exists")) AS file_exists, \(AdminDataSQL.flag("file_is_a_directory")) AS is_directory,
                        \(AdminDataSQL.flag("parent_directory_exists")) AS parent_exists
-                FROM sys.dm_os_file_exists(\(literal))
-                """, in: "master")
+                FROM sys.dm_os_file_exists(\(target))
+                """), in: "master")
             if let row = AdminDataRows(result).all.first { return check(row, fileColumn: "file_exists", directoryColumn: "is_directory", parentColumn: "parent_exists") }
         } catch let error as any RelationalServerError where !error.isTimeout {
             // Fall back to the procedure below.
         }
         let result = try await AdminDataFailure.explaining("check paths on the server", permission: "a sysadmin") {
-            try await session.query("EXEC master.dbo.xp_fileexist \(literal);", in: "master")
+            try await session.query(fileExists, in: "master")
         }
         guard let row = AdminDataRows(result).all.first else { throw SQLServerToolsError(.failed, "The server didn’t say whether “\(path)” is there.") }
         return check(row, fileColumn: "File Exists", directoryColumn: "File is a Directory", parentColumn: "Parent Directory Exists")

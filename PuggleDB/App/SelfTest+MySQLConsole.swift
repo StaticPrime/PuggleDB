@@ -91,6 +91,78 @@ extension SelfTest {
               MySQLConsoleOptions.fetchesWarnings(in: preferences.sessionOptions) == app.settings.mySQL.consoleFetchesWarnings
                   && preferences.queryCodeLanguage == app.settings.mySQL.queryCodeLanguage.rawValue)
         await checkMySQLParameterInfoOffline(dialect)
+        await checkMySQLStopRefusedOffline(app: app, controller: controller)
+        await checkMySQLConsoleNumberOffline(app: app, controller: controller)
+    }
+
+    /// The header's number for the console's connection, on a made-up server whose connections say the server doesn't know
+    /// them by the numbers they were given (as behind a proxy that numbers connections its own way), then on one whose
+    /// connections say it does.
+    private static func checkMySQLConsoleNumberOffline(app: AppModel, controller: MySQLWindowController) async {
+        let workspace = controller.workspace
+        let selectionBefore = workspace.treeSelection
+        let server = MadeUpMySQLServer("Self-Test Console Number")
+        server.setKeepsConnectionIDs(false)
+        guard let connection = await server.connect(app: app, in: workspace) else {
+            check("mysql console: a made-up MySQL server connects for the header's number", false)
+            return
+        }
+        let console = workspace.openConsole(in: connection, database: "shop")
+        quietMySQLConsole(console)
+        let ready = await waitFor(10) { console.connectionState == .ready }
+        let unnumbered = ready && console.processID == nil && console.processNote == MySQLDialect.unknownConnectionNumber
+        server.setKeepsConnectionIDs(true)
+        console.reconnect()
+        let reconnected = await waitFor(10) { console.connectionState == .ready && console.processID != nil }
+        let numbered = reconnected && console.processNote == nil
+        check("mysql console: behind something that numbers connections its own way, the header shows no number for the console's connection, which could find another client's connection in Processes, and says why; where the server knows the connection by its number, the header shows it",
+              unnumbered && numbered, "\(console.connectionState), \(console.processID.map(String.init) ?? "no number"), \(console.processNote ?? "no note")")
+        workspace.closeTabs { $0.connection === connection }
+        workspace.disconnect(server.saved.id)
+        await app.library.delete([server.saved.id])
+        workspace.treeSelection = selectionBefore
+    }
+
+    /// Stop where PuggleDB couldn't be sure KILL QUERY would stop only the console's statement (behind a proxy that numbers
+    /// connections its own way, say), on a made-up server whose connection ends the statement as the Kit's client does
+    /// then: closed, with the Kit's sentence. The run ends with that sentence, which says what to do instead, and never says
+    /// the server stopped the statement; the console's next run connects again.
+    private static func checkMySQLStopRefusedOffline(app: AppModel, controller: MySQLWindowController) async {
+        let workspace = controller.workspace
+        let selectionBefore = workspace.treeSelection
+        let server = MadeUpMySQLServer("Self-Test Console Stop")
+        let sentence = MySQLStopRefusal.renumbered.sentence(place: "db.pugshop.example:3306")
+        server.respond { sql in
+            guard sql == "SELECT SLEEP(30)" else { return [] }
+            try await Task.sleep(for: .milliseconds(1_500))
+            throw DatabaseError.connection(message: sentence)
+        }
+        guard let connection = await server.connect(app: app, in: workspace) else {
+            check("mysql console: a made-up MySQL server connects for Stop's sentence", false)
+            return
+        }
+        let console = workspace.openConsole(in: connection, database: "shop")
+        quietMySQLConsole(console)
+        await setMySQLScript(console, "SELECT SLEEP(30);")
+        console.runAll()
+        _ = await waitFor(5) { console.isBusy }
+        let first = console.processID
+        try? await Task.sleep(for: .milliseconds(300))
+        console.stop()
+        let ended = await waitFor(10) { !console.isBusy }
+        let texts = mySQLConsoleTexts(console)
+        let lost = console.connectionState == .failed(sentence)
+        await setMySQLScript(console, "SELECT 1;")
+        await runMySQLConsole(console) { $0.runAll() }
+        check("mysql console: where PuggleDB can't be sure KILL QUERY would stop only the console's statement, Stop ends the run with the Kit's sentence saying what to do instead, never that the server stopped it, and the next run connects again",
+              ended && texts.contains { $0.hasSuffix(sentence) } && !texts.contains { $0.contains("Query was canceled") } && lost
+                  && console.connectionState == .ready && console.processID != nil && console.processID != first,
+              texts.joined(separator: " | "))
+        server.respond(nil)
+        workspace.closeTabs { $0.connection === connection }
+        workspace.disconnect(server.saved.id)
+        await app.library.delete([server.saved.id])
+        workspace.treeSelection = selectionBefore
     }
 
     /// Parameter Info without a server, and with one that has no help or is slow to answer.
@@ -283,17 +355,28 @@ extension SelfTest {
 
         let routines = (try? await MySQLCatalogReader(server: connection.mySQLServerInfo).routines(in: "", database: "pugshop", session: session)) ?? []
         if let procedure = routines.first(where: { $0.name == "top_products" }) {
+            workspace.treeSelection = .node(connection.id, RelationalExplorerNode(id: "db:pugshop/routine:top_products", kind: "procedure", title: "top_products",
+                                                                                  symbol: "gearshape", database: "pugshop", target: .routine(procedure)))
+            let offered = controller.canPerform(#selector(RelationalWindowController.executeProcedure(_:)))
             let parameters = (try? await support.procedureParameters(of: procedure, session: session)) ?? []
-            let call = support.executeScript(for: procedure, parameters: parameters, arguments: ["how_many": .value("3")])
-            let procedureConsole = RelationalConsoleModel.runProcedure(procedure, parameters: parameters, arguments: ["how_many": .value("3")],
+            // The sheet's model, as Execute Procedure… shows it: Run waits for how_many's value, then runs the CALL it writes.
+            let sheet = RelationalExecuteProcedureState(routine: procedure, parameters: parameters, support: support,
+                                                        words: RelationalConsoleWords.words(for: connection.kind))
+            let waiting = sheet.waitingFor
+            if !sheet.rows.isEmpty { sheet.rows[0].text = "3" }
+            let call = sheet.script
+            let procedureConsole = RelationalConsoleModel.runProcedure(procedure, parameters: parameters, arguments: sheet.arguments,
                                                                          connection: connection, workspace: workspace)
             if let procedureConsole { quietMySQLConsole(procedureConsole) }
             let ran = await waitFor(15) { procedureConsole.map { !$0.isBusy && !$0.results.isEmpty } ?? false }
-            check("mysql console: Execute Procedure asks for its parameters and runs a CALL in a console of its own",
-                  parameters.map(\.name) == ["how_many"] && call.hasSuffix("top_products`(3);") && ran && procedureConsole?.results.first?.rows.count == 3,
-                  call + " / " + (procedureConsole.map { mySQLConsoleTexts($0).joined(separator: " | ") } ?? "no console"))
+            check("mysql console: Execute Procedure… is there for the procedure the explorer has selected, asks for its parameter, and runs the CALL it writes in a console of its own",
+                  offered && parameters.map(\.name) == ["how_many"] && waiting == ["how_many"] && sheet.waitingFor.isEmpty && call.hasSuffix("top_products`(3);")
+                      && procedureConsole?.script == call && ran && procedureConsole?.results.first?.rows.count == 3,
+                  "offered \(offered), waiting for \(waiting): " + call + " / " + (procedureConsole.map { mySQLConsoleTexts($0).joined(separator: " | ") } ?? "no console"))
+            workspace.treeSelection = .connection(connection.id)
         } else {
-            check("mysql console: Execute Procedure asks for its parameters and runs a CALL in a console of its own", false, "top_products isn’t listed")
+            check("mysql console: Execute Procedure… is there for the procedure the explorer has selected, asks for its parameter, and runs the CALL it writes in a console of its own",
+                  false, "top_products isn’t listed")
         }
 
         if let tab = workspace.tabs.first(where: { $0.console === console }) { workspace.selectedTabID = tab.id }

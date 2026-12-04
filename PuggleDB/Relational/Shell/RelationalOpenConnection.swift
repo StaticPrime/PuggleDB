@@ -90,9 +90,11 @@ final class RelationalOpenConnection: Identifiable {
     /// is ("db.example.com,1500").
     var serverDescription: String { session?.serverDescription ?? saved.serverDescription }
 
-    /// A database by name, once the databases are listed.
+    /// A database by name, once the databases are listed: the one the server takes the name for
+    /// (`RelationalDatabaseNames.areSame`), so each of two whose names differ only in how an accent is written, which
+    /// MySQL and a binary collation of SQL Server keep apart, is found by its own.
     func database(_ name: String) -> RelationalDatabase? {
-        databases?.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        databases?.first { RelationalDatabaseNames.areSame($0.name, name, kind: kind, dialect: dialect) }
     }
 
     // MARK: Connecting
@@ -213,8 +215,10 @@ final class RelationalOpenConnection: Identifiable {
         do {
             let all = try await session.databases()
             let settings = saved.relationalSettings
+            // The connection's own database as the server compares names: not another whose name differs only in how an
+            // accent is written, where the server keeps them apart.
             databases = settings.showsAllDatabases || settings.database.isEmpty
-                ? all : all.filter { $0.name.caseInsensitiveCompare(settings.database) == .orderedSame }
+                ? all : all.filter { RelationalDatabaseNames.areSame($0.name, settings.database, kind: kind, dialect: session.dialect) }
             databasesError = nil
         } catch is CancellationError {
             // The session was closed meanwhile (disconnected, or lost and connected again).

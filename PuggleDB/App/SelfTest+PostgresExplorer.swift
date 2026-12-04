@@ -87,7 +87,7 @@ extension SelfTest {
         }
         check("explorer: opening a table lists its Columns, Keys and Constraints and Indexes (Triggers only when it has some)",
               loaded && folders == [.columns, .constraints, .indexes],
-              "\(folders) \(explorer.children(of: ordersRow).map(\.key)) \(publicSchema.detailErrors) \(publicSchema.details.keys.sorted())")
+              "\(folders) \(explorer.children(of: ordersRow).map(\.key)) \(publicSchema.detailErrors) \(publicSchema.details.keys.map(\.text).sorted())")
         func rows(_ folder: PostgresRelationFolder, of row: PostgresTreeItem) -> [PostgresTreeItem] {
             explorer.children(of: row).first { if case .relationFolder(_, _, folder) = $0.kind { true } else { false } }
                 .map { explorer.children(of: $0) } ?? []
@@ -147,7 +147,7 @@ extension SelfTest {
         }
         check("explorer: a view has only its columns", viewFolders == [.columns],
               "\(String(describing: viewFolders)) \(explorer.treeItem(for: .relation(id, view)).map { explorer.children(of: $0).map(\.key) } ?? []) "
-                + "\(publicSchema.detailErrors) \(publicSchema.details.keys.sorted())")
+                + "\(publicSchema.detailErrors) \(publicSchema.details.keys.map(\.text).sorted())")
 
         // MARK: Dragging
         func draggedText(_ row: PostgresTreeItem?) -> String? {
@@ -205,7 +205,7 @@ extension SelfTest {
               matviewMenu.contains("Refresh Materialized View…") && !matviewMenu.contains("Truncate…"), matviewMenu.sorted().joined(separator: ", "))
 
         // MARK: Generate SQL
-        if let details = publicSchema.details["orders"] {
+        if let details = publicSchema.details[ScalarName("orders")] {
             let insert = PostgresSQLTemplates.template(.insert, for: orders, columns: details.columns, key: details.rowIdentity)
             let update = PostgresSQLTemplates.template(.update, for: orders, columns: details.columns, key: details.rowIdentity)
             check("explorer: Generate SQL’s INSERT leaves the identity out and asks for each value",
@@ -269,7 +269,7 @@ extension SelfTest {
             check("explorer: Run adds the column, closes the sheet, and the structure tab and the explorer show it",
                   every(ran, await waitFor { window.attachedSheet == nil },
                         await waitFor(10) { structure.details?.columns.contains { $0.name == "puggledb_selftest_note" } == true },
-                        await waitFor(10) { publicSchema.details["orders"]?.columns.contains { $0.name == "puggledb_selftest_note" } == true }))
+                        await waitFor(10) { publicSchema.details[ScalarName("orders")]?.columns.contains { $0.name == "puggledb_selftest_note" } == true }))
         } else {
             check("explorer: Add Column opens its sheet", false)
         }

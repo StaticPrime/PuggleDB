@@ -36,6 +36,8 @@ final class SQLServerServerPropertiesModel: SQLServerAdminTool {
     var onlyChanged = false
     var onlyWaiting = false
     var selectedOption: Int?
+    /// The columns the settings are sorted by, the first first; none keeps the server's order.
+    var optionOrder: [KeyPathComparator<SQLServerConfigurationOption>] = []
     var authenticationMode: SQLServerAuthenticationMode = .mixed
     var loginAuditing: SQLServerLoginAuditing = .failedOnly
 
@@ -95,6 +97,7 @@ final class SQLServerServerPropertiesModel: SQLServerAdminTool {
             return option.name.localizedCaseInsensitiveContains(text) || option.description.localizedCaseInsensitiveContains(text)
                 || (option.label?.localizedCaseInsensitiveContains(text) ?? false)
         }
+        .sorted(using: optionOrder)
     }
 
     var waitingCount: Int { options.filter { $0.needsRestart || $0.needsReconfigure }.count }
@@ -261,8 +264,8 @@ struct SQLServerServerPropertiesView: View {
                     Spacer()
                 }
                 Divider()
-                Table(model.shownOptions, selection: $model.selectedOption) {
-                    TableColumn("Setting") { option in
+                Table(model.shownOptions, selection: $model.selectedOption, sortOrder: $model.optionOrder) {
+                    TableColumn("Setting", value: \.shownName) { option in
                         HStack(spacing: 5) {
                             Text(option.label ?? option.name).font(.db(12, .medium)).lineLimit(1).help(option.name)
                             if option.needsRestart {
@@ -279,7 +282,7 @@ struct SQLServerServerPropertiesView: View {
                         }
                     }
                     .width(min: 180, ideal: 260)
-                    TableColumn("Configured") { option in
+                    TableColumn("Configured", value: \.value) { option in
                         TextField("Value", text: Binding(get: { model.text(of: option) }, set: { model.setText($0, of: option) }))
                             .textFieldStyle(.roundedBorder).font(.code(11.5)).labelsHidden()
                             .foregroundStyle(model.edits[option.name] != nil ? Theme.accent : Theme.textPrimary)
@@ -287,20 +290,20 @@ struct SQLServerServerPropertiesView: View {
                             .accessibilityLabel("\(option.label ?? option.name), configured value")
                     }
                     .width(min: 80, ideal: 110)
-                    TableColumn("Running") { option in
+                    TableColumn("Running", value: \.valueInUse) { option in
                         Text(String(option.valueInUse)).font(.code(11.5))
                             .foregroundStyle(option.value != option.valueInUse ? Theme.warning : Theme.textSecondary)
                     }
                     .width(min: 60, ideal: 90)
-                    TableColumn("Default") { option in
+                    TableColumn("Default", value: \.defaultOrLeast) { option in
                         Text(option.defaultValue.map(String.init) ?? "").font(.code(11.5)).foregroundStyle(option.isDefault ? Theme.textTertiary : Theme.textSecondary)
                     }
                     .width(min: 50, ideal: 80)
-                    TableColumn("Range") { option in
+                    TableColumn("Range", value: \.rangeText) { option in
                         Text(verbatim: "\(option.minimum) to \(option.maximum)").font(.code(11)).foregroundStyle(Theme.textTertiary).lineLimit(1)
                     }
                     .width(min: 70, ideal: 130)
-                    TableColumn("What It Does") { option in
+                    TableColumn("What It Does", value: \.description) { option in
                         Text(option.description).foregroundStyle(Theme.textSecondary).lineLimit(1).help(option.description)
                     }
                 }
@@ -322,7 +325,7 @@ struct SQLServerServerPropertiesView: View {
                     }
                     Spacer()
                     if !model.edits.isEmpty {
-                        Text(SQLServerAdminText.plural(model.edits.count, "change")).foregroundStyle(Theme.accent)
+                        Text(SQLServerAdminText.plural(model.edits.count, "change")).foregroundStyle(Theme.accentText)
                     }
                     Button("Revert") { model.edits = [:] }.disabled(model.edits.isEmpty)
                     Button("Apply…") { model.applySettings() }.disabled(model.edits.isEmpty || model.isReadOnly)
@@ -377,4 +380,14 @@ struct SQLServerServerPropertiesView: View {
         }
         .background(Theme.canvas)
     }
+}
+
+// MARK: What the columns sort by
+
+/// What the settings' columns show, which a click on their header sorts by. Configured sorts by the server's value, not
+/// one being typed, so that a setting doesn't move while it's changed.
+fileprivate extension SQLServerConfigurationOption {
+    var shownName: String { label ?? name }
+    var defaultOrLeast: Int64 { defaultValue ?? .min }
+    var rangeText: String { "\(minimum) to \(maximum)" }
 }

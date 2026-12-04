@@ -46,11 +46,20 @@ final class SQLServerLoginEditor: Identifiable {
     private(set) var serverRoles: [SQLServerServerRole] = []
     private(set) var credentials: [String] = []
     private(set) var databases: [String] = []
-    // User mapping
-    private(set) var mappings: [String: SQLServerLoginMapping] = [:]
-    var editedMappings: [String: SQLServerLoginMapping] = [:]
-    var mappingDatabase: String? { didSet { if mappingDatabase != oldValue { loadMapping() } } }
-    private(set) var databaseRoles: [String: [String]] = [:]
+    // User mapping, by database: by its name's scalars, as a binary collation keeps apart two databases whose names
+    // differ only in how an accent is written.
+    private(set) var mappings: [ScalarName: SQLServerLoginMapping] = [:]
+    var editedMappings: [ScalarName: SQLServerLoginMapping] = [:]
+    /// The database whose mapping is shown, kept by its scalars: choosing the other of two whose names differ only in
+    /// how an accent is written is a change, which views see too (`String`'s `==` takes the two for one, so a change
+    /// between them as text isn't one Observation passes on).
+    var mappingDatabaseName: ScalarName? { didSet { if mappingDatabaseName != oldValue { loadMapping() } } }
+    /// The database whose mapping is shown, as written.
+    var mappingDatabase: String? {
+        get { mappingDatabaseName?.text }
+        set { mappingDatabaseName = newValue.map(ScalarName.init) }
+    }
+    private(set) var databaseRoles: [ScalarName: [String]] = [:]
     private(set) var mappingProblem: String?
     private(set) var loadingMapping = false
     // Server permissions
@@ -126,22 +135,23 @@ final class SQLServerLoginEditor: Identifiable {
     private func loadMapping() {
         mappingProblem = nil
         guard let database = mappingDatabase, let session = connection.sqlServerSession else { return }
+        let key = database.scalarName
         let existing = existing
         loadingMapping = true
         Task {
             defer { loadingMapping = false }
             do {
-                if databaseRoles[database] == nil {
-                    databaseRoles[database] = try await SQLServerSecurity.roles(in: database, session: session).map(\.name)
+                if databaseRoles[key] == nil {
+                    databaseRoles[key] = try await SQLServerSecurity.roles(in: database, session: session).map(\.name)
                 }
-                if mappings[database] == nil {
+                if mappings[key] == nil {
                     let mapping = if let existing { try await SQLServerSecurity.loginMapping(for: existing, in: database, session: session) }
                         else { SQLServerLoginMapping(database: database) }
-                    mappings[database] = mapping
-                    if editedMappings[database] == nil { editedMappings[database] = mapping }
+                    mappings[key] = mapping
+                    if editedMappings[key] == nil { editedMappings[key] = mapping }
                 }
             } catch {
-                guard mappingDatabase == database else { return }
+                guard mappingDatabase?.scalarName == key else { return }
                 mappingProblem = SQLServerAdminText.message(error)
             }
         }
@@ -149,19 +159,19 @@ final class SQLServerLoginEditor: Identifiable {
 
     /// The chosen database's mapping as edited.
     var mapping: Binding<SQLServerLoginMapping>? {
-        guard let database = mappingDatabase, editedMappings[database] != nil else { return nil }
-        return Binding(get: { [weak self] in self?.editedMappings[database] ?? SQLServerLoginMapping(database: database) },
-                       set: { [weak self] in self?.editedMappings[database] = $0 })
+        guard let database = mappingDatabase, editedMappings[database.scalarName] != nil else { return nil }
+        return Binding(get: { [weak self] in self?.editedMappings[database.scalarName] ?? SQLServerLoginMapping(database: database) },
+                       set: { [weak self] in self?.editedMappings[database.scalarName] = $0 })
     }
 
     /// Whether the login has a user in a database, as edited (or as read, for databases not opened yet).
     func isMapped(_ database: String) -> Bool {
-        (editedMappings[database] ?? mappings[database])?.user != nil
+        (editedMappings[database.scalarName] ?? mappings[database.scalarName])?.user != nil
     }
 
     /// Maps the login into the chosen database (a user named as the login, in `dbo`), or takes the mapping away.
     func setMapped(_ on: Bool) {
-        guard let database = mappingDatabase, var mapping = editedMappings[database] else { return }
+        guard let database = mappingDatabase, var mapping = editedMappings[database.scalarName] else { return }
         if on {
             mapping.user = mapping.user ?? (draft.name.isEmpty ? "new_user" : draft.name)
             mapping.defaultSchema = mapping.defaultSchema ?? "dbo"
@@ -169,7 +179,7 @@ final class SQLServerLoginEditor: Identifiable {
             mapping.user = nil
             mapping.roles = []
         }
-        editedMappings[database] = mapping
+        editedMappings[database.scalarName] = mapping
     }
 
     // MARK: The change
@@ -212,9 +222,9 @@ final class SQLServerLoginEditor: Identifiable {
         } else {
             list.append(SQLServerSecurity.createLogin(draft, server: server))
         }
-        for database in editedMappings.keys.sorted() {
+        for database in editedMappings.keys.sorted(by: { $0.text < $1.text }) {
             guard let edited = editedMappings[database] else { continue }
-            let old = mappings[database] ?? SQLServerLoginMapping(database: database)
+            let old = mappings[database] ?? SQLServerLoginMapping(database: database.text)
             if old != edited { list.append(SQLServerSecurity.remapLogin(draft.name, from: old, to: edited)) }
         }
         if !isAzure {
@@ -334,8 +344,9 @@ struct SQLServerLoginSheet: View {
             }
             if !editor.isAzure {
                 SQLServerFormRow(label: "Default database") {
-                    Picker("Default database", selection: $editor.draft.defaultDatabase) {
-                        ForEach(databaseChoices, id: \.self) { name in Text(name).tag(name) }
+                    // By the names' scalars: of two that differ only in how an accent is written, each is a choice.
+                    Picker("Default database", selection: $editor.draft.defaultDatabase.scalarName) {
+                        ForEach(databaseChoices, id: \.scalarName) { name in Text(name).tag(name.scalarName) }
                     }
                     .labelsHidden().fixedSize()
                 }
@@ -358,9 +369,9 @@ struct SQLServerLoginSheet: View {
         editor.isAzure ? [.sqlLogin, .entra] : SQLServerLoginEditor.Kind.allCases
     }
 
+    /// The databases a login can start in, with its own among them (`databaseChoices`).
     private var databaseChoices: [String] {
-        let names = (editor.connection.databases ?? []).map(\.name)
-        return names.contains(editor.draft.defaultDatabase) ? names : [editor.draft.defaultDatabase] + names
+        editor.connection.databaseChoices((editor.connection.databases ?? []).map(\.name), keeping: editor.draft.defaultDatabase)
     }
 
     // MARK: Server roles
@@ -377,14 +388,16 @@ struct SQLServerLoginSheet: View {
 
     private var userMapping: some View {
         HStack(alignment: .top, spacing: 10) {
-            List(editor.databases, id: \.self, selection: $editor.mappingDatabase) { database in
+            // By the names' scalars: of two that differ only in how an accent is written, each is a row of its own.
+            List(editor.databases, id: \.scalarName,
+                 selection: $editor.mappingDatabaseName) { database in
                 HStack(spacing: 6) {
                     Image(systemName: editor.isMapped(database) ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(editor.isMapped(database) ? Theme.accent : Theme.textTertiary)
                         .accessibilityLabel(editor.isMapped(database) ? "Mapped" : "Not mapped")
                     Text(database).font(.db(12))
                 }
-                .tag(database)
+                .tag(database.scalarName)
             }
             .listStyle(.bordered(alternatesRowBackgrounds: true))
             .frame(width: 200)
@@ -404,7 +417,7 @@ struct SQLServerLoginSheet: View {
                                 .textFieldStyle(.roundedBorder)
                         }
                         Text("Roles in \(mapping.wrappedValue.database)").font(.db(11, .semibold)).foregroundStyle(Theme.textSecondary)
-                        SQLServerNameChecklist(names: editor.databaseRoles[mapping.wrappedValue.database] ?? [],
+                        SQLServerNameChecklist(names: editor.databaseRoles[mapping.wrappedValue.database.scalarName] ?? [],
                                                chosen: Binding(get: { mapping.wrappedValue.roles }, set: { mapping.wrappedValue.roles = $0 }),
                                                locked: ["public"], height: 130, empty: "Reading the database’s roles…")
                     }

@@ -658,11 +658,22 @@ extension SelfTest {
             state.typedName = state.confirmName ?? ""
             let ran = await state.run()
             _ = await waitFor(20) { model.details?.columns.sorted { $0.position < $1.position }.map(\.name) == order }
-            let rows = try? await session.query("SELECT COUNT(*) AS n, MAX(id) AS top FROM dbo.puggledb_t_orders", in: database)
+            // The rows and the highest identity value, or why they couldn't be read. The alias isn't `top`, which T-SQL
+            // reserves: as a bare name it's a syntax error.
+            var counted: [String] = []
+            var countProblem: String?
+            do {
+                let rows = try await session.query("SELECT COUNT(*) AS n, MAX(id) AS top_id FROM dbo.puggledb_t_orders", in: database)
+                counted = rows.rows.first?.map { $0 ?? "NULL" } ?? []
+            } catch {
+                countProblem = OpenConnection.message(error)
+            }
+            let columns = model.details?.columns.sorted { $0.position < $1.position } ?? []
+            let statusDefault = columns.first { $0.name == "status" }?.defaultExpression
             check("sqlserver structure: Rebuild Table… puts the columns in their new order, keeping the rows, their identity values and the default",
-                  ran && model.details?.columns.sorted { $0.position < $1.position }.map(\.name) == order
-                      && rows?.rows.first == ["2", "2"] && model.details?.columns.first { $0.name == "status" }?.defaultExpression != nil,
-                  state.problem ?? "\(model.details?.columns.map(\.name) ?? [])")
+                  ran && columns.map(\.name) == order && counted == ["2", "2"] && statusDefault != nil,
+                  "ran: \(ran), columns: \(columns.map { "\($0.name) at \($0.position)" }), rows and top id: \(countProblem ?? "\(counted)"), "
+                      + "status default: " + (statusDefault ?? "none") + (state.problem.map { " · " + $0 } ?? ""))
         } else {
             check("sqlserver structure: Rebuild Table… puts the columns in their new order, keeping the rows, their identity values and the default", false,
                   model.notice?.text ?? "")

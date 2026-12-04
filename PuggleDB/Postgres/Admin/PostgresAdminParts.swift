@@ -96,10 +96,11 @@ struct PostgresRolePickerRequest: Identifiable {
     var message: String?
     /// Every role it can choose from: the server's own, then the built-in ones.
     let roles: [PGRole]
-    /// Roles already chosen, shown ticked and disabled.
-    let chosen: Set<String>
+    /// Roles already chosen, shown ticked and disabled. Roles are told apart scalar by scalar, as PostgreSQL tells
+    /// them apart: of two whose names differ only in how an accent is written, each is a choice of its own.
+    let chosen: Set<ScalarName>
     /// Roles that can't be chosen (the role itself, for its memberships).
-    var excluded: Set<String> = []
+    var excluded: Set<ScalarName> = []
     /// Offers PUBLIC (every role) first, for privileges.
     var offersPublic = false
     var action = "Choose"
@@ -110,7 +111,7 @@ struct PostgresRolePickerRequest: Identifiable {
 struct PostgresRolePicker: View {
     let request: PostgresRolePickerRequest
     let close: () -> Void
-    @State private var chosen: Set<String> = []
+    @State private var chosen: Set<ScalarName> = []
     @State private var search = ""
 
     var body: some View {
@@ -125,14 +126,14 @@ struct PostgresRolePicker: View {
                     row("PUBLIC", symbol: "globe", detail: "Every role, now and to come")
                 }
                 Section("Roles") {
-                    ForEach(own, id: \.name) { role in
+                    ForEach(own, id: \.name.scalarName) { role in
                         row(role.name, symbol: role.canLogin ? "person.crop.circle" : "person.2.circle",
                             detail: role.canLogin ? "Can log in" : "Group")
                     }
                 }
                 if !predefined.isEmpty {
                     Section("Built-in") {
-                        ForEach(predefined, id: \.name) { role in
+                        ForEach(predefined, id: \.name.scalarName) { role in
                             row(role.name, symbol: "shield", detail: PostgresRoleText.builtinSummary(role.name))
                         }
                     }
@@ -144,7 +145,7 @@ struct PostgresRolePicker: View {
                 Spacer()
                 Button("Cancel", action: close).keyboardShortcut(.cancelAction)
                 Button(request.action) {
-                    request.choose(chosen.sorted { $0.localizedStandardCompare($1) == .orderedAscending })
+                    request.choose(chosen.map(\.text).sorted { $0.localizedStandardCompare($1) == .orderedAscending })
                     close()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -156,11 +157,11 @@ struct PostgresRolePicker: View {
     }
 
     private var own: [PGRole] {
-        request.roles.filter { !$0.isPredefined && !request.excluded.contains($0.name) && matches($0.name) }
+        request.roles.filter { !$0.isPredefined && !request.excluded.contains(ScalarName($0.name)) && matches($0.name) }
     }
 
     private var predefined: [PGRole] {
-        request.roles.filter { $0.isPredefined && !request.excluded.contains($0.name) && matches($0.name) }
+        request.roles.filter { $0.isPredefined && !request.excluded.contains(ScalarName($0.name)) && matches($0.name) }
     }
 
     private func matches(_ name: String) -> Bool {
@@ -169,9 +170,10 @@ struct PostgresRolePicker: View {
     }
 
     private func row(_ name: String, symbol: String, detail: String) -> some View {
-        let isHeld = request.chosen.contains(name)
-        return Toggle(isOn: Binding(get: { chosen.contains(name) || isHeld },
-                                    set: { if $0 { chosen.insert(name) } else { chosen.remove(name) } })) {
+        let key = ScalarName(name)
+        let isHeld = request.chosen.contains(key)
+        return Toggle(isOn: Binding(get: { chosen.contains(key) || isHeld },
+                                    set: { if $0 { chosen.insert(key) } else { chosen.remove(key) } })) {
             HStack(spacing: 6) {
                 Image(systemName: symbol).foregroundStyle(Theme.accent).frame(width: 16)
                 VStack(alignment: .leading, spacing: 1) {

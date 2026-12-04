@@ -71,6 +71,8 @@ public struct SQLServerColumnFacts: Hashable, Sendable, Codable {
     /// The alias or CLR type the column was declared with, schema-qualified (“dbo.Phone”), or `sysname`; nil for a
     /// plain system type. `RelationalColumnInfo.type` holds the base type, as result sets describe the column.
     public var userType: String?
+    /// The schema of a user’s type in `userType`, whose name may have a dot in it.
+    public var userTypeSchema: String?
     /// The table’s ROWGUIDCOL.
     public var isRowGUID: Bool
     /// Stored as FILESTREAM data.
@@ -79,6 +81,8 @@ public struct SQLServerColumnFacts: Hashable, Sendable, Codable {
     public var isColumnSet: Bool
     /// The XML schema collection a typed `xml` column is checked against (“dbo.Invoices”).
     public var xmlSchemaCollection: String?
+    /// The schema of `xmlSchemaCollection`, whose name may have a dot in it.
+    public var xmlSchemaCollectionSchema: String?
     /// A typed `xml` column takes only whole documents (DOCUMENT), not fragments (CONTENT).
     public var isXMLDocument: Bool
     /// What the server writes into it, for GENERATED ALWAYS columns.
@@ -105,9 +109,11 @@ public struct SQLServerColumnFacts: Hashable, Sendable, Codable {
                 xmlSchemaCollection: String? = nil, isXMLDocument: Bool = false, generatedAlways: GeneratedAlways? = nil, maskingFunction: String? = nil,
                 encryptionType: String? = nil, encryptionKey: String? = nil, encryptionAlgorithm: String? = nil, graphColumn: GraphColumn? = nil,
                 identityLastValue: String? = nil, isIdentityNotForReplication: Bool = false, boundDefault: String? = nil, boundRule: String? = nil,
-                ledgerViewColumn: String? = nil) {
+                ledgerViewColumn: String? = nil, userTypeSchema: String? = nil, xmlSchemaCollectionSchema: String? = nil) {
         self.name = name
         self.userType = userType
+        self.userTypeSchema = userTypeSchema
+        self.xmlSchemaCollectionSchema = xmlSchemaCollectionSchema
         self.isRowGUID = isRowGUID
         self.isFileStream = isFileStream
         self.isColumnSet = isColumnSet

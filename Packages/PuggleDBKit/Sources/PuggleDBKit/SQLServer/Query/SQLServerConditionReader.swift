@@ -8,8 +8,9 @@ import Foundation
 /// `[NOT] LIKE` (with or without ESCAPE), `[NOT] IN (…)`, `[NOT] BETWEEN … AND …`, `IS [NOT] NULL`, `REGEXP_LIKE(…)` and
 /// `JSON_PATH_EXISTS(…) = 1`. LIKE patterns of the form `'%x%'`, `'x%'` and `'%x'`, with `[%]`, `[_]` and `[[]` (or the
 /// ESCAPE character) taken as the characters, are contains, starts with and ends with, and so are LIKE `CONCAT(N'%', …,
-/// N'%')` and its halves. A value is a literal (a string, with or without `N`, a number, or a binary `0x…`) or else an
-/// expression, kept as written. Anything else is a custom row holding its SQL as written.
+/// N'%')` and its halves. A value is a literal (a string, with or without `N`, read as the server reads it; strings
+/// joined on as PuggleDB writes text one literal can’t hold; a number, or a binary `0x…`) or else an expression, kept as
+/// written. Anything else is a custom row holding its SQL as written.
 struct SQLServerConditionReader {
     /// The clause’s tokens.
     let list: SQLServerBuilderTokens.List
@@ -335,8 +336,8 @@ struct SQLServerConditionReader {
 
     // MARK: Values
 
-    /// A literal’s text (a string with its quotes and doubled quotes resolved, a number, a binary `0x…`), or else an
-    /// expression’s SQL as written.
+    /// A literal’s text (a string with its quotes and doubled quotes resolved, a number, a binary `0x…`, or strings
+    /// joined on as PuggleDB writes text one literal can’t hold), or else an expression’s SQL as written.
     func value(_ range: Range<Int>) -> (text: String, isExpression: Bool)? {
         guard !range.isEmpty, let first = list.token(range.lowerBound) else { return nil }
         if range.count == 1 {
@@ -355,7 +356,62 @@ struct SQLServerConditionReader {
             let digits = list.source.text(of: number)
             if !digits.hasPrefix("$"), !digits.lowercased().hasPrefix("0x") { return (list.source.text(of: first) + digits, false) }
         }
+        if let joined = joinedLiteral(range) { return (joined, false) }
         return (list.text(range), true)
+    }
+
+    /// The text of literals joined with `+`, as PuggleDB writes text that one literal can’t hold (a NUL, or a line break
+    /// right after a backslash): `N'C:\dir\' + NCHAR(10) + N'next'`, the first piece perhaps `CAST(… AS nvarchar(max))`,
+    /// and `'…' + CHAR(10) + '…'` for code page text. Pieces are string literals, `NCHAR(n)` and `CHAR(n)` of ASCII
+    /// codes, and the first may be cast to a max type. Nil for anything else, and for text the server cuts as it joins
+    /// the pieces: past 4,000 characters (8,000 while no piece is Unicode) before a max type.
+    private func joinedLiteral(_ range: Range<Int>) -> String? {
+        var position = range.lowerBound
+        var text = ""
+        var isUnicode = false
+        var isMax = false
+        var pieces = 0
+        while position < range.upperBound {
+            if pieces > 0 {
+                guard list.isMark(position, "+") else { return nil }
+                position += 1
+            }
+            guard let piece = joinedPiece(at: position, end: range.upperBound, isFirst: pieces == 0) else { return nil }
+            text.unicodeScalars.append(contentsOf: piece.text.unicodeScalars)
+            isUnicode = isUnicode || piece.isUnicode
+            isMax = isMax || piece.isMax
+            if !isMax, text.utf16.count > (isUnicode ? 4_000 : 8_000) { return nil }
+            position = piece.next
+            pieces += 1
+        }
+        return pieces > 1 ? text : nil
+    }
+
+    /// One piece of joined literals at `position`: a string literal, `NCHAR(n)` or `CHAR(n)` of an ASCII code, or (first)
+    /// `CAST(<literal> AS nvarchar(max))` or `varchar(max)`; with whether it’s Unicode, whether it’s a max type, and where
+    /// the next token is.
+    private func joinedPiece(at position: Int, end: Int, isFirst: Bool) -> (text: String, isUnicode: Bool, isMax: Bool, next: Int)? {
+        func literal(_ at: Int) -> (text: String, isUnicode: Bool)? {
+            guard at < end, let token = list.token(at), token.kind == .string, !token.isUnterminated else { return nil }
+            let written = list.source.text(of: token)
+            guard let text = Self.stringLiteral(written) else { return nil }
+            return (text, written.unicodeScalars.first == "N" || written.unicodeScalars.first == "n")
+        }
+        if let piece = literal(position) {
+            return (piece.text, piece.isUnicode, piece.text.utf16.count > (piece.isUnicode ? 4_000 : 8_000), position + 1)
+        }
+        if list.isWord(position, "nchar") || list.isWord(position, "char"), position + 3 < end, list.isMark(position + 1, "("),
+           let number = list.token(position + 2), number.kind == .number, list.isMark(position + 3, ")"),
+           let code = UInt8(list.source.text(of: number)), code < 0x80 {
+            return (String(Unicode.Scalar(code)), list.isWord(position, "nchar"), false, position + 4)
+        }
+        // CAST ( literal AS nvarchar ( max ) )
+        if isFirst, list.isWord(position, "cast"), position + 8 < end, list.isMark(position + 1, "("), let piece = literal(position + 2),
+           list.isWord(position + 3, "as"), list.isWord(position + 4, "nvarchar") || list.isWord(position + 4, "varchar"),
+           list.isMark(position + 5, "("), list.isWord(position + 6, "max"), list.isMark(position + 7, ")"), list.isMark(position + 8, ")") {
+            return (piece.text, piece.isUnicode || list.isWord(position + 4, "nvarchar"), true, position + 9)
+        }
+        return nil
     }
 
     /// Values that are all literals, or else all expressions as written.
@@ -366,12 +422,23 @@ struct SQLServerConditionReader {
         return (ranges.map(list.text), true)
     }
 
-    /// A string literal’s text: `'…'` or `N'…'`, with `''` made `'`; nil for anything else.
+    /// A string literal’s text as the server reads it: `'…'` or `N'…'`, with `''` made `'`, and a backslash right before
+    /// a line break (LF, CR LF or CR) gone with the line break, which T-SQL takes for the line going on; nil for anything
+    /// else.
     static func stringLiteral(_ text: String) -> String? {
         var body = text.unicodeScalars[...]
         if body.first == "N" || body.first == "n" { body.removeFirst() }
         guard body.count >= 2, body.first == "'", body.last == "'" else { return nil }
-        return ScalarText.undoubling("'", in: String(body.dropFirst().dropLast()))
+        var rest = body.dropFirst().dropLast()
+        var read = String.UnicodeScalarView()
+        while let scalar = rest.popFirst() {
+            if scalar == "\\", rest.first == "\n" || rest.first == "\r" {
+                if rest.popFirst() == "\r", rest.first == "\n" { rest.removeFirst() }
+                continue
+            }
+            read.append(scalar)
+        }
+        return ScalarText.undoubling("'", in: String(read))
     }
 
     // MARK: Helpers
@@ -437,13 +504,14 @@ struct SQLServerConditionReader {
             }
             let item = range.lowerBound..<end
             if let nulls = reader.nullsKey(item) {
-                // A CASE WHEN … IS NULL key belongs to the column sorted right after it.
+                // A CASE WHEN … IS NULL key belongs to the column sorted right after it, the same scalar by scalar: not to
+                // another whose name differs from it only in how an accent is written.
                 pendingNulls = (nulls.column, ascending ? nulls.nullsFirst : !nulls.nullsFirst)
                 sort.append(RelationalSortColumn(column: list.text(item), ascending: ascending, isExpression: true))
                 continue
             }
             if item.count == 1, let name = reader.plainName(item.lowerBound) {
-                if let pending = pendingNulls, pending.column == name, let last = sort.last, last.isExpression {
+                if let pending = pendingNulls, ScalarName.same(pending.column, name), let last = sort.last, last.isExpression {
                     sort.removeLast()
                     sort.append(RelationalSortColumn(column: name, ascending: ascending, nullsFirst: pending.nullsFirst))
                 } else {

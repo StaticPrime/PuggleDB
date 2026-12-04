@@ -318,11 +318,11 @@ public enum SQLServerDatabaseTasks {
     /// The file mustn’t be in use by an attached database.
     public static func primaryFile(_ path: String, session: any SQLServerSession) async throws -> AttachCandidate {
         if let problem = detachProblem(server: session.server) { throw SQLServerToolsError(.unavailable, problem) }
-        let literal = AdminDataSQL.literal(path)
+        let filesSQL = primaryFileSQL(path, part: 3)
         let files = try await AdminDataFailure.explaining("read “\(SQLServerServerPath.lastComponent(path))” as a database’s primary file", permission: "a sysadmin") {
-            try await session.query("DBCC CHECKPRIMARYFILE (\(literal), 3) WITH NO_INFOMSGS;", in: "master")
+            try await session.query(filesSQL, in: "master")
         }
-        let properties = try? await session.query("DBCC CHECKPRIMARYFILE (\(literal), 2) WITH NO_INFOMSGS;", in: "master")
+        let properties = try? await session.query(primaryFileSQL(path, part: 2), in: "master")
         let name = properties.flatMap { result in
             AdminDataRows(result).all.first { $0.string("property").lowercased().hasPrefix("database name") }?.nonEmpty("value")
         }
@@ -334,6 +334,20 @@ public enum SQLServerDatabaseTasks {
         }
         guard !list.isEmpty else { throw SQLServerToolsError(.invalid, "“\(SQLServerServerPath.lastComponent(path))” isn’t a database’s primary data file.") }
         return AttachCandidate(database: name, files: list.sorted { $0.fileID < $1.fileID })
+    }
+
+    /// `DBCC CHECKPRIMARYFILE (N'…', 3)`: a primary data file’s files (part 3) or its properties (2). DBCC takes only
+    /// constants and variables, so a path one literal can’t hold is set in a variable first.
+    static func primaryFileSQL(_ path: String, part: Int) -> String {
+        var variables = TSQLVariables()
+        let file = variables.text(path)
+        return variables.statement("DBCC CHECKPRIMARYFILE (\(file), \(part)) WITH NO_INFOMSGS;")
+    }
+
+    /// Why files can’t be attached, as a sentence; nil when they can. CREATE DATABASE takes a file’s path only as quoted
+    /// text.
+    static func attachProblem(files: [String]) -> String? {
+        files.lazy.compactMap { TSQLText.quotedOnlyProblem($0, "The path “\(SQLServerServerPath.lastComponent($0))”", takes: "a database file’s path") }.first
     }
 
     /// The attach: `CREATE DATABASE [shop] ON (FILENAME = …), … FOR ATTACH` (or `FOR ATTACH_REBUILD_LOG`, which makes a
@@ -369,6 +383,7 @@ public enum SQLServerDatabaseTasks {
     /// Attaches a database (`attachSQL`) from master, statement by statement.
     public static func attach(_ database: String, files: [String], owner: String? = nil, rebuildsLog: Bool = false, session: any SQLServerSession) async throws {
         if let problem = detachProblem(server: session.server) { throw SQLServerToolsError(.unavailable, problem) }
+        if let problem = attachProblem(files: files) { throw SQLServerToolsError(.invalid, problem) }
         for statement in attachSQL(database, files: files, owner: owner, rebuildsLog: rebuildsLog) {
             try await runInMaster(statement, action: "attach \(database)", session: session)
         }
@@ -399,9 +414,11 @@ public enum SQLServerDatabaseTasks {
     /// gives back only the free space at the files’ ends; on SQL Server 2022 and later, waiting at low priority when
     /// asked.
     public static func shrinkDatabaseSQL(_ database: String, freePercent: Int? = nil, truncateOnly: Bool = false, waitAtLowPriority: LowPriorityWait? = nil) -> String {
-        var arguments = [AdminDataSQL.literal(database)]
+        // DBCC takes only constants and variables: a name one literal can’t hold is set in a variable first.
+        var variables = TSQLVariables()
+        var arguments = [variables.text(database)]
         if truncateOnly { arguments.append("TRUNCATEONLY") } else if let freePercent { arguments.append(String(min(max(freePercent, 0), 99))) }
-        return "DBCC SHRINKDATABASE (" + arguments.joined(separator: ", ") + ")" + lowPriority(waitAtLowPriority) + ";"
+        return variables.statement("DBCC SHRINKDATABASE (" + arguments.joined(separator: ", ") + ")" + lowPriority(waitAtLowPriority) + ";")
     }
 
     /// `DBCC SHRINKFILE (N'shop_log', …)` for the action chosen.
@@ -411,7 +428,9 @@ public enum SQLServerDatabaseTasks {
         case .reorganize(let megabytes): String(max(megabytes, 0))
         case .emptyFile: "EMPTYFILE"
         }
-        return "DBCC SHRINKFILE (\(AdminDataSQL.literal(file)), \(argument))" + lowPriority(waitAtLowPriority) + ";"
+        var variables = TSQLVariables()
+        let name = variables.text(file)
+        return variables.statement("DBCC SHRINKFILE (\(name), \(argument))" + lowPriority(waitAtLowPriority) + ";")
     }
 
     /// `ALTER DATABASE [shop] REMOVE FILE [shop_data2];`: removes a file emptied with `.emptyFile`.

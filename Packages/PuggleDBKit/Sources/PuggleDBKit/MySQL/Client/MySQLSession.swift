@@ -64,8 +64,13 @@ public enum MySQLSessionEvent: Sendable {
 /// warnings, `LOAD DATA LOCAL INFILE` and session settings.
 public protocol MySQLConnection: RelationalConnection {
     /// The server’s ID for the connection (its thread ID, `CONNECTION_ID()`), for the activity list, `KILL` and
-    /// Aurora’s `mysql.rds_kill`.
+    /// Aurora’s `mysql.rds_kill`: the number its greeting gave, which is the server’s where `keepsConnectionID` says so.
     var connectionID: UInt32 { get }
+    /// Whether the server knows the connection by `connectionID`, as its `CONNECTION_ID()` said right after the sign-in:
+    /// false behind something that numbers connections its own way, such as a proxy, where the server’s number for it can
+    /// change from one statement to the next and `connectionID` may be another client’s connection, and when the server
+    /// didn’t say.
+    var keepsConnectionID: Bool { get }
     /// The database it works in now (empty for none): `USE` changes it.
     var currentDatabase: String { get async }
     /// The status flags the server sent with its last reply.
@@ -90,6 +95,11 @@ public protocol MySQLConnection: RelationalConnection {
 
     /// Checks that the server still answers (COM_PING).
     func ping() async throws
+}
+
+public extension MySQLConnection {
+    /// Unless a connection says otherwise, the number it gives is the server’s.
+    var keepsConnectionID: Bool { true }
 }
 
 // MARK: The server
@@ -191,9 +201,13 @@ public struct MySQLServerInfo: Hashable, Sendable, Codable {
     public var localInfile: Bool
     /// `@@performance_schema`: the Performance Schema is collecting.
     public var performanceSchema: Bool
-    /// Amazon RDS for MySQL, as the name of the host connected to says (`MySQLAmazonRDS.isHost`): its global settings change in
-    /// the instance’s DB parameter group. False for Amazon Aurora.
+    /// Amazon RDS for MySQL, as the name of the host connected to says (`MySQLAmazonRDS.isHost`), or the server as PuggleDB
+    /// signed in (where it keeps its data and programs, `MySQLAmazonRDS.reportsItself`): its global settings change in the
+    /// instance’s DB parameter group. False for Amazon Aurora.
     public var isAmazonRDS: Bool
+    /// The geographic spatial reference systems the server defines beyond MySQL’s own, as the session read them when it
+    /// started: the session reads, sends and checks its spatial values in their axis order.
+    public var spatialSystems: MySQLSpatialSystems
 
     /// A server’s facts; `version` defaults to what `versionString` says.
     public init(versionString: String = "", version: MySQLVersion? = nil, flavor: MySQLFlavor = .mysql, connectionID: UInt32 = 0,
@@ -201,7 +215,8 @@ public struct MySQLServerInfo: Hashable, Sendable, Codable {
                 defaultAuthPlugin: String = "caching_sha2_password", hostName: String = "", sqlMode: String = "", lowerCaseTableNames: Int = 0,
                 timeZone: String = "SYSTEM", systemTimeZone: String = "UTC", currentUser: String = "", tlsVersion: String? = nil,
                 tlsCipher: String? = nil, readOnly: Bool = false, superReadOnly: Bool = false, innoDBReadOnly: Bool = false,
-                requiresSecureTransport: Bool = false, localInfile: Bool = false, performanceSchema: Bool = true, isAmazonRDS: Bool = false) {
+                requiresSecureTransport: Bool = false, localInfile: Bool = false, performanceSchema: Bool = true, isAmazonRDS: Bool = false,
+                spatialSystems: MySQLSpatialSystems = .builtIn) {
         self.versionString = versionString
         self.version = version ?? MySQLVersion(versionString) ?? MySQLVersion(major: 0)
         self.flavor = flavor
@@ -225,6 +240,7 @@ public struct MySQLServerInfo: Hashable, Sendable, Codable {
         self.localInfile = localInfile
         self.performanceSchema = performanceSchema
         self.isAmazonRDS = isAmazonRDS
+        self.spatialSystems = spatialSystems
     }
 
     // MARK: Flavor

@@ -10,7 +10,8 @@ import Foundation
 /// The signed request is `GET /` with only the `host` header (`host:port`, the port always written) and an empty body;
 /// its query is `Action`, `DBUser`, the algorithm, the credential scope, the date, `X-Amz-Expires=900`, the signed
 /// headers and, for temporary credentials, `X-Amz-Security-Token`, sorted and percent-encoded, with the signature last.
-/// MySQL sends it with the `mysql_clear_password` plug-in, so only over TLS.
+/// A MySQL sign-in sends it in clear, with the `mysql_clear_password` plug-in, so PuggleDB sends it only over TLS:
+/// neither MySQL nor AWS promises that the server asks for it only over TLS.
 public enum RDSAuthToken {
     /// The service the token is signed for.
     public static let service = "rds-db"

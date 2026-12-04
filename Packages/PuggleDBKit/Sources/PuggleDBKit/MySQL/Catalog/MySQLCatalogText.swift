@@ -131,6 +131,28 @@ enum MySQLCatalogText {
         return isParenthesized(trimmed) ? trimmed : "(" + trimmed + ")"
     }
 
+    // MARK: Lost characters
+
+    /// What stands where MySQL lost a character it writes its definitions’ texts without (utf8mb3 has nothing past U+FFFF, so
+    /// an emoji is lost): U+FFFD, which PuggleDB’s statements refuse to write back (`MySQLDDLStatements.lostTextProblem`).
+    static let lostCharacter: Unicode.Scalar = "\u{FFFD}"
+
+    /// Whether a text holds `lostCharacter`.
+    static func hasLostCharacters(_ text: String?) -> Bool {
+        text?.unicodeScalars.contains(lostCharacter) ?? false
+    }
+
+    /// An expression (an expression default, a generated column’s, a check’s condition, an index part) from its
+    /// `information_schema` text and `SHOW CREATE TABLE`’s, which both lose an emoji in it: the first garbles it, the second
+    /// writes question marks, four for each. When the second has question marks the first doesn’t, characters were lost: the
+    /// second, each “????” (each “?” when it has no such run) made `lostCharacter`. Otherwise the first, as it is.
+    static func expression(_ catalog: String, shown: String?) -> String {
+        func questionMarks(_ text: String) -> Int { text.unicodeScalars.reduce(0) { $0 + ($1 == "?" ? 1 : 0) } }
+        guard let shown, questionMarks(shown) > questionMarks(catalog) else { return catalog }
+        let marked = shown.replacingOccurrences(of: "????", with: String(lostCharacter))
+        return hasLostCharacters(marked) ? marked : shown.replacingOccurrences(of: "?", with: String(lostCharacter))
+    }
+
     // MARK: Words
 
     /// A count for a detail: “1 row”, “12,345 rows”; nil for an unknown count.

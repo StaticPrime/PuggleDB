@@ -149,8 +149,7 @@ extension MainWindowController {
         guard let target, let namespace = target.namespace, let session = session(target.connection) else { return }
         prompt("Rename Collection", "Rename “\(namespace.collection)” in \(namespace.database) to:", fields: [("New name", namespace.collection)],
                action: "Rename") { [weak self] values in
-            let name = values[0].trimmingCharacters(in: .whitespaces)
-            guard !name.isEmpty, name != namespace.collection else { return }
+            guard let name = Self.newCollectionName(values[0], for: namespace.collection) else { return }
             Task {
                 do {
                     try await session.renameCollection(namespace, to: name, dropTarget: false)
@@ -162,6 +161,15 @@ extension MainWindowController {
                 }
             }
         }
+    }
+
+    /// The name Rename Collection renames `collection` to, or nil for none: what's typed, trimmed, unless it's the name the
+    /// collection has, untouched (scalar for scalar, white space at its ends and all).
+    static func newCollectionName(_ typed: String, for collection: String) -> String? {
+        func isOriginal(_ text: String) -> Bool { text.unicodeScalars.elementsEqual(collection.unicodeScalars) }
+        let name = typed.trimmingCharacters(in: .whitespaces)
+        guard !isOriginal(typed), !name.isEmpty, !isOriginal(name) else { return nil }
+        return name
     }
 
     @objc func clearCollection(_ sender: Any?) {

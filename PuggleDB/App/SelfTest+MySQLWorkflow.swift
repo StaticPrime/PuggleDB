@@ -332,7 +332,10 @@ private struct MySQLWorkflowChecks {
 
     /// The table tab: rows added, then one changed and one deleted, each time read back from the server; then filtered.
     private func checkTableTab(_ table: RelationalObjectRef, workspace: RelationalWorkspaceModel, connection: RelationalOpenConnection) async {
-        guard let session = connection.session else { return }
+        guard let session = connection.session else {
+            check("the table tab’s checks start on a connected connection", false, "\(connection.state)")
+            return
+        }
         func stored() async -> [[String?]] {
             (try? await session.query("SELECT name, breed FROM `\(table.name)` ORDER BY id", in: table.database))?.rows ?? []
         }
@@ -402,7 +405,10 @@ private struct MySQLWorkflowChecks {
 
     /// Export to CSV, then Import that file into a new table, every value as it was.
     private func checkExportAndImport(_ table: RelationalObjectRef, connection: RelationalOpenConnection, window: NSWindow, folder: URL) async {
-        guard let session = connection.session else { return }
+        guard let session = connection.session else {
+            check("Export… and Import… start on a connected connection", false, "\(connection.state)")
+            return
+        }
         let csv = folder.appendingPathComponent("pets.csv")
         guard let export = RelationalExportSheet.show(source: .object(table, nil), connection: connection, over: window) else {
             check("Export… opens on the table", false)
@@ -522,7 +528,10 @@ private struct MySQLWorkflowChecks {
         var left: ConnectionSecrets?
         if let id = first?.draft.profile.id { left = try? await app.library.secrets(for: id) }
         check("closing it without saving keeps nothing, the link’s password neither", app.library.connections.count == before && left?.password == nil)
-        guard let editor = await open() else { return }
+        guard let editor = await open() else {
+            check("the mysql:// link opens the editor again", false)
+            return
+        }
         editor.draft.profile.name = "Self-Test MySQL Link"
         editor.draft.profile.tlsMode = .verifyIdentity
         editor.draft.profile.certificateAuthorities = .custom(ca)

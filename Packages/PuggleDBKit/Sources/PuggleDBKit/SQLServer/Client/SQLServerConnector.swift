@@ -256,9 +256,12 @@ extension SQLServerConnector {
         case .windows(let user, let domain):
             var name = user.trimmingCharacters(in: .whitespaces)
             var realm = domain.trimmingCharacters(in: .whitespaces)
-            if realm.isEmpty, let slash = name.firstIndex(of: "\\") {
-                realm = String(name[..<slash])
-                name = String(name[name.index(after: slash)...])
+            // By scalar: a combining mark after the backslash makes one Character of the two, which `firstIndex(of:)`
+            // on the string wouldn’t find.
+            let scalars = name.unicodeScalars
+            if realm.isEmpty, let slash = scalars.firstIndex(of: "\\") {
+                realm = String(scalars[..<slash])
+                name = String(scalars[scalars.index(after: slash)...])
             }
             guard !name.isEmpty else { throw DatabaseError.configuration(message: "Enter the Windows account’s user name.") }
             guard let password = secrets.password, !password.isEmpty else {

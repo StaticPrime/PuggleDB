@@ -77,14 +77,15 @@ nonisolated extension MySQLDialect: RelationalStructureDialect {
 extension RelationalStructureFormWords {
     /// MySQL's, Amazon Aurora MySQL's too: a generated column, VIRTUAL or STORED, has a type of its own, the rows already there
     /// get a NOT NULL column's implicit default (0, ''), only a foreign key can leave them unchecked, and InnoDB takes SET
-    /// DEFAULT but doesn't carry it out (the change there is refused, as with NO ACTION).
+    /// DEFAULT but doesn't carry it out (the change there is refused, as with NO ACTION). A primary key is always PRIMARY, and
+    /// a comment can't hold emoji.
     static let mySQL = RelationalStructureFormWords(
         type: "varchar(255)", defaultValue: "A value or an expression, such as 0, 'new' or CURRENT_TIMESTAMP", computed: "Generated from an expression",
         stored: "Store its values (STORED rather than VIRTUAL)", expressionMissing: "Enter the expression the column is generated from.",
         computedColumn: "generated", storedColumn: "generated, stored", numberedColumn: "AUTO_INCREMENT", computedColumnsHaveTypes: true, needsDefault: false,
         uncheckedKinds: [.foreignKey], unchecked: "",
         uncheckedKey: "Without it the key is added with FOREIGN_KEY_CHECKS off: rows already there that refer to no row stay, and only new ones are checked.",
-        setsDefaults: false)
+        setsDefaults: false, primaryKeyName: "PRIMARY", commentProblem: MySQLQuoting.commentProblem)
 }
 
 // MARK: - Storage and options
@@ -240,6 +241,8 @@ nonisolated enum MySQLDiagramReader {
         let uniqueRows = try await session.query(uniqueSQL, in: "").rows
 
         func ref(_ table: String) -> RelationalObjectRef { RelationalObjectRef(database: database, schema: "", name: table) }
+        // Names by their UTF-8: MySQL keeps canonically equivalent names apart, which Swift’s strings take for the same.
+        func bytes(_ name: String) -> [UInt8] { Array(name.utf8) }
         // Foreign keys, their columns in order.
         struct Key {
             var table: String, name: String, columns: [String], target: RelationalObjectRef, targetColumns: [String], onDelete: String
@@ -247,7 +250,7 @@ nonisolated enum MySQLDiagramReader {
         var keys: [Key] = []
         for row in keyRows {
             guard row.count >= 7, let table = row[0], let name = row[1], let column = row[2], let targetTable = row[4] else { continue }
-            if let last = keys.last, last.table == table, last.name == name {
+            if let last = keys.last, MySQLQuoting.isSameText(last.table, table), MySQLQuoting.isSameText(last.name, name) {
                 keys[keys.count - 1].columns.append(column)
                 keys[keys.count - 1].targetColumns.append(row[5] ?? "")
             } else {
@@ -255,20 +258,20 @@ nonisolated enum MySQLDiagramReader {
                 keys.append(Key(table: table, name: name, columns: [column], target: target, targetColumns: [row[5] ?? ""], onDelete: row[6] ?? "NO ACTION"))
             }
         }
-        var uniqueSets: [String: [String: [String]]] = [:]
+        var uniqueSets: [[UInt8]: [[UInt8]: Set<[UInt8]>]] = [:]
         for row in uniqueRows {
             guard row.count >= 3, let table = row[0], let index = row[1], let column = row[2] else { continue }
-            uniqueSets[table, default: [:]][index, default: []].append(column)
+            uniqueSets[bytes(table), default: [:]][bytes(index), default: []].insert(bytes(column))
         }
-        var columnsByTable: [String: [RelationalDiagramData.Column]] = [:]
-        var notNull: [String: Set<String>] = [:]
+        var columnsByTable: [[UInt8]: [RelationalDiagramData.Column]] = [:]
+        var notNull: [[UInt8]: Set<[UInt8]>] = [:]
         for row in columnRows {
             guard row.count >= 6, let table = row[0], let name = row[1] else { continue }
-            let isForeign = keys.contains { $0.table == table && $0.columns.contains(name) }
+            let isForeign = keys.contains { MySQLQuoting.isSameText($0.table, table) && $0.columns.contains { MySQLQuoting.isSameText($0, name) } }
             let extra = (row[5] ?? "").lowercased()
             let isNullable = row[3] == "YES"
-            if !isNullable { notNull[table, default: []].insert(name) }
-            columnsByTable[table, default: []].append(RelationalDiagramData.Column(
+            if !isNullable { notNull[bytes(table), default: []].insert(bytes(name)) }
+            columnsByTable[bytes(table), default: []].append(RelationalDiagramData.Column(
                 name: name, typeName: row[2] ?? "", isNullable: isNullable, isPrimaryKey: row[4] == "PRI", isForeignKey: isForeign,
                 isIdentity: extra.contains("auto_increment"), isComputed: extra.contains("generated")))
         }
@@ -279,17 +282,17 @@ nonisolated enum MySQLDiagramReader {
             if let engine = row.count > 3 ? row[3] : nil, engine.caseInsensitiveCompare("InnoDB") != .orderedSame { badges.append(engine) }
             if let options = row.count > 4 ? row[4] : nil, options.lowercased().contains("partitioned") { badges.append("Partitioned") }
             let comment = row.count > 2 ? row[2] : nil
-            tables.append(RelationalDiagramData.Table(ref: ref(name), badges: badges, columns: columnsByTable[name] ?? [],
+            tables.append(RelationalDiagramData.Table(ref: ref(name), badges: badges, columns: columnsByTable[bytes(name)] ?? [],
                                                       estimatedRows: (row.count > 1 ? row[1] : nil).flatMap { Int64($0) } ?? -1,
                                                       comment: comment?.isEmpty == false ? comment : nil))
         }
-        let drawn = Set(tables.map(\.ref))
+        let drawn = Set(tables.map { [bytes($0.ref.database), bytes($0.ref.name)] })
         let relationships = keys.compactMap { key -> RelationalDiagramData.Relationship? in
-            guard drawn.contains(key.target) else { return nil }
-            let unique = (uniqueSets[key.table] ?? [:]).values.contains { Set($0) == Set(key.columns) }
+            guard drawn.contains([bytes(key.target.database), bytes(key.target.name)]) else { return nil }
+            let unique = (uniqueSets[bytes(key.table)] ?? [:]).values.contains { $0 == Set(key.columns.map(bytes)) }
             return RelationalDiagramData.Relationship(
                 name: key.name, from: ref(key.table), fromColumns: key.columns, to: key.target, toColumns: key.targetColumns, fromIsMany: !unique,
-                toIsOptional: !key.columns.allSatisfy { notNull[key.table]?.contains($0) == true }, isEnforced: true,
+                toIsOptional: !key.columns.allSatisfy { notNull[bytes(key.table)]?.contains(bytes($0)) == true }, isEnforced: true,
                 onDelete: RelationalConstraint.Action(rawValue: key.onDelete.uppercased()) ?? .noAction)
         }
         return RelationalDiagramData(database: database, tables: tables, relationships: relationships)

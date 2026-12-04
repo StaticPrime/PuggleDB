@@ -6,7 +6,7 @@ import Testing
 /// (`PUGGLEDB_LIVE_PG_URI`, signed in as a superuser the server asks for a password). The query profiler's test does
 /// all it can on a server that doesn't load `pg_stat_statements` (`-c shared_preload_libraries=pg_stat_statements`).
 /// Every role and database a test makes has a name of its own, and is dropped afterwards.
-@Suite("Live: PostgreSQL administration", .enabled(if: PGLive.isAvailable), .serialized, .timeLimit(.minutes(3)))
+@Suite("Live: PostgreSQL administration", .enabled(if: PGLive.isAvailable), .inPGTurns, .serialized, .timeLimit(.minutes(3)))
 struct PGManagementLiveTests {
     private static func unique(_ prefix: String) -> String {
         prefix + "_" + UUID().uuidString.prefix(8).lowercased()
@@ -158,7 +158,7 @@ struct PGManagementLiveTests {
         let scratch = PGObjectRef.database(database)
         let databaseDefaults = try await PGRoles.grants(on: scratch, session: session)
         #expect(held(databaseDefaults).isSuperset(of: ["PUBLIC/CONNECT/false", "PUBLIC/TEMPORARY/false"]))
-        let databaseGranted = databaseDefaults.filter { $0.id != "PUBLIC/TEMPORARY" } + [PGGrant(grantee: grantee, privilege: "CREATE")]
+        let databaseGranted = databaseDefaults.filter { $0.id.text != "PUBLIC/TEMPORARY" } + [PGGrant(grantee: grantee, privilege: "CREATE")]
         try await run(PGRoles.grantSQL(on: scratch, from: databaseDefaults, to: databaseGranted), in: database, on: session)
         #expect(held(try await PGRoles.grants(on: scratch, session: session)) == held(databaseGranted))
 

@@ -456,8 +456,8 @@ extension SelfTest {
         func controls(under element: Any) -> [(role: NSAccessibility.Role, name: String)] {
             guard let element = element as? any NSAccessibilityProtocol else { return [] }
             let children = (element.accessibilityChildren() ?? []).flatMap { controls(under: $0) }
-            guard let role = element.accessibilityRole(), role == .textField || role == .incrementor else { return children }
-            return [(role, [element.accessibilityLabel(), element.accessibilityTitle()].compactMap { $0 }.first { !$0.isEmpty } ?? "")] + children
+            guard let role = accessibilityText("accessibilityRole", of: element).map(NSAccessibility.Role.init(rawValue:)), role == .textField || role == .incrementor else { return children }
+            return [(role, [accessibilityText("accessibilityLabel", of: element), accessibilityText("accessibilityTitle", of: element)].compactMap { $0 }.first { !$0.isEmpty } ?? "")] + children
         }
         // SwiftUI makes its accessibility elements once an assistive app asks for them.
         func assistive(_ on: Bool) {

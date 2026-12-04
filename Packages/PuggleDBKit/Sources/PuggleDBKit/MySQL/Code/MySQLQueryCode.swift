@@ -90,17 +90,26 @@ struct MySQLQueryCodeInput {
     var sql: String
     /// A value for each `?` of the statement, in order (nil for NULL).
     var values: [String?]
+    /// The host as PuggleDB connects to it: without the white space around it or an IPv6 address’s brackets, and in
+    /// lower case for an IAM token, which AWS signs for the endpoint’s name as it writes it.
     var host: String
     var port: Int
     /// Empty for none.
     var database: String
+    /// The sign-in, its user or secret without the white space around it, as PuggleDB signs in.
     var authentication: MySQLAuthentication
+    /// The TLS mode the program connects with: the connection’s, except that IAM sign-in, which PuggleDB does only over
+    /// TLS, takes Required in place of a mode that can go on without it (Disabled, Preferred).
     var tlsMode: MySQLTLSMode
-    /// The CA certificate file a program names: Amazon RDS’s bundle, or the custom CA’s file; nil for the system’s CAs.
+    /// The connection’s own TLS mode, which `tlsMode` differs from only for IAM sign-in.
+    var connectionTLSMode: MySQLTLSMode
+    /// The CA certificate file a program that checks the server’s certificate names: Amazon RDS’s bundle, or the custom
+    /// CA’s file; nil for the system’s CAs. A program that checks no certificate names none.
     var caFile: String?
     /// The CA file is Amazon RDS’s bundle.
     var usesAmazonRDSBundle: Bool
-    /// The AWS region tokens are made and secrets read in.
+    /// The AWS region tokens are made and secrets read in, as its code: a secret named by its full ARN is read in the
+    /// ARN’s own region, as PuggleDB reads it.
     var region: String
     /// The session settings the profile sets on every connection, as `SET SESSION` would: time zone and sql_mode.
     var sessionSettings: [(name: String, value: String)]
@@ -116,11 +125,27 @@ struct MySQLQueryCodeInput {
         let count = MySQLQueryCodeSQL.placeholderCount(text)
         let given = parameters.map(\.value)
         values = (0..<count).map { $0 < given.count ? given[$0] : nil }
-        host = profile.host.isEmpty ? "localhost" : profile.host
+        var host = profile.host.trimmingCharacters(in: .whitespaces)
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        switch profile.authentication {
+        case .password(let user):
+            authentication = .password(user: user.trimmingCharacters(in: .whitespaces))
+        case .awsIAM(let user):
+            authentication = .awsIAM(user: user.trimmingCharacters(in: .whitespaces))
+            host = host.lowercased()
+        case .secretsManager(let secretID):
+            authentication = .secretsManager(secretID: secretID.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        self.host = host.isEmpty ? "localhost" : host
         port = profile.effectivePort
         self.database = database.isEmpty ? profile.database : database
-        authentication = profile.authentication
         tlsMode = profile.tlsMode
+        connectionTLSMode = profile.tlsMode
+        if case .awsIAM = authentication, tlsMode == .disabled || tlsMode == .preferred {
+            // The token goes in clear, so, as PuggleDB sends it, it goes only over TLS: a library given Preferred goes on
+            // in plain text with a server that offers no TLS.
+            tlsMode = .required
+        }
         switch profile.certificateAuthorities {
         case .amazonRDS:
             caFile = MySQLQueryCode.amazonRDSBundleFile
@@ -132,7 +157,12 @@ struct MySQLQueryCodeInput {
             caFile = certificate.fileName.isEmpty ? "ca.pem" : certificate.fileName
             usesAmazonRDSBundle = false
         }
-        region = profile.aws?.region ?? RDSAuthToken.region(fromHost: profile.host) ?? MySQLAWSSettings.defaultRegion
+        let setting = profile.aws.map { $0.region.trimmingCharacters(in: .whitespaces) }.flatMap { $0.isEmpty ? nil : $0 }
+        var region = setting ?? RDSAuthToken.region(fromHost: host) ?? MySQLAWSSettings.defaultRegion
+        if case .secretsManager(let secretID) = authentication, let arn = AWSARN(secretID), arn.service == "secretsmanager", !arn.region.isEmpty {
+            region = arn.region
+        }
+        self.region = AWSRegion.named(region).code
         var settings: [(name: String, value: String)] = []
         if let zone = profile.sessionTimeZone, !zone.isEmpty { settings.append(("time_zone", zone)) }
         if let mode = profile.sqlMode, !mode.isEmpty { settings.append(("sql_mode", mode)) }

@@ -136,4 +136,24 @@ struct MySQLCompletionTests {
         #expect(quoted.completions.range == NSRange(location: 15, length: 3))
         #expect(completions("SELECT * FROM |").completions.range == NSRange(location: 14, length: 0))
     }
+
+    @Test("Of two tables whose names differ only in how an accent is written, each is offered, and the one named as written gives its columns: catches the second dropped as a repeat of the first, or the other table’s columns offered after an alias")
+    func equivalentNames() {
+        let (composed, decomposed) = ("caf\u{E9}", "cafe\u{301}")
+        func ref(_ name: String) -> RelationalObjectRef { RelationalObjectRef(database: "shop", schema: "", name: name) }
+        var columns: [RelationalObjectRef: [RelationalColumnInfo]] = [:]
+        columns[ref(composed)] = [RelationalColumnInfo(name: "a", position: 1, type: RelationalColumnType(name: "int"))]
+        columns[ref(decomposed)] = [RelationalColumnInfo(name: "b", position: 1, type: RelationalColumnType(name: "int"))]
+        let catalog = RelationalCompletionCatalog(database: "shop", databases: ["shop"], objects: [composed, decomposed].map { RelationalObject(ref: ref($0), kind: .table) },
+                                                  columns: columns)
+        func texts(_ text: String) -> [String] {
+            let cursor = MySQLSyntaxTesting.offset(of: "|", in: text)
+            return MySQLSyntaxTesting.dialect.completions(in: text.replacingOccurrences(of: "|", with: ""), cursor: cursor, catalog: catalog).completions.items.map(\.text)
+        }
+        let said = [composed, decomposed].map { [texts("SELECT c.| FROM `\($0)` c"), texts("SELECT * FROM shop.`\($0)` c WHERE c.|")] }
+        #expect(said[0].allSatisfy { $0 == ["a"] } && said[1].allSatisfy { $0 == ["b"] }, "\(said)")
+        let offered = [texts("SELECT * FROM |"), texts("SELECT * FROM shop.|")]
+        #expect(offered.allSatisfy { items in [composed, decomposed].allSatisfy { name in items.filter { ScalarName.same($0, "`" + name + "`") }.count == 1 } },
+                "\(offered)")
+    }
 }

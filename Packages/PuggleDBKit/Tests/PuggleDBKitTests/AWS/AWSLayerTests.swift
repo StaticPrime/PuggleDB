@@ -31,13 +31,13 @@ struct AWSLayerTests {
             + "&X-Amz-Signature=e895aaa700306fb7209f20ccb482b566ea6478961fc0c9460d18d5063cd623fd"))
     }
 
-    @Test("PostgreSQL’s token is the shared one, for any host and port: catches the two drifting apart")
+    @Test("PostgreSQL’s token is the shared one for the host in lower case, for any host and port: catches the two drifting apart")
     func postgresForwarder() throws {
         let date = try #require(ISO8601DateFormatter().date(from: "2026-11-28T12:00:00Z"))
         let credentials = AWSCredentials(accessKeyID: "AKIDEXAMPLE", secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", sessionToken: "token")
-        for (host, port) in [("mydb.abc123xyz.us-west-2.rds.amazonaws.com", 5432), (Self.clusterHost, 3306)] {
+        for (host, port) in [("mydb.abc123xyz.us-west-2.rds.amazonaws.com", 5432), (Self.clusterHost, 3306), ("MyDB.ABC123xyz.US-West-2.rds.amazonaws.com", 5432)] {
             #expect(PGRDSAuthToken.make(host: host, port: port, user: "alice", region: "us-west-2", credentials: credentials, date: date)
-                == RDSAuthToken.make(host: host, port: port, user: "alice", region: "us-west-2", credentials: credentials, date: date))
+                == RDSAuthToken.make(host: host.lowercased(), port: port, user: "alice", region: "us-west-2", credentials: credentials, date: date))
             #expect(PGRDSAuthToken.region(forHost: host) == RDSAuthToken.region(fromHost: host))
         }
         #expect(PGRDSAuthToken.service == "rds-db" && PGRDSAuthToken.lifetimeSeconds == 900)
@@ -79,16 +79,17 @@ struct AWSLayerTests {
 
     // MARK: Regions and endpoints
 
-    @Test("The commercial regions are listed once each, the United States first, and any code typed in gets a region: catches a region newer than the list refused")
+    @Test("The commercial regions are AWS’s 34, listed once each, the United States first, and any code typed in gets a region: catches a region newer than the list refused, or a code AWS doesn’t list as a region offered")
     func regions() {
         let codes = AWSRegion.commercial.map(\.code)
         #expect(Set(codes).count == codes.count)
         #expect(codes.prefix(4) == ["us-east-1", "us-east-2", "us-west-1", "us-west-2"])
         let others = AWSRegion.commercial.dropFirst(4).map(\.name)
         #expect(others == others.sorted(), "After the United States, the menu is in name order.")
-        // The two with Amazon RDS roots that AWS’s documentation doesn’t list as open yet.
-        #expect(AWSRegion.named("me-west-1").title == "Middle East (Saudi Arabia) — me-west-1" && AWSRegion.named("sa-west-1").title == "South America (Chile) — sa-west-1")
-        #expect(codes.contains("me-west-1") && codes.contains("sa-west-1") && codes.count == 36)
+        // Amazon RDS’s bundle has roots for me-west-1 and sa-west-1, but AWS’s list of regions (34 on 2026-12-03) doesn’t
+        // have them: the menu doesn’t offer them, and a code typed in is still used as it is.
+        #expect(codes.count == 34 && !codes.contains("me-west-1") && !codes.contains("sa-west-1"))
+        #expect(AWSRegion.named("me-west-1").title == "me-west-1" && AWSRegion.named("sa-west-1").title == "sa-west-1")
         #expect(AWSRegion.commercial.allSatisfy { $0.name != $0.code && !$0.isChina && $0.domain == "amazonaws.com" })
         #expect(AWSRegion.named(" EU-Central-1 ") == AWSRegion(code: "eu-central-1", name: "Europe (Frankfurt)"))
         #expect(AWSRegion.named("xx-future-9") == AWSRegion(code: "xx-future-9", name: "xx-future-9"))

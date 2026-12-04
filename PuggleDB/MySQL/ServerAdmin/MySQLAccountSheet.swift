@@ -57,6 +57,12 @@ final class MySQLAccountSheetState {
     var keepsPassword = true
     var section: Section = .general
     let runner = MySQLServerChangeRunner()
+    /// The account's privileges on routines, read when MySQL keeps them under another spelling of its name
+    /// (`MySQLAccounts.leavesRoutinePrivilegesBehind`), for a rename to grant them again to the new name; nil until read.
+    private(set) var routineGrants: [MySQLGrant]?
+    /// The server's accounts as the tab lists them: a rename removes what MySQL leaves of the account in mysql.procs_priv
+    /// only when no account has that spelling.
+    @ObservationIgnored var accountNames: [MySQLAccountName]?
     @ObservationIgnored var onDone: ((MySQLAccountName, String) -> Void)?
     /// After a change the server took part of, before refusing the rest.
     @ObservationIgnored var onPartlyApplied: ((MySQLAccountName) -> Void)?
@@ -96,9 +102,25 @@ final class MySQLAccountSheetState {
     var change: MySQLServerAdminChange {
         guard let server else { return MySQLServerAdminChange() }
         guard let existing else { return MySQLAccounts.create(effectiveDraft, server: server, settings: settings) }
-        var change = MySQLAccounts.alter(existing, to: effectiveDraft, server: server, settings: settings)
+        var change = MySQLAccounts.alter(existing, to: effectiveDraft, server: server, settings: settings, routineGrants: routineGrants ?? [],
+                                         accounts: accountNames)
         if let passwordWarning { change.warnings.append(passwordWarning) }
         return change
+    }
+
+    /// A rename waits for the account's privileges on routines while they're read (`readRoutineGrants`).
+    private var awaitsRoutineGrants: Bool {
+        guard let existing, draft.name != existing.name else { return false }
+        return routineGrants == nil && MySQLAccounts.leavesRoutinePrivilegesBehind(existing.name)
+    }
+
+    /// Reads the account's grants when MySQL keeps its privileges on routines under another spelling of its name, which
+    /// RENAME USER leaves behind; one that can't be read leaves the rename to go on without granting them again.
+    func readRoutineGrants() async {
+        guard let existing, MySQLAccounts.leavesRoutinePrivilegesBehind(existing.name), let session = connection.mySQLSession else { return }
+        let name = existing.name
+        let grants = (try? await MySQLAccounts.grants(for: name, session: session)) ?? []
+        if self.existing?.name == name { routineGrants = grants }
     }
 
     /// What stops Apply: the Kit's problems with the draft (given the server's account settings, so a sign-in plug-in
@@ -115,7 +137,7 @@ final class MySQLAccountSheetState {
     var canApply: Bool {
         let change = change
         return !runner.isRunning && problems.isEmpty && change.refusal == nil && !change.isEmpty && areaRefusal == nil
-            && connection.mySQLSession != nil && !connection.isReadOnly
+            && connection.mySQLSession != nil && !connection.isReadOnly && !awaitsRoutineGrants
     }
 
     var title: String {
@@ -367,8 +389,9 @@ final class MySQLAccountSheetState {
     /// applies only what's left. An account that was made is edited from here on; a password that was set isn't set again.
     private func goOn(after change: MySQLServerAdminChange, newPassword: String?, keeps: Bool) async {
         let applied = runner.applied.count
-        // What a stopped change had applied isn't known, so a new account isn't taken for made.
-        guard runner.problem != nil, applied > 0 || (existing != nil && change.statements.count > 1), let session = connection.mySQLSession else { return }
+        // What a stopped change had applied isn't known: a new account is taken for made only when the server has it.
+        guard runner.problem != nil, applied > 0 || runner.wasStopped || (existing != nil && change.statements.count > 1),
+              let session = connection.mySQLSession else { return }
         // A statement that holds a password shows hidden.
         if zip(change.statements, change.redactedStatements).prefix(applied).contains(where: { $0 != $1 }) {
             password = ""
@@ -383,7 +406,17 @@ final class MySQLAccountSheetState {
         if account.name != existing?.name { draft.name = account.name }
         if let existing { draft.follow(account, from: existing) }
         if !account.hasSecondaryPassword { draft.discardsOldPassword = false }
+        // Made by a stopped CREATE USER, it has the password it was made with.
+        if existing == nil, runner.wasStopped {
+            password = ""
+            confirmation = ""
+        }
+        let renamed = account.name != existing?.name
         existing = account
+        if renamed {
+            routineGrants = nil
+            await readRoutineGrants()
+        }
         onPartlyApplied?(account.name)
     }
 

@@ -42,12 +42,12 @@ final class LibraryModel {
 
     /// Saves a connection and, when given, its secrets: those it has are stored, and the kinds it has none of are removed,
     /// but for those in `keeping`, which stay in the keychain as they are: an editor's, for the kinds it never showed.
+    /// The secrets go as one change: when the keychain refuses one, those changed before it are put back, the settings
+    /// aren't saved, and the error (`SecretsNotSaved`) says so.
     func save(_ connection: SavedConnection, secrets newSecrets: ConnectionSecrets?, keeping unseen: Set<SecretKind> = []) async throws {
         try await save(connection) {
             guard let newSecrets else { return }
-            for kind in SecretKind.allCases where newSecrets[kind] != nil || !unseen.contains(kind) {
-                try await secrets.setSecret(newSecrets[kind], kind, for: connection.id)
-            }
+            try await secrets.replaceSecrets(newSecrets, keeping: unseen, for: connection.id)
         }
     }
 

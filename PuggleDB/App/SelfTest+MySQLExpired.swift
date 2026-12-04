@@ -13,8 +13,10 @@ extension SelfTest {
     static func checkMySQLExpiredOffline(app: AppModel, controller: MySQLWindowController) async {
         checkMySQLExpiredWords()
         await checkMySQLExpiredEditor(app: app)
+        await checkMySQLExpiredEditorOffer(app: app)
         await checkMySQLExpiredOverTest(app: app, controller: controller)
         await checkMySQLExpiredWindow(app: app, controller: controller)
+        await checkMySQLExpiredSameAccount(app: app, controller: controller)
         await checkMySQLExpiredFromManager(app: app, controller: controller)
         await checkMySQLExpiredStops(app: app, controller: controller)
     }
@@ -139,6 +141,47 @@ extension SelfTest {
               problem ?? "no problem")
     }
 
+    /// Test Connection's Change Password… offers the new password to the account's other saved connections, as a window's
+    /// question does, and keeps it for them, not for another account's; the form keeps what was typed in it, the new
+    /// password aside.
+    private static func checkMySQLExpiredEditorOffer(app: AppModel) async {
+        let saved = expiredConnection("Self-Test Expired Editor")
+        let copy = expiredConnection("Self-Test Expired Editor Copy")
+        let other = expiredConnection("Self-Test Expired Editor Other", user: "ann")
+        for each in [saved, copy, other] { try? await app.library.save(each, secrets: ConnectionSecrets(password: "pug-old")) }
+        let editor = MySQLConnectionEditorState(app: app, draft: MySQLConnectionDraft(saved: saved), isNew: false, connector: SelfTestExpiredMySQLConnector(),
+                                                environment: [:])
+        _ = await waitFor { editor.draft.password == "pug-old" }
+        // A change not saved yet, which the new password mustn't undo.
+        editor.draft.profile.database = "pugshop"
+        let typed = editor.draft.makeProfile()
+        editor.test()
+        _ = await waitFor(10) { !editor.isTesting && editor.offersNewPassword }
+        editor.askForNewPassword()
+        _ = await waitFor { MySQLExpiredPassword.question != nil }
+        let question = MySQLExpiredPassword.question
+        let offered = question?.otherConnections.map(\.id) ?? []
+        let onAtFirst = question?.keepsForOthers == true
+        question?.newPassword = "Pug-New-Pass-11"
+        question?.confirmation = "Pug-New-Pass-11"
+        question?.apply()
+        // The others get it once the form has it, before Test Connection runs again.
+        _ = await waitFor(10) { editor.expiredPassword == nil && !editor.isTesting && editor.testResult != nil }
+        var copied: String?
+        for _ in 0..<40 where copied != "Pug-New-Pass-11" {
+            copied = (try? await app.library.secrets(for: copy.id))?.password
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        let untouched = (try? await app.library.secrets(for: other.id))?.password
+        let own = (try? await app.library.secrets(for: saved.id))?.password
+        check("mysql expired: Test Connection’s Change Password… offers the new password to the account’s other saved connections and keeps it for them, the form keeping what was typed",
+              offered == [copy.id] && onAtFirst && copied == "Pug-New-Pass-11" && untouched == "pug-old" && own == "Pug-New-Pass-11"
+                  && editor.draft.password == "Pug-New-Pass-11" && editor.draft.makeProfile() == typed && editor.hasChanges,
+              "offered \(offered.count); copy \(copied ?? "none"), other account \(untouched ?? "none"), own \(own ?? "none"); form’s database “\(editor.draft.profile.database)”")
+        editor.close()
+        await app.library.delete([saved.id, copy.id, other.id])
+    }
+
     /// Change Password… in the Connection Manager: the question shows over Test Connection's sheet, which stays, and says
     /// what the second test found.
     private static func checkMySQLExpiredOverTest(app: AppModel, controller: MySQLWindowController) async {
@@ -231,6 +274,47 @@ extension SelfTest {
         await app.library.delete([saved.id])
     }
 
+    /// The same account's other saved connections (a copy of the connection, say) keep the expired password unless they
+    /// get the new one too: the question offers it to them, on at first, but not to another account's connection to the
+    /// same server; turned off, they keep what they have.
+    private static func checkMySQLExpiredSameAccount(app: AppModel, controller: MySQLWindowController) async {
+        let saved = expiredConnection("Self-Test Expired Account")
+        let copy = expiredConnection("Self-Test Expired Account Copy")
+        let other = expiredConnection("Self-Test Expired Other Account", user: "ann")
+        for each in [saved, copy, other] { try? await app.library.save(each, secrets: ConnectionSecrets(password: "pug-old")) }
+        let workspace = controller.workspace
+        let before = workspace.treeSelection
+        /// Connects `saved`, whose password has expired, and answers with `password`, keeping it for the others or not;
+        /// what the question offered, and the copy's and the other account's passwords after.
+        func renew(to password: String, forOthers: Bool) async -> (offered: [ConnectionProfile.ID], onAtFirst: Bool, offer: String?, copy: String?, other: String?) {
+            let open = workspace.connect(saved, using: SelfTestExpiredMySQLConnector())
+            _ = await waitFor { MySQLExpiredPassword.question != nil }
+            let question = MySQLExpiredPassword.question
+            let offered = (question?.otherConnections.map(\.id) ?? [], question?.keepsForOthers == true, question?.othersOffer)
+            question?.keepsForOthers = forOthers
+            question?.newPassword = password
+            question?.confirmation = password
+            question?.apply()
+            // What's kept is in the keychain before the connection tries the new password.
+            _ = await waitFor(10) { if case .failed(let message) = open.state { message == SelfTestExpiredMySQLConnector.reached } else { false } }
+            let copied = (try? await app.library.secrets(for: copy.id))?.password
+            workspace.disconnect(saved.id)
+            return (offered.0, offered.1, offered.2, copied, (try? await app.library.secrets(for: other.id))?.password)
+        }
+        let kept = await renew(to: "Pug-New-Pass-9", forOthers: true)
+        check("mysql expired: a new password is kept for the same account’s other saved connections too, and not for another account’s",
+              kept.offered == [copy.id] && kept.onAtFirst && kept.offer?.contains("“Self-Test Expired Account Copy”") == true
+                  && kept.copy == "Pug-New-Pass-9" && kept.other == "pug-old",
+              "offered \(kept.offer ?? "nothing"); copy \(kept.copy ?? "none"), other account \(kept.other ?? "none")")
+        let declined = await renew(to: "Pug-New-Pass-10", forOthers: false)
+        let own = (try? await app.library.secrets(for: saved.id))?.password
+        check("mysql expired: …and, with that turned off, only the connection that connected keeps it",
+              own == "Pug-New-Pass-10" && declined.copy == "Pug-New-Pass-9" && declined.other == "pug-old",
+              "own \(own ?? "none"), copy \(declined.copy ?? "none"), other account \(declined.other ?? "none")")
+        workspace.treeSelection = before
+        await app.library.delete([saved.id, copy.id, other.id])
+    }
+
     /// Connecting from the Connection Manager, whose sheet is closing as the server answers: the question shows over the
     /// window, and stays until it's answered.
     private static func checkMySQLExpiredFromManager(app: AppModel, controller: MySQLWindowController) async {
@@ -307,14 +391,16 @@ extension SelfTest {
 
     /// An account of its own, `puggledb_t_expired_…`, made by the sample connection's administrator with a password that
     /// has expired (and a history, so it can't be used again): Test Connection's question with the server's own refusal and
-    /// then a password it takes; then, expired again, a read-only connection in the window. The account is dropped after.
+    /// then a password it takes; then, expired again, a read-only connection in the window; then, expired once more, the
+    /// account's other saved connection, whose new password the open one's next connections sign in with. The account is
+    /// dropped after.
     static func checkMySQLExpired(app: AppModel, controller: MySQLWindowController, connection: RelationalOpenConnection) async {
         guard let admin = connection.mySQLSession, var profile = connection.mySQLProfile else {
             check("mysql expired: the sample connection is connected", false)
             return
         }
         let user = "puggledb_t_expired_" + String(format: "%08x", UInt32(truncatingIfNeeded: Int(Date().timeIntervalSince1970)))
-        let passwords = (0..<3).map { _ in MySQLAccounts.generatePassword(length: 20) + "a1-B" }
+        let passwords = (0..<4).map { _ in MySQLAccounts.generatePassword(length: 20) + "a1-B" }
         profile.id = MySQLProfile.ID(UUID())
         profile.name = "Pug Shop (expired)"
         profile.authentication = .password(user: user)
@@ -322,6 +408,8 @@ extension SelfTest {
         var saved = SavedConnection(mySQL: profile)
         try? await app.library.save(saved, secrets: ConnectionSecrets(password: passwords[0]))
         let workspace = controller.workspace
+        /// The account's other saved connection.
+        var twin: SavedConnection?
         do {
             _ = try await admin.execute("CREATE USER '\(user)'@'%' IDENTIFIED BY '\(passwords[0])' PASSWORD EXPIRE PASSWORD HISTORY 5", in: "")
             _ = try await admin.execute("GRANT SELECT ON pugshop.* TO '\(user)'@'%'", in: "")
@@ -374,12 +462,45 @@ extension SelfTest {
             check("mysql expired: connecting from a window (a read-only connection) asks over it, changes the password on the server, keeps it and connects with it",
                   asked && overWindow && connected && open.session != nil && signedIn == user + "@%" && keptAgain.password == passwords[2] && open.isReadOnly
                       && MySQLExpiredPassword.question == nil, "\(open.state)")
+
+            // The account's other saved connection, its password expired once more: the new one chosen from it is the open
+            // connection's too, so a connection it opens next (a console's) signs in with it, not the one the server dropped.
+            var other = profile
+            other.id = MySQLProfile.ID(UUID())
+            other.name = "Pug Shop (expired, again)"
+            other.isReadOnly = false
+            let second = SavedConnection(mySQL: other)
+            twin = second
+            try await app.library.save(second, secrets: ConnectionSecrets(password: passwords[2]))
+            _ = try await admin.execute("ALTER USER '\(user)'@'%' PASSWORD EXPIRE", in: "")
+            let secondOpen = workspace.connect(second)
+            _ = await waitFor(30) { MySQLExpiredPassword.question != nil }
+            let offered = MySQLExpiredPassword.question?.otherConnections.map(\.id) ?? []
+            MySQLExpiredPassword.question?.newPassword = passwords[3]
+            MySQLExpiredPassword.question?.confirmation = passwords[3]
+            MySQLExpiredPassword.question?.apply()
+            let secondConnected = await waitFor(60) { secondOpen.session != nil || { if case .failed = secondOpen.state { true } else { false } }() }
+            var signedInAgain: String?
+            var refused = "the first connection isn’t connected"
+            if let session = open.mySQLSession {
+                do {
+                    let next = try await session.openConnection(database: "")
+                    signedInAgain = try await next.query("SELECT CURRENT_USER()").rows.first?.first ?? nil
+                    await next.close()
+                } catch {
+                    refused = OpenConnection.message(error)
+                }
+            }
+            check("mysql expired: a new password chosen from the account’s other saved connection is the open connection’s too: its next connection signs in with it",
+                  offered.contains(saved.id) && secondConnected && secondOpen.session != nil && signedInAgain == user + "@%",
+                  signedInAgain.map { "signed in as \($0)" } ?? refused + " (\(secondOpen.state))")
         } catch {
             check("mysql expired: the account is made and expired", false, OpenConnection.message(error))
         }
         MySQLExpiredPassword.question?.cancel()
         workspace.disconnect(saved.id)
-        await app.library.delete([saved.id])
+        if let twin { workspace.disconnect(twin.id) }
+        await app.library.delete([saved.id] + (twin.map { [$0.id] } ?? []))
         do {
             _ = try await admin.execute("DROP USER IF EXISTS '\(user)'@'%'", in: "")
         } catch {
@@ -390,7 +511,7 @@ extension SelfTest {
 }
 
 /// A keychain that's locked: nothing can be read or saved.
-nonisolated private struct SelfTestLockedSecretStore: SecretStore {
+nonisolated struct SelfTestLockedSecretStore: SecretStore {
     static let locked = DatabaseError.configuration(message: "The made-up keychain is locked.")
 
     func secret(_ kind: SecretKind, for connection: ConnectionProfile.ID) async throws -> Data? { throw Self.locked }

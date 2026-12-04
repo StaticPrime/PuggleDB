@@ -81,7 +81,7 @@ struct CompareView: View {
             stat("\(result.targetCount.formatted())", "in the target")
             stat("\(result.identical.formatted())", "identical", Theme.success)
             stat("\(result.different.formatted())", "different", Theme.warning)
-            stat("\(result.onlyInSource.formatted())", "only in the source", Theme.accent)
+            stat("\(result.onlyInSource.formatted())", "only in the source", Theme.accentText)
             stat("\(result.onlyInTarget.formatted())", "only in the target", Theme.danger)
             if result.multipleMatchCount > 0 {
                 stat("\(result.multipleMatchCount.formatted())", "keys matched more than once (not compared)", Theme.warning)
@@ -149,8 +149,17 @@ struct CollectionChooser: View {
     @Binding var side: CompareModel.Side?
     let done: () -> Void
     @State private var connectionID: ConnectionProfile.ID?
-    @State private var database = ""
+    /// The database chosen, by its name's scalars: of two names that differ only in how an accent is written, each is a
+    /// choice, and choosing the other lists its collections.
+    @State private var database = ScalarName("")
     @State private var collection = ""
+
+    /// A chooser that starts at `side` and sets it when Choose is clicked; `done` closes it.
+    init(app: AppModel, side: Binding<CompareModel.Side?>, done: @escaping () -> Void) {
+        self.app = app
+        _side = side
+        self.done = done
+    }
 
     private var connection: OpenConnection? { connectionID.flatMap { app.openConnection($0) } }
 
@@ -162,13 +171,13 @@ struct CollectionChooser: View {
                 }
             }
             Picker("Database", selection: $database) {
-                ForEach((connection?.databases ?? []).map(\.name), id: \.self) { name in Text(name).tag(name) }
+                ForEach((connection?.databases ?? []).map(\.name), id: \.scalarName) { name in Text(name).tag(name.scalarName) }
             }
             .onChange(of: database) { _, name in
-                if let node = connection?.database(name), node.collections == nil { Task { await node.loadCollections() } }
+                if let node = connection?.database(name.text), node.collections == nil { Task { await node.loadCollections() } }
             }
             Picker("Collection", selection: $collection) {
-                ForEach((connection?.database(database)?.collections ?? []).filter { !$0.isSystem && $0.kind != .view }.map(\.name), id: \.self) { name in
+                ForEach((connection?.database(database.text)?.collections ?? []).filter { !$0.isSystem && $0.kind != .view }.map(\.name), id: \.self) { name in
                     Text(name).tag(name)
                 }
             }
@@ -176,8 +185,8 @@ struct CollectionChooser: View {
                 Spacer()
                 Button("Cancel", action: done)
                 Button("Choose") {
-                    if let connectionID, !database.isEmpty, !collection.isEmpty {
-                        side = CompareModel.Side(connectionID: connectionID, namespace: CollectionNamespace(database: database, collection: collection))
+                    if let connectionID, !database.text.isEmpty, !collection.isEmpty {
+                        side = CompareModel.Side(connectionID: connectionID, namespace: CollectionNamespace(database: database.text, collection: collection))
                     }
                     done()
                 }
@@ -189,7 +198,7 @@ struct CollectionChooser: View {
         .frame(width: 340)
         .onAppear {
             connectionID = side?.connectionID ?? app.mongoConnections.first { $0.session != nil }?.id
-            database = side?.namespace.database ?? ""
+            database = ScalarName(side?.namespace.database ?? "")
             collection = side?.namespace.collection ?? ""
         }
     }

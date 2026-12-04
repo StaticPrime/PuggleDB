@@ -244,12 +244,10 @@ enum RelationalConsoleText {
         return String(format: "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
     }
 
-    /// "Completion time: 2026-11-30T21:45:07.1234567+01:00": when a run finished, in this Mac's time zone with its offset.
+    /// "Completion time: Nov 30, 2026 at 9:45:07 PM": when a run finished, written as this Mac writes a date and a time
+    /// (its language, region and clock settings), in its time zone.
     static func completionTime(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSSSSSxxx"
-        return "Completion time: " + formatter.string(from: date)
+        "Completion time: " + date.formatted(date: .abbreviated, time: .standard)
     }
 
     /// A result as Results as Text writes it: the column names, a line of dashes under each, the rows (NULL as NULL),
@@ -269,8 +267,11 @@ enum RelationalConsoleText {
         var lines: [String]
         if let separator {
             func field(_ text: String) -> String {
-                guard text.contains(separator) || text.contains("\"") || text.contains(where: \.isNewline) else { return text }
-                return "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+                // A quote or a separator with a mark joined to it counts, as a CSV reader sees them apart.
+                guard text.unicodeScalars.contains(where: { $0 == "\"" || separator.unicodeScalars.contains($0) }) || text.contains(where: \.isNewline) else {
+                    return text
+                }
+                return "\"" + ScalarText.doubling("\"", in: text) + "\""
             }
             lines = [names.map(field).joined(separator: separator)] + cells.map { $0.map(field).joined(separator: separator) }
         } else {

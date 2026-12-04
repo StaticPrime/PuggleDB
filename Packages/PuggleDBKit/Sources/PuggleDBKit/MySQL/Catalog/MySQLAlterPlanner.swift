@@ -167,9 +167,11 @@ enum MySQLAlterPlanner {
         for edit in edits {
             switch edit {
             case .addColumn(let draft), .alterColumn(_, let draft):
-                if let problem = MySQLQuoting.nameProblem(draft.name) { refusals.append(problem) }
+                if let problem = MySQLQuoting.nameProblem(draft.name) ?? draft.comment.flatMap(MySQLQuoting.commentProblem) { refusals.append(problem) }
             case .renameColumn(_, let newName):
                 if let problem = MySQLQuoting.nameProblem(newName) { refusals.append(problem) }
+            case .setComment(_, let text):
+                if let problem = MySQLQuoting.commentProblem(text) { refusals.append(problem) }
             default:
                 break
             }
@@ -262,6 +264,7 @@ enum MySQLAlterPlanner {
         for (position, state) in states.enumerated() {
             let place = position == 0 ? " FIRST" : " AFTER " + Text.quote(states[position - 1].draft.name)
             guard let original = state.original else {
+                if let problem = MySQLDDLStatements.lostTextProblem(state.draft) { refusals.append(problem) }
                 let needsPlace = states[(position + 1)...].contains { $0.original != nil }
                 var sql = "ADD COLUMN " + MySQLDDLStatements.columnDefinition(state.draft, server: server)
                 if needsPlace { sql += place }
@@ -281,6 +284,8 @@ enum MySQLAlterPlanner {
             }
             let isChanged = changed.contains(original.lowercased()) || state.draft.name != original
             guard isChanged || needsPlace else { continue }
+            // The whole definition is written again: what MySQL didn’t give back whole would be changed.
+            if let problem = MySQLDDLStatements.lostTextProblem(state.draft, original: column) { refusals.append(problem) }
             let definition = MySQLDDLStatements.columnDefinition(state.draft, isInvisible: state.isInvisible, server: server)
             var sql = state.draft.name == original ? "MODIFY COLUMN " + definition
                 : "CHANGE COLUMN \(Text.quote(original)) " + definition
@@ -348,6 +353,9 @@ enum MySQLAlterPlanner {
     /// table); otherwise only the table’s default changes.
     static func planOptions(from old: MySQLTableOptions, to new: MySQLTableOptions, table: RelationalTableDetails, convertsColumns: Bool,
                             server: MySQLServerInfo?) -> MySQLChangePlan {
+        if new.comment != old.comment, let problem = MySQLQuoting.commentProblem(new.comment) {
+            return MySQLChangePlan(statements: [MySQLDDLStatements.refusal(problem)])
+        }
         let context = Context(table: Table(table), server: server)
         var clauses: [Clause] = []
         let noBackslashEscapes = Text.noBackslashEscapes(server)

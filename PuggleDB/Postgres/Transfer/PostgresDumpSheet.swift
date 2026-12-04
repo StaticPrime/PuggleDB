@@ -36,9 +36,17 @@ final class PostgresDumpState {
     let session: any PostgresSession
     let app: AppModel
     let closer: SheetCloser
-    var database: String
+    /// The database chosen, by its name's scalars: choosing `é` after `e` with U+0301 is a change the sheet sees, and
+    /// lists that database's schemas, though a `String`'s `==` takes the two for one.
+    var chosenDatabase: ScalarName
+    /// The database chosen, as written.
+    var database: String {
+        get { chosenDatabase.text }
+        set { chosenDatabase = ScalarName(newValue) }
+    }
     var scopeKind: ScopeKind
-    var chosenSchemas: Set<String>
+    /// The schemas chosen, by their names' scalars: `é` and `e` with U+0301 are two schemas.
+    var chosenSchemas: Set<ScalarName>
     /// The tables the dump was asked for, when it was.
     let tables: [PGRelationRef]
     var includesDefinitions = true
@@ -57,22 +65,25 @@ final class PostgresDumpState {
         self.closer = closer
         switch scope {
         case .database(let database):
-            self.database = database
+            chosenDatabase = ScalarName(database)
             scopeKind = .database
             chosenSchemas = []
             tables = []
         case .schemas(let database, let schemas):
-            self.database = database
+            chosenDatabase = ScalarName(database)
             scopeKind = .schemas
-            chosenSchemas = Set(schemas)
+            chosenSchemas = Set(schemas.map(ScalarName.init))
             tables = []
         case .relations(let refs):
-            database = refs.first?.database ?? session.profile.initialDatabase
+            chosenDatabase = ScalarName(refs.first?.database ?? session.profile.initialDatabase)
             scopeKind = .tables
-            chosenSchemas = Set(refs.map(\.schema))
+            chosenSchemas = Set(refs.map { ScalarName($0.schema) })
             tables = refs
         }
     }
+
+    /// The schemas listed that are chosen, in the list's order.
+    var chosenSchemaNames: [String] { schemaNames.filter { chosenSchemas.contains(ScalarName($0)) } }
 
     var databaseNames: [String] {
         (connection.databases ?? []).filter { $0.info?.allowsConnections != false && $0.info?.isTemplate != true }.map(\.name)
@@ -81,7 +92,7 @@ final class PostgresDumpState {
     var scope: PGDumpJob.Scope {
         switch scopeKind {
         case .database: .database(database)
-        case .schemas: .schemas(database: database, schemaNames.filter(chosenSchemas.contains))
+        case .schemas: .schemas(database: database, chosenSchemaNames)
         case .tables: .relations(tables)
         }
     }
@@ -91,7 +102,7 @@ final class PostgresDumpState {
         switch scopeKind {
         case .database: return database
         case .schemas:
-            let chosen = schemaNames.filter(chosenSchemas.contains)
+            let chosen = chosenSchemaNames
             return chosen.count == 1 ? "\(database).\(chosen[0])" : database
         case .tables: return tables.count == 1 ? tables[0].name : "\(database) \(tables.count) tables"
         }
@@ -103,7 +114,7 @@ final class PostgresDumpState {
         Task {
             let schemas = (try? await PostgresCatalog.schemas(in: database, session: session)) ?? []
             schemaNames = schemas.filter { !$0.isSystem }.map(\.name)
-            if scopeKind == .schemas { chosenSchemas = chosenSchemas.intersection(schemaNames) }
+            if scopeKind == .schemas { chosenSchemas = chosenSchemas.intersection(schemaNames.map(ScalarName.init)) }
         }
     }
 
@@ -113,7 +124,7 @@ final class PostgresDumpState {
             problem = "Choose definitions, rows or both to dump."
             return false
         }
-        if scopeKind == .schemas, schemaNames.filter(chosenSchemas.contains).isEmpty {
+        if scopeKind == .schemas, chosenSchemaNames.isEmpty {
             problem = "Choose at least one schema."
             return false
         }
@@ -213,19 +224,19 @@ private struct PostgresDumpView: View {
                 .pickerStyle(.radioGroup)
                 if state.scopeKind != .tables {
                     FieldRow("Database", width: 64) {
-                        Picker("Database", selection: $state.database) {
-                            ForEach(state.databaseNames, id: \.self) { name in Text(name).tag(name) }
-                            if !state.databaseNames.contains(state.database) { Text(state.database).tag(state.database) }
+                        Picker("Database", selection: $state.chosenDatabase) {
+                            ForEach(state.databaseNames.map(ScalarName.init), id: \.self) { name in Text(name.text).tag(name) }
+                            if !state.databaseNames.containsByScalars(state.database) { Text(state.database).tag(state.chosenDatabase) }
                         }
                         .labelsHidden()
                         .fixedSize()
-                        .onChange(of: state.database) { _, _ in state.loadSchemas() }
+                        .onChange(of: state.chosenDatabase) { _, _ in state.loadSchemas() }
                     }
                 }
                 if state.scopeKind == .schemas {
-                    List(state.schemaNames, id: \.self) { name in
-                        Toggle(name, isOn: Binding(get: { state.chosenSchemas.contains(name) },
-                                                   set: { on in if on { state.chosenSchemas.insert(name) } else { state.chosenSchemas.remove(name) } }))
+                    List(state.schemaNames.map(ScalarName.init), id: \.self) { name in
+                        Toggle(name.text, isOn: Binding(get: { state.chosenSchemas.contains(name) },
+                                                        set: { on in if on { state.chosenSchemas.insert(name) } else { state.chosenSchemas.remove(name) } }))
                             .toggleStyle(.checkbox)
                             .font(.db(12))
                     }

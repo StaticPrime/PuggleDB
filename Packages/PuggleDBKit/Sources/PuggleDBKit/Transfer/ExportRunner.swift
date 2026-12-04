@@ -66,7 +66,8 @@ struct ExportRunner {
     let stop: TransferStopSignal
     var reporter: ProgressReporter
     var report = TransferReport()
-    private var infos: [String: [CollectionInfo]] = [:]
+    /// Each database's collections, listed once, by the database's name's scalars.
+    private var infos: [ScalarName: [CollectionInfo]] = [:]
 
     init(job: ExportJob, session: any MongoSession, stop: TransferStopSignal, progress: @escaping @Sendable (TransferProgress) -> Void) {
         self.job = job
@@ -353,10 +354,11 @@ struct ExportRunner {
     }
 
     private mutating func collectionInfo(_ namespace: CollectionNamespace) async throws -> CollectionInfo? {
-        if infos[namespace.database] == nil {
-            infos[namespace.database] = try await session.collections(in: namespace.database)
+        let database = ScalarName(namespace.database)
+        if infos[database] == nil {
+            infos[database] = try await session.collections(in: namespace.database)
         }
-        return infos[namespace.database]?.first { $0.name.utf8.elementsEqual(namespace.collection.utf8) }
+        return infos[database]?.first { $0.name.utf8.elementsEqual(namespace.collection.utf8) }
     }
 }
 
@@ -376,10 +378,10 @@ enum ExportPreviewText {
     }
 }
 
-/// Field paths in the order first seen.
+/// Field paths in the order first seen, told apart scalar by scalar: `é` and `e` with U+0301 are two fields.
 struct FieldPathCollector {
     private(set) var paths: [String] = []
-    private var seen = Set<String>()
+    private var seen = Set<ScalarName>()
     let expandingArrays: Bool
 
     mutating func add(_ document: BSONDocument) {
@@ -401,7 +403,7 @@ struct FieldPathCollector {
     }
 
     private mutating func insert(_ path: String) {
-        if seen.insert(path).inserted { paths.append(path) }
+        if seen.insert(ScalarName(path)).inserted { paths.append(path) }
     }
 }
 

@@ -114,6 +114,123 @@ struct MySQLRunOutcomeTests {
         await session.disconnect()
     }
 
+    @Test("A LOAD DATA stopped part way whose statement the server can’t be told to stop, as when no side connection signs in or KILL QUERY is refused, closes the connection without ending the file, saying so: catches part of a file kept because it was ended all the same",
+          arguments: [false, true])
+    func localFileUnstopped(killRefused: Bool) async throws {
+        let refusesSignIns = LockedValue(false)
+        let server = try await ScriptedMySQLServer.start { settings in
+            if killRefused {
+                settings.killRefusal = ScriptedMySQLError(code: 1095, message: "You are not owner of thread")
+            } else {
+                settings.signInRefusal = {
+                    refusesSignIns.value ? ScriptedMySQLError(code: 1226, message: "User 'admin' has exceeded the 'max_user_connections' resource (current value: 2)") : nil
+                }
+            }
+            settings.respond = { $0.sql.hasPrefix("LOAD DATA") ? .localFile(name: "big.csv") : .ok() }
+        }
+        defer { server.stop() }
+        let session = try await server.session()
+        let connection = try await session.openConnection(database: nil) as! MySQLClientConnection
+        await connection.setLocalFileProvider { _ in
+            AsyncThrowingStream { continuation in
+                let feed = Task {
+                    for line in 1...200 where !Task.isCancelled {
+                        continuation.yield(Data("\(line)\n".utf8))
+                        try? await Task.sleep(for: .milliseconds(25))
+                    }
+                    continuation.finish()
+                }
+                continuation.onTermination = { _ in feed.cancel() }
+            }
+        }
+        let sql = "LOAD DATA LOCAL INFILE 'big.csv' INTO TABLE t"
+        let run = Task { try await connection.execute(sql) }
+        await Self.received(sql, on: server)
+        try await Task.sleep(for: .milliseconds(200))
+        refusesSignIns.set(true)
+        await connection.cancel()
+        let sentence = "PuggleDB couldn’t get KILL QUERY through to \(connection.place) to stop the statement loading “big.csv”, so it closed the connection "
+            + "without ending the file. " + MySQLRunOperation.unendedFile
+        await #expect(throws: DatabaseError.connection(message: sentence)) { _ = try await run.value }
+        #expect(!server.events.contains { if case .localFile = $0 { true } else { false } }, "the file wasn’t ended")
+        #expect(killRefused ? server.queries.contains("KILL QUERY \(connection.connectionID)") : server.events.contains(.refused(code: 1226)))
+        await #expect(throws: DatabaseError.self) { _ = try await connection.query("SELECT 1") }
+        await session.disconnect()
+    }
+
+    @Test("A LOAD DATA stopped part way where PuggleDB can’t be sure KILL QUERY would reach its connection, as behind something that numbers connections its own way, closes the connection without ending the file, after a time limit too, and says so and what the server keeps, never that the statement may run on: catches advice to stop a statement that can’t finish",
+          arguments: [false, true])
+    func localFileRefused(timeLimit: Bool) async throws {
+        let server = try await ScriptedMySQLServer.start { settings in
+            settings.connectionNumber = { $0 + 1_000 }
+            settings.respond = { $0.sql.hasPrefix("LOAD DATA") ? .localFile(name: "big.csv") : .ok() }
+        }
+        defer { server.stop() }
+        let session = try await server.session()
+        let connection = try await session.openConnection(database: nil) as! MySQLClientConnection
+        await connection.setLocalFileProvider { _ in
+            AsyncThrowingStream { continuation in
+                let feed = Task {
+                    for line in 1...200 where !Task.isCancelled {
+                        continuation.yield(Data("\(line)\n".utf8))
+                        try? await Task.sleep(for: .milliseconds(25))
+                    }
+                    continuation.finish()
+                }
+                continuation.onTermination = { _ in feed.cancel() }
+            }
+        }
+        let accepted = server.acceptedConnections
+        let sql = "LOAD DATA LOCAL INFILE 'big.csv' INTO TABLE t"
+        let run = Task {
+            try await connection.execute(sql, parameters: [], options: RelationalExecuteOptions(timeout: timeLimit ? .seconds(1) : nil))
+        }
+        await Self.received(sql, on: server)
+        if !timeLimit {
+            try await Task.sleep(for: .milliseconds(200))
+            await connection.cancel()
+        }
+        let sentence = MySQLStopRefusal.renumbered.sentence(place: connection.place, loadingFile: "big.csv")
+        #expect(sentence.contains("to stop the statement loading “big.csv”") && sentence.contains("without ending the file")
+                && sentence.hasSuffix(MySQLRunOperation.unendedFile) && !sentence.contains("may still run"))
+        await #expect(throws: DatabaseError.connection(message: (timeLimit ? "The statement ran longer than 1 second. " : "") + sentence)) {
+            _ = try await run.value
+        }
+        #expect(!server.events.contains { if case .localFile = $0 { true } else { false } }, "the file wasn’t ended")
+        #expect(server.acceptedConnections == accepted && !server.queries.contains { $0.hasPrefix("KILL") }, "no side connection, and no KILL QUERY")
+        await #expect(throws: DatabaseError.self) { _ = try await connection.query("SELECT 1") }
+        await session.disconnect()
+    }
+
+    @Test("A file whose reading fails part way closes the connection without ending it, and the sentence says what the server keeps: none of it in a table that takes transactions, the rows already loaded in one that doesn’t, such as a MyISAM table: catches a promise that the server kept none of it, whatever the table")
+    func localFileReadFails() async throws {
+        struct ReadFailure: LocalizedError {
+            var errorDescription: String? { "the disk was taken away" }
+        }
+        let server = try await ScriptedMySQLServer.start { settings in
+            settings.respond = { $0.sql.hasPrefix("LOAD DATA") ? .localFile(name: "big.csv") : .ok() }
+        }
+        defer { server.stop() }
+        let session = try await server.session()
+        let connection = try await session.openConnection(database: nil)
+        await connection.setLocalFileProvider { _ in
+            AsyncThrowingStream { continuation in
+                continuation.yield(Data("1\n2\n".utf8))
+                continuation.finish(throwing: ReadFailure())
+            }
+        }
+        let sentence = "Reading the file “big.csv” failed part way (the disk was taken away), so PuggleDB closed the connection without ending the file. "
+            + MySQLRunOperation.unendedFile
+        await #expect(throws: DatabaseError.connection(message: sentence)) {
+            _ = try await connection.execute("LOAD DATA LOCAL INFILE 'big.csv' INTO TABLE t")
+        }
+        #expect(MySQLRunOperation.unendedFile.contains("a table that takes transactions keeps none of the file")
+                && MySQLRunOperation.unendedFile.contains("such as a MyISAM table, keeps the rows already loaded"))
+        #expect(!server.events.contains { if case .localFile = $0 { true } else { false } }, "the file wasn’t ended")
+        await #expect(throws: DatabaseError.self) { _ = try await connection.query("SELECT 1") }
+        await session.disconnect()
+    }
+
     // MARK: Time limits and preparing
 
     @Test("The time limit counts preparing a statement, which can wait for a lock, and a cancel stops it there: catches a limit that starts once the wait is over")

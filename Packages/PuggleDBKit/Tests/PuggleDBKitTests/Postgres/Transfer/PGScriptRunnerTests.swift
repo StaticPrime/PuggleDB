@@ -112,6 +112,30 @@ struct PGScriptRunnerTests {
         ])
     }
 
+    @Test("The setting's name quoted, in any case, turns backslash escapes off and on as the bare name does: catches a statement split at an escaped quote after SET \"standard_conforming_strings\" = off")
+    func quotedSettingName() throws {
+        let script = "SET \"standard_conforming_strings\" = off;\nSELECT 'c\\';d';\nSET SESSION \"STANDARD_CONFORMING_STRINGS\" TO \"on\";\nSELECT 'e\\';\n"
+            + "SET LOCAL /* strings */ \"Standard_Conforming_Strings\" = 'off';\nSELECT 'f\\';g';\nSET standard_conforming_strings TO DEFAULT;\nSELECT 'h\\';\n"
+        #expect(try read(script) == [
+            "1: SET \"standard_conforming_strings\" = off;",
+            "2: SELECT 'c\\';d';",
+            "3: SET SESSION \"STANDARD_CONFORMING_STRINGS\" TO \"on\";",
+            "4: SELECT 'e\\';",
+            "5: SET LOCAL /* strings */ \"Standard_Conforming_Strings\" = 'off';",
+            "6: SELECT 'f\\';g';",
+            "7: SET standard_conforming_strings TO DEFAULT;",
+            "8: SELECT 'h\\';",
+        ])
+        // Another setting, or a value that only mentions it, changes nothing.
+        let others = "SET \"standard_conforming_strings.x\" = off;\nSELECT 'i\\';\nSET application_name = 'standard_conforming_strings = off';\nSELECT 'j\\';\n"
+        #expect(try read(others) == [
+            "1: SET \"standard_conforming_strings.x\" = off;",
+            "2: SELECT 'i\\';",
+            "3: SET application_name = 'standard_conforming_strings = off';",
+            "4: SELECT 'j\\';",
+        ])
+    }
+
     // MARK: Running
 
     private func runner(stopsOnError: Bool = true, singleTransaction: Bool = false) -> PGScriptRunner {

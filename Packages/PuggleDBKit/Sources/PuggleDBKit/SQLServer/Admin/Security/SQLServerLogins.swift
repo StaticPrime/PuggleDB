@@ -329,6 +329,8 @@ enum SQLServerLoginStatements {
         case .sqlLogin:
             if isNew && password.isEmpty { problems.append("Enter a password for the login.") }
             if password.count > 128 { problems.append("A password can be at most 128 characters.") }
+            if let problem = passwordProblem(password) { problems.append(problem) }
+            if let old = draft.oldPassword, let problem = passwordProblem(old, "The old password") { problems.append(problem) }
             if !server.isAzureSQLDatabase {
                 if draft.checksExpiration && !draft.checksPolicy { problems.append("Password expiration needs the password policy checked too.") }
                 if draft.mustChangePassword && !(draft.checksPolicy && draft.checksExpiration) {
@@ -363,6 +365,19 @@ enum SQLServerLoginStatements {
             problems.append("Enter the new password as well as the old one.")
         }
         return problems
+    }
+
+    /// Why a password (or secret) can’t be sent, in a sentence naming it `subject`; nil when it can. SQL Server takes
+    /// them only as quoted text, not as a variable, so text a literal can’t hold in one piece can’t be sent at all.
+    static func passwordProblem(_ password: String, _ subject: String = "The password", takes what: String = "a password") -> String? {
+        TSQLText.quotedOnlyProblem(password, subject, takes: what)
+    }
+
+    /// What’s wrong with a credential’s identity and secret, each in a sentence: SQL Server takes both only as quoted
+    /// text.
+    static func credentialProblems(identity: String, secret: String?) -> [String] {
+        [passwordProblem(identity, "The identity", takes: "a credential’s identity"),
+         secret.flatMap { passwordProblem($0, "The secret", takes: "a credential’s secret") }].compactMap { $0 }
     }
 
     // MARK: Statements
@@ -457,7 +472,8 @@ enum SQLServerLoginStatements {
         if !azure {
             var defaults: [String] = []
             let database = draft.defaultDatabase.isEmpty ? "master" : draft.defaultDatabase
-            if database != (login.defaultDatabase ?? "master") { defaults.append("DEFAULT_DATABASE = " + Admin.quote(database)) }
+            // Scalar by scalar: a binary collation keeps apart two databases whose names differ only in how an accent is written.
+            if !ScalarName.same(database, login.defaultDatabase ?? "master") { defaults.append("DEFAULT_DATABASE = " + Admin.quote(database)) }
             let language = draft.defaultLanguage.flatMap { $0.isEmpty ? nil : $0 }
             if language != login.defaultLanguage, let language { defaults.append("DEFAULT_LANGUAGE = " + Admin.quote(language)) }
             if !defaults.isEmpty { batches.append("ALTER LOGIN \(name) WITH " + defaults.joined(separator: ", ")) }

@@ -187,10 +187,20 @@ struct LiveSQLServerSyntaxTests {
     func literals() async throws {
         let session = try await SQLServerLive.session(database: "master")
         let connection = try await session.openConnection(to: "master")
-        for text in ["it's", "C:\\dir\\\nnext", "a\\\r\nb", "tab\there", "😀 é"] {
-            let result = try await connection.query("SELECT " + SyntaxTesting.dialect.stringLiteral(text))
-            #expect(result.rows.first?.first == text, "\(text.debugDescription) came back as \(String(describing: result.rows.first?.first))")
+        let long = String(repeating: "x", count: 3_000) + "\\\n" + String(repeating: "y", count: 3_000)
+        for text in ["it's", "C:\\dir\\\nnext", "a\\\r\nb", "tab\there", "😀 é", long] {
+            // The editor’s literals, and those of exports, filters, the catalog and the server tools.
+            for literal in [SyntaxTesting.dialect.stringLiteral(text), SQLServerQueryText.unicodeLiteral(text), AdminDataSQL.literal(text)] {
+                let result = try await connection.query("SELECT " + literal)
+                #expect(result.rows.first?.first == text, "\(text.prefix(40).debugDescription) came back as \(String(describing: result.rows.first?.first).prefix(80))")
+            }
         }
+        let ascii = try await connection.query("SELECT " + SQLServerQueryText.asciiLiteral("C:\\dir\\\r\nnext"))
+        #expect(ascii.rows.first?.first == "C:\\dir\\\r\nnext")
+        // A procedure’s argument, which can’t be an expression, goes through a variable.
+        _ = try await connection.execute("CREATE PROCEDURE #echo @text nvarchar(max) AS SELECT @text;")
+        let echoed = try await connection.query(AdminDataSQL.exec("#echo", [("text", .text("C:\\dir\\\nnext"))]))
+        #expect(echoed.rows.first?.first == "C:\\dir\\\nnext")
         _ = try await connection.execute("SET DATEFORMAT dmy")
         let datetime = SyntaxTesting.dialect.typedLiteral("2024-03-01 10:00:00.123", type: RelationalColumnType(name: "datetime", category: .timestamp))
         let dateOnly = SyntaxTesting.dialect.typedLiteral("2024-03-01", type: RelationalColumnType(name: "datetime", category: .timestamp))
@@ -198,5 +208,55 @@ struct LiveSQLServerSyntaxTests {
         #expect(months.rows.first == ["3", "3"])
         await connection.close()
         await session.disconnect()
+    }
+
+    @Test("What PuggleDB sends where T-SQL takes only a constant or a variable parses with a variable in its place, and the text arrives whole: catches a BACKUP, RESTORE, DBCC, EXECUTE AS or schema collection the server refuses for its variable, or a comment or module saved without its backslash")
+    func constantPlaces() async throws {
+        let text = "C:\\dir\\\nnext"
+        try await SQLServerLive.withScratchDatabase("syntax_constants") { session, database in
+            let folder = session.server.hostPlatform.lowercased() == "windows" ? "C:\\data\\" : "/var/opt/mssql/data/"
+            let backup = SQLServerBackupOptions(database: database, destinations: [SQLServerBackupDevice(kind: .disk, path: folder + text + ".bak")], verify: true,
+                                                media: .newMediaSet(name: text, description: text), name: text, description: text)
+            let set = AdminDataTest.set(.full, "full", first: 100, last: 200, finished: "2026-11-28T02:00:00", database: database, devices: [folder + text + ".bak"])
+            let plan = SQLServerRestorePlanner.plan([set], to: .latest, tailLog: nil, timeZone: AdminDataTest.newYork, locale: AdminDataTest.posix)
+            let restore = try SQLServerRestore.script(plan, options: SQLServerRestoreOptions(targetDatabase: database + "_copy", recovery: .standby,
+                                                                                            standbyFile: folder + text + ".dat",
+                                                                                            fileMoves: [.init(logicalName: text, path: folder + text + ".mdf")]),
+                                                      server: session.server, clock: AdminDataTest.newYorkClock)
+            let collection = "<xsd:schema xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\"><!-- \(text) --></xsd:schema>"
+            var batches: [(String, String)] = [
+                ("BACKUP", SQLServerBackup.backupSQL(backup)),
+                ("RESTORE VERIFYONLY", try #require(SQLServerBackup.verifySQL(backup))),
+                ("DBCC CHECKDB", SQLServerHealthStatements.checkStatement(database: text, options: SQLServerIntegrityCheckOptions())),
+                ("DBCC SHRINKDATABASE", SQLServerDatabaseTasks.shrinkDatabaseSQL(text, freePercent: 10)),
+                ("DBCC SHRINKFILE", SQLServerDatabaseTasks.shrinkFileSQL(text, action: .releaseUnusedSpace)),
+                ("DBCC CHECKPRIMARYFILE", SQLServerDatabaseTasks.primaryFileSQL(folder + text + ".mdf", part: 3)),
+                ("DBCC SHOW_STATISTICS", SQLServerStatistics.showStatistics("HISTOGRAM", statistic: "ix", on: RelationalObjectRef(database: database, schema: "dbo", name: text))),
+                ("EXECUTE AS", try #require(SQLServerPermissionStatements.effectivePermissionsBatch(on: .server, for: .login(text)))),
+                ("CREATE XML SCHEMA COLLECTION", TSQLVariables.declaring { "CREATE XML SCHEMA COLLECTION [dbo].[c] AS \($0.text(collection));" }),
+                ("xp_dirtree", TSQLVariables.declaring { "EXEC master.sys.xp_dirtree \($0.text(folder + text)), 1, 1;" }),
+                ("sp_rename", SQLServerDDLStatements.rename(RelationalObjectRef(database: database, schema: "dbo", name: text), to: "t")[0]),
+            ]
+            batches += restore.batches.map { ("RESTORE", $0.sql) }
+            let connection = try await session.openConnection(to: database)
+            for (name, batch) in batches {
+                _ = try await SyntaxTesting.errors(running: "SET PARSEONLY ON", on: connection)
+                let errors = try await SyntaxTesting.errors(running: batch, on: connection)
+                _ = try await SyntaxTesting.errors(running: "SET PARSEONLY OFF", on: connection)
+                #expect(errors.isEmpty, "\(name) doesn’t parse: \(errors.map(\.message))")
+            }
+            // Run for real: a comment set through a variable, and a module made through sp_executesql, keep their text whole.
+            _ = try await connection.execute("CREATE TABLE [dbo].[t] (id int);")
+            _ = try await connection.execute(SQLServerScriptStatements.setProperty("MS_Description", value: text, levels: .object(schema: "dbo", type: "TABLE", name: "t")))
+            let comment = try await connection.query("""
+                SELECT CONVERT(nvarchar(4000), value) FROM sys.fn_listextendedproperty(N'MS_Description', N'SCHEMA', N'dbo', N'TABLE', N't', NULL, NULL);
+                """)
+            #expect(comment.rows.first?.first == text)
+            let module = "CREATE PROCEDURE [dbo].[p] AS\n-- Reads C:\\import\\\nSELECT 1;"
+            _ = try await connection.execute(SQLServerModuleScript.executed(module, unless: "OBJECT_ID(N'[dbo].[p]') IS NULL"))
+            let definition = try await connection.query("SELECT OBJECT_DEFINITION(OBJECT_ID(N'[dbo].[p]'));")
+            #expect(definition.rows.first?.first == module)
+            await connection.close()
+        }
     }
 }

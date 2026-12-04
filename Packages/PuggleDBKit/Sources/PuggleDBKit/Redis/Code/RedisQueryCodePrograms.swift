@@ -269,6 +269,7 @@ enum RedisQueryCodePrograms {
             "var db = redis.GetDatabase(\(input.database));",
             "",
         ]
+        var sends = false
         for step in input.steps {
             lines.append("// " + step.comment)
             switch step.name {
@@ -297,6 +298,12 @@ enum RedisQueryCodePrograms {
             } else {
                 lines.append(call)
             }
+            sends = true
+        }
+        // C# warns of a local function that’s never called, so Run and Text come only with a command to send.
+        guard sends else {
+            while lines.last == "" { lines.removeLast() }
+            return lines
         }
         lines += [
             "",
@@ -345,7 +352,10 @@ enum RedisQueryCodePrograms {
         }
         // Lined up the way gofmt lines up a composite literal’s values.
         let width = fields.map(\.0.count).max() ?? 0
-        lines += ["func main() {", "\tctx := context.Background()", "\tclient := redis.NewClient(&redis.Options{"]
+        lines.append("func main() {")
+        // Go refuses a variable that’s never used, so ctx comes only with a command to send.
+        if !input.steps.isEmpty { lines.append("\tctx := context.Background()") }
+        lines.append("\tclient := redis.NewClient(&redis.Options{")
         for (key, value) in fields {
             lines.append("\t\t" + key + String(repeating: " ", count: width - key.count + 1) + value)
         }
@@ -355,8 +365,8 @@ enum RedisQueryCodePrograms {
             "\t// One connection, so SELECT and transactions apply to the commands after them.",
             "\tconn := client.Conn()",
             "\tdefer conn.Close()",
-            "",
         ]
+        if !input.steps.isEmpty { lines.append("") }
         for step in input.steps {
             let call = "run(ctx, conn, " + step.arguments.map(goArgument).joined(separator: ", ") + ")"
             lines.append("\t// " + step.comment)

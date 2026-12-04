@@ -5,13 +5,13 @@ import Foundation
 /// greeting, before PuggleDB signs in, with a sentence that names the server; Test Connection shows it on its
 /// Connecting step. A server that hides what it is in its greeting (behind a proxy) is refused once its facts are read,
 /// on the Server Version step.
-enum MySQLServerSupport {
+public enum MySQLServerSupport {
     /// The oldest MySQL PuggleDB works with.
     static let oldestVersion = MySQLVersion(major: 8)
 
     /// The sentence that refuses a server from its greeting’s version text (“5.5.5-10.11.6-MariaDB-log”, “5.7.44-log”),
     /// worded for a connection of `kind`; nil for a server PuggleDB works with, or a version it can’t read.
-    static func refusal(greetingVersion text: String, kind: DatabaseKind) -> String? {
+    public static func refusal(greetingVersion text: String, kind: DatabaseKind) -> String? {
         if text.localizedCaseInsensitiveContains("mariadb") {
             return mariaDB(MySQLVersion(text))
         }

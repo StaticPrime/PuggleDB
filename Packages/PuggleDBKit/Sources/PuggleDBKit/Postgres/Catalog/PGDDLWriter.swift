@@ -327,8 +327,17 @@ enum PGDDLWriter {
     /// `pg_get_indexdef`'s statement; on a partitioned table without ONLY, so it makes the partitions' indexes too.
     static func indexDefinition(_ row: PGCatalogRow) -> String {
         let definition = row.optional("definition") ?? ""
-        guard row.optional("kind") == "I", let range = definition.range(of: " ON ONLY ") else { return definition }
-        return definition.replacingCharacters(in: range, with: " ON ")
+        return row.optional("kind") == "I" ? withoutOnly(definition) : definition
+    }
+
+    /// An index's CREATE INDEX without the ONLY after its ON, by its words: a name holding " ON ONLY " stays as it is.
+    static func withoutOnly(_ definition: String) -> String {
+        let source = PGSource(definition)
+        let tokens = source.tokens.filter { $0.kind != .comment }
+        guard let on = tokens.firstIndex(where: { source.isWord($0, "on") }), on + 2 < tokens.count, source.isWord(tokens[on + 1], "only") else {
+            return definition
+        }
+        return String(decoding: source.units[..<tokens[on + 1].range.location] + source.units[tokens[on + 2].range.location...], as: UTF16.self)
     }
 
     /// ALTER TABLE for a trigger that isn't simply enabled ("O").

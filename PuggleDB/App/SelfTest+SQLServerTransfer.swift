@@ -129,6 +129,7 @@ private struct SQLServerTransferSampleChecks {
         await checkImport(window: window, folder: folder, readOnly: readOnlyOpen)
         await checkCopyAndPaste(window: window, nodes: nodes, readOnly: readOnlyOpen)
         await checkDump(window: window, folder: folder)
+        await checkNamesWrittenTwoWays(window: window)
         await checkGenerateScripts(window: window, folder: folder)
         await checkRunScript(window: window, folder: folder, readOnly: readOnlyOpen)
         await checkTaskEditors(folder: folder, readOnly: readOnlyOpen)
@@ -545,6 +546,47 @@ private struct SQLServerTransferSampleChecks {
         check("Save as Task… saves it in Tasks and closes the sheet", saved != nil && saved?.job.unit == .objects && closed)
         if let saved { app.tasks.edit { $0.remove([saved.id]) } }
         await SelfTest.endTransferSheets(on: window)
+    }
+
+    // MARK: Names written two ways
+
+    /// Schemas and databases whose names differ only in how an accent is written (`é`, and `e` with U+0301), which a
+    /// binary collation keeps apart, as MySQL keeps its databases: each is a choice of its own, and choosing the one
+    /// written the other way is a change the sheet sees.
+    private func checkNamesWrittenTwoWays(window: NSWindow) async {
+        let (composed, decomposed) = ("\u{E9}", "e" + "\u{301}")
+        guard let dump = RelationalDumpSheet.show(scope: .schemas(database: composed, [composed, decomposed]), connection: connection, over: window) else {
+            check("the Dump sheet opens on a database whose name has an accent", false)
+            return
+        }
+        // Before the sheet lists the database's schemas: the made-up server has none there, so it then lets go of both.
+        check("a dump of two schemas whose names differ only in how an accent is written has both chosen", dump.chosenSchemas.count == 2,
+              "\(dump.chosenSchemas.count) chosen")
+        _ = await SelfTest.waitFor(5) { dump.chosenSchemas.isEmpty }
+        dump.chosenSchemas.insert(.init("puggledb_t_gone"))
+        dump.database = decomposed
+        check("…and choosing the database whose name is written the other way lists its schemas, letting go of one it hasn’t",
+              await SelfTest.waitFor(5) { dump.chosenSchemas.isEmpty }, "\(dump.chosenSchemas.count) still chosen")
+        await SelfTest.endTransferSheets(on: window)
+
+        guard let scripts = RelationalGenerateScriptsSheet.show(connection: connection, database: composed, over: window) else {
+            check("the Generate Scripts sheet opens on a database whose name has an accent", false)
+            return
+        }
+        _ = await SelfTest.waitFor(10) { !scripts.isLoading }
+        scripts.scope = .chosen
+        scripts.database = decomposed
+        check("Generate Scripts lists the objects of the database whose name is written the other way once it’s chosen",
+              await SelfTest.waitFor(5) { scripts.scope == .database }, "\(scripts.scope)")
+        await SelfTest.endTransferSheets(on: window)
+        await SelfTest.checkSQLServerOfferNamesWrittenTwoWays(app: app)
+
+        // MySQL has no made-up server: its dump sheet's choices are checked on this one's connection.
+        guard let session = connection.session else { return }
+        let mySQL = MySQLDatabaseDumpState(scope: .schemas(database: composed, [composed, decomposed]), connection: connection, session: session, app: app,
+                                           closer: SheetCloser())
+        SelfTest.check("mysql transfer: a dump of two databases whose names differ only in how an accent is written holds both",
+                       mySQL.databasesChosen.map { Array($0.utf8) } == [composed, decomposed].map { Array($0.utf8) }, "\(mySQL.databasesChosen.count) databases")
     }
 
     // MARK: Generate Scripts

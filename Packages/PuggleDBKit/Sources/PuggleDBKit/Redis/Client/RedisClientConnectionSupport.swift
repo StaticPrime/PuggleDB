@@ -116,6 +116,9 @@ final class RedisClientReplies: Sendable {
         if let (continuation, values) = finished { continuation.resume(returning: values) }
     }
 
+    /// The replies that have come so far.
+    var received: [RedisValue] { state.withLock { $0.values } }
+
     /// Ends the wait with the connection's failure, unless every reply has already come.
     func fail(_ failure: RedisClientFailure) {
         let waiting = state.withLock { state -> CheckedContinuation<[RedisValue], any Error>? in

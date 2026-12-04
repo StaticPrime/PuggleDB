@@ -250,11 +250,14 @@ public struct MySQLLockWait: Hashable, Sendable, Identifiable {
     public var lockData: String?
     /// When the wait began.
     public var waitStarted: Date?
+    /// The server that listed it, as `MySQLProcess.server` says it: the connection holding the lock is read again and
+    /// stopped only there (`MySQLServerActivity.blockingProcess`). Nil when not known.
+    public var server: String?
 
     public init(waitingProcessID: UInt64? = nil, waitingTransactionID: String, waitingQuery: String? = nil, waitingLockMode: String? = nil,
                 blockingProcessID: UInt64? = nil, blockingTransactionID: String, blockingQuery: String? = nil, blockingLockMode: String? = nil,
                 database: String? = nil, table: String? = nil, index: String? = nil, lockType: String? = nil, lockData: String? = nil,
-                waitStarted: Date? = nil) {
+                waitStarted: Date? = nil, server: String? = nil) {
         self.waitingProcessID = waitingProcessID
         self.waitingTransactionID = waitingTransactionID
         self.waitingQuery = waitingQuery
@@ -269,6 +272,7 @@ public struct MySQLLockWait: Hashable, Sendable, Identifiable {
         self.lockType = lockType
         self.lockData = lockData
         self.waitStarted = waitStarted
+        self.server = server
     }
 
     public var id: String { waitingTransactionID + "/" + blockingTransactionID + "/" + (lockData ?? "") + "/" + (index ?? "") }

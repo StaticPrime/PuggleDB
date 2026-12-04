@@ -145,11 +145,7 @@ enum MySQLScriptingGenerator {
                     .joined(separator: "\n")
             }
             let statement = try await reader.createStatement(for: subject.target, session: reading)
-            var lines: [String] = []
-            let mode = subject.keepsSQLMode ? statement.sqlMode : statement.dependsOnSQLMode ? neutralMode : nil
-            if let mode, let set = settings.set(.sqlMode, mode) { lines.append(set) }
-            let zone = isEvent(subject) ? statement.timeZone : statement.hasTimestampDefault ? utc : nil
-            if let zone, let set = settings.set(.timeZone, zone) { lines.append(set) }
+            var lines = MySQLScriptingBuilder.settingLines(for: statement, subject: subject, settings: &settings)
             // With checkExistence a CREATE runs only when the object isn’t there: IF NOT EXISTS (OR REPLACE for a view), or
             // a guarded DROP first where the server takes neither (routines and triggers before 8.0.29). Indexes and
             // constraints, which MySQL can’t guard, are written as they are.
@@ -159,6 +155,7 @@ enum MySQLScriptingGenerator {
                 lines.append(MySQLScriptingBuilder.dropScript(subject, ifExists: true, server: server))
                 createOptions.checkExistence = false
             }
+            if let note = await MySQLScriptingBuilder.lostTextNote(statement, subject: subject, server: server, session: reading) { lines.append(note) }
             lines.append(MySQLScriptingBuilder.createText(statement, subject: subject, options: createOptions, server: server))
             return lines.joined(separator: "\n")
         } catch is CancellationError {
@@ -219,7 +216,14 @@ struct MySQLScriptingOrder {
     var notes: [String]
 
     /// Orders a database’s subjects, reading the foreign keys, view usage and trigger order they need (up to three queries).
+    /// Tables and views are told apart by their names in lower case, scalar by scalar (`MySQLQuoting.isSameName`): MySQL keeps
+    /// canonically equivalent names apart, which Swift’s strings take for the same. A key or a use in another database (by
+    /// the server’s rule for database names, `RelationalDatabaseNames`) orders nothing.
     static func make(_ subjects: [MySQLScriptSubject], database: String, session: any RelationalSession) async throws -> MySQLScriptingOrder {
+        func key(_ name: String) -> [UInt8] { Array(name.lowercased().utf8) }
+        func isHere(_ schema: String?) -> Bool {
+            schema.map { RelationalDatabaseNames.areSame($0, database, kind: .mySQL, dialect: session.dialect) } ?? true
+        }
         var tables: [RelationalObjectRef] = []
         var views: [RelationalObjectRef] = []
         var functions: [MySQLScriptSubject] = []
@@ -244,29 +248,27 @@ struct MySQLScriptingOrder {
         var orderedTables = tables
         if tables.count > 1 {
             let rows = try await session.query(MySQLCatalogSQL.foreignKeys(in: database), in: database).mySQLCatalogRows
-            var edges: [String: Set<String>] = [:]
-            let names = Set(tables.map { $0.name.lowercased() })
+            var edges: [[UInt8]: Set<[UInt8]>] = [:]
+            let names = Set(tables.map { key($0.name) })
             for row in rows {
-                guard let table = row.optional("table_name")?.lowercased(), let target = row.optional("referenced_table")?.lowercased(),
-                      (row.optional("referenced_schema") ?? database).caseInsensitiveCompare(database) == .orderedSame,
+                guard let table = row.optional("table_name").map(key), let target = row.optional("referenced_table").map(key), isHere(row.optional("referenced_schema")),
                       names.contains(table), names.contains(target), table != target else { continue }
                 edges[table, default: []].insert(target)
             }
-            (orderedTables, hasCycle) = topological(tables, key: { $0.name.lowercased() }, uses: edges)
+            (orderedTables, hasCycle) = topological(tables, key: { key($0.name) }, uses: edges)
         }
         var orderedViews = views
         var notes: [String] = []
         if views.count > 1 {
             let rows = try await session.query(MySQLCatalogSQL.viewTableUsage(in: database), in: database).mySQLCatalogRows
-            var edges: [String: Set<String>] = [:]
-            let names = Set(views.map { $0.name.lowercased() })
+            var edges: [[UInt8]: Set<[UInt8]>] = [:]
+            let names = Set(views.map { key($0.name) })
             for row in rows {
-                guard let view = row.optional("view_name")?.lowercased(), let used = row.optional("table_name")?.lowercased(),
-                      (row.optional("table_schema") ?? database).caseInsensitiveCompare(database) == .orderedSame,
+                guard let view = row.optional("view_name").map(key), let used = row.optional("table_name").map(key), isHere(row.optional("table_schema")),
                       names.contains(view), names.contains(used), view != used else { continue }
                 edges[view, default: []].insert(used)
             }
-            let (sorted, cycle) = topological(views, key: { $0.name.lowercased() }, uses: edges)
+            let (sorted, cycle) = topological(views, key: { key($0.name) }, uses: edges)
             orderedViews = sorted
             if cycle { notes.append("Some views use each other in a circle, which MySQL doesn’t allow; they’re in name order.") }
         }
@@ -287,9 +289,9 @@ struct MySQLScriptingOrder {
 
     /// Items with each after the ones it uses (Kahn’s algorithm, keeping the given order among equals); items in a
     /// cycle follow in the given order, and the second value says there was one.
-    static func topological<Item>(_ items: [Item], key: (Item) -> String, uses: [String: Set<String>]) -> ([Item], Bool) {
+    static func topological<Item, Key: Hashable>(_ items: [Item], key: (Item) -> Key, uses: [Key: Set<Key>]) -> ([Item], Bool) {
         var remaining = items
-        var placed: Set<String> = []
+        var placed: Set<Key> = []
         var ordered: [Item] = []
         var hasCycle = false
         while !remaining.isEmpty {
@@ -372,7 +374,7 @@ final class MySQLScriptReading: RelationalSession, @unchecked Sendable {
     }
 
     private func connection(to database: String) async throws -> any RelationalConnection {
-        if let current = lock.withLock({ current }), current.database == database { return current.connection }
+        if let current = lock.withLock({ current }), ScalarName.same(current.database, database) { return current.connection }
         await close()
         let connection = try await base.openConnection(to: database)
         do {

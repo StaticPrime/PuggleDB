@@ -10,22 +10,31 @@ import Foundation
 /// patterns of the form `'%x%'`, `'x%'` and `'%x'`, with the escape character (ESCAPE’s, else a backslash unless the
 /// session has `NO_BACKSLASH_ESCAPES`) before a `%` or `_` that’s meant as itself, are contains, starts with and ends
 /// with, and so are LIKE `CONCAT('%', …, '%')` and its halves. A value is a literal (a string with or without `N` or a
-/// character set, a number, `0x…`, `X'…'`, `b'…'`, `0b…`, `CAST('…' AS JSON)`, a number cast as the writer casts one a
-/// FLOAT shows, `CAST(1.1 AS FLOAT)`) or else an expression, kept as written.
+/// UTF-8 character set, a number, `0x…`, `X'…'`, `b'…'`, `0b…`, `CAST('…' AS JSON)`, a number cast as the writer casts one
+/// a FLOAT shows, `CAST(1.1 AS FLOAT)`, a geometry as the writer writes one, `ST_GeomFromText('…', srid)`) written in the
+/// form the writer writes for the column’s type (`MySQLQueryText.readsAsValue`), or else an expression, kept as written:
+/// in another form it says something else (`data = '0x0A'` is four characters where the writer’s `0x0A` is a byte). A
+/// pattern or a JSON document is a string, which the writer writes, or an expression.
 /// Anything else is a custom row holding its SQL as written.
 struct MySQLConditionReader {
     /// The clause’s tokens.
     let list: MySQLBuilderTokens.List
+    /// The columns’ types, by name: the forms the writer reads a column as text with (`HEX(column)`,
+    /// `CONCAT('0x', HEX(column))`, `LPAD(BIN(column), n, '0')`, `VECTOR_TO_STRING(column)`) read as the column only on a
+    /// column of the type it writes them for, and LIKE or REGEXP on a BIT, binary or vector column itself is the person’s
+    /// own SQL.
+    var types: RelationalColumnTypes = [:]
 
     /// How the session reads quotes and backslashes.
     var mode: MySQLBuilderTokens.Mode { list.source.mode }
 
     // MARK: Conditions
 
-    /// The builder rows a WHERE clause reads as (its WHERE taken off when it was typed), in a root group.
-    static func root(from whereClause: String, mode: MySQLBuilderTokens.Mode) -> RelationalConditionGroup {
+    /// The builder rows a WHERE clause reads as (its WHERE taken off when it was typed), in a root group, `types` giving
+    /// the columns’ types by name.
+    static func root(from whereClause: String, mode: MySQLBuilderTokens.Mode, types: RelationalColumnTypes = [:]) -> RelationalConditionGroup {
         let text = MySQLTableQuerySQL.clauseText(whereClause, dropping: ["where"], mode: mode)
-        let reader = MySQLConditionReader(list: MySQLBuilderTokens.List(text, mode: mode))
+        let reader = MySQLConditionReader(list: MySQLBuilderTokens.List(text, mode: mode), types: types)
         guard reader.list.count > 0 else { return RelationalConditionGroup() }
         switch reader.orChain(0..<reader.list.count) {
         case .chain(let match, let items): return RelationalConditionGroup(match: match, items: items)
@@ -150,25 +159,33 @@ struct MySQLConditionReader {
         }
         // A value compared with a column: `5 < total` is `total > 5`.
         guard let operatorPosition = (range.lowerBound..<range.upperBound).first(where: { comparison(at: $0) != nil }),
-              let value = value(range.lowerBound..<operatorPosition), !value.isExpression,
               let column = column(at: operatorPosition + 1, end: range.upperBound), !column.isText, column.next == range.upperBound,
+              let value = value(range.lowerBound..<operatorPosition, on: column.name), !value.isExpression,
               let op = comparison(at: operatorPosition) else { return nil }
         return RelationalCondition(column: column.name, op: Self.swapped(op), values: [value.text])
     }
 
-    /// A column, where it stands: its name, whether it’s read as text (only LIKE and REGEXP take that), and the position
-    /// after it.
-    private typealias Column = (name: String, isText: Bool, next: Int)
+    /// A column, where it stands: its name, whether it’s read as text (only LIKE and REGEXP take that), the position
+    /// after it, and whether it’s a binary column’s `HEX(column)`, its digits without the `0x` PuggleDB shows (only the
+    /// writer’s LIKE takes that, and only on a column whose type is binary: on any other it’s the person’s own SQL).
+    private typealias Column = (name: String, isText: Bool, next: Int, isHexDigits: Bool)
 
     /// A column at `position`: a name that isn’t a reserved word, not a function’s, a variable or a qualified one; or
-    /// `LPAD(BIN(column), n, '0')`, `CONCAT('0x', HEX(column))` and `VECTOR_TO_STRING(column)`, as the writer reads a BIT,
-    /// binary or vector column as text.
+    /// `LPAD(BIN(column), n, '0')`, `HEX(column)`, `CONCAT('0x', HEX(column))` and `VECTOR_TO_STRING(column)`, as the
+    /// writer reads a BIT, binary or vector column as text, each only on a column of that type (a BIT column `n` wide).
+    /// On another column, or one whose type isn’t known, they’re the person’s own SQL, which the writer wouldn’t write
+    /// again.
     private func column(at position: Int, end: Int) -> Column? {
         guard position < end, let token = list.token(position) else { return nil }
         if list.isWord(position, "vector_to_string"), list.isMark(position + 1, "("), let name = plainName(position + 2),
-           list.isMark(position + 3, ")"), position + 3 < end {
+           list.isMark(position + 3, ")"), position + 3 < end, kind(of: name) == .vector {
             // VECTOR_TO_STRING ( column )
-            return (name, true, position + 4)
+            return (name, true, position + 4, false)
+        }
+        if list.isWord(position, "hex"), list.isMark(position + 1, "("), let name = plainName(position + 2), list.isMark(position + 3, ")"),
+           position + 3 < end, kind(of: name) == .binary {
+            // HEX ( column )
+            return (name, true, position + 4, true)
         }
         if list.isWord(position, "lpad"), let close = list.closing(position + 1, limit: end) {
             // LPAD ( BIN ( column ) , n , '0' )
@@ -176,19 +193,38 @@ struct MySQLConditionReader {
             guard arguments.count == 3, arguments[0].count == 4, list.isWord(arguments[0].lowerBound, "bin"),
                   list.isMark(arguments[0].lowerBound + 1, "("), let name = plainName(arguments[0].lowerBound + 2),
                   list.isMark(arguments[0].lowerBound + 3, ")"), arguments[1].count == 1, list.token(arguments[1].lowerBound)?.kind == .number,
+                  let width = Int(list.text(arguments[1])), kind(of: name) == .bit(width: width),
                   let pad = value(arguments[2]), !pad.isExpression, pad.text == "0" else { return nil }
-            return (name, true, close + 1)
+            return (name, true, close + 1, false)
         }
         if list.isWord(position, "concat"), let close = list.closing(position + 1, limit: end) {
             // CONCAT ( '0x' , HEX ( column ) )
             let arguments = list.elements((position + 2)..<close)
-            guard arguments.count == 2, let prefix = value(arguments[0]), !prefix.isExpression, prefix.text == "0x", arguments[1].count == 4,
+            guard arguments.count == 2, let prefix = textValue(arguments[0]), !prefix.isExpression, prefix.text == "0x", arguments[1].count == 4,
                   list.isWord(arguments[1].lowerBound, "hex"), list.isMark(arguments[1].lowerBound + 1, "("),
-                  let name = plainName(arguments[1].lowerBound + 2), list.isMark(arguments[1].lowerBound + 3, ")") else { return nil }
-            return (name, true, close + 1)
+                  let name = plainName(arguments[1].lowerBound + 2), list.isMark(arguments[1].lowerBound + 3, ")"),
+                  kind(of: name) == .binary else { return nil }
+            return (name, true, close + 1, false)
         }
         guard token.kind == .word || token.kind == .quotedName, let name = plainName(position) else { return nil }
-        return (name, false, position + 1)
+        return (name, false, position + 1, false)
+    }
+
+    /// Whether LIKE and REGEXP on `column` say what the writer’s would: on a column read as text through the form the
+    /// writer reads its type with, or on one the writer reads as it is. On a BIT, binary or vector column itself they match
+    /// MySQL’s own text of its value (its bytes), not the digits, `0x…` or numbers PuggleDB shows, which the writer’s match.
+    private func isTextAsWritten(_ column: Column) -> Bool {
+        guard !column.isText else { return true }
+        switch kind(of: column.name) {
+        case .bit?, .binary?, .vector?: return false
+        default: return true
+        }
+    }
+
+    /// The kind of value a column holds, by its type in `types` (its name in any case, as MySQL compares column names, and
+    /// as the writer looks it up); nil when its type isn’t known.
+    private func kind(of name: String) -> MySQLQueryText.ValueKind? {
+        MySQLQueryText.type(of: name, in: types).map(MySQLQueryText.valueKind)
     }
 
     /// The name at `position` when it’s a plain column reference: a bare word that isn’t reserved, or a closed quoted
@@ -226,47 +262,74 @@ struct MySQLConditionReader {
         let negated = list.isWord(next, "not")
         if negated { next += 1 }
         if list.isWord(next, "like") {
-            return like(column.name, negated: negated, (next + 1)..<end)
+            guard isTextAsWritten(column) else { return nil }
+            return like(column.name, negated: negated, (next + 1)..<end, onHexDigits: column.isHexDigits)
         }
-        if !negated, list.isWord(next, "regexp") || list.isWord(next, "rlike"), let pattern = value((next + 1)..<end) {
+        if !negated, !column.isHexDigits, list.isWord(next, "regexp") || list.isWord(next, "rlike"), let pattern = textValue((next + 1)..<end) {
+            guard isTextAsWritten(column) else { return nil }
             return make(.matchesRegex, [pattern.text], expressions: pattern.isExpression)
         }
         if list.isWord(next, "in"), !column.isText, let close = list.closing(next + 1, limit: end) {
             guard close == end - 1, close > next + 2, !startsQuery(next + 2) else { return nil }
-            guard let values = values(list.elements((next + 2)..<close)) else { return nil }
+            guard let values = values(list.elements((next + 2)..<close), on: column.name) else { return nil }
             return make(negated ? .notIn : .isIn, values.texts, expressions: values.areExpressions)
         }
         if list.isWord(next, "between"), !column.isText {
             let low = next + 1
-            guard let and = firstAnd(low..<end), let values = values([low..<and, (and + 1)..<end]) else { return nil }
+            guard let and = firstAnd(low..<end), let values = values([low..<and, (and + 1)..<end], on: column.name) else { return nil }
             return make(negated ? .notBetween : .between, values.texts, expressions: values.areExpressions)
         }
-        guard !negated, !column.isText, let op = comparison(at: position), let value = value((position + 1)..<end) else { return nil }
+        guard !negated, !column.isText, let op = comparison(at: position), let value = value((position + 1)..<end, on: column.name) else { return nil }
         return make(op, [value.text], expressions: value.isExpression)
     }
 
     /// LIKE with a pattern, and perhaps ESCAPE: a pattern of the form `'%x%'`, `'x%'` or `'%x'` is contains, starts with
-    /// or ends with, and so is `CONCAT('%', x, '%')` and its halves.
-    private func like(_ column: String, negated: Bool, _ range: Range<Int>) -> RelationalCondition? {
+    /// or ends with, and so is `CONCAT('%', x, '%')` and its halves. On a binary column’s `HEX(column)` digits it’s the row
+    /// the writer writes it for (`hexDigitsRow`).
+    private func like(_ column: String, negated: Bool, _ range: Range<Int>, onHexDigits: Bool = false) -> RelationalCondition? {
         var patternRange = range
         var escape: Unicode.Scalar? = mode.backslashEscapes ? "\\" : nil
         var hasEscapeClause = false
         if let escapeWord = range.first(where: { list.isWord($0, "escape") && list.depth(from: range.lowerBound, to: $0) == 0 }) {
-            guard let written = value((escapeWord + 1)..<range.upperBound), !written.isExpression, written.text.unicodeScalars.count <= 1 else { return nil }
+            guard let written = textValue((escapeWord + 1)..<range.upperBound), !written.isExpression, written.text.unicodeScalars.count <= 1 else { return nil }
             escape = written.text.unicodeScalars.first
             hasEscapeClause = true
             patternRange = range.lowerBound..<escapeWord
         }
+        if onHexDigits {
+            guard let pattern = textValue(patternRange), !pattern.isExpression else { return nil }
+            return hexDigitsRow(column, negated: negated, pattern: pattern.text, escape: escape, hasEscapeClause: hasEscapeClause)
+        }
         if !negated, !hasEscapeClause, let shape = concatShape(patternRange) {
             return RelationalCondition(column: column, op: shape.op, values: [shape.value], valuesAreExpressions: true)
         }
-        guard let pattern = value(patternRange) else { return nil }
+        guard let pattern = textValue(patternRange) else { return nil }
         if !negated, !pattern.isExpression, let shape = Self.likeShape(pattern.text, escape: escape) {
             return RelationalCondition(column: column, op: shape.op, values: [shape.value])
         }
         // A pattern with its own ESCAPE character can’t be a LIKE row, which writes none.
         guard !hasEscapeClause else { return nil }
         return RelationalCondition(column: column, op: negated ? .notLike : .like, values: [pattern.text], valuesAreExpressions: pattern.isExpression)
+    }
+
+    /// The row the writer writes `HEX(column) [NOT] LIKE 'pattern' [ESCAPE …]` for, on the `0x…` PuggleDB shows: the
+    /// pattern as it stands (`%0A%` is contains `0A`) or with `0x` before it (`0A%` is starts with `0x0A`), whichever the
+    /// writer writes as this again; nil, for a custom row, when neither is (`%x%`, which no digits match).
+    private func hexDigitsRow(_ column: String, negated: Bool, pattern: String, escape: Unicode.Scalar?, hasEscapeClause: Bool) -> RelationalCondition? {
+        for shown in [pattern, "0x" + pattern] {
+            let row: RelationalCondition
+            if !negated, let shape = Self.likeShape(shown, escape: escape) {
+                row = RelationalCondition(column: column, op: shape.op, values: [shape.value])
+            } else if !hasEscapeClause {
+                row = RelationalCondition(column: column, op: negated ? .notLike : .like, values: [shown])
+            } else {
+                continue
+            }
+            guard let written = MySQLConditionWriter.hexDigitsPattern(for: row, mode: mode), written.pattern == pattern,
+                  written.escapes == hasEscapeClause, !hasEscapeClause || escape == MySQLConditionWriter.likeEscape else { continue }
+            return row
+        }
+        return nil
     }
 
     /// `CONCAT('%', x, '%')`, `CONCAT(x, '%')` or `CONCAT('%', x)`, with `x` an expression: contains, starts with or ends
@@ -322,7 +385,7 @@ struct MySQLConditionReader {
         let arguments = list.elements((range.lowerBound + 2)..<close)
         if list.isWord(range.lowerBound, "regexp_like") {
             guard (2...3).contains(arguments.count), let column = column(at: arguments[0].lowerBound, end: arguments[0].upperBound),
-                  column.next == arguments[0].upperBound, let pattern = value(arguments[1]) else { return nil }
+                  column.next == arguments[0].upperBound, !column.isHexDigits, isTextAsWritten(column), let pattern = textValue(arguments[1]) else { return nil }
             var op = RelationalConditionOperator.matchesRegex
             if arguments.count == 3 {
                 guard let flags = value(arguments[2]), !flags.isExpression, flags.text == "i" else { return nil }
@@ -331,7 +394,7 @@ struct MySQLConditionReader {
             return RelationalCondition(column: column.name, op: op, values: [pattern.text], valuesAreExpressions: pattern.isExpression)
         }
         if list.isWord(range.lowerBound, "json_contains") {
-            guard arguments.count == 2, arguments[0].count == 1, let name = plainName(arguments[0].lowerBound), let document = value(arguments[1])
+            guard arguments.count == 2, arguments[0].count == 1, let name = plainName(arguments[0].lowerBound), let document = textValue(arguments[1])
             else { return nil }
             return RelationalCondition(column: name, op: .containsValue, values: [document.text], valuesAreExpressions: document.isExpression)
         }
@@ -368,64 +431,113 @@ struct MySQLConditionReader {
 
     // MARK: Values
 
-    /// A literal’s text (a string with its quotes and escapes resolved, a number, `0x…` for bytes, the digits of a bit
-    /// literal, the JSON of `CAST('…' AS JSON)`, the vector of `STRING_TO_VECTOR('[…]')`, the number of a
-    /// `CAST(1.1 AS FLOAT)` the writer writes), or else an expression’s SQL as written.
-    func value(_ range: Range<Int>) -> (text: String, isExpression: Bool)? {
+    /// A literal at `range`: its value’s text (a string with its quotes and escapes resolved, a number, `0x…` for bytes,
+    /// the digits of a bit literal, the JSON of `CAST('…' AS JSON)`, the vector of `STRING_TO_VECTOR('[…]')`, the number
+    /// of a `CAST(1.1 AS FLOAT)` the writer writes, `SRID=4326;POINT(1 2)` for `ST_GeomFromText('POINT(1 2)', 4326)`) and
+    /// the form it’s written in; nil for anything else. A string with a character set’s introducer is one only with a
+    /// UTF-8 one: `_binary'…'` is bytes, and `_latin1'…'` other characters than the writer’s string.
+    func literal(_ range: Range<Int>) -> (text: String, form: MySQLQueryText.LiteralForm)? {
         guard !range.isEmpty, let first = list.token(range.lowerBound) else { return nil }
         if range.count == 1 {
             let text = list.source.text(of: first)
             switch first.kind {
             case .string:
-                if let literal = list.source.stringValue(first) { return (literal, false) }
+                // The introducer is what comes before the quote, scalar by scalar: a combining mark after the quote makes
+                // the quote and the mark one Character.
+                let scalars = text.unicodeScalars
+                let introducer = scalars.first == "_" ? String(String.UnicodeScalarView(scalars.prefix { $0 != "'" && $0 != "\"" })) : nil
+                if introducer.map(Self.isUTF8Introducer) ?? true, let literal = list.source.stringValue(first) { return (literal, .string) }
             case .number:
-                return (text, false)
+                return (text, .number)
             case .bytes:
-                if !first.isUnterminated, let literal = Self.bytesText(text) { return (literal, false) }
+                let lower = text.lowercased()
+                if !first.isUnterminated, let literal = Self.bytesText(text) { return (literal, lower.hasPrefix("x'") || lower.hasPrefix("0x") ? .bytes : .bits) }
             default:
                 break
             }
         }
-        // A character set’s introducer before a hex literal: `_utf8mb4 X'616263'`.
-        if range.count == 2, first.kind == .word, list.source.text(of: first).hasPrefix("_"), let second = list.token(range.lowerBound + 1) {
-            if second.kind == .string, let literal = list.source.stringValue(second) { return (literal, false) }
+        // A UTF-8 character set’s introducer before a string or a hex literal: `_utf8mb4 X'616263'`.
+        if range.count == 2, first.kind == .word, Self.isUTF8Introducer(list.source.text(of: first)), let second = list.token(range.lowerBound + 1) {
+            if second.kind == .string, let literal = list.source.stringValue(second) { return (literal, .string) }
             if second.kind == .bytes, !second.isUnterminated, let digits = MySQLQueryText.hexDigits(ofBinary: Self.bytesText(list.source.text(of: second)) ?? ""),
                let text = Self.utf8Text(ofHex: digits) {
-                return (text, false)
+                return (text, .string)
             }
         }
         if range.count == 2, list.isMark(range.lowerBound, "-") || list.isMark(range.lowerBound, "+"),
            let number = list.token(range.lowerBound + 1), number.kind == .number, number.range.location == first.end {
-            return (list.source.text(of: first) + list.source.text(of: number), false)
+            return (list.source.text(of: first) + list.source.text(of: number), .number)
         }
         // STRING_TO_VECTOR ( '[…]' )
         if range.count == 4, list.isWord(range.lowerBound, "string_to_vector"), list.isMark(range.lowerBound + 1, "("),
            list.isMark(range.lowerBound + 3, ")"), let string = list.token(range.lowerBound + 2), string.kind == .string,
            let literal = list.source.stringValue(string) {
-            return (literal, false)
+            return (literal, .vector)
         }
-        // CAST ( 1.1 AS FLOAT ), with or without a sign.
+        // CAST ( 1.1 AS FLOAT ), with or without a sign (or quotes: the FLOAT is the same).
         if range.count == 6 || range.count == 7, list.isWord(range.lowerBound, "cast"), list.isMark(range.lowerBound + 1, "("),
            list.isWord(range.upperBound - 3, "as"), list.isWord(range.upperBound - 2, "float"), list.isMark(range.upperBound - 1, ")"),
-           let number = value((range.lowerBound + 2)..<(range.upperBound - 3)), !number.isExpression, MySQLQueryText.isNumber(number.text),
+           let number = literal((range.lowerBound + 2)..<(range.upperBound - 3)), number.form == .number || number.form == .string,
+           MySQLQueryText.isNumber(number.text),
            MySQLNumberText.floatOperand(number.text) != number.text {
-            return number
+            return (number.text, .float)
         }
         // CAST ( 'json' AS JSON )
         if range.count == 6, list.isWord(range.lowerBound, "cast"), list.isMark(range.lowerBound + 1, "("), list.isWord(range.lowerBound + 3, "as"),
            list.isWord(range.lowerBound + 4, "json"), list.isMark(range.lowerBound + 5, ")"), let string = list.token(range.lowerBound + 2),
            let literal = list.source.stringValue(string) {
-            return (literal, false)
+            return (literal, .json)
+        }
+        // ST_GeomFromText ( 'wkt' , srid ), as the writer compares a spatial value: the value as PuggleDB shows it, when
+        // the writer writes that value as this again (a WKT that reads as bytes, or as an SRID of its own, it doesn’t).
+        if range.count == 6, list.isWord(range.lowerBound, "st_geomfromtext"), list.isMark(range.lowerBound + 1, "("),
+           list.isMark(range.lowerBound + 3, ","), list.isMark(range.lowerBound + 5, ")"), let string = list.token(range.lowerBound + 2),
+           string.kind == .string, let wkt = list.source.stringValue(string), let number = list.token(range.lowerBound + 4),
+           number.kind == .number, let srid = UInt32(list.source.text(of: number)) {
+            let text = srid == 0 ? wkt : "SRID=\(srid);" + wkt
+            let written = MySQLQueryText.spatialText(text)
+            if written.srid == Int(srid), written.wkt == wkt, MySQLQueryText.binaryLiteral(wkt) == nil { return (text, .geometry) }
+        }
+        return nil
+    }
+
+    /// A literal’s text (see `literal`), or else an expression’s SQL as written.
+    func value(_ range: Range<Int>) -> (text: String, isExpression: Bool)? {
+        guard !range.isEmpty, list.token(range.lowerBound) != nil else { return nil }
+        if let literal = literal(range) { return (literal.text, false) }
+        return (list.text(range), true)
+    }
+
+    /// The value at `range` compared with `column`: a literal the writer writes back in the same form for the column’s
+    /// type (`MySQLQueryText.readsAsValue`), or else its SQL as written, which the writer writes as it is.
+    private func value(_ range: Range<Int>, on column: String) -> (text: String, isExpression: Bool)? {
+        guard !range.isEmpty, list.token(range.lowerBound) != nil else { return nil }
+        if let literal = literal(range), MySQLQueryText.readsAsValue(literal.form, literal.text, kind: kind(of: column)) {
+            return (literal.text, false)
         }
         return (list.text(range), true)
     }
 
-    /// Values that are all literals, or else all expressions as written.
-    private func values(_ ranges: [Range<Int>]) -> (texts: [String], areExpressions: Bool)? {
-        let values = ranges.map(value)
+    /// A value the writer writes as a string literal (a pattern, a JSON document, an escape character): a string’s text,
+    /// or else SQL as written (`LIKE 0x25` is LIKE '%', which the writer would write as the characters `'0x25'`).
+    private func textValue(_ range: Range<Int>) -> (text: String, isExpression: Bool)? {
+        guard !range.isEmpty, list.token(range.lowerBound) != nil else { return nil }
+        if let literal = literal(range), literal.form == .string { return (literal.text, false) }
+        return (list.text(range), true)
+    }
+
+    /// Values compared with `column` that are all literals read as its values (`value(_:on:)`), or else all SQL as
+    /// written.
+    private func values(_ ranges: [Range<Int>], on column: String) -> (texts: [String], areExpressions: Bool)? {
+        let values = ranges.map { value($0, on: column) }
         guard values.allSatisfy({ $0 != nil }) else { return nil }
         if values.allSatisfy({ $0?.isExpression == false }) { return (values.map { $0!.text }, false) }
         return (ranges.map(list.text), true)
+    }
+
+    /// Whether a character set’s introducer leaves a string the characters the writer’s string literal is: a UTF-8 one.
+    private static func isUTF8Introducer(_ word: String) -> Bool {
+        ["_utf8mb4", "_utf8mb3", "_utf8"].contains(word.lowercased())
     }
 
     /// A hex or bit literal’s canonical text: `0x0A0B` for `0x0A0B` and `X'0a0b'`, the digits for `b'0101'` and `0b0101`.
@@ -513,13 +625,14 @@ struct MySQLConditionReader {
             }
             let item = range.lowerBound..<end
             if let nulls = reader.nullsKey(item) {
-                // A `column IS NULL` key belongs to the column sorted right after it.
+                // A `column IS NULL` key belongs to the column sorted right after it, the same scalar by scalar: not to
+                // another whose name differs from it only in how an accent is written.
                 pendingNulls = (nulls.column, ascending ? nulls.nullsFirst : !nulls.nullsFirst)
                 sort.append(RelationalSortColumn(column: list.text(item), ascending: ascending, isExpression: true))
                 continue
             }
             if item.count == 1, let name = reader.plainName(item.lowerBound) {
-                if let pending = pendingNulls, pending.column == name, let last = sort.last, last.isExpression {
+                if let pending = pendingNulls, ScalarName.same(pending.column, name), let last = sort.last, last.isExpression {
                     sort.removeLast()
                     sort.append(RelationalSortColumn(column: name, ascending: ascending, nullsFirst: pending.nullsFirst))
                 } else {

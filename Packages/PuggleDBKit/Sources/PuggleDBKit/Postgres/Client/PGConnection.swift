@@ -12,6 +12,8 @@ import os
 final class PGClientConnection: PostgresConnection {
     /// How long a cancelled operation waits for the server before the connection is closed instead.
     static let cancelGrace = Duration.seconds(15)
+    /// How long `closeAndWaitForServer` waits for the server to end the connection.
+    static let serverEndGrace = Duration.seconds(5)
     /// The largest CopyData message sent.
     static let copyChunk = 256 * 1024
 
@@ -194,11 +196,11 @@ final class PGClientConnection: PostgresConnection {
                 case let message: throw self.violation(message, while: "describing a query")
                 }
             }
-            let missing = self.typeNames.missing(in: described ?? [])
+            let missing = self.typeNames.missing(in: described ?? [], database: self.database)
             if !missing.isEmpty {
                 try await self.lookUpTypeNamesInPipeline(missing)
             }
-            let named = self.typeNames.named(described ?? [])
+            let named = self.typeNames.named(described ?? [], database: self.database)
             do {
                 try await columns(named)
             } catch {
@@ -387,6 +389,33 @@ final class PGClientConnection: PostgresConnection {
             return !state.isClosed && state.failure == nil && state.running == nil
         }
         if wasOpen { try? await stream.send(PGFrontend.terminate) }
+        closeNow()
+    }
+
+    func closeAndWaitForServer() async {
+        await close(waitingUpTo: Self.serverEndGrace)
+    }
+
+    /// Says goodbye (Terminate) when the connection is idle, then waits up to `limit` for the server to end the
+    /// connection, which it does once the process that served it is gone (an idle connection's reader takes nothing
+    /// more but the end); then closes it.
+    func close(waitingUpTo limit: Duration) async {
+        let wasOpen = state.withLock { state -> Bool in
+            defer { state.isClosed = true }
+            return !state.isClosed && state.failure == nil && state.running == nil
+        }
+        if wasOpen, (try? await stream.send(PGFrontend.terminate)) != nil {
+            let inbox = inbox, stream = stream
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { while (try? await inbox.next()) != nil {} }
+                group.addTask {
+                    try? await Task.sleep(for: limit)
+                    stream.close()
+                }
+                await group.next()
+                group.cancelAll()
+            }
+        }
         closeNow()
     }
 
@@ -674,11 +703,11 @@ final class PGClientConnection: PostgresConnection {
 
     // MARK: Type names
 
-    /// Fills in the results' type names, looking up the ones the session doesn't know yet on this connection. Inside a
-    /// transaction the lookup runs in a savepoint of its own, so even a lookup that fails (a very short
-    /// statement_timeout) leaves the caller's transaction as it was; in a failed transaction it's left out.
+    /// Fills in the results' type names, looking up on this connection the ones the session doesn't know yet in its
+    /// database. Inside a transaction the lookup runs in a savepoint of its own, so even a lookup that fails (a very
+    /// short statement_timeout) leaves the caller's transaction as it was; in a failed transaction it's left out.
     private func nameTypes(in results: inout [PGResult]) async {
-        let missing = typeNames.missing(in: results.flatMap(\.columns))
+        let missing = typeNames.missing(in: results.flatMap(\.columns), database: database)
         let status = state.withLock { $0.transactionStatus }
         if !missing.isEmpty, !Task.isCancelled, status != .failed {
             let lookup = PGTypeNames.lookupSQL(missing)
@@ -690,13 +719,13 @@ final class PGClientConnection: PostgresConnection {
                 } else {
                     found = try await simpleQuery(lookup)
                 }
-                if let rows = found.first(where: { $0.columns.count == 3 })?.rows { typeNames.store(PGTypeNames.entries(rows)) }
+                if let rows = found.first(where: { $0.columns.count == 3 })?.rows { typeNames.store(PGTypeNames.entries(rows), database: database) }
             } catch is PGError where status == .inTransaction {
                 _ = try? await simpleQuery("ROLLBACK TO SAVEPOINT \(savepoint); RELEASE SAVEPOINT \(savepoint)")
             } catch {}
         }
         for index in results.indices where !results[index].columns.isEmpty {
-            results[index].columns = typeNames.named(results[index].columns)
+            results[index].columns = typeNames.named(results[index].columns, database: database)
         }
     }
 
@@ -716,7 +745,7 @@ final class PGClientConnection: PostgresConnection {
             case let message: throw violation(message, while: "naming types")
             }
         }
-        typeNames.store(PGTypeNames.entries(rows))
+        typeNames.store(PGTypeNames.entries(rows), database: database)
     }
 
     // MARK: Helpers

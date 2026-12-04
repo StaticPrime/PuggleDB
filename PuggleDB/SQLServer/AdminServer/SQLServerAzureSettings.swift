@@ -40,6 +40,11 @@ final class SQLServerAzureSettingsModel: SQLServerAdminTool {
     private(set) var problems: [Pane: String] = [:]
     var notice: (text: String, isError: Bool)?
     var selectedRule: String?
+    /// The columns the lists are sorted by, the first first; none keeps the server's order.
+    var ruleOrder: [KeyPathComparator<SQLServerFirewallRule>] = []
+    var tuningOptionOrder: [KeyPathComparator<SQLServerTuningOption>] = []
+    var recommendationOrder: [KeyPathComparator<SQLServerTuningRecommendation>] = []
+    var linkOrder: [KeyPathComparator<SQLServerGeoReplicationLink>] = []
 
     init(connection: RelationalOpenConnection, database: String) {
         self.connection = connection
@@ -253,19 +258,19 @@ struct SQLServerAzureSettingsView: View {
                 NoticeBar(text: "The server’s rules couldn’t be read: \(problem)", isError: false)
                 Divider()
             }
-            Table(model.allRules, selection: $model.selectedRule) {
-                TableColumn("Rule") { rule in
+            Table(model.allRules.sorted(using: model.ruleOrder), selection: $model.selectedRule, sortOrder: $model.ruleOrder) {
+                TableColumn("Rule", value: \.name) { rule in
                     HStack(spacing: 5) {
                         Text(rule.name).font(.db(12, .medium))
                         if rule.allowsAzureServices { RelationalBadge(text: "Azure services") }
                     }
                 }
                 .width(min: 120, ideal: 200)
-                TableColumn("For") { rule in Text(rule.isDatabaseLevel ? model.database : "The whole server").foregroundStyle(Theme.textSecondary) }
+                TableColumn("For", value: \.levelRank) { rule in Text(rule.isDatabaseLevel ? model.database : "The whole server").foregroundStyle(Theme.textSecondary) }
                     .width(min: 80, ideal: 130)
-                TableColumn("From") { rule in Text(rule.startAddress).font(.code(11.5)) }.width(min: 90, ideal: 130)
-                TableColumn("To") { rule in Text(rule.endAddress).font(.code(11.5)) }.width(min: 90, ideal: 130)
-                TableColumn("Changed") { rule in Text(SQLServerAdminText.when(rule.modified)).foregroundStyle(Theme.textSecondary) }
+                TableColumn("From", value: \.startAddress) { rule in Text(rule.startAddress).font(.code(11.5)) }.width(min: 90, ideal: 130)
+                TableColumn("To", value: \.endAddress) { rule in Text(rule.endAddress).font(.code(11.5)) }.width(min: 90, ideal: 130)
+                TableColumn("Changed", value: \.modifiedOrNever) { rule in Text(SQLServerAdminText.when(rule.modified)).foregroundStyle(Theme.textSecondary) }
             }
             .font(.db(12))
             .contextMenu(forSelectionType: String.self) { ids in
@@ -370,14 +375,14 @@ struct SQLServerAzureSettingsView: View {
                     Spacer()
                 }
                 Divider()
-                Table(tuning.options) {
-                    TableColumn("Option") { option in Text(option.name).font(.code(11.5, .medium)) }.width(min: 150, ideal: 200)
-                    TableColumn("Wanted") { option in Text(option.desiredState.lowercased()) }.width(min: 60, ideal: 80)
-                    TableColumn("In Effect") { option in
+                Table(tuning.options.sorted(using: model.tuningOptionOrder), sortOrder: $model.tuningOptionOrder) {
+                    TableColumn("Option", value: \.name) { option in Text(option.name).font(.code(11.5, .medium)) }.width(min: 150, ideal: 200)
+                    TableColumn("Wanted", value: \.wantedText) { option in Text(option.desiredState.lowercased()) }.width(min: 60, ideal: 80)
+                    TableColumn("In Effect", value: \.inEffectText) { option in
                         Text(option.actualState.lowercased()).foregroundStyle(option.actualState == option.desiredState ? Theme.textPrimary : Theme.warning)
                     }
                     .width(min: 60, ideal: 80)
-                    TableColumn("Why") { option in Text(option.reason ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                    TableColumn("Why", value: \.reasonText) { option in Text(option.reason ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 }
                 .font(.db(12))
                 .contextMenu(forSelectionType: String.self) { names in
@@ -389,11 +394,11 @@ struct SQLServerAzureSettingsView: View {
                 }
                 .frame(minHeight: 110, maxHeight: 170)
                 Divider()
-                Table(tuning.recommendations) {
-                    TableColumn("Recommendation") { item in Text(item.type).font(.db(12, .medium)) }.width(min: 100, ideal: 160)
-                    TableColumn("Why") { item in Text(item.reason).foregroundStyle(Theme.textSecondary).lineLimit(1).help(item.reason) }
-                    TableColumn("Since") { item in Text(SQLServerAdminText.when(item.validSince)).foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 110)
-                    TableColumn("State") { item in Text(item.state ?? "").font(.code(10.5)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                Table(tuning.recommendations.sorted(using: model.recommendationOrder), sortOrder: $model.recommendationOrder) {
+                    TableColumn("Recommendation", value: \.type) { item in Text(item.type).font(.db(12, .medium)) }.width(min: 100, ideal: 160)
+                    TableColumn("Why", value: \.reason) { item in Text(item.reason).foregroundStyle(Theme.textSecondary).lineLimit(1).help(item.reason) }
+                    TableColumn("Since", value: \.sinceOrNever) { item in Text(SQLServerAdminText.when(item.validSince)).foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 110)
+                    TableColumn("State", value: \.stateText) { item in Text(item.state ?? "").font(.code(10.5)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                         .width(min: 60, ideal: 120)
                 }
                 .font(.db(12))
@@ -418,12 +423,12 @@ struct SQLServerAzureSettingsView: View {
                 BarButton(title: "Add Secondary…", symbol: "plus", help: "Replicate this database to another server", isDisabled: readOnly) { model.addSecondary() }
             }
             Divider()
-            Table(model.links) {
-                TableColumn("Partner") { link in Text("\(link.partnerServer) · \(link.partnerDatabase)").font(.db(12, .medium)) }.width(min: 150, ideal: 240)
-                TableColumn("This Database Is") { link in Text(link.role?.lowercased() ?? "").foregroundStyle(Theme.textSecondary) }.width(min: 70, ideal: 110)
-                TableColumn("State") { link in Text(link.replicationState?.lowercased() ?? "").foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 100)
-                TableColumn("Lag") { link in Text(link.lagSeconds.map { "\($0) s" } ?? "").monospacedDigit() }.width(min: 40, ideal: 60)
-                TableColumn("Last Replicated") { link in Text(SQLServerAdminText.when(link.lastReplication)).foregroundStyle(Theme.textSecondary) }
+            Table(model.links.sorted(using: model.linkOrder), sortOrder: $model.linkOrder) {
+                TableColumn("Partner", value: \.partnerText) { link in Text("\(link.partnerServer) · \(link.partnerDatabase)").font(.db(12, .medium)) }.width(min: 150, ideal: 240)
+                TableColumn("This Database Is", value: \.roleText) { link in Text(link.role?.lowercased() ?? "").foregroundStyle(Theme.textSecondary) }.width(min: 70, ideal: 110)
+                TableColumn("State", value: \.stateText) { link in Text(link.replicationState?.lowercased() ?? "").foregroundStyle(Theme.textSecondary) }.width(min: 60, ideal: 100)
+                TableColumn("Lag", value: \.lagOrNone) { link in Text(link.lagSeconds.map { "\($0) s" } ?? "").monospacedDigit() }.width(min: 40, ideal: 60)
+                TableColumn("Last Replicated", value: \.lastReplicatedOrNever) { link in Text(SQLServerAdminText.when(link.lastReplication)).foregroundStyle(Theme.textSecondary) }
             }
             .font(.db(12))
             .contextMenu(forSelectionType: String.self) { ids in
@@ -578,4 +583,32 @@ struct SQLServerSecondarySheet: View {
         return [SQLServerAzure.addSecondary(of: model.database, onServer: partner.trimmingCharacters(in: .whitespaces), allowsConnections: readable,
                                             serviceObjective: objective.isEmpty ? nil : objective)]
     }
+}
+
+// MARK: What the columns sort by
+
+/// What the lists' columns show, which a click on their header sorts by, blanks first; For puts the server's rules
+/// before the database's.
+fileprivate extension SQLServerFirewallRule {
+    var levelRank: Int { isDatabaseLevel ? 1 : 0 }
+    var modifiedOrNever: Date { modified ?? .distantPast }
+}
+
+fileprivate extension SQLServerTuningOption {
+    var wantedText: String { desiredState.lowercased() }
+    var inEffectText: String { actualState.lowercased() }
+    var reasonText: String { reason ?? "" }
+}
+
+fileprivate extension SQLServerTuningRecommendation {
+    var sinceOrNever: Date { validSince ?? .distantPast }
+    var stateText: String { state ?? "" }
+}
+
+fileprivate extension SQLServerGeoReplicationLink {
+    var partnerText: String { "\(partnerServer) · \(partnerDatabase)" }
+    var roleText: String { role?.lowercased() ?? "" }
+    var stateText: String { replicationState?.lowercased() ?? "" }
+    var lagOrNone: Int { lagSeconds ?? -1 }
+    var lastReplicatedOrNever: Date { lastReplication ?? .distantPast }
 }

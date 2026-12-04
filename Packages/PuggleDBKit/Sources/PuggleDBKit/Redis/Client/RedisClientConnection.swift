@@ -68,6 +68,13 @@ final class RedisClientConnection: RedisConnection {
 
         /// Whether the server considers the connection subscribed (in RESP2, only Pub/Sub commands and `PING` work then).
         var isSubscribed: Bool { confirmedClassic + confirmedShard > 0 }
+        /// Whether the handshake has settled (`adopt`).
+        var isSignedIn = false
+        /// Before the handshake settled, an error the server sent unasked or in the replies of an exchange that then
+        /// failed: why it refused the connection (a full server writes one as it takes the connection, then closes it).
+        var refusal: RedisError?
+        /// Whether the reader has stopped: the server, the network or the client ended the connection.
+        var readerEnded = false
     }
 
     /// Takes over a stream that has just opened; the handshake runs on it next (`exchange`), then `adopt`.
@@ -95,8 +102,13 @@ final class RedisClientConnection: RedisConnection {
         state.withLock { state in
             state.protocolVersion = protocolVersion
             state.clientID = clientID
+            state.isSignedIn = true
         }
     }
+
+    /// Why the server refused the connection before the handshake settled, when it said so: what the handshake reports
+    /// rather than the end that followed.
+    var refusalBeforeSignIn: RedisError? { state.withLock { $0.refusal } }
 
     // MARK: RedisConnection
 
@@ -207,7 +219,9 @@ final class RedisClientConnection: RedisConnection {
         defer { turns.release() }
         try Task.checkCancellation()
         if stream.hasEnded {
-            // The network knows the connection is dead before its reader may have run.
+            // The network knows the connection is dead before its reader may have run; during the handshake, what the
+            // server sent before the end (why it refused the connection) is read first.
+            await readerFinishedBeforeSignIn()
             let failure = fail(RedisClientFailure(kind: .lost, error: .connection(message: "The connection to \(place) was lost.")))
             throw RedisClientFailure(kind: .notSent, error: failure.error)
         }
@@ -245,7 +259,23 @@ final class RedisClientConnection: RedisConnection {
             }
         } catch {
             if Task.isCancelled { throw CancellationError() }
+            if let refusal = replies.received.lazy.compactMap(\.error).first {
+                state.withLock { state in
+                    if !state.isSignedIn { state.refusal = state.refusal ?? refusal }
+                }
+            }
             throw error
+        }
+    }
+
+    /// During the handshake, waits for the reader to take what the server sent before the connection ended, so a
+    /// server’s reason for refusing it is heard rather than the end alone. The reader of an ended connection stops as
+    /// soon as it runs; the five seconds are for a busy Mac that runs it late.
+    private func readerFinishedBeforeSignIn() async {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(5)
+        while state.withLock({ !$0.isSignedIn && !$0.readerEnded }), clock.now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(5))
         }
     }
 
@@ -275,6 +305,8 @@ final class RedisClientConnection: RedisConnection {
         do {
             try await stream.send(bytes)
         } catch {
+            // A server that refuses the connection writes why, then closes it: during the handshake that’s read first.
+            await readerFinishedBeforeSignIn()
             let described = (error as? DatabaseError) ?? .connection(message: "The connection to \(place) failed: \(error.localizedDescription)")
             let recorded = fail(RedisClientFailure(kind: .lost, error: described))
             throw RedisClientFailure(kind: bytes.count <= Self.refusedWriteLimit ? .notSent : .lost, error: recorded.error)
@@ -358,6 +390,7 @@ final class RedisClientConnection: RedisConnection {
     private func startReading() {
         let stream = stream
         Task.detached { [weak self] in
+            defer { self?.state.withLock { $0.readerEnded = true } }
             var parser = RESPParser()
             while true {
                 let chunk: [UInt8]
@@ -427,6 +460,10 @@ final class RedisClientConnection: RedisConnection {
                     return .message(value)
                 }
             }
+        }
+        if !state.isSignedIn, state.pending.isEmpty, let error = value.error {
+            // Unasked before the handshake settled: the server refusing the connection.
+            state.refusal = state.refusal ?? error
         }
         while let head = state.pending.first {
             switch head {

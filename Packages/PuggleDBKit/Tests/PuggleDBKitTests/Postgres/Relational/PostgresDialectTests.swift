@@ -144,8 +144,8 @@ struct PostgresDialectTests {
             PGColumnInfo(name: "id", position: 1, type: try #require(PGType.builtin(PGTypeOID.int4)), isNullable: false, isPrimaryKey: true),
             PGColumnInfo(name: "body", position: 2, type: try #require(PGType.builtin(PGTypeOID.text))),
         ], constraints: [PGConstraint(name: "notes_pkey", kind: .primaryKey, columns: ["id"], definition: "PRIMARY KEY (id)")])
-        var changes = PGRowChanges()
-        changes.updates = [PGRowChanges.RowKey(values: ["id": "1"]): ["body": "changed"]]
+        var changes = RelationalRowChanges()
+        changes.updates = [RelationalRowChanges.RowKey(values: ["id": "1"]): ["body": "changed"]]
         changes.inserts = [["body": "new"]]
         changes.insertDefaults = [["id"]]
         let shared = try dialect.rowChangeStatements(changes, table: table.relational, literals: false)
@@ -155,8 +155,8 @@ struct PostgresDialectTests {
         let literal = try dialect.rowChangeStatements(changes, table: table.relational, literals: true)
         #expect(literal.allSatisfy(\.parameters.isEmpty) && literal.first?.sql.contains("'changed'") == true)
         #expect(throws: (any Error).self) {
-            var orphan = PGRowChanges()
-            orphan.deletes = [PGRowChanges.RowKey(values: ["id": "1"])]
+            var orphan = RelationalRowChanges()
+            orphan.deletes = [RelationalRowChanges.RowKey(values: ["id": "1"])]
             var keyless = table
             keyless.constraints = []
             _ = try dialect.rowChangeStatements(orphan, table: keyless.relational, literals: false)

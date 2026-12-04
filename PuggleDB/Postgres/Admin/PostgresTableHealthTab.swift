@@ -59,7 +59,13 @@ final class PostgresTableHealthModel: PostgresAdminModel {
     let session: any PostgresSession
     private(set) var tables: [PGTableStatistics] = []
     /// The schema shown; empty for every one.
-    var schema = ""
+    var schema: String {
+        get { chosenSchema.text }
+        set { chosenSchema = ScalarName(newValue) }
+    }
+    /// `schema` by its name's scalars: of two schemas whose names differ only in how an accent is written, choosing the
+    /// other from the picker is a change, which shows its tables.
+    var chosenSchema = ScalarName("")
     var search = ""
     var onlyNeedingCare = false
     var selection: Set<PGRelationRef> = []
@@ -77,12 +83,15 @@ final class PostgresTableHealthModel: PostgresAdminModel {
 
     var isReadOnly: Bool { connection.isReadOnly }
 
-    var schemas: [String] { Array(Set(tables.map(\.table.schema))).sorted() }
+    /// The schemas of the tables, each once, by its name's scalars.
+    var schemas: [String] {
+        tables.map(\.table.schema).uniqueByScalars().sorted { $0 < $1 || ($0 == $1 && $0.utf8.lexicographicallyPrecedes($1.utf8)) }
+    }
 
     var shownTables: [PGTableStatistics] {
         let text = search.trimmingCharacters(in: .whitespaces)
         return tables.filter { table in
-            if !schema.isEmpty, table.table.schema != schema { return false }
+            if !schema.isEmpty, !ScalarName.same(table.table.schema, schema) { return false }
             if onlyNeedingCare, table.care == nil { return false }
             return text.isEmpty || table.table.name.localizedCaseInsensitiveContains(text)
         }
@@ -224,9 +233,9 @@ struct PostgresTableHealthView: View {
             }
             Divider()
             PostgresToolFilterBar {
-                Picker("Schema", selection: $model.schema) {
-                    Text("Every schema").tag("")
-                    ForEach(model.schemas, id: \.self) { schema in Text(schema).tag(schema) }
+                Picker("Schema", selection: $model.chosenSchema) {
+                    Text("Every schema").tag(ScalarName(""))
+                    ForEach(model.schemas, id: \.scalarName) { schema in Text(schema).tag(schema.scalarName) }
                 }
                 .fixedSize()
                 Toggle("Needing care", isOn: $model.onlyNeedingCare).help("Only tables with many dead rows, or never analyzed")

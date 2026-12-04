@@ -164,6 +164,46 @@ struct RedisClientSessionTests {
         await session.disconnect()
     }
 
+    @Test("A pooled command the server has no room for waits, within the connect timeout, for a connection in use to come back: catches a command refused while another runs on the only connection")
+    func waitsForRoom() async throws {
+        let refusing = LockedValue(false)
+        let release = LockedValue(false)
+        let server = try await ScriptedRedisServer.start { settings in
+            settings.refusal = { refusing.value ? "ERR max number of clients reached" : nil }
+            settings.respond = { command, _ in
+                if command.name == "HOLD" {
+                    // Keeps its connection until the test lets it go.
+                    while !release.value { try? await Task.sleep(for: .milliseconds(20)) }
+                    return .value(.ok)
+                }
+                return command.name == "SLOW" ? .delay(.milliseconds(600), then: .value(.ok)) : nil
+            }
+        }
+        defer { server.stop() }
+        // The connect timeout bounds the wait, and also every connect and refusal before it, which a busy Mac may take
+        // seconds over: long enough for those, so only the wait is measured against it.
+        let limit = Duration.seconds(10)
+        let session = try await server.connect { $0.connectTimeoutSeconds = 10 }
+        refusing.set(true)
+        // A command waits for the one that has the pool’s only connection.
+        let slow = Task { try await session.send(RedisCommand("SLOW"), database: 0) }
+        #expect(try await Live.eventually { server.received.contains { $0.command.name == "SLOW" } })
+        #expect(try await session.send(RedisCommand("ECHO", "after"), database: 0) == .bulk("after"))
+        #expect(try await slow.value == .ok)
+        // For no longer than the connect timeout, then it fails with the server’s sentence.
+        let held = Task { try await session.send(RedisCommand("HOLD"), database: 0) }
+        #expect(try await Live.eventually { server.received.contains { $0.command.name == "HOLD" } })
+        let started = ContinuousClock.now
+        let waited = await #expect(throws: DatabaseError.self) { _ = try await session.send(RedisCommand("ECHO", "late"), database: 0) }
+        let elapsed = started.duration(to: .now)
+        release.set(true)
+        #expect(waited?.errorDescription?.contains("has no room for another connection") == true, "\(waited?.errorDescription ?? "")")
+        #expect(waited?.isConnectionFailure == false)
+        #expect(elapsed >= limit - .milliseconds(100) && elapsed < limit + .seconds(15), "\(elapsed)")
+        #expect(try await held.value == .ok)
+        await session.disconnect()
+    }
+
     @Test("Idle pooled connections are closed after the idle limit: catches connections kept open forever")
     func idleConnectionsClose() async throws {
         let server = try await ScriptedRedisServer.start()

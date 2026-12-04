@@ -37,6 +37,9 @@ struct MySQLDatabaseDumpTests {
         var otherViewUses: [[String?]] = []
         /// What SHOW CREATE answers, by what it’s asked (“TABLE `shop`.`orders`”).
         var shown: [String: [String?]] = [:]
+        /// What a closer look at a table’s catalog is answered, before the dump’s own: a query that holds `marker` and names
+        /// `table` gets `rows` (`MySQLLostText`’s, for a table whose statement has a “?”).
+        var catalog: [(marker: String, table: String, columns: [String], rows: [[String?]])] = []
 
         /// The columns of a SHOW CREATE reply.
         private func shownColumns(_ index: Int, of key: String) -> String {
@@ -53,6 +56,7 @@ struct MySQLDatabaseDumpTests {
 
         func respond(_ sql: String, _ loaded: [UInt8]?, _ database: String) throws -> [RelationalEvent] {
             func rows(_ list: [[String?]], _ names: [String]) -> [RelationalEvent] { Scripted.resultSet(names, list) }
+            if let rule = catalog.first(where: { sql.contains($0.marker) && sql.contains(MySQLTransferSQL.literal($0.table)) }) { return rows(rule.rows, rule.columns) }
             if sql.contains("information_schema.SCHEMATA") {
                 let name = databases.first { sql.contains(MySQLTransferSQL.literal($0)) }
                 return rows(name.map { [[$0]] } ?? [], ["SCHEMA_NAME"])
@@ -319,6 +323,41 @@ struct MySQLDatabaseDumpTests {
         }
     }
 
+    @Test("Two databases whose names differ only in how an accent is written (MySQL keeps both) are dumped each with its own CREATE DATABASE and USE, and the dump’s connection moves to each: catches the second left out, or its objects read and restored in the first")
+    func databasesWrittenTwoWays() async throws {
+        let composed = "caf" + "\u{E9}", decomposed = "caf" + "e" + "\u{301}"
+        let session = ScriptedMySQLTransferSession { sql, _, _ in
+            func rows(_ list: [[String?]], _ names: [String]) -> [RelationalEvent] { Scripted.resultSet(names, list) }
+            if sql.contains("information_schema.SCHEMATA") {
+                let named = [composed, decomposed].filter { Data(sql.utf8).range(of: Data(MySQLTransferSQL.literal($0).utf8)) != nil }
+                return rows(named.map { [$0] }, ["SCHEMA_NAME"])
+            }
+            if sql.hasPrefix("SHOW CREATE DATABASE") {
+                let name = sql.components(separatedBy: "`")[1]
+                return rows([[name, "CREATE DATABASE `\(name)`"]], ["Database", "Create Database"])
+            }
+            if sql.contains("information_schema.TABLES") { return rows([["pugs", "BASE TABLE", "InnoDB"]], ["TABLE_NAME", "TABLE_TYPE", "ENGINE"]) }
+            if sql.contains("information_schema.COLUMNS") { return rows([["pugs", "id", "int", ""]], ["TABLE_NAME", "COLUMN_NAME", "DATA_TYPE", "EXTRA"]) }
+            if sql.contains("information_schema.STATISTICS") { return rows([["pugs", "id"]], ["TABLE_NAME", "COLUMN_NAME"]) }
+            for list in ["information_schema.ENGINES", "VIEW_TABLE_USAGE", "information_schema.ROUTINES", "information_schema.TRIGGERS", "information_schema.EVENTS"]
+            where sql.contains(list) {
+                return rows([], ["NAME"])
+            }
+            return [Scripted.affected(0)]
+        }
+        let script = try await RelationalTransferTest.withFolder { folder in
+            let file = folder.appendingPathComponent("two.sql")
+            _ = try await MySQLDatabaseDump(scope: .schemas(database: "", [composed, decomposed]), options: MySQLDatabaseDumpOptions(data: .none), file: file)
+                .run(session: session, definitions: OneDumpDefinition(), now: Self.now, stop: TransferStopSignal(), progress: { _ in })
+            return try Data(contentsOf: file)
+        }
+        for name in [composed, decomposed] {
+            #expect(script.range(of: Data(("CREATE DATABASE `" + name + "`").utf8)) != nil, "\(name.unicodeScalars.count) scalars: no CREATE DATABASE")
+            #expect(script.range(of: Data(("USE `" + name + "`;").utf8)) != nil, "\(name.unicodeScalars.count) scalars: no USE in the script")
+            #expect(session.sentSQL.contains { $0.utf8.elementsEqual(("USE `" + name + "`").utf8) }, "\(name.unicodeScalars.count) scalars: the connection never moved there")
+        }
+    }
+
     @Test("A table changed while the dump reads it fails the dump with a sentence and leaves no file: catches a raw “retry transaction”")
     func changedTable() async throws {
         var server = Server()
@@ -377,6 +416,59 @@ struct MySQLDatabaseDumpTests {
             #expect(!text.contains("USE `shop`") && !text.contains("DEFINER"))
             #expect(dialect.scripts.targets.isEmpty && session.connections.count == 1)
         }
+    }
+
+    @Test("A table whose emoji MySQL gives back as question marks has a comment above its CREATE saying where, after its DROP, and its rows follow; one with real question marks has none, and only tables whose statements have a “?” are looked at closer: catches a dump that restores “?” where emoji were without a word")
+    func lostEmoji() async throws {
+        var server = Server()
+        server.tables = [("calm", "BASE TABLE"), ("faces", "BASE TABLE"), ("plain", "BASE TABLE")]
+        server.columns = [("calm", "id", "int", ""), ("faces", "id", "int", ""), ("faces", "a", "varchar", ""), ("plain", "id", "int", ""), ("plain", "w", "varchar", "")]
+        server.keys = [("calm", "id"), ("faces", "id"), ("plain", "id")]
+        server.viewUses = []
+        server.routines = []
+        server.triggers = []
+        server.events = []
+        server.rows = ["calm": [["3"]], "faces": [["1", "a"]], "plain": [["2", "why?"]]]
+        server.shown = [
+            "TABLE `shop`.`calm`": ["calm", "CREATE TABLE `calm` (\n  `id` int NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB"],
+            "TABLE `shop`.`faces`": ["faces", """
+                CREATE TABLE `faces` (
+                  `id` int NOT NULL,
+                  `a` varchar(40) DEFAULT NULL,
+                  `g` varchar(80) GENERATED ALWAYS AS (concat(`a`,_utf8mb4'????')) VIRTUAL,
+                  PRIMARY KEY (`id`),
+                  CONSTRAINT `ck` CHECK ((`a` <> _utf8mb4'????'))
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """],
+            "TABLE `shop`.`plain`": ["plain", "CREATE TABLE `plain` (\n  `id` int NOT NULL,\n  `w` varchar(10) DEFAULT 'why?',\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB"],
+        ]
+        let columns = ["table_name", "name", "position", "column_default", "is_nullable", "data_type", "column_type", "column_key", "extra", "character_set", "collation",
+                       "comment", "generation_expression", "srs_id"]
+        server.catalog = [
+            ("GENERATION_EXPRESSION AS generation_expression", "faces", columns,
+             [["faces", "id", "1", nil, "NO", "int", "int", "PRI", "", nil, nil, "", "", nil],
+              ["faces", "a", "2", nil, "YES", "varchar", "varchar(40)", "", "", "utf8mb4", "utf8mb4_0900_ai_ci", "", "", nil],
+              ["faces", "g", "3", nil, "YES", "varchar", "varchar(80)", "", "VIRTUAL GENERATED", "utf8mb4", "utf8mb4_0900_ai_ci", "", "concat(`a`,_utf8mb4\\'\u{F0}\\')", nil]]),
+            ("information_schema.CHECK_CONSTRAINTS", "faces", ["name", "enforced", "check_clause"], [["ck", "YES", "(`a` <> _utf8mb4\\'\u{F0}\\')"]]),
+            ("GENERATION_EXPRESSION AS generation_expression", "plain", columns,
+             [["plain", "id", "1", nil, "NO", "int", "int", "PRI", "", nil, nil, "", "", nil],
+              ["plain", "w", "2", "why?", "YES", "varchar", "varchar(10)", "", "", "utf8mb4", "utf8mb4_0900_ai_ci", "", "", nil]]),
+        ]
+        let answering = server
+        let session = ScriptedMySQLTransferSession { sql, loaded, database in try answering.respond(sql, loaded, database) }
+        let (script, report) = try await RelationalTransferTest.withFolder { folder -> (String, TransferReport) in
+            let file = folder.appendingPathComponent("faces.sql")
+            let report = try await MySQLDatabaseDump(scope: .database("shop"), options: MySQLDatabaseDumpOptions(dropsExisting: true), file: file).run(session: session)
+            return (try String(contentsOf: file, encoding: .utf8), report)
+        }
+        let note = "-- MySQL gave back the emoji in “g”’s expression and the check “ck” as question marks: type them again before restoring the dump.\n"
+        #expect(script.contains("\n-- Table `faces`\nDROP TABLE IF EXISTS `faces`;\n" + note + "CREATE TABLE `faces` (\n"), "\(script)")
+        #expect(script.components(separatedBy: "-- MySQL gave back").count == 2 && script.contains("INSERT INTO `faces` "), "\(script)")
+        #expect(script.contains("\n-- Table `plain`\nDROP TABLE IF EXISTS `plain`;\nCREATE TABLE `plain` (") && script.contains("\n-- Table `calm`\nDROP TABLE IF EXISTS `calm`;\nCREATE TABLE `calm` ("),
+                "\(script)")
+        #expect(report.documents == 3 && report.issues.isEmpty, "\(report.issues)")
+        let closer = session.sentSQL.filter { $0.contains("GENERATION_EXPRESSION AS generation_expression") || $0.contains("CHECK_CONSTRAINTS") }
+        #expect(closer.count == 3 && !closer.contains { $0.contains("'calm'") } && closer.filter { $0.contains("'faces'") }.count == 2, "\(closer)")
     }
 
     @Test("A body that ends in a comment, or holds a string that only ends where its own sql_mode says (NO_BACKSLASH_ESCAPES), reads back from the script as the one statement it is: catches a restore that runs on past a routine’s delimiter, or stops in the middle of its body")

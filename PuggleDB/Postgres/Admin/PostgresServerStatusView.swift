@@ -618,7 +618,7 @@ private struct PostgresSettingsPane: View {
                 }
                 .width(min: 80, ideal: 130)
                 TableColumn("Set By") { setting in
-                    Text(setting.source).foregroundStyle(setting.source == "default" ? Theme.textTertiary : Theme.accent).lineLimit(1)
+                    Text(setting.source).foregroundStyle(setting.source == "default" ? Theme.textTertiary : Theme.accentText).lineLimit(1)
                 }
                 .width(min: 60, ideal: 110)
                 TableColumn("Category") { setting in Text(setting.category).foregroundStyle(Theme.textSecondary).lineLimit(1) }
@@ -628,8 +628,8 @@ private struct PostgresSettingsPane: View {
                 }
             }
             .font(.db(12))
-            .contextMenu(forSelectionType: String.self) { names in
-                if let setting = model.settings.first(where: { names.contains($0.name) }) {
+            .contextMenu(forSelectionType: PGSetting.ID.self) { ids in
+                if let setting = model.settings.first(where: { ids.contains($0.id) }) {
                     Button("Copy “\(setting.name) = \(PostgresSettingText.value(setting))”") { model.copySetting(setting) }
                 }
             }

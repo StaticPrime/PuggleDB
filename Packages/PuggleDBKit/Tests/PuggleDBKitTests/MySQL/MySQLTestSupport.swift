@@ -34,7 +34,8 @@ import Testing
 /// and other server-level objects `puggledb_t_<name>_…` and remove them before the run ends, and never touch what you
 /// didn’t make. Tests run as `admin` unless they test another account, never as root. A test that changes a server-wide
 /// setting (only where `admin` may) uses one nothing else reads, holds `MySQLLive.serverSettings` while it does, and puts
-/// the old value back in every case.
+/// the old value back in every case. The one exception, `local_infile` (`LiveMySQLLocalFilesTests`), runs with no other
+/// live test beside it (`MySQLLiveTurns.alone`).
 enum MySQLLive {
     /// The live servers a test can ask for.
     enum Server: String, CaseIterable, Sendable {
@@ -406,7 +407,24 @@ enum MySQLLive {
 /// MySQL’s live tests run a few at a time, whichever suite they’re in: all at once they ask a server for more connections
 /// than it lets in (`max_connections`, 151 unless set), and refuse one another. The suites’ time limits leave room for the wait.
 struct MySQLLiveTurns: SuiteTrait, TestTrait, TestScoping {
-    private static let gate = AsyncGate(places: 3)
+    private static let places = 3
+    private static let gate = AsyncGate(places: places)
+
+    /// Runs `body` holding every place, so no other live test runs beside it: for a test outside `.inTurns` that changes
+    /// a server-wide setting other tests read. The places are asked for together, so tests that ask after it wait.
+    static func alone<T: Sendable>(_ body: () async throws -> T) async throws -> T {
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<places { group.addTask { await gate.enter() } }
+        }
+        do {
+            let result = try await body()
+            for _ in 0..<places { await gate.leave() }
+            return result
+        } catch {
+            for _ in 0..<places { await gate.leave() }
+            throw error
+        }
+    }
 
     var isRecursive: Bool { true }
 

@@ -175,6 +175,34 @@ struct RelationalImportTests {
         #expect(bulk.loads.count == 1 && bulk.rows.map { $0.first ?? nil } == ["1", "2"])
     }
 
+    @Test("A batch that waits longer than SET LOCK_TIMEOUT allows for another session’s lock (SQL Server’s 1222) stops the import, with the server’s words and where to find the session, whether its rows go in as INSERTs or a bulk load: catches a locked batch sent again a row at a time or in halves, each part waiting the timeout again, and reported as refused rows")
+    func lockTimeout() async throws {
+        let timeout = Scripted.error("Lock request time out period exceeded.", number: 1222, level: 16)
+        let stopped = "The import stopped, as another session held a lock it needed for longer than the server waits: Lock request time out period exceeded. "
+            + "Connection ▸ Locks shows which session it is: most often a transaction left open in a console. End its transaction, or stop it there, then import again."
+        let inserts = OSAllocatedUnfairLock(initialState: 0)
+        var problem = ""
+        do {
+            _ = try await Self.run("id,name\n1,Ann\n2,Bob\n3,Cy\n", respond: { sql, _ in
+                guard sql.hasPrefix("INSERT") else { return nil }
+                inserts.withLock { $0 += 1 }
+                return sql.contains("N'Bob'") ? [.message(timeout)] : nil
+            })
+        } catch {
+            problem = (error as? TransferError)?.message ?? "\(error)"
+        }
+        #expect(problem == stopped && inserts.withLock { $0 } == 1, "\(problem)")
+        let bulk = TransferTestBulkLoads(refusing: { $0.first == "2" })
+        bulk.refusal = timeout
+        problem = ""
+        do {
+            _ = try await Self.run("id,name\n1,Ann\n2,Bob\n3,Cy\n", configure: { $0.method = .bulkLoad }, dialect: Self.dialect(bulk: bulk))
+        } catch {
+            problem = (error as? TransferError)?.message ?? "\(error)"
+        }
+        #expect(problem == stopped && bulk.loads.isEmpty, "\(problem) \(bulk.rows)")
+    }
+
     @Test("Rows that go in after the transaction ended unnoticed stop the import, which says exactly which they are: catches an import that counts undone rows as imported")
     func transactionEndedUnnoticed() async throws {
         func problem(_ configure: @escaping (inout RelationalImportJob) -> Void = { _ in }, dialect: TransferTestDialect = Self.dialect(), ending name: String) async throws

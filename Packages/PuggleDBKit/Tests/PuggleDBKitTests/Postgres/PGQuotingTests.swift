@@ -85,8 +85,8 @@ struct PGQuotingTests {
         #expect(Server.names(sorted) == [Server.scalars(column)] && Server.names(PGQueryBuilder(columns: [PGSelectColumn(column: column)]).postgresSelectColumns().joined())
             == [Server.scalars(column)])
         for literals in [false, true] {
-            let changes = PGRowChanges(updates: [PGRowChanges.RowKey(values: ["id": "1"]): [column: "v"]], inserts: [["id": "2", column: "w"]],
-                                       deletes: [PGRowChanges.RowKey(values: ["id": "3"])])
+            let changes = PGRowChanges(updates: [PGRowChanges.RowKey(values: .byName(["id": "1"])): .byName([column: "v"])], inserts: [.byName(["id": "2", column: "w"])],
+                                       deletes: [PGRowChanges.RowKey(values: .byName(["id": "3"]))])
             for statement in try PGRowChangeStatements(changes: changes, table: Self.details(ref, key: "id", other: column), literals: literals).statements() {
                 let found = Server.names(statement.sql)
                 #expect(found.count >= 2 && found.allSatisfy { [Server.scalars(schema), Server.scalars(table), Server.scalars(column)].contains($0) }, "\(statement.sql)")
@@ -165,7 +165,7 @@ struct PGQuotingTests {
             let exported = PGExportPreview.text(columns: [PGColumn(name: "v", typeOID: PGTypeOID.text, typeName: "text")], rows: [[value]],
                                                 format: .sqlInserts(table: ref, rowsPerStatement: 1))
             for sql in [copied, exported] { #expect(Server.strings(sql) == [expected] && Server.statements(sql) == 1, "\(sql)") }
-            let changes = PGRowChanges(updates: [PGRowChanges.RowKey(values: ["a": value]): ["b": value]])
+            let changes = PGRowChanges(updates: [PGRowChanges.RowKey(values: .byName(["a": value])): .byName(["b": value])])
             let preview = try changes.previewSQL(for: Self.details(ref, key: "a", other: "b"))
             #expect(Server.strings(preview) == [expected, expected] && Server.statements(preview) == 3, "\(preview)")
         }

@@ -214,13 +214,18 @@ extension RelationalWindowController {
     /// Table ▸ Copy Qualified Name: the selected objects' quoted, schema-qualified names (a column's with its table's),
     /// one per line.
     @objc func copyQualifiedName(_ sender: Any?) {
+        copyQualifiedNames(to: .general)
+    }
+
+    /// Copy Qualified Name onto `pasteboard` (the self-tests give one of their own).
+    func copyQualifiedNames(to pasteboard: NSPasteboard) {
         let names = explorerNodes.compactMap { pair -> String? in
             guard let dialect = pair.connection.dialect else { return nil }
             return RelationalExplorerNames.qualifiedWithTable(pair.node, syntax: dialect)
         }
         guard !names.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(names.joined(separator: "\n"), forType: .string)
+        pasteboard.clearContents()
+        pasteboard.setString(names.joined(separator: "\n"), forType: .string)
     }
 
     // MARK: Finding

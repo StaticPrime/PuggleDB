@@ -12,6 +12,10 @@ final class MySQLExpiredPasswordModel {
     let connectionName: String
     /// Whether the connection is saved, so its keychain item gets the new password at once.
     let isSaved: Bool
+    /// The account's other saved connections (`MySQLExpiredPassword.sameAccountConnections`), whose keychain items get the
+    /// new password too while `keepsForOthers` is on, as it is at first.
+    var otherConnections: [SavedConnection] = []
+    var keepsForOthers = true
     var newPassword = "" {
         didSet { if newPassword != oldValue { refusal = nil } }
     }
@@ -46,6 +50,13 @@ final class MySQLExpiredPasswordModel {
     var explanation: String {
         "\(profile.kind.displayName) asks for a new password for \(expired.user) on \(expired.server) before “\(connectionName)” can connect. PuggleDB has the server change it, then "
             + (isSaved ? "keeps it in your keychain." : "fills it in, to be kept in your keychain when you save the connection.")
+    }
+
+    /// The offer to keep the new password for the account's other saved connections, naming them; nil when there are none.
+    var othersOffer: String? {
+        guard !otherConnections.isEmpty else { return nil }
+        let names = ListFormatter.localizedString(byJoining: otherConnections.map { "“\($0.displayName)”" })
+        return "Also keep it for \(names), which " + (otherConnections.count == 1 ? "signs" : "sign") + " in to the same server as the same account"
     }
 
     /// The caution for a connection without TLS, where the password could be read on its way: not for a server on this
@@ -123,8 +134,8 @@ final class MySQLExpiredPasswordModel {
     }
 }
 
-/// The question for the new password of an account whose password has expired: why, the new password twice, what the
-/// server asks of it, Cancel and Change Password.
+/// The question for the new password of an account whose password has expired: why, the new password twice, whether the
+/// account's other saved connections keep it too, what the server asks of it, Cancel and Change Password.
 struct MySQLExpiredPasswordView: View {
     @Bindable var model: MySQLExpiredPasswordModel
     @FocusState private var focus: Field?
@@ -164,6 +175,15 @@ struct MySQLExpiredPasswordView: View {
             }
             .disabled(model.isChanging)
             .padding(.leading, 36)
+            if let offer = model.othersOffer {
+                Toggle(offer, isOn: $model.keepsForOthers)
+                    .toggleStyle(.checkbox)
+                    .font(.db(12))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .disabled(model.isChanging)
+                    .padding(.leading, 36)
+                    .scrollsWhenShort()
+            }
             VStack(alignment: .leading, spacing: 8) {
                 if let problem = model.problem ?? model.refusal {
                     Text(problem).font(.db(11.5)).foregroundStyle(Theme.danger).textSelection(.enabled)
@@ -177,6 +197,7 @@ struct MySQLExpiredPasswordView: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(.leading, 36)
+            .scrollsWhenShort()
             HStack(spacing: 8) {
                 if model.isChanging {
                     ProgressView().controlSize(.small)
@@ -192,6 +213,7 @@ struct MySQLExpiredPasswordView: View {
         }
         .padding(20)
         .frame(width: 520)
+        .fitsSheetHeightLimit()
         .onAppear { focus = .newPassword }
         // The fields, out of use while the server had a password, take the keyboard again for another one.
         .onChange(of: model.refusal) { if model.refusal != nil { focus = .newPassword } }

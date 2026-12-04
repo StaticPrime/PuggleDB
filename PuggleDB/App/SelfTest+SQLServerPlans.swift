@@ -72,17 +72,29 @@ extension SelfTest {
               "\(changed.phase), note \(note ?? "nil"), \(status)")
 
         // MARK: A temporary table
+        // SQL Server 2022 and later plan the statements on a temporary table the batch makes, without making it; older
+        // servers refuse, and the failure offers the actual plan instead (`SQLServerShowplan.problem(with:sql:)`).
         let temp = "CREATE TABLE #puggledb_t_recent (id int PRIMARY KEY); INSERT INTO #puggledb_t_recent (id) SELECT TOP (10) id FROM \(table); SELECT COUNT(*) FROM #puggledb_t_recent"
-        let failed = await plans.explain(temp, analyze: false, for: console, on: own)
+        let tempPlan = await plans.explain(temp, analyze: false, for: console, on: own)
+        let plansTemporaryTables = (connection.sqlServerInfo?.majorVersion ?? 0) >= 16
+        let kinds = tempPlan.plan?.statements.map(\.kind) ?? []
         var offers = false
-        if case .failed(let message, let offered) = failed.phase { offers = offered && message.contains("#puggledb_t_recent") }
-        check("sqlserver plans: the real server's estimated plan of a batch that makes its own temporary table offers the actual plan instead", offers,
-              "\(failed.phase)")
-        failed.makeAgain(analyze: true)
-        let recovered = await waitFor(20) { failed.phase == .made }
+        if case .failed(let message, let offered) = tempPlan.phase { offers = offered && message.contains("#puggledb_t_recent") }
+        let planned = tempPlan.phase == .made && !tempPlan.isActual && kinds == ["CREATE TABLE", "INSERT", "SELECT"]
+            && tempPlan.plan?.statements.dropFirst().allSatisfy { $0.root != nil } == true
+        check("sqlserver plans: the real server's estimated plan of a batch that makes its own temporary table plans the statements that use it "
+              + "(SQL Server 2022 and later), or offers the actual plan instead",
+              plansTemporaryTables ? planned : offers, "\(tempPlan.phase), \(kinds)")
+        // The actual plan, made again in place: until it's made, the document still holds the estimated one.
+        tempPlan.makeAgain(analyze: true)
+        let recovered = await waitFor(30) {
+            if case .failed = tempPlan.phase { return true }
+            return tempPlan.phase == .made && tempPlan.isActual
+        }
         let gone = (try? await own.query("SELECT OBJECT_ID(N'tempdb..#puggledb_t_recent') AS id"))?.rows.first?.first ?? nil
         check("sqlserver plans: …whose actual plan runs in a transaction that's rolled back, taking the temporary table with it",
-              recovered && failed.rolledBack && (failed.plan?.statements.count ?? 0) >= 2 && gone == nil, "\(failed.phase), table \(gone ?? "gone")")
+              recovered && tempPlan.phase == .made && tempPlan.rolledBack && tempPlan.plan?.statements.contains { $0.kind == "SELECT" } == true && gone == nil,
+              "\(tempPlan.phase), \(tempPlan.plan?.statements.map(\.kind) ?? []), table \(gone ?? "gone")")
 
         // MARK: A run with its actual plan, and the plan cache
         plans.setIncludesActualPlan(true, for: console)
@@ -140,7 +152,10 @@ extension SelfTest {
         }
 
         // MARK: Live Query Statistics
-        let slow = "SELECT COUNT_BIG(*) FROM sys.all_columns AS a CROSS JOIN sys.all_columns AS b CROSS JOIN (SELECT TOP (3) 1 AS n FROM sys.objects) AS c OPTION (MAXDOP 1)"
+        // A query that runs until it's stopped: the condition on every row keeps the optimizer from counting the cross
+        // join by multiplying each side's count, which answers at once.
+        let slow = "SELECT COUNT_BIG(*) AS n FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b CROSS JOIN sys.all_objects AS c "
+            + "WHERE CHECKSUM(a.object_id, b.object_id, c.object_id) <> 0 OPTION (MAXDOP 1)"
         plans.setIncludesLiveStatistics(true, for: console)
         plans.runStarted(for: console, on: own, batch: slow)
         let running = Task { try? await own.execute(slow) }
@@ -255,11 +270,15 @@ extension SelfTest {
                   && sent().first == "BEGIN TRANSACTION" && sent().last == "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION",
               sent().joined(separator: " | "))
         _ = try? await own.execute("BEGIN TRANSACTION")
-        let refused = await plans.explain(SampleSQLServerPlans.joinSQL, analyze: true, for: console, on: own)
-        var refusal = ""
-        if case .failed(let message, _) = refused.phase { refusal = message }
-        check("sqlserver plans: an actual plan isn't made inside a console's open transaction, which its rollback would end", refusal.hasPrefix("A transaction is open"),
-              refusal)
+        SampleSQLServer.recorder.clear()
+        let kept = await plans.explain(SampleSQLServerPlans.joinSQL, analyze: true, for: console, on: own)
+        var keptProblem = ""
+        if case .failed(let message, _) = kept.phase { keptProblem = message }
+        let stillOpen = await own.transactionStatus == .inTransaction
+        check("sqlserver plans: an actual plan inside a console's open transaction runs behind a savepoint it rolls back to, and the transaction stays open",
+              kept.phase == .made && kept.rolledBack && kept.plan?.root?.actualRows == 380 && stillOpen
+                  && sent().contains("SAVE TRANSACTION puggledb_plan") && sent().last == "ROLLBACK TRANSACTION puggledb_plan",
+              keptProblem + " · " + sent().joined(separator: " | "))
         _ = try? await own.execute("ROLLBACK TRANSACTION")
 
         // MARK: A temporary table, and a batch's statements
@@ -493,7 +512,7 @@ extension SelfTest {
         canvas.start()
         defer { canvas.stop() }
         let elements = canvas.accessibilityChildren() ?? []
-        let labels = elements.compactMap { ($0 as? NSAccessibilityElement)?.accessibilityLabel() }
+        let labels = elements.compactMap { ($0 as? NSAccessibilityElement).flatMap { accessibilityText("accessibilityLabel", of: $0) } }
         check("sqlserver plans: each operator in the diagram is an accessibility element VoiceOver can press, labeled as drawn",
               elements.count == 5 && labels.contains { $0.hasPrefix("Hash Match, (Inner Join), Cost: 62%") }, labels.joined(separator: " | "))
         func press(_ key: NSEvent.SpecialKey, code: UInt16) {

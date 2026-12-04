@@ -255,13 +255,14 @@ enum MySQLScriptingDependencies {
         })
     }
 
-    /// Whether each object is a table or a view, read in one query per database.
+    /// Whether each object is a table or a view, read in one query per database. Databases and names are told apart scalar
+    /// by scalar, as MySQL keeps two that differ only in how an accent is written apart.
     static func objectKinds(_ refs: [RelationalObjectRef], session: any RelationalSession) async throws -> [RelationalObjectRef: RelationalObjectKind] {
         var kinds: [RelationalObjectRef: RelationalObjectKind] = [:]
-        for database in Set(refs.map(\.database)) {
-            let wanted = Set(refs.filter { $0.database == database }.map(\.name))
+        for database in refs.map(\.database).uniqueByScalars() {
+            let wanted = Set(refs.filter { ScalarName.same($0.database, database) }.map { ScalarName($0.name) })
             for row in try await session.query(MySQLCatalogSQL.objects(in: database), in: database).mySQLCatalogRows {
-                guard let name = row.optional("name"), wanted.contains(name) else { continue }
+                guard let name = row.optional("name"), wanted.contains(ScalarName(name)) else { continue }
                 kinds[RelationalObjectRef(database: database, schema: "", name: name)] = (row.optional("table_type") ?? "").uppercased() == "BASE TABLE" ? .table : .view
             }
         }

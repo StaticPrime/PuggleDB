@@ -56,7 +56,14 @@ final class MySQLGrantEditorState {
     let runner = MySQLServerChangeRunner()
     // The Add row.
     var newKind: NewLevelKind = .database { didSet { loadNames(); if newKind == .column { loadColumns() } } }
-    var newDatabase = "" { didSet { if newDatabase != oldValue { newName = ""; newColumn = ""; loadNames() } } }
+    /// The Add row's database by its name's scalars: MySQL keeps `é` and `e` with U+0301 as two, and choosing the other
+    /// of two such names is a change.
+    var newDatabaseName = ScalarName("") { didSet { if newDatabaseName != oldValue { newName = ""; newColumn = ""; loadNames() } } }
+    /// The Add row's database.
+    var newDatabase: String {
+        get { newDatabaseName.text }
+        set { newDatabaseName = ScalarName(newValue) }
+    }
     var newIsPattern = false
     var newPattern = ""
     var newName = "" { didSet { if newName != oldValue { newColumn = ""; if newKind == .column { loadColumns() } } } }
@@ -85,7 +92,7 @@ final class MySQLGrantEditorState {
         self.levels = Self.sorted(levels)
         selection = focus ?? .global
         let choices = Self.databaseChoices(of: connection)
-        newDatabase = [focus?.database, database].compactMap { $0 }.first(where: choices.contains) ?? choices.first ?? ""
+        newDatabase = [focus?.database, database].compactMap { $0 }.first(where: choices.containsByScalars) ?? choices.first ?? ""
     }
 
     /// Reads what the account has, then shows its sheet; a read that fails says so in an alert.
@@ -259,7 +266,7 @@ final class MySQLGrantEditorState {
         let kind = newKind, database = newDatabase
         Task {
             let names = await Self.names(sql, parameters, session: session)
-            guard kind == newKind, database == newDatabase else { return }
+            guard kind == newKind, ScalarName.same(database, newDatabase) else { return }
             nameChoices = names
             if newName.isEmpty { newName = names.first ?? "" }
         }
@@ -363,7 +370,7 @@ struct MySQLGrantEditorSheet: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "key.fill").foregroundStyle(Theme.accent)
                     Text("Privileges of \(state.grantee.description)").font(.db(15, .bold)).lineLimit(1).truncationMode(.middle)
-                    if state.isRole { RelationalBadge(text: "Role", color: Theme.accent) }
+                    if state.isRole { RelationalBadge(text: "Role", color: Theme.accentText) }
                 }
                 HStack(alignment: .top, spacing: 12) {
                     levelList
@@ -423,8 +430,8 @@ struct MySQLGrantEditorSheet: View {
             if state.newKind == .database && state.newIsPattern {
                 TextField("Pattern", text: $state.newPattern, prompt: Text("app\\_%")).font(.code(11.5)).accessibilityLabel("Pattern")
             } else {
-                Picker("Database", selection: $state.newDatabase) {
-                    ForEach(MySQLGrantEditorState.databaseChoices(of: state.connection), id: \.self) { name in Text(name).tag(name) }
+                Picker("Database", selection: $state.newDatabaseName) {
+                    ForEach(MySQLGrantEditorState.databaseChoices(of: state.connection), id: \.scalarName) { name in Text(name).tag(name.scalarName) }
                 }
                 .labelsHidden()
             }

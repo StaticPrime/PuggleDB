@@ -47,7 +47,12 @@ struct LiveMySQLTransferRefusalTests {
           arguments: MySQLLive.Server.allCases)
     func everyRefusal(server: MySQLLive.Server) async throws {
         guard MySQLLive.isAvailable(server) else { return }
-        let localFiles = try await MySQLLive.facts(of: server).localInfile
+        try await Self.everyRefusal(on: server, localFiles: try await MySQLLive.facts(of: server).localInfile)
+    }
+
+    /// The check, `localFiles` saying whether the server’s `local_infile` is on, which `LiveMySQLLocalFilesTests` runs too,
+    /// on a fresh install with it turned on.
+    static func everyRefusal(on server: MySQLLive.Server, localFiles: Bool) async throws {
         try await MySQLLive.withScratchDatabase("transfer_refusals", on: server) { admin, database in
             try await LiveMySQLTransfer.run([Self.owners, "INSERT INTO owners VALUES (1, 'Ann'), (2, 'Bob')", Self.pets], in: database, session: admin)
             let pets = RelationalObjectRef(database: database, schema: "", name: "pets")
@@ -82,6 +87,11 @@ struct LiveMySQLTransferRefusalTests {
           arguments: MySQLLive.Server.allCases)
     func connectionWithoutLocalFiles(server: MySQLLive.Server) async throws {
         guard MySQLLive.isAvailable(server), try await MySQLLive.facts(of: server).localInfile else { return }
+        try await Self.connectionWithoutLocalFiles(on: server)
+    }
+
+    /// The check, which `LiveMySQLLocalFilesTests` runs too, on a fresh install with `local_infile` turned on.
+    static func connectionWithoutLocalFiles(on server: MySQLLive.Server) async throws {
         try await MySQLLive.withScratchDatabase("transfer_no_files", on: server) { admin, database in
             try await LiveMySQLTransfer.run([Self.owners], in: database, session: admin)
             let session = try await Self.session(on: server, database: database, sqlMode: nil, allowsLocalFiles: false)

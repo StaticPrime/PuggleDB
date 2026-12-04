@@ -10,7 +10,7 @@ import SwiftUI
 /// against the made-up `SampleSQLServer` (from `checkSQLServerShell`); `checkSQLServerConnect` runs in the SQL Server
 /// self-test against a real server (see SelfTest+SQLServer.swift). Check names start with "sqlserver connect: ". Each
 /// leaves the window as it found it, the Connection Manager closed and the connections it saved deleted; nothing opens
-/// in the browser, and the clipboard is put back.
+/// in the browser, and the clipboard is left alone (copies go on pasteboards of the checks’ own).
 extension SelfTest {
     static func checkSQLServerConnect(app: AppModel, controller: SQLServerWindowController, connection: RelationalOpenConnection) async {
         await checkSQLServerConnectLive(app: app, connection: connection)
@@ -18,11 +18,6 @@ extension SelfTest {
 
     static func checkSQLServerConnectOnSample(app: AppModel, controller: SQLServerWindowController, connection: RelationalOpenConnection) async {
         guard let window = controller.window else { return }
-        let clipboard = NSPasteboard.general.string(forType: .string)
-        defer {
-            NSPasteboard.general.clearContents()
-            if let clipboard { NSPasteboard.general.setString(clipboard, forType: .string) }
-        }
         checkSQLServerConnectDrafts()
         checkSQLServerConnectStrings()
         checkSQLServerConnectValidation(app: app)
@@ -77,6 +72,23 @@ extension SelfTest {
                   && profile.host == "db.pugshop.example" && profile.instanceName == "SQLEXPRESS" && profile.port == nil
                   && tidied == ("db.pugshop.example", "SQLEXPRESS") && address == "2001:db8::1" && azureInstance.isEmpty,
               "\(withPort) \(withInstance) \(tidied) \(address)")
+
+        // A mark typed after the comma or backslash joins it into one character, which the server and a connection
+        // string still read as the comma or backslash.
+        let accent = "\u{301}"
+        var marked = SQLServerConnectionDraft()
+        marked.profile.host = "db.pugshop.example," + accent + "1500"
+        let markedPort = marked.serverParts()
+        marked.profile.host = "db.pugshop.example\\" + accent + "SALES"
+        let markedInstance = marked.serverParts()
+        marked.signIn = .windows
+        marked.windowsUser = "CORP\\" + accent + "alice"
+        let markedUser = marked.authentication
+        check("sqlserver connect: a comma or backslash with a mark after it still parts the server from its port or instance, and the domain from the user",
+              markedPort.host == "db.pugshop.example" && markedPort.port.unicodeScalars.elementsEqual((accent + "1500").unicodeScalars)
+                  && markedInstance.host == "db.pugshop.example" && markedInstance.instance.unicodeScalars.elementsEqual((accent + "SALES").unicodeScalars)
+                  && markedUser == .windows(user: accent + "alice", domain: "CORP"),
+              "\(markedPort) \(markedInstance) \(markedUser)")
 
         var pasted = SQLServerConnectionDraft()
         pasted.typeHost(#"Server=tcp:db.pugshop.example,1500;Database=pugshop;User ID=pug;Password="se;cret";Encrypt=Strict"#)
@@ -331,8 +343,10 @@ extension SelfTest {
             return
         }
         state.selection = [saved.id]
-        state.copyConnectionStrings()
-        let copied = NSPasteboard.general.string(forType: .string) ?? ""
+        let clipboard = sqlServerCheckPasteboard()
+        state.copyConnectionStrings(to: clipboard)
+        let copied = clipboard.string(forType: .string) ?? ""
+        clipboard.releaseGlobally()
         check("sqlserver connect: Copy Connection String writes a SQL Server connection's string, never its password",
               copied == "Server=tcp:db.pugshop.example,1500;Database=pugshop;User ID=pug;Encrypt=Mandatory" && !copied.contains("copy-secret"), copied)
 
@@ -421,11 +435,13 @@ extension SelfTest {
         editor.test()
         _ = await waitFor { SQLServerSignInScreens.deviceCode != nil && sheetShows() }
         let sheet = SQLServerSignInScreens.deviceCode
-        sheet?.copyCode()
+        let codeClipboard = sqlServerCheckPasteboard()
+        sheet?.copyCode(to: codeClipboard)
         sheet?.openPage()
         check("sqlserver connect: a device code sign-in shows its code while Test Connection waits, and Copy Code and Open Page work",
               sheet?.code == SQLServerConnectSamples.deviceCode && sheet?.pageName == "microsoft.com/devicelogin" && editor.isTesting
-                  && NSPasteboard.general.string(forType: .string) == SQLServerConnectSamples.deviceCode && pages.urls.last == SQLServerConnectSamples.deviceCodePage)
+                  && codeClipboard.string(forType: .string) == SQLServerConnectSamples.deviceCode && pages.urls.last == SQLServerConnectSamples.deviceCodePage)
+        codeClipboard.releaseGlobally()
         _ = await waitFor(10) { !editor.isTesting }
         let closed = await waitFor(10) { SQLServerSignInScreens.deviceCode == nil && !sheetShows() }
         check("sqlserver connect: the device code sheet closes itself once the sign-in is over", closed && editor.testResult != nil,
@@ -512,6 +528,9 @@ extension SelfTest {
               expired.changedTo == ["pug-new-pass"] && editor.draft.password == "pug-new-pass" && kept?.password == "pug-new-pass"
                   && editor.testResult != nil && editor.passwordChange == nil && !editor.hasChanges, editor.testFailure ?? "\(expired.changedTo)")
         editor.close()
+        await checkSQLServerPasswordElsewhere(app: app, "another login", { $0.user = "ann" })
+        await checkSQLServerPasswordElsewhere(app: app, "the login on another server", { $0.port = "1500" })
+        await checkSQLServerPasswordLocked(app: app)
 
         let windowExpired = SelfTestExpiredPasswordConnector()
         let windowSaved = SampleSQLServer.connection("Self-Test Connect Expired Window", color: .red)
@@ -532,8 +551,90 @@ extension SelfTest {
                   && windowExpired.changedTo == ["pug-window-pass"] && windowKept?.password == "pug-window-pass" && SQLServerPasswordChange.question == nil,
               "\(open.state)")
         workspace.disconnect(windowSaved.id)
+
+        // The saved connection made another login's while the window asked: the new password isn't that login's.
+        let movedExpired = SelfTestExpiredPasswordConnector()
+        let movedSaved = SampleSQLServer.connection("Self-Test Connect Expired Moved", color: .red)
+        try? await app.library.save(movedSaved, secrets: ConnectionSecrets(password: "pug-old"))
+        let moving = workspace.connect(movedSaved, using: SQLServerPasswordChangingConnector(base: movedExpired))
+        _ = await waitFor { SQLServerPasswordChange.question != nil }
+        var moved = movedSaved
+        moved.sqlServer?.authentication = .sqlLogin(user: "ann")
+        try? await app.library.save(moved, secrets: nil)
+        SQLServerPasswordChange.question?.finish("pug-moved-pass")
+        _ = await waitFor(10) { moving.session != nil }
+        let movedKept = try? await app.library.secrets(for: movedSaved.id)
+        check("sqlserver connect: a window's new password isn't kept for a saved connection made another login's while it asked",
+              movedExpired.changedTo.count == 1 && movedKept?.password == "pug-old", "kept: \(movedKept?.password == "pug-moved-pass")")
+        workspace.disconnect(movedSaved.id)
         workspace.treeSelection = .connection(connection.id)
-        await app.library.delete([saved.id, windowSaved.id])
+        await app.library.delete([saved.id, windowSaved.id, movedSaved.id])
+    }
+
+    /// Change Password… for an account the form was changed to and not saved (`change`: another login, or another
+    /// server): the new password is that account's, so the saved connection's keychain item stays as it is, and the form
+    /// keeps the new one, to be saved.
+    private static func checkSQLServerPasswordElsewhere(app: AppModel, _ account: String, _ change: (inout SQLServerConnectionDraft) -> Void) async {
+        let expired = SelfTestExpiredPasswordConnector()
+        let saved = SampleSQLServer.connection("Self-Test Connect Expired Elsewhere", color: .red)
+        try? await app.library.save(saved, secrets: ConnectionSecrets(password: "pug-old"))
+        let editor = SQLServerConnectionEditorState(app: app, draft: SQLServerConnectionDraft(saved: saved), isNew: false, connector: expired)
+        _ = await waitFor { editor.draft.password == "pug-old" }
+        change(&editor.draft)
+        editor.test()
+        _ = await waitFor(10) { !editor.isTesting }
+        await editor.changePassword(to: "ann-new-pass")
+        _ = await waitFor(10) { !editor.isTesting }
+        let kept = try? await app.library.secrets(for: saved.id)
+        check("sqlserver connect: a new password for \(account) than the saved connection's stays in the form until it's saved",
+              expired.changedTo.count == 1 && editor.draft.password == "ann-new-pass" && kept?.password == "pug-old" && editor.hasChanges,
+              "changed: \(expired.changedTo.count), kept: \(kept?.password == "ann-new-pass"), unsaved changes: \(editor.hasChanges)")
+        editor.close()
+        await app.library.delete([saved.id])
+    }
+
+    /// Change Password… when the keychain can't take the new password: the server has it all the same, so an alert says
+    /// so, and the form keeps it, to be saved.
+    private static func checkSQLServerPasswordLocked(app: AppModel) async {
+        let saved = SampleSQLServer.connection("Self-Test Connect Expired Locked", color: .red)
+        let own = AppModel(store: nil, secrets: SelfTestLockedSecretStore(), connector: app.connector, defaults: DebugLaunchOptions.sampleDefaults,
+                           initialLibrary: ConnectionLibrary(connections: [saved]))
+        let expired = SelfTestExpiredPasswordConnector()
+        let editor = SQLServerConnectionEditorState(app: own, draft: SQLServerConnectionDraft(saved: saved), isNew: false, connector: expired)
+        _ = await waitFor { editor.secretsProblem != nil }
+        editor.draft.password = "pug-old"
+        editor.test()
+        _ = await waitFor(10) { !editor.isTesting }
+        let window = DatabaseWindowController.frontmost?.presentingWindow
+        await editor.changePassword(to: "pug-locked-pass")
+        let said = await closeAlert(over: window)
+        _ = await waitFor(10) { !editor.isTesting }
+        check("sqlserver connect: when the keychain can't take a new password, an alert says so, and the form keeps it to be saved",
+              expired.changedTo.count == 1 && editor.draft.password == "pug-locked-pass" && editor.hasChanges
+                  && said == "The new password isn’t in your keychain\nThe server has the new password, but PuggleDB couldn’t keep it, so type it in "
+                  + "the connection’s settings. The made-up keychain is locked.", said ?? "no alert")
+        editor.close()
+    }
+
+    /// The words of the alert in front of a window (over any sheet), once one comes; the alert is then closed.
+    private static func closeAlert(over window: NSWindow?) async -> String? {
+        guard let window else { return nil }
+        var alert: NSWindow?
+        _ = await waitFor(5) {
+            var front = window
+            while let sheet = front.attachedSheet { front = sheet }
+            if front !== window, front is NSPanel { alert = front }
+            return alert != nil
+        }
+        guard let alert, let parent = alert.sheetParent else { return nil }
+        func texts(in view: NSView?) -> [String] {
+            guard let view else { return [] }
+            let own = (view as? NSTextField).map { [$0.stringValue] }?.filter { !$0.isEmpty } ?? []
+            return own + view.subviews.flatMap { texts(in: $0) }
+        }
+        let words = texts(in: alert.contentView).joined(separator: "\n")
+        parent.endSheet(alert)
+        return words
     }
 
     // MARK: Entra's errors

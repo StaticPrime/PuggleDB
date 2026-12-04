@@ -42,7 +42,8 @@ enum SQLServerSignInScreens {
         var panel: NSWindow?
         let opens = await withCheckedContinuation { continuation in
             model.decided = { continuation.resume(returning: $0) }
-            panel = present(SQLServerBrowserQuestionView(model: model), over: window ?? DatabaseWindowController.frontmost?.presentingWindow)
+            panel = present(SQLServerBrowserQuestionView(model: model), title: "Sign In with Microsoft Entra ID",
+                            over: window ?? DatabaseWindowController.frontmost?.presentingWindow)
         }
         if let panel { dismiss(panel) }
         question = nil
@@ -60,7 +61,7 @@ enum SQLServerSignInScreens {
         let model = SQLServerDeviceCodeModel(message: message, url: url, code: code)
         model.close = { closeDeviceCode() }
         deviceCode = model
-        deviceCodeWindow = present(SQLServerDeviceCodeView(model: model), over: window ?? DatabaseWindowController.frontmost?.presentingWindow)
+        deviceCodeWindow = present(SQLServerDeviceCodeView(model: model), title: "Sign In with a Code", over: window ?? DatabaseWindowController.frontmost?.presentingWindow)
         model.watch = Task { @MainActor [weak model] in
             let started = Date()
             var quietChecks = 0
@@ -86,13 +87,14 @@ enum SQLServerSignInScreens {
 
     // MARK: Showing
 
-    /// Shows a view as a sheet over a window, or in a window of its own without one, and returns its window. PuggleDB
-    /// asks for attention when it isn't in front, since a sign-in is waiting.
-    static func present(_ view: some View, over window: NSWindow?) -> NSWindow {
+    /// Shows a view as a sheet over a window, or in a window of its own without one, titled `title` (what VoiceOver calls
+    /// the sheet, and what a window of its own shows in its title bar), and returns its window. PuggleDB asks for
+    /// attention when it isn't in front, since a sign-in is waiting.
+    static func present(_ view: some View, title: String, over window: NSWindow?) -> NSWindow {
         let host = NSHostingController(rootView: view)
         host.sizingOptions = .preferredContentSize
         let panel = NSWindow(contentViewController: host)
-        panel.title = "Microsoft Entra ID"
+        panel.title = title
         panel.styleMask = [.titled]
         if let window {
             window.beginSheet(panel)
@@ -285,9 +287,10 @@ final class SQLServerDeviceCodeModel {
         return name
     }
 
-    func copyCode() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(code, forType: .string)
+    /// Copy Code: the code on the clipboard (`pasteboard`; the self-test gives one of its own).
+    func copyCode(to pasteboard: NSPasteboard = .general) {
+        pasteboard.clearContents()
+        pasteboard.setString(code, forType: .string)
         copied = true
     }
 

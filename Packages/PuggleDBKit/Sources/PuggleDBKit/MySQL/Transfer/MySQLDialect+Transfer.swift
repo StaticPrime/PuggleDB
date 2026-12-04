@@ -22,6 +22,11 @@ extension MySQLDialect: RelationalTransferDialect {
     func transferIdentitySQL(for object: RelationalObjectRef) -> String? {
         MySQLTransferTypes.identitySQL(for: object, server: server)
     }
+
+    /// 1205, a row lock InnoDB waited `innodb_lock_wait_timeout` for, or a table’s metadata lock `lock_wait_timeout`.
+    func transferIsLockWait(_ error: any Error) -> Bool {
+        RelationalTransferErrors.serverMessage(error)?.number == MySQLTransferSQL.lockTimeout
+    }
 }
 
 /// Every MySQL session bulk-loads through its dialect: `LOAD DATA LOCAL INFILE` when the server and the profile allow

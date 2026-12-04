@@ -196,7 +196,7 @@ enum RedisTutorialText {
             var text = attributed(inner)
             if let url = url(for: target) {
                 text.link = url
-                text.foregroundColor = Theme.accent
+                text.foregroundColor = Theme.accentText
             }
             return text
         case .image(let image):

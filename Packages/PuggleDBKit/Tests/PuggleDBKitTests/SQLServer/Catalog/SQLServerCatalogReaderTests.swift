@@ -133,8 +133,20 @@ struct SQLServerCatalogReaderTests {
             CatalogRows.column(1, "id", object: "v_orders"),
         ]))])
         let columns = try await reader.columnsByObject(in: "dbo", database: "shop", session: session)
-        #expect(columns["Orders"]?.map(\.name) == ["id", "total"] && columns["v_orders"]?.map(\.name) == ["id"])
-        #expect(columns["Orders"]?[1].type == RelationalColumnType(name: "money", category: .money))
+        func ref(_ name: String) -> RelationalObjectRef { RelationalObjectRef(database: "shop", schema: "dbo", name: name) }
+        #expect(columns[ref("Orders")]?.map(\.name) == ["id", "total"] && columns[ref("v_orders")]?.map(\.name) == ["id"])
+        #expect(columns[ref("Orders")]?[1].type == RelationalColumnType(name: "money", category: .money))
+    }
+
+    @Test("Columns by object keep apart two tables whose names differ only in how an accent is written, as a binary collation does: catches completions offering both tables’ columns for each")
+    func equivalentNamesColumns() async throws {
+        let (composed, decomposed) = ("caf\u{E9}", "cafe\u{301}")
+        let session = CatalogFake.session(rules: [.init("o.schema_id = SCHEMA_ID(@schema)", CatalogRows.columns([
+            CatalogRows.column(1, "a", object: composed), CatalogRows.column(1, "b", object: decomposed),
+        ]))])
+        let columns = try await reader.columnsByObject(in: "dbo", database: "shop", session: session)
+        func ref(_ name: String) -> RelationalObjectRef { RelationalObjectRef(database: "shop", schema: "dbo", name: name) }
+        #expect(columns.count == 2 && columns[ref(composed)]?.map(\.name) == ["a"] && columns[ref(decomposed)]?.map(\.name) == ["b"], "\(columns)")
     }
 
     // MARK: Details
@@ -453,6 +465,98 @@ struct SQLServerCatalogReaderTests {
             """))
         #expect(sql.contains("CREATE NONCLUSTERED COLUMNSTORE INDEX [CS_Orders] ON [dbo].[Orders] ([total], [status]);"))
         #expect(sql.hasSuffix("GO\nCREATE TRIGGER dbo.tr_Orders_audit ON dbo.Orders AFTER INSERT, UPDATE AS SET NOCOUNT ON;\nGO\n"))
+    }
+
+    @Test("A partition function’s boundaries are constant expressions: numbers as they are, text quoted, and text one literal can’t hold joined from pieces: catches a boundary that loses a backslash at a line’s end, and the line break after it")
+    func partitionFunctionBoundaries() async throws {
+        let functionColumns = ["function_id", "name", "boundary_value_on_right", "type_name", "system_type_name", "max_length", "precision", "scale"]
+        let session = CatalogFake.session(rules: [.init("FROM sys.partition_functions AS pf", in: "shop", respond: { _, parameters, _ in
+            if parameters.first?.value == "pf_ids" {
+                return CatalogFake.rows(functionColumns, [["65537", "pf_ids", "1", "int", "int", "4", "10", "0"]])
+                    + CatalogFake.rows(["boundary_id", "value"], [["1", "100"], ["2", "200"]])
+            }
+            return CatalogFake.rows(functionColumns, [["65536", "pf_codes", "0", "nvarchar", "nvarchar", "40", "0", "0"]])
+                + CatalogFake.rows(["boundary_id", "value"], [["1", "a\\\nb"], ["2", "it's"]])
+        })])
+        func definition(_ name: String) async throws -> String {
+            try await reader.definition(of: .other(kind: "partitionFunction", database: "shop", schema: nil, name: name, parent: nil), session: session)
+        }
+        #expect(try await definition("pf_codes") == "CREATE PARTITION FUNCTION [pf_codes] (nvarchar(20))\nAS RANGE LEFT FOR VALUES (N'a\\' + NCHAR(10) + N'b', N'it''s');\n")
+        #expect(try await definition("pf_ids") == "CREATE PARTITION FUNCTION [pf_ids] (int)\nAS RANGE RIGHT FOR VALUES (100, 200);\n")
+    }
+
+    @Test("An external table’s location is one literal, as SQL Server takes it only as quoted text, and one that ends a line with a backslash comes after a comment saying SQL Server drops that backslash with the line break: catches a location written as an expression, which the server refuses")
+    func externalTableLocation() {
+        let object = RelationalObject(ref: RelationalObjectRef(database: "shop", schema: "dbo", name: "Remote"), kind: .externalTable)
+        let column = RelationalColumnInfo(name: "id", position: 1, type: RelationalColumnType(name: "int", category: .integer), isNullable: false)
+        func definition(_ location: String) -> String {
+            SQLServerCatalogReader.createTable(SQLServerTableDetails(details: RelationalTableDetails(object: object, columns: [column]),
+                                                                     columns: [SQLServerColumnFacts(name: "id")], externalLocation: location,
+                                                                     externalDataSource: "Lake", externalFileFormat: "Parquet"))
+        }
+        #expect(definition("/sales/it's/")
+            == "CREATE EXTERNAL TABLE [dbo].[Remote] (\n    [id] int NOT NULL\n)\nWITH (LOCATION = N'/sales/it''s/', DATA_SOURCE = [Lake], FILE_FORMAT = [Parquet]);")
+        #expect(definition("/sales\\\n2024/") == """
+            -- The location of “dbo.Remote” can’t end a line with a backslash: SQL Server takes an external table’s location only as quoted text, where \
+            it drops a backslash at the end of a line along with the line break.
+            CREATE EXTERNAL TABLE [dbo].[Remote] (
+                [id] int NOT NULL
+            )
+            WITH (LOCATION = N'/sales\\
+            2024/', DATA_SOURCE = [Lake], FILE_FORMAT = [Parquet]);
+            """)
+    }
+
+    @Test("A plan guide is written as sp_create_plan_guide with its scope, text one literal can’t hold going in a variable declared first, as a procedure’s argument takes no expression, and a disabled one is disabled after: catches a guide’s statement that loses a backslash at a line’s end, or an EXEC the server refuses for a joined literal")
+    func planGuideDefinitions() async throws {
+        let guideColumns = ["name", "scope_type_desc", "scope_schema", "scope_name", "scope_batch", "query_text", "parameters", "hints", "is_disabled"]
+        let session = CatalogFake.session(rules: [.init("FROM sys.plan_guides AS pg", in: "shop", respond: { _, parameters, _ in
+            switch parameters.first?.value ?? "" {
+            case "pg_object":
+                return CatalogFake.rows(guideColumns, [["pg_object", "OBJECT", "dbo", "usp_orders", nil, "SELECT * FROM dbo.Orders WHERE id = @id", nil,
+                                                        "OPTION (OPTIMIZE FOR (@id = 1))", "0"]])
+            case "pg_template":
+                return CatalogFake.rows(guideColumns, [["pg_template", "TEMPLATE", nil, nil, nil, "SELECT * FROM dbo.Orders WHERE id = @0", "@0 int",
+                                                        "OPTION (PARAMETERIZATION FORCED)", "0"]])
+            default:
+                return CatalogFake.rows(guideColumns, [["pg_batch", "SQL", nil, nil, nil, "SELECT 1 -- a\\\nb", nil, "OPTION (MAXDOP 1)", "1"]])
+            }
+        })])
+        func definition(_ name: String) async throws -> String {
+            try await reader.definition(of: .other(kind: "planGuide", database: "shop", schema: nil, name: name, parent: nil), session: session)
+        }
+        #expect(try await definition("pg_object") == """
+            EXEC sys.sp_create_plan_guide
+                @name = N'pg_object',
+                @stmt = N'SELECT * FROM dbo.Orders WHERE id = @id',
+                @type = N'OBJECT',
+                @module_or_batch = N'[dbo].[usp_orders]',
+                @params = NULL,
+                @hints = N'OPTION (OPTIMIZE FOR (@id = 1))';
+
+            """)
+        #expect(try await definition("pg_template") == """
+            EXEC sys.sp_create_plan_guide
+                @name = N'pg_template',
+                @stmt = N'SELECT * FROM dbo.Orders WHERE id = @0',
+                @type = N'TEMPLATE',
+                @module_or_batch = NULL,
+                @params = N'@0 int',
+                @hints = N'OPTION (PARAMETERIZATION FORCED)';
+
+            """)
+        #expect(try await definition("pg_batch") == """
+            DECLARE @text1 nvarchar(4000) = N'SELECT 1 -- a\\' + NCHAR(10) + N'b';
+            EXEC sys.sp_create_plan_guide
+                @name = N'pg_batch',
+                @stmt = @text1,
+                @type = N'SQL',
+                @module_or_batch = NULL,
+                @params = NULL,
+                @hints = N'OPTION (MAXDOP 1)';
+            EXEC sys.sp_control_plan_guide @operation = N'DISABLE', @name = N'pg_batch';
+
+            """)
     }
 
     // MARK: Counting

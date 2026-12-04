@@ -881,7 +881,7 @@ private struct DropZone: View {
                 .lineLimit(1)
         }
         .font(.db(11.5))
-        .foregroundStyle(isTargeted ? Theme.accent : Theme.textTertiary)
+        .foregroundStyle(isTargeted ? Theme.accentText : Theme.textTertiary)
         .frame(maxWidth: .infinity, minHeight: 30)
         .padding(.horizontal, 6)
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(isTargeted ? Theme.dropTarget : Theme.surface))

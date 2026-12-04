@@ -67,7 +67,7 @@ private struct PostgresConsoleHeader: View {
             if showsPlace {
                 Text("Console")
                     .font(.db(10.5, .semibold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(Theme.accentText)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Capsule().fill(Theme.accent.opacity(0.12)))
@@ -112,11 +112,12 @@ private struct PostgresConsoleHeader: View {
     private var databaseMenu: some View {
         let names = (model.connection.databases ?? []).filter { $0.info?.allowsConnections != false }.map(\.name)
         return Menu {
-            ForEach(names.contains(model.database) ? names : [model.database] + names, id: \.self) { name in
+            // By the names' scalars: of two names that differ only in how an accent is written, each is a choice.
+            ForEach(names.containsByScalars(model.database) ? names : [model.database] + names, id: \.scalarName) { name in
                 Button {
                     model.switchDatabase(to: name)
                 } label: {
-                    if name == model.database { Label(name, systemImage: "checkmark") } else { Text(name) }
+                    if ScalarName.same(name, model.database) { Label(name, systemImage: "checkmark") } else { Text(name) }
                 }
             }
         } label: {
@@ -132,11 +133,11 @@ private struct PostgresConsoleHeader: View {
     /// The schemas, to put first in the search path.
     private var schemaMenu: some View {
         Menu {
-            ForEach(model.schemas, id: \.self) { schema in
+            ForEach(model.schemas, id: \.scalarName) { schema in
                 Button {
                     model.setSchema(schema)
                 } label: {
-                    if schema == model.currentSchema { Label(schema, systemImage: "checkmark") } else { Text(schema) }
+                    if model.currentSchema.map({ ScalarName.same($0, schema) }) == true { Label(schema, systemImage: "checkmark") } else { Text(schema) }
                 }
             }
             if !model.schemas.isEmpty { Divider() }
@@ -262,7 +263,7 @@ private struct TransactionBadge: View {
 
     var body: some View {
         let (title, short, color): (String, String, Color) = switch status {
-        case .idle: ("No Transaction", "None", Theme.textTertiary)
+        case .idle: ("No Transaction", "None", Theme.textSecondary)
         case .inTransaction: ("In Transaction", "Open", Theme.warning)
         case .failed: ("Failed: Roll Back", "Failed", Theme.danger)
         }

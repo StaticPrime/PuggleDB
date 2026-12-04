@@ -523,8 +523,10 @@ private struct SQLServerJobStepEditor: View {
             FieldRow("Runs in", width: 70) {
                 Text(step.subsystem.displayName).foregroundStyle(Theme.textSecondary)
                 if step.subsystem == .tsql {
-                    Picker("Database", selection: Binding(get: { step.database ?? "master" }, set: { value in model.updateStep { $0.database = value } })) {
-                        ForEach(databaseChoices, id: \.self) { name in Text(name).tag(name) }
+                    // By the names' scalars, read from the model: of two that differ only in how an accent is written, each
+                    // is a choice, and choosing the other shows.
+                    Picker("Database", selection: Binding(get: { currentDatabase.scalarName }, set: { value in model.updateStep { $0.database = value.text } })) {
+                        ForEach(databaseChoices, id: \.scalarName) { name in Text(name).tag(name.scalarName) }
                     }
                     .labelsHidden()
                     .fixedSize()
@@ -566,10 +568,14 @@ private struct SQLServerJobStepEditor: View {
         .padding(.trailing, 2)
     }
 
+    /// The database the step runs in, as the model has it now.
+    private var currentDatabase: String {
+        (model.selectedStep ?? step).database ?? "master"
+    }
+
+    /// The databases the step can run in, with its own among them (`databaseChoices`).
     private var databaseChoices: [String] {
-        let names = model.databaseNames
-        let current = step.database ?? "master"
-        return names.contains(current) ? names : [current] + names
+        model.connection.databaseChoices(model.databaseNames, keeping: currentDatabase)
     }
 
     private func binding<Value>(_ keyPath: WritableKeyPath<SQLServerAgentStep, Value>) -> Binding<Value> {

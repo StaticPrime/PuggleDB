@@ -127,7 +127,7 @@ extension PostgresTableModel: RelationalQueryBuilderHost, RelationalRecordHost, 
         (details?.columns ?? []).map { RelationalBuilderColumn(name: $0.name, type: $0.type.relational) }
     }
 
-    var builderTypes: [String: RelationalColumnType] { columnTypes.mapValues(\.relational) }
+    var builderTypes: RelationalColumnTypes { columnTypes.relational }
     var builderDialect: any RelationalQueryWriting { PostgresDialect() }
     var builderValues: any RelationalValueSemantics { PostgresDialect.valueSemantics }
     var builderAddsKeyColumns: Bool { editing == .full }

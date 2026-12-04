@@ -62,10 +62,12 @@ enum PGRoleStatements {
         return statements
     }
 
+    /// The statements that turn `old` into `new`, renaming it first. Names are compared scalar by scalar, as PostgreSQL
+    /// compares them: a new name that differs only in how an accent is written is another name, and is written.
     static func alterSQL(from old: PGRole, to new: PGRole, password: String?) -> [String] {
         var statements: [String] = []
         let name = PostgresSQL.quoteIdentifier(new.name)
-        if old.name != new.name {
+        if !ScalarName.same(old.name, new.name) {
             statements.append("ALTER ROLE \(PostgresSQL.quoteIdentifier(old.name)) RENAME TO \(name)")
         }
         var options: [String] = []
@@ -86,12 +88,13 @@ enum PGRoleStatements {
         }
         if !options.isEmpty { statements.append("ALTER ROLE \(name) WITH " + options.joined(separator: " ")) }
 
+        // Groups by their scalars: of two whose names differ only in how an accent is written, each is a membership.
         let before = PGStatementWriting.unique(old.memberOf)
         let after = PGStatementWriting.unique(new.memberOf)
-        for group in before where !after.contains(group) {
+        for group in before where !after.containsByScalars(group) {
             statements.append("REVOKE \(PostgresSQL.quoteIdentifier(group)) FROM \(name)")
         }
-        for group in after where !before.contains(group) {
+        for group in after where !before.containsByScalars(group) {
             statements.append("GRANT \(PostgresSQL.quoteIdentifier(group)) TO \(name)")
         }
         if comment(old) != comment(new) {

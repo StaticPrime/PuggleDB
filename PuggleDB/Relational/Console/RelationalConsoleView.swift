@@ -97,14 +97,13 @@ private struct RelationalConsoleHeader: View {
             if showsPlace {
                 Text("Console")
                     .font(.db(10.5, .semibold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(Theme.accentText)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Capsule().fill(Theme.accent.opacity(0.12)))
             }
             if model.connection.isProduction {
-                RelationalBadge(text: compact ? "Prod" : "Production", color: Theme.danger, symbol: "exclamationmark.shield.fill")
-                    .help("A production server: runs that change data ask first")
+                ProductionCapsule(text: compact ? "Prod" : "Production", help: "A production server: runs that change data ask first")
             }
             if model.connection.isReadOnly {
                 Group {
@@ -137,11 +136,12 @@ private struct RelationalConsoleHeader: View {
     private var databaseMenu: some View {
         let names = (model.connection.databases ?? []).filter(\.allowsConnections).map(\.name)
         return Menu {
-            ForEach(names.contains(model.database) ? names : [model.database] + names, id: \.self) { name in
+            // By the names' scalars: of two names that differ only in how an accent is written, each is a choice.
+            ForEach(names.containsByScalars(model.database) ? names : [model.database] + names, id: \.scalarName) { name in
                 Button {
                     model.switchDatabase(to: name)
                 } label: {
-                    if name == model.database { Label(name, systemImage: "checkmark") } else { Text(name) }
+                    if ScalarName.same(name, model.database) { Label(name, systemImage: "checkmark") } else { Text(name) }
                 }
             }
         } label: {
@@ -157,7 +157,8 @@ private struct RelationalConsoleHeader: View {
         .accessibilityLabel("Database")
     }
 
-    /// Connecting, the session's (or connection's) number, or why the console's connection failed with a way to try again.
+    /// Connecting, the session's (or connection's) number (or that it's unknown, where it may not be the server's), or why
+    /// the console's connection failed with a way to try again.
     @ViewBuilder private func connectionState(compact: Bool) -> some View {
         switch model.connectionState {
         case .connecting:
@@ -180,6 +181,11 @@ private struct RelationalConsoleHeader: View {
                     .monospacedDigit()
                     .foregroundStyle(Theme.textTertiary)
                     .help(model.words.sessionHelp)
+            } else if let note = model.processNote, !compact {
+                Text("\(model.words.session) number unknown")
+                    .font(.db(11))
+                    .foregroundStyle(Theme.textTertiary)
+                    .help(note)
             }
         }
     }
@@ -306,7 +312,7 @@ struct RelationalTransactionBadge: View {
 
     var body: some View {
         let (title, short, color): (String, String, Color) = switch status {
-        case .idle: ("No Transaction", "None", Theme.textTertiary)
+        case .idle: ("No Transaction", "None", Theme.textSecondary)
         case .inTransaction: ("In Transaction", "Open", Theme.warning)
         case .failed: ("Failed: Roll Back", "Failed", Theme.danger)
         }

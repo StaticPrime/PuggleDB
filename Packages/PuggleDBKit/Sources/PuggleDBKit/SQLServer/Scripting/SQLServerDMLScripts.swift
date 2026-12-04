@@ -169,11 +169,14 @@ enum SQLServerDMLScripts {
     }
 
     /// The batch that runs a procedure with values: output parameters declared (with any value given) and selected
-    /// after, table-valued ones declared for rows, defaults left out, and the return value selected last.
+    /// after, table-valued ones declared for rows, defaults left out, and the return value selected last. A procedure’s
+    /// argument takes no expression, so a value a literal can’t hold in one piece goes in a variable declared first,
+    /// named apart from the parameters the batch declares.
     static func execute(procedure: SQLServerQualifiedName, parameters: [SQLServerProcedureParameter], arguments: [String: SQLServerProcedureArgument]) -> String {
         var lines = ["DECLARE @return_value int;"]
         var call: [String] = []
         var outputs: [String] = []
+        var variables = SQLServerScriptText.variables(avoiding: parameters.map(\.name) + ["@return_value"])
         for parameter in parameters {
             let argument = arguments[parameter.name] ?? arguments[parameter.name.lowercased()] ?? (parameter.hasDefault ? .default : .null)
             if parameter.isReadOnly {
@@ -193,9 +196,12 @@ enum SQLServerDMLScripts {
             switch argument {
             case .default: continue
             case .null: call.append("\(parameter.name) = NULL")
-            case .value(let text): call.append("\(parameter.name) = " + SQLServerScriptLiterals.value(text, baseType: parameter.baseType))
+            case .value(let text):
+                call.append("\(parameter.name) = " + (SQLServerScriptText.splits(text) ? variables.text(text) : SQLServerScriptLiterals.value(text, baseType: parameter.baseType)))
             }
         }
+        // Each DECLARE ends with a line break, which the lines’ own takes the place of.
+        if !variables.declarations.isEmpty { lines.append(String(variables.declarations.dropLast())) }
         lines.append("")
         lines.append("EXEC @return_value = \(procedure.sql)" + (call.isEmpty ? ";" : "\n    " + call.joined(separator: ",\n    ") + ";"))
         lines.append("")

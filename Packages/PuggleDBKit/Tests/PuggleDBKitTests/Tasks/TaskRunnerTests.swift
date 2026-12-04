@@ -98,7 +98,7 @@ struct TaskRunnerTests {
         #expect(second.outputPath.map { URL(fileURLWithPath: $0).lastPathComponent } == "shop 2026-11-28 03.00 2")
         #expect(try TransferTest.fileNames(in: dumps) == ["shop 2026-11-28 03.00", "shop 2026-11-28 03.00 2"])
         let read = try DumpFolder.read(dumps.appendingPathComponent("shop 2026-11-28 03.00"))
-        #expect(read.collections.map(\.id) == ["shop.orders", "shop.people"])
+        #expect(read.collections.map(\.id.text) == ["shop.orders", "shop.people"])
 
         // Undated, the folder's files are replaced run after run.
         let undated = try TransferTest.temporaryFolder()
@@ -219,7 +219,7 @@ struct TaskRunnerTests {
             Self.local: try await TransferTest.session(shop(), host: "local.test"), Self.analytics: try await TransferTest.session(target, host: "analytics.test"),
         ])
         let copy = task(.copy(CopyTask(sourceConnectionID: Self.local, targetConnectionID: Self.analytics, sources: [Self.orders, Self.people], targetDatabase: "archive",
-                                       renames: ["shop.orders": "orders_2026"])))
+                                       renames: [Self.orders: "orders_2026"])))
         let log = ProgressLog()
         let run = await book.runner.run(copy, scheduled: true, progress: log.callback)
         #expect(run.outcome == .succeeded && run.documents == 27)
@@ -393,12 +393,21 @@ struct TaskRunnerTests {
 
     @Test("Stop interrupts a script that runs on, and the run is stopped with what it printed: catches a scheduled script that can't be stopped")
     func scriptStopped() async throws {
+        let server = shop()
+        let session = try await TransferTest.session(server)
+        let marks = CollectionNamespace(database: "shop", collection: "marks")
         let stop = TransferStopSignal()
+        // Stops once the script has printed and left its mark, however long a busy Mac takes to get it there (30 s at most).
         let stopper = Task {
-            try await Task.sleep(for: .milliseconds(300))
+            var tries = 0
+            while try await session.count(of: marks, spec: QuerySpec()) == 0, tries < 600 {
+                tries += 1
+                try await Task.sleep(for: .milliseconds(50))
+            }
             stop.stop()
         }
-        let run = try await runScript("print(\"started\")\nwhile (true) { sleep(20) }", stop: stop)
+        let run = try await runScript("print(\"started\")\nconst mark = db.marks.insertOne({ _id: 1 })\nwhile (true) { sleep(20) }",
+                                      on: server, stop: stop)
         _ = try await stopper.value
         #expect(run.outcome == .stopped && run.output == "started")
     }

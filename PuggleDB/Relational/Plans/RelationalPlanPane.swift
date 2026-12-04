@@ -136,7 +136,7 @@ struct RelationalPlanBar: View {
                 .help("The batch’s statements, each with its share of the batch’s estimated cost")
             }
             if document.plan != nil || document.live != nil {
-                RelationalBadge(text: kindText, color: document.live != nil ? Theme.success : (document.isActual ? Theme.accent : Theme.textSecondary),
+                RelationalBadge(text: kindText, color: document.live != nil ? Theme.success : (document.isActual ? Theme.accentText : Theme.textSecondary),
                                 symbol: document.live != nil ? "waveform.path.ecg" : (document.isActual ? "stopwatch" : "list.bullet.indent"))
                     .help(kindHelp)
             }
@@ -250,7 +250,7 @@ struct RelationalPlanStatementHeader: View {
         if document.rolledBack {
             Label(document.support?.rolledBackNote ?? RelationalPlanView.Words().rolledBack, systemImage: "arrow.uturn.backward.circle.fill")
                 .font(.db(12))
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(Theme.accentText)
         }
         ForEach(Array(statement.warnings.prefix(3).enumerated()), id: \.offset) { _, warning in
             Label(warning.message, systemImage: "exclamationmark.triangle.fill")

@@ -302,6 +302,21 @@ struct MySQLPacket: Hashable, Sendable {
     /// An EOF packet, or with `CLIENT_DEPRECATE_EOF` the OK packet that ends a result: 0xFE and shorter than a full
     /// packet (a row that starts with 0xFE is at least 16 MB long).
     var isEndOfRows: Bool { payload.first == 0xFE && payload.count < MySQLPackets.maximumPayload }
+
+    /// The sequence ID of its first piece: the one the packet before it in the exchange is followed by. A payload of N
+    /// full pieces came in N + 1.
+    var firstSequenceID: UInt8 { sequenceID &- UInt8(truncatingIfNeeded: payload.count / MySQLPackets.maximumPayload) }
+
+    /// The sequence ID of the last packet in `bytes`, whole packets as `MySQLPackets.frame` makes them; nil for none.
+    static func lastSequenceID(in bytes: [UInt8]) -> UInt8? {
+        var offset = 0
+        var last: UInt8?
+        while offset + 4 <= bytes.count {
+            last = bytes[offset + 3]
+            offset += 4 + (Int(bytes[offset]) | Int(bytes[offset + 1]) << 8 | Int(bytes[offset + 2]) << 16)
+        }
+        return last
+    }
 }
 
 /// How payloads are cut into packets and put back together.

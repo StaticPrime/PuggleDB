@@ -3,8 +3,9 @@ import Testing
 @testable import PuggleDBKit
 
 /// Stopping what runs on the server: closing a console, a window or the app stops its statement with `KILL QUERY` first
-/// (MySQL doesn’t notice a closed connection until it writes to it, so an UPDATE would run on and commit), and a
-/// `KILL QUERY` on its way never stops the connection’s next statement.
+/// (MySQL doesn’t notice a closed connection until it writes to it, so an UPDATE would run on and commit), a `KILL QUERY`
+/// on its way never stops the connection’s next statement, and one goes out only where its number surely names the
+/// statement’s connection; elsewhere the connection is closed instead, saying why.
 @Suite("MySQL stopping statements", .timeLimit(.minutes(1)))
 struct MySQLStopTests {
     /// A server where statements starting with "slow" take `slow`, unless they’re stopped.
@@ -230,7 +231,7 @@ struct MySQLStopTests {
         }
     }
 
-    @Test("When side connections keep reaching another server, the stop is given up after a few, and nothing there is stopped: catches a kill sent to whichever server answers")
+    @Test("When side connections keep reaching another server, the stop is given up after a few, nothing there is stopped, and the statement’s connection is closed instead, saying so: catches a kill sent to whichever server answers")
     func givesUpOnOtherServers() async throws {
         try await Self.spread([0, 1, 0]) { first, second, relay in
             var profile = first.profile()
@@ -240,7 +241,9 @@ struct MySQLStopTests {
             let run = Task { try await connection.execute("slow") }
             await Self.running(1, on: second)
             await connection.cancel()
-            _ = try? await run.value
+            await #expect(throws: DatabaseError.connection(message: MySQLStopRefusal.otherServers.sentence(place: connection.place))) {
+                _ = try await run.value
+            }
             #expect(Self.kills(first).isEmpty && Self.kills(second).isEmpty)
             #expect((3...6).contains(relay.count), "\(relay.count) connections")
             await session.disconnect()
@@ -268,5 +271,182 @@ struct MySQLStopTests {
             #expect(second.acceptedConnections == 0)
             await session.disconnect()
         }
+    }
+
+    // MARK: Only where the number is sure
+
+    /// The statements a connection sent, in order.
+    private static func sent(by id: UInt32, on server: ScriptedMySQLServer) -> [String] {
+        server.requests.filter { $0.connectionID == id }.map(\.sql)
+    }
+
+    @Test("Straight to the server, KILL QUERY goes out on the side connection in one transaction with the check that it reached the statement’s server, and that the server knows both connections by the numbers their greetings gave, on Aurora too: catches a check and a KILL QUERY that a proxy could send to two servers",
+          arguments: [false, true])
+    func stopsInOneTransaction(aurora: Bool) async throws {
+        let server = try await Self.server { if aurora { $0.auroraVersion = "3.10.2" } }
+        defer { server.stop() }
+        let session = try await server.session()
+        let connection = try await session.openConnection(database: nil) as! MySQLClientConnection
+        #expect(connection.keepsNumbers.value && connection.server.value?.isEmpty == false)
+        let run = Task { try await connection.execute("slow update") }
+        await Self.running(1, on: server)
+        await connection.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await run.value }
+        let kill = "KILL QUERY \(connection.connectionID)"
+        let side = try #require(server.requests.first { $0.sql == kill }?.connectionID)
+        #expect(Self.sent(by: side, on: server) == ["START TRANSACTION", MySQLConnectionFactory.identityQuery(aurora: aurora), kill, "COMMIT"],
+                "\(Self.sent(by: side, on: server))")
+        #expect(try await connection.query("SELECT 1").rows == [["fine"]], "the connection goes on")
+        await connection.close()
+        await session.disconnect()
+    }
+
+    @Test("Behind something that numbers connections its own way, such as a proxy, which CONNECTION_ID() differing from the number the greeting gave shows, a stop sends no KILL QUERY, which it may take for another client’s connection, and opens no side connection: the statement’s connection is closed at once instead, saying so and how to stop the statement, after a time limit too: catches another client’s statement stopped through the proxy")
+    func renumberedConnectionsCloseInstead() async throws {
+        let server = try await Self.server { $0.connectionNumber = { $0 + 1_000 } }
+        defer { server.stop() }
+        let session = try await server.session()
+        let connection = try await session.openConnection(database: nil) as! MySQLClientConnection
+        #expect(!connection.keepsNumbers.value && connection.server.value?.isEmpty == false)
+        let sentence = MySQLStopRefusal.renumbered.sentence(place: connection.place)
+        let accepted = server.acceptedConnections
+        let started = ContinuousClock.now
+        let run = Task { try await connection.execute("slow update") }
+        await Self.running(1, on: server)
+        await connection.cancel()
+        await #expect(throws: DatabaseError.connection(message: sentence)) { _ = try await run.value }
+        #expect(started.duration(to: .now) < .seconds(10), "closed at once, not once the server had time to stop it")
+        #expect(Self.kills(server).isEmpty && server.acceptedConnections == accepted, "no side connection, and no KILL QUERY")
+        await #expect(throws: DatabaseError.self) { _ = try await connection.query("SELECT 1") }
+        let timed = try await session.openConnection(database: nil)
+        await #expect(throws: DatabaseError.connection(message: "The statement ran longer than 1 second. " + sentence)) {
+            _ = try await timed.execute("slow update", parameters: [], options: RelationalExecuteOptions(timeout: .seconds(1)))
+        }
+        #expect(Self.kills(server).isEmpty)
+        await timed.close()
+        await session.disconnect()
+    }
+
+    @Test("A side connection that the server knows by another number than its greeting gave, while the statement’s connection keeps its own, sends no KILL QUERY either, and the statement’s connection is closed instead: catches a number trusted on the statement’s connection’s word alone")
+    func renumberedSideConnection() async throws {
+        let renumbersFrom = LockedValue(UInt32.max)
+        let server = try await Self.server { settings in
+            settings.connectionNumber = { id in id >= renumbersFrom.value ? id + 1_000 : id }
+        }
+        defer { server.stop() }
+        let session = try await server.session()
+        let connection = try await session.openConnection(database: nil) as! MySQLClientConnection
+        renumbersFrom.set(connection.connectionID + 1)
+        let run = Task { try await connection.execute("slow update") }
+        await Self.running(1, on: server)
+        await connection.cancel()
+        await #expect(throws: DatabaseError.connection(message: MySQLStopRefusal.renumbered.sentence(place: connection.place))) { _ = try await run.value }
+        let side = server.requests.filter { $0.connectionID > connection.connectionID }.map(\.sql)
+        #expect(side == ["START TRANSACTION", MySQLConnectionFactory.identityQuery(aurora: false)], "\(side)")
+        #expect(Self.kills(server).isEmpty)
+        await session.disconnect()
+    }
+
+    @Test("Where the server refuses the transaction that keeps the check of which server was reached and KILL QUERY on one server, no KILL QUERY goes out, and the statement’s connection is closed instead, saying so: catches a KILL QUERY that a proxy could send apart from the check")
+    func stopWithoutTheTransaction() async throws {
+        let server = try await Self.server { $0.transactionRefusal = ScriptedMySQLError(code: 1105, message: "Transactions aren’t taken here") }
+        defer { server.stop() }
+        let session = try await server.session()
+        let connection = try await session.openConnection(database: nil) as! MySQLClientConnection
+        let run = Task { try await connection.execute("slow update") }
+        await Self.running(1, on: server)
+        await connection.cancel()
+        await #expect(throws: DatabaseError.connection(message: MySQLStopRefusal.transactionRefused.sentence(place: connection.place))) {
+            _ = try await run.value
+        }
+        let side = server.requests.filter { $0.connectionID > connection.connectionID }.map(\.sql)
+        #expect(side == ["START TRANSACTION"], "\(side)")
+        #expect(Self.kills(server).isEmpty)
+        await session.disconnect()
+    }
+
+    @Test("A connection says which server it reached, and the number that server knows it by, right after its sign-in, so a profile’s init statement that runs past the connect timeout straight to the server is stopped with KILL QUERY, as any statement is: catches a connect that closes the connection on an init statement it could stop, or a KILL QUERY sent before the connection said which server it reached")
+    func initStatementsStopWithKill() async throws {
+        let server = try await Self.server()
+        defer { server.stop() }
+        await #expect {
+            _ = try await server.session {
+                $0.initStatements = "slow init"
+                $0.connectTimeoutSeconds = 3
+            }
+        } throws: { error in
+            (error as? MySQLServerError)?.message == "The statement ran longer than 3 seconds, so PuggleDB stopped it."
+        }
+        let first = try #require(server.requests.first { $0.sql == "slow init" }?.connectionID)
+        #expect(Array(Self.sent(by: first, on: server).prefix(2)) == [MySQLConnectionFactory.auroraCheck, MySQLConnectionFactory.identityQuery(aurora: false)],
+                "\(Self.sent(by: first, on: server))")
+        let kill = "KILL QUERY \(first)"
+        #expect(Self.kills(server) == [first])
+        let side = try #require(server.requests.first { $0.sql == kill }?.connectionID)
+        #expect(Self.sent(by: side, on: server) == ["START TRANSACTION", MySQLConnectionFactory.identityQuery(aurora: false), kill, "COMMIT"],
+                "\(Self.sent(by: side, on: server))")
+    }
+
+    @Test("A timeout or cancel while a connection says which server it reached, before anything of the session’s has run, ends the connect as one during the sign-in does, with the connect timeout’s sentence, and sends no KILL QUERY: catches a connect that times out saying a statement ran too long, or tries to stop its own question")
+    func identityTimeoutIsAConnectTimeout() async throws {
+        let server = try await Self.server { $0.identityAnswer = { .delay(.seconds(30), then: $0) } }
+        defer { server.stop() }
+        let place = HostAddress(host: "127.0.0.1", port: Int(server.port)).displayString
+        await #expect(throws: DatabaseError.connection(message: "\(place) didn’t answer the sign-in within 2 seconds.")) {
+            _ = try await server.session {
+                $0.initStatements = "slow init"
+                $0.connectTimeoutSeconds = 2
+            }
+        }
+        let connecting = Task { try await server.session() }
+        _ = await MySQLClientTestSupport.eventually { server.queries.filter { $0 == MySQLConnectionFactory.identityQuery(aurora: false) }.count == 2 }
+        connecting.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await connecting.value }
+        #expect(Self.kills(server).isEmpty && server.acceptedConnections == 2, "no side connection, and no KILL QUERY")
+        #expect(!server.queries.contains { $0.hasPrefix("SET ") || $0 == "slow init" }, "nothing of the session’s ran")
+    }
+
+    @Test("A time limit that passes on a connection whose server won’t say which server it is, and the number it knows the connection by, as on the profile’s init statements, sends no KILL QUERY, and the connection is closed instead, saying so: catches a KILL QUERY whose number may be another client’s connection")
+    func unknownConnectionsCloseInstead() async throws {
+        let server = try await Self.server { $0.identityAnswer = { _ in .error(1105, "This statement isn’t passed on") } }
+        defer { server.stop() }
+        let place = HostAddress(host: "127.0.0.1", port: Int(server.port)).displayString
+        await #expect(throws: DatabaseError.connection(message: "The statement ran longer than 3 seconds. " + MySQLStopRefusal.unknown.sentence(place: place))) {
+            _ = try await server.session {
+                $0.initStatements = "slow init"
+                $0.connectTimeoutSeconds = 3
+            }
+        }
+        #expect(Self.kills(server).isEmpty && server.acceptedConnections == 1, "no side connection, and no KILL QUERY")
+    }
+
+    @Test("A connection whose server won’t say whether it’s Aurora right after the sign-in, for any reason but an expired password, is one PuggleDB can’t be sure of, even on Aurora, whose instances share one UUID: a stop there, as on the profile’s init statements, sends no KILL QUERY and closes the connection instead, saying so; the session’s later connections say which server they reached in the form the server’s facts give, and are stopped with KILL QUERY: catches a KILL QUERY trusted to the cluster’s UUID alone")
+    func auroraCheckRefused() async throws {
+        let server = try await Self.server { settings in
+            settings.auroraVersion = "3.10.2"
+            settings.auroraCheckAnswer = { _ in .error(1105, "This statement isn’t passed on") }
+        }
+        defer { server.stop() }
+        let place = HostAddress(host: "127.0.0.1", port: Int(server.port)).displayString
+        await #expect(throws: DatabaseError.connection(message: "The statement ran longer than 3 seconds. " + MySQLStopRefusal.unknown.sentence(place: place))) {
+            _ = try await server.session {
+                $0.initStatements = "slow init"
+                $0.connectTimeoutSeconds = 3
+            }
+        }
+        #expect(Self.kills(server).isEmpty && server.acceptedConnections == 1, "no side connection, and no KILL QUERY")
+        #expect(server.queries.prefix(1) == [MySQLConnectionFactory.auroraCheck], "\(server.queries)")
+        #expect(!server.queries.contains { $0.hasPrefix("SELECT @@server_uuid") }, "the UUID alone isn’t asked for")
+
+        let session = try await server.session()
+        let connection = try await session.openConnection(database: nil) as! MySQLClientConnection
+        #expect(connection.server.value == "\(server.settings.serverUUID) \(server.settings.auroraServerID)" && connection.keepsConnectionID,
+                "\(connection.server.value ?? "no server")")
+        let run = Task { try await connection.execute("slow") }
+        await Self.running(2, on: server) // the first was the init statement
+        await connection.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await run.value }
+        #expect(Self.kills(server) == [connection.connectionID])
+        await session.disconnect()
     }
 }

@@ -383,11 +383,16 @@ extension SelfTest {
     /// group where nobody may SET GLOBAL, offer no Turn On…, and rotate the logs with RDS's procedures.
     private static func checkMySQLOnAmazonRDS(app: AppModel, _ controller: MySQLWindowController) async {
         let workspace = controller.workspace
-        let named = MadeUpMySQLServer("Self-Test RDS", host: "shop.c0ffee123abc.us-east-1.rds.amazonaws.com"), hidden = MadeUpMySQLServer("Self-Test RDS Tunnel")
+        // Behind a tunnel, the server said it's RDS's as PuggleDB signed in (where it keeps its data); an account that can't
+        // read accounts is refused mysql.user, which the tools don't ask.
+        let named = MadeUpMySQLServer("Self-Test RDS", host: "shop.c0ffee123abc.us-east-1.rds.amazonaws.com")
+        let hidden = MadeUpMySQLServer("Self-Test RDS Tunnel", info: MySQLServerInfo(versionString: "8.4.7", currentUser: "admin@%", isAmazonRDS: true))
         for server in [named, hidden] {
             let isHidden = server === hidden
             server.respond { sql in
-                if sql.contains("User = 'rdsadmin'") { return isHidden ? MadeUpMySQLServer.rows(["found"], [["1"]]) : [] }
+                if sql.contains("mysql.user") {
+                    return MadeUpMySQLServer.refused("SELECT command denied to user 'admin'@'%' for table 'user'", number: 1142)
+                }
                 if sql.hasPrefix("SET GLOBAL") {
                     return MadeUpMySQLServer.refused("Access denied; you need (at least one of) the SUPER or SYSTEM_VARIABLES_ADMIN privilege(s) for this operation",
                                                      number: 1227)
@@ -403,9 +408,10 @@ extension SelfTest {
             logs.rotate()
             let rotate = MySQLServerChangeReview.shown?.change.statements ?? []
             MySQLServerChangeReview.shown?.close()
-            check("mysql admin: on Amazon RDS (\(isHidden ? "its rdsadmin" : "its host’s name")), a log that’s off names the parameter group and no Turn On…, and Rotate… calls RDS’s procedure",
+            check("mysql admin: on Amazon RDS (\(isHidden ? "what it said as PuggleDB signed in" : "its host’s name")), a log that’s off names the parameter group and no Turn On…, and Rotate… calls RDS’s procedure, without asking for RDS’s accounts",
                   logs.unavailableReason?.contains("DB parameter group in Amazon RDS") == true && logs.turnOnChange == nil && logs.turnOffChange == nil
-                      && rotate == ["CALL mysql.rds_rotate_slow_log"], (logs.unavailableReason ?? "readable") + " · " + rotate.joined(separator: "; "))
+                      && rotate == ["CALL mysql.rds_rotate_slow_log"] && !server.sent.contains { $0.contains("mysql.user") },
+                  (logs.unavailableReason ?? "readable") + " · " + rotate.joined(separator: "; ") + " · " + server.sent.filter { $0.contains("mysql.user") }.joined(separator: "; "))
             await variables.load()
             variables.selection = "max_connections"
             variables.editSelected()
@@ -513,6 +519,10 @@ final class MadeUpMySQLServer {
     /// Whether its connections say a transaction is open, from now on.
     func setInTransaction(_ isInTransaction: Bool) { state.isInTransaction = isInTransaction }
 
+    /// Whether the connections it opens from now on say the server knows them by the numbers they were given
+    /// (`MySQLConnection.keepsConnectionID`): false as behind something that numbers connections its own way.
+    func setKeepsConnectionIDs(_ keeps: Bool) { state.keepsConnectionIDs = keeps }
+
     /// Connects in a window; nil when it doesn't.
     func connect(app: AppModel, in workspace: RelationalWorkspaceModel) async -> RelationalOpenConnection? {
         try? await app.library.save(saved, secrets: ConnectionSecrets(password: "pug"))
@@ -570,6 +580,7 @@ nonisolated final class MadeUpMySQLState: @unchecked Sendable {
     private var currentResponder: Responder?
     private var currentNewPassword: String?
     private var currentInTransaction = false
+    private var currentKeepsConnectionIDs = true
     private var log: [String] = []
     private var connections: UInt32 = 100
 
@@ -591,6 +602,11 @@ nonisolated final class MadeUpMySQLState: @unchecked Sendable {
     var isInTransaction: Bool {
         get { lock.withLock { currentInTransaction } }
         set { lock.withLock { currentInTransaction = newValue } }
+    }
+
+    var keepsConnectionIDs: Bool {
+        get { lock.withLock { currentKeepsConnectionIDs } }
+        set { lock.withLock { currentKeepsConnectionIDs = newValue } }
     }
 
     var responder: Responder? {
@@ -677,11 +693,13 @@ nonisolated final class MadeUpMySQLConnection: MySQLConnection, @unchecked Senda
     // Unchecked: nothing in it changes but `state`, which locks.
     let database: String
     let connectionID: UInt32
+    let keepsConnectionID: Bool
     private let state: MadeUpMySQLState
 
     init(database: String, connectionID: UInt32, state: MadeUpMySQLState) {
         self.database = database
         self.connectionID = connectionID
+        keepsConnectionID = state.keepsConnectionIDs
         self.state = state
     }
 

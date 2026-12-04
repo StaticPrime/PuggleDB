@@ -65,7 +65,7 @@ enum PostgresExportSheet {
         case .relation(let ref, _): ref.name
         case .query: "query"
         case .rows(_, _, let name): name.isEmpty ? "rows" : name
-        case .relations(let refs): refs.count == 1 ? refs[0].name : (Set(refs.map(\.schema)).count == 1 ? refs.first?.schema ?? "tables" : "tables")
+        case .relations(let refs): refs.count == 1 ? refs[0].name : (refs.map(\.schema).uniqueByScalars().count == 1 ? refs.first?.schema ?? "tables" : "tables")
         }
     }
 }
@@ -285,8 +285,10 @@ final class PostgresExportState {
                 guard !Task.isCancelled else { return }
                 previewColumns = columns
                 previewRows = rows
-                let kept = Dictionary(self.columns.map { ($0.name, $0.isIncluded) }, uniquingKeysWith: { first, _ in first })
-                self.columns = columns.enumerated().map { ColumnChoice(position: $0.offset, name: $0.element.name, isIncluded: kept[$0.element.name] ?? true) }
+                let kept = Dictionary(self.columns.map { (ScalarName($0.name), $0.isIncluded) }, uniquingKeysWith: { first, _ in first })
+                self.columns = columns.enumerated().map {
+                    ColumnChoice(position: $0.offset, name: $0.element.name, isIncluded: kept[ScalarName($0.element.name)] ?? true)
+                }
                 if case .relation(_, let query?) = source, !query.columns.isEmpty {
                     // A table tab's own columns are what it shows: all of them, in its order.
                     self.columns = columns.enumerated().map { ColumnChoice(position: $0.offset, name: $0.element.name) }

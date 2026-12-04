@@ -229,6 +229,10 @@ public final class SQLServerQueryProfiler: Sendable {
     /// login that may not make event sessions gets a sentence saying what it needs.
     public static func start(_ kind: Kind, filter: Filter = Filter(), session: any SQLServerSession) async throws -> SQLServerQueryProfiler {
         let scope = SQLServerXEScope.default(for: session.server)
+        // The filter’s text goes in the session’s WHERE, which takes only quoted text: checked before anything opens.
+        if let problem = definition(kind, filter: filter, name: namePrefix, scope: scope, excludingSession: nil).quotedOnlyProblems.first {
+            throw SQLServerToolsError(.invalid, problem)
+        }
         let connection = try await session.openConnection(database: AdminDataSQL.serverDatabase(session))
         do {
             let identity = try await connection.query("""

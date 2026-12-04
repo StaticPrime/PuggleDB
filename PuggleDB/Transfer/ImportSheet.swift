@@ -64,7 +64,7 @@ final class ImportSheetState {
         var isIncluded = true
         var database: String
         var collection: String
-        var id: String { source.id }
+        var id: ScalarName { source.id }
     }
 
     /// What the sheet shows for one file of several, kept while another is shown.
@@ -103,7 +103,14 @@ final class ImportSheetState {
     var dumpChoices: [DumpChoice] = []
     var restoresIndexes = true
     var restoresOptions = true
-    var database: String
+    /// The database the documents go into.
+    var database: String {
+        get { chosenDatabase.text }
+        set { chosenDatabase = ScalarName(newValue) }
+    }
+    /// `database` by its name's scalars: of two names that differ only in how an accent is written (MongoDB keeps both),
+    /// choosing the other from the field's menu is a change, so the collections offered are its own.
+    var chosenDatabase: ScalarName
     var collection: String
     var mode: InsertionMode = .insert
     var stopsAtFirstError = false
@@ -121,7 +128,8 @@ final class ImportSheetState {
         self.session = session
         self.app = app
         self.closer = closer
-        self.database = database ?? connection.profile.defaultDatabase ?? connection.databases?.first(where: { !["admin", "config", "local"].contains($0.name) })?.name ?? "test"
+        chosenDatabase = ScalarName(database ?? connection.profile.defaultDatabase
+            ?? connection.databases?.first(where: { !["admin", "config", "local"].contains($0.name) })?.name ?? "test")
         self.collection = collection ?? ""
         givenCollection = collection
     }
@@ -508,7 +516,7 @@ final class ImportSheetState {
             }
             let job = DumpImportJob(items: items, mode: mode, restoresIndexes: restoresIndexes, restoresOptions: restoresOptions,
                                     stopsAtFirstError: stopsAtFirstError)
-            let databases = Set(items.map(\.target.database))
+            let databases = items.map(\.target.database).uniqueByScalars()
             app.operations.start("Restore \(dump.url.lastPathComponent)", detail: "\(items.count) \(items.count == 1 ? "collection" : "collections") into \(connection.name)",
                                  symbol: "square.and.arrow.down.on.square", connections: [connection.id]) { stop, progress in
                 try await job.run(session: session, stop: stop, progress: progress)
@@ -535,7 +543,7 @@ final class ImportSheetState {
 
     /// Lists the databases again (an import may make one) and the collections of those written to, in the
     /// connection's window.
-    static func refresh(databases: Set<String>, in connection: OpenConnection) {
+    static func refresh(databases: [String], in connection: OpenConnection) {
         Task {
             for database in databases where connection.database(database) == nil { connection.addDatabaseNode(database) }
             await connection.loadDatabases()
@@ -712,7 +720,7 @@ private struct ImportSheetView: View {
     }
 
     private var collectionNote: String {
-        let exists = state.collectionNames.contains(state.collection)
+        let exists = state.collectionNames.containsByScalars(state.collection)
         guard state.isMany else { return exists ? "The collection exists: the documents are added to it." : "A new collection is made." }
         return "\(state.inputName) goes into " + (exists ? "a collection that exists: its documents are added to it." : "a new collection.")
     }
@@ -825,7 +833,7 @@ private struct ImportSheetView: View {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(included) { choice in
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(choice.source.id) → \(choice.database).\(choice.collection)").font(.code(11.5))
+                        Text("\(choice.source.id.text) → \(choice.database).\(choice.collection)").font(.code(11.5))
                         if let metadata = choice.source.metadata {
                             Text("\(metadata.indexes.count) \(metadata.indexes.count == 1 ? "index" : "indexes")"
                                  + (metadata.options.isEmpty ? "" : ", options: " + metadata.options.keys.joined(separator: ", ")))
@@ -887,7 +895,8 @@ struct ComboField: View {
             TextField(placeholder, text: $text).textFieldStyle(.roundedBorder)
             if !choices.isEmpty {
                 Menu {
-                    ForEach(choices, id: \.self) { choice in Button(choice) { text = choice } }
+                    // By the names' scalars: of two that differ only in how an accent is written, each is a choice.
+                    ForEach(choices, id: \.scalarName) { choice in Button(choice) { text = choice } }
                 } label: {
                     Image(systemName: "chevron.down")
                 }

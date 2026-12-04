@@ -95,6 +95,32 @@ struct SQLServerReportsTests {
         #expect(missing.sections[0].table.rows.first?.last == "CREATE NONCLUSTERED INDEX [IX_orders_customer_id] ON [dbo].[orders] ([customer_id]) INCLUDE ([total])")
     }
 
+    @Test("Consistency history finds the database’s last good check as the server compares its name: “SHOP” finds “shop” under the usual collations, and under a binary one only the database written as asked: catches an empty history for a name in capitals, or two databases whose names differ only in how an accent is written listed together")
+    func consistencyHistoryNames() async throws {
+        /// A server whose last good checks are `checks` (name, time).
+        func session(_ server: SQLServerServerInfo, _ checks: [RelationalRow]) -> ServerAdminSession {
+            ServerAdminSession(server: server) { sql, _ in
+                if sql.contains("LastGoodCheckDbTime") { return ServerAdminTest.rows(["name", "last_good"], checks) }
+                if sql.contains("xp_readerrorlog") {
+                    return ServerAdminTest.rows(["utc_offset_seconds"], [["0"]]) + ServerAdminTest.rows(["LogDate", "ProcessInfo", "Text"], [])
+                }
+                return (0..<4).flatMap { _ in ServerAdminTest.rows(["Value"], []) }
+            }
+        }
+        let usual = try await SQLServerReports.run(.databaseConsistencyHistory, database: "SHOP",
+                                                   session: session(ServerAdminTest.sql2022, [["shop", "2026-11-28T02:00:00.000"], ["master", nil]]))
+        #expect(usual.sections[0].table.rows == [["shop", "2026-11-28T02:00:00.000"]])
+
+        var binaryServer = ServerAdminTest.sql2022
+        binaryServer.collation = "Latin1_General_100_BIN2"
+        let twins = ["caf\u{E9}", "cafe\u{301}"]
+        let binary = try await SQLServerReports.run(.databaseConsistencyHistory, database: twins[1],
+                                                    session: session(binaryServer, [[twins[0], "2026-11-27T02:00:00.000"], [twins[1], "2026-11-28T02:00:00.000"]]))
+        let rows = binary.sections[0].table.rows
+        #expect(rows.count == 1 && ScalarName.same(rows.first?.first.flatMap { $0 } ?? "", twins[1]) && rows.first?.last == "2026-11-28T02:00:00.000",
+                "\(rows)")
+    }
+
     @Test("Schema changes say when the default trace is off, and backups read msdb’s history for the database: catches an empty report with no reason")
     func schemaChangesAndBackups() async throws {
         let session = Self.session()

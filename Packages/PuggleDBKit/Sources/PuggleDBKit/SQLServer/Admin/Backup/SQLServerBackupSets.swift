@@ -143,9 +143,10 @@ public struct SQLServerBackupDevice: Hashable, Sendable, Codable {
     /// Whether PuggleDB can restore from it (a file or a URL).
     public var isRestorable: Bool { kind == .disk || kind == .url }
 
-    /// `DISK = N'…'` or `URL = N'…'`.
-    var sql: String {
-        (kind == .url ? "URL" : "DISK") + " = " + AdminDataSQL.literal(path)
+    /// `DISK = N'…'` or `URL = N'…'`; the path goes through a variable when one literal can’t hold it, as a device takes
+    /// no expression.
+    func sql(_ variables: inout TSQLVariables) -> String {
+        (kind == .url ? "URL" : "DISK") + " = " + variables.text(path)
     }
 }
 
@@ -284,9 +285,9 @@ public struct SQLServerBackupSet: Hashable, Sendable, Identifiable {
         !devices.isEmpty && devices.count >= familyCount && devices.allSatisfy(\.isRestorable)
     }
 
-    /// `FROM DISK = N'…', DISK = N'…'`.
-    var fromSQL: String {
-        "FROM " + devices.sorted { $0.familySequence < $1.familySequence }.map(\.sql).joined(separator: ", ")
+    /// `FROM DISK = N'…', DISK = N'…'`, with the variables the paths need.
+    func fromSQL(_ variables: inout TSQLVariables) -> String {
+        "FROM " + devices.sorted { $0.familySequence < $1.familySequence }.map { $0.sql(&variables) }.joined(separator: ", ")
     }
 }
 
@@ -546,7 +547,9 @@ public enum SQLServerBackupHistory {
             let name = SQLServerServerPath.lastComponent(device.path)
             let label: AdminDataRow?
             do {
-                label = AdminDataRows(try await session.query("RESTORE LABELONLY FROM \(device.sql)", in: database)).all.first
+                var variables = TSQLVariables()
+                let sql = "RESTORE LABELONLY FROM " + device.sql(&variables)
+                label = AdminDataRows(try await session.query(variables.statement(sql), in: database)).all.first
             } catch let error as any RelationalServerError where !error.isTimeout {
                 reading.problems.append("“\(name)” can’t be read as a backup: \(error.serverMessage.message)")
                 continue
@@ -574,9 +577,10 @@ public enum SQLServerBackupHistory {
                                         + "add the other \(missing == 1 ? "one" : String(missing)) to restore from it.")
                 continue
             }
-            let from = "FROM " + files.map(\.sql).joined(separator: ", ")
+            var variables = TSQLVariables()
+            let from = "FROM " + files.map { $0.sql(&variables) }.joined(separator: ", ")
             do {
-                let result = try await session.query("RESTORE HEADERONLY \(from)", in: database)
+                let result = try await session.query(variables.statement("RESTORE HEADERONLY \(from)"), in: database)
                 reading.sets += headerSets(AdminDataRows(result), devices: files, familyCount: media.count, clock: clock)
             } catch let error as any RelationalServerError where !error.isTimeout {
                 let names = AdminDataText.list(files.map { "“" + SQLServerServerPath.lastComponent($0.path) + "”" })
@@ -592,8 +596,11 @@ public enum SQLServerBackupHistory {
         if let reason = SQLServerBackup.unavailableReason(server: session.server) { throw SQLServerToolsError(.unavailable, reason) }
         guard set.isRestorable else { throw SQLServerToolsError(.invalid, "The backup’s files aren’t all known, so what it holds can’t be read.") }
         let withFile = session.server.isManagedInstance ? "" : " WITH FILE = \(set.position)"
+        var variables = TSQLVariables()
+        let from = set.fromSQL(&variables)
+        let sql = variables.statement("RESTORE FILELISTONLY \(from)\(withFile)")
         let result = try await AdminDataFailure.explaining("read the files in the backup") {
-            try await session.query("RESTORE FILELISTONLY \(set.fromSQL)\(withFile)", in: AdminDataSQL.serverDatabase(session))
+            try await session.query(sql, in: AdminDataSQL.serverDatabase(session))
         }
         return fileList(AdminDataRows(result))
     }

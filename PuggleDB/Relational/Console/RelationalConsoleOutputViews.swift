@@ -73,7 +73,7 @@ private struct RelationalConsoleMessagesText: NSViewRepresentable {
 
     private static let font = Theme.codeFont(12)
     private static let boldFont = Theme.codeFont(12, .semibold)
-    private static let successNS = Theme.dynamicNS(light: 0x188038, dark: 0x81C995)
+    private static let successNS = Theme.successNS
 
     /// One message, ending with a line break.
     static func render(_ message: RelationalConsoleMessage) -> NSAttributedString {

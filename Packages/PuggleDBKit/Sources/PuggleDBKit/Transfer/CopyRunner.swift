@@ -51,7 +51,7 @@ struct CopyRunner {
     /// Nothing is dropped until the source is open, and never a collection the source reads: the same collection,
     /// one a view reads from, or the same collection reached through another name for the server (the server's own
     /// UUID for it says so).
-    private mutating func perform(_ copy: CollectionCopy, renamed: [String: String], partOfSeveral: Bool) async throws -> Bool {
+    private mutating func perform(_ copy: CollectionCopy, renamed: [ScalarName: String], partOfSeveral: Bool) async throws -> Bool {
         let namespace = copy.source.namespace
         if case .aggregation(_, let pipeline, _) = copy.source, CommandBuilder.pipelineWrites(pipeline) {
             throw TransferError(TransferCommands.writingPipelineMessage)
@@ -272,9 +272,9 @@ struct CopyRunner {
             reporter.progress.item = item.source.description
             reporter.report()
             // A view on a collection pasted under another name follows it.
-            var renamed: [String: String] = [:]
-            for other in items where other.source.database == item.source.database {
-                renamed[other.source.collection] = other.target.collection
+            var renamed: [ScalarName: String] = [:]
+            for other in items where ScalarName.same(other.source.database, item.source.database) {
+                renamed[ScalarName(other.source.collection)] = other.target.collection
             }
             let single = CollectionCopy(
                 source: .collection(item.source), target: item.target, existing: copy.existing, copiesIndexes: copy.copiesIndexes,

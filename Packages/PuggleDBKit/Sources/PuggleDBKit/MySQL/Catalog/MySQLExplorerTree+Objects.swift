@@ -150,7 +150,7 @@ extension MySQLExplorerTree {
     func subpartitions(under node: RelationalExplorerNode, _ context: MySQLExplorerContext) async throws -> [RelationalExplorerNode] {
         guard let object = node.object, let name = node.values["name"] else { return [] }
         let partitioning = try await listing("the subpartitions") { try await context.reader.partitioning(of: object, session: context.session) }
-        guard let partition = partitioning?.partitions.first(where: { $0.name == name }) else { return [] }
+        guard let partition = partitioning?.partitions.first(where: { MySQLQuoting.isSameText($0.name, name) }) else { return [] }
         return partition.subpartitions.map { partitionNode($0, kind: .subpartition, method: partitioning?.subpartitionMethod ?? "", under: node, object: object) }
     }
 

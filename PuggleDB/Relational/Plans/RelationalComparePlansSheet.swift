@@ -24,7 +24,13 @@ final class RelationalComparePlansModel {
         var documentIndex: Int?
         var fileURL: URL?
         /// The database whose kept plans are listed, the query chosen there, and its plan.
-        var database: String
+        var database: String {
+            get { chosenDatabase.text }
+            set { chosenDatabase = ScalarName(newValue) }
+        }
+        /// `database` by its name's scalars, for its picker: of two names that differ only in how an accent is written,
+        /// each is a choice, and choosing the other is a change.
+        var chosenDatabase: ScalarName
         var search = ""
         var queries: [RelationalStoredQuery] = []
         var queryID: Int?
@@ -36,7 +42,7 @@ final class RelationalComparePlansModel {
         init(source: Source, documentIndex: Int?, database: String) {
             self.source = source
             self.documentIndex = documentIndex
-            self.database = database
+            chosenDatabase = ScalarName(database)
         }
     }
 
@@ -285,8 +291,8 @@ struct RelationalComparePlanChoiceView: View {
 
     @ViewBuilder private var stored: some View {
         HStack(spacing: 6) {
-            Picker("Database", selection: $choice.database) {
-                ForEach(model.databases, id: \.self) { Text($0).tag($0) }
+            Picker("Database", selection: $choice.chosenDatabase) {
+                ForEach(model.databases, id: \.scalarName) { Text($0).tag($0.scalarName) }
             }
             .frame(maxWidth: 170)
             RelationalSearchField(text: $choice.search, placeholder: "Query text", width: 130)

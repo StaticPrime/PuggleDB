@@ -25,12 +25,12 @@ struct LiveMySQLTransferSafetyTests {
                      "INSERT INTO \(MySQLTransferSQL.quote(name)) VALUES (\(index), 1)"]
                 }, in: from, session: session)
                 try await MySQLLive.withScratchDatabase("transfer_names_copy", on: server) { target, copies in
-                    let plain = names.filter { !MySQLQuoting.contains("\u{301}", in: $0) }
-                    let refs = plain.map { RelationalObjectRef(database: from, schema: "", name: $0) }
+                    // Names a joined mark makes too: a backtick or a semicolon with an accent on it.
+                    let refs = names.map { RelationalObjectRef(database: from, schema: "", name: $0) }
                     let report = try await RelationalTableCopy(sources: refs, targetDatabase: copies, targetSchema: "").run(from: session, to: target)
-                    #expect(report.documents == plain.count && report.issues.isEmpty, "\(report.issues)")
+                    #expect(report.documents == names.count && report.issues.isEmpty, "\(report.issues)")
                     let definitions = try await LiveMySQLTransfer.tableDefinitions(of: from, session: session)
-                    #expect(try await LiveMySQLTransfer.tableDefinitions(of: copies, session: target) == definitions.filter { plain.contains($0.key) })
+                    #expect(try await LiveMySQLTransfer.tableDefinitions(of: copies, session: target) == definitions)
                 }
                 try await RelationalTransferTest.withFolder { folder in
                     let file = folder.appendingPathComponent("dump.sql")

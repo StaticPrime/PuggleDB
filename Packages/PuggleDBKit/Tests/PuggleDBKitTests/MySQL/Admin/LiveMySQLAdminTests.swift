@@ -258,6 +258,70 @@ struct LiveMySQLServerAdminTests {
         }
     }
 
+    @Test("A user renamed and a user and a role dropped, their names outside ASCII, leave nothing in mysql.procs_priv, and the renamed user keeps its privilege on a procedure after FLUSH PRIVILEGES: catches rows RENAME USER, DROP USER and DROP ROLE leave under the spelling MySQL writes there, and the privilege lost once privileges are flushed", arguments: servers)
+    func routinePrivilegesOutsideASCII(server: MySQLLive.Server) async throws {
+        guard MySQLLive.isAvailable(server) else { return }
+        try await MySQLLive.withScratchDatabase("admin_routines", on: server) { session, database in
+            let suffix = Self.suffix(), info = session.server
+            let user = MySQLAccountName(user: "puggledb_t_adm_ü\(suffix)"), renamed = MySQLAccountName(user: "puggledb_t_adm_ue\(suffix)")
+            let dropped = MySQLAccountName(user: "puggledb_t_adm_é\(suffix)"), role = MySQLAccountName(user: "puggledb_t_admr_ö\(suffix)")
+            let procedure = MySQLPrivilegeLevel.procedure(database: database, name: "p")
+            func rows() async throws -> [String] {
+                try await session.query("SELECT User FROM mysql.procs_priv WHERE Db = '\(database)' ORDER BY User", in: "").rows.compactMap { $0.first ?? nil }
+            }
+            func cleanUp() async {
+                // Both spellings, in case a step failed between the two.
+                for name in [user, renamed, dropped, role] {
+                    for spelling in [name, MySQLAccountStatements.routineTableSpelling(of: name)].compactMap({ $0 }) {
+                        _ = try? await session.execute("DROP USER IF EXISTS \(spelling.sqlName)", in: "")
+                    }
+                }
+            }
+            do {
+                _ = try await session.execute("CREATE PROCEDURE p() SELECT 1", in: database)
+                for name in [user, dropped] {
+                    try await MySQLAccounts.create(MySQLAccountDraft(name: name, password: "Pug!\(suffix)"), server: info).apply(session: session)
+                }
+                try await MySQLAccounts.create(MySQLAccountDraft(kind: .role, name: role, authentication: .none), server: info).apply(session: session)
+                for name in [user, dropped, role] {
+                    let grant = MySQLGrant(grantee: name, level: procedure, privileges: ["EXECUTE"])
+                    try await MySQLAccounts.grantChanges(for: name, from: [], to: [grant], server: info).apply(session: session)
+                }
+                #expect(try await rows().count == 3)
+
+                // Renamed with its grants as read, and the others dropped, as the Accounts tool does.
+                let accounts = try await MySQLAccounts.accounts(session: session)
+                let made = try #require(accounts.first { $0.name == user })
+                var draft = MySQLAccountDraft(made)
+                draft.name = renamed
+                #expect(MySQLAccounts.leavesRoutinePrivilegesBehind(user) && !MySQLAccounts.leavesRoutinePrivilegesBehind(renamed))
+                let grants = try await MySQLAccounts.grants(for: user, session: session)
+                #expect(grants.contains { $0.level == procedure })
+                let rename = MySQLAccounts.alter(made, to: draft, server: info, routineGrants: grants, accounts: accounts.map(\.name))
+                #expect(rename.statements.count == 3, "\(rename.statements)")
+                try await rename.apply(session: session)
+                for name in [dropped, role] {
+                    let account = try #require(accounts.first { $0.name == name })
+                    let drop = MySQLAccounts.drop(account, server: info, accounts: accounts.map(\.name))
+                    #expect(drop.statements.count == 2, "\(drop.statements)")
+                    try await drop.apply(session: session)
+                }
+                #expect(try await rows() == [renamed.user])
+
+                // Read again from the tables, the renamed user still may run the procedure.
+                _ = try await session.execute("FLUSH PRIVILEGES", in: "")
+                #expect(try await MySQLAccounts.grants(for: renamed, session: session).contains { $0.level == procedure && $0.privileges == ["EXECUTE"] })
+                let shown = try await MySQLAccounts.showGrants(for: renamed, session: session)
+                #expect(shown.contains { $0.contains("EXECUTE ON PROCEDURE") }, "\(shown)")
+                #expect(try await rows() == [renamed.user])
+            } catch {
+                await cleanUp()
+                throw error
+            }
+            await cleanUp()
+        }
+    }
+
     // MARK: Status and processes
 
     @Test("Two status readings make rates, and the process list shows the suite’s own connection with its thread, marked as the session’s, and another session’s not: catches rates that are always nil, a list without details, or a mark that moves with the pooled connection that read the list", arguments: servers)

@@ -75,6 +75,29 @@ struct SQLServerCompletionTests {
         #expect(texts("SELECT l.| FROM [Sales Data].[Order Lines] l") == ["[line no]"])
     }
 
+    @Test("Of two tables or schemas whose names differ only in how an accent is written, or in case, each is offered after FROM and the one written as typed gives its columns and objects, as a binary collation keeps them apart; a name typed neither way still finds the first, as the usual collations do: catches one twin’s columns offered for the other, or the second twin dropped as a repeat of the first")
+    func twinNames() {
+        let (composed, decomposed) = ("caf\u{E9}", "cafe\u{301}")
+        let catalog = RelationalCompletionCatalog(
+            database: "shop", databases: ["shop"], schemas: ["dbo", "s\u{E9}", "se\u{301}"], defaultSchemas: ["dbo"],
+            objects: [RelationalObject(ref: Self.ref("dbo", composed), kind: .table), RelationalObject(ref: Self.ref("dbo", decomposed), kind: .table),
+                      RelationalObject(ref: Self.ref("dbo", "Orders"), kind: .table), RelationalObject(ref: Self.ref("dbo", "orders"), kind: .table),
+                      RelationalObject(ref: Self.ref("s\u{E9}", "a"), kind: .table), RelationalObject(ref: Self.ref("se\u{301}", "b"), kind: .table)],
+            columns: [Self.ref("dbo", composed): [Self.column("composed", "int", 1)], Self.ref("dbo", decomposed): [Self.column("decomposed", "int", 1)],
+                      Self.ref("dbo", "Orders"): [Self.column("upper", "int", 1)], Self.ref("dbo", "orders"): [Self.column("lower", "int", 1)]])
+        func texts(_ text: String) -> [String] { complete(text, catalog: catalog).items.map(\.text) }
+        #expect(texts("SELECT t.| FROM dbo.[\(composed)] AS t") == ["composed"])
+        #expect(texts("SELECT t.| FROM dbo.[\(decomposed)] AS t") == ["decomposed"])
+        #expect(texts("SELECT t.| FROM [\(decomposed)] AS t") == ["decomposed"])
+        #expect(texts("SELECT t.| FROM orders AS t") == ["lower"] && texts("SELECT t.| FROM Orders AS t") == ["upper"])
+        #expect(texts("SELECT t.| FROM ORDERS AS t") == ["upper"])
+        #expect(texts("SELECT * FROM [s\u{E9}].|") == ["a"] && texts("SELECT * FROM [se\u{301}].|") == ["b"])
+        let binary = SQLServerDialect(server: SQLServerServerInfo(majorVersion: 16, collation: "Latin1_General_100_BIN2"))
+        let offered = complete("SELECT * FROM |", catalog: catalog, dialect: binary).items.map(\.text)
+        #expect([composed, decomposed, "s\u{E9}", "se\u{301}"].allSatisfy { name in offered.filter { ScalarName.same($0, TSQLText.quoteIdentifier(name)) }.count == 1 },
+                "\(offered)")
+    }
+
     // MARK: Columns
 
     @Test("Columns of the statement’s tables come bare unless two share a name, then after their alias, with their types: catches an ambiguous id offered bare")

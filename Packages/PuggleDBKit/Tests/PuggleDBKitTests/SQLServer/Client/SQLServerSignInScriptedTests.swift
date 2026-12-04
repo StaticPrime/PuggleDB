@@ -46,6 +46,18 @@ struct SQLServerSignInScriptedTests {
         #expect(server.logins.count == before)
     }
 
+    @Test("A DOMAIN\\user name whose user name starts with a combining mark still splits at the backslash: catches the backslash and the mark read as one character, sending the whole name as the user with no domain")
+    func ntlmSplitsBeforeAMark() throws {
+        let connector = SQLServerConnector.scriptedSignIn()
+        let profile = SQLServerProfile(host: "127.0.0.1", authentication: .windows(user: "PUGS\\\u{301}alice", domain: ""))
+        guard case .ntlm(let credentials) = try connector.signInMethod(profile, secrets: ConnectionSecrets(password: "Pug-Win-1")) else {
+            Issue.record("A Windows account didn’t sign in with NTLM.")
+            return
+        }
+        #expect(credentials.domain == "PUGS")
+        #expect(credentials.user.unicodeScalars.elementsEqual("\u{301}alice".unicodeScalars))
+    }
+
     // MARK: Kerberos
 
     @Test("Kerberos sends the first token for MSSQLSvc/<canonical name>:<port>@<the principal’s realm> and answers the server’s token until LOGINACK: catches a host-based name without the port, or a leg left unanswered")

@@ -195,12 +195,12 @@ final class RelationalResultsGridController: NSObject, NSTableViewDataSource, NS
         var highlighted: NSTableColumn?
         for column in tableView.tableColumns {
             guard let index = modelColumn(column), model.columns.indices.contains(index),
-                  let sort = model.sortIndicators.first(where: { $0.column == model.columns[index].name }) else {
+                  let sort = model.sortIndicators.first(where: { ScalarName.same($0.column, model.columns[index].name) }) else {
                 tableView.setIndicatorImage(nil, in: column)
                 continue
             }
             tableView.setIndicatorImage(NSImage(named: sort.ascending ? "NSAscendingSortIndicator" : "NSDescendingSortIndicator"), in: column)
-            if highlighted == nil, sort.column == model.sortIndicators.first?.column { highlighted = column }
+            if highlighted == nil, model.sortIndicators.first.map({ ScalarName.same($0.column, sort.column) }) == true { highlighted = column }
         }
         tableView.highlightedTableColumn = highlighted
     }
@@ -499,14 +499,15 @@ final class RelationalResultsGridController: NSObject, NSTableViewDataSource, NS
         }
     }
 
-    /// What typed text puts in the cell: nil when it changes nothing (the same text, or nothing typed into a NULL or
-    /// DEFAULT cell), `.some(nil)` for NULL (an emptied cell of a type that has no empty value).
-    private func typedValue(_ text: String, row: Int, column: Int) -> String?? {
+    /// What typed text puts in the cell: nil when it changes nothing (the same text, scalar by scalar, or nothing typed
+    /// into a NULL or DEFAULT cell), `.some(nil)` for NULL (an emptied cell of a type that has no empty value). Text that
+    /// differs only in how an accent is written is a change, which the server stores as it’s written.
+    func typedValue(_ text: String, row: Int, column: Int) -> String?? {
         guard model.rows.indices.contains(row), model.columns.indices.contains(column) else { return nil }
         let gridRow = model.rows[row]
         let type = model.columns[column].type
         if gridRow.isNew, gridRow.defaults.contains(column) { return text.isEmpty ? nil : .some(text) }
-        if text == Self.editingText(gridRow.value(column), type: type) { return nil }
+        if ScalarName.same(text, Self.editingText(gridRow.value(column), type: type)) { return nil }
         if text.isEmpty, type.category != .text, type.category != .other { return .some(nil) }
         return .some(text)
     }
@@ -745,7 +746,7 @@ final class RelationalResultsGridController: NSObject, NSTableViewDataSource, NS
         for (title, ascending) in [("Sort Ascending", true), ("Sort Descending", false)] {
             let sortItem = item(title, #selector(sortClicked(_:)))
             sortItem.representedObject = [column, ascending ? 1 : 0]
-            if model.sortIndicators.first?.column == name, model.sortIndicators.first?.ascending == ascending { sortItem.state = .on }
+            if let first = model.sortIndicators.first, ScalarName.same(first.column, name), first.ascending == ascending { sortItem.state = .on }
             menu.addItem(sortItem)
         }
         menu.addItem(.separator())
@@ -1094,10 +1095,13 @@ final class RelationalGridRowView: NSTableRowView {
         }
     }
 
+    /// How much of its color a new or deleted row takes.
+    static let tint = 0.16
+
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
         guard let color else { return }
-        color.withAlphaComponent(0.16).setFill()
+        color.withAlphaComponent(Self.tint).setFill()
         bounds.fill()
         drawStripe(color)
     }
@@ -1137,7 +1141,9 @@ enum RelationalGridStyle {
 
     static let editedCellNS = Theme.dynamicNS(light: 0xF6B93B, dark: 0xC98A1B, lightAlpha: 0.30, darkAlpha: 0.30)
     static let newRowNS = Theme.dynamicNS(light: 0x30A46C, dark: 0x4CC38A)
-    static let newRowTextNS = Theme.dynamicNS(light: 0x1F7A4D, dark: 0x6FD9A1)
+    /// A new row's “New”, where its number would be: in light, dark enough to read at 4.5:1 on the row's green over the
+    /// other rows' color too.
+    static let newRowTextNS = Theme.dynamicNS(light: 0x1D7047, dark: 0x6FD9A1)
     static let deletedRowNS = Theme.dynamicNS(light: 0xE5484D, dark: 0xFF6369)
     static let primaryKeyNS = Theme.dynamicNS(light: 0xB7860B, dark: 0xF2C94C)
     static let foreignKeyNS = Theme.dynamicNS(light: 0x0A8AC9, dark: 0x3DC3F2)

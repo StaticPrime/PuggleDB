@@ -556,7 +556,7 @@ private struct RelationalDetailsContent: View {
                 } label: {
                     Text(RelationalExplorerNames.describe(target))
                         .font(.db(12))
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(Theme.accentText)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }

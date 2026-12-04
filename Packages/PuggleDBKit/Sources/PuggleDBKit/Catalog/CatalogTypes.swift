@@ -1,4 +1,5 @@
-/// A collection's full name.
+/// A collection's full name. Two are the same when their names are, scalar by scalar, as MongoDB compares them: `é`
+/// and `e` with U+0301 are two collections.
 public struct CollectionNamespace: Hashable, Sendable, Codable, CustomStringConvertible {
     public var database: String
     public var collection: String
@@ -6,6 +7,17 @@ public struct CollectionNamespace: Hashable, Sendable, Codable, CustomStringConv
     public init(database: String, collection: String) {
         self.database = database
         self.collection = collection
+    }
+
+    /// Whether the two name one collection, scalar by scalar.
+    public static func == (lhs: CollectionNamespace, rhs: CollectionNamespace) -> Bool {
+        ScalarName.same(lhs.database, rhs.database) && ScalarName.same(lhs.collection, rhs.collection)
+    }
+
+    /// Hashes the names' scalars, as `==` compares them.
+    public func hash(into hasher: inout Hasher) {
+        ScalarName.hash(database, into: &hasher)
+        ScalarName.hash(collection, into: &hasher)
     }
 
     /// "shop.orders", as the window subtitle shows it.

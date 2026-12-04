@@ -41,6 +41,8 @@ final class MySQLAccountsModel: MySQLServerTool {
     let reading = MySQLServerReading()
     var notice: (text: String, isError: Bool)?
     var search = ""
+    /// The columns the list is sorted by, from clicks on their headers; empty for users, then roles, by name.
+    var sortOrder: [KeyPathComparator<MySQLAccount>] = []
     var filter: Filter = .all
     var showsReserved = true
     var pane: Pane = .overview { didSet { if pane != oldValue { loadSelected() } } }
@@ -123,13 +125,15 @@ final class MySQLAccountsModel: MySQLServerTool {
         }
     }
 
-    /// The accounts the filter, the search and Show Reserved let through: users first, then roles, by name.
+    /// The accounts the filter, the search and Show Reserved let through: users first, then roles, by name, unless a
+    /// header's click sorts them otherwise.
     var shown: [MySQLAccount] {
-        accounts.filter { account in
+        let shown = accounts.filter { account in
             (showsReserved || !account.isReserved) && (filter == .all || (filter == .roles) == account.isRole)
                 && MySQLServerText.matches(search, account.name.user, account.name.host, account.plugin.displayName, account.comment)
         }
-        .sorted { ($0.isRole ? 1 : 0, $0.name) < ($1.isRole ? 1 : 0, $1.name) }
+        guard sortOrder.isEmpty else { return shown.sorted(using: sortOrder) }
+        return shown.sorted { ($0.isRole ? 1 : 0, $0.name) < ($1.isRole ? 1 : 0, $1.name) }
     }
 
     /// The title of the checkbox that shows the accounts the server keeps for itself.
@@ -211,9 +215,11 @@ final class MySQLAccountsModel: MySQLServerTool {
         guard let account = selected, selectedRefusal == nil else { return }
         let state = MySQLAccountSheetState(existing: account, kind: account.isRole ? .role : .user, connection: connection, settings: settings,
                                            roles: roles.filter { $0.name != account.name })
+        state.accountNames = accounts.map(\.name)
         state.onDone = { [weak self] name, text in self?.changed(select: name, notice: text) }
         state.onPartlyApplied = { [weak self] name in self?.changed(select: name, notice: nil) }
         state.present(over: hostWindow)
+        Task { await state.readRoutineGrants() }
     }
 
     /// Privileges…: the selected account's privileges at every level.
@@ -260,8 +266,10 @@ final class MySQLAccountsModel: MySQLServerTool {
             title: account.isRole ? "Drop the role \(account.name)?" : "Drop \(account.name)?",
             message: (account.isRole ? "The role and its privileges are dropped." : "The account and its privileges are dropped; connections it has open stay open until they close.")
                 + members,
-            actionTitle: "Drop", isDestructive: true, risk: .delete, connection: connection, area: .accounts, change: MySQLAccounts.drop(account, server: server))
+            actionTitle: "Drop", isDestructive: true, risk: .delete, connection: connection, area: .accounts,
+            change: MySQLAccounts.drop(account, server: server, accounts: accounts.map(\.name)))
         review.onDone = { [weak self] _ in self?.changed(select: nil, notice: "\(account.name) was dropped.") }
+        review.onPartlyApplied = { [weak self] in self?.changed(select: nil, notice: nil) }
         review.present(over: hostWindow)
     }
 
@@ -343,8 +351,8 @@ struct MySQLAccountsView: View {
     }
 
     private var table: some View {
-        Table(model.shown, selection: $model.selection) {
-            TableColumn("Account") { account in
+        Table(model.shown, selection: $model.selection, sortOrder: $model.sortOrder) {
+            TableColumn("Account", value: \.name) { account in
                 HStack(spacing: 5) {
                     Image(systemName: account.isRole ? "person.2" : "person").font(.system(size: 11))
                         .foregroundStyle(account.isReserved ? Theme.textTertiary : Theme.accent)
@@ -353,16 +361,16 @@ struct MySQLAccountsView: View {
                         .foregroundStyle(account.isReserved ? Theme.textSecondary : Theme.textPrimary)
                 }
             }
-            .width(min: 90, ideal: 105)
-            TableColumn("Host") { account in Text(account.name.host).font(.code(11)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
-                .width(min: 40, ideal: 44, max: 110)
-            TableColumn("Signs In With") { account in
+            .width(min: 70, ideal: 80)
+            TableColumn("Host", value: \.name.host) { account in Text(account.name.host).font(.code(11)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                .width(min: 36, ideal: 40, max: 110)
+            TableColumn("Signs In With", value: \.signInText) { account in
                 Text(account.isRole ? "" : account.plugin.displayName).foregroundStyle(Theme.textSecondary).lineLimit(1)
                     .help(account.isRole ? "" : account.plugin.displayName)
             }
-            .width(min: 70, ideal: 95, max: 190)
-            TableColumn("Status") { account in MySQLAccountBadges(account: account) }
-                .width(min: 50, ideal: 78, max: 140)
+            .width(min: 50, ideal: 60, max: 190)
+            TableColumn("Status", value: \.statusText) { account in MySQLAccountBadges(account: account) }
+                .width(min: 44, ideal: 54, max: 140)
         }
         .font(.db(12))
         .contextMenu(forSelectionType: MySQLAccount.ID.self) { ids in
@@ -397,6 +405,15 @@ extension MySQLPartialRevoke {
     }
 }
 
+/// What the Accounts list's columns sort by: how a user signs in, and its marks as `MySQLAccountBadges` shows them.
+extension MySQLAccount {
+    var signInText: String { isRole ? "" : plugin.displayName }
+    var statusText: String {
+        [reservation.map { $0 == .aurora ? "Aurora’s" : "Reserved" }, usesIAM ? "IAM" : nil, isLocked && !isRole ? "Locked" : nil,
+         isPasswordExpired && !isRole ? "Expired" : nil].compactMap { $0 }.joined(separator: " ")
+    }
+}
+
 /// An account's marks: reserved, IAM, locked, expired.
 struct MySQLAccountBadges: View {
     let account: MySQLAccount
@@ -407,7 +424,7 @@ struct MySQLAccountBadges: View {
                 RelationalBadge(text: reservation == .aurora ? "Aurora’s" : "Reserved", color: Theme.textSecondary, symbol: "lock.shield")
                     .help(reservation.explanation(for: account.name))
             }
-            if account.usesIAM { RelationalBadge(text: "IAM", color: Theme.accent).help("Signs in with an IAM token") }
+            if account.usesIAM { RelationalBadge(text: "IAM", color: Theme.accentText).help("Signs in with an IAM token") }
             // A role is always locked (it can't sign in), so only a user's lock is worth a mark.
             if account.isLocked && !account.isRole { RelationalBadge(text: "Locked", color: Theme.warning, symbol: "lock.fill") }
             if account.isPasswordExpired && !account.isRole { RelationalBadge(text: "Expired", color: Theme.danger) }
@@ -488,7 +505,7 @@ private struct MySQLAccountDetailView: View {
                             HStack(spacing: 6) {
                                 Text(grant.level.displayName).font(.db(12, .semibold))
                                 if grant.level.isPattern { RelationalBadge(text: "Pattern", color: Theme.textSecondary).help("_ and % in the name match any characters") }
-                                if grant.withGrantOption { RelationalBadge(text: "Can grant", color: Theme.accent).help("WITH GRANT OPTION") }
+                                if grant.withGrantOption { RelationalBadge(text: "Can grant", color: Theme.accentText).help("WITH GRANT OPTION") }
                                 if grant.level == .global, !account.partialRevokes.isEmpty, !grant.privileges.contains(where: MySQLPrivileges.isDynamic) {
                                     RelationalBadge(text: "Not everywhere", color: Theme.warning)
                                         .help("Partial revokes: " + MySQLPartialRevoke.words(account.partialRevokes))

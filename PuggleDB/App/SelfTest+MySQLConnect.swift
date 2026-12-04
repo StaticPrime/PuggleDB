@@ -435,8 +435,11 @@ extension SelfTest {
 
     // MARK: Accessible names
 
-    /// Every field and choice of the MySQL and Aurora editors' tabs (SSH's and the proxy's too) has a name of its own for
-    /// VoiceOver, and no two fields of a tab share one.
+    /// Every field, choice and button of the MySQL and Aurora editors' tabs (SSH's and the proxy's too) has a name of its
+    /// own for VoiceOver, SwiftUI's own checkboxes, menus, groups of choices and buttons as well as AppKit's fields, and no
+    /// two of a tab share one; an icon menu (Suggested tags) has its name as its label as well as its title, not what its
+    /// icon shows. The header's color swatches, shown again on the Advanced tab, are the one setting twice, under the same
+    /// names.
     private static func checkMySQLConnectAccessibility(app: AppModel) {
         // SwiftUI makes its accessibility elements once an assistive app asks for them.
         func assistive(_ on: Bool) {
@@ -444,7 +447,10 @@ extension SelfTest {
         }
         assistive(true)
         defer { assistive(false) }
-        var unnamed: [String] = [], repeated: [String] = [], shown = 0
+        var unnamed: [String] = [], repeated: [String] = [], misnamed: [String] = [], shown = 0, roles: Set<String> = []
+        let swatches = Set(ConnectionColor.allCases.map(\.displayName))
+        // What shows the check reaches SwiftUI's own controls, not only AppKit's fields.
+        let expected: Set<String> = ["AXTextField", "AXPopUpButton", "AXCheckBox", "AXRadioGroup", "AXButton"]
         for kind in [DatabaseKind.mySQL, .auroraMySQL] {
             let editor = MySQLConnectionEditorState(app: app, draft: MySQLConnectionDraft(kind: kind), isNew: true, environment: [:])
             editor.draft.profile.tlsMode = .verifyIdentity
@@ -465,27 +471,38 @@ extension SelfTest {
                 let fields = accessibleControls(under: host)
                 let names = fields.compactMap { name(of: $0) }
                 shown += fields.count
-                unnamed += fields.filter { name(of: $0) == nil }
-                    .map { "\(kind.rawValue) \(tab.rawValue) \($0.accessibilityRole()?.rawValue ?? "") “\($0.accessibilityPlaceholderValue() ?? "")”" }
-                repeated += Dictionary(grouping: names, by: \.self).filter { $0.value.count > 1 }.map { "\(tab.rawValue): \($0.key)" }
+                roles.formUnion(fields.compactMap { accessibilityText("accessibilityRole", of: $0) })
+                unnamed += fields.filter { name(of: $0) == nil }.map { field -> String in
+                    let hint = accessibilityText("accessibilityPlaceholderValue", of: field) ?? accessibilityText("accessibilityHelp", of: field) ?? ""
+                    return "\(kind.rawValue) \(tab.rawValue) \(accessibilityText("accessibilityRole", of: field) ?? "") “\(hint)”"
+                }
+                repeated += Dictionary(grouping: names, by: \.self).filter { $0.value.count > (swatches.contains($0.key) ? 2 : 1) }
+                    .map { "\(tab.rawValue): \($0.key)" }
+                misnamed += fields.compactMap { menuNameProblem($0) }.map { "\(kind.rawValue) \(tab.rawValue): \($0)" }
             }
             window.contentView = nil
         }
-        check("mysql connect: every field and choice of the editors has a name of its own for VoiceOver", shown > 60 && unnamed.isEmpty && repeated.isEmpty,
-              "\(shown) controls; unnamed: \(unnamed.joined(separator: ", ")); repeated: \(repeated.joined(separator: ", "))")
+        check("mysql connect: every field, choice and button of the editors has a name of its own for VoiceOver",
+              shown > 60 && expected.isSubset(of: roles) && unnamed.isEmpty && repeated.isEmpty && misnamed.isEmpty,
+              "\(shown) controls; not reached: \(expected.subtracting(roles).sorted().joined(separator: ", ")); unnamed: \(unnamed.joined(separator: ", ")); "
+                + "repeated: \(repeated.joined(separator: ", ")); menus: \(misnamed.joined(separator: ", "))")
     }
 
-    /// The text fields, text boxes, menus and groups of choices VoiceOver finds under an element.
-    private static func accessibleControls(under element: Any) -> [any NSAccessibilityProtocol] {
-        guard let element = element as? any NSAccessibilityProtocol else { return [] }
-        let roles: [NSAccessibility.Role] = [.textField, .textArea, .popUpButton, .radioGroup]
-        let isControl = element.accessibilityRole().map(roles.contains) == true
-        return (isControl ? [element] : []) + (element.accessibilityChildren() ?? []).flatMap { accessibleControls(under: $0) }
+    /// The text fields, text boxes, menus, checkboxes, groups of choices, buttons and links VoiceOver finds under an
+    /// element, SwiftUI's own (which don't take the protocol) and AppKit's: all but a scroll bar's arrows and pages, which
+    /// AppKit leaves unnamed for VoiceOver to call by their roles.
+    private static func accessibleControls(under element: Any) -> [Any] {
+        let roles: [NSAccessibility.Role] = [.textField, .textArea, .popUpButton, .menuButton, .checkBox, .radioGroup, .button, .link]
+        let role = accessibilityText("accessibilityRole", of: element).map(NSAccessibility.Role.init(rawValue:))
+        guard role != .scrollBar else { return [] }
+        let children = (accessibilityAttribute("accessibilityChildren", of: element) as? [Any]) ?? []
+        return (role.map(roles.contains) == true ? [element] : []) + children.flatMap { accessibleControls(under: $0) }
     }
 
-    /// What VoiceOver calls an element; nil for one without a name.
-    private static func name(of element: any NSAccessibilityProtocol) -> String? {
-        [element.accessibilityLabel(), element.accessibilityTitle()].compactMap { $0 }.first { !$0.isEmpty }
+    /// What VoiceOver calls an element, its label or else its title, SwiftUI's own elements' too; nil for one without a
+    /// name.
+    private static func name(of element: Any) -> String? {
+        [accessibilityText("accessibilityLabel", of: element), accessibilityText("accessibilityTitle", of: element)].compactMap { $0 }.first { !$0.isEmpty }
     }
 
     /// What a MySQL editor says of one other setting, with everything else as it should be; nil when it can be saved.

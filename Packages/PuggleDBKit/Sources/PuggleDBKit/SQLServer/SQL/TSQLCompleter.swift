@@ -406,8 +406,9 @@ struct TSQLCompleter {
                 schema = last
             } else if catalog.databases.contains(where: { $0.caseInsensitiveCompare(last) == .orderedSame }) {
                 // A database’s schemas.
-                let known = Set(catalog.objects.filter { $0.ref.database.caseInsensitiveCompare(last) == .orderedSame }.map(\.ref.schema))
-                let schemas = last.caseInsensitiveCompare(catalog.database) == .orderedSame ? catalog.schemas : Array(known.union(["dbo"])).sorted()
+                let objects = Self.writtenFirst(catalog.objects.filter { $0.ref.database.caseInsensitiveCompare(last) == .orderedSame }, as: last) { $0.ref.database }
+                let known = Set(objects.map(\.ref.schema))
+                let schemas = Self.names(last, catalog.database, among: catalog.databases) ? catalog.schemas : Array(known.union(["dbo"])).sorted()
                 return schemas.map { ShellCompletion(text: quoted($0, inBrackets: inBrackets), kind: .database, detail: "schema") }
             } else {
                 database = nil
@@ -417,21 +418,43 @@ struct TSQLCompleter {
             database = qualifier[qualifier.count - 2]
             schema = last.isEmpty ? (catalog.defaultSchemas.first ?? "dbo") : last
         }
-        for object in catalog.objects {
-            guard object.ref.schema.caseInsensitiveCompare(schema ?? "") == .orderedSame else { continue }
+        let objects = catalog.objects.filter { object in
+            guard object.ref.schema.caseInsensitiveCompare(schema ?? "") == .orderedSame else { return false }
             if let database, !database.isEmpty, object.ref.database.caseInsensitiveCompare(database) != .orderedSame,
                !(object.ref.database.isEmpty && database.caseInsensitiveCompare(catalog.database) == .orderedSame) {
-                continue
+                return false
             }
+            return true
+        }
+        for object in Self.writtenFirst(objects, as: schema ?? "", { $0.ref.schema }) {
             items.append(ShellCompletion(text: quoted(object.ref.name, inBrackets: inBrackets), kind: .collection, detail: object.kind.displayName.lowercased()))
         }
         if database == nil {
-            for routine in catalog.routines where routine.schema.caseInsensitiveCompare(schema ?? "") == .orderedSame {
+            let routines = catalog.routines.filter { $0.schema.caseInsensitiveCompare(schema ?? "") == .orderedSame }
+            for routine in Self.writtenFirst(routines, as: schema ?? "", { $0.schema }) {
                 guard context == nil || routine.kind == .tableFunction || routine.kind == .procedure else { continue }
                 items.append(ShellCompletion(text: quoted(routine.name, inBrackets: inBrackets), kind: .method, detail: SQLServerSignatures.signature(of: routine).label))
             }
         }
         return items
+    }
+
+    // MARK: Names
+
+    /// Of `candidates`, which match a typed name ignoring case as the usual collations do, those whose name (`name`) is
+    /// written as `typed` is, scalar by scalar, when there are any; else all of them. Under a binary collation two names
+    /// that differ only in how an accent is written, or in case, are two, and the one written as typed is the one meant.
+    private static func writtenFirst<T>(_ candidates: [T], as typed: String, _ name: (T) -> String) -> [T] {
+        let written = candidates.filter { ScalarName.same(name($0), typed) }
+        return written.isEmpty ? candidates : written
+    }
+
+    /// Whether `typed` names `name`, one of `names`: written as it is, scalar by scalar; or, when none of `names` is
+    /// written as typed, the same ignoring case, as the usual collations take it.
+    private static func names(_ typed: String, _ name: String, among names: [String]) -> Bool {
+        if ScalarName.same(typed, name) { return true }
+        guard !names.contains(where: { ScalarName.same($0, typed) }) else { return false }
+        return typed.caseInsensitiveCompare(name) == .orderedSame
     }
 
     /// The batch’s variables (declared, or a module’s parameters) declared before `location`.
@@ -706,24 +729,31 @@ struct TSQLCompleter {
     }
 
     /// The catalog’s object a dotted name refers to: by schema and name, the default schemas searched for a bare name.
+    /// Names match ignoring case, as the usual collations take them; of several, the one written as typed (schema and
+    /// name, scalar by scalar) comes first, as a binary collation keeps names apart that differ only in how an accent is
+    /// written, or in case.
     private func resolve(_ parts: [String]) -> RelationalObject? {
         guard let name = parts.last, !name.isEmpty else { return nil }
         let matches = catalog.objects.filter { $0.ref.name.caseInsensitiveCompare(name) == .orderedSame }
+        func written(_ found: [RelationalObject], schema: String?) -> RelationalObject? {
+            let named = Self.writtenFirst(found, as: name) { $0.ref.name }
+            return (schema.map { schema in Self.writtenFirst(named, as: schema) { $0.ref.schema } } ?? named).first
+        }
         switch parts.count {
         case 1:
             for schema in catalog.defaultSchemas + ["dbo"] {
-                if let found = matches.first(where: { $0.ref.schema.caseInsensitiveCompare(schema) == .orderedSame }) { return found }
+                if let found = written(matches.filter { $0.ref.schema.caseInsensitiveCompare(schema) == .orderedSame }, schema: nil) { return found }
             }
-            return matches.first
+            return written(matches, schema: nil)
         case 2:
-            return matches.first { $0.ref.schema.caseInsensitiveCompare(parts[0]) == .orderedSame }
+            return written(matches.filter { $0.ref.schema.caseInsensitiveCompare(parts[0]) == .orderedSame }, schema: parts[0])
         default:
             let database = parts[parts.count - 3]
             let schema = parts[parts.count - 2].isEmpty ? (catalog.defaultSchemas.first ?? "dbo") : parts[parts.count - 2]
-            return matches.first {
+            return written(matches.filter {
                 $0.ref.schema.caseInsensitiveCompare(schema) == .orderedSame
                     && ($0.ref.database.caseInsensitiveCompare(database) == .orderedSame || ($0.ref.database.isEmpty && database.caseInsensitiveCompare(catalog.database) == .orderedSame))
-            }
+            }, schema: schema)
         }
     }
 
@@ -738,14 +768,16 @@ struct TSQLCompleter {
     }
 
     /// The candidates that start with the partial word (ignoring brackets and case): those matching its case first, then
-    /// the rest, each once; keywords in lower case when the partial word is.
+    /// the rest, each once; keywords in lower case when the partial word is. Repeats are told apart scalar by scalar, so
+    /// two tables or schemas whose names differ only in how an accent is written, which a binary collation keeps apart,
+    /// are each offered.
     private func filter(_ candidates: [ShellCompletion], by partial: String) -> [ShellCompletion] {
-        var seen: Set<String> = []
+        var seen: Set<ScalarName> = []
         let lowercaseKeywords = !partial.isEmpty && partial == partial.lowercased() && partial.contains(where: \.isLetter)
         let unique = candidates.compactMap { candidate -> ShellCompletion? in
             var candidate = candidate
             if lowercaseKeywords, candidate.kind == .keyword, candidate.text == candidate.text.uppercased() { candidate.text = candidate.text.lowercased() }
-            return seen.insert(candidate.text).inserted ? candidate : nil
+            return seen.insert(ScalarName(candidate.text)).inserted ? candidate : nil
         }
         guard !partial.isEmpty else { return unique }
         func bare(_ text: String) -> String {

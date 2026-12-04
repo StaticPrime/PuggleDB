@@ -4,7 +4,13 @@ import Foundation
 
 /// A role (`pg_roles`): a user when it can log in, a group otherwise.
 public struct PGRole: Hashable, Sendable, Identifiable {
-    public var name: String
+    /// The name as it's written. It's held by its scalars (`id`), so two roles are equal only when their names are the
+    /// same scalar by scalar: a role whose name is retyped only in how an accent is written is a changed role, which
+    /// what shows it sees.
+    public var name: String {
+        get { id.text }
+        set { id = ScalarName(newValue) }
+    }
     public var oid: UInt32
     public var canLogin: Bool
     public var isSuperuser: Bool
@@ -16,16 +22,24 @@ public struct PGRole: Hashable, Sendable, Identifiable {
     /// -1 for no limit.
     public var connectionLimit: Int
     public var validUntil: Date?
-    /// The roles it's a member of.
-    public var memberOf: [String]
+    /// The roles it's a member of, as their names are written. They're held by their scalars (`groups`), so two roles are
+    /// equal only when they're members of the same groups scalar by scalar: one moved from a group to another whose name
+    /// differs from it only in how an accent is written (two roles) is a changed role, which what shows it sees.
+    public var memberOf: [String] {
+        get { groups.map(\.text) }
+        set { groups = newValue.map(ScalarName.init) }
+    }
+    /// The groups it's a member of, by their names' scalars.
+    private var groups: [ScalarName]
     public var comment: String?
 
-    public var id: String { name }
+    /// The name by its scalars: of two whose names differ only in how an accent is written, each is a row of its own.
+    public private(set) var id: ScalarName
 
     public init(name: String, oid: UInt32 = 0, canLogin: Bool = false, isSuperuser: Bool = false, canCreateDatabases: Bool = false,
                 canCreateRoles: Bool = false, inherits: Bool = true, canReplicate: Bool = false, bypassesRowSecurity: Bool = false,
                 connectionLimit: Int = -1, validUntil: Date? = nil, memberOf: [String] = [], comment: String? = nil) {
-        self.name = name
+        id = ScalarName(name)
         self.oid = oid
         self.canLogin = canLogin
         self.isSuperuser = isSuperuser
@@ -36,7 +50,7 @@ public struct PGRole: Hashable, Sendable, Identifiable {
         self.bypassesRowSecurity = bypassesRowSecurity
         self.connectionLimit = connectionLimit
         self.validUntil = validUntil
-        self.memberOf = memberOf
+        groups = memberOf.map(ScalarName.init)
         self.comment = comment
     }
 
@@ -54,7 +68,9 @@ public struct PGGrant: Hashable, Sendable, Identifiable {
     public var isGrantable: Bool
     public var grantor: String
 
-    public var id: String { grantee + "/" + privilege }
+    /// The grantee by its scalars, and the privilege: two grantees whose names differ only in how an accent is written
+    /// are two rows.
+    public var id: ScalarName { ScalarName(grantee + "/" + privilege) }
 
     public init(grantee: String, privilege: String, isGrantable: Bool = false, grantor: String = "") {
         self.grantee = grantee
@@ -200,7 +216,8 @@ public struct PGLock: Hashable, Sendable, Identifiable {
     /// Nil for locks on a transaction and on the shared catalogs.
     public var database: String?
 
-    public var id: String { "\(processID)/\(lockType)/\(mode)/\(relation ?? "")" }
+    /// By its scalars: locks on two tables whose names differ only in how an accent is written are two rows.
+    public var id: ScalarName { ScalarName("\(processID)/\(lockType)/\(mode)/\(relation ?? "")") }
 
     public init(processID: Int32, lockType: String, mode: String, isGranted: Bool, relation: String? = nil, database: String? = nil) {
         self.processID = processID
@@ -335,7 +352,8 @@ public struct PGSetting: Hashable, Sendable, Identifiable {
     public var source: String
     public var pendingRestart: Bool
 
-    public var id: String { name }
+    /// The name by its scalars: of two whose names differ only in how an accent is written, each is a row of its own.
+    public var id: ScalarName { ScalarName(name) }
 
     public init(name: String, value: String, unit: String? = nil, category: String = "", description: String = "", source: String = "default",
                 pendingRestart: Bool = false) {

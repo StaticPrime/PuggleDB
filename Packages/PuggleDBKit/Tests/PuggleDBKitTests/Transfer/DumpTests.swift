@@ -58,7 +58,7 @@ struct DumpTests {
 
         let dump = try DumpFolder.read(folder)
         #expect(dump.databases == ["other", "shop"])
-        #expect(dump.collections.map(\.id) == ["other.users", "shop.a/b c%", "shop.capped", "shop.empty", "shop.orders", "shop.readings", "shop.recent"])
+        #expect(dump.collections.map(\.id.text) == ["other.users", "shop.a/b c%", "shop.capped", "shop.empty", "shop.orders", "shop.readings", "shop.recent"])
         let orders = try #require(dump.collections.first { $0.name == "orders" })
         #expect(orders.metadata?.type == "collection" && orders.metadata?.uuid?.count == 32 && orders.metadata?.collectionName == "orders")
         #expect(orders.metadata?.indexes.map { $0["name"]?.stringValue } == ["_id_", "n_-1", "name_1"])
@@ -91,7 +91,7 @@ struct DumpTests {
             .run(session: session)
         #expect(report.documents == 2 && report.parts.isEmpty)
         let dump = try DumpFolder.read(folder)
-        #expect(dump.collections.map(\.id) == ["shop.orders"])
+        #expect(dump.collections.map(\.id.text) == ["shop.orders"])
         #expect(dump.collections.first?.metadata?.options["validator"] == .document(Self.validator))
         let viewQuery = try await ExportJob(source: .query(CollectionNamespace(database: "shop", collection: "recent"), QuerySpec(limit: 1)), format: .bsonDump,
                                             destination: .folder(folder)).run(session: session)

@@ -114,7 +114,14 @@ enum PHPQueryCode {
                 if binary.subtype == BSONBinary.uuidSubtype, binary.data.count == 16 {
                     return .text("new \(binaryClass)(hex2bin('\(QueryCodeText.hex(binary.data))'), Binary::TYPE_UUID)")
                 }
-                return .text("new \(binaryClass)(base64_decode('\(QueryCodeText.base64(binary))'), \(subtype(binary.subtype)))")
+                var subtype = binary.subtype
+                // Binary throws for a UUID subtype (3, the old one, or 4) whose bytes aren't 16, and so does Document's
+                // get() for one read from Extended JSON.
+                if subtype == 0x03 || subtype == BSONBinary.uuidSubtype, binary.data.count != 16 {
+                    notes.add("The PHP driver refuses a UUID (binary subtype 3 or 4) that isn't 16 bytes long, so it's written as subtype 0.")
+                    subtype = 0x00
+                }
+                return .text("new \(binaryClass)(base64_decode('\(QueryCodeText.base64(binary))'), \(self.subtype(subtype)))")
             case .objectId(let id): return .text("new \(use("ObjectId"))('\(id.hex)')")
             case .bool(let bool): return .text(String(bool))
             case .date(let date):

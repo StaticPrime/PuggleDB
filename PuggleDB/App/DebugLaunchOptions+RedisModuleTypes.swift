@@ -133,7 +133,7 @@ private struct RedisModulePreview: View {
             HStack(spacing: 8) {
                 Text(context.type.displayName.uppercased())
                     .font(.db(10, .bold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(Theme.accentText)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Capsule().fill(Theme.accent.opacity(0.12)))

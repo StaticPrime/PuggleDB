@@ -26,7 +26,7 @@ extension MySQLCatalogReader {
         case .trigger(let table, let name):
             return try await show("TRIGGER", database: table.database, name: name, what: "the trigger “\(name)”", session: session)
         case .index(let table, let name):
-            return MySQLCreateStatement(text: try await indexStatement(name, on: table, session: session))
+            return try await indexStatement(name, on: table, session: session)
         case .schema(_, let name):
             throw MySQLCatalogError("MySQL has no schemas inside a database, so “\(name)” can’t be written out.")
         case .other(let kind, let database, _, let name, let parent):
@@ -46,10 +46,10 @@ extension MySQLCatalogReader {
                 return try await show("TRIGGER", database: place, name: name, what: "the trigger “\(name)”", session: session)
             case .index?:
                 guard let parent else { break }
-                return MySQLCreateStatement(text: try await indexStatement(name, on: parent, session: session))
+                return try await indexStatement(name, on: parent, session: session)
             case .foreignKey?, .checkConstraint?:
                 guard let parent else { break }
-                return MySQLCreateStatement(text: try await constraintStatement(name, on: parent, session: session))
+                return try await constraintStatement(name, on: parent, session: session)
             default:
                 break
             }
@@ -74,28 +74,58 @@ extension MySQLCatalogReader {
         return try MySQLCreateStatement(result: result, what: what)
     }
 
-    /// The statement that makes an index as it is now.
-    func indexStatement(_ name: String, on table: RelationalObjectRef, session: any RelationalSession) async throws -> String {
+    /// The statement that makes an index as it is now. An expression part MySQL gave back without its emoji has question
+    /// marks there, as `SHOW CREATE TABLE` writes it, and the statement says so (`lostText`).
+    func indexStatement(_ name: String, on table: RelationalObjectRef, session: any RelationalSession) async throws -> MySQLCreateStatement {
         let rows = try await session.query(MySQLCatalogSQL.indexes(table, server: serverInfo(session)), in: table.database).mySQLCatalogRows
-        guard let index = MySQLCatalogKeys.indexes(rows, table: table, isInnoDB: true).first(where: { MySQLQuoting.isSameName($0.index.name, name) })
+        let own = rows.filter { $0.optional("index_name").map { MySQLQuoting.isSameName($0, name) } ?? false }
+        let shown = await shownStatement(of: table, mayHaveLost: own.map { $0.optional("expression") }, session: session)
+        guard let found = MySQLCatalogKeys.indexes(rows, table: table, isInnoDB: true, shown: shown?.indexParts ?? [:])
+            .first(where: { MySQLQuoting.isSameName($0.index.name, name) })
         else {
             throw MySQLCatalogErrors.missing("The index “\(name)” on “\(table.name)”", number: 1176, code: "42000")
         }
-        return index.index.definition
+        guard found.facts.parts.contains(where: { MySQLCatalogText.hasLostCharacters($0.expression) }) else {
+            return MySQLCreateStatement(text: found.index.definition)
+        }
+        var facts = found.facts
+        for position in facts.parts.indices { facts.parts[position].expression = facts.parts[position].expression.map(MySQLLostText.questionMarks) }
+        var statement = MySQLCreateStatement(text: MySQLCatalogKeys.definition(facts, table: table))
+        statement.lostText = [.index(found.index.name)]
+        return statement
     }
 
-    /// The statement that adds a foreign key or CHECK constraint as it is now.
-    func constraintStatement(_ name: String, on table: RelationalObjectRef, session: any RelationalSession) async throws -> String {
+    /// The statement that adds a foreign key or CHECK constraint as it is now. A check’s condition MySQL gave back without
+    /// its emoji has question marks there, as `SHOW CREATE TABLE` writes it, and the statement says so (`lostText`).
+    func constraintStatement(_ name: String, on table: RelationalObjectRef, session: any RelationalSession) async throws -> MySQLCreateStatement {
         let keys = MySQLCatalogKeys.foreignKeys(try await session.query(MySQLCatalogSQL.foreignKeys(in: table.database, table: table.name),
                                                                         in: table.database).mySQLCatalogRows, table: table)
         var constraints = keys
         if serverInfo(session)?.supportsCheckConstraints ?? true {
-            constraints += MySQLCatalogKeys.checks(try await session.query(MySQLCatalogSQL.checks(table), in: table.database).mySQLCatalogRows)
+            let rows = try await session.query(MySQLCatalogSQL.checks(table), in: table.database).mySQLCatalogRows
+            let own = rows.filter { $0.optional("name").map { MySQLQuoting.isSameName($0, name) } ?? false }
+            let shown = await shownStatement(of: table, mayHaveLost: own.map { $0.optional("check_clause") }, session: session)
+            constraints += MySQLCatalogKeys.checks(rows, shown: shown?.checkConditions ?? [:])
         }
-        guard let constraint = constraints.first(where: { MySQLQuoting.isSameName($0.name, name) }) else {
+        guard var constraint = constraints.first(where: { MySQLQuoting.isSameName($0.name, name) }) else {
             throw MySQLCatalogErrors.missing("The constraint “\(name)” on “\(table.name)”", number: 3821)
         }
-        return MySQLDDLStatements.addConstraintClause(constraint, to: table)
+        var lost: [MySQLLostText.Part] = []
+        if constraint.kind == .check, MySQLCatalogText.hasLostCharacters(constraint.definition) {
+            constraint.definition = MySQLLostText.questionMarks(constraint.definition)
+            lost = [.check(constraint.name)]
+        }
+        var statement = MySQLCreateStatement(text: MySQLDDLStatements.addConstraintClause(constraint, to: table))
+        statement.lostText = lost
+        return statement
+    }
+
+    /// The table’s `SHOW CREATE TABLE`, which tells where MySQL lost characters of an index’s or check’s text read from
+    /// `information_schema` (`MySQLCatalogText.expression`): read only when one of `texts` may have lost some, holding a “?”
+    /// or a character past ASCII, as an emoji MySQL garbles there does. Nil otherwise, or when it can’t be read.
+    private func shownStatement(of table: RelationalObjectRef, mayHaveLost texts: [String?], session: any RelationalSession) async -> MySQLCreateStatement? {
+        guard texts.contains(where: { text in text?.unicodeScalars.contains { !$0.isASCII || $0 == "?" } ?? false }) else { return nil }
+        return try? await objectStatement(table, isView: false, session: session)
     }
 
     /// `CREATE USER` for an account named as `'user'@'host'` (a role is a locked account), then its grants, without

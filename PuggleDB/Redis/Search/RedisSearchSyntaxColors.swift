@@ -36,7 +36,7 @@ enum RedisSearchSyntaxColors {
             case .number:
                 storage.addAttribute(.foregroundColor, value: Theme.numberNS, range: token.range)
             case .field:
-                storage.addAttribute(.foregroundColor, value: Theme.accentNS, range: token.range)
+                storage.addAttribute(.foregroundColor, value: Theme.accentTextNS, range: token.range)
             case .parameter:
                 storage.addAttribute(.foregroundColor, value: Theme.boolNS, range: token.range)
             case .punctuation:

@@ -155,6 +155,33 @@ struct PGQueryBuilderTests {
         #expect(builder.postgresOrderByClause() == "")
     }
 
+    @Test("Two columns whose names differ only in how an accent is written are each written by their own type, and each sorted by and shown")
+    func accentTwinColumns() {
+        let composed = "pr" + EquivalentNames.composed + "x"
+        let decomposed = "pr" + EquivalentNames.decomposed + "x"
+        let quotedComposed = PostgresSQL.quoteIdentifier(composed)
+        let quotedDecomposed = PostgresSQL.quoteIdentifier(decomposed)
+        let types = PGColumnTypes([(composed, PGTestTypes.numeric), (decomposed, PGTestTypes.text)])
+        #expect(types[composed] == PGTestTypes.numeric && types[decomposed] == PGTestTypes.text && types.columns.count == 2)
+
+        // A number is bare for the numeric column and a string literal for the text one, whichever comes first.
+        let builder = Self.builder(.all, PGCondition(column: composed, op: .greater, values: ["5"]), PGCondition(column: decomposed, op: .greater, values: ["5"]))
+        let written = builder.whereClause(types: types)
+        #expect(EquivalentNames.bytes([written]) == EquivalentNames.bytes(["\(quotedComposed) > 5 AND \(quotedDecomposed) > '5'"]))
+        let reversed = Self.builder(.all, PGCondition(column: decomposed, op: .greater, values: ["5"]), PGCondition(column: composed, op: .greater, values: ["5"]))
+        #expect(EquivalentNames.bytes([reversed.whereClause(types: types)]) == EquivalentNames.bytes(["\(quotedDecomposed) > '5' AND \(quotedComposed) > 5"]))
+        // The shared builder's types (the builder panel's) keep them apart too.
+        #expect(EquivalentNames.bytes([PostgresDialect().whereClause(builder.root, types: types.relational)]) == EquivalentNames.bytes([written]))
+        #expect(EquivalentNames.bytes([builder.tableQuery(for: PGRelationRef(database: "shop", schema: "public", name: "t"), types: types).whereClause])
+            == EquivalentNames.bytes([written]))
+
+        // Sorted by each, and each shown.
+        var both = PGQueryBuilder(sort: [PGSortColumn(column: composed), PGSortColumn(column: decomposed, ascending: false)])
+        #expect(EquivalentNames.bytes([both.postgresOrderByClause()]) == EquivalentNames.bytes(["\(quotedComposed), \(quotedDecomposed) DESC"]))
+        both.columns = [PGSelectColumn(column: composed), PGSelectColumn(column: decomposed), PGSelectColumn(column: composed)]
+        #expect(EquivalentNames.bytes(both.postgresSelectColumns()) == EquivalentNames.bytes([quotedComposed, quotedDecomposed]))
+    }
+
     // MARK: Reading
 
     /// The rows a WHERE clause reads as, without their IDs.

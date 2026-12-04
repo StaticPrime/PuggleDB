@@ -15,7 +15,9 @@ struct LiveSQLServerClientTests {
         let server = session.server
         let result = try await session.query("SELECT 1 AS one, N'pug' AS name", in: session.defaultDatabase)
         await session.disconnect()
-        #expect(server.majorVersion == 16 && server.productVersion.hasPrefix("16.") && server.isEncrypted && server.tdsVersion == "7.4")
+        // The server the run points at, SQL Server 2022 (16) or 2025 (17): either signs in over TDS 7.4.
+        #expect([16, 17].contains(server.majorVersion) && server.productVersion.hasPrefix("\(server.majorVersion).") && server.isEncrypted
+                    && server.tdsVersion == "7.4", "\(server.productVersion), TDS \(server.tdsVersion), encrypted: \(server.isEncrypted)")
         #expect(server.engineEdition == .enterprise && server.hostPlatform == "Linux" && server.login == SQLServerLive.user)
         #expect(server.defaultDatabase == "master" && !server.collation.isEmpty && !server.edition.isEmpty)
         #expect(result.rows == [["1", "pug"]])
@@ -336,11 +338,18 @@ struct LiveSQLServerClientTests {
 
     @Test("Test Connection reports each step with what it found, and a wrong password fails the sign-in step with a sentence: catches a step left running")
     func testConnection() async throws {
+        // The product the server is by the version it reports, SQL Server 2022 or 2025, which the steps name.
+        let session = try await SQLServerLive.session(for: .sql2022)
+        let product = SQLServerServerInfo.productName(session.server.majorVersion)
+        await session.disconnect()
+        #expect(["SQL Server 2022", "SQL Server 2025"].contains(product), "\(product)")
         let log = ClientStepLog()
         let result = try await SQLServerLive.connector().test(SQLServerLive.profile(for: .sql2022), secrets: SQLServerLive.secrets) { log.record($0) }
-        #expect(result.serverDescription.hasPrefix("SQL Server 2022") && result.tlsVersion == "TLS 1.2" && result.databases.contains("master"))
+        #expect(result.serverDescription.hasPrefix(product + " (") && result.tlsVersion == "TLS 1.2" && result.databases.contains("master"),
+                "\(result.serverDescription), \(String(describing: result.tlsVersion))")
         #expect(log.outcome(.tunneling)?.outcome == .skipped && log.outcome(.connecting)?.outcome == .succeeded && log.outcome(.authenticating)?.outcome == .succeeded)
-        #expect(log.outcome(.serverVersion)?.detail.hasPrefix("SQL Server 2022") == true && log.outcome(.listingDatabases)?.outcome == .succeeded)
+        #expect(log.outcome(.serverVersion)?.detail.hasPrefix(product + " (") == true && log.outcome(.listingDatabases)?.outcome == .succeeded,
+                "\(log.outcome(.serverVersion)?.detail ?? "no version step")")
         let failed = ClientStepLog()
         await #expect(throws: DatabaseError.self) {
             _ = try await SQLServerLive.connector().test(SQLServerLive.profile(for: .sql2022), secrets: ConnectionSecrets(password: "wrong-password")) { failed.record($0) }

@@ -20,7 +20,7 @@ extension MySQLCatalogReader {
         return rows.compactMap { row in
             guard let name = row.optional("name") else { return nil }
             let type = (row.optional("routine_type") ?? "PROCEDURE").uppercased()
-            return Self.routineInfo(row, database: database, parameters: parameters[type + "\u{0}" + name] ?? [])
+            return Self.routineInfo(row, database: database, parameters: Self.parameters(of: name, kind: type, in: parameters))
         }
     }
 
@@ -33,7 +33,7 @@ extension MySQLCatalogReader {
         }
         let parameterRows = try await session.query(MySQLCatalogSQL.parameters(in: routine.database, routine: routine.name, type: type),
                                                     in: routine.database).mySQLCatalogRows
-        return Self.routineInfo(row, database: routine.database, parameters: Self.parametersByRoutine(parameterRows)[type + "\u{0}" + routine.name] ?? [])
+        return Self.routineInfo(row, database: routine.database, parameters: Self.parameters(of: routine.name, kind: type, in: Self.parametersByRoutine(parameterRows)))
     }
 
     /// A routine’s parameters in order (a function’s return value left out), for Execute Procedure and Script As.
@@ -41,17 +41,23 @@ extension MySQLCatalogReader {
         try await routineInfo(routine, session: session).parameters
     }
 
-    /// Parameter rows grouped by "TYPE\0name", return values included at position 0.
-    static func parametersByRoutine(_ rows: [MySQLCatalogRow]) -> [String: [MySQLRoutineParameter]] {
-        var grouped: [String: [MySQLRoutineParameter]] = [:]
+    /// Parameter rows grouped by "TYPE\0name" in UTF-8 (MySQL keeps canonically equivalent names apart), return values
+    /// included at position 0.
+    static func parametersByRoutine(_ rows: [MySQLCatalogRow]) -> [[UInt8]: [MySQLRoutineParameter]] {
+        var grouped: [[UInt8]: [MySQLRoutineParameter]] = [:]
         for row in rows {
             guard let routine = row.optional("routine") else { continue }
             let type = (row.optional("routine_type") ?? "PROCEDURE").uppercased()
-            grouped[type + "\u{0}" + routine, default: []].append(
+            grouped[Array((type + "\u{0}" + routine).utf8), default: []].append(
                 MySQLRoutineParameter(position: row.int("position") ?? 0, mode: row.optional("mode"), name: row.optional("name"),
                                       type: row.optional("type") ?? ""))
         }
         return grouped
+    }
+
+    /// A routine’s parameters among `parametersByRoutine(_:)`’s, by its type (PROCEDURE or FUNCTION) and name.
+    static func parameters(of routine: String, kind: String, in grouped: [[UInt8]: [MySQLRoutineParameter]]) -> [MySQLRoutineParameter] {
+        grouped[Array((kind + "\u{0}" + routine).utf8)] ?? []
     }
 
     /// A routine from its row of `MySQLCatalogSQL.routines` and its parameters (with the return value).
@@ -79,11 +85,17 @@ extension MySQLCatalogReader {
         try await session.query(MySQLCatalogSQL.events(in: database), in: database).mySQLCatalogRows.compactMap { Self.event($0, database: database) }
     }
 
-    /// One event. One that isn’t there throws MySQL’s “doesn’t exist” error (1539).
+    /// One event. One that isn’t there throws MySQL’s “doesn’t exist” error (1539). A body `information_schema` gives with a
+    /// “?” is read whole from `SHOW CREATE EVENT`: it keeps bodies in utf8mb3, an emoji as “?”.
     public func event(named name: String, in database: String, session: any RelationalSession) async throws -> MySQLEventInfo {
         guard let row = try await session.query(MySQLCatalogSQL.events(in: database, name: name), in: database).mySQLCatalogRows.first,
-              let event = Self.event(row, database: database) else {
+              var event = Self.event(row, database: database) else {
             throw MySQLCatalogErrors.missing("The event “\(name)”", number: 1539)
+        }
+        if event.body.unicodeScalars.contains("?"),
+           let statement = try? await show("EVENT", database: database, name: event.name, what: "the event “\(event.name)”", session: session),
+           let body = MySQLStoredProgramText.eventBody(statement.text, sqlMode: statement.sqlMode ?? event.sqlMode) {
+            event.body = body
         }
         return event
     }

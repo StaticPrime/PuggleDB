@@ -69,12 +69,15 @@ enum PostgresPrivilegeTarget: Hashable {
         }
     }
 
+    /// Which object it is, for its tab (`RelationalTabIdentity`): its kind, then its database and names each quoted, so
+    /// names that hold a slash or a dot never make another object's (the database “a/b” with the schema “c” isn't the
+    /// database “a” with the schema “b/c”). Tabs compare keys scalar by scalar.
     var key: String {
         switch self {
-        case .database(let name): "d/" + name
-        case .schema(let database, let name): "s/\(database)/\(name)"
-        case .relation(let ref, _): "r/\(ref.database)/\(ref.schema)/\(ref.name)"
-        case .function(let database, let function): "f/\(database)/\(function.oid)"
+        case .database(let name): RelationalTabIdentity.make("d", name)
+        case .schema(let database, let name): RelationalTabIdentity.make("s", database, name)
+        case .relation(let ref, _): RelationalTabIdentity.make("r", ref.database, ref.schema, ref.name)
+        case .function(let database, let function): RelationalTabIdentity.make("f", database, String(function.oid))
         }
     }
 }
@@ -99,8 +102,9 @@ final class PostgresPrivilegesModel: PostgresAdminModel {
     /// Its owner, when the explorer knows it.
     let owner: String?
     private(set) var original: [PGGrant] = []
-    /// Each role's privileges as edited, and whether it may grant each.
-    private(set) var held: [String: [String: Bool]] = [:]
+    /// Each role's privileges as edited, and whether it may grant each. Roles are told apart scalar by scalar, as
+    /// PostgreSQL tells them apart: two whose names differ only in how an accent is written each have their own row.
+    private(set) var held: [ScalarName: [String: Bool]] = [:]
     /// The grid's rows: PUBLIC first, then roles by name, then those added.
     private(set) var grantees: [String] = []
     private(set) var roles: [PGRole] = []
@@ -173,31 +177,37 @@ final class PostgresPrivilegesModel: PostgresAdminModel {
 
     /// The grid as the server has it.
     func reset() {
-        var held: [String: [String: Bool]] = [:]
+        var held: [ScalarName: [String: Bool]] = [:]
         for grant in original {
-            held[grant.grantee, default: [:]][grant.privilege.uppercased()] = (held[grant.grantee]?[grant.privilege.uppercased()] ?? false) || grant.isGrantable
+            let grantee = ScalarName(grant.grantee)
+            held[grantee, default: [:]][grant.privilege.uppercased()] = (held[grantee]?[grant.privilege.uppercased()] ?? false) || grant.isGrantable
         }
         self.held = held
-        grantees = Self.ordered(Array(held.keys))
+        grantees = Self.ordered(held.keys.map(\.text))
     }
 
+    /// PUBLIC, then the rest as people read names; two that differ only in how an accent is written go by their bytes.
     static func ordered(_ names: [String]) -> [String] {
         names.sorted { lhs, rhs in
             if lhs == "PUBLIC" { return rhs != "PUBLIC" }
             if rhs == "PUBLIC" { return false }
-            return lhs.localizedStandardCompare(rhs) == .orderedAscending
+            switch lhs.localizedStandardCompare(rhs) {
+            case .orderedAscending: return true
+            case .orderedDescending: return false
+            case .orderedSame: return lhs.utf8.lexicographicallyPrecedes(rhs.utf8)
+            }
         }
     }
 
     // MARK: The grid
 
     func cell(_ grantee: String, _ privilege: String) -> Cell {
-        guard let grantable = held[grantee]?[privilege] else { return .none }
+        guard let grantable = held[ScalarName(grantee)]?[privilege] else { return .none }
         return grantable ? .grantable : .granted
     }
 
     func originalCell(_ grantee: String, _ privilege: String) -> Cell {
-        let matching = original.filter { $0.grantee == grantee && $0.privilege.uppercased() == privilege }
+        let matching = original.filter { ScalarName.same($0.grantee, grantee) && $0.privilege.uppercased() == privilege }
         if matching.isEmpty { return .none }
         return matching.contains(where: \.isGrantable) ? .grantable : .granted
     }
@@ -218,11 +228,11 @@ final class PostgresPrivilegesModel: PostgresAdminModel {
     }
 
     func set(_ grantee: String, _ privilege: String, _ cell: Cell) {
-        if !grantees.contains(grantee) { grantees.append(grantee) }
+        if !grantees.containsByScalars(grantee) { grantees.append(grantee) }
         switch cell {
-        case .none: held[grantee, default: [:]][privilege] = nil
-        case .granted: held[grantee, default: [:]][privilege] = false
-        case .grantable: held[grantee, default: [:]][privilege] = grantee != "PUBLIC"
+        case .none: held[ScalarName(grantee), default: [:]][privilege] = nil
+        case .granted: held[ScalarName(grantee), default: [:]][privilege] = false
+        case .grantable: held[ScalarName(grantee), default: [:]][privilege] = grantee != "PUBLIC"
         }
     }
 
@@ -233,24 +243,24 @@ final class PostgresPrivilegesModel: PostgresAdminModel {
 
     /// Takes a role off the grid: everything it has is revoked when the changes are applied.
     func remove(_ grantee: String) {
-        held[grantee] = nil
-        grantees.removeAll { $0 == grantee }
+        held[ScalarName(grantee)] = nil
+        grantees.removeAll { ScalarName.same($0, grantee) }
     }
 
     func addGrantees() {
         picking = PostgresRolePickerRequest(title: "Add Roles", message: "Choose the roles to grant privileges on \(target.name) to.",
-                                            roles: roles, chosen: Set(grantees), offersPublic: true, action: "Add") { [weak self] names in
+                                            roles: roles, chosen: Set(grantees.map(ScalarName.init)), offersPublic: true, action: "Add") { [weak self] names in
             guard let self else { return }
-            for name in names where !grantees.contains(name) {
+            for name in names where !grantees.containsByScalars(name) {
                 grantees.append(name)
-                held[name] = held[name] ?? [:]
+                held[ScalarName(name)] = held[ScalarName(name)] ?? [:]
             }
         }
     }
 
     var editedGrants: [PGGrant] {
         held.flatMap { grantee, privileges in
-            privileges.map { PGGrant(grantee: grantee, privilege: $0.key, isGrantable: $0.value) }
+            privileges.map { PGGrant(grantee: grantee.text, privilege: $0.key, isGrantable: $0.value) }
         }
     }
 
@@ -284,7 +294,10 @@ final class PostgresPrivilegesModel: PostgresAdminModel {
         }
     }
 
-    func role(named name: String) -> PGRole? { roles.first { $0.name == name } }
+    func role(named name: String) -> PGRole? { roles.first { ScalarName.same($0.name, name) } }
+
+    /// Whether `grantee` is the object's owner, scalar by scalar.
+    func isOwner(_ grantee: String) -> Bool { owner.map { ScalarName.same($0, grantee) } ?? false }
 
     func close() {}
 
@@ -394,7 +407,7 @@ struct PostgresPrivilegesView: View {
                     }
                     .frame(height: 30)
                     .background(Theme.bar)
-                    ForEach(Array(model.grantees.enumerated()), id: \.element) { index, grantee in
+                    ForEach(Array(model.grantees.enumerated()), id: \.element.scalarName) { index, grantee in
                         GridRow {
                             granteeLabel(grantee)
                                 .frame(width: roleWidth, alignment: .leading)
@@ -429,9 +442,9 @@ struct PostgresPrivilegesView: View {
         return HStack(spacing: 6) {
             Image(systemName: symbol).foregroundStyle(Theme.accent).frame(width: 16)
             Text(grantee).font(.db(12.5, .medium)).lineLimit(1)
-            if grantee == model.owner { PostgresBadge(text: "Owner", color: Theme.success) }
+            if model.isOwner(grantee) { PostgresBadge(text: "Owner", color: Theme.success) }
         }
-        .help(grantee == "PUBLIC" ? "Every role, now and to come" : grantee == model.owner ? "Its owner: may do anything with it, whatever is ticked" : "")
+        .help(grantee == "PUBLIC" ? "Every role, now and to come" : model.isOwner(grantee) ? "Its owner: may do anything with it, whatever is ticked" : "")
     }
 
     private func rowMenu(_ grantee: String) -> some View {

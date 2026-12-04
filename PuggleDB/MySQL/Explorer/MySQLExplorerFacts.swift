@@ -4,7 +4,8 @@ import PuggleDBKit
 /// What the Details pane says about a MySQL node, in MySQL's words: its properties in rows (in place of the shared
 /// ones), the lists of what a table, view or routine holds, and the SQL a view, trigger or event is made of. Worked out
 /// from what `MySQLExplorerDetailsModel` read, so nothing here asks the server; the same for MySQL and Amazon Aurora
-/// MySQL.
+/// MySQL. A node's column, index, key, check, trigger or partition is found by its name's scalars: MySQL keeps names
+/// apart that Swift's `==` takes for one (`é`, and `e` with U+0301).
 enum MySQLExplorerFacts {
     typealias Row = (String, String)
     typealias Subject = MySQLExplorerDetailsModel.Subject
@@ -69,7 +70,7 @@ enum MySQLExplorerFacts {
 
     /// A table named from another: its database only when it's another one.
     static func name(_ ref: RelationalObjectRef, from database: String) -> String {
-        ref.database.isEmpty || ref.database.caseInsensitiveCompare(database) == .orderedSame ? ref.name : ref.database + "." + ref.name
+        ref.database.isEmpty || MySQLQuoting.isSameName(ref.database, database) ? ref.name : ref.database + "." + ref.name
     }
 
     // MARK: Tables and views
@@ -116,7 +117,7 @@ enum MySQLExplorerFacts {
     }
 
     static func column(_ name: String, of details: MySQLTableDetails) -> [Row]? {
-        guard let column = details.details.columns.first(where: { $0.name == name }) else { return nil }
+        guard let column = details.details.columns.first(where: { MySQLQuoting.isSameText($0.name, name) }) else { return nil }
         let facts = details.facts(of: name)
         let database = details.details.object.ref.database
         var rows = Rows()
@@ -137,7 +138,7 @@ enum MySQLExplorerFacts {
         rows.add("Spatial reference", facts?.srid.map { "SRID \($0)" })
         if facts?.isInvisible == true { rows.add("Visibility", "Invisible: SELECT * leaves it out") }
         if column.isPrimaryKey { rows.add("Primary key", "Part of it") }
-        let indexes = details.indexFacts.filter { index in index.parts.contains { $0.column?.caseInsensitiveCompare(name) == .orderedSame } }
+        let indexes = details.indexFacts.filter { index in index.parts.contains { $0.column.map { MySQLQuoting.isSameName($0, name) } == true } }
         rows.add("Indexes", indexes.map(\.name).joined(separator: ", "))
         rows.add("References", column.references.map { Self.name($0.table, from: database) + " (" + $0.columns.joined(separator: ", ") + ")" })
         return rows.rows
@@ -172,7 +173,7 @@ enum MySQLExplorerFacts {
 
     static func index(_ name: String, of details: MySQLTableDetails) -> [Row]? {
         guard let index = details.facts(ofIndex: name) else { return nil }
-        let sizes = details.details.indexes.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        let sizes = details.details.indexes.first { MySQLQuoting.isSameName($0.name, name) }
         var rows = Rows()
         rows.add("Kind", kind(of: index))
         rows.add("Type", index.type)
@@ -188,7 +189,7 @@ enum MySQLExplorerFacts {
     }
 
     static func foreignKey(_ name: String, of details: MySQLTableDetails) -> [Row]? {
-        guard let key = details.details.constraints.first(where: { $0.kind == .foreignKey && $0.name == name }) else { return nil }
+        guard let key = details.details.constraints.first(where: { $0.kind == .foreignKey && MySQLQuoting.isSameText($0.name, name) }) else { return nil }
         let database = details.details.object.ref.database
         var rows = Rows()
         rows.add("Kind", "Foreign key")
@@ -200,12 +201,12 @@ enum MySQLExplorerFacts {
     }
 
     static func check(_ name: String, of details: MySQLTableDetails) -> [Row]? {
-        guard let check = details.details.constraints.first(where: { $0.kind == .check && $0.name == name }) else { return nil }
+        guard let check = details.details.constraints.first(where: { $0.kind == .check && MySQLQuoting.isSameText($0.name, name) }) else { return nil }
         return [("Kind", "Check"), ("Expression", check.definition), ("Enforced", check.isEnabled ? "Yes" : "No: rows aren’t checked")]
     }
 
     static func trigger(_ name: String, of details: MySQLTableDetails) -> [Row]? {
-        guard let trigger = details.triggers.first(where: { $0.name == name }) else { return nil }
+        guard let trigger = details.triggers.first(where: { MySQLQuoting.isSameText($0.name, name) }) else { return nil }
         let together = details.triggers.filter { $0.timing == trigger.timing && $0.event == trigger.event }.count
         var rows = Rows()
         rows.add("Fires", "\(trigger.timing) \(trigger.event), for each row")
@@ -226,7 +227,7 @@ enum MySQLExplorerFacts {
         guard let partitioning = details.partitioning, let name = node.values["name"] else { return nil }
         let isSubpartition = node.kind == MySQLExplorerKind.subpartition.rawValue
         let partitions = isSubpartition ? partitioning.partitions.flatMap(\.subpartitions) : partitioning.partitions
-        guard let partition = partitions.first(where: { $0.name == name }) else { return nil }
+        guard let partition = partitions.first(where: { MySQLQuoting.isSameText($0.name, name) }) else { return nil }
         var rows = Rows()
         rows.add("Kind", isSubpartition ? "Subpartition" : "Partition")
         if isSubpartition {
@@ -410,7 +411,7 @@ enum MySQLExplorerFacts {
         case (.storedProcedure?, .routine(let info)?), (.function?, .routine(let info)?):
             return [parameters(of: info), sqlMode(info.sqlMode)].filter { !$0.items.isEmpty }
         case (.trigger?, .table(let details)?):
-            let trigger = details.triggers.first { $0.name == node.target?.name ?? node.title }
+            let trigger = details.triggers.first { MySQLQuoting.isSameText($0.name, node.target?.name ?? node.title) }
             return [sqlMode(trigger?.sqlMode ?? "")].filter { !$0.items.isEmpty }
         case (.event?, .event(let event, _)?):
             return [sqlMode(event.sqlMode)].filter { !$0.items.isEmpty }
@@ -443,7 +444,7 @@ enum MySQLExplorerFacts {
     private static func indexes(of details: MySQLTableDetails) -> MySQLExplorerList {
         let ref = details.details.object.ref
         return MySQLExplorerList(title: "Indexes", folder: .indexes, items: details.indexFacts.map { index in
-            let sizes = details.details.indexes.first { $0.name == index.name }
+            let sizes = details.details.indexes.first { MySQLQuoting.isSameText($0.name, index.name) }
             var parts = [kind(of: index), index.parts.map(part).joined(separator: ", ")]
             if index.type == "HASH" { parts.append("HASH") }
             if !index.isVisible { parts.append("invisible") }
@@ -510,7 +511,7 @@ enum MySQLExplorerFacts {
         case (.view?, .table(let details)?):
             return details.view.flatMap { $0.query.isEmpty ? nil : ("Query", $0.query) }
         case (.trigger?, .table(let details)?):
-            return details.triggers.first { $0.name == node.target?.name ?? node.title }.flatMap { $0.body.isEmpty ? nil : ("Statement", $0.body) }
+            return details.triggers.first { MySQLQuoting.isSameText($0.name, node.target?.name ?? node.title) }.flatMap { $0.body.isEmpty ? nil : ("Statement", $0.body) }
         case (.event?, .event(let event, _)?):
             return event.body.isEmpty ? nil : ("Statement", event.body)
         default:
@@ -528,7 +529,7 @@ enum MySQLExplorerFacts {
         case (.table?, .table(let details)?) where details.view == nil:
             return details.options.comment
         case (.column?, .table(let details)?) where details.view == nil:
-            return details.details.columns.first { $0.name == node.target?.name ?? node.title }.map { $0.comment ?? "" }
+            return details.details.columns.first { MySQLQuoting.isSameText($0.name, node.target?.name ?? node.title) }.map { $0.comment ?? "" }
         case (.storedProcedure?, .routine(let info)?), (.function?, .routine(let info)?):
             return info.routine.comment ?? ""
         case (.event?, .event(let event, _)?):

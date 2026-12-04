@@ -13,7 +13,8 @@ final class SQLServerEventsTabModel: RelationalTabModel {
     static func identity(database: String?) -> String { "sqlserver.events" + (database.map { ":" + $0 } ?? "") }
 
     let connection: RelationalOpenConnection
-    /// The database whose sessions show (Azure SQL Database); nil for the server's.
+    /// The database whose sessions show (Azure SQL Database), which everything the tab reads and runs goes to; nil for
+    /// the server's.
     let database: String?
     @ObservationIgnored weak var hostWindow: NSWindow?
     @ObservationIgnored weak var controller: SQLServerWindowController?
@@ -22,6 +23,8 @@ final class SQLServerEventsTabModel: RelationalTabModel {
         didSet { if selectedID != oldValue { targetData = nil; targetName = selected?.targets.first } }
     }
     var search = ""
+    /// The columns the sessions are sorted by, the first first; none keeps the server's order.
+    var sessionOrder: [KeyPathComparator<SQLServerXESession>] = []
     /// The target whose data shows.
     var targetName: String?
     private(set) var targetData: SQLServerXETargetData?
@@ -65,7 +68,7 @@ final class SQLServerEventsTabModel: RelationalTabModel {
             }
             do {
                 let clock = try await connection.readServerClock()
-                let found = try await SQLServerXESessions.sessions(scope: scope, clock: clock, session: session)
+                let found = try await SQLServerXESessions.sessions(scope: scope, clock: clock, database: database, session: session)
                 self.clock = clock
                 sessions = found
                 if let pending = pendingSelection, let match = found.first(where: { $0.name == pending }) {
@@ -92,8 +95,9 @@ final class SQLServerEventsTabModel: RelationalTabModel {
 
     var shownSessions: [SQLServerXESession] {
         let text = search.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else { return sessions }
+        guard !text.isEmpty else { return sessions.sorted(using: sessionOrder) }
         return sessions.filter { $0.name.localizedCaseInsensitiveContains(text) || $0.targets.contains { $0.localizedCaseInsensitiveContains(text) } }
+            .sorted(using: sessionOrder)
     }
 
     var selected: SQLServerXESession? { sessions.first { $0.id == selectedID } }
@@ -114,7 +118,8 @@ final class SQLServerEventsTabModel: RelationalTabModel {
     /// New Session…: the session sheet, from a template or from scratch.
     func newSession() {
         guard canChange else { return }
-        SQLServerSessionSheetModel.present(connection: connection, scope: scope, old: nil, isRunning: false, over: hostWindow) { [weak self] name, watch in
+        SQLServerSessionSheetModel.present(connection: connection, scope: scope, database: database, old: nil, isRunning: false,
+                                           over: hostWindow) { [weak self] name, watch in
             self?.notice = ("The session “\(name)” was made.", false)
             self?.pendingSelection = name
             self?.load()
@@ -128,8 +133,8 @@ final class SQLServerEventsTabModel: RelationalTabModel {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let definition = try await SQLServerXESessions.definition(of: selected.name, scope: scope, session: session)
-                SQLServerSessionSheetModel.present(connection: connection, scope: scope, old: definition, isRunning: selected.isRunning,
+                let definition = try await SQLServerXESessions.definition(of: selected.name, scope: scope, database: database, session: session)
+                SQLServerSessionSheetModel.present(connection: connection, scope: scope, database: database, old: definition, isRunning: selected.isRunning,
                                                    over: hostWindow) { [weak self] name, _ in
                     self?.notice = ("The session “\(name)” was saved.", false)
                     self?.pendingSelection = name
@@ -145,26 +150,26 @@ final class SQLServerEventsTabModel: RelationalTabModel {
     /// Start Session or Stop Session.
     func setSelectedRunning(_ running: Bool) {
         guard let selected, let session = connection.sqlServerSession else { return }
-        let scope = scope
+        let scope = scope, database = database
         let sql = SQLServerXESessions.stateSQL(selected.name, scope: scope, start: running)
         SQLServerDataReview.present(title: (running ? "Start" : "Stop") + " the session “\(selected.name)”?",
                                     message: running ? "It starts collecting its events on the server." : "It stops collecting; what a ring buffer held goes, event files stay.",
                                     action: running ? "Start Session" : "Stop Session", destructive: !running, connection: connection,
                                     database: database ?? "master", mode: .together, over: hostWindow, build: { _ in [sql] },
-                                    perform: { _ in try await SQLServerXESessions.setRunning(selected.name, scope: scope, running, session: session) },
+                                    perform: { _ in try await SQLServerXESessions.setRunning(selected.name, scope: scope, running, database: database, session: session) },
                                     done: { [weak self] in self?.load() })
     }
 
     /// Drop Session….
     func dropSelected() {
         guard let selected, let session = connection.sqlServerSession else { return }
-        let scope = scope
+        let scope = scope, database = database
         let sql = SQLServerXESessions.dropSQL(selected.name, scope: scope)
         let warning = selected.isBuiltIn ? "SQL Server ships and uses “\(selected.name)” itself: it’s best left as it is." : nil
         SQLServerDataReview.present(title: "Drop the session “\(selected.name)”?", message: "Its definition goes; its event files stay on the server.",
                                     action: "Drop Session", destructive: true, connection: connection, database: database ?? "master", mode: .together,
                                     risk: .delete, warning: warning, over: hostWindow, build: { _ in [sql] },
-                                    perform: { _ in try await SQLServerXESessions.drop(selected.name, scope: scope, session: session) },
+                                    perform: { _ in try await SQLServerXESessions.drop(selected.name, scope: scope, database: database, session: session) },
                                     done: { [weak self] in
                                         self?.selectedID = nil
                                         self?.load()
@@ -180,10 +185,10 @@ final class SQLServerEventsTabModel: RelationalTabModel {
     /// Opens a live data tab on a session by name.
     func watch(_ name: String) {
         guard let session = connection.sqlServerSession, let workspace = connection.workspace else { return }
-        let scope = scope
+        let scope = scope, database = database
         Task {
             var source = SQLServerXELiveReader.Source.ringBuffer
-            if let definition = try? await SQLServerXESessions.definition(of: name, scope: scope, session: session),
+            if let definition = try? await SQLServerXESessions.definition(of: name, scope: scope, database: database, session: session),
                !definition.targets.contains(where: { $0.name == "ring_buffer" }),
                let file = definition.targets.compactMap({ target -> String? in
                    if case .eventFile(let path, _, _) = target { return path }
@@ -191,8 +196,8 @@ final class SQLServerEventsTabModel: RelationalTabModel {
                }).first {
                 source = .eventFile(pattern: SQLServerXELiveReader.filePattern(fromFileName: file))
             }
-            workspace.openTool(SQLServerLiveDataTabModel.identity(scope: scope, name: name), in: connection) {
-                SQLServerLiveDataTabModel(connection: connection, sessionName: name, scope: scope, source: source)
+            workspace.openTool(SQLServerLiveDataTabModel.identity(scope: scope, database: database, name: name), in: connection) {
+                SQLServerLiveDataTabModel(connection: connection, sessionName: name, scope: scope, database: database, source: source)
             }
         }
     }
@@ -201,11 +206,11 @@ final class SQLServerEventsTabModel: RelationalTabModel {
     func readTarget() {
         guard let selected, let target = targetName ?? selected.targets.first, let session = connection.sqlServerSession else { return }
         isReadingTarget = true
-        let scope = scope
+        let scope = scope, database = database
         Task {
             defer { isReadingTarget = false }
             do {
-                targetData = try await SQLServerXESessions.targetData(of: selected.name, target: target, scope: scope, session: session)
+                targetData = try await SQLServerXESessions.targetData(of: selected.name, target: target, scope: scope, database: database, session: session)
             } catch {
                 if connection.noteFailure(error) { return }
                 notice = (SQLServerDataText.message(error), true)
@@ -216,10 +221,10 @@ final class SQLServerEventsTabModel: RelationalTabModel {
     /// Script Session: its CREATE EVENT SESSION in a new console.
     func scriptSelected() {
         guard let selected, let session = connection.sqlServerSession, let workspace = connection.workspace else { return }
-        let scope = scope
+        let scope = scope, database = database
         Task {
             do {
-                let definition = try await SQLServerXESessions.definition(of: selected.name, scope: scope, session: session)
+                let definition = try await SQLServerXESessions.definition(of: selected.name, scope: scope, database: database, session: session)
                 workspace.openConsole(in: connection, database: database ?? "master", script: SQLServerXESessions.createSQL(definition) + "\n")
             } catch {
                 if connection.noteFailure(error) { return }
@@ -277,8 +282,8 @@ struct SQLServerEventsView: View {
     }
 
     private var table: some View {
-        Table(model.shownSessions, selection: $model.selectedID) {
-            TableColumn("Session") { session in
+        Table(model.shownSessions, selection: $model.selectedID, sortOrder: $model.sessionOrder) {
+            TableColumn("Session", value: \.name) { session in
                 HStack(spacing: 6) {
                     Image(systemName: "waveform.path.ecg").foregroundStyle(session.isRunning ? Theme.accent : Theme.textTertiary)
                     Text(session.name).lineLimit(1)
@@ -287,21 +292,21 @@ struct SQLServerEventsView: View {
                 }
             }
             .width(min: 160, ideal: 240)
-            TableColumn("State") { session in
+            TableColumn("State", value: \.stateText) { session in
                 Text(session.isRunning ? "Running" : "Stopped").foregroundStyle(session.isRunning ? Theme.success : Theme.textSecondary)
             }
             .width(min: 60, ideal: 80)
-            TableColumn("Events") { session in Text("\(session.eventCount)").monospacedDigit() }
+            TableColumn("Events", value: \.eventCount) { session in Text("\(session.eventCount)").monospacedDigit() }
                 .width(min: 40, ideal: 60)
-            TableColumn("Targets") { session in Text(session.targets.joined(separator: ", ")).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Targets", value: \.targetsText) { session in Text(session.targets.joined(separator: ", ")).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 100, ideal: 180)
-            TableColumn("Started") { session in
+            TableColumn("Started", value: \.startedOrNever) { session in
                 Text(session.started.map { SQLServerDataTime.short($0) } ?? "").foregroundStyle(Theme.textSecondary)
             }
             .width(min: 80, ideal: 120)
-            TableColumn("At Startup") { session in Text(session.startsWithServer ? "Yes" : "").foregroundStyle(Theme.textSecondary) }
+            TableColumn("At Startup", value: \.atStartupText) { session in Text(session.startsWithServer ? "Yes" : "").foregroundStyle(Theme.textSecondary) }
                 .width(min: 50, ideal: 70)
-            TableColumn("Dropped") { session in
+            TableColumn("Dropped", value: \.droppedOrNone) { session in
                 Text(session.droppedEvents.map { $0 == 0 ? "" : $0.formatted() } ?? "").monospacedDigit().foregroundStyle(Theme.warning)
             }
             .width(min: 50, ideal: 70)
@@ -372,6 +377,9 @@ private struct SQLServerEventSessionDetail: View {
 /// What a target holds: a ring buffer's events, a histogram's buckets, an event counter's counts, an event file's file.
 struct SQLServerTargetDataView: View {
     let data: SQLServerXETargetData
+    /// The columns the lists are sorted by, the first first; none keeps the target's order.
+    @State private var eventOrder: [KeyPathComparator<SQLServerXEEvent>] = []
+    @State private var rowOrder: [KeyPathComparator<SQLServerTargetRow>] = []
 
     var body: some View {
         switch data {
@@ -382,10 +390,10 @@ struct SQLServerTargetDataView: View {
                           dropped > 0 ? "\(dropped.formatted()) events were dropped." : nil].compactMap { $0 }.joined(separator: " "))
                         .font(.db(11)).foregroundStyle(Theme.warning)
                 }
-                Table(events) {
-                    TableColumn("Time") { event in Text(SQLServerDataTime.time(event.timestamp)).monospacedDigit() }.width(min: 70, ideal: 90)
-                    TableColumn("Event") { event in Text(event.name) }.width(min: 100, ideal: 160)
-                    TableColumn("Fields") { event in
+                Table(events.sorted(using: eventOrder), sortOrder: $eventOrder) {
+                    TableColumn("Time", value: \.timeOrNever) { event in Text(SQLServerDataTime.time(event.timestamp)).monospacedDigit() }.width(min: 70, ideal: 90)
+                    TableColumn("Event", value: \.name) { event in Text(event.name) }.width(min: 100, ideal: 160)
+                    TableColumn("Fields", value: \.fieldsText) { event in
                         Text((event.fields + event.actions).map { "\($0.name)=\($0.display)" }.joined(separator: "  ")).font(.code(11)).lineLimit(1)
                     }
                     .width(min: 200, ideal: 500)
@@ -393,15 +401,15 @@ struct SQLServerTargetDataView: View {
                 .font(.db(12))
             }
         case .histogram(let slots):
-            Table(slots.sorted { $0.count > $1.count }.enumerated().map { SQLServerTargetRow(id: $0.offset, label: $0.element.value, count: $0.element.count) }) {
-                TableColumn("Value") { row in Text(row.label).font(.code(11.5)) }.width(min: 160, ideal: 360)
-                TableColumn("Count") { row in Text(row.count.formatted()).monospacedDigit() }.width(min: 60, ideal: 90)
+            Table(slots.sorted { $0.count > $1.count }.enumerated().map { SQLServerTargetRow(id: $0.offset, label: $0.element.value, count: $0.element.count) }.sorted(using: rowOrder), sortOrder: $rowOrder) {
+                TableColumn("Value", value: \.label) { row in Text(row.label).font(.code(11.5)) }.width(min: 160, ideal: 360)
+                TableColumn("Count", value: \.count) { row in Text(row.count.formatted()).monospacedDigit() }.width(min: 60, ideal: 90)
             }
             .font(.db(12))
         case .counts(let counts):
-            Table(counts.enumerated().map { SQLServerTargetRow(id: $0.offset, label: $0.element.package + "." + $0.element.event, count: $0.element.count) }) {
-                TableColumn("Event") { row in Text(row.label).font(.code(11.5)) }.width(min: 160, ideal: 360)
-                TableColumn("Count") { row in Text(row.count.formatted()).monospacedDigit() }.width(min: 60, ideal: 90)
+            Table(counts.enumerated().map { SQLServerTargetRow(id: $0.offset, label: $0.element.package + "." + $0.element.event, count: $0.element.count) }.sorted(using: rowOrder), sortOrder: $rowOrder) {
+                TableColumn("Event", value: \.label) { row in Text(row.label).font(.code(11.5)) }.width(min: 160, ideal: 360)
+                TableColumn("Count", value: \.count) { row in Text(row.count.formatted()).monospacedDigit() }.width(min: 60, ideal: 90)
             }
             .font(.db(12))
         case .file(let path, let logged, let dropped):
@@ -425,4 +433,20 @@ struct SQLServerTargetRow: Identifiable {
     let id: Int
     let label: String
     let count: Int64
+}
+
+// MARK: What the columns sort by
+
+/// What the lists' columns show, which a click on their header sorts by, blanks first.
+fileprivate extension SQLServerXESession {
+    var stateText: String { isRunning ? "Running" : "Stopped" }
+    var targetsText: String { targets.joined(separator: ", ") }
+    var startedOrNever: Date { started ?? .distantPast }
+    var atStartupText: String { startsWithServer ? "Yes" : "" }
+    var droppedOrNone: Int { droppedEvents ?? 0 }
+}
+
+fileprivate extension SQLServerXEEvent {
+    var timeOrNever: Date { timestamp ?? .distantPast }
+    var fieldsText: String { (fields + actions).map { "\($0.name)=\($0.display)" }.joined(separator: "  ") }
 }

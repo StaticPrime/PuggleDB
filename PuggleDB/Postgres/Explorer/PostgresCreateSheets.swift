@@ -9,7 +9,7 @@ enum PostgresCreateSheets {
     /// New Table… in a schema: its columns in a grid. `done` gets the new table.
     static func newTable(in schema: String, database: String, connection: PostgresOpenConnection, over window: NSWindow?,
                          done: @escaping (PGRelationRef) -> Void) {
-        let existing = Set(connection.database(database)?.schema(schema)?.relations?.map(\.ref.name) ?? [])
+        let existing = Set(connection.database(database)?.schema(schema)?.relations?.map { ScalarName($0.ref.name) } ?? [])
         let form = PostgresNewTableForm(database: database, schema: schema, existing: existing)
         let flow = PostgresFormFlow()
         flow.makeChange = { [weak form] in
@@ -28,7 +28,7 @@ enum PostgresCreateSheets {
 
     /// New Schema… in a database. `done` gets the new schema's name.
     static func newSchema(in database: String, connection: PostgresOpenConnection, over window: NSWindow?, done: @escaping (String) -> Void) {
-        let existing = Set(connection.database(database)?.schemas?.map(\.name) ?? [])
+        let existing = Set(connection.database(database)?.schemas?.map { ScalarName($0.name) } ?? [])
         let form = PostgresNewSchemaForm(database: database, user: connection.session?.user ?? "", existing: existing)
         let flow = PostgresFormFlow()
         flow.makeChange = { [weak form] in
@@ -83,13 +83,15 @@ final class PostgresNewTableForm {
 
     let database: String
     let schema: String
-    let existing: Set<String>
+    /// The names already taken in the schema, scalar by scalar: one that differs only in how an accent is written is
+    /// another name to PostgreSQL.
+    let existing: Set<ScalarName>
     var name = ""
     var comment = ""
     var rows = [Row(column: .init(name: "id", type: "bigint", identity: .always, isPrimaryKey: true)), Row(column: .init(name: "", type: "text"))]
     var typeChoices = PostgresColumnTypes.common
 
-    init(database: String, schema: String, existing: Set<String>) {
+    init(database: String, schema: String, existing: Set<ScalarName>) {
         self.database = database
         self.schema = schema
         self.existing = existing
@@ -105,13 +107,14 @@ final class PostgresNewTableForm {
 
     var problem: String? {
         if let problem = PostgresChangeSQL.problem(withName: name, what: "table") { return problem }
-        if existing.contains(trimmedName) { return "\(schema) already has something named “\(trimmedName)”." }
+        if existing.contains(ScalarName(trimmedName)) { return "\(schema) already has something named “\(trimmedName)”." }
         let columns = columns
         if columns.isEmpty { return "Give the table a column." }
-        var seen: Set<String> = []
+        // Scalar by scalar: two columns whose names differ only in how an accent is written are two columns to PostgreSQL.
+        var seen: Set<ScalarName> = []
         for column in columns {
             let name = column.name.trimmingCharacters(in: .whitespaces)
-            if !seen.insert(name).inserted { return "Two columns are named “\(name)”." }
+            if !seen.insert(ScalarName(name)).inserted { return "Two columns are named “\(name)”." }
             if let problem = column.problem { return problem }
         }
         return nil
@@ -207,13 +210,14 @@ final class PostgresNewSchemaForm {
     let database: String
     /// The role the session signed in as: the owner unless another is chosen.
     let user: String
-    let existing: Set<String>
+    /// The database's schemas, scalar by scalar.
+    let existing: Set<ScalarName>
     var name = ""
     var owner: String
     var owners: [String] = []
     var comment = ""
 
-    init(database: String, user: String, existing: Set<String>) {
+    init(database: String, user: String, existing: Set<ScalarName>) {
         self.database = database
         self.user = user
         self.existing = existing
@@ -224,7 +228,7 @@ final class PostgresNewSchemaForm {
 
     var problem: String? {
         if let problem = PostgresChangeSQL.problem(withName: name, what: "schema") { return problem }
-        if existing.contains(trimmedName) { return "\(database) already has a schema named “\(trimmedName)”." }
+        if existing.contains(ScalarName(trimmedName)) { return "\(database) already has a schema named “\(trimmedName)”." }
         if trimmedName.hasPrefix("pg_") { return "Names starting with pg_ are PostgreSQL’s own." }
         return nil
     }
@@ -294,16 +298,17 @@ final class PostgresNewDatabaseForm {
 
     var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
 
-    /// The databases a new one can be copied from: the templates first.
+    /// The databases a new one can be copied from: the templates first. Names are told apart scalar by scalar, as
+    /// PostgreSQL tells them apart: two that differ only in how an accent is written are two databases.
     var templates: [String] {
         let marked = databases.filter(\.isTemplate).map(\.name)
-        return (["template1", "template0"] + marked).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        return (["template1", "template0"] + marked).uniqueByScalars()
     }
 
     var problem: String? {
         if let problem = PostgresChangeSQL.problem(withName: name, what: "database") { return problem }
-        if databases.contains(where: { $0.name == trimmedName }) { return "The server already has a database named “\(trimmedName)”." }
-        if template != "template0", let source = databases.first(where: { $0.name == template }), !encoding.isEmpty,
+        if databases.contains(where: { ScalarName.same($0.name, trimmedName) }) { return "The server already has a database named “\(trimmedName)”." }
+        if template != "template0", let source = databases.first(where: { ScalarName.same($0.name, template) }), !encoding.isEmpty,
            source.encoding.uppercased() != encoding.uppercased() {
             return "\(template) is in \(source.encoding): a database in \(encoding) is copied from template0."
         }
@@ -343,8 +348,8 @@ private struct PostgresNewDatabaseView: View {
                     ComboField(text: $form.encoding, choices: PostgresNewDatabaseForm.encodings, placeholder: "UTF8").frame(width: 200)
                 }
                 FieldRow("Template", width: 80) {
-                    Picker("Template", selection: $form.template) {
-                        ForEach(form.templates, id: \.self) { Text($0).tag($0) }
+                    Picker("Template", selection: $form.template.scalarName) {
+                        ForEach(form.templates, id: \.scalarName) { Text($0).tag($0.scalarName) }
                     }
                     .labelsHidden()
                     .fixedSize()

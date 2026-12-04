@@ -54,6 +54,10 @@ nonisolated protocol RelationalConsoleSupport: Sendable {
     /// The server's number for a console's connection (SQL Server's session ID), for the header; nil when it has none.
     func processID(of connection: any RelationalConnection) -> Int?
 
+    /// Why the header shows no number for a console's connection whose number may not be the server's (behind something
+    /// that numbers connections its own way); nil when there's nothing to say.
+    func processNote(of connection: any RelationalConnection) -> String?
+
     /// The statement that moves a connection to another database (`USE [shop]`); nil when the kind can't, and the console
     /// connects to the other database instead.
     func useDatabaseStatement(_ database: String, server: (any RelationalSession)?) -> String?
@@ -150,6 +154,9 @@ nonisolated protocol RelationalConsoleSupport: Sendable {
 nonisolated extension RelationalConsoleSupport {
     /// Check Syntax works: the server checks a script without running it.
     var syntaxCheckRefusal: String? { nil }
+
+    /// The number the header shows is the server's.
+    func processNote(of connection: any RelationalConnection) -> String? { nil }
 
     /// What the kind says by itself.
     @MainActor

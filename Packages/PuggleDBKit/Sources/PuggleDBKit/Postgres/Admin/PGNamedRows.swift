@@ -141,9 +141,9 @@ enum PGStatementWriting {
         return (yearOfEra + era * 400 + (month <= 2 ? 1 : 0), month, day)
     }
 
-    /// `values` without repeats, in their first order.
+    /// `values` without repeats, in their first order, told apart scalar by scalar as PostgreSQL tells names apart: two
+    /// that differ only in how an accent is written are both kept.
     static func unique(_ values: [String]) -> [String] {
-        var seen: Set<String> = []
-        return values.filter { seen.insert($0).inserted }
+        values.uniqueByScalars()
     }
 }

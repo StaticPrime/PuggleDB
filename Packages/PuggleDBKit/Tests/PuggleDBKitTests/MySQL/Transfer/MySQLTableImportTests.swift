@@ -256,9 +256,40 @@ struct MySQLTableImportTests {
         #expect(await RelationalImportJob.precedents(of: [visits, pets, owners, visits], session: session) == [pets: [owners], visits: [pets]])
         #expect(await RelationalImportJob.precedents(of: [visits, owners], session: session).isEmpty)
         #expect(await RelationalImportJob.precedents(of: [pets], session: session).isEmpty)
+        // Two tables whose names differ only in how an accent is written are two: a file waits only for the one its table refers to.
+        let composed = RelationalObjectRef(database: "shop", schema: "", name: "caf\u{E9}")
+        let decomposed = RelationalObjectRef(database: "shop", schema: "", name: "cafe\u{301}")
+        let menus = RelationalObjectRef(database: "shop", schema: "", name: "menus")
+        let twinKeys: [[String?]] = [["shop", "menus", "shop", "cafe\u{301}"]]
+        let twins = ScriptedMySQLTransferSession { sql, _, _ in
+            sql.contains("KEY_COLUMN_USAGE") ? Scripted.resultSet(["TABLE_SCHEMA", "TABLE_NAME", "REFERENCED_TABLE_SCHEMA", "REFERENCED_TABLE_NAME"], twinKeys) : [Scripted.affected(0)]
+        }
+        let waits = await RelationalImportJob.precedents(of: [composed, menus, decomposed], session: twins)
+        #expect(waits.count == 1 && waits[menus]?.count == 1 && waits[menus]?.first.map { ScalarName.same($0.name, decomposed.name) } == true, "\(waits)")
+        // A table whose rows refer to both waits for both: its file starts once both twins' files are in.
+        let bothKeys: [[String?]] = [["shop", "menus", "shop", "caf\u{E9}"], ["shop", "menus", "shop", "cafe\u{301}"]]
+        let both = ScriptedMySQLTransferSession { sql, _, _ in
+            sql.contains("KEY_COLUMN_USAGE") ? Scripted.resultSet(["TABLE_SCHEMA", "TABLE_NAME", "REFERENCED_TABLE_SCHEMA", "REFERENCED_TABLE_NAME"], bothKeys) : [Scripted.affected(0)]
+        }
+        let bothWaits = await RelationalImportJob.precedents(of: [composed, menus, decomposed], session: both)
+        #expect(bothWaits[menus]?.count == 2, "\(bothWaits)")
+        let twinJobs = [composed, menus, decomposed].map { table in
+            (name: table.name + ".csv", job: RelationalImportJob(file: URL(fileURLWithPath: "/" + table.name + ".csv"), format: .csv(delimiter: ",", hasHeader: true, nullText: ""), target: table))
+        }
+        let twinItems = RelationalImportJob.scheduleItems(twinJobs, precedents: bothWaits, together: [:])
+        #expect(twinItems.map(\.after) == [[], [ScalarName("shop.caf\u{E9}"), ScalarName("shop.cafe\u{301}")], []] && twinItems[1].after.count == 2,
+                "\(twinItems.map(\.after))")
+        for first in [0, 2] {
+            var twinSchedule = ImportSchedule(items: twinItems, concurrency: ImportConcurrency(maxRunning: 8, byteBudget: 1 << 20))
+            #expect(twinSchedule.nextToStart() == 0 && twinSchedule.nextToStart() == 2 && twinSchedule.nextToStart() == nil)
+            twinSchedule.finished(first, readied: true)
+            #expect(twinSchedule.nextToStart() == nil && twinSchedule.waiting(for: 1) == 2 - first, "after \(first)")
+            twinSchedule.finished(2 - first, readied: true)
+            #expect(twinSchedule.waiting(for: 1) == nil && twinSchedule.nextToStart() == 1, "after \(first)")
+        }
 
-        func item(_ name: String, _ bytes: Int64, _ target: String, after: Set<String> = [], prepares: Bool = false) -> ParallelImport.Item {
-            ParallelImport.Item(name: name, bytes: bytes, target: target, preparesTarget: prepares, after: after)
+        func item(_ name: String, _ bytes: Int64, _ target: String, after: [String] = [], prepares: Bool = false) -> ParallelImport.Item {
+            ParallelImport.Item(name: name, bytes: bytes, target: target, preparesTarget: prepares, after: Set(after.map { ScalarName($0) }))
         }
         var schedule = ImportSchedule(items: [item("visits", 300, "visits", after: ["pets"]), item("pets 1", 200, "pets", after: ["owners", "pets"]),
                                               item("pets 2", 100, "pets", after: ["owners"]), item("owners", 10, "owners"), item("other", 1, "other", after: ["elsewhere"])],
@@ -308,6 +339,9 @@ struct MySQLTableImportTests {
                 if sql.hasPrefix("SELECT DISTINCT TABLE_SCHEMA") { return Scripted.resultSet(["TABLE_SCHEMA", "TABLE_NAME", "REFERENCED_TABLE_SCHEMA", "REFERENCED_TABLE_NAME"], keys) }
                 if sql.contains("REFERENCED_TABLE_NAME = TABLE_NAME") { return Scripted.resultSet(["1"], sql.contains("TABLE_NAME = 'pets'") ? [["1"]] : []) }
                 if sql.contains("information_schema.STATISTICS") { return Scripted.resultSet(["COLUMN_NAME"], [["id"]]) }
+                if sql.contains("information_schema.INNODB_FOREIGN") {
+                    return Scripted.resultSet(["ID", "FOR_NAME", "REF_NAME"], keys.map { ["shop/\($0[1]!)_\($0[3]!)", "shop/\($0[1]!)", "shop/\($0[3]!)"] })
+                }
                 if let events = refusing(sql) { return events }
                 guard sql.hasPrefix("DELETE") else { return server.respond(sql, loaded, database) }
                 let table = sql.components(separatedBy: "`shop`.`").last.map { String($0.prefix { $0 != "`" }) } ?? ""
@@ -386,10 +420,165 @@ struct MySQLTableImportTests {
         // Owners have a favorite pet too, and none of them is told: the pets go first, then their owners.
         let circle = Related(circle: true)
         #expect(try await circle.run(["owners", "visits", "pets"]).documents == 3 && circle.holding == ["notes"], "\(circle.deletes)")
-        // A table another refers to isn’t emptied row by row.
+        // A table another refers to isn’t emptied row by row, nor unchecked.
         let alone = Related()
         let error = await #expect(throws: (any Error).self) { _ = try await alone.run(["owners"]) }
-        #expect(error?.localizedDescription.hasPrefix("Cannot delete or update a parent row") == true && alone.deletes == [["DELETE FROM `shop`.`owners`"]], "\(alone.deletes)")
+        #expect(error?.localizedDescription == "shop.owners can’t be emptied first: shop.pets refers to it (key pets_owners), and the import doesn’t empty shop.pets.")
+        #expect(alone.deletes == [["DELETE FROM `shop`.`owners`"]], "\(alone.deletes)")
+    }
+
+    /// Tables of one row each, every key with a row that refers along it (a row may refer to itself), on a server that
+    /// refuses to delete a row while a row refers to it and the foreign keys are checked: 1451, or 1217 when the account
+    /// can’t see the table that refers. It tells an account with PROCESS every key, as `INNODB_FOREIGN` does; one without
+    /// sees only the keys of the tables it may see. Tables are told apart scalar by scalar, as MySQL does.
+    private struct Referring {
+        let session: ScriptedMySQLTransferSession
+        private let rows: LockedValue<Set<ScalarName>>
+        /// The tables that still hold their row.
+        var holding: Set<String> { Set(rows.value.map(\.text)) }
+        /// The same, two whose names differ only in how an accent is written being two.
+        var holdingByScalars: Set<ScalarName> { rows.value }
+        /// A foreign key of `from` that refers to `to`.
+        typealias Key = (name: String, from: String, to: String)
+
+        /// `failsUnchecked`: a table whose DELETE fails while the keys are unchecked (for a trigger, say).
+        init(_ keys: [Key], seesEveryKey: Bool = true, hidden: Set<String> = [], failsUnchecked: String? = nil) {
+            let dialect = MySQLTransferTestDialect()
+            let id = MySQLTransferTest.column("id", "int", .integer)
+            let tables = Set(keys.flatMap { [$0.from, $0.to] }.map { ScalarName($0) })
+            for name in tables.map(\.text).sorted() {
+                dialect.tables.add(RelationalTableDetails(object: RelationalObject(ref: RelationalObjectRef(database: "shop", schema: "", name: name), kind: .table), columns: [id]))
+            }
+            let rows = LockedValue(tables)
+            self.rows = rows
+            let checked = LockedValue(true)
+            let server = Server()
+            session = ScriptedMySQLTransferSession(dialect: dialect) { sql, loaded, database in
+                if sql.hasPrefix("SELECT DISTINCT TABLE_SCHEMA, TABLE_NAME, REFERENCED_TABLE_SCHEMA") {
+                    return Scripted.resultSet(["TABLE_SCHEMA", "TABLE_NAME", "REFERENCED_TABLE_SCHEMA", "REFERENCED_TABLE_NAME"], keys.map { ["shop", $0.from, "shop", $0.to] })
+                }
+                if sql.contains("REFERENCED_TABLE_NAME = TABLE_NAME") {
+                    let toItself = keys.contains { ScalarName.same($0.from, $0.to) && sql.utf8.firstRange(of: Array("TABLE_NAME = '\($0.from)'".utf8)) != nil }
+                    return Scripted.resultSet(["1"], toItself ? [["1"]] : [])
+                }
+                if sql.contains("information_schema.STATISTICS") { return Scripted.resultSet(["COLUMN_NAME"], [["id"]]) }
+                if sql.contains("information_schema.INNODB_FOREIGN") {
+                    guard seesEveryKey else {
+                        return [.message(MySQLTransferTest.error("Access denied; you need (at least one of) the PROCESS privilege(s) for this operation", number: 1227, state: "42000"))]
+                    }
+                    return Scripted.resultSet(["ID", "FOR_NAME", "REF_NAME"], keys.map { ["shop/\($0.name)", "shop/\($0.from)", "shop/\($0.to)"] })
+                }
+                if sql.contains("CONSTRAINT_NAME") {
+                    return Scripted.resultSet(["TABLE_SCHEMA", "TABLE_NAME", "CONSTRAINT_NAME", "REFERENCED_TABLE_SCHEMA", "REFERENCED_TABLE_NAME"],
+                                              keys.filter { !hidden.contains($0.from) }.map { ["shop", $0.from, $0.name, "shop", $0.to] })
+                }
+                if sql.hasPrefix("SET foreign_key_checks = ") {
+                    checked.set(sql.hasSuffix("1"))
+                    return [Scripted.affected(0)]
+                }
+                guard sql.hasPrefix("DELETE") else { return server.respond(sql, loaded, database) }
+                let table = sql.components(separatedBy: "`shop`.`").last.map { String($0.prefix { $0 != "`" }) } ?? ""
+                return rows.withLock { rows in
+                    let isChecked = checked.value
+                    if !isChecked, failsUnchecked.map({ ScalarName.same($0, table) }) == true {
+                        return [.message(MySQLTransferTest.error("People stay on Sundays", number: 1644, state: "45000"))]
+                    }
+                    let referring = keys.filter { ScalarName.same($0.to, table) && rows.contains(ScalarName($0.from)) }
+                    if isChecked, !referring.isEmpty {
+                        if sql.hasPrefix("DELETE IGNORE") { return [Scripted.affected(0)] }
+                        let seen = referring.contains { !hidden.contains($0.from) }
+                        return [.message(MySQLTransferTest.error("Cannot delete or update a parent row: a foreign key constraint fails", number: seen ? 1451 : 1217))]
+                    }
+                    return [Scripted.affected(rows.remove(ScalarName(table)) == nil ? 0 : 1)]
+                }
+            }
+        }
+
+        /// Imports files of one row, each into the table it’s named for, emptied first.
+        func run(_ tables: [String]) async throws -> TransferReport {
+            try await RelationalTransferTest.withFolder { folder in
+                let jobs = try tables.enumerated().map { index, table in
+                    (name: "\(table) \(index).csv", job: RelationalImportJob(file: try RelationalTransferTest.file("\(table) \(index).csv", "id\n\(index)\n", in: folder),
+                                                                            format: .csv(delimiter: ",", hasHeader: true, nullText: ""),
+                                                                            target: RelationalObjectRef(database: "shop", schema: "", name: table), truncatesFirst: true))
+                }
+                return try await RelationalImportJob.run(jobs, session: session)
+            }
+        }
+
+        /// What the connection that emptied the tables sent.
+        var emptying: [String] {
+            session.connections.filter(\.isDedicated).map(\.connection.sentSQL).first { $0.contains { $0.hasPrefix("DELETE") } } ?? []
+        }
+
+        /// What it sent while the foreign keys were unchecked.
+        var unchecked: [String] {
+            let sent = emptying
+            guard let off = sent.firstIndex(of: "SET foreign_key_checks = 0") else { return [] }
+            return Array(sent[(off + 1)...].prefix { !$0.hasPrefix("SET foreign_key_checks") })
+        }
+    }
+
+    @Test("Rows that refer to themselves, or tables whose rows refer to one another in a circle, which MySQL deletes only with the foreign keys unchecked, are deleted so, around just those DELETEs, when every key that refers to the tables is one of theirs; the import’s rows go in checked: catches “Empty the table first” refused (1451) for a row that is its own manager, or for departments and their managers")
+    func emptiesCircles() async throws {
+        let staff = Referring([("staff_boss", "staff", "staff")])
+        let report = try await staff.run(["staff"])
+        #expect(report.documents == 1 && report.failed == 0 && staff.holding.isEmpty, "\(report.issues)")
+        #expect(staff.unchecked == ["DELETE FROM `shop`.`staff`"], "\(staff.emptying)")
+        let sent = staff.emptying
+        let on = try #require(sent.firstIndex(of: "SET foreign_key_checks = 1"))
+        #expect(sent.firstIndex { $0.hasPrefix("INSERT INTO") }.map { $0 > on } == true && sent.last == "COMMIT", "\(sent)")
+        // Departments and their managers, a file each.
+        let circle = Referring([("departments_manager", "departments", "people"), ("people_department", "people", "departments")])
+        let both = try await circle.run(["people", "departments"])
+        #expect(both.documents == 2 && both.failed == 0 && circle.holding.isEmpty, "\(both.issues) \(both.parts.compactMap(\.problem))")
+        #expect(Set(circle.unchecked) == ["DELETE FROM `shop`.`departments`", "DELETE FROM `shop`.`people`"] && circle.unchecked.count == 2, "\(circle.emptying)")
+        // A table they refer to, emptied with them, goes with them.
+        let more = Referring([("staff_boss", "staff", "staff"), ("staff_desk", "staff", "desks")])
+        #expect(try await more.run(["staff", "desks"]).documents == 2 && more.holding.isEmpty, "\(more.emptying)")
+        #expect(Set(more.unchecked) == ["DELETE FROM `shop`.`staff`", "DELETE FROM `shop`.`desks`"] && more.unchecked.count == 2, "\(more.emptying)")
+    }
+
+    @Test("Rows that can only go with the foreign keys unchecked stay when a table the import doesn’t empty refers to theirs, or the account can’t see every key that refers to them: the import is refused naming the table and the key, or saying what it would need, and a DELETE that fails unchecked puts the checks back: catches another table’s rows left pointing at nothing")
+    func refusesUnchecked() async throws {
+        let keys: [Referring.Key] = [("staff_boss", "staff", "staff"), ("bills_staff", "bills", "staff")]
+        let outside = Referring(keys)
+        let error = await #expect(throws: (any Error).self) { _ = try await outside.run(["staff"]) }
+        #expect(error?.localizedDescription == "shop.staff can’t be emptied first: shop.bills refers to it (key bills_staff), and the import doesn’t empty shop.bills.")
+        #expect(outside.holding == ["staff", "bills"] && !outside.session.sentSQL.contains { $0.hasPrefix("SET foreign_key_checks") }, "\(outside.emptying)")
+        // An account without PROCESS names a key it sees; one it can’t see might be there.
+        let seen = Referring(keys, seesEveryKey: false)
+        let seenError = await #expect(throws: (any Error).self) { _ = try await seen.run(["staff"]) }
+        #expect(seenError?.localizedDescription == "shop.staff can’t be emptied first: shop.bills refers to it (key bills_staff), and the import doesn’t empty shop.bills.")
+        let accounts: [(keys: [Referring.Key], hidden: Set<String>)] = [(keys, ["bills"]), ([keys[0]], [])]
+        for (keys, hidden) in accounts {
+            let unseen = Referring(keys, seesEveryKey: false, hidden: hidden)
+            let error = await #expect(throws: (any Error).self) { _ = try await unseen.run(["staff"]) }
+            #expect(error?.localizedDescription == "shop.staff can’t be emptied first: its rows can only go with the foreign keys unchecked, "
+                + "and only an account with the PROCESS privilege can see that no other table refers to it.", "\(hidden)")
+            #expect(unseen.holding.contains("staff") && !unseen.session.sentSQL.contains { $0.hasPrefix("SET foreign_key_checks") })
+        }
+        // A DELETE that fails with the keys unchecked: they’re checked again, and nothing is emptied.
+        let failing = Referring([("departments_manager", "departments", "people"), ("people_department", "people", "departments")], failsUnchecked: "people")
+        let failure = await #expect(throws: (any Error).self) { _ = try await failing.run(["people", "departments"]) }
+        #expect(failure?.localizedDescription == "People stay on Sundays")
+        let sent = failing.emptying
+        let off = try #require(sent.firstIndex(of: "SET foreign_key_checks = 0"))
+        #expect(sent[off...].contains("SET foreign_key_checks = 1") && sent.contains("ROLLBACK") && !sent.contains("COMMIT"), "\(sent)")
+    }
+
+    @Test("A table the import doesn’t empty, whose name differs from the emptied one’s only in how an accent is written, stops the import when its key refers to it, as any other table would, to an account that sees every key and to one that sees only some: catches its rows left pointing at nothing, taken for the import’s own")
+    func refusesUncheckedForTwin() async throws {
+        let (composed, decomposed) = ("caf\u{E9}", "cafe\u{301}")
+        let keys: [Referring.Key] = [("cafe_boss", composed, composed), ("other_boss", decomposed, composed)]
+        let message = "shop.\(composed) can’t be emptied first: shop.\(decomposed) refers to it (key other_boss), and the import doesn’t empty shop.\(decomposed)."
+        for seesEveryKey in [true, false] {
+            let twins = Referring(keys, seesEveryKey: seesEveryKey)
+            let error = await #expect(throws: (any Error).self) { _ = try await twins.run([composed]) }
+            #expect(error.map { Array($0.localizedDescription.utf8) } == Array(message.utf8), "\(seesEveryKey): \(error?.localizedDescription.debugDescription ?? "none")")
+            #expect(twins.holdingByScalars == [ScalarName(composed), ScalarName(decomposed)] && !twins.session.sentSQL.contains { $0.hasPrefix("SET foreign_key_checks") },
+                    "\(seesEveryKey): \(twins.emptying)")
+        }
     }
 
     @Test("Tables emptied together come with those that refer to others first, the last referring to none of the rest, even through a table that isn’t emptied; a circle or a table that refers to none is left as it is: catches files that wait for one another for good")
@@ -411,8 +600,8 @@ struct MySQLTableImportTests {
         #expect(Set(RelationalImportJob.emptiedTogether([owners, pets], precedents: circle)[owners] ?? []) == [owners, pets])
 
         // The item that prepares the others’ targets starts first; the others wait for it, then for what they come after.
-        func item(_ name: String, after: Set<String> = [], by: String?) -> ParallelImport.Item {
-            ParallelImport.Item(name: name, bytes: 1, target: name, preparesTarget: true, after: after, preparedBy: by)
+        func item(_ name: String, after: [String] = [], by: String?) -> ParallelImport.Item {
+            ParallelImport.Item(name: name, bytes: 1, target: name, preparesTarget: true, after: Set(after.map { ScalarName($0) }), preparedBy: by)
         }
         var schedule = ImportSchedule(items: [item("visits", after: ["pets", "vets"], by: "vets"), item("pets", after: ["owners"], by: "vets"), item("owners", after: ["vets"], by: nil),
                                               item("vets", by: "vets")], concurrency: ImportConcurrency(maxRunning: 8, byteBudget: 1 << 20))
@@ -451,15 +640,31 @@ struct MySQLTableImportTests {
         }
     }
 
-    @Test("A lock wait that times out refuses its row, and ends the import only on a server that rolls the whole transaction back for it (innodb_rollback_on_timeout): catches rows after the timeout kept alone, or an import ended for one row")
+    @Test("A lock wait that times out stops the import there, with the server’s words and where to find the session holding the lock, whether its rows go in with LOAD DATA or as INSERTs, into a table with transactions or without, whatever innodb_rollback_on_timeout says: catches a locked batch sent again in halves or a row at a time, each part waiting the timeout again, and reported as refused rows")
     func lockTimeouts() async throws {
         let timeout = [RelationalEvent.message(MySQLTransferTest.error("Lock wait timeout exceeded; try restarting transaction", number: 1205, state: "HY000"))]
-        let (report, _) = try await Self.run("id,name\n1,Ann\n2,Bob\n3,Cy\n", server: Server(insert: { $0.contains("'Bob'") ? timeout : nil }))
-        #expect(report.documents == 2 && report.issues == [TransferIssue(location: "row 3", message: "Lock wait timeout exceeded; try restarting transaction")])
-        let error = await #expect(throws: TransferError.self) {
-            _ = try await Self.run("id,name\n1,Ann\n2,Bob\n3,Cy\n", server: Server(rollsBackOnTimeout: true, insert: { $0.contains("'Bob'") ? timeout : nil }))
+        let cases: [(method: RelationalImportMethod, engine: String?, rollsBack: Bool)] = [(.insert, nil, false), (.insert, nil, true), (.bulkLoad, nil, false),
+                                                                                           (.insert, "MyISAM", false)]
+        for (method, engine, rollsBack) in cases {
+            let server = Server(localInfile: true, engine: engine, rollsBackOnTimeout: rollsBack, insert: { $0.contains("'Bob'") ? timeout : nil },
+                                load: { rows in rows.contains { $0.contains("Bob") } ? timeout : MySQLTransferTest.loaded(rows.count) })
+            let session = ScriptedMySQLTransferSession(dialect: Self.dialect()) { sql, loaded, database in server.respond(sql, loaded, database) }
+            let error = await #expect(throws: TransferError.self) {
+                try await RelationalTransferTest.withFolder { folder in
+                    let file = try RelationalTransferTest.file("customers.csv", "id,name\n1,Ann\n2,Bob\n3,Cy\n", in: folder)
+                    _ = try await RelationalImportJob(file: file, format: .csv(delimiter: ",", hasHeader: true, nullText: ""), target: Self.customers, method: method)
+                        .run(session: session)
+                }
+            }
+            let stays = engine == nil ? "" : " The row that went in before it stays in the table, as the table’s storage engine, MyISAM, has no transactions."
+            #expect(error?.message == "The import stopped, as another session held a lock it needed for longer than the server waits: Lock wait timeout exceeded; try "
+                    + "restarting transaction. Connection ▸ Locks shows which session it is: most often a transaction left open in a console. End its "
+                    + "transaction, or stop it there, then import again." + stays, "\(error?.message ?? "")")
+            // The batch is sent once (a MyISAM table’s rows a statement each: Ann’s, then Bob’s), and nothing is committed.
+            let sent = session.dedicatedSQL
+            #expect(sent.filter { $0.hasPrefix("INSERT INTO") || $0.hasPrefix("LOAD DATA") }.count == (engine == nil ? 1 : 2), "\(method) \(sent)")
+            #expect(!sent.contains("COMMIT"))
         }
-        #expect(error?.message.hasPrefix("The server ended the import’s transaction when a row failed, so nothing was imported: Lock wait timeout") == true, "\(error?.message ?? "")")
     }
 }
 

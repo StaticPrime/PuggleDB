@@ -54,6 +54,12 @@ final class SQLServerAgentTabModel: RelationalTabModel {
     private(set) var jobs: [SQLServerAgentJob] = []
     var selectedJobID: UUID?
     var jobSearch = ""
+    /// The columns the lists are sorted by, the first first; none keeps the server's order.
+    var jobOrder: [KeyPathComparator<SQLServerAgentJob>] = []
+    var alertOrder: [KeyPathComparator<SQLServerAgentAlert>] = []
+    var operatorOrder: [KeyPathComparator<SQLServerAgentOperator>] = []
+    var proxyOrder: [KeyPathComparator<SQLServerAgentProxy>] = []
+    var logOrder: [KeyPathComparator<SQLServerAgentLogEntry>] = []
     var refreshInterval: SQLServerDataRefresh = .off {
         didSet { restartTimer() }
     }
@@ -259,8 +265,9 @@ final class SQLServerAgentTabModel: RelationalTabModel {
 
     var shownJobs: [SQLServerAgentJob] {
         let text = jobSearch.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else { return jobs }
+        guard !text.isEmpty else { return jobs.sorted(using: jobOrder) }
         return jobs.filter { $0.name.localizedCaseInsensitiveContains(text) || $0.category.localizedCaseInsensitiveContains(text) || $0.owner.localizedCaseInsensitiveContains(text) }
+            .sorted(using: jobOrder)
     }
 
     var selectedJob: SQLServerAgentJob? { jobs.first { $0.id == selectedJobID } }
@@ -676,8 +683,8 @@ struct SQLServerAgentJobsPage: View {
     }
 
     private var table: some View {
-        Table(model.shownJobs, selection: $model.selectedJobID) {
-            TableColumn("Name") { job in
+        Table(model.shownJobs, selection: $model.selectedJobID, sortOrder: $model.jobOrder) {
+            TableColumn("Name", value: \.name) { job in
                 HStack(spacing: 6) {
                     Image(systemName: "clock").foregroundStyle(job.isEnabled ? Theme.accent : Theme.textTertiary).frame(width: 14)
                     Text(job.name).foregroundStyle(job.isEnabled ? Theme.textPrimary : Theme.textTertiary).lineLimit(1)
@@ -685,16 +692,16 @@ struct SQLServerAgentJobsPage: View {
                 }
             }
             .width(min: 140, ideal: 220)
-            TableColumn("Status") { job in
+            TableColumn("Status", value: \.statusText) { job in
                 if job.isRunning {
                     Label(job.lastExecutedStep.map { "Running (after step \($0))" } ?? "Running", systemImage: "play.circle.fill")
-                        .foregroundStyle(Theme.accent).lineLimit(1)
+                        .foregroundStyle(Theme.accentText).lineLimit(1)
                 } else {
                     Text(job.isRunnable ? "Idle" : (job.stepCount == 0 ? "No steps" : "Not runnable")).foregroundStyle(Theme.textSecondary)
                 }
             }
             .width(min: 70, ideal: 110)
-            TableColumn("Last Run") { job in
+            TableColumn("Last Run", value: \.lastRunOrNever) { job in
                 HStack(spacing: 4) {
                     Image(systemName: SQLServerAgentOutcomeStyle.symbol(job.lastRunOutcome)).foregroundStyle(SQLServerAgentOutcomeStyle.color(job.lastRunOutcome))
                         .accessibilityLabel(job.lastRunOutcome?.displayName ?? "Never run")
@@ -703,14 +710,14 @@ struct SQLServerAgentJobsPage: View {
                 .help(job.lastRunMessage ?? "")
             }
             .width(min: 100, ideal: 140)
-            TableColumn("Took") { job in Text(job.lastRunDuration.map(SQLServerDataTime.duration) ?? "").monospacedDigit().foregroundStyle(Theme.textSecondary) }
+            TableColumn("Took", value: \.tookOrNone) { job in Text(job.lastRunDuration.map(SQLServerDataTime.duration) ?? "").monospacedDigit().foregroundStyle(Theme.textSecondary) }
                 .width(min: 40, ideal: 70)
-            TableColumn("Next Run") { job in
+            TableColumn("Next Run", value: \.nextRunOrNever) { job in
                 Text(job.nextRun.map { SQLServerDataTime.short($0, in: model.zone) } ?? (job.isScheduled ? "" : "Not scheduled"))
                     .foregroundStyle(job.isScheduled && job.isEnabled ? Theme.textPrimary : Theme.textTertiary)
             }
             .width(min: 90, ideal: 130)
-            TableColumn("Category") { job in Text(job.category).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Category", value: \.category) { job in Text(job.category).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 80, ideal: 150)
         }
         .font(.db(12))
@@ -767,4 +774,17 @@ struct SQLServerAgentJobsPage: View {
             EmptyStateView(symbol: "clock", title: "Select a Job", message: "Its owner, steps, schedules and last run show here.")
         }
     }
+}
+
+// MARK: What the columns sort by
+
+/// What the jobs' columns show, which a click on their header sorts by, blanks first.
+fileprivate extension SQLServerAgentJob {
+    var statusText: String {
+        if isRunning { return lastExecutedStep.map { "Running (after step \($0))" } ?? "Running" }
+        return isRunnable ? "Idle" : (stepCount == 0 ? "No steps" : "Not runnable")
+    }
+    var lastRunOrNever: Date { lastRun ?? .distantPast }
+    var tookOrNone: Int { lastRunDuration ?? -1 }
+    var nextRunOrNever: Date { nextRun ?? .distantPast }
 }

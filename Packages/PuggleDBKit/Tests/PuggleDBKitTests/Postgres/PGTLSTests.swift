@@ -109,6 +109,37 @@ struct PGTLSTests {
         await session.disconnect()
     }
 
+    @Test("Only a connection that needs TLS is told the server has none when it fails after the server said so; one that may go on without TLS is told what failed: catches a timeout or a dropped connection after a plain answer worded as the SSL mode needing TLS")
+    func failureAfterPlainAnswer() {
+        let place = "127.0.0.1:5432"
+        #expect(PGNetworkStream.failure(after: .refused, isRequired: false, place: place) == nil)
+        let required = PGNetworkStream.failure(after: .refused, isRequired: true, place: place) as? DatabaseError
+        #expect(required?.errorDescription?.hasPrefix("127.0.0.1:5432 doesn’t take TLS connections, and the SSL mode needs one.") == true)
+        #expect(PGNetworkStream.failure(after: .accepted, isRequired: true, place: place) == nil)
+        let unexpected = PGNetworkStream.failure(after: .unexpected(UInt8(ascii: "X")), isRequired: false, place: place) as? DatabaseError
+        #expect(unexpected?.errorDescription == "127.0.0.1:5432 didn’t answer like a PostgreSQL server. Check the host and port.")
+    }
+
+    @Test("A server without TLS tells a sign-in that needs TLS (an AWS IAM token, a client certificate) to turn TLS on, never to choose prefer or disable, which it can't sign in with: catches the password sign-in's sentence given to every sign-in")
+    func refusalForSignInThatNeedsTLS() async throws {
+        let plain = try await ScriptedPostgresServer.start { $0.auth = .cleartext(password: "pug") }
+        defer { plain.stop() }
+        let needsTLS = "127.0.0.1:\(plain.port) doesn’t take TLS connections, and the sign-in method needs one. Turn TLS on in the server’s settings (ssl = on)."
+        let iam = await #expect(throws: DatabaseError.self) {
+            _ = try await PostgresClientConnector.scripted().connect(request(plain, password: "the-secret-key", auth: .awsIAM, sslMode: .require) { profile in
+                profile.awsRegion = "eu-central-1"
+                profile.awsAccessKeyID = "AKIAPROFILE"
+            })
+        }
+        #expect(iam?.errorDescription == needsTLS)
+        let secrets = ConnectionSecrets(clientCertificate: try PGTestTLS.data("client.p12"), clientCertificatePassword: PGTestTLS.password)
+        let certificate = await #expect(throws: DatabaseError.self) {
+            _ = try await PostgresClientConnector.scripted().connect(request(plain, auth: .clientCertificate, sslMode: .verifyCA, user: "certuser", secrets: secrets))
+        }
+        #expect(certificate?.errorDescription == needsTLS)
+        #expect(!plain.events.contains { if case .startup = $0 { true } else { false } })
+    }
+
     @Test("allow starts plain and tries TLS after a hostssl server refuses; prefer tries plain after a hostnossl server refuses")
     func fallbacks() async throws {
         let hostssl = try await ScriptedPostgresServer.start {

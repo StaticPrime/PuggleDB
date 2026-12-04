@@ -234,7 +234,14 @@ final class PostgresConnectionEditorState {
         openedDraft.unseenSecrets = typedOver
     }
 
-    var canSave: Bool { !draft.profile.name.trimmingCharacters(in: .whitespaces).isEmpty && !isSaving }
+    var canSave: Bool { !isSaving }
+
+    /// The name a connection saved without one gets: its first server's with the database, that no other connection
+    /// has; nil while it has no host.
+    var suggestedName: String? {
+        let profile = draft.makeProfile()
+        return profile.hosts.isEmpty ? nil : app.library.library.unusedName(profile.suggestedName)
+    }
 
     /// Checks the settings, saves them (and the secrets), and returns the saved connection. The saved secrets are read
     /// first, so that one that isn't in the form yet is never taken for one removed; when they couldn't be, only those
@@ -247,6 +254,7 @@ final class PostgresConnectionEditorState {
         guard !isClosed else { return nil }
         problem = validate()
         guard problem == nil else { return nil }
+        if draft.profile.name.trimmingCharacters(in: .whitespaces).isEmpty, let name = suggestedName { draft.profile.name = name }
         var saved = SavedConnection(postgreSQL: draft.makeProfile(), folderID: draft.folderID)
         saved.tags = draft.tags
         do {
@@ -367,6 +375,16 @@ final class PostgresConnectionEditorState {
         }
     }
 
+    /// What to check when nothing took the connection at a server's port, which the failure's sentence doesn't say; nil
+    /// for any other failure, and through an SSH tunnel or a proxy.
+    var testAdvice: String? {
+        let profile = draft.makeProfile()
+        guard profile.transport != .ssh, profile.proxy == nil,
+              profile.hosts.contains(where: { testFailure == "Couldn’t reach \($0.displayString): connection refused." }) else { return nil }
+        return "Nothing takes connections there. Check that the PostgreSQL server is running, that the port is the one it listens on (its port setting), and, "
+            + "on another machine, that it listens on the network (listen_addresses) and no firewall is in the way."
+    }
+
     func stopTest() {
         testTask?.cancel()
         testTask = nil
@@ -407,9 +425,10 @@ struct PostgresConnectionEditorView: View {
             ConnectionEditorHeader(title: editor.isNew ? "New PostgreSQL Connection" : "Edit PostgreSQL Connection", name: $editor.draft.profile.name,
                                    color: $editor.draft.profile.color, folderID: $editor.draft.folderID, folders: editor.app.library.folders,
                                    tags: $editor.draft.tags,
-                                   tagSuggestions: ConnectionTagInput.suggestions(from: editor.app.library.connections, excluding: editor.draft.profile.id))
+                                   tagSuggestions: ConnectionTagInput.suggestions(from: editor.app.library.connections, excluding: editor.draft.profile.id),
+                                   namePlaceholder: editor.suggestedName ?? "Connection name")
             Divider()
-            Picker("", selection: $editor.tab) {
+            Picker("Settings", selection: $editor.tab) {
                 ForEach(PostgresConnectionEditorState.Tab.allCases) { tab in Text(tab.rawValue).tag(tab) }
             }
             .pickerStyle(.segmented)
@@ -434,8 +453,8 @@ struct PostgresConnectionEditorView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 12)
             }
-            // A long list of other parameters scrolls rather than making the sheet taller than its window.
-            .frame(minHeight: 330, maxHeight: 580)
+            // A long list of other parameters scrolls rather than making the sheet taller than its window, or than a small display.
+            .editorTabsHeight()
             if let problem = editor.secretsProblem {
                 ConnectionEditorSecretsProblem(text: problem) { editor.readSecrets() }
             }
@@ -484,9 +503,11 @@ private struct PostgresServerTab: View {
                             HStack(spacing: 6) {
                                 TextField("host", text: hostBinding(index))
                                     .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 240)
+                                    .accessibilityLabel("Server \(index + 1), its host")
                                 Text(":").foregroundStyle(Theme.textSecondary)
                                 TextField(String(PostgresHost.defaultPort), text: portBinding(index))
                                     .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 70)
+                                    .accessibilityLabel("Server \(index + 1), its port")
                                 Button {
                                     editor.draft.hosts.remove(at: index)
                                 } label: {
@@ -494,15 +515,18 @@ private struct PostgresServerTab: View {
                                 }
                                 .buttonStyle(.borderless)
                                 .help("Remove this server")
+                                .accessibilityLabel("Remove server \(index + 1)")
                             }
                         }
                     } else {
                         HStack(spacing: 10) {
                             TextField("localhost", text: hostBinding(0))
                                 .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 260)
+                                .accessibilityLabel("Server")
                             Text("Port:").font(.db(12.5))
                             TextField(String(PostgresHost.defaultPort), text: portBinding(0))
                                 .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 80)
+                                .accessibilityLabel("Port")
                         }
                     }
                     Button {
@@ -528,6 +552,7 @@ private struct PostgresServerTab: View {
             FormRow(label: "Database:") {
                 TextField("postgres", text: $editor.draft.profile.database)
                     .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 220)
+                    .accessibilityLabel("Database")
             }
             Note(text: "The database PuggleDB connects to first, and the one the tree opens with.")
             FormRow(label: "") {
@@ -592,6 +617,7 @@ private struct PostgresAuthenticationTab: View {
             FormRow(label: "User name:") {
                 TextField(method == .awsIAM ? "The database user" : "", text: $editor.draft.profile.username)
                     .textFieldStyle(.roundedBorder).frame(width: 300)
+                    .accessibilityLabel("User name")
             }
             switch method {
             case .password:
@@ -605,6 +631,7 @@ private struct PostgresAuthenticationTab: View {
                     }
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 300)
+                    .accessibilityLabel("Password")
                     Button {
                         showsPassword.toggle()
                     } label: {
@@ -612,6 +639,7 @@ private struct PostgresAuthenticationTab: View {
                     }
                     .buttonStyle(.borderless)
                     .help(showsPassword ? "Hide the password" : "Show the password")
+                    .accessibilityLabel(showsPassword ? "Hide the password" : "Show the password")
                 }
                 Note(text: "The password is kept in your keychain, never in PuggleDB’s files.")
                 Note(text: "PuggleDB signs in the way the server asks: with SCRAM-SHA-256 (and channel binding over TLS), MD5, or the password itself, as for LDAP, RADIUS and PAM accounts.")
@@ -623,22 +651,27 @@ private struct PostgresAuthenticationTab: View {
                 FormRow(label: "Service name:") {
                     TextField("postgres", text: editor.text(\.kerberosServiceName))
                         .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 200)
+                        .accessibilityLabel("Service name")
                 }
                 Note(text: "Signs in with your Kerberos ticket: get one first, with Ticket Viewer or kinit. PuggleDB keeps no password for it. Change the service name only when the server’s krb_srvname isn’t postgres.")
             case .awsIAM:
                 FormRow(label: "Access key ID:") {
                     TextField("Optional", text: editor.text(\.awsAccessKeyID))
                         .textFieldStyle(.roundedBorder).frame(width: 300)
+                        .accessibilityLabel("Access key ID")
                 }
                 FormRow(label: "Secret access key:") {
                     SecureField("", text: $editor.draft.password).textFieldStyle(.roundedBorder).frame(width: 300)
+                        .accessibilityLabel("Secret access key")
                 }
                 FormRow(label: "Session token:") {
                     SecureField("For temporary credentials", text: $editor.draft.awsSessionToken).textFieldStyle(.roundedBorder).frame(width: 300)
+                        .accessibilityLabel("Session token")
                 }
                 FormRow(label: "Region:") {
                     TextField("From the host name", text: editor.text(\.awsRegion))
                         .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 200)
+                        .accessibilityLabel("Region")
                 }
                 Note(text: "Signs in with an IAM authentication token for the user, made from your AWS credentials. The secret access key and the session token are kept in your keychain. Leave all three empty to use AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN from the environment PuggleDB was opened in (only when it’s opened from Terminal).")
                 Note(text: "Leave the region empty to read it from the host name (….us-east-1.rds.amazonaws.com).")
@@ -660,7 +693,7 @@ private struct PostgresAuthenticationTab: View {
 
 // MARK: - TLS
 
-private struct PostgresTLSTab: View {
+struct PostgresTLSTab: View {
     @Bindable var editor: PostgresConnectionEditorState
 
     /// Whether the server's certificate must be signed by the connection's own certificate authority, rather than one
@@ -701,6 +734,7 @@ private struct PostgresTLSTab: View {
                     FormRow(label: "Certificate authority:") {
                         Text(ca.fileName).font(.code(12))
                         Button("Choose…", action: chooseCA)
+                            .accessibilityLabel("Choose the certificate authority’s certificate")
                     }
                 }
             }
@@ -713,13 +747,16 @@ private struct PostgresTLSTab: View {
                         editor.draft.clientCertificateName = nil
                         editor.draft.clientCertificatePassword = ""
                     }
+                    .accessibilityLabel("Remove the client certificate")
                 }
                 Button("Choose…", action: chooseClientCertificate)
+                    .accessibilityLabel("Choose your client certificate")
             }
             if editor.draft.clientCertificate != nil {
                 FormRow(label: "Certificate password:") {
                     SecureField("If it has one", text: $editor.draft.clientCertificatePassword)
                         .textFieldStyle(.roundedBorder).frame(width: 240)
+                        .accessibilityLabel("Certificate password")
                 }
             }
             Note(text: "A .p12 file holding your certificate and its private key, for servers that ask for one and for signing in with it. PuggleDB keeps it in your keychain.")
@@ -727,9 +764,10 @@ private struct PostgresTLSTab: View {
         .padding(.top, 4)
     }
 
-    private func chooseCA() {
-        guard let ca = CertificateChooser.certificateAuthority() else { return }
+    func chooseCA() {
+        guard let ca = CertificateChooser.certificateAuthority(refuse: { editor.problem = $0 }) else { return }
         editor.draft.profile.tls.caCertificate = ca
+        editor.problem = nil
     }
 
     private func chooseClientCertificate() {
@@ -766,14 +804,16 @@ private struct PostgresAdvancedTab: View {
             FormRow(label: "Application name:") {
                 TextField("PuggleDB", text: editor.text(\.applicationName))
                     .textFieldStyle(.roundedBorder).frame(width: 220)
+                    .accessibilityLabel("Application name")
             }
             Note(text: "How the server’s activity and logs name this connection.")
-            FormRow(label: "Connect timeout (s):") { number(\.connectTimeoutSeconds, placeholder: "15") }
-            FormRow(label: "Statement timeout (s):") { number(\.statementTimeoutSeconds, placeholder: "No limit") }
+            FormRow(label: "Connect timeout (s):") { number(\.connectTimeoutSeconds, placeholder: "15").accessibilityLabel("Connect timeout in seconds") }
+            FormRow(label: "Statement timeout (s):") { number(\.statementTimeoutSeconds, placeholder: "No limit").accessibilityLabel("Statement timeout in seconds") }
             Note(text: "Leave a field empty to use the default shown in gray. A statement still running when its timeout is up is stopped.")
             FormRow(label: "Search path:") {
                 TextField("The server’s", text: editor.text(\.searchPath))
                     .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 220)
+                    .accessibilityLabel("Search path")
             }
             Note(text: "The schemas to look in for names given without one, in order, separated by commas: shop, public.")
             Divider().padding(.vertical, 4)
@@ -789,9 +829,11 @@ private struct PostgresAdvancedTab: View {
                         HStack(spacing: 6) {
                             TextField("name", text: keyBinding(index))
                                 .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 160)
+                                .accessibilityLabel("Other parameter \(index + 1), its name")
                             Text("=").foregroundStyle(Theme.textSecondary)
                             TextField("value", text: valueBinding(index))
                                 .textFieldStyle(.roundedBorder).font(.code(12)).frame(width: 220)
+                                .accessibilityLabel("Other parameter \(index + 1), its value")
                             Button {
                                 editor.draft.parameters.remove(at: index)
                             } label: {
@@ -799,6 +841,7 @@ private struct PostgresAdvancedTab: View {
                             }
                             .buttonStyle(.borderless)
                             .help("Remove this parameter")
+                            .accessibilityLabel("Remove other parameter \(index + 1)")
                             if Self.namesFile(row.key) {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .foregroundStyle(Theme.warning)
@@ -862,13 +905,14 @@ private struct PostgresAdvancedTab: View {
 // MARK: - Test Connection
 
 /// Test Connection's sheet for a PostgreSQL connection: Connected says the server's version and whether TLS is on.
-private struct PostgresTestConnectionView: View {
+struct PostgresTestConnectionView: View {
     @Bindable var editor: PostgresConnectionEditorState
 
     var body: some View {
         ConnectionTestSheet(connectionName: editor.draft.profile.name, color: editor.draft.profile.color, isTesting: editor.isTesting,
                             steps: editor.testSteps, connected: editor.testResult.map(Self.summary),
-                            failure: editor.testFailure, stop: { editor.stopTest() }, done: { editor.showsTest = false })
+                            failure: editor.testFailure, stop: { editor.stopTest() }, done: { editor.showsTest = false },
+                            saysFailureOnce: true, advice: editor.testAdvice)
     }
 
     /// "PostgreSQL 17.2, TLS 1.3", or "…, without TLS".

@@ -162,7 +162,9 @@ struct SQLServerQueryCodeTests {
         #expect(text.contains("\t\tUser:     url.UserPassword(\"app\", os.Getenv(\"MSSQL_PASSWORD\")),\n\t\tHost:     \"db.example.com:1433\","))
         #expect(text.contains("\trows, err := db.Query(query, sql.Named(\"total\", \"10\"))") && text.contains("\t_ \"github.com/microsoft/go-mssqldb\""))
         let principal = code(.go, profile: profile(.entraServicePrincipal(clientID: "client", tenantID: "tenant")))
-        #expect(principal.contains("\t\"github.com/microsoft/go-mssqldb/azuread\"") && principal.contains("settings.Set(\"fedauth\", \"ActiveDirectoryServicePrincipal\")"))
+        // The imports in the order gofmt sorts them.
+        #expect(principal.contains("\t_ \"github.com/microsoft/go-mssqldb\"\n\t\"github.com/microsoft/go-mssqldb/azuread\"\n)\n"))
+        #expect(principal.contains("settings.Set(\"fedauth\", \"ActiveDirectoryServicePrincipal\")"))
         #expect(principal.contains("url.UserPassword(\"client@tenant\", os.Getenv(\"MSSQL_CLIENT_SECRET\"))") && principal.contains("sql.Open(azuread.DriverName, "))
         let token = code(.go, profile: profile(.entraAccessToken))
         #expect(token.contains("\tmssql \"github.com/microsoft/go-mssqldb\"") && token.contains("mssql.NewAccessTokenConnector(address.String(), "))

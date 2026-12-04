@@ -150,7 +150,7 @@ extension RedisWindowController {
     /// the Profiler running on it has been asked about.
     func toolsAllowDisconnecting(_ connection: RedisOpenConnection, then disconnect: @escaping () -> Void) {
         let running = workspace.runningTools(on: connection)
-        guard let first = running.first, let window else { return disconnect() }
+        guard let first = running.first, let window = presentingWindow else { return disconnect() }
         #if DEBUG
         if DebugLaunchOptions.isAutomated && !RedisWorkspaceModel.asksInAutomatedRuns { return disconnect() }
         #endif

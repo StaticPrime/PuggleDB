@@ -69,6 +69,9 @@ nonisolated extension SQLServerDialect: RelationalPlanSupport {
                                          wasRolledBack: explanation.wasRolledBack)
     }
 
+    /// In an open transaction the batch runs behind a savepoint that's rolled back to (`SQLServerShowplan.explain`).
+    var explainsInsideTransactions: Bool { true }
+
     /// The sentence `SQLServerShowplan.problem(with:sql:)` gives for a temporary table the batch makes itself.
     func offersActualPlan(after error: any Error) -> Bool {
         guard let error = error as? SQLServerPlanError else { return false }

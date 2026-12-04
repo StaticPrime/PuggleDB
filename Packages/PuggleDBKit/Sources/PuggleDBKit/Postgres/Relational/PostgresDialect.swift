@@ -172,6 +172,12 @@ public struct PostgresDialect: RelationalSyntax, RelationalQueryWriting, Relatio
         RelationalQueryBuilder(root: root).whereClause(types: types.mapValues(PGType.init(relational:)))
     }
 
+    /// The same, with the columns’ types told apart scalar by scalar, as PostgreSQL tells column names apart: of two
+    /// columns whose names differ only in how an accent is written, each is written by its own type.
+    public func whereClause(_ root: RelationalConditionGroup, types: RelationalColumnTypes) -> String {
+        RelationalQueryBuilder(root: root).whereClause(types: PGColumnTypes(relational: types))
+    }
+
     public func orderByClause(_ sort: [RelationalSortColumn]) -> String {
         RelationalQueryBuilder(sort: sort).postgresOrderByClause()
     }

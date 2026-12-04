@@ -18,6 +18,8 @@ final class MySQLServerChangeRunner {
     var problem: String?
     /// The statements applied before the one that failed (passwords hidden), for “Applied so far”.
     private(set) var applied: [String] = []
+    /// The last run was stopped: what it had applied by then isn't known.
+    private(set) var wasStopped = false
     /// What the server said while applying (warnings and notes).
     private(set) var messages: [RelationalMessage] = []
 
@@ -50,6 +52,7 @@ final class MySQLServerChangeRunner {
         }
         problem = nil
         applied = []
+        wasStopped = false
         messages = []
         isRunning = true
         let applying = Task { if let custom { try await custom(session) } else { try await change.apply(session: session) } }
@@ -72,6 +75,7 @@ final class MySQLServerChangeRunner {
                 if isStopping {
                     problem = RelationalChange.Failure.stopped(at: nil, of: change.statements.count, applied: nil, rolledBack: false)
                         + (change.statements.count > 1 ? " Any statement before it stays applied." : "")
+                    wasStopped = true
                 }
                 return false
             }
@@ -249,7 +253,7 @@ final class MySQLServerChangeReview: Identifiable {
     @ObservationIgnored var apply: ((any MySQLSession) async throws -> [RelationalMessage])?
     /// After the change is made, with what the server said.
     @ObservationIgnored var onDone: (([RelationalMessage]) -> Void)?
-    /// After a failure that left some statements applied: refresh what shows them.
+    /// After a failure that left some statements applied, or a stop that may have: refresh what shows them.
     @ObservationIgnored var onPartlyApplied: (() -> Void)?
     @ObservationIgnored var close: () -> Void = {}
     @ObservationIgnored weak var window: NSWindow?
@@ -300,7 +304,7 @@ final class MySQLServerChangeReview: Identifiable {
         guard canApply else { return false }
         let ok = await runner.run(change, on: connection, area: area, risk: risk, title: title, action: actionTitle, window: window, apply: apply)
         guard ok else {
-            if !runner.applied.isEmpty { onPartlyApplied?() }
+            if !runner.applied.isEmpty || runner.wasStopped { onPartlyApplied?() }
             return false
         }
         let messages = runner.messages

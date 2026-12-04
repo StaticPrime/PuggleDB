@@ -5,7 +5,7 @@ import Testing
 /// DDL against a real server (`PUGGLEDB_LIVE_PG_URI`): every object written out is created again from its DDL in a
 /// database of its own, and must come back the same: the same DDL, the same columns, constraints, indexes and
 /// triggers.
-@Suite("Live: PostgreSQL DDL", .enabled(if: PGLive.isAvailable), .timeLimit(.minutes(5)))
+@Suite("Live: PostgreSQL DDL", .enabled(if: PGLive.isAvailable), .inPGTurns, .timeLimit(.minutes(5)))
 struct PGDDLLiveTests {
     /// The objects of a database's own schemas, in a creation order (dependencies are sorted out by retrying), and
     /// how to find each again in another database.

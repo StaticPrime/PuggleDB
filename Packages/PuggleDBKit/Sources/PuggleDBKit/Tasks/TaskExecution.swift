@@ -113,11 +113,7 @@ struct TaskExecution {
     private func copy(_ task: CopyTask) async throws -> TaskJobResult {
         guard !task.sources.isEmpty else { throw TransferError("The task has no collections to copy.") }
         let (source, target) = try await sessions(task.sourceConnectionID, task.targetConnectionID)
-        var renames: [CollectionNamespace: String] = [:]
-        for namespace in task.sources {
-            if let name = task.renames[namespace.description] { renames[namespace] = name }
-        }
-        let copy = CollectionsCopy(sources: task.sources, targetDatabase: task.targetDatabase, renames: renames, existing: task.existing,
+        let copy = CollectionsCopy(sources: task.sources, targetDatabase: task.targetDatabase, renames: task.renames, existing: task.existing,
                                    copiesIndexes: task.copiesIndexes, copiesOptions: task.copiesOptions)
         return TaskJobResult(try await copy.run(from: source, to: target, stop: stop, progress: progress))
     }

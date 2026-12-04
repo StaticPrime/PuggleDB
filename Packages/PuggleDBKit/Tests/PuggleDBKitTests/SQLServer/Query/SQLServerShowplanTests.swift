@@ -81,6 +81,24 @@ struct SQLServerShowplanTests {
         #expect(memoryOptimized == "ALTER TABLE [s].[t] ADD INDEX [IX_t_a_b] NONCLUSTERED ([a b]);")
     }
 
+    @Test("Missing indexes on two tables whose names differ only in how an accent is written, as a binary collation keeps them, come one each, and only the memory-optimized table’s is an ALTER TABLE: catches one twin’s hint dropped as a repeat of the other’s, or written for the other’s storage")
+    func missingIndexTwins() throws {
+        let names = ["caf\u{E9}", "cafe\u{301}"]
+        let marker = #"<MissingIndex Database="[shop]" Schema="[dbo]" Table="[Orders]">"#
+        let pieces = SQLServerShowplanFixtures.writtenJoin.components(separatedBy: marker)
+        try #require(pieces.count == 3)
+        // One missing index a twin; the first twin is the plan’s row-store table, the second its memory-optimized one.
+        var xml = pieces[0] + marker.replacingOccurrences(of: "[Orders]", with: "[\(names[0])]") + pieces[1]
+            + marker.replacingOccurrences(of: "[Orders]", with: "[\(names[1])]") + pieces[2]
+        xml = xml.replacingOccurrences(of: #"Table="[Orders]" Index="[PK_Orders]""#, with: #"Table="[\#(names[0])]" Index="[PK_Orders]""#)
+        xml = xml.replacingOccurrences(of: #"Table="[Customers]" Index="[PK_Customers]" Alias="[c]" IndexKind="Clustered" Storage="RowStore""#,
+                                       with: #"Table="[\#(names[1])]" Index="[PK_Customers]" Alias="[c]" IndexKind="Clustered" Storage="MemoryOptimized""#)
+        let indexes = try plan(xml).statements[0].missingIndexes
+        #expect(indexes.count == 2 && zip(indexes, names).allSatisfy { ScalarName.same($0.table, $1) }, "\(indexes.map { Array($0.table.unicodeScalars) })")
+        #expect(indexes.first?.createStatement.hasPrefix("CREATE NONCLUSTERED INDEX") == true && indexes.last?.createStatement.hasPrefix("ALTER TABLE") == true,
+                "\(indexes.map(\.createStatement))")
+    }
+
     @Test("Warnings and parameters read as sentences and values without the plan’s parentheses: catches a compiled value shown as (100.00)")
     func warningsAndParameters() throws {
         let statement = try plan(SQLServerShowplanFixtures.writtenJoin).statements[0]

@@ -158,7 +158,7 @@ private struct SQLServerStatusProcessesPane: View {
             }
             Divider()
             if let problem = model.processesProblem {
-                NoticeBar(text: problem) { model.refreshNow() }
+                SQLServerRetryBar(text: problem, retry: { model.refreshNow() }, dismiss: { model.processesProblem = nil })
                 Divider()
             }
             VSplitView {
@@ -178,8 +178,8 @@ private struct SQLServerStatusProcessesPane: View {
     }
 
     private var processTable: some View {
-        Table(model.shownProcesses, selection: $model.selectedProcessIDs) {
-            TableColumn("Session") { process in
+        Table(model.shownProcesses, selection: $model.selectedProcessIDs, sortOrder: $model.processOrder) {
+            TableColumn("Session", value: \.sessionID) { process in
                 HStack(spacing: 4) {
                     Text(String(process.sessionID)).font(.code(11)).foregroundStyle(Theme.textSecondary)
                     if process.isOwnSession {
@@ -188,33 +188,33 @@ private struct SQLServerStatusProcessesPane: View {
                 }
             }
             .width(min: 45, ideal: 60)
-            TableColumn("Status") { process in SQLServerProcessState(process: process) }
+            TableColumn("Status", value: \.stateText) { process in SQLServerProcessState(process: process) }
                 .width(min: 70, ideal: 105)
-            TableColumn("Login") { process in Text(process.login).lineLimit(1) }
+            TableColumn("Login", value: \.login) { process in Text(process.login).lineLimit(1) }
                 .width(min: 50, ideal: 80)
-            TableColumn("Database") { process in Text(process.database ?? "").lineLimit(1) }
+            TableColumn("Database", value: \.databaseText) { process in Text(process.database ?? "").lineLimit(1) }
                 .width(min: 50, ideal: 80)
-            TableColumn("Command") { process in
+            TableColumn("Command", value: \.commandText) { process in
                 Text(process.command ?? "").font(.code(11)).foregroundStyle(process.taskState == nil ? Theme.textTertiary : Theme.textPrimary).lineLimit(1)
             }
             .width(min: 60, ideal: 110)
-            TableColumn("Application") { process in Text(process.application).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Application", value: \.application) { process in Text(process.application).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 60, ideal: 120)
-            TableColumn("Waiting For") { process in
+            TableColumn("Waiting For", value: \.waitText) { process in
                 Text(waitText(process)).foregroundStyle(process.isBlocked ? Theme.warning : Theme.textSecondary).lineLimit(1)
                     .help(process.waitResource ?? "")
             }
             .width(min: 60, ideal: 120)
-            TableColumn("Blocked By") { process in
+            TableColumn("Blocked By", value: \.blockerText) { process in
                 Text(process.blockedBy.map(String.init) ?? process.specialBlocker?.displayName ?? "")
                     .font(.code(11)).foregroundStyle(Theme.danger).lineLimit(1)
             }
             .width(min: 50, ideal: 70)
-            TableColumn("CPU") { process in
+            TableColumn("CPU", value: \.cpuMilliseconds) { process in
                 Text(SQLServerAdminText.milliseconds(Double(process.cpuMilliseconds))).monospacedDigit().foregroundStyle(Theme.textSecondary)
             }
             .width(min: 50, ideal: 70)
-            TableColumn("Host") { process in Text(process.hostName ?? process.clientAddress ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Host", value: \.hostText) { process in Text(process.hostName ?? process.clientAddress ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 50, ideal: 90)
         }
         .font(.db(12))
@@ -239,10 +239,7 @@ private struct SQLServerStatusProcessesPane: View {
         }
     }
 
-    private func waitText(_ process: SQLServerProcess) -> String {
-        guard let type = process.waitType, process.waitTimeMilliseconds > 0 || process.isBlocked else { return process.waitType ?? "" }
-        return "\(type) · \(SQLServerAdminText.milliseconds(Double(process.waitTimeMilliseconds)))"
-    }
+    private func waitText(_ process: SQLServerProcess) -> String { process.waitText }
 }
 
 /// A session's state as a colored dot and its words.
@@ -257,12 +254,7 @@ private struct SQLServerProcessState: View {
         .help(help)
     }
 
-    private var text: String {
-        if process.isHeadBlocker { return "blocking" }
-        if process.isBlocked { return "blocked" }
-        if let state = process.taskState { return state.lowercased() }
-        return process.status
-    }
+    private var text: String { process.stateText }
 
     private var color: Color {
         if process.isHeadBlocker || process.isBlocked { return Theme.danger }
@@ -397,9 +389,9 @@ private struct SQLServerProcessDetailView: View {
                 .frame(minWidth: 380)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Its Locks").font(.db(11.5, .semibold)).foregroundStyle(Theme.textSecondary)
-                    Table(model.details?.locks ?? []) {
-                        TableColumn("Mode") { lock in Text(lock.mode).lineLimit(1) }.width(min: 40, ideal: 60)
-                        TableColumn("On") { lock in Text(lock.object ?? lock.resourceType).font(.code(11)).lineLimit(1).help(lock.resourceDescription ?? "") }
+                    Table((model.details?.locks ?? []).sorted(using: model.detailLockOrder), sortOrder: $model.detailLockOrder) {
+                        TableColumn("Mode", value: \.mode) { lock in Text(lock.mode).lineLimit(1) }.width(min: 40, ideal: 60)
+                        TableColumn("On", value: \.onText) { lock in Text(lock.object ?? lock.resourceType).font(.code(11)).lineLimit(1).help(lock.resourceDescription ?? "") }
                         TableColumn("") { lock in
                             Text(lock.isWaiting ? "waiting" : "held").foregroundStyle(lock.isWaiting ? Theme.warning : Theme.textSecondary)
                         }
@@ -454,28 +446,28 @@ private struct SQLServerStatusWaitsPane: View {
             }
             Divider()
             if let problem = model.waitsProblem {
-                NoticeBar(text: problem) { model.refreshNow() }
+                SQLServerRetryBar(text: problem, retry: { model.refreshNow() }, dismiss: { model.waitsProblem = nil })
                 Divider()
             }
-            Table(model.shownWaits) {
-                TableColumn("Category") { rate in Text(rate.category.displayName).font(.db(12, .medium)) }
+            Table(model.shownWaits, sortOrder: $model.waitOrder) {
+                TableColumn("Category", value: \.categoryText) { rate in Text(rate.category.displayName).font(.db(12, .medium)) }
                     .width(min: 90, ideal: 130)
-                TableColumn("Wait Time") { rate in Text(SQLServerAdminText.number(rate.waitTimePerSecond) + " ms/s").monospacedDigit() }
+                TableColumn("Wait Time", value: \.waitTimePerSecond) { rate in Text(SQLServerAdminText.number(rate.waitTimePerSecond) + " ms/s").monospacedDigit() }
                     .width(min: 70, ideal: 90)
-                TableColumn("Recent") { rate in
+                TableColumn("Recent", value: \.recentWaitTimePerSecond) { rate in
                     Text(SQLServerAdminText.number(rate.recentWaitTimePerSecond) + " ms/s").monospacedDigit().foregroundStyle(Theme.textSecondary)
                         .help("The wait time, smoothed over the last readings")
                 }
                 .width(min: 70, ideal: 90)
-                TableColumn("Average Waiters") { rate in Text(SQLServerAdminText.number(rate.averageWaiters)).monospacedDigit() }
+                TableColumn("Average Waiters", value: \.averageWaiters) { rate in Text(SQLServerAdminText.number(rate.averageWaiters)).monospacedDigit() }
                     .width(min: 60, ideal: 100)
-                TableColumn("Waiting Now") { rate in Text(String(rate.currentWaiters)).monospacedDigit() }
+                TableColumn("Waiting Now", value: \.currentWaiters) { rate in Text(String(rate.currentWaiters)).monospacedDigit() }
                     .width(min: 50, ideal: 80)
-                TableColumn("Since Start") { rate in
+                TableColumn("Since Start", value: \.cumulativeSeconds) { rate in
                     Text(SQLServerAdminText.duration(seconds: rate.cumulativeSeconds)).monospacedDigit().foregroundStyle(Theme.textSecondary)
                 }
                 .width(min: 60, ideal: 90)
-                TableColumn("Wait Types") { rate in
+                TableColumn("Wait Types", value: \.waitTypesText) { rate in
                     Text(rate.waitTypes.joined(separator: ", ")).font(.code(11)).foregroundStyle(Theme.textSecondary).lineLimit(1)
                         .help(rate.waitTypes.joined(separator: "\n"))
                 }
@@ -494,34 +486,34 @@ private struct SQLServerStatusWaitsPane: View {
 // MARK: File I/O
 
 private struct SQLServerStatusFilesPane: View {
-    let model: SQLServerServerStatusModel
+    @Bindable var model: SQLServerServerStatusModel
 
     var body: some View {
         VStack(spacing: 0) {
             if let problem = model.filesProblem {
-                NoticeBar(text: problem) { model.refreshNow() }
+                SQLServerRetryBar(text: problem, retry: { model.refreshNow() }, dismiss: { model.filesProblem = nil })
                 Divider()
             }
-            Table(model.fileRates) {
-                TableColumn("Database") { rate in Text(rate.file.database ?? "Database \(rate.file.databaseID)").lineLimit(1) }
+            Table(model.shownFileRates, sortOrder: $model.fileOrder) {
+                TableColumn("Database", value: \.databaseText) { rate in Text(rate.file.database ?? "Database \(rate.file.databaseID)").lineLimit(1) }
                     .width(min: 70, ideal: 110)
-                TableColumn("File") { rate in Text(rate.file.logicalName ?? "File \(rate.file.fileID)").font(.code(11.5)).lineLimit(1) }
+                TableColumn("File", value: \.fileText) { rate in Text(rate.file.logicalName ?? "File \(rate.file.fileID)").font(.code(11.5)).lineLimit(1) }
                     .width(min: 70, ideal: 120)
-                TableColumn("Kind") { rate in Text(rate.file.kind ?? "").foregroundStyle(Theme.textSecondary) }
+                TableColumn("Kind", value: \.kindText) { rate in Text(rate.file.kind ?? "").foregroundStyle(Theme.textSecondary) }
                     .width(min: 40, ideal: 60)
-                TableColumn("Read") { rate in Text(SQLServerAdminText.number(rate.readMegabytesPerSecond) + " MB/s").monospacedDigit() }
+                TableColumn("Read", value: \.readMegabytesPerSecond) { rate in Text(SQLServerAdminText.number(rate.readMegabytesPerSecond) + " MB/s").monospacedDigit() }
                     .width(min: 60, ideal: 80)
-                TableColumn("Written") { rate in Text(SQLServerAdminText.number(rate.writtenMegabytesPerSecond) + " MB/s").monospacedDigit() }
+                TableColumn("Written", value: \.writtenMegabytesPerSecond) { rate in Text(SQLServerAdminText.number(rate.writtenMegabytesPerSecond) + " MB/s").monospacedDigit() }
                     .width(min: 60, ideal: 80)
-                TableColumn("Response Time") { rate in
+                TableColumn("Response Time", value: \.responseTimeMilliseconds) { rate in
                     Text(SQLServerAdminText.milliseconds(rate.responseTimeMilliseconds)).monospacedDigit()
                         .foregroundStyle(rate.responseTimeMilliseconds > 20 ? Theme.warning : Theme.textPrimary)
                         .help("How long a read or write took, on average, between the last two readings")
                 }
                 .width(min: 70, ideal: 100)
-                TableColumn("Size") { rate in Text(SQLServerAdminText.bytes(rate.file.sizeOnDiskBytes)).foregroundStyle(Theme.textSecondary) }
+                TableColumn("Size", value: \.file.sizeOnDiskBytes) { rate in Text(SQLServerAdminText.bytes(rate.file.sizeOnDiskBytes)).foregroundStyle(Theme.textSecondary) }
                     .width(min: 50, ideal: 70)
-                TableColumn("Path") { rate in
+                TableColumn("Path", value: \.pathText) { rate in
                     Text(rate.file.path ?? "").font(.code(11)).foregroundStyle(Theme.textSecondary).lineLimit(1).truncationMode(.middle)
                         .help(rate.file.path ?? "")
                 }
@@ -553,9 +545,10 @@ private struct SQLServerStatusQueriesPane: View {
                 .fixedSize()
                 .accessibilityLabel("Which queries")
                 if model.queryMode == .recent {
-                    Picker("From", selection: $model.queryDatabase) {
-                        Text("Every database (plan cache)").tag(String?.none)
-                        ForEach(model.queryDatabases, id: \.self) { name in Text(name).tag(String?.some(name)) }
+                    // By the names' scalars: of two that differ only in how an accent is written, each is a choice.
+                    Picker("From", selection: $model.queryDatabaseName) {
+                        Text("Every database (plan cache)").tag(ScalarName?.none)
+                        ForEach(model.queryDatabases, id: \.scalarName) { name in Text(name).tag(ScalarName?.some(name.scalarName)) }
                     }
                     .fixedSize()
                     .help("A database whose Query Store is on keeps its queries’ numbers through restarts")
@@ -576,7 +569,7 @@ private struct SQLServerStatusQueriesPane: View {
                 Divider()
             }
             if let problem = model.queriesProblem {
-                NoticeBar(text: problem) { model.refreshNow() }
+                SQLServerRetryBar(text: problem, retry: { model.refreshNow() }, dismiss: { model.queriesProblem = nil })
                 Divider()
             }
             switch model.queryMode {
@@ -587,31 +580,31 @@ private struct SQLServerStatusQueriesPane: View {
     }
 
     private var recentTable: some View {
-        Table(model.recentQueries, selection: $model.selectedQueryIDs) {
-            TableColumn("Query") { query in
+        Table(model.shownRecentQueries, selection: $model.selectedQueryIDs, sortOrder: $model.recentQueryOrder) {
+            TableColumn("Query", value: \.queryText) { query in
                 Text(SQLServerAdminText.oneLine(query.statement ?? query.queryHash)).font(.code(11)).lineLimit(1).help(query.statement ?? "")
             }
             .width(min: 160, ideal: 280)
-            TableColumn("Executions") { query in Text(SQLServerAdminText.number(query.executionsPerMinute) + "/min").monospacedDigit() }
+            TableColumn("Executions", value: \.executionsPerMinute) { query in Text(SQLServerAdminText.number(query.executionsPerMinute) + "/min").monospacedDigit() }
                 .width(min: 60, ideal: 85)
-            TableColumn("CPU") { query in Text(SQLServerAdminText.number(query.cpuPerSecond) + " ms/s").monospacedDigit() }
+            TableColumn("CPU", value: \.cpuPerSecond) { query in Text(SQLServerAdminText.number(query.cpuPerSecond) + " ms/s").monospacedDigit() }
                 .width(min: 60, ideal: 80)
-            TableColumn("Logical Reads") { query in Text(SQLServerAdminText.number(query.logicalReadsPerSecond) + "/s").monospacedDigit() }
+            TableColumn("Logical Reads", value: \.logicalReadsPerSecond) { query in Text(SQLServerAdminText.number(query.logicalReadsPerSecond) + "/s").monospacedDigit() }
                 .width(min: 60, ideal: 90)
-            TableColumn("Physical Reads") { query in Text(SQLServerAdminText.number(query.physicalReadsPerSecond) + "/s").monospacedDigit() }
+            TableColumn("Physical Reads", value: \.physicalReadsPerSecond) { query in Text(SQLServerAdminText.number(query.physicalReadsPerSecond) + "/s").monospacedDigit() }
                 .width(min: 60, ideal: 90)
-            TableColumn("Writes") { query in Text(SQLServerAdminText.number(query.logicalWritesPerSecond) + "/s").monospacedDigit() }
+            TableColumn("Writes", value: \.logicalWritesPerSecond) { query in Text(SQLServerAdminText.number(query.logicalWritesPerSecond) + "/s").monospacedDigit() }
                 .width(min: 50, ideal: 70)
-            TableColumn("Average") { query in
+            TableColumn("Average", value: \.averageOrNone) { query in
                 Text(query.averageDurationMilliseconds.map(SQLServerAdminText.milliseconds) ?? "—").monospacedDigit()
             }
             .width(min: 50, ideal: 75)
-            TableColumn("Plans") { query in
+            TableColumn("Plans", value: \.planCount) { query in
                 Text(String(query.planCount)).monospacedDigit().foregroundStyle(query.planCount > 5 ? Theme.warning : Theme.textSecondary)
                     .help(query.planCount > 5 ? "Many plans for one query: it may want parameters" : "Plans cached for the query")
             }
             .width(min: 35, ideal: 45)
-            TableColumn("Database") { query in Text(query.database ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Database", value: \.databaseText) { query in Text(query.database ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 50, ideal: 80)
         }
         .font(.db(12))
@@ -635,31 +628,31 @@ private struct SQLServerStatusQueriesPane: View {
     }
 
     private var runningTable: some View {
-        Table(model.activeQueries, selection: $model.selectedQueryIDs) {
-            TableColumn("Session") { query in Text(String(query.sessionID)).font(.code(11)).foregroundStyle(Theme.textSecondary) }
+        Table(model.shownActiveQueries, selection: $model.selectedQueryIDs, sortOrder: $model.activeQueryOrder) {
+            TableColumn("Session", value: \.sessionID) { query in Text(String(query.sessionID)).font(.code(11)).foregroundStyle(Theme.textSecondary) }
                 .width(min: 45, ideal: 60)
-            TableColumn("Query") { query in
+            TableColumn("Query", value: \.queryText) { query in
                 Text(SQLServerAdminText.oneLine(query.statement ?? query.command)).font(.code(11)).lineLimit(1).help(query.statement ?? "")
             }
             .width(min: 160, ideal: 260)
-            TableColumn("For") { query in Text(SQLServerAdminText.milliseconds(Double(query.elapsedMilliseconds))).monospacedDigit() }
+            TableColumn("For", value: \.elapsedMilliseconds) { query in Text(SQLServerAdminText.milliseconds(Double(query.elapsedMilliseconds))).monospacedDigit() }
                 .width(min: 50, ideal: 70)
-            TableColumn("CPU") { query in Text(SQLServerAdminText.milliseconds(Double(query.cpuMilliseconds))).monospacedDigit() }
+            TableColumn("CPU", value: \.cpuMilliseconds) { query in Text(SQLServerAdminText.milliseconds(Double(query.cpuMilliseconds))).monospacedDigit() }
                 .width(min: 50, ideal: 70)
-            TableColumn("Logical Reads") { query in Text(query.logicalReads.formatted()).monospacedDigit() }
+            TableColumn("Logical Reads", value: \.logicalReads) { query in Text(query.logicalReads.formatted()).monospacedDigit() }
                 .width(min: 60, ideal: 90)
-            TableColumn("Rows") { query in Text(query.rowCount.formatted()).monospacedDigit() }
+            TableColumn("Rows", value: \.rowCount) { query in Text(query.rowCount.formatted()).monospacedDigit() }
                 .width(min: 40, ideal: 60)
-            TableColumn("Memory") { query in
+            TableColumn("Memory", value: \.grantedMemoryOrNone) { query in
                 Text(query.grantedMemoryKB.map(SQLServerAdminText.kilobytes) ?? "").foregroundStyle(Theme.textSecondary)
                     .help(memoryHelp(query))
             }
             .width(min: 50, ideal: 75)
-            TableColumn("Waiting For") { query in
+            TableColumn("Waiting For", value: \.waitTypeText) { query in
                 Text(query.waitType ?? "").foregroundStyle(query.blockedBy != nil ? Theme.warning : Theme.textSecondary).lineLimit(1)
             }
             .width(min: 60, ideal: 100)
-            TableColumn("Database") { query in Text(query.database ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Database", value: \.databaseText) { query in Text(query.database ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 50, ideal: 80)
         }
         .font(.db(12))
@@ -706,30 +699,30 @@ private struct SQLServerStatusLocksPane: View {
             }
             Divider()
             if let problem = model.locksProblem {
-                NoticeBar(text: problem) { model.refreshNow() }
+                SQLServerRetryBar(text: problem, retry: { model.refreshNow() }, dismiss: { model.locksProblem = nil })
                 Divider()
             }
-            Table(model.shownLocks) {
-                TableColumn("Session") { lock in Text(String(lock.sessionID)).font(.code(11)).foregroundStyle(Theme.textSecondary) }
+            Table(model.shownLocks, sortOrder: $model.lockOrder) {
+                TableColumn("Session", value: \.sessionID) { lock in Text(String(lock.sessionID)).font(.code(11)).foregroundStyle(Theme.textSecondary) }
                     .width(min: 45, ideal: 60)
-                TableColumn("Status") { lock in
+                TableColumn("Status", value: \.stateText) { lock in
                     Label(lock.isWaiting ? lock.status.capitalized : "Held", systemImage: lock.isWaiting ? "hourglass" : "lock.fill")
                         .foregroundStyle(lock.isWaiting ? Theme.warning : Theme.textSecondary)
                 }
                 .width(min: 60, ideal: 80)
-                TableColumn("Mode") { lock in Text(lock.mode).font(.code(11.5)).lineLimit(1) }
+                TableColumn("Mode", value: \.mode) { lock in Text(lock.mode).font(.code(11.5)).lineLimit(1) }
                     .width(min: 40, ideal: 60)
-                TableColumn("Kind") { lock in Text(lock.resourceType).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                TableColumn("Kind", value: \.resourceType) { lock in Text(lock.resourceType).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                     .width(min: 50, ideal: 80)
-                TableColumn("Object") { lock in Text(lock.object ?? "").font(.code(11.5)).lineLimit(1) }
+                TableColumn("Object", value: \.objectText) { lock in Text(lock.object ?? "").font(.code(11.5)).lineLimit(1) }
                     .width(min: 70, ideal: 130)
-                TableColumn("Resource") { lock in
+                TableColumn("Resource", value: \.resourceText) { lock in
                     Text(lock.resourceDescription ?? "").font(.code(11)).foregroundStyle(Theme.textSecondary).lineLimit(1)
                 }
                 .width(min: 60, ideal: 110)
-                TableColumn("Database") { lock in Text(lock.database ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                TableColumn("Database", value: \.databaseText) { lock in Text(lock.database ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
                     .width(min: 50, ideal: 80)
-                TableColumn("Count") { lock in Text(String(lock.count)).monospacedDigit().foregroundStyle(Theme.textSecondary) }
+                TableColumn("Count", value: \.count) { lock in Text(String(lock.count)).monospacedDigit().foregroundStyle(Theme.textSecondary) }
                     .width(min: 35, ideal: 45)
             }
             .font(.db(12))
@@ -747,4 +740,60 @@ private struct SQLServerStatusLocksPane: View {
             }
         }
     }
+}
+
+// MARK: What the columns sort by
+
+/// What a session's columns show, which a click on their header sorts by.
+fileprivate extension SQLServerProcess {
+    var stateText: String {
+        if isHeadBlocker { return "blocking" }
+        if isBlocked { return "blocked" }
+        if let state = taskState { return state.lowercased() }
+        return status
+    }
+
+    var waitText: String {
+        guard let type = waitType, waitTimeMilliseconds > 0 || isBlocked else { return waitType ?? "" }
+        return "\(type) · \(SQLServerAdminText.milliseconds(Double(waitTimeMilliseconds)))"
+    }
+
+    var databaseText: String { database ?? "" }
+    var commandText: String { command ?? "" }
+    var blockerText: String { blockedBy.map(String.init) ?? specialBlocker?.displayName ?? "" }
+    var hostText: String { hostName ?? clientAddress ?? "" }
+}
+
+fileprivate extension SQLServerWaitRate {
+    var categoryText: String { category.displayName }
+    var waitTypesText: String { waitTypes.joined(separator: ", ") }
+}
+
+fileprivate extension SQLServerFileIORate {
+    var databaseText: String { file.database ?? "Database \(file.databaseID)" }
+    var fileText: String { file.logicalName ?? "File \(file.fileID)" }
+    var kindText: String { file.kind ?? "" }
+    var pathText: String { file.path ?? "" }
+}
+
+fileprivate extension SQLServerExpensiveQuery {
+    var queryText: String { SQLServerAdminText.oneLine(statement ?? queryHash) }
+    /// The average duration; a query without one goes first.
+    var averageOrNone: Double { averageDurationMilliseconds ?? -1 }
+    var databaseText: String { database ?? "" }
+}
+
+fileprivate extension SQLServerActiveQuery {
+    var queryText: String { SQLServerAdminText.oneLine(statement ?? command) }
+    var grantedMemoryOrNone: Int64 { grantedMemoryKB ?? -1 }
+    var waitTypeText: String { waitType ?? "" }
+    var databaseText: String { database ?? "" }
+}
+
+fileprivate extension SQLServerLock {
+    var stateText: String { isWaiting ? status.capitalized : "Held" }
+    var onText: String { object ?? resourceType }
+    var objectText: String { object ?? "" }
+    var resourceText: String { resourceDescription ?? "" }
+    var databaseText: String { database ?? "" }
 }

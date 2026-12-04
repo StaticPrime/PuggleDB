@@ -173,7 +173,7 @@ struct MySQLCatalogTextTests {
         #expect(MySQLCatalogTypeNames.labels(in: "enum('a','\u{301}b,c','it''\u{301}s')").map { Array($0.unicodeScalars) }
                 == ["a", "\u{301}b,c", "it'\u{301}s"].map { Array($0.unicodeScalars) })
         #expect(MySQLCatalogReader.createOptions("COMPRESSION=\"" + "\u{301}zlib x\" partitioned").map(\.0) == ["COMPRESSION", "PARTITIONED"])
-        #expect(MySQLExplorerNodes.escape("a/\u{301}b.c%:").unicodeScalars.map(\.value) == "a%2F\u{301}b%2Ec%25%3A".unicodeScalars.map(\.value))
+        #expect(MySQLExplorerNodes.escape("a/\u{301}b.c%:") == "a%2F%CC%81b%2Ec%25%3A")
     }
 
     @Test("A password’s hash is left out of an account’s statement whatever the account is called: catches a hash kept in a script")

@@ -150,6 +150,33 @@ struct SQLServerQueryBuilderTests {
         #expect(rows[6].values == ["id NOT IN (SELECT id FROM t)"] && rows[7].values == ["t.id = 5"])
     }
 
+    @Test("A value written as pieces joined on, as a backslash before a line break or a NUL is, reads back as the one value it is: catches a filter’s row that turns into SQL as written once the builder writes it")
+    func readJoinedLiterals() {
+        let long = String(repeating: "x", count: 3_000) + "\\\n" + String(repeating: "y", count: 3_000)
+        for value in ["C:\\dir\\\nnext", "a\\\r\nb", "a\\\rb", "a\u{0}b", long] {
+            for column in ["name", "code"] {
+                for op in [RelationalConditionOperator.equals, .notEquals, .contains, .startsWith, .endsWith] {
+                    var builder = RelationalQueryBuilder()
+                    builder.add(RelationalCondition(column: column, op: op, values: [value]))
+                    let text = builder.whereClause(using: dialect, types: types)
+                    #expect(text.contains(" + "), "\(column) \(op): \(text.prefix(80).debugDescription)")
+                    let back = read(text)
+                    #expect(back.map(\.op) == [op] && back.first?.values == [value] && back.first?.valuesAreExpressions == false,
+                            "\(column) \(op): \(text.prefix(80).debugDescription)")
+                    #expect(dialect.reading(builder, whereClause: text, orderBy: "") == builder, "\(column) \(op)")
+                }
+            }
+            let list = read(written(RelationalCondition(column: "name", op: .isIn, values: [value, "plain"])))
+            #expect(list.first?.values == [value, "plain"] && list.first?.valuesAreExpressions == false)
+        }
+        // Joined text the server cuts at 4,000 characters, without a max type first, stays as written.
+        let cut = read("name = N'" + String(repeating: "x", count: 3_000) + "' + N'" + String(repeating: "y", count: 3_000) + "'")
+        #expect(cut.first?.valuesAreExpressions == true)
+        #expect(read("name = N'a' + LOWER(N'B')").first?.valuesAreExpressions == true && read("name = N'a' + NCHAR(233)").first?.valuesAreExpressions == true)
+        // A backslash before a line break inside one literal goes with the line break, as the server reads it.
+        #expect(read("name = N'C:\\dir\\\nnext'").first?.values == ["C:\\dirnext"] && read("name = 'a\\\r\nb'").first?.values == ["ab"])
+    }
+
     @Test("Values that aren’t literals stay as written: catches a money literal or a function call turned into text")
     func readExpressions() {
         let rows = read("price = $5 AND created > DATEADD(day, -7, GETDATE()) AND flag = TRUE AND data = 0x0A")
@@ -175,6 +202,27 @@ struct SQLServerQueryBuilderTests {
         #expect(sort[3].nullsFirst == false)
         let unpaired = dialect.readSort("CASE WHEN code IS NULL THEN 1 ELSE 0 END, name")
         #expect(unpaired.count == 2 && unpaired[0].isExpression)
+    }
+
+    @Test("Two columns whose names differ only in how an accent is written, which a binary collation keeps apart, are each sorted by and shown, each once, and a NULLs key reads as its own column's alone: catches ⇧-clicking the second one's header sorting by the first alone")
+    func accentTwinSorts() {
+        let composed = "Caf\u{E9}", decomposed = "Cafe\u{301}"
+        func bytes(_ texts: [String]) -> [[UInt8]] { texts.map { Array($0.utf8) } }
+        let one = dialect.orderByClause([RelationalSortColumn(column: composed)])
+        let other = dialect.orderByClause([RelationalSortColumn(column: decomposed, ascending: false)])
+        let both = dialect.orderByClause([RelationalSortColumn(column: composed), RelationalSortColumn(column: decomposed, ascending: false),
+                                          RelationalSortColumn(column: composed)])
+        #expect(bytes([both]) == bytes([one + ", " + other]))
+        let read = dialect.readSort(both)
+        #expect(bytes(read.map(\.column)) == bytes([composed, decomposed]) && read.map(\.ascending) == [true, false])
+        #expect(bytes(dialect.selectList([RelationalSelectColumn(column: composed), RelationalSelectColumn(column: decomposed),
+                                          RelationalSelectColumn(column: composed)]))
+            == bytes(dialect.selectList([RelationalSelectColumn(column: composed)]) + dialect.selectList([RelationalSelectColumn(column: decomposed)])))
+        let keyed = dialect.readSort(dialect.orderByClause([RelationalSortColumn(column: composed, nullsFirst: false)]))
+        #expect(keyed.count == 1 && keyed.first?.nullsFirst == false && bytes(keyed.map(\.column)) == bytes([composed]))
+        let keyOfOne = dialect.readSort("CASE WHEN \(one) IS NULL THEN 1 ELSE 0 END, \(dialect.orderByClause([RelationalSortColumn(column: decomposed)]))")
+        #expect(keyOfOne.count == 2 && keyOfOne.first?.isExpression == true && bytes([keyOfOne.last?.column ?? ""]) == bytes([decomposed])
+            && keyOfOne.last?.nullsFirst == nil)
     }
 
     // MARK: Round trips

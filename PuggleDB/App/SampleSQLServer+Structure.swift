@@ -81,11 +81,11 @@ nonisolated extension SampleSQLServerDialect: RelationalStructureDialect {
     var structureHasStatistics: Bool { true }
 
     func structureStatistics(of table: RelationalObjectRef, session: any RelationalSession) async throws -> [RelationalStatisticInfo] {
-        SampleSQLServerData.statistics(of: try SampleSQLServerData.merged.details(of: table))
+        SampleSQLServerData.statistics(of: try SampleSQLServerData.merged.details(of: table, exact: SampleSQLServer.comparesByScalars(base.server)))
     }
 
     func structureStatistic(_ name: String, of table: RelationalObjectRef, session: any RelationalSession) async throws -> RelationalStatisticDetails {
-        let details = try SampleSQLServerData.merged.details(of: table)
+        let details = try SampleSQLServerData.merged.details(of: table, exact: SampleSQLServer.comparesByScalars(base.server))
         guard let statistic = SampleSQLServerData.statistics(of: details).first(where: { $0.name == name }) else {
             throw RelationalStructureError("The statistics “\(name)” aren’t on \(table.displayName) any more. Refresh its structure and try again.")
         }
@@ -127,10 +127,12 @@ nonisolated extension SampleSQLServerDialect: RelationalStructureDialect {
     var structureScriptTargets: [RelationalScriptTarget] { SQLServerStructure.scriptTargets(server: base.server) }
 
     func structureDiagram(database: String, schema: String?, session: any RelationalSession) async throws -> RelationalDiagramData {
+        // Names compare scalar by scalar on a binary collation (`SampleSQLServer.twinsHost`'s), else without case.
+        let exact = SampleSQLServer.comparesByScalars(base.server)
+        func same(_ lhs: String, _ rhs: String) -> Bool { exact ? ScalarName.same(lhs, rhs) : lhs.caseInsensitiveCompare(rhs) == .orderedSame }
         let tables = SampleSQLServerData.merged.details.values.filter { details in
             let ref = details.object.ref
-            return details.object.kind == .table && ref.database.caseInsensitiveCompare(database) == .orderedSame
-                && (schema == nil || ref.schema.caseInsensitiveCompare(schema ?? "") == .orderedSame)
+            return details.object.kind == .table && same(ref.database, database) && (schema == nil || same(ref.schema, schema ?? ""))
         }
         return RelationalDiagramData.from(tables.sorted { $0.object.ref.displayName < $1.object.ref.displayName }, database: database, schema: schema)
     }

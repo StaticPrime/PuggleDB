@@ -208,6 +208,36 @@ struct PGProtocolTests {
         } == .configuration(message: "Enter the secret access key that goes with the access key ID AKIA…."))
     }
 
+    @Test("AWS IAM with the SSL mode prefer stops before the token when the server takes no TLS, whatever sign-in it asks for, and after a server that refuses the encrypted startup: catches the token sent in clear text when prefer goes on without TLS")
+    func awsIAMWithoutTLS() async throws {
+        let stopped = DatabaseError.configuration(
+            message: "The server took no TLS, and PuggleDB sends an AWS IAM token only over TLS. Turn TLS on in the server’s settings (ssl = on), or choose the SSL mode require to see why it wasn’t used."
+        )
+        func prefer(_ profile: inout PostgresProfile) {
+            profile.sslMode = .prefer
+            profile.awsRegion = "eu-central-1"
+            profile.awsAccessKeyID = "AKIAPROFILE"
+        }
+        // Answers the SSLRequest with N.
+        for auth in [ScriptedPostgresServer.Auth.cleartext(password: "never-matches"), .md5(password: "never-matches"), .scram(password: "never-matches")] {
+            let server = try await ScriptedPostgresServer.start { $0.auth = auth }
+            defer { server.stop() }
+            #expect(await connectError(server, password: "the-secret-key", auth: .awsIAM, prefer) == stopped, "\(auth)")
+            #expect(server.events.first == .sslRequest && server.startups.count == 1, "\(auth)")
+            #expect(!server.events.contains { if case .password = $0 { true } else if case .saslMechanism = $0 { true } else { false } }, "\(auth)")
+        }
+        // Takes TLS, refuses the encrypted startup (hostnossl), so prefer tries again without TLS.
+        let hostnossl = try await ScriptedPostgresServer.start {
+            $0.offersTLS = true
+            $0.refusesTLS = true
+            $0.auth = .cleartext(password: "never-matches")
+        }
+        defer { hostnossl.stop() }
+        #expect(await connectError(hostnossl, password: "the-secret-key", auth: .awsIAM, prefer) == stopped)
+        #expect(hostnossl.startups.count == 2)
+        #expect(!hostnossl.events.contains { if case .password = $0 { true } else { false } })
+    }
+
     @Test("A refused startup reads by its SQLSTATE", arguments: [
         ("3D000", "database \"shop\" does not exist", DatabaseError.configuration(message: "There’s no database postgres on 127.0.0.1:PORT. Check the database name.")),
         ("57P03", "the database system is starting up",
@@ -242,6 +272,31 @@ struct PGProtocolTests {
     }
 
     // MARK: Statements
+
+    @Test("A type's name comes from the database whose result holds it: three databases with one OID for three types, two of them named alike but for how an accent is written, each get their own, looked up once each: catches a name looked up in one database shown for another's column")
+    func typeNamesPerDatabase() async throws {
+        let composed = "caf\u{E9}", decomposed = "cafe\u{301}"
+        let server = try await ScriptedPostgresServer.start { settings in
+            settings.typeNamesByDatabase = [ScalarName(composed): [16_390: "public.mood"], ScalarName(decomposed): [16_390: "public.color"],
+                                            ScalarName("postgres"): [16_390: "public.size"]]
+            settings.respond = { sql, _ in
+                sql == "SELECT v" ? .rows(columns: [.init(name: "v", type: 16_390)], rows: [["x"]]) : .command("SELECT 0")
+            }
+        }
+        defer { server.stop() }
+        let session = try await connect(server)
+        for (database, name) in [(composed, "public.mood"), (decomposed, "public.color"), ("postgres", "public.size"), (composed, "public.mood"),
+                                 (decomposed, "public.color")] {
+            #expect(try await session.query("SELECT v", in: database).columns.first?.typeName == name, "\(Array(database.utf8))")
+            let streamed = LockedValue<[PGColumn]>([])
+            _ = try await session.withConnection(to: database) { connection in
+                try await connection.stream("SELECT v", parameters: [], batchSize: 10, columns: { streamed.set($0) }, rows: { _ in })
+            }
+            #expect(streamed.value.first?.typeName == name, "streamed, \(Array(database.utf8))")
+        }
+        #expect(server.queries.filter { $0.contains("format_type") }.count == 3)
+        await session.disconnect()
+    }
 
     @Test("A script returns each statement's result, with type names, looked up once per session for types the session doesn't know")
     func simpleQueries() async throws {

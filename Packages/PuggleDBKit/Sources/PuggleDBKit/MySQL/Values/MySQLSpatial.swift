@@ -6,7 +6,8 @@ import Foundation
 /// The text is `POINT(1 2)`, `LINESTRING(0 0,1 1)`, `MULTIPOINT((1 1),(2 2))`, `GEOMETRYCOLLECTION EMPTY`, led by
 /// `SRID=n;` when the SRID isn’t 0. MySQL keeps geographic coordinates longitude first, but writes and reads WKT in
 /// the spatial reference system’s own axis order, which is latitude first for nearly every geographic system
-/// (`SRID=4326;POINT(10 20)` is latitude 10, longitude 20), so PuggleDB swaps the two for those systems as MySQL does.
+/// (`SRID=4326;POINT(10 20)` is latitude 10, longitude 20), so PuggleDB swaps the two for those systems as MySQL does:
+/// MySQL’s own, and the ones the value’s own server defines besides (`MySQLSpatialSystems`).
 enum MySQLSpatial {
     // MARK: Spatial reference systems
 
@@ -32,8 +33,28 @@ enum MySQLSpatial {
     /// The geographic spatial reference systems whose axis order is longitude first.
     static let longitudeFirst: Set<UInt32> = [7035, 7037, 7039, 7041, 7084, 7086, 7133, 8902]
 
-    /// Whether an SRID’s WKT is written latitude first, the other way round from how MySQL stores it.
-    static func isLatitudeFirst(_ srid: UInt32) -> Bool {
+    /// The server’s geographic systems, each one’s SRID and its first axis (`"Lat",NORTH`), read as a session starts.
+    static let systemsSQL = """
+        SELECT SRS_ID, SUBSTRING_INDEX(SUBSTRING_INDEX(SUBSTRING_INDEX(DEFINITION, 'AXIS[', 2), 'AXIS[', -1), ']', 1) \
+        FROM INFORMATION_SCHEMA.ST_SPATIAL_REFERENCE_SYSTEMS WHERE DEFINITION LIKE 'GEOGCS%'
+        """
+
+    /// The server’s geographic systems beyond MySQL’s own list, each latitude first when its first axis points north or
+    /// south; MySQL’s own alone when the server doesn’t say.
+    static func systems(on connection: MySQLClientConnection, timeout: Duration?) async -> MySQLSpatialSystems {
+        let options = RelationalExecuteOptions(timeout: timeout)
+        guard let result = try? await connection.runInternal(systemsSQL, options: options).last(where: \.hasResultSet) else { return .builtIn }
+        var found: [UInt32: Bool] = [:]
+        for row in result.rows where row.count >= 2 {
+            guard let srid = row[0].flatMap({ UInt32($0) }), srid != 0, !isListedGeographic(srid), let axis = row[1] else { continue }
+            let direction = axis.split(separator: ",").last?.trimmingCharacters(in: .whitespaces).uppercased()
+            found[srid] = direction == "NORTH" || direction == "SOUTH"
+        }
+        return MySQLSpatialSystems(defined: found)
+    }
+
+    /// Whether an SRID is on MySQL’s own list of latitude-first systems.
+    static func isListedLatitudeFirst(_ srid: UInt32) -> Bool {
         var low = 0
         var high = latitudeFirst.count - 1
         while low <= high {
@@ -45,24 +66,26 @@ enum MySQLSpatial {
         return false
     }
 
-    /// Whether an SRID is a geographic system (latitude and longitude in degrees) MySQL defines.
-    static func isGeographic(_ srid: UInt32) -> Bool {
-        longitudeFirst.contains(srid) || isLatitudeFirst(srid)
+    /// Whether an SRID is on MySQL’s own list of geographic systems.
+    static func isListedGeographic(_ srid: UInt32) -> Bool {
+        longitudeFirst.contains(srid) || isListedLatitudeFirst(srid)
     }
 
     // MARK: Reading
 
-    /// A spatial value’s canonical text, cut at `limit` characters; bytes that aren’t a spatial value read as hex.
-    static func text(_ bytes: UnsafeRawBufferPointer, limit: Int?) -> (text: String, isTruncated: Bool) {
-        guard let text = canonicalText(bytes) else { return MySQLHex.text(bytes, limit: limit) }
+    /// A spatial value’s canonical text in the axis order of its server’s `systems`, cut at `limit` characters; bytes that
+    /// aren’t a spatial value read as hex.
+    static func text(_ bytes: UnsafeRawBufferPointer, limit: Int?, systems: MySQLSpatialSystems) -> (text: String, isTruncated: Bool) {
+        guard let text = canonicalText(bytes, systems: systems) else { return MySQLHex.text(bytes, limit: limit) }
         return MySQLText.cut(text, at: limit)
     }
 
-    /// The canonical text of a value in the internal format; nil for bytes that aren’t one.
-    static func canonicalText(_ bytes: UnsafeRawBufferPointer) -> String? {
+    /// The canonical text of a value in the internal format, in the axis order of its server’s `systems`; nil for bytes
+    /// that aren’t one.
+    static func canonicalText(_ bytes: UnsafeRawBufferPointer, systems: MySQLSpatialSystems) -> String? {
         guard bytes.count >= 9 else { return nil }
         let srid = UInt32(bytes[0]) | UInt32(bytes[1]) << 8 | UInt32(bytes[2]) << 16 | UInt32(bytes[3]) << 24
-        var reader = WKBReader(bytes: bytes, offset: 4, swapsAxes: isLatitudeFirst(srid))
+        var reader = WKBReader(bytes: bytes, offset: 4, swapsAxes: systems.isLatitudeFirst(srid))
         guard let wkt = reader.geometry(depth: 0), reader.offset == bytes.count else { return nil }
         return srid == 0 ? wkt : "SRID=\(srid);" + wkt
     }
@@ -182,11 +205,12 @@ enum MySQLSpatial {
         return (srid, trimmed[trimmed.index(after: separator)...].trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    /// The internal format of a spatial value’s canonical text, as a column stores it; throws a sentence for text that
-    /// isn’t WKT MySQL reads, or coordinates a geographic system doesn’t allow.
-    static func bytes(of text: String) throws -> [UInt8] {
+    /// The internal format of a spatial value’s canonical text, as a column stores it, read in the axis order of the
+    /// `systems` of the server it goes to; throws a sentence for text that isn’t WKT MySQL reads, or coordinates a
+    /// geographic system doesn’t allow.
+    static func bytes(of text: String, systems: MySQLSpatialSystems) throws -> [UInt8] {
         let (srid, wkt) = parts(of: text)
-        var parser = WKTParser(text: wkt, srid: srid)
+        var parser = WKTParser(text: wkt, srid: srid, systems: systems)
         var output = (0..<4).map { UInt8(truncatingIfNeeded: srid >> (8 * $0)) }
         try parser.geometry(into: &output, depth: 0)
         try parser.end()
@@ -199,13 +223,16 @@ enum MySQLSpatial {
         let characters: [UInt8]
         /// The SRID the WKT is in, which says its axis order and whether its coordinates are degrees.
         let srid: UInt32
+        /// The systems of the server the value goes to, which say what the SRID is there.
+        let systems: MySQLSpatialSystems
         /// Where reading is.
         var index = 0
 
-        /// A parser for WKT in a spatial reference system.
-        init(text: String, srid: UInt32) {
+        /// A parser for WKT in a spatial reference system, as a server’s `systems` define it.
+        init(text: String, srid: UInt32, systems: MySQLSpatialSystems) {
             characters = Array(text.utf8)
             self.srid = srid
+            self.systems = systems
         }
 
         /// Throws unless only spaces are left.
@@ -337,8 +364,8 @@ enum MySQLSpatial {
                 if (try? coordinate()) != nil { throw problem("MySQL’s points have two coordinates, and this one has more") }
                 throw problem("a point needs two numbers")
             }
-            if MySQLSpatial.isGeographic(srid) {
-                let (latitude, longitude) = MySQLSpatial.isLatitudeFirst(srid) ? (first, second) : (second, first)
+            if systems.isGeographic(srid) {
+                let (latitude, longitude) = systems.isLatitudeFirst(srid) ? (first, second) : (second, first)
                 guard (-90.0...90.0).contains(latitude) else {
                     throw MySQLValueError("Latitude \(MySQLNumberText.text(latitude)) is out of range for SRID \(srid): it must be from -90 to 90.")
                 }
@@ -346,7 +373,7 @@ enum MySQLSpatial {
                     throw MySQLValueError("Longitude \(MySQLNumberText.text(longitude)) is out of range for SRID \(srid): it must be over -180 and up to 180.")
                 }
             }
-            let (x, y) = MySQLSpatial.isLatitudeFirst(srid) ? (second, first) : (first, second)
+            let (x, y) = systems.isLatitudeFirst(srid) ? (second, first) : (first, second)
             for value in [x, y] { output += (0..<8).map { UInt8(truncatingIfNeeded: value.bitPattern >> (8 * UInt64($0))) } }
             return [x.bitPattern, y.bitPattern]
         }
@@ -446,6 +473,35 @@ enum MySQLSpatial {
         private func problem(_ reason: String) -> MySQLValueError {
             MySQLValueError("That isn’t WKT MySQL reads: \(reason) (at character \(index + 1)). Write it like POINT(1 2) or POLYGON((0 0,1 0,1 1,0 0)).")
         }
+    }
+}
+
+/// One server’s spatial reference systems: MySQL’s own, and the geographic ones the server defines besides, as its
+/// session read them when it started. A value is read and written by the systems of the server it comes from or goes
+/// to, since two servers may define one SRID differently (latitude first on one, longitude first or projected on the
+/// other).
+public struct MySQLSpatialSystems: Hashable, Sendable, Codable {
+    /// The geographic systems the server defines beyond MySQL’s own list, by SRID: whether each is latitude first.
+    var defined: [UInt32: Bool]
+
+    /// MySQL’s own systems, and the server’s `defined` besides.
+    init(defined: [UInt32: Bool] = [:]) {
+        self.defined = defined
+    }
+
+    /// MySQL’s own systems alone, as a server has them until its own are read.
+    public static let builtIn = MySQLSpatialSystems()
+
+    /// Whether an SRID’s WKT is written latitude first, the other way round from how MySQL stores it.
+    public func isLatitudeFirst(_ srid: UInt32) -> Bool {
+        if MySQLSpatial.isListedLatitudeFirst(srid) { return true }
+        guard srid != 0, !MySQLSpatial.longitudeFirst.contains(srid) else { return false }
+        return defined[srid] ?? false
+    }
+
+    /// Whether an SRID is a geographic system (latitude and longitude in degrees), MySQL’s own or the server’s.
+    public func isGeographic(_ srid: UInt32) -> Bool {
+        MySQLSpatial.isListedGeographic(srid) || (srid != 0 && defined[srid] != nil)
     }
 }
 

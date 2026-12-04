@@ -93,6 +93,22 @@ struct SQLServerCatalogTextTests {
         }
     }
 
+    @Test("A column of a user type or an XML schema collection in a schema whose name has a dot is written with that schema: catches [my].[sales.Phone], another type’s name")
+    func dottedTypeSchemas() throws {
+        let alias = SQLServerCatalogRow(["name": "phone", "column_id": "1", "type_name": "Phone", "system_type_name": "nvarchar", "type_is_user_defined": "1",
+                                         "type_schema": "my.sales", "max_length": "40", "precision": "0", "scale": "0", "is_nullable": "1"])
+        let typed = SQLServerCatalogRow(["name": "invoice", "column_id": "2", "type_name": "xml", "system_type_name": "xml", "max_length": "-1",
+                                         "xml_collection": "Invoices", "xml_collection_schema": "my.sales", "is_nullable": "1"])
+        let (column, facts) = try SQLServerCatalogReader.column(alias, database: "shop")
+        let (xmlColumn, xmlFacts) = try SQLServerCatalogReader.column(typed, database: "shop")
+        let object = RelationalObject(ref: RelationalObjectRef(database: "shop", schema: "dbo", name: "t"), kind: .table)
+        let table = SQLServerTableDetails(details: RelationalTableDetails(object: object, columns: [column, xmlColumn]))
+        #expect(SQLServerCatalogReader.columnLine(column, facts: facts, in: table) == "[phone] [my.sales].[Phone] NULL")
+        #expect(SQLServerCatalogReader.columnLine(xmlColumn, facts: xmlFacts, in: table) == "[invoice] xml(CONTENT [my.sales].[Invoices]) NULL")
+        // Shown as the server names them.
+        #expect(facts.userType == "my.sales.Phone" && xmlFacts.xmlSchemaCollection == "my.sales.Invoices")
+    }
+
     // MARK: Quoting and patterns
 
     @Test("Names are bracketed with closing brackets doubled, and literals double their quotes: catches a name that ends the quoting early")

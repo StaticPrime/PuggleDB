@@ -42,6 +42,11 @@ extension SelfTest {
               filter == "weight = CAST(1.1 AS FLOAT)" && floatRow?.values == ["1.1"] && floatRow?.valuesAreExpressions == false
                   && dialect.asksForExactNumbers([float]) && !dialect.asksForExactNumbers([RelationalColumnType(name: "double", category: .floatingPoint)])
                   && !SQLServerDialect(server: nil).asksForExactNumbers(), "\(filter) → \(floatRow?.values ?? [])")
+        let hexTypes: RelationalColumnTypes = ["code": RelationalColumnType(name: "varbinary(16)", category: .binary), "name": RelationalColumnType(name: "varchar(40)", category: .text)]
+        let hexRows = RelationalTableBuilderReader.reading(RelationalQueryBuilder(), whereClause: "HEX(code) LIKE '%0A%' AND HEX(name) LIKE '%41%'", orderBy: "",
+                                                           using: dialect, types: hexTypes).root.items.compactMap(\.condition)
+        check("mysql table: HEX(column) LIKE in the filter bar reads into the builder as a binary column's condition only on a binary column, and stays the SQL as typed on a text one",
+              hexRows.map(\.op) == [.contains, .custom], "\(hexRows.map(\.op.rawValue))")
     }
 
     /// The MySQL self-test's checks (`-DBSelfTestMySQL YES`), against a real server, on the window's connected

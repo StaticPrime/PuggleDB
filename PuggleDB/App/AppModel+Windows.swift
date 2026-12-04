@@ -194,6 +194,22 @@ extension AppModel {
         return replacement
     }
 
+    /// Before connections are deleted: each window that has one of them open asks what its Disconnect asks, one after
+    /// another, coming forward when it asks; `go` runs once everything's answered, and not when a question is cancelled.
+    func askBeforeDisconnecting(_ ids: [ConnectionProfile.ID], then go: @escaping () -> Void) {
+        let asking = ids.flatMap { id in windows.filter { $0.hasConnection(id) }.map { (window: $0, id: id) } }
+        func ask(_ index: Int) {
+            guard index < asking.count else { return go() }
+            var answered = false
+            asking[index].window.askBeforeDisconnecting(asking[index].id) {
+                answered = true
+                ask(index + 1)
+            }
+            if !answered { asking[index].window.bringForward() }
+        }
+        ask(0)
+    }
+
     /// Disconnects a connection from whichever window has it (it's being deleted).
     func disconnect(_ id: ConnectionProfile.ID) {
         for window in mongoWindows where window.workspace.connection(id) != nil { window.workspace.disconnect(id) }

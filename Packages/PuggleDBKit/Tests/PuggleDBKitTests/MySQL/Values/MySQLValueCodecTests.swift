@@ -67,7 +67,7 @@ struct MySQLValueCodecTests {
     func decimals(_ text: String) throws {
         let column = V.column(.newDecimal, length: 67, decimals: 30)
         #expect(try V.textRow(text: text, column).0 == text)
-        #expect(try MySQLValueCodec.text(fromBinaryProtocol: Data(text.utf8), column: column, limit: nil).text == text)
+        #expect(try MySQLValueCodec.text(fromBinaryProtocol: Data(text.utf8), column: column, limit: nil, spatialSystems: .builtIn).text == text)
     }
 
     // MARK: FLOAT and DOUBLE
@@ -169,6 +169,16 @@ struct MySQLValueCodecTests {
         #expect(try V.binaryRow(hex, column) == expected)
     }
 
+    @Test("A column said to be wider than MySQL allows pads only as far as MySQL could (BIT’s 64 digits, ZEROFILL’s 255), whatever a broken or hostile server sends: catches a value padded with up to 4 GB of zeros")
+    func widthsPastMySQLs() throws {
+        let bit = V.column(.bit, length: 100_000, flags: [.unsigned])
+        #expect(try V.textRow("05", bit) == String(repeating: "0", count: 61) + "101")
+        #expect(try V.binaryRow("05", bit) == String(repeating: "0", count: 61) + "101")
+        #expect(try V.binaryRow("2A000000", V.column(.long, length: 100_000, flags: [.unsigned, .zerofill])) == String(repeating: "0", count: 253) + "42")
+        #expect(try V.binaryRow(V.doubleHex(1.5), V.column(.double, length: 100_000, decimals: 2, flags: [.unsigned, .zerofill]))
+            == String(repeating: "0", count: 251) + "1.50")
+    }
+
     // MARK: Dates and times
 
     @Test("Binary DATEs read from 0, 4, 7 or 11 bytes, zero dates as MySQL writes them: catches 0000-00-00 failing to read")
@@ -258,15 +268,15 @@ struct MySQLValueCodecTests {
     func json() throws {
         let text = #"{"a": 1, "b": [1, 2.5, 1e20, 0.1], "c": "x\ny", "d": null, "e": true, "é": "日本"}"#
         #expect(try V.textRow(text: text, V.column(.json, length: UInt32.max, flags: [.blob, .binary])).0 == text)
-        #expect(try MySQLValueCodec.text(fromBinaryProtocol: Data(text.utf8), column: V.column(.json, collation: 255), limit: nil).text == text)
+        #expect(try MySQLValueCodec.text(fromBinaryProtocol: Data(text.utf8), column: V.column(.json, collation: 255), limit: nil, spatialSystems: .builtIn).text == text)
     }
 
     @Test("NULL reads as nil in both protocols, and a NULL-typed column has no value: catches NULL read as an empty string")
     func nulls() throws {
-        #expect(try MySQLValueCodec.text(fromTextProtocol: nil, column: V.text(), limit: nil).text == nil)
-        #expect(try MySQLValueCodec.text(fromBinaryProtocol: nil, column: V.column(.long), limit: nil).text == nil)
-        #expect(try MySQLValueCodec.text(fromBinaryProtocol: Data(), column: V.column(.null), limit: nil).text == nil)
-        #expect(try MySQLValueCodec.text(fromTextProtocol: Data(), column: V.text(), limit: nil).text == "")
+        #expect(try MySQLValueCodec.text(fromTextProtocol: nil, column: V.text(), limit: nil, spatialSystems: .builtIn).text == nil)
+        #expect(try MySQLValueCodec.text(fromBinaryProtocol: nil, column: V.column(.long), limit: nil, spatialSystems: .builtIn).text == nil)
+        #expect(try MySQLValueCodec.text(fromBinaryProtocol: Data(), column: V.column(.null), limit: nil, spatialSystems: .builtIn).text == nil)
+        #expect(try MySQLValueCodec.text(fromTextProtocol: Data(), column: V.text(), limit: nil, spatialSystems: .builtIn).text == "")
     }
 
     // MARK: Cutting

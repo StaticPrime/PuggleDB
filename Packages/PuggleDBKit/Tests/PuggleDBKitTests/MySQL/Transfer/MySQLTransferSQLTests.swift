@@ -260,6 +260,12 @@ struct MySQLCreateTableTests {
         #expect(same.contains("CONSTRAINT `orders_chk_1`") && same.contains("KEY `customer_id`") && same.contains("AUTO_INCREMENT=11"))
         let keyed = try #require(MySQLCreateTable("CREATE TABLE `t` (\n  `n` int NOT NULL AUTO_INCREMENT,\n  KEY `n` (`n`)\n) ENGINE=InnoDB"))
         #expect(keyed.statement(for: target, renamedFrom: "t", keepsIndexes: false, keepsCounter: true).contains("KEY `n` (`n`)"))
+        // Of two columns whose names differ only in how an accent is written, only the AUTO_INCREMENT one's key stays.
+        let (composed, decomposed) = ("caf\u{E9}", "cafe\u{301}")
+        let twins = try #require(MySQLCreateTable("CREATE TABLE `t` (\n  `\(composed)` int NOT NULL AUTO_INCREMENT,\n  `\(decomposed)` int NOT NULL,\n"
+            + "  KEY `k1` (`\(composed)`),\n  KEY `k2` (`\(decomposed)`)\n) ENGINE=InnoDB"))
+        let kept = twins.statement(for: target, renamedFrom: "t", keepsIndexes: false, keepsCounter: true)
+        #expect(kept.contains("KEY `k1`") && !kept.contains("KEY `k2`"), "\(kept)")
     }
 
     @Test("A table, column or check whose name holds line breaks, or looks like another line of the definition, is read whole, and only a check’s own name changes: catches a copy that takes SQL in a name for its definition")

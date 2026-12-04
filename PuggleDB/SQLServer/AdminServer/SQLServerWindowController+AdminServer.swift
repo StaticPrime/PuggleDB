@@ -380,9 +380,9 @@ extension SQLServerWindowController {
     var adminServerToolbarButtons: [RelationalToolbarButton] {
         [
             RelationalToolbarButton(identifier: NSToolbarItem.Identifier("Activity"), label: "Activity", symbol: "bolt.horizontal",
-                                    toolTip: "What the Server’s Processes Are Running", action: #selector(showServerActivity(_:))),
+                                    toolTip: "What the Server’s Processes Are Running", action: #selector(showServerActivity(_:)), visibilityPriority: .high),
             RelationalToolbarButton(identifier: NSToolbarItem.Identifier("ServerStatus"), label: "Status", symbol: "gauge.with.dots.needle.33percent",
-                                    toolTip: "Server Status (⌥⌘S)", action: #selector(showServerStatus(_:))),
+                                    toolTip: "Server Status (⌥⌘S)", action: #selector(showServerStatus(_:)), visibilityPriority: .high),
         ]
     }
 }

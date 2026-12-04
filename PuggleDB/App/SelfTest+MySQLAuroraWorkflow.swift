@@ -50,7 +50,10 @@ extension SelfTest {
     /// the keys; once they're saved and the settings close, the view reads the cluster from Amazon RDS.
     private static func checkAuroraFromMySQLConnection(app: AppModel, window: NSWindow, cluster: AuroraCluster) async {
         guard let keys = DebugLaunchOptions.auroraTestKeys, let ca = DebugLaunchOptions.auroraTestCA,
-              let password = DebugLaunchOptions.rawArgument("DBMySQLPassword") else { return }
+              let password = DebugLaunchOptions.rawArgument("DBMySQLPassword") else {
+            check("aurora workflow: the run gives the stand-in’s AWS keys, its CA and the password, for a MySQL connection to the writer endpoint", false)
+            return
+        }
         let profile = MySQLProfile(id: MySQLProfile.ID(UUID()), name: "Self-Test MySQL to Aurora", kind: .mySQL, host: cluster.endpoint,
                                    authentication: .password(user: cluster.masterUsername), tlsMode: .verifyIdentity, certificateAuthorities: .custom(ca))
         let saved = SavedConnection(mySQL: profile)
@@ -113,7 +116,10 @@ extension SelfTest {
     /// talking to the stand-in, trust its CA beside Amazon RDS's roots), and Test Connection reaches the writer with
     /// nothing changed but the password.
     private static func checkAuroraConnectionString(app: AppModel, window: NSWindow, cluster: AuroraCluster) async {
-        guard let password = DebugLaunchOptions.rawArgument("DBMySQLPassword") else { return }
+        guard let password = DebugLaunchOptions.rawArgument("DBMySQLPassword") else {
+            check("aurora workflow: the run gives the password, for a pasted mysql:// link", false)
+            return
+        }
         ConnectionManager.show(app: app, over: window, startingWith: .newConnection)
         _ = await waitFor { window.attachedSheet != nil }
         let state = ConnectionManager.shownState
@@ -145,7 +151,10 @@ extension SelfTest {
     // MARK: The explorer
 
     private static func checkAuroraExplorer(controller: MySQLWindowController, connection: RelationalOpenConnection) async {
-        guard let session = connection.session else { return }
+        guard let session = connection.session else {
+            check("aurora workflow: the explorer’s checks start on a connected connection", false, "\(connection.state)")
+            return
+        }
         await connection.loadExplorerRoots()
         let roots = connection.explorerRoots ?? []
         let found = (try? await connection.explorerTree(for: session).search("customers", session: session, limit: 20)) ?? []

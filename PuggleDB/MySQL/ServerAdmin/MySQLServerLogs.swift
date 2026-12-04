@@ -46,6 +46,10 @@ final class MySQLServerLogsModel: MySQLServerTool {
     var selectedError: MySQLErrorLogEntry.ID?
     var selectedSlow: MySQLSlowLogEntry.ID?
     var selectedGeneral: MySQLGeneralLogEntry.ID?
+    /// Each log's columns its list is sorted by, from clicks on their headers; empty for the server's order.
+    var errorSortOrder: [KeyPathComparator<MySQLErrorLogEntry>] = []
+    var slowSortOrder: [KeyPathComparator<MySQLSlowLogEntry>] = []
+    var generalSortOrder: [KeyPathComparator<MySQLGeneralLogEntry>] = []
 
     init(connection: RelationalOpenConnection, log: Log = .error) {
         self.connection = connection
@@ -129,7 +133,7 @@ final class MySQLServerLogsModel: MySQLServerTool {
     func load() async -> Bool {
         let log = log
         guard let (settings, entries) = await reading.read(on: connection, { session in
-            try await access.findAmazonRDS(with: session)
+            access.findAmazonRDS(with: session)
             let settings = try await MySQLLogs.settings(session: session)
             return (settings, try await entries(of: log, settings: settings, session: session))
         }) else { return false }
@@ -175,15 +179,18 @@ final class MySQLServerLogsModel: MySQLServerTool {
     }
 
     var shownErrors: [MySQLErrorLogEntry] {
-        errorEntries.filter { MySQLServerText.matches(search, $0.message, $0.subsystem, $0.errorCode, $0.priority) }
+        let shown = errorEntries.filter { MySQLServerText.matches(search, $0.message, $0.subsystem, $0.errorCode, $0.priority) }
+        return errorSortOrder.isEmpty ? shown : shown.sorted(using: errorSortOrder)
     }
 
     var shownSlow: [MySQLSlowLogEntry] {
-        slowEntries.filter { MySQLServerText.matches(search, $0.sql, $0.userHost, $0.database) }
+        let shown = slowEntries.filter { MySQLServerText.matches(search, $0.sql, $0.userHost, $0.database) }
+        return slowSortOrder.isEmpty ? shown : shown.sorted(using: slowSortOrder)
     }
 
     var shownGeneral: [MySQLGeneralLogEntry] {
-        generalEntries.filter { MySQLServerText.matches(search, $0.argument, $0.command, $0.userHost) }
+        let shown = generalEntries.filter { MySQLServerText.matches(search, $0.argument, $0.command, $0.userHost) }
+        return generalSortOrder.isEmpty ? shown : shown.sorted(using: generalSortOrder)
     }
 
     /// Why the log in front can't be rotated from here; nil when it can. A log that's off, or written to a file now, can
@@ -271,6 +278,7 @@ final class MySQLServerLogsModel: MySQLServerTool {
                     ?? ("The \(name) is on, written to the \(table) table.", false)
             }
         }
+        review.onPartlyApplied = { [weak self] in self?.refresh() }
         review.present(over: hostWindow)
     }
 
@@ -304,6 +312,7 @@ final class MySQLServerLogsModel: MySQLServerTool {
                 self.notice = isOn ? ("The server took the change, but the \(name) is still on.", true) : ("The \(name) is off.", false)
             }
         }
+        review.onPartlyApplied = { [weak self] in self?.refresh() }
         review.present(over: hostWindow)
     }
 }
@@ -446,20 +455,20 @@ struct MySQLServerLogsView: View {
     }
 
     private var errorTable: some View {
-        Table(model.shownErrors, selection: $model.selectedError) {
-            TableColumn("Time") { entry in
+        Table(model.shownErrors, selection: $model.selectedError, sortOrder: $model.errorSortOrder) {
+            TableColumn("Time", value: \.loggedAt) { entry in
                 Text(MySQLServerText.when(entry.time)).foregroundStyle(Theme.textSecondary).lineLimit(1).help(MySQLServerText.full(entry.time))
             }
             .width(min: 70, ideal: 80, max: 130)
-            TableColumn("Priority") { entry in
+            TableColumn("Priority", value: \.priority) { entry in
                 Text(entry.priority).foregroundStyle(entry.isError ? Theme.danger : entry.priority == "Warning" ? Theme.warning : Theme.textSecondary)
             }
             .width(min: 50, ideal: 60, max: 75)
-            TableColumn("Code") { entry in Text(entry.errorCode ?? "").font(.code(11)).foregroundStyle(Theme.textSecondary) }
+            TableColumn("Code", value: \.codeText) { entry in Text(entry.errorCode ?? "").font(.code(11)).foregroundStyle(Theme.textSecondary) }
                 .width(min: 60, ideal: 80, max: 95)
-            TableColumn("Part") { entry in Text(entry.subsystem ?? "").foregroundStyle(Theme.textSecondary) }
+            TableColumn("Part", value: \.partText) { entry in Text(entry.subsystem ?? "").foregroundStyle(Theme.textSecondary) }
                 .width(min: 50, ideal: 58, max: 80)
-            TableColumn("Message") { entry in Text(entry.message).lineLimit(2).help(entry.message) }
+            TableColumn("Message", value: \.message) { entry in Text(entry.message).lineLimit(2).help(entry.message) }
                 .width(min: 160, ideal: 180)
         }
         .font(.db(12))
@@ -473,29 +482,29 @@ struct MySQLServerLogsView: View {
     }
 
     private var slowTable: some View {
-        Table(model.shownSlow, selection: $model.selectedSlow) {
-            TableColumn("Started") { entry in
+        Table(model.shownSlow, selection: $model.selectedSlow, sortOrder: $model.slowSortOrder) {
+            TableColumn("Started", value: \.startedAt) { entry in
                 Text(MySQLServerText.when(entry.start)).foregroundStyle(Theme.textSecondary).lineLimit(1).help(MySQLServerText.full(entry.start))
             }
-            .width(min: 70, ideal: 72, max: 130)
-            TableColumn("Took") { entry in Text(MySQLServerText.duration(seconds: entry.queryTime)).monospacedDigit() }
+            .width(min: 56, ideal: 64, max: 130)
+            TableColumn("Took", value: \.queryTime) { entry in Text(MySQLServerText.duration(seconds: entry.queryTime)).monospacedDigit() }
                 .width(min: 45, ideal: 45, max: 65)
-            TableColumn("Lock") { entry in
+            TableColumn("Lock", value: \.lockTime) { entry in
                 Text(MySQLServerText.duration(seconds: entry.lockTime)).monospacedDigit().foregroundStyle(Theme.textSecondary)
             }
             .width(min: 40, ideal: 40, max: 65)
-            TableColumn("Examined") { entry in Text(entry.rowsExamined.formatted()).monospacedDigit() }
+            TableColumn("Examined", value: \.rowsExamined) { entry in Text(entry.rowsExamined.formatted()).monospacedDigit() }
                 .width(min: 50, ideal: 50, max: 80)
-            TableColumn("Sent") { entry in Text(entry.rowsSent.formatted()).monospacedDigit().foregroundStyle(Theme.textSecondary) }
+            TableColumn("Sent", value: \.rowsSent) { entry in Text(entry.rowsSent.formatted()).monospacedDigit().foregroundStyle(Theme.textSecondary) }
                 .width(min: 40, ideal: 40, max: 65)
-            TableColumn("Database") { entry in Text(entry.database ?? "").lineLimit(1) }
-                .width(min: 50, ideal: 52, max: 120)
-            TableColumn("Account") { entry in Text(entry.userHost).foregroundStyle(Theme.textSecondary).lineLimit(1) }
-                .width(min: 60, ideal: 62, max: 160)
-            TableColumn("Statement") { entry in
+            TableColumn("Database", value: \.databaseText) { entry in Text(entry.database ?? "").lineLimit(1) }
+                .width(min: 44, ideal: 48, max: 120)
+            TableColumn("Account", value: \.userHost) { entry in Text(entry.userHost).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                .width(min: 50, ideal: 56, max: 160)
+            TableColumn("Statement", value: \.sql) { entry in
                 Text(MySQLServerText.oneLine(entry.sql)).font(.code(11)).lineLimit(1).help(entry.sql)
             }
-            .width(min: 110, ideal: 110)
+            .width(min: 90, ideal: 100)
         }
         .font(.db(12))
         .contextMenu(forSelectionType: MySQLSlowLogEntry.ID.self) { ids in
@@ -508,18 +517,18 @@ struct MySQLServerLogsView: View {
     }
 
     private var generalTable: some View {
-        Table(model.shownGeneral, selection: $model.selectedGeneral) {
-            TableColumn("Time") { entry in
+        Table(model.shownGeneral, selection: $model.selectedGeneral, sortOrder: $model.generalSortOrder) {
+            TableColumn("Time", value: \.loggedAt) { entry in
                 Text(MySQLServerText.when(entry.time)).foregroundStyle(Theme.textSecondary).lineLimit(1).help(MySQLServerText.full(entry.time))
             }
             .width(min: 70, ideal: 80, max: 130)
-            TableColumn("Connection") { entry in Text(entry.processID.map(String.init) ?? "").font(.code(11)) }
+            TableColumn("Connection", value: \.connectionNumber) { entry in Text(entry.processID.map(String.init) ?? "").font(.code(11)) }
                 .width(min: 50, ideal: 64, max: 85)
-            TableColumn("Account") { entry in Text(entry.userHost).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Account", value: \.userHost) { entry in Text(entry.userHost).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 60, ideal: 70, max: 170)
-            TableColumn("Command") { entry in Text(entry.command).lineLimit(1) }
+            TableColumn("Command", value: \.command) { entry in Text(entry.command).lineLimit(1) }
                 .width(min: 50, ideal: 58, max: 90)
-            TableColumn("Statement") { entry in Text(MySQLServerText.oneLine(entry.argument)).font(.code(11)).lineLimit(1).help(entry.argument) }
+            TableColumn("Statement", value: \.argument) { entry in Text(MySQLServerText.oneLine(entry.argument)).font(.code(11)).lineLimit(1).help(entry.argument) }
                 .width(min: 120, ideal: 140)
         }
         .font(.db(12))
@@ -531,4 +540,21 @@ struct MySQLServerLogsView: View {
         .copyable(model.selectedGeneralEntry.map { [$0.argument] } ?? [])
         .overlay { overlay(isEmpty: model.shownGeneral.isEmpty) }
     }
+}
+
+/// What the logs' columns sort by where an entry may have no value.
+extension MySQLErrorLogEntry {
+    var loggedAt: Date { time ?? .distantPast }
+    var codeText: String { errorCode ?? "" }
+    var partText: String { subsystem ?? "" }
+}
+
+extension MySQLSlowLogEntry {
+    var startedAt: Date { start ?? .distantPast }
+    var databaseText: String { database ?? "" }
+}
+
+extension MySQLGeneralLogEntry {
+    var loggedAt: Date { time ?? .distantPast }
+    var connectionNumber: UInt64 { processID ?? 0 }
 }

@@ -73,11 +73,13 @@ struct PGDumpPlan {
     var grants: [UInt32: [Grant]] = [:]
     /// Objects whose privileges were changed from their defaults.
     var hasACL: Set<UInt32> = []
-    var schemaGrants: [String: [Grant]] = [:]
-    var schemaACL: Set<String> = []
+    /// Schemas' grants, by the schema's name.
+    var schemaGrants: [ScalarName: [Grant]] = [:]
+    /// The schemas whose privileges were changed from their defaults, by name.
+    var schemaACL: Set<ScalarName> = []
     /// Constraints, indexes and triggers a partition takes from its parent, by the partition, which aren't written
     /// for it.
-    var inherited: [PGRelationRef: Set<String>] = [:]
+    var inherited: [PGRelationRef: Set<ScalarName>] = [:]
 }
 
 /// Reads what a dump writes.
@@ -102,7 +104,7 @@ struct PGDumpPlanner {
             return database
         case .relations(let refs):
             guard let first = refs.first else { throw TransferError("Choose at least one table to dump.") }
-            guard refs.allSatisfy({ $0.database == first.database }) else {
+            guard refs.allSatisfy({ ScalarName.same($0.database, first.database) }) else {
                 throw TransferError("A dump holds one database’s objects. Choose tables from one database.")
             }
             return first.database
@@ -122,16 +124,18 @@ struct PGDumpPlanner {
         case .database, .schemas:
             var schemas = try await services.schemas(database, session).filter { !Self.isSystem($0) }
             if case .schemas(_, let names) = job.scope {
-                let wanted = Set(names)
-                schemas = schemas.filter { wanted.contains($0.name) }
-                for name in names where !schemas.contains(where: { $0.name == name }) {
+                let wanted = Set(names.map(ScalarName.init))
+                schemas = schemas.filter { wanted.contains(ScalarName($0.name)) }
+                for name in names where !schemas.contains(where: { ScalarName.same($0.name, name) }) {
                     issues.append(TransferIssue(location: name, message: "This schema isn’t there, so it wasn’t dumped."))
                 }
             }
             plan.schemas = schemas
             schemaNames = schemas.map(\.name)
             if job.includesDefinitions {
-                plan.extensions = try await services.extensions(database, session).filter { schemaNames.contains($0.schema) && !Self.systemSchemas.contains($0.schema) }
+                plan.extensions = try await services.extensions(database, session).filter {
+                    schemaNames.containsByScalars($0.schema) && !Self.systemSchemas.contains($0.schema)
+                }
             }
             for schema in schemas {
                 relations += try await services.relations(schema.name, database, session).filter { !members.relations.contains($0.oid) }
@@ -144,13 +148,13 @@ struct PGDumpPlanner {
             var seen = Set<PGRelationRef>()
             for ref in refs where seen.insert(ref).inserted {
                 let listed = try await services.relations(ref.schema, database, session)
-                guard let relation = listed.first(where: { $0.ref.schema == ref.schema && $0.ref.name == ref.name }) else {
+                guard let relation = listed.first(where: { ScalarName.same($0.ref.schema, ref.schema) && ScalarName.same($0.ref.name, ref.name) }) else {
                     issues.append(TransferIssue(location: ref.qualifiedName, message: "This relation isn’t there any more, so it wasn’t dumped."))
                     continue
                 }
                 relations.append(relation)
             }
-            schemaNames = Array(Set(relations.map(\.ref.schema))).sorted()
+            schemaNames = relations.map(\.ref.schema).uniqueByScalars().sorted()
             plan.schemasIfMissing = schemaNames.filter { $0 != "public" }
         }
 
@@ -195,7 +199,7 @@ struct PGDumpPlanner {
 
         let tableRefs = Set(plan.tables.map(\.ref))
         let listedSequences = Set(relations.filter { $0.kind == .sequence }.map(\.ref))
-        plan.sequences = try await sequences(in: schemaNames.isEmpty ? Array(Set(tableRefs.map(\.schema))) : schemaNames).filter { sequence in
+        plan.sequences = try await sequences(in: schemaNames.isEmpty ? tableRefs.map(\.schema).uniqueByScalars() : schemaNames).filter { sequence in
             if let owner = sequence.ownedBy { return tableRefs.contains(owner.table) }
             if case .relations = job.scope {
                 return listedSequences.contains(PGRelationRef(database: database, schema: sequence.schema, name: sequence.name))
@@ -259,22 +263,25 @@ struct PGDumpPlanner {
     private func deferredParts(_ tables: [PGDumpPlan.Table], dependsOnFunctions parts: [PGDumpFacts.TablePart]) -> [PGDumpPlan.Deferred] {
         var deferred: [PGDumpPlan.Deferred] = []
         for table in tables {
-            let mine = parts.filter { $0.table.schema == table.ref.schema && $0.table.name == table.ref.name }
+            let mine = parts.filter { ScalarName.same($0.table.schema, table.ref.schema) && ScalarName.same($0.table.name, table.ref.name) }
             for part in mine {
                 switch part.kind {
                 case "default":
-                    if let column = table.details.columns.first(where: { $0.name == part.name }), column.generatedExpression == nil, let expression = column.defaultExpression,
-                       !deferred.contains(where: { if case .defaultValue(let t, let c, _) = $0 { t == table.ref && c == column.name } else { false } }) {
+                    if let column = table.details.columns.first(where: { ScalarName.same($0.name, part.name) }), column.generatedExpression == nil,
+                       let expression = column.defaultExpression,
+                       !deferred.contains(where: { if case .defaultValue(let t, let c, _) = $0 { t == table.ref && ScalarName.same(c, column.name) } else { false } }) {
                         deferred.append(.defaultValue(table: table.ref, column: column.name, expression: expression))
                     }
                 case "constraint":
-                    if let constraint = table.details.constraints.first(where: { $0.name == part.name && $0.kind == .check }),
-                       !deferred.contains(where: { if case .constraint(let t, let c) = $0 { t.ref == table.ref && c.name == constraint.name } else { false } }) {
+                    if let constraint = table.details.constraints.first(where: { ScalarName.same($0.name, part.name) && $0.kind == .check }),
+                       !deferred.contains(where: {
+                           if case .constraint(let t, let c) = $0 { t.ref == table.ref && ScalarName.same(c.name, constraint.name) } else { false }
+                       }) {
                         deferred.append(.constraint(table: table, constraint))
                     }
                 case "index":
-                    if let index = PGTableDefinition.standaloneIndexes(table.details).first(where: { $0.name == part.name }),
-                       !deferred.contains(where: { if case .index(let t, let i) = $0 { t.ref == table.ref && i.name == index.name } else { false } }) {
+                    if let index = PGTableDefinition.standaloneIndexes(table.details).first(where: { ScalarName.same($0.name, part.name) }),
+                       !deferred.contains(where: { if case .index(let t, let i) = $0 { t.ref == table.ref && ScalarName.same(i.name, index.name) } else { false } }) {
                         deferred.append(.index(table: table, index))
                     }
                 default:
@@ -351,12 +358,12 @@ struct PGDumpPlanner {
         }
     }
 
-    private func inheritedParts() async throws -> [PGRelationRef: Set<String>] {
+    private func inheritedParts() async throws -> [PGRelationRef: Set<ScalarName>] {
         let database = try Self.database(of: job.scope)
         let sql = session.serverVersion.number >= 130_000 ? PGDumpFacts.inheritedSQL + PGDumpFacts.inheritedTriggersSQL : PGDumpFacts.inheritedSQL
-        var result: [PGRelationRef: Set<String>] = [:]
+        var result: [PGRelationRef: Set<ScalarName>] = [:]
         for row in try await rows(sql) {
-            result[PGRelationRef(database: database, schema: Self.text(row, 0), name: Self.text(row, 1)), default: []].insert(Self.text(row, 2))
+            result[PGRelationRef(database: database, schema: Self.text(row, 0), name: Self.text(row, 1)), default: []].insert(ScalarName(Self.text(row, 2)))
         }
         return result
     }
@@ -386,7 +393,7 @@ struct PGDumpPlanner {
             plan.grants[oid, default: []].append(PGDumpPlan.Grant(grantee: Self.text(row, 1), privilege: Self.text(row, 2), isGrantable: Self.text(row, 3) == "true"))
         }
         for row in try await rows(PGDumpFacts.schemaGrantsSQL, [PGDumpFacts.arrayText(schemas)]) {
-            let schema = Self.text(row, 0)
+            let schema = ScalarName(Self.text(row, 0))
             plan.schemaACL.insert(schema)
             guard let grantee = Self.optional(row, 1) else { continue }
             plan.schemaGrants[schema, default: []].append(PGDumpPlan.Grant(grantee: grantee, privilege: Self.text(row, 2), isGrantable: Self.text(row, 3) == "true"))
@@ -605,10 +612,21 @@ enum PGDumpStatements {
         while let item = try? reader.next() {
             guard case .statement(var statement, _) = item else { continue }
             let upper = statement.uppercased()
-            if upper.hasPrefix("GRANT ") || upper.hasPrefix("REVOKE ") || (upper.hasPrefix("ALTER ") && upper.contains(" OWNER TO ")) { continue }
+            if upper.hasPrefix("GRANT ") || upper.hasPrefix("REVOKE ") || changesOwner(statement) { continue }
             if !statement.hasSuffix(";") { statement += ";" }
             statements.append(statement)
         }
         return statements
+    }
+
+    /// Whether the statement is an `ALTER … OWNER TO role`, by its words: a name or a check that holds OWNER TO
+    /// doesn't make one.
+    static func changesOwner(_ statement: String) -> Bool {
+        let source = PGSource(statement)
+        var tokens = source.tokens.filter { $0.kind != .comment }
+        if source.isMark(tokens.last, ";") { tokens.removeLast() }
+        guard tokens.count >= 4, source.isWord(tokens.first, "alter"), !tokens.contains(where: { source.isWord($0, "rename") }) else { return false }
+        let last = Array(tokens.suffix(3))
+        return source.isWord(last[0], "owner") && source.isWord(last[1], "to") && (last[2].kind == .word || last[2].kind == .quotedIdentifier)
     }
 }

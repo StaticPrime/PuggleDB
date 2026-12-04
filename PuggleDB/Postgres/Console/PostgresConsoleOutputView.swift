@@ -116,7 +116,7 @@ struct PostgresConsoleOutputView: NSViewRepresentable {
             add(tag, boldFont, successNS, body)
             add(duration, smallFont, Theme.textTertiaryNS, body)
             if !entry.resultTitles.isEmpty {
-                add("  → " + entry.resultTitles.joined(separator: ", "), smallFont, Theme.accentNS, body)
+                add("  → " + entry.resultTitles.joined(separator: ", "), smallFont, Theme.accentTextNS, body)
             }
             add("\n", smallFont, Theme.textTertiaryNS, body)
         case .failed(let failure):
@@ -141,8 +141,8 @@ struct PostgresConsoleOutputView: NSViewRepresentable {
         return text
     }
 
-    private static let successNS = Theme.dynamicNS(light: 0x188038, dark: 0x81C995)
-    private static let warningNS = Theme.dynamicNS(light: 0xA05A00, dark: 0xF6C26B)
+    private static let successNS = Theme.successNS
+    private static let warningNS = Theme.warningNS
 
     private static func noticeColor(_ notice: PGNotice) -> NSColor {
         switch notice.severity {

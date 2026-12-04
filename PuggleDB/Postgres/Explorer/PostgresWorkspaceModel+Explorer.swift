@@ -21,7 +21,7 @@ extension PostgresWorkspaceModel {
             if let structure = tab.structure, structure.relation == ref { structure.load() }
             if let ddl = tab.ddl, ddl.relation == ref { ddl.load() }
         }
-        guard let schema = connection.database(ref.database)?.schema(ref.schema), schema.details[ref.name] != nil else { return }
+        guard let schema = connection.database(ref.database)?.schema(ref.schema), schema.details[ScalarName(ref.name)] != nil else { return }
         Task { await schema.loadDetails(of: ref.name) }
     }
 
@@ -37,18 +37,20 @@ extension PostgresWorkspaceModel {
         closeTabs { $0.connection.id == connection.id && $0.relation == ref }
     }
 
-    /// The tabs in a schema that's gone close.
+    /// The tabs in a schema that's gone close: names compared scalar by scalar, so a schema (or database) whose name
+    /// differs only in how an accent is written keeps its tabs.
     func closeTabs(inSchema schema: String, database: String, in connection: PostgresOpenConnection) {
         closeTabs { tab in
-            guard tab.connection.id == connection.id, tab.database == database else { return false }
-            if let relation = tab.relation { return relation.schema == schema }
-            return tab.ddl?.schema == schema
+            guard tab.connection.id == connection.id, ScalarName.same(tab.database, database) else { return false }
+            if let relation = tab.relation { return ScalarName.same(relation.schema, schema) }
+            return tab.ddl?.schema.map { ScalarName.same($0, schema) } ?? false
         }
     }
 
-    /// The tabs on a database that's gone close.
+    /// The tabs on a database that's gone close, and only its own: a database whose name differs only in how an accent
+    /// is written keeps its tabs.
     func closeTabs(inDatabase database: String, in connection: PostgresOpenConnection) {
-        closeTabs { $0.connection.id == connection.id && ($0.database == database || $0.ddl?.object == .database(database)) }
+        closeTabs { $0.connection.id == connection.id && (ScalarName.same($0.database, database) || $0.ddl?.object == .database(database)) }
     }
 }
 

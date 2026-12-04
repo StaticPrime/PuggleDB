@@ -297,11 +297,18 @@ struct LiveMySQLCatalogTests {
             let dialect = try #require(session.dialect as? MySQLDialect)
             let create = try await dialect.script(.create, for: .object(kid, .table), options: RelationalScriptOptions(checkExistence: true, includeIndexes: false),
                                                   session: session)
-            #expect(create.hasPrefix("CREATE TABLE IF NOT EXISTS `kid`") && !create.contains("KEY `idx_name_prefix`") && create.contains("PRIMARY KEY (`id`)"))
+            // The default’s backslash reads otherwise in some sql_mode, so the CREATE comes in the neutral one, and the
+            // session’s own comes back after.
+            let neutral = "SET @puggledb_sql_mode = @@SESSION.sql_mode;\nSET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';\n"
+            let restoring = "\n\nSET SESSION sql_mode = @puggledb_sql_mode;\n"
+            #expect(create.hasPrefix(neutral + "CREATE TABLE IF NOT EXISTS `kid`") && create.hasSuffix(restoring))
+            #expect(!create.contains("KEY `idx_name_prefix`") && create.contains("PRIMARY KEY (`id`)"))
             let view = try await dialect.script(.createOrAlter, for: .object(RelationalObjectRef(database: database, schema: "", name: "v_kid"), .view),
                                                 options: RelationalScriptOptions(), session: session)
-            #expect(view.hasPrefix("CREATE OR REPLACE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_kid` AS"))
-            _ = try await session.execute(view.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: ";")), in: database)
+            #expect(view.hasPrefix(neutral + "CREATE OR REPLACE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_kid` AS") && view.hasSuffix(restoring))
+            let console = try await session.openConnection(to: database)
+            for statement in try MySQLScript(view).statements { _ = try await console.execute(statement.text) }
+            await console.close()
             let routine = RelationalRoutine(database: database, schema: "", name: "p_kids", routineID: "PROCEDURE", kind: .procedure)
             let call = try await dialect.script(.execute, for: .routine(routine), options: RelationalScriptOptions(), session: session)
             #expect(call == "SET @s = <s, varchar(20),>;\nCALL `p_kids`(<pid, int,>, @n, @s);\nSELECT @n AS `n`, @s AS `s`;\n")

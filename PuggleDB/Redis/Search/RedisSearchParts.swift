@@ -5,15 +5,16 @@ import SwiftUI
 /// The pieces the Search area's views share: a field type's badge (the same colors in the index list, the details,
 /// the wizard and the builder's palette), section cards, and read-only colored command text.
 enum RedisSearchStyle {
-    /// A field type's color.
+    /// A field type's color: the connection colors' hues, darker in light (and the purple and pink lighter in dark), so
+    /// its words read at 4.5:1 or more on its badge's tint.
     static func color(_ type: RedisIndexFieldType) -> Color {
         switch type {
-        case .text: Theme.connectionColor(.blue) ?? Theme.accent
-        case .tag: Theme.connectionColor(.orange) ?? Theme.warning
-        case .numeric: Theme.connectionColor(.purple) ?? Theme.accent
-        case .geo: Theme.connectionColor(.green) ?? Theme.success
-        case .geoShape: Theme.connectionColor(.teal) ?? Theme.success
-        case .vector: Theme.connectionColor(.pink) ?? Theme.danger
+        case .text: Theme.dynamic(light: 0x086998, dark: 0x3DC3F2)
+        case .tag: Theme.dynamic(light: 0xA84306, dark: 0xFF8B3E)
+        case .numeric: Theme.dynamic(light: 0x853FC1, dark: 0xC98FF2)
+        case .geo: Theme.dynamic(light: 0x21704A, dark: 0x4CC38A)
+        case .geoShape: Theme.dynamic(light: 0x0C6F64, dark: 0x0BD8B6)
+        case .vector: Theme.dynamic(light: 0xB0267E, dark: 0xF37FC5)
         }
     }
 

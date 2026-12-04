@@ -1,12 +1,14 @@
 #if DEBUG
 import AppKit
 import PuggleDBKit
+import os
 
 extension SelfTest {
     /// The PostgreSQL self-test's checks of the console (see SelfTest+Postgres.swift), on the sample database: running
     /// statements and pages of rows, Run All stopping at an error, notices, transactions, parameters, Stop, EXPLAIN,
-    /// the history, completions, the choosers, and a read-only connection's refusal. It works in a table of its own,
-    /// `selftest_console`, dropped at the end.
+    /// the history, completions, the choosers, a read-only connection's refusal, and Reconnect and Change Database as a
+    /// role at its connection limit. It works in a table of its own, `selftest_console`, and as a role of its own,
+    /// `puggledb_t_limited`, both dropped at the end.
     static func checkPostgresConsole(app: AppModel, controller: PostgresWindowController, connection: PostgresOpenConnection) async {
         guard let session = connection.session else { return }
         let workspace = controller.workspace
@@ -221,6 +223,29 @@ extension SelfTest {
                   && console.transactionStatus == .idle, console.plan?.error ?? "\(String(describing: note))")
         check("Explain Analyze times each step on its own", analyzed?.nodes.allSatisfy { $0.exclusiveTime != nil } == true)
 
+        // In the console's open transaction, an explain that fails goes back to a savepoint: the transaction goes on,
+        // with its change. In a failed one, explaining is refused, saying why.
+        await run(console, "BEGIN;")
+        await run(console, "UPDATE selftest_console SET note = 'kept' WHERE id = 1;")
+        for analyze in [false, true] {
+            console.script = "SELECT * FROM selftest_no_such_table;"
+            console.explain(analyze: analyze)
+            _ = await waitFor(10) { !console.isBusy }
+            let failure = console.plan?.error
+            await run(console, "SELECT note FROM selftest_console WHERE id = 1;")
+            check("Explain\(analyze ? " Analyze" : "") that fails in the console's open transaction leaves the transaction going, with its change",
+                  failure?.contains("selftest_no_such_table") == true && console.transactionStatus == .inTransaction && console.results.first?.rows == [["kept"]],
+                  "\(failure ?? "made") · \(console.transactionStatus) · \(console.results.first?.rows ?? [])")
+        }
+        await run(console, "SELECT 1 / 0;")
+        console.script = "SELECT * FROM customers;"
+        console.explain(analyze: false)
+        _ = await waitFor(10) { !console.isBusy }
+        check("…and in a failed transaction, Explain says to roll it back first",
+              console.plan?.error == "The console’s transaction failed, so nothing more runs in it. Roll it back, then explain again.", console.plan?.error ?? "made")
+        console.rollBack()
+        _ = await waitFor(10) { !console.isBusy }
+
         // MARK: History
         let history = app.queries.history.entries(kind: .postgreSQL, database: "pugshop")
         check("every run goes into the history, with its connection and database",
@@ -270,6 +295,7 @@ extension SelfTest {
         console.setSchema(nil)
         _ = await waitFor(10) { !console.isBusy }
         check("…and goes back to the connection's own", console.searchPath == ["public"], console.searchPath.joined(separator: ", "))
+        await checkConsoleSchemaWrittenTwoWays(console, session: session)
         console.switchDatabase(to: "postgres")
         _ = await waitFor(10) { console.database == "postgres" && console.connectionState == .ready }
         await run(console, "SELECT current_database();")
@@ -309,6 +335,54 @@ extension SelfTest {
             await app.library.delete([saved.id])
         }
 
+        // MARK: Reconnect and Change Database at a role's connection limit
+        let limited = "puggledb_t_limited"
+        func backends() async -> [[String?]]? {
+            (try? await session.query("SELECT count(*)::text FROM pg_catalog.pg_stat_activity WHERE usename = $1", parameters: [limited], in: "pugshop"))?.rows
+        }
+        if let profile = connection.saved.postgreSQL, (try? await session.execute("DROP ROLE IF EXISTS \(limited); CREATE ROLE \(limited) LOGIN", in: "pugshop")) != nil {
+            var asRole = profile
+            asRole.id = PostgresProfile.ID(UUID())
+            asRole.name = "Self-Test Limited PostgreSQL"
+            asRole.username = limited
+            let saved = SavedConnection(postgreSQL: asRole)
+            try? await app.library.save(saved, secrets: ConnectionSecrets())
+            let open = workspace.connect(saved)
+            /// The role at its limit with what it has open, the console's connection one of them, whose process drops 400
+            /// temporary tables first when it ends.
+            func atLimit(_ console: PostgresConsoleModel) async -> Int32? {
+                await run(console, "DO $$ BEGIN FOR i IN 1..400 LOOP EXECUTE format('CREATE TEMPORARY TABLE selftest_t%s (a integer PRIMARY KEY)', i); END LOOP; END $$;")
+                let count = await backends()?.first?.first ?? nil
+                _ = try? await session.execute("ALTER ROLE \(limited) CONNECTION LIMIT \(count ?? "1")", in: "pugshop")
+                return console.serverConnection?.processID
+            }
+            if await waitFor(10, { open.session != nil }), let limitedConsole = workspace.openConsole(in: open, database: "pugshop").console,
+               await waitFor(10, { limitedConsole.connectionState == .ready }) {
+                var process = await atLimit(limitedConsole)
+                limitedConsole.reconnect()
+                check("Reconnect as a role at its connection limit gets a connection, while the old one’s process drops its temporary tables",
+                      await waitFor(10) { limitedConsole.connectionState == .ready && limitedConsole.serverConnection.map { $0.processID != process } == true },
+                      "\(limitedConsole.connectionState)")
+                process = await atLimit(limitedConsole)
+                limitedConsole.switchDatabase(to: "postgres")
+                check("…and so does Change Database",
+                      await waitFor(10) {
+                          limitedConsole.connectionState == .ready && limitedConsole.serverConnection.map { $0.processID != process && $0.database == "postgres" } == true
+                      }, "\(limitedConsole.connectionState)")
+            } else {
+                check("a console as a role of its own connects", false)
+            }
+            _ = try? await session.execute("ALTER ROLE \(limited) CONNECTION LIMIT -1", in: "pugshop")
+            workspace.disconnect(saved.id)
+            await app.library.delete([saved.id])
+            var waits = 0
+            while await backends() != [["0"]], waits < 50 {
+                waits += 1
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            _ = try? await session.execute("DROP ROLE IF EXISTS \(limited)", in: "pugshop")
+        }
+
         // MARK: COPY with its data
         console.switchDatabase(to: "pugshop")
         _ = await waitFor(10) { console.database == "pugshop" && console.connectionState == .ready }
@@ -316,11 +390,41 @@ extension SelfTest {
         check("a COPY … FROM stdin copies the data lines after it, as a dump has them",
               console.log.suffix(2).first?.status == .succeeded("COPY 2") && console.results.first?.rows == [["4"]],
               "\(console.log.suffix(2).map(\.status)) \(console.results.first?.rows ?? [])")
+        await run(console, "COPY selftest_console (id, note) FROM stdin;\r\n22\ttwenty-two\r\n\\.\r\nCOPY selftest_console (id, note) FROM stdin;\r23\ttwenty-three\r\\.\r"
+                  + "SELECT count(*) FROM selftest_console;", all: true)
+        check("…with its lines ended by a carriage return and a line feed, or by a carriage return alone, as the server reads them",
+              console.log.suffix(3).prefix(2).map(\.status) == [.succeeded("COPY 1"), .succeeded("COPY 1")] && console.results.first?.rows == [["6"]],
+              "\(console.log.suffix(3).map(\.status)) \(console.results.first?.rows ?? [])")
 
         // MARK: Closing
         workspace.closeTab(tab.id)
         check("closing a console with no transaction open closes it straight away", !workspace.tabs.contains { $0 === tab })
         _ = try? await session.execute("DROP TABLE IF EXISTS selftest_console", in: "pugshop")
+    }
+
+    /// Two schemas whose names differ only in how an accent is written: putting the other first in the search path is
+    /// a change the header sees, and it shows the one put first, as it's written. The schemas are dropped after.
+    private static func checkConsoleSchemaWrittenTwoWays(_ console: PostgresConsoleModel, session: any PostgresSession) async {
+        let schema = writtenTwoWays("puggledb_selftest_s")
+        let (composed, decomposed) = (PostgresSQL.quoteIdentifier(schema.composed), PostgresSQL.quoteIdentifier(schema.decomposed))
+        let dropped = "DROP SCHEMA IF EXISTS \(composed); DROP SCHEMA IF EXISTS \(decomposed)"
+        _ = try? await session.execute(dropped, in: console.database)
+        guard (try? await session.execute("CREATE SCHEMA \(composed); CREATE SCHEMA \(decomposed)", in: console.database)) != nil else {
+            check("the console: two schemas whose names differ only in how an accent is written are made", false)
+            return
+        }
+        func isFirst(_ name: String) -> Bool { console.currentSchema.map { Array($0.utf8) == Array(name.utf8) } == true }
+        console.setSchema(schema.composed)
+        let first = await waitFor(10) { !console.isBusy && isFirst(schema.composed) }
+        let seen = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking { _ = console.currentSchema } onChange: { seen.withLock { $0 = true } }
+        console.setSchema(schema.decomposed)
+        let moved = await waitFor(10) { !console.isBusy && isFirst(schema.decomposed) }
+        check("the console: putting first in the search path the schema whose name is written the other way is a change the header sees, and it shows that one",
+              first && moved && seen.withLock { $0 }, console.searchPath.map { "\($0.unicodeScalars.count) scalars" }.joined(separator: ", "))
+        console.setSchema(nil)
+        _ = await waitFor(10) { !console.isBusy }
+        _ = try? await session.execute(dropped, in: console.database)
     }
 
     /// Puts a script in the console and runs it (the statement at the start, or all of them), and waits until it's done.

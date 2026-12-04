@@ -216,4 +216,22 @@ struct PHPQueryCodeTests {
         let aggregate = QueryCodeInput.aggregate(QueryCodeFixtures.orders, pipeline: [["$match": .document(["": .int32(1)])]], options: AggregateOptions())
         #expect(!QueryCode.generate(aggregate, language: .php).contains("// The PHP driver"))
     }
+
+    @Test("A UUID (binary subtype 3 or 4) that isn't 16 bytes long, which Binary refuses with an exception, is written as subtype 0 with a comment saying so")
+    func uuidLengths() {
+        let input = QueryCodeFixtures.find(.array([
+            .binary(BSONBinary(subtype: 4, data: Data([1, 2, 3]))), .binary(BSONBinary(subtype: 3, data: Data())),
+            .binary(QueryCodeFixtures.uuid), .binary(BSONBinary(subtype: 3, data: Data(repeating: 7, count: 16))),
+        ]))
+        let code = QueryCode.generate(input, language: .php)
+        #expect(code.contains("""
+            // The PHP driver refuses a UUID (binary subtype 3 or 4) that isn't 16 bytes
+            // long, so it's written as subtype 0.
+            $cursor = $collection->find(
+            """))
+        #expect(code.contains("new Binary(base64_decode('AQID'), Binary::TYPE_GENERIC)"))
+        #expect(code.contains("new Binary(base64_decode(''), Binary::TYPE_GENERIC)"))
+        #expect(code.contains("new Binary(hex2bin('0e3b2a7c91d44f6a8b5e2c1d0f9a8b7e'), Binary::TYPE_UUID)"))
+        #expect(code.contains("new Binary(base64_decode('BwcHBwcHBwcHBwcHBwcHBw=='), Binary::TYPE_OLD_UUID)"))
+    }
 }

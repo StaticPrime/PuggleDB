@@ -7,10 +7,11 @@ import Security
 /// SELECT on the `mysql` system schema, which Amazon Aurora’s master user has; every change comes back as a
 /// `MySQLServerAdminChange` to show and then apply.
 ///
-/// On Amazon Aurora, and on Amazon RDS for MySQL connected to by its Amazon RDS name, the platform’s own accounts and roles
-/// (`rdsadmin`, `rds_superuser_role`…) are flagged (`MySQLAccount.reservation`) and offered no changes. On Aurora the
-/// master user can grant only the privileges `rds_superuser_role` has (`grantProblems` says which it can’t), and IAM users
-/// are made with `IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'`.
+/// On Amazon Aurora, and on Amazon RDS for MySQL (by its Amazon RDS name or what it said as PuggleDB signed in,
+/// `MySQLAmazonRDS.manages`), the platform’s own accounts and roles (`rdsadmin`, `rds_superuser_role`…) are flagged
+/// (`MySQLAccount.reservation`) and offered no changes. On Aurora the master user can grant only the privileges
+/// `rds_superuser_role` has (`grantProblems` says which it can’t), and IAM users are made with
+/// `IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'`.
 public enum MySQLAccounts {
     typealias Admin = MySQLServerAdmin
     typealias Statements = MySQLAccountStatements
@@ -26,7 +27,7 @@ public enum MySQLAccounts {
         let rows = try await Admin.rows(Statements.accountsQuery(server: server), session: session, refusal: refusal)
         let edges = try await Admin.rows(Statements.roleEdgesQuery, session: session, refusal: refusal)
         let defaults = try await Admin.rows(Statements.defaultRolesQuery, session: session, refusal: refusal)
-        let isAmazonRDS = MySQLAmazonRDS.isHost(session.profile.host)
+        let isAmazonRDS = MySQLAmazonRDS.manages(session: session)
         return Statements.assemble(rows.map { Statements.account(from: $0, server: server, isAmazonRDS: isAmazonRDS) }, edges: edges, defaults: defaults)
     }
 
@@ -94,16 +95,40 @@ public enum MySQLAccounts {
 
     /// The statements that take an account to the draft: RENAME USER, one ALTER USER with each changed option, DISCARD
     /// OLD PASSWORD, role grants and revokes, SET DEFAULT ROLE, and PASSWORD EXPIRE. Empty when nothing changed. `settings`
-    /// say what the server asks of a password, for one it refuses.
+    /// say what the server asks of a password, for one it refuses. Renaming an account MySQL writes another way in
+    /// mysql.procs_priv (`leavesRoutinePrivilegesBehind`) also grants its privileges on routines, among `routineGrants`
+    /// (its grants as read), again to the new name, and removes the rows RENAME USER leaves under the other spelling when
+    /// `accounts` (the server’s, as listed) show that no account has it.
     public static func alter(_ account: MySQLAccount, to draft: MySQLAccountDraft, server: MySQLServerInfo,
-                             settings: MySQLAccountSettings? = nil) -> MySQLServerAdminChange {
-        Statements.alter(account, to: draft, server: server, settings: settings)
+                             settings: MySQLAccountSettings? = nil, routineGrants: [MySQLGrant] = [], accounts: [MySQLAccountName]? = nil) -> MySQLServerAdminChange {
+        Statements.alter(account, to: draft, server: server, settings: settings, routineGrants: routineGrants, accounts: accounts)
     }
 
     /// DROP USER (DROP ROLE for a role). Its privileges go with it; objects it made stay, and the note says what happens
-    /// to those it’s the DEFINER of. Given the `server`, it warns when the account is the one PuggleDB is signed in as.
-    public static func drop(_ account: MySQLAccount, server: MySQLServerInfo? = nil) -> MySQLServerAdminChange {
-        Statements.drop(account, server: server)
+    /// to those it’s the DEFINER of. Given the `server`, it warns when the account is the one PuggleDB is signed in as. For
+    /// an account MySQL writes another way in mysql.procs_priv (`leavesRoutinePrivilegesBehind`), it also removes the
+    /// rows DROP USER leaves under the other spelling, when `accounts` (the server’s, as listed) show that no account has it.
+    public static func drop(_ account: MySQLAccount, server: MySQLServerInfo? = nil, accounts: [MySQLAccountName]? = nil) -> MySQLServerAdminChange {
+        Statements.drop(account, server: server, accounts: accounts)
+    }
+
+    /// Whether MySQL writes the account’s privileges on routines in mysql.procs_priv under another spelling of its name (its
+    /// user name isn’t ASCII), which RENAME USER and DROP USER leave behind: renaming it wants its grants read first, for
+    /// `alter` to grant those on routines again.
+    public static func leavesRoutinePrivilegesBehind(_ name: MySQLAccountName) -> Bool {
+        Statements.routineTableSpelling(of: name) != nil
+    }
+
+    /// For a DROP USER or DROP ROLE made elsewhere (the explorer’s Drop…): the statement that removes what it leaves of the
+    /// account in mysql.procs_priv under the other spelling (`leavesRoutinePrivilegesBehind`), as `drop` does, and a note
+    /// saying why. Nil when there’s nothing to remove, or when `accounts` (the server’s) show that an account has that
+    /// spelling.
+    public static func routinePrivilegesCleanup(afterDropping name: MySQLAccountName, isRole: Bool, accounts: [MySQLAccountName])
+        -> (statement: String, note: String)? {
+        guard let left = Statements.routinePrivilegesLeftByDrop(of: name, isRole: isRole, accounts: accounts) else { return nil }
+        let drop = isRole ? "DROP ROLE" : "DROP USER"
+        return (left.statement, "MySQL keeps \(name.description)’s privileges on routines under a misspelling of its name, \(left.spelling.description), "
+            + "which \(drop) leaves behind: \(left.statement) removes them.")
     }
 
     /// Whether an account is the one PuggleDB is signed in as (`CURRENT_USER()`): the statements that change it, lock it,

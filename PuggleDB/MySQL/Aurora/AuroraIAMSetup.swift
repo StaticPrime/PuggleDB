@@ -7,7 +7,8 @@ import SwiftUI
 /// cluster with an IAM token rather than a password, in three parts:
 /// 1. **The database user:** `CREATE USER … IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'` (the administration
 ///    layer's `MySQLAccounts` writer) with the grants chosen, shown as SQL to copy, or applied here on this connection
-///    (which needs to be allowed to create users, as the master user is), then read back from the server;
+///    (which needs to be allowed to create users, as the master user is; a production connection asks again first),
+///    then read back from the server, the window's Users read again;
 /// 2. **The IAM policy:** `rds-db:connect` for that user on the cluster's resource ID, as JSON to copy into IAM for the
 ///    user or role whose keys will sign in;
 /// 3. **The cluster's setting:** whether IAM database authentication is turned on, from Amazon RDS (with the
@@ -46,7 +47,13 @@ final class AuroraIAMSetupModel {
     let databases: [String]
     var userName: String
     /// The database the grants are on; empty for every database.
-    var database: String
+    var database: String {
+        get { chosenDatabase.text }
+        set { chosenDatabase = ScalarName(newValue) }
+    }
+    /// `database` by its name's scalars, for its picker: MySQL keeps `é` and `e` with U+0301 as two, and choosing the
+    /// other of two such names is a change.
+    var chosenDatabase: ScalarName
     var access: Access = .readWrite
     /// The user may sign in only over TLS (`REQUIRE SSL`), as IAM tokens go only over TLS anyway.
     var requiresTLS = true
@@ -59,6 +66,9 @@ final class AuroraIAMSetupModel {
     /// What applying did, and what the server says about the user now.
     private(set) var applied: String?
     private(set) var applyError: String?
+    /// Applies the statements as the administration's changes are applied: a production connection asks again first, and
+    /// a refusal keeps what was applied before it (`runner.applied`).
+    let runner = MySQLServerChangeRunner()
     @ObservationIgnored var close: () -> Void = {}
     /// Make It an Aurora Connection…, for a MySQL connection: the window closes the sheet, then makes it one.
     @ObservationIgnored var makeAurora: () -> Void = {}
@@ -75,7 +85,7 @@ final class AuroraIAMSetupModel {
         self.connection = connection
         databases = (connection.databases ?? []).filter { !$0.isSystem }.map(\.name)
         let own = connection.initialDatabase
-        database = databases.contains(own) ? own : (databases.first ?? "")
+        chosenDatabase = ScalarName(databases.containsByScalars(own) ? own : (databases.first ?? ""))
         if let userName {
             self.userName = userName
         } else if case .awsIAM(let user)? = connection.mySQLProfile?.authentication {
@@ -197,16 +207,25 @@ final class AuroraIAMSetupModel {
         }
     }
 
-    /// Creates the user and its grants on this connection, stopping at the first refusal (with what was applied before
-    /// it), then reads the user back from the server.
+    /// Creates the user and its grants on this connection, after asking again on a production connection, and stopping at
+    /// the first refusal (with what was applied before it); then reads the user back from the server. The window's Users
+    /// (the explorer's folder, and Accounts and Roles when it's open) are read again once it ran, all of it or part.
     func apply() async {
-        guard let session = connection.mySQLSession, let change, problems.isEmpty, !isApplying else { return }
+        guard let change, problems.isEmpty, !isApplying else { return }
         isApplying = true
         applyError = nil
         applied = nil
         defer { isApplying = false }
+        // What's said after it is about this try, not one before (Cancel, when asked again, leaves it as it was).
+        runner.problem = nil
+        let ran = await runner.run(change, on: connection, area: .accounts, risk: .edit, title: "Create \(account)?", action: "Create User", window: nil)
+        if ran || runner.problem != nil { accountsChanged() }
+        guard ran else {
+            applyError = runner.problem.map { Self.words($0) }
+            return
+        }
+        guard let session = connection.mySQLSession else { return }
         do {
-            _ = try await change.apply(session: session)
             let users = try await MySQLAccounts.users(session: session)
             let made = users.first { $0.name == account }
             let granted = (try? await MySQLAccounts.showGrants(for: account, session: session)) ?? []
@@ -216,16 +235,32 @@ final class AuroraIAMSetupModel {
                     + (made.tls == .none ? "" : ", over TLS only") + "."
                     + (granted.isEmpty ? "" : " Its grants: " + granted.joined(separator: "; ") + ".")
             } else {
-                applied = "The statements ran, but the server doesn’t list \(account) yet. Refresh the explorer’s Users to check."
+                applied = "The statements ran, but the server doesn’t list \(account) yet."
             }
         } catch {
-            applyError = Self.words(error)
+            connection.noteFailure(error)
+            applied = "The statements ran, but PuggleDB couldn’t read \(account) back: " + OpenConnection.message(error)
+        }
+    }
+
+    /// The window's Users are read again: the explorer's Users and Roles folders, and Accounts and Roles when it's open on
+    /// the connection, with the new user selected.
+    private func accountsChanged() {
+        guard let controller = connection.workspace?.hostWindow?.windowController as? MySQLWindowController else { return }
+        if let accounts = controller.mySQL.toolTab(.accounts, in: connection)?.model as? MySQLAccountsModel {
+            accounts.changed(select: account, notice: nil)
+        } else {
+            controller.noteAccountsChanged(on: connection)
         }
     }
 
     /// A refusal, in a sentence that says what to do (Aurora's own when IAM sign-in is off on the cluster).
     static func words(_ error: any Error) -> String {
-        let text = OpenConnection.message(error)
+        words(OpenConnection.message(error))
+    }
+
+    /// A refusal's text, in a sentence that says what to do (Aurora's own when IAM sign-in is off on the cluster).
+    static func words(_ text: String) -> String {
         if text.contains("AWSAuthenticationPlugin") && (text.contains("not loaded") || text.contains("1524")) {
             return "The server doesn’t have IAM sign-in turned on (“Plugin 'AWSAuthenticationPlugin' is not loaded”), so it can’t make a user for it. "
                 + "Turn on IAM database authentication for the cluster in Amazon RDS (Modify, then apply it), then try again."
@@ -257,9 +292,9 @@ struct AuroraIAMSetupSheet: View {
                 }
                 GridRow {
                     Text("Database:").foregroundStyle(Theme.textSecondary)
-                    Picker("Database", selection: $model.database) {
-                        Text("Every database").tag("")
-                        ForEach(databaseChoices, id: \.self) { Text($0).tag($0) }
+                    Picker("Database", selection: $model.chosenDatabase) {
+                        Text("Every database").tag(ScalarName(""))
+                        ForEach(databaseChoices, id: \.scalarName) { Text($0).tag($0.scalarName) }
                     }
                     .labelsHidden().fixedSize()
                 }
@@ -286,6 +321,7 @@ struct AuroraIAMSetupSheet: View {
             if let error = model.applyError {
                 Label(error, systemImage: "xmark.octagon.fill").font(.db(12)).foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
+                if !model.runner.applied.isEmpty { RelationalAppliedList(statements: model.runner.applied) }
             }
             Divider()
             Text("2. The IAM policy").font(.db(13, .semibold))
@@ -344,7 +380,7 @@ struct AuroraIAMSetupSheet: View {
 
     /// The databases to choose from, with the one chosen even when the connection doesn't list it.
     private var databaseChoices: [String] {
-        model.database.isEmpty || model.databases.contains(model.database) ? model.databases : [model.database] + model.databases
+        model.database.isEmpty || model.databases.containsByScalars(model.database) ? model.databases : [model.database] + model.databases
     }
 
     private func codeBox(_ text: String, copyTitle: String, label: String, height: CGFloat) -> some View {

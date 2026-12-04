@@ -104,16 +104,18 @@ enum PGPrivilegeStatements {
 
     /// One grant per role and privilege. A privilege several roles granted is grantable when any of them made it so,
     /// and its `grantor` names them all, in the ACL's order. PUBLIC comes first, then roles in name order, each's
-    /// privileges in `order`.
+    /// privileges in `order`. Roles are told apart scalar by scalar: two whose names differ only in how an accent is
+    /// written are two to PostgreSQL.
     static func merged(_ grants: [PGGrant], order: [String]) -> [PGGrant] {
-        var merged: [String: PGGrant] = [:]
-        var grantors: [String: [String]] = [:]
+        var merged: [ScalarName: PGGrant] = [:]
+        var grantors: [ScalarName: [String]] = [:]
         for grant in grants {
-            var entry = merged[grant.id] ?? PGGrant(grantee: grant.grantee, privilege: grant.privilege)
+            let key = grant.id
+            var entry = merged[key] ?? PGGrant(grantee: grant.grantee, privilege: grant.privilege)
             entry.isGrantable = entry.isGrantable || grant.isGrantable
-            merged[grant.id] = entry
-            if !grant.grantor.isEmpty, !(grantors[grant.id] ?? []).contains(grant.grantor) {
-                grantors[grant.id, default: []].append(grant.grantor)
+            merged[key] = entry
+            if !grant.grantor.isEmpty, !(grantors[key] ?? []).containsByScalars(grant.grantor) {
+                grantors[key, default: []].append(grant.grantor)
             }
         }
         return merged.values.map { grant in
@@ -121,13 +123,13 @@ enum PGPrivilegeStatements {
             grant.grantor = (grantors[grant.id] ?? []).joined(separator: ", ")
             return grant
         }.sorted { lhs, rhs in
-            if lhs.grantee != rhs.grantee { return granteePrecedes(lhs.grantee, rhs.grantee) }
+            if !ScalarName.same(lhs.grantee, rhs.grantee) { return granteePrecedes(lhs.grantee, rhs.grantee) }
             return privilegePrecedes(lhs.privilege, rhs.privilege, in: order)
         }
     }
 
     static func granteePrecedes(_ lhs: String, _ rhs: String) -> Bool {
-        if lhs == rhs { return false }
+        if ScalarName.same(lhs, rhs) { return false }
         if lhs == "PUBLIC" { return true }
         if rhs == "PUBLIC" { return false }
         return UserAdministration.nameOrder(lhs, rhs)
@@ -179,13 +181,13 @@ enum PGPrivilegeStatements {
     static func grantSQL(on target: Target, order: [String], from old: [PGGrant], to new: [PGGrant]) -> [String] {
         let before = holdings(old)
         let after = holdings(new)
-        let grantees = Set(before.keys).union(after.keys).sorted(by: granteePrecedes)
+        let grantees = Set(before.keys).union(after.keys).sorted { granteePrecedes($0.text, $1.text) }
         var revokes: [String] = []
         var grants: [String] = []
         for grantee in grantees {
             let had = before[grantee] ?? [:]
             let has = after[grantee] ?? [:]
-            let role = PGStatementWriting.grantee(grantee)
+            let role = PGStatementWriting.grantee(grantee.text)
             func sorted(_ privileges: some Sequence<String>) -> [String] {
                 privileges.sorted { privilegePrecedes($0, $1, in: order) }
             }
@@ -201,12 +203,13 @@ enum PGPrivilegeStatements {
         return revokes + grants
     }
 
-    /// Each role's privileges (in capitals), and whether it may grant each.
-    static func holdings(_ grants: [PGGrant]) -> [String: [String: Bool]] {
-        var holdings: [String: [String: Bool]] = [:]
+    /// Each role's privileges (in capitals), and whether it may grant each, by the role's name scalar by scalar.
+    static func holdings(_ grants: [PGGrant]) -> [ScalarName: [String: Bool]] {
+        var holdings: [ScalarName: [String: Bool]] = [:]
         for grant in grants {
             let privilege = grant.privilege.uppercased()
-            holdings[grant.grantee, default: [:]][privilege] = (holdings[grant.grantee]?[privilege] ?? false) || grant.isGrantable
+            let grantee = ScalarName(grant.grantee)
+            holdings[grantee, default: [:]][privilege] = (holdings[grantee]?[privilege] ?? false) || grant.isGrantable
         }
         return holdings
     }

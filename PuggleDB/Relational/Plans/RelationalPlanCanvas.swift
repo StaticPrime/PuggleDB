@@ -391,8 +391,8 @@ final class RelationalPlanCanvas: NSView, NSViewToolTipOwner, RelationalPlanDiag
         return style
     }()
 
-    static let warningNS = Theme.dynamicNS(light: 0xA05A00, dark: 0xF6C26B)
-    static let successNS = Theme.dynamicNS(light: 0x188038, dark: 0x81C995)
+    static let warningNS = Theme.warningNS
+    static let successNS = Theme.successNS
 
     /// The colors compared regions are drawn in, one per group, round again after the last.
     static func groupColor(_ group: Int) -> NSColor {

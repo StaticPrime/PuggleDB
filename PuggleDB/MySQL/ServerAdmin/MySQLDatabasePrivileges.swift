@@ -18,6 +18,8 @@ final class MySQLDatabasePrivilegesModel: MySQLServerTool, RelationalDatabaseTab
     let reading = MySQLServerReading()
     var notice: (text: String, isError: Bool)?
     var search = ""
+    /// The columns the list is sorted by, from clicks on their headers; empty for by account, then level.
+    var sortOrder: [KeyPathComparator<MySQLGrant>] = []
     var selection: MySQLGrant.ID?
 
     init(connection: RelationalOpenConnection, database: String) {
@@ -75,8 +77,9 @@ final class MySQLDatabasePrivilegesModel: MySQLServerTool, RelationalDatabaseTab
     }
 
     var shown: [MySQLGrant] {
-        grants.filter { MySQLServerText.matches(search, $0.grantee.description, $0.level.displayName, $0.privileges.joined(separator: " ")) }
-            .sorted { ($0.grantee, $0.level.displayName) < ($1.grantee, $1.level.displayName) }
+        let shown = grants.filter { MySQLServerText.matches(search, $0.grantee.description, $0.level.displayName, $0.privileges.joined(separator: " ")) }
+        guard sortOrder.isEmpty else { return shown.sorted(using: sortOrder) }
+        return shown.sorted { ($0.grantee, $0.level.displayName) < ($1.grantee, $1.level.displayName) }
     }
 
     var selected: MySQLGrant? { grants.first { $0.id == selection } }
@@ -175,13 +178,13 @@ struct MySQLDatabasePrivilegesView: View {
                 MySQLServerRetryBar(text: problem) { model.refresh() }
                 Divider()
             }
-            Table(model.shown, selection: $model.selection) {
-                TableColumn("Account") { grant in
+            Table(model.shown, selection: $model.selection, sortOrder: $model.sortOrder) {
+                TableColumn("Account", value: \.grantee) { grant in
                     Text(grant.grantee.description).lineLimit(1)
                         .foregroundStyle(model.reservation(of: grant.grantee) == nil ? Theme.textPrimary : Theme.textSecondary)
                 }
                 .width(min: 80, ideal: 110, max: 220)
-                TableColumn("On") { grant in
+                TableColumn("On", value: \.level.displayName) { grant in
                     HStack(spacing: 4) {
                         Text(grant.level.kind == .database ? "The database" : grant.level.displayName).lineLimit(1)
                         if grant.level.isPattern {
@@ -190,13 +193,13 @@ struct MySQLDatabasePrivilegesView: View {
                     }
                 }
                 .width(min: 80, ideal: 110, max: 260)
-                TableColumn("Privileges") { grant in
+                TableColumn("Privileges", value: \.privilegesText) { grant in
                     Text(grant.privileges.isEmpty ? "Only the grant option" : grant.privileges.joined(separator: ", ")).lineLimit(2)
                         .help(grant.privileges.joined(separator: ", "))
                 }
                 .width(min: 140, ideal: 200)
-                TableColumn("Can Grant") { grant in
-                    Text(grant.withGrantOption ? "Yes" : "").foregroundStyle(Theme.accent)
+                TableColumn("Can Grant", value: \.canGrantFirst) { grant in
+                    Text(grant.withGrantOption ? "Yes" : "").foregroundStyle(Theme.accentText)
                 }
                 .width(min: 50, ideal: 62, max: 80)
             }
@@ -226,4 +229,10 @@ struct MySQLDatabasePrivilegesView: View {
         .background(Theme.surface)
         .task { if !model.hasLoaded { await model.load() } }
     }
+}
+
+/// What the Privileges list's columns sort by.
+extension MySQLGrant {
+    var privilegesText: String { privileges.joined(separator: ", ") }
+    var canGrantFirst: Int { withGrantOption ? 0 : 1 }
 }

@@ -510,8 +510,9 @@ enum SQLServerQueryCodePrograms {
         if input.multiSubnetFailover { set("MultiSubnetFailover", "\"true\"") }
         let address = input.host.contains(":") ? "[" + input.host + "]" : input.host
         var lines = ["package main", "", "import (", "\t\"database/sql\"", "\t\"fmt\"", "\t\"net/url\"", "\t\"os\"", ""]
-        if driver == "azuread.DriverName" { lines.append("\t\"github.com/microsoft/go-mssqldb/azuread\"") }
+        // In the order gofmt sorts them, by path.
         lines.append(tokenConnector ? "\tmssql \"github.com/microsoft/go-mssqldb\"" : "\t_ \"github.com/microsoft/go-mssqldb\"")
+        if driver == "azuread.DriverName" { lines.append("\t\"github.com/microsoft/go-mssqldb/azuread\"") }
         lines += [")", "", "const query = " + goQuery(input.sql), "", "func main() {", "\tsettings := url.Values{}"]
         lines += settings
         lines.append("\taddress := &url.URL{")

@@ -5,7 +5,7 @@ import Testing
 /// The SQL the PostgreSQL tools write, run on a real server (`PUGGLEDB_LIVE_PG_URI`): every condition the builder
 /// writes for a table with columns of many types, table pages and counts, row changes with their parameters, copied
 /// rows as INSERTs, EXPLAIN, formatted statements and split scripts. Each test works in a database of its own.
-@Suite("Live: PostgreSQL SQL tools", .enabled(if: PGLive.isAvailable), .timeLimit(.minutes(3)))
+@Suite("Live: PostgreSQL SQL tools", .enabled(if: PGLive.isAvailable), .inPGTurns, .timeLimit(.minutes(3)))
 struct PGSQLToolsLiveTests {
     static let relation = PGRelationRef(database: "", schema: "tools", name: "Items")
 
@@ -144,14 +144,14 @@ struct PGSQLToolsLiveTests {
             } + [PGColumnInfo(name: "doubled", position: 99, type: PGType(oid: 1700, name: "numeric", category: .decimal), generatedExpression: "(price * 2)")]
             let table = PGTableDetails(relation: PGRelation(ref: relation, kind: .table), columns: columns,
                                        constraints: [PGConstraint(name: "Items_pkey", kind: .primaryKey, columns: ["id"], definition: "PRIMARY KEY (id)")])
-            var row: [String: String?] = [:]
-            for (column, sample) in Self.samples { row[column] = sample[0] }
-            row["id"] = "1000"
-            row["doubled"] = "1"
+            var row: [ScalarName: String?] = [:]
+            for (column, sample) in Self.samples { row[ScalarName(column)] = sample[0] }
+            row[ScalarName("id")] = "1000"
+            row[ScalarName("doubled")] = "1"
             let changes = PGRowChanges(
-                updates: [PGRowChanges.RowKey(values: ["id": "1"]): ["name": "changed", "price": "12.345", "tags": "{x,y}", "code": "zz", "bits": "111", "note": nil]],
-                inserts: [row, ["name": "defaults"]], insertDefaults: [[], []],
-                deletes: [PGRowChanges.RowKey(values: ["id": "2"])]
+                updates: [PGRowChanges.RowKey(values: .byName(["id": "1"])): .byName(["name": "changed", "price": "12.345", "tags": "{x,y}", "code": "zz", "bits": "111", "note": nil])],
+                inserts: [row, .byName(["name": "defaults"])], insertDefaults: [[], []],
+                deletes: [PGRowChanges.RowKey(values: .byName(["id": "2"]))]
             )
             let statements = try changes.statements(for: table)
             try await session.withConnection(to: database) { connection in
@@ -166,7 +166,7 @@ struct PGSQLToolsLiveTests {
             let preview = try changes.previewSQL(for: table).replacingOccurrences(of: "COMMIT;", with: "ROLLBACK;")
             _ = try await session.execute(preview, in: database)
             // A value too long fails rather than being cut short.
-            let tooLong = PGRowChanges(updates: [PGRowChanges.RowKey(values: ["id": "3"]): ["code": "abcdef"]])
+            let tooLong = PGRowChanges(updates: [PGRowChanges.RowKey(values: .byName(["id": "3"])): .byName(["code": "abcdef"])])
             await #expect(throws: (any Error).self) {
                 for statement in try tooLong.statements(for: table) {
                     _ = try await session.query(statement.sql, parameters: statement.parameters, in: database)

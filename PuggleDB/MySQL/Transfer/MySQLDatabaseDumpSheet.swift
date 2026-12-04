@@ -36,8 +36,8 @@ final class MySQLDatabaseDumpState {
     let closer: SheetCloser
     var database: String
     var scopeKind: ScopeKind
-    /// The databases a dump of several holds.
-    var chosenDatabases: Set<String>
+    /// The databases a dump of several holds, by their names' scalars: MySQL keeps `é` and `e` with U+0301 as two.
+    var chosenDatabases: Set<ScalarName>
     /// The tables (and views) the dump was asked for, when it was.
     let tables: [RelationalObjectRef]
     var options = MySQLDatabaseDumpOptions()
@@ -53,18 +53,18 @@ final class MySQLDatabaseDumpState {
         case .database(let database):
             self.database = database
             scopeKind = .database
-            chosenDatabases = [database]
+            chosenDatabases = [ScalarName(database)]
             tables = []
         case .schemas(let database, let names):
             self.database = database
             scopeKind = .databases
-            chosenDatabases = Set(names.isEmpty ? [database] : names)
+            chosenDatabases = Set((names.isEmpty ? [database] : names).map(ScalarName.init))
             tables = []
         case .objects(let refs):
             let database = refs.first?.database ?? connection.initialDatabase
             self.database = database
             scopeKind = .tables
-            chosenDatabases = [database]
+            chosenDatabases = [ScalarName(database)]
             tables = refs
         }
     }
@@ -74,7 +74,8 @@ final class MySQLDatabaseDumpState {
 
     /// The databases a dump of several holds, in the server's order.
     var databasesChosen: [String] {
-        databaseNames.filter(chosenDatabases.contains) + chosenDatabases.filter { !databaseNames.contains($0) }.sorted()
+        databaseNames.filter { chosenDatabases.contains(ScalarName($0)) }
+            + chosenDatabases.map(\.text).filter { !databaseNames.containsByScalars($0) }.sorted()
     }
 
     var scope: RelationalDumpScope {
@@ -279,9 +280,9 @@ private struct MySQLDatabaseDumpView: View {
                     RelationalTransferDatabasePicker(database: $state.database, names: state.databaseNames)
                 }
             case .databases:
-                List(state.databaseNames, id: \.self) { name in
-                    Toggle(name, isOn: Binding(get: { state.chosenDatabases.contains(name) },
-                                               set: { on in if on { state.chosenDatabases.insert(name) } else { state.chosenDatabases.remove(name) } }))
+                List(state.databaseNames.map(ScalarName.init), id: \.self) { name in
+                    Toggle(name.text, isOn: Binding(get: { state.chosenDatabases.contains(name) },
+                                                    set: { on in if on { state.chosenDatabases.insert(name) } else { state.chosenDatabases.remove(name) } }))
                         .toggleStyle(.checkbox)
                         .font(.db(12))
                 }

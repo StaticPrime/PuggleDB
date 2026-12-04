@@ -35,6 +35,9 @@ struct PGTLSRequest: Sendable {
     /// TLS from the first byte, with ALPN `postgresql`, instead of an SSLRequest (`sslnegotiation=direct`, PostgreSQL 17
     /// and later). Always required.
     var isDirect = false
+    /// The sign-in needs TLS (an AWS IAM token, a client certificate), so a server without it isn't answered with an
+    /// SSL mode that goes on without.
+    var signInNeedsTLS = false
 }
 
 /// The server's TLS handshake failed after it agreed to TLS: what `prefer` retries without TLS.
@@ -136,26 +139,14 @@ final class PGNetworkStream: PGByteStream {
         do {
             try await NetworkTransport.start(connection, queue: queue, timeout: options.connectTimeout)
         } catch {
-            if let answer = negotiation?.answer {
-                switch answer {
-                case .refused:
-                    throw DatabaseError.configuration(
-                        message: "\(place) doesn’t take TLS connections, and the SSL mode needs one. Turn TLS on in the server’s settings (ssl = on), or choose the SSL mode prefer or disable."
-                    )
-                case .error(let notice):
-                    throw PGNegotiationError(notice: notice)
-                case .unexpected:
-                    throw DatabaseError.connection(message: "\(place) didn’t answer like a PostgreSQL server. Check the host and port.")
-                case .dataBeforeHandshake:
-                    throw DatabaseError.connection(
-                        message: "\(place) sent data before the TLS handshake, which a PostgreSQL server never does, so PuggleDB closed the connection."
-                    )
-                case .accepted:
-                    if case .network(let failure) = error, trustFailure.message == nil, case .tls = failure {
-                        throw PGTLSHandshakeFailure(error: NetworkTransport.describeOpenFailure(
-                            failure, place: place, host: host, trustFailure: trustFailure, proxy: options.proxy
-                        ))
-                    }
+            if let negotiation, let answer = negotiation.answer {
+                if let failure = Self.failure(after: answer, isRequired: negotiation.isRequired, signInNeedsTLS: options.tls?.signInNeedsTLS == true, place: place) {
+                    throw failure
+                }
+                if case .accepted = answer, case .network(let failure) = error, trustFailure.message == nil, case .tls = failure {
+                    throw PGTLSHandshakeFailure(error: NetworkTransport.describeOpenFailure(
+                        failure, place: place, host: host, trustFailure: trustFailure, proxy: options.proxy
+                    ))
                 }
             }
             switch error {
@@ -194,6 +185,35 @@ final class PGNetworkStream: PGByteStream {
             }
         }
         return PGNetworkStream(connection: connection, place: place, tlsVersion: version, serverCertificate: certificate)
+    }
+
+    /// What a connect that failed once the server had answered the SSLRequest is told by that answer, or nil when the
+    /// failure’s own sentence says what happened: the server went on to TLS, or said it has none to a connection that
+    /// may go on without it (which then timed out or was dropped, not refused). A sign-in that needs TLS isn't sent to
+    /// an SSL mode that goes on without it.
+    static func failure(after answer: PGTLSNegotiation.Answer, isRequired: Bool, signInNeedsTLS: Bool = false, place: String) -> (any Error)? {
+        switch answer {
+        case .refused:
+            guard isRequired else { return nil }
+            if signInNeedsTLS {
+                return DatabaseError.configuration(
+                    message: "\(place) doesn’t take TLS connections, and the sign-in method needs one. Turn TLS on in the server’s settings (ssl = on)."
+                )
+            }
+            return DatabaseError.configuration(
+                message: "\(place) doesn’t take TLS connections, and the SSL mode needs one. Turn TLS on in the server’s settings (ssl = on), or choose the SSL mode prefer or disable."
+            )
+        case .error(let notice):
+            return PGNegotiationError(notice: notice)
+        case .unexpected:
+            return DatabaseError.connection(message: "\(place) didn’t answer like a PostgreSQL server. Check the host and port.")
+        case .dataBeforeHandshake:
+            return DatabaseError.connection(
+                message: "\(place) sent data before the TLS handshake, which a PostgreSQL server never does, so PuggleDB closed the connection."
+            )
+        case .accepted:
+            return nil
+        }
     }
 
     func send(_ bytes: [UInt8]) async throws {

@@ -12,6 +12,19 @@ extension MySQLDialect {
     /// `utf8mb4_0900_bin` collation, all of which MySQL 8.0.17 added; true before connecting.
     var comparesExactly: Bool { server.map { $0.version >= MySQLVersion(major: 8, minor: 0, patch: 17) } ?? true }
 
+    /// The session’s time zone, which TIMESTAMP values are shown in: its name as the server gives it (`@@time_zone`, or
+    /// `@@system_time_zone` for SYSTEM) and the zone of that name; nil for an offset (`+00:00`), which never shows a time
+    /// twice, and a name PuggleDB doesn’t know. The system’s zone is named by its abbreviation when the server started
+    /// (EST for New York in winter), so it’s the zone that abbreviation usually stands for.
+    var sessionTimeZone: (name: String, zone: TimeZone)? {
+        guard let server else { return nil }
+        let isSystem = server.timeZone.uppercased() == "SYSTEM"
+        let name = isSystem ? server.systemTimeZone : server.timeZone
+        let usual = isSystem ? TimeZone.abbreviationDictionary[name].flatMap { TimeZone(identifier: $0) } : nil
+        guard let zone = usual ?? TimeZone(identifier: name) else { return nil }
+        return (name, zone)
+    }
+
     // MARK: The builder
 
     /// What MySQL can compare, in menu order: the comparisons, LIKE and its contains, starts with and ends with, regular
@@ -43,6 +56,12 @@ extension MySQLDialect {
 
     /// The builder’s WHERE condition in MySQL: see `MySQLConditionWriter` for how each operator and value is written.
     public func whereClause(_ root: RelationalConditionGroup, types: [String: RelationalColumnType]) -> String {
+        whereClause(root, types: RelationalColumnTypes(types))
+    }
+
+    /// The same, with the columns’ types told apart scalar by scalar, as MySQL keeps two columns whose names differ only
+    /// in how an accent is written.
+    public func whereClause(_ root: RelationalConditionGroup, types: RelationalColumnTypes) -> String {
         MySQLConditionWriter(types: types, mode: builderMode, castsToFloat: comparesExactly).whereClause(root)
     }
 
@@ -59,7 +78,15 @@ extension MySQLDialect {
 
     /// The builder rows a WHERE clause reads as; what it can’t read becomes custom rows, as written.
     public func readConditions(_ whereClause: String) -> RelationalConditionGroup {
-        MySQLConditionReader.root(from: whereClause, mode: builderMode)
+        readConditions(whereClause, types: [:])
+    }
+
+    /// The builder rows a WHERE clause reads as, knowing the columns’ types by name: `HEX(column) LIKE …` is a binary
+    /// column’s row (LIKE, contains, starts with or ends with on the `0x…` PuggleDB shows) only on a column whose type is
+    /// binary, and the SQL as written on any other, or one whose type isn’t known; and a value is the row’s only when
+    /// it’s written as the builder writes that column’s values (`data = '0x0A'` stays the four characters it says).
+    public func readConditions(_ whereClause: String, types: RelationalColumnTypes) -> RelationalConditionGroup {
+        MySQLConditionReader.root(from: whereClause, mode: builderMode, types: types)
     }
 
     /// The sort columns an ORDER BY list reads as; what it can’t read becomes expressions, as written.
@@ -72,7 +99,13 @@ extension MySQLDialect {
     /// incomplete) among their neighbors. A section that’s switched off stays as it is. Writing, then reading, gives the
     /// same builder.
     public func reading(_ builder: RelationalQueryBuilder, whereClause: String, orderBy: String) -> RelationalQueryBuilder {
-        MySQLBuilderReading.reading(builder, whereClause: whereClause, orderBy: orderBy, mode: builderMode)
+        reading(builder, whereClause: whereClause, orderBy: orderBy, types: [:])
+    }
+
+    /// The same, knowing the columns’ types by name, which conditions are read by as `readConditions(_:types:)` reads them.
+    public func reading(_ builder: RelationalQueryBuilder, whereClause: String, orderBy: String,
+                        types: RelationalColumnTypes) -> RelationalQueryBuilder {
+        MySQLBuilderReading.reading(builder, whereClause: whereClause, orderBy: orderBy, mode: builderMode, types: types)
     }
 
     // MARK: Row changes
@@ -83,10 +116,11 @@ extension MySQLDialect {
     /// as read) and changing at most one row (`LIMIT 1`). INSERT and UPDATE are each followed by a SELECT that reads the
     /// row back as stored, when it can be found again. Run them inside one transaction (`transactionVerbs`) and roll it
     /// back when one fails or an UPDATE or DELETE didn’t touch exactly one row. See `MySQLRowChangeStatements`. Throws when
-    /// a changed row can’t be found by anything.
+    /// a changed row can’t be found by anything, or not for sure (a TIMESTAMP key at a time the session’s zone shows twice).
     public func rowChangeStatements(_ changes: RelationalRowChanges, table: RelationalTableDetails, literals: Bool) throws
         -> [(sql: String, parameters: [RelationalParameter])] {
-        try MySQLRowChangeStatements(changes: changes, table: table, literals: literals, comparesExactly: comparesExactly).statements()
+        try MySQLRowChangeStatements(changes: changes, table: table, literals: literals, comparesExactly: comparesExactly, sessionTimeZone: sessionTimeZone)
+            .statements()
     }
 
     /// INSERTs of at most `rowsPerStatement` rows each, with literals of the columns’ types that read the same in every

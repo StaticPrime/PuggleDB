@@ -195,8 +195,29 @@ struct MySQLCatalogReaderTests {
             Fake.column("name", table: "customers", position: 2, type: "varchar(40)"),
         ]))])
         let byObject = try await MySQLCatalogReader(server: Fake.mysql80).columnsByObject(in: "", database: "shop", session: session)
-        #expect(byObject["customers"]?.map(\.name) == ["id", "name"] && byObject["orders"]?.count == 1)
+        func ref(_ name: String) -> RelationalObjectRef { RelationalObjectRef(database: "shop", schema: "", name: name) }
+        #expect(byObject[ref("customers")]?.map(\.name) == ["id", "name"] && byObject[ref("orders")]?.count == 1)
         #expect(session.sentSQL.count == 1)
+    }
+
+    @Test("Columns of tables whose names differ only in how an accent is written stay each table’s own, by object and in completions: catches one table offered with the other’s columns, or with none")
+    func equivalentNamesColumns() async throws {
+        let (composed, decomposed) = ("caf\u{E9}", "cafe\u{301}")
+        let session = Fake.session(rules: [
+            .init("FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'shop' ORDER BY", Fake.table([
+                Fake.column("b", table: decomposed, position: 1, type: "int"), Fake.column("a", table: composed, position: 1, type: "int"),
+            ])),
+            .init("FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'shop'", Fake.table([Fake.object(decomposed), Fake.object(composed)])),
+            .init("FROM information_schema.SCHEMATA", Fake.table([["name": "shop"]])),
+            .init("FROM information_schema.ROUTINES", Fake.empty()),
+        ])
+        let reader = MySQLCatalogReader(server: Fake.mysql80)
+        func ref(_ name: String) -> RelationalObjectRef { RelationalObjectRef(database: "shop", schema: "", name: name) }
+        let byObject = try await reader.columnsByObject(in: "", database: "shop", session: session)
+        #expect(byObject.count == 2 && byObject[ref(composed)]?.map(\.name) == ["a"] && byObject[ref(decomposed)]?.map(\.name) == ["b"], "\(byObject)")
+        let catalog = try await reader.completionCatalog(database: "shop", session: session)
+        #expect(catalog.columns.count == 2 && catalog.columns[ref(composed)]?.map(\.name) == ["a"] && catalog.columns[ref(decomposed)]?.map(\.name) == ["b"],
+                "\(catalog.columns)")
     }
 
     // MARK: Details
@@ -287,6 +308,105 @@ struct MySQLCatalogReaderTests {
         #expect(details.details.properties["Partitioning"] == "RANGE (`yr`) SUBPARTITION BY HASH (`id`) · 2 partitions")
     }
 
+    /// A table with emoji where `information_schema` writes them in utf8mb3, as the live servers (8.0 to 26.10) answer for it:
+    /// a default as “?” (which `SHOW CREATE TABLE` writes whole, in hexadecimal), and an expression, check or index part
+    /// garbled (which `SHOW CREATE TABLE` writes with “????”). `w`, `h`, `fy` and `cw` hold real question marks.
+    static func lostCharacterRules(quote: String) -> [Fake.Rule] {
+        let text = "utf8mb4_0900_ai_ci"
+        let columns = [
+            Fake.column("id", position: 1, type: "int", nullable: false, key: "PRI"),
+            Fake.column("a", position: 2, type: "varchar(40)", defaultValue: "a ? face", collation: text),
+            Fake.column("q", position: 3, type: "varchar(40)", defaultValue: "it's \\ ?\n", collation: text),
+            Fake.column("w", position: 4, type: "varchar(10)", defaultValue: "why?", collation: text),
+            Fake.column("e", position: 5, type: "enum('x','?','y''z')", defaultValue: "?", collation: text),
+            Fake.column("d", position: 6, type: "varchar(40)", defaultValue: "concat(_utf8mb4\\'ð\\',_utf8mb4\\'x\\')", extra: "DEFAULT_GENERATED", collation: text),
+            Fake.column("g", position: 7, type: "varchar(80)", extra: "VIRTUAL GENERATED", collation: text, generation: "concat(`a`,_utf8mb4\\'ð\\')"),
+            Fake.column("h", position: 8, type: "varchar(80)", extra: "VIRTUAL GENERATED", collation: text, generation: "concat(`a`,_utf8mb4\\'?\\')"),
+        ]
+        let indexes = [
+            Fake.indexPart("PRIMARY", column: "id", unique: true), Fake.indexPart("fx", column: nil, expression: "concat(`a`,_utf8mb4\\'ð\\')"),
+            Fake.indexPart("fy", column: "w"), Fake.indexPart("fy", seq: 2, column: nil, collation: "D", expression: "concat(`a`,_utf8mb4\\'?\\')"),
+        ]
+        func name(_ name: String) -> String { quote + name + quote }
+        let create = """
+            CREATE TABLE \(name("orders")) (
+              \(name("id")) int NOT NULL,
+              \(name("a")) varchar(40) DEFAULT 0x6120F09F99822066616365,
+              \(name("q")) varchar(40) DEFAULT 0x69742773205C20F09F99820A,
+              \(name("w")) varchar(10) DEFAULT 'why?',
+              \(name("e")) enum('x','?','y''z') DEFAULT 0xF09F9982,
+              \(name("d")) varchar(40) DEFAULT (concat(_utf8mb4'????',_utf8mb4'x')),
+              \(name("g")) varchar(80) GENERATED ALWAYS AS (concat(`a`,_utf8mb4'????')) VIRTUAL,
+              \(name("h")) varchar(80) GENERATED ALWAYS AS (concat(`a`,_utf8mb4'?')) VIRTUAL,
+              PRIMARY KEY (\(name("id"))),
+              KEY \(name("fx")) ((concat(`a`,_utf8mb4'????'))),
+              KEY \(name("fy")) (\(name("w")),(concat(`a`,_utf8mb4'?')) DESC),
+              CONSTRAINT \(name("ck")) CHECK ((`a` <> _utf8mb4'????')),
+              CONSTRAINT \(name("cw")) CHECK ((`w` <> _utf8mb4'?'))
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+            """
+        var rules = detailRules(indexes: indexes, columns: columns)
+        rules.insert(contentsOf: [
+            .init("SHOW CREATE TABLE", Fake.showCreateTable("orders", create)),
+            .init("information_schema.CHECK_CONSTRAINTS", Fake.table([["name": "ck", "enforced": "YES", "check_clause": "(`a` <> _utf8mb4\\'ð\\')"],
+                                                                      ["name": "cw", "enforced": "YES", "check_clause": "(`w` <> _utf8mb4\\'?\\')"]])),
+            .init("JOIN information_schema.REFERENTIAL_CONSTRAINTS", Fake.empty()), .init("WHERE REFERENCED_TABLE_SCHEMA", Fake.empty()),
+        ], at: 0)
+        return rules
+    }
+
+    @Test("A default with emoji, which information_schema gives as “?”, is read whole from SHOW CREATE TABLE and kept by a change planned from it; an expression, check, index part or ENUM label MySQL gives back without its emoji is marked and refused rather than written back: catches a comment change that saves a default as “a ? face”",
+          arguments: ["`", "\""])
+    func lostCharacters(_ quote: String) async throws {
+        let details = try await MySQLCatalogReader(server: Fake.mysql80).mysqlDetails(of: Self.orders, session: Fake.session(rules: Self.lostCharacterRules(quote: quote)))
+        let table = details.details
+        func column(_ name: String) throws -> RelationalColumnInfo { try #require(table.columns.first { $0.name == name }) }
+        let lost = "\u{FFFD}"
+        #expect(try column("a").defaultExpression == "'a 🙂 face'")
+        #expect(try column("q").defaultExpression == MySQLCatalogText.scriptLiteral("it's \\ 🙂\n"))
+        #expect(try column("w").defaultExpression == "'why?'")
+        #expect(try column("e").defaultExpression == "'🙂'" && details.columnFacts.first { $0.name == "e" }?.defaultValue == "🙂")
+        #expect(try column("d").defaultExpression == "(concat(_utf8mb4'\(lost)',_utf8mb4'x'))")
+        #expect(try column("g").computedExpression == "concat(`a`,_utf8mb4'\(lost)')")
+        #expect(try column("h").computedExpression == "concat(`a`,_utf8mb4'?')")
+        #expect(table.indexes.first { $0.name == "fx" }?.keys == [RelationalIndexKey(column: "concat(`a`,_utf8mb4'\(lost)')", isExpression: true)])
+        #expect(table.indexes.first { $0.name == "fy" }?.keys.last == RelationalIndexKey(column: "concat(`a`,_utf8mb4'?')", isDescending: true, isExpression: true))
+        let ck = try #require(table.constraints.first { $0.name == "ck" })
+        #expect(ck.definition == "(`a` <> _utf8mb4'\(lost)')" && table.constraints.first { $0.name == "cw" }?.definition == "(`w` <> _utf8mb4'?')")
+
+        // A change planned from them keeps what was read whole, and refuses before anything changes where it wasn’t.
+        func plan(_ edits: [RelationalTableEdit]) -> [String] { MySQLAlterPlanner.plan(edits, for: table, server: Fake.mysql80).statements }
+        func refused(_ statements: [String]) -> Bool { statements.first?.hasPrefix("SIGNAL SQLSTATE '45000'") == true }
+        for (name, kept) in [("a", "DEFAULT 'a 🙂 face'"), ("q", "DEFAULT " + MySQLCatalogText.scriptLiteral("it's \\ 🙂\n")), ("w", "DEFAULT 'why?'"),
+                             ("h", "GENERATED ALWAYS AS (concat(`a`,_utf8mb4'?')) VIRTUAL")] {
+            let statements = plan([.setComment(column: name, text: "note")])
+            #expect(!refused(statements) && statements.last?.contains(kept) == true, "\(name): \(statements)")
+        }
+        for name in ["d", "g", "e"] {
+            let statements = plan([.setComment(column: name, text: "note")])
+            #expect(refused(statements), "\(name): \(statements)")
+        }
+        var retyped = MySQLDDLStatements.draft(of: try column("e"))
+        retyped.type = "enum('x','🙂','y''z')"
+        #expect(!refused(plan([.alterColumn(name: "e", draft: retyped)])))
+        // A label typed as “?” in a new column is the person’s own.
+        #expect(!refused(plan([.addColumn(RelationalColumnDraft(name: "z", type: "enum('?','x')", collation: "utf8mb4_0900_ai_ci"))])))
+        #expect(refused(plan([.dropConstraint(name: "ck"), .addConstraint(RelationalConstraintDraft(name: "ck", kind: .check, expression: ck.definition))])))
+        let fx = RelationalIndexDraft(name: "fx2", keys: table.indexes.first { $0.name == "fx" }?.keys ?? [])
+        #expect(refused(plan([.addIndex(fx)])))
+
+        // Duplicate Table’s statements refuse them too.
+        let dialect = MySQLDialect(server: Fake.mysql80)
+        let copy = RelationalObjectRef(database: "shop", schema: "", name: "orders_copy")
+        #expect(!refused(dialect.createTable(copy, columns: [MySQLDDLStatements.draft(of: try column("id")), MySQLDDLStatements.draft(of: try column("a"))], comment: "")))
+        #expect(refused(dialect.createTable(copy, columns: [MySQLDDLStatements.draft(of: try column("d"))], comment: "")))
+        #expect(refused(dialect.createTable(copy, columns: [MySQLDDLStatements.draft(of: try column("e"))], comment: "")))
+        #expect(!refused(dialect.createTable(copy, columns: [RelationalColumnDraft(name: "e", type: "enum('x','?')", collation: "latin1_swedish_ci")], comment: "")))
+        #expect(refused(dialect.addColumn(MySQLDDLStatements.draft(of: try column("g")), to: copy)))
+        #expect(refused(dialect.addConstraint(RelationalConstraintDraft(name: "ck2", kind: .check, expression: ck.definition), to: copy)))
+        #expect(refused(dialect.createIndex(fx, on: copy)))
+    }
+
     @Test("A view’s details give its query as SHOW CREATE VIEW writes it, with its algorithm, definer and check option: catches a view’s query qualified with its database")
     func viewDetails() async throws {
         let ref = RelationalObjectRef(database: "shop", schema: "", name: "v_orders")
@@ -304,6 +424,24 @@ struct MySQLCatalogReaderTests {
         #expect(details.view == MySQLViewInfo(algorithm: "MERGE", definer: "admin@%", securityType: "INVOKER", checkOption: "CASCADED", isUpdatable: true,
                                               query: "select `orders`.`id` AS `id` from `orders` WITH CASCADED CHECK OPTION"))
         #expect(details.details.properties["Algorithm"] == "MERGE" && details.details.properties["Check option"] == "CASCADED")
+    }
+
+    @Test("A view’s query keeps an emoji: it’s read from SHOW CREATE VIEW, never from information_schema’s text, which gives one as “?”: catches a view shown with question marks")
+    func viewQueryWhole() async throws {
+        let ref = RelationalObjectRef(database: "shop", schema: "", name: "v_faces")
+        let query = "select '\u{1F642}' AS `face`,`orders`.`id` AS `id` from `orders`"
+        let session = Fake.session(rules: [
+            .init("information_schema_stats_expiry", Fake.ok),
+            .init("AVG_ROW_LENGTH", Fake.table([Fake.object("v_faces", type: "VIEW")])),
+            .init("FROM information_schema.COLUMNS", Fake.table([Fake.column("face", table: "v_faces", position: 1, type: "varchar(1)", nullable: false),
+                                                                 Fake.column("id", table: "v_faces", position: 2, type: "bigint unsigned", nullable: false)])),
+            .init("FROM information_schema.VIEWS", Fake.table([["check_option": "NONE", "is_updatable": "NO", "definer": "admin@%", "security_type": "DEFINER",
+                                                                "view_definition": "select '?' AS `face`,`orders`.`id` AS `id` from `orders`"]])),
+            .init("SHOW CREATE VIEW", Fake.showCreateView("v_faces", "CREATE ALGORITHM=UNDEFINED DEFINER=`admin`@`%` SQL SECURITY DEFINER VIEW `v_faces` AS " + query)),
+        ])
+        let details = try await MySQLCatalogReader(server: Fake.mysql80).mysqlDetails(of: ref, session: session)
+        #expect(details.view?.query == query && details.details.viewDefinition == query, "\(details.view?.query ?? "none")")
+        #expect(!session.sentSQL.contains { $0.contains("VIEW_DEFINITION") })
     }
 
     // MARK: Routines and events
@@ -351,6 +489,40 @@ struct MySQLCatalogReaderTests {
         #expect(!events[0].isEnabled && events[0].preservesOnCompletion && events[0].comment == "nightly")
         #expect(events[1].schedule == .at("2031-01-01 00:00:00") && events[1].isEnabled && events[1].comment == nil)
         #expect(events[1].target == .other(kind: "event", database: "shop", schema: nil, name: "once", parent: nil))
+    }
+
+    @Test("A trigger’s or an event’s body that information_schema gives with “?” is read whole from SHOW CREATE, and only then: catches the explorer showing an emoji as “?”, or every trigger paying for a SHOW CREATE")
+    func wholeBodies() async throws {
+        var rules = Self.detailRules()
+        rules.insert(contentsOf: [
+            .init("FROM information_schema.TRIGGERS", Fake.table([
+                ["name": "trg_bi", "table_name": "orders", "event": "INSERT", "timing": "BEFORE", "action_order": "1", "body": "SET NEW.name = trim(NEW.name)",
+                 "definer": "admin@%", "sql_mode": "STRICT_TRANS_TABLES", "created": "2026-12-01 10:00:00.00"],
+                ["name": "trg_face", "table_name": "orders", "event": "INSERT", "timing": "BEFORE", "action_order": "2",
+                 "body": "SET NEW.name = concat(NEW.name, ' ?')", "definer": "admin@%", "sql_mode": "STRICT_TRANS_TABLES", "created": "2026-12-01 10:00:00.00"],
+            ])),
+            .init("SHOW CREATE TRIGGER `shop`.`trg_face`", Fake.showCreateTrigger("trg_face", "CREATE DEFINER=`admin`@`%` TRIGGER `trg_face` BEFORE INSERT ON `orders` "
+                + "FOR EACH ROW SET NEW.name = concat(NEW.name, ' \u{1F642}')")),
+            .init("FROM information_schema.EVENTS", respond: { sql, _ in
+                let name = sql.contains("'tidy'") ? "tidy" : "greet"
+                return Fake.table([["name": name, "definer": "admin@%", "time_zone": "SYSTEM", "event_type": "RECURRING", "execute_at": nil, "interval_value": "1",
+                                    "interval_field": "DAY", "starts": "2030-01-01 00:00:00", "ends": nil, "status": "ENABLED", "on_completion": "NOT PRESERVE",
+                                    "comment": "", "body": name == "tidy" ? "DELETE FROM kid WHERE price < 0" : "INSERT INTO log VALUES ('?')",
+                                    "last_executed": nil, "sql_mode": "STRICT_TRANS_TABLES"]])
+            }),
+            .init("SHOW CREATE EVENT `shop`.`greet`", Fake.showCreateEvent("greet", "CREATE DEFINER=`admin`@`%` EVENT `greet` ON SCHEDULE EVERY 1 DAY "
+                + "STARTS '2030-01-01 00:00:00' ON COMPLETION NOT PRESERVE ENABLE COMMENT 'do it?' DO INSERT INTO log VALUES ('\u{1F642}')")),
+        ], at: 0)
+        let session = Fake.session(rules: rules)
+        let reader = MySQLCatalogReader(server: Fake.mysql80)
+        let details = try await reader.mysqlDetails(of: Self.orders, session: session)
+        #expect(details.triggers.map(\.body) == ["SET NEW.name = trim(NEW.name)", "SET NEW.name = concat(NEW.name, ' \u{1F642}')"], "\(details.triggers.map(\.body))")
+        #expect(details.details.triggers.last?.definition.hasSuffix("FOR EACH ROW SET NEW.name = concat(NEW.name, ' \u{1F642}')") == true)
+        let greet = try await reader.event(named: "greet", in: "shop", session: session)
+        let tidy = try await reader.event(named: "tidy", in: "shop", session: session)
+        #expect(greet.body == "INSERT INTO log VALUES ('\u{1F642}')" && tidy.body == "DELETE FROM kid WHERE price < 0", "\(greet.body) / \(tidy.body)")
+        #expect(session.sentSQL.filter { $0.hasPrefix("SHOW CREATE TRIGGER") || $0.hasPrefix("SHOW CREATE EVENT") }
+            == ["SHOW CREATE TRIGGER `shop`.`trg_face`", "SHOW CREATE EVENT `shop`.`greet`"], "\(session.sentSQL.filter { $0.hasPrefix("SHOW CREATE") })")
     }
 
     // MARK: Definitions
@@ -414,4 +586,44 @@ struct MySQLCatalogReaderTests {
         #expect(count == 12_345_678_901)
         #expect(session.calls.first?.options.timeout == .seconds(5))
     }
+
+    // MARK: Canonically equivalent names
+
+    @Test("Names that are canonically equivalent (é, and e with U+0301), two objects to MySQL, stay two: in the explorer’s nodes, a table’s indexes, foreign keys, references and index sizes, and routines’ parameters: catches one index or table shown for two, or two merged into one")
+    func equivalentNames() async throws {
+        let names = ["\u{E9}", "e\u{301}"]
+        // The explorer’s nodes have an id each.
+        let database = MySQLExplorerNodes.database("shop", system: false, showsAllDatabases: false)
+        let tables = names.map { MySQLExplorerNodes.object(RelationalObject(ref: RelationalObjectRef(database: "shop", schema: "", name: $0), kind: .table), under: database) }
+        #expect(tables[0].id != tables[1].id && Set(tables.map(\.id)).count == 2)
+        let columns = names.map { MySQLExplorerNodes.item(.column, [$0], under: tables[0], title: $0) }
+        #expect(columns[0].id != columns[1].id && Set(columns.map(\.id)).count == 2)
+        #expect(MySQLExplorerNodes.databasesFolder.id.unicodeScalars.allSatisfy(\.isASCII) && tables.allSatisfy { $0.id.unicodeScalars.allSatisfy(\.isASCII) })
+        // A table’s indexes and foreign keys, and the keys that refer to it.
+        let rows = { (values: [[String: String?]]) in values.map(MySQLCatalogRow.init) }
+        let indexes = MySQLCatalogKeys.indexes(rows([Fake.indexPart(names[0], column: "a"), Fake.indexPart(names[1], column: "b")]), table: Self.orders, isInnoDB: true)
+        #expect(indexes.count == 2 && indexes.map { $0.index.keys.map(\.column) } == [["a"], ["b"]])
+        let keys = MySQLCatalogKeys.foreignKeys(rows([Fake.foreignKey(names[0], column: "a", referencedTable: "x", referencedColumn: "id"),
+                                                      Fake.foreignKey(names[1], column: "b", referencedTable: "y", referencedColumn: "id")]), table: Self.orders)
+        #expect(keys.count == 2 && keys.map(\.columns) == [["a"], ["b"]])
+        let references = MySQLCatalogKeys.references(rows(names.map { ["table_schema": "shop", "table_name": $0, "name": "fk", "column_name": "o", "referenced_column": "id",
+                                                                       "position": "1"] }))
+        #expect(references.count == 2)
+        let targets = MySQLCatalogColumns.references([RelationalConstraint(name: "k1", kind: .foreignKey, columns: [names[0]], definition: "",
+                                                                           foreignKey: RelationalForeignKeyTarget(table: Self.ref("x"), columns: ["id"])),
+                                                      RelationalConstraint(name: "k2", kind: .foreignKey, columns: [names[1]], definition: "",
+                                                                           foreignKey: RelationalForeignKeyTarget(table: Self.ref("y"), columns: ["id"]))])
+        #expect(names.map { MySQLCatalogColumns.reference(of: $0, in: targets)?.table.name } == ["x", "y"])
+        // Their sizes, through a table’s details.
+        var rules = Self.detailRules(indexes: [Fake.indexPart(names[0], column: "id"), Fake.indexPart(names[1], column: "price")])
+        rules.insert(.init("innodb_index_stats", Fake.table([["index_name": names[0], "bytes": "16384"], ["index_name": names[1], "bytes": "32768"]])), at: 0)
+        let details = try await MySQLCatalogReader(server: Fake.mysql80).mysqlDetails(of: Self.orders, session: Fake.session(rules: rules))
+        #expect(details.details.indexes.map(\.size) == [16384, 32768])
+        // Two procedures’ parameters.
+        let parameters = MySQLCatalogReader.parametersByRoutine(rows(names.enumerated().map { ["routine": $1, "routine_type": "PROCEDURE", "position": "1",
+                                                                                                "mode": "IN", "name": "p\($0)", "type": "int"] }))
+        #expect(names.map { MySQLCatalogReader.parameters(of: $0, kind: "PROCEDURE", in: parameters).map(\.name) } == [["p0"], ["p1"]])
+    }
+
+    static func ref(_ name: String) -> RelationalObjectRef { RelationalObjectRef(database: "shop", schema: "", name: name) }
 }

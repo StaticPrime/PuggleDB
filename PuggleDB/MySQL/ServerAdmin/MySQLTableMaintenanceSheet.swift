@@ -239,8 +239,7 @@ struct MySQLMaintenanceSheet: View {
                         ColorDot(color: Theme.connectionColor(state.connection.color), size: 8)
                         Text(state.connection.name).font(.db(12)).foregroundStyle(Theme.textPrimary).lineLimit(1)
                         if state.connection.isProduction {
-                            RelationalBadge(text: "Production", color: Theme.danger, symbol: "exclamationmark.shield.fill")
-                                .help("A production server: changes are confirmed before they’re made")
+                            ProductionCapsule(help: "A production server: changes are confirmed before they’re made")
                         }
                     }
                     .accessibilityElement(children: .combine)

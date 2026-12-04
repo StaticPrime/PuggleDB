@@ -72,6 +72,7 @@ extension SelfTest {
         await checkProfilerOnSample(controller: controller, connection: connection)
         await checkQueryStoreOnSample(controller: controller, connection: connection)
         checkBackupTasksOnSample(app: app, connection: connection)
+        checkSQLServerListsSort("admin data")
     }
 
     // MARK: Commands
@@ -140,6 +141,7 @@ extension SelfTest {
             } else {
                 check("sqlserver admin data: on Azure SQL Database, Extended Events shows the database's own sessions", false)
             }
+            await checkEventsOfAnotherAzureDatabase(controller: controller, azure: azure)
         }
 
         // A production, read-only connection: nothing changes.
@@ -353,6 +355,10 @@ extension SelfTest {
                   && history.backups.allSatisfy { !$0.devices.isEmpty } && history.restores.count == 1 && history.lastBackupsText.hasPrefix("Last full: ")
                   && history.selected != nil,
               history.notice?.text ?? "\(history.backups.count) backups")
+        await noteSortable("Backups", ["Type", "Finished"], in: controller.window)
+        history.pane = .restores
+        await noteSortable("Restores", ["Restored", "What"], in: controller.window)
+        history.pane = .backups
         history.forgetHistory(olderThanDays: 30)
         if let review = await dataReview("Forget the server’s backup history older than 30 days?") {
             check("sqlserver admin data: Forget History shows msdb's procedure call first",
@@ -511,6 +517,7 @@ extension SelfTest {
                   && job("Index maintenance")?.lastRunOutcome == .failed && job("Purge old page views")?.isEnabled == false
                   && job("Purge old page views")?.lastRunDuration == 369_000 && job("Nightly pugshop backup")?.nextRun != nil && agent.zone.secondsFromGMT() == 0,
               agent.notice?.text ?? agent.jobs.map(\.name).joined(separator: ", "))
+        await noteSortable("Jobs", ["Name", "Status", "Last Run"], in: controller.window)
         guard let nightly = job("Nightly pugshop backup"), let maintenance = job("Index maintenance"), let purge = job("Purge old page views") else { return }
 
         // What the Tools menu offers for the selected job.
@@ -564,10 +571,13 @@ extension SelfTest {
         _ = await waitFor { agent.pageProblems[.alerts] != nil }
         agent.page = .operators
         _ = await waitFor { !agent.operators.isEmpty }
+        await noteSortable("Operators", ["Name", "E-mail"], in: controller.window)
         agent.page = .proxies
         _ = await waitFor { !agent.proxies.isEmpty }
+        await noteSortable("Proxies", ["Name", "Credential"], in: controller.window)
         agent.page = .log
         _ = await waitFor { agent.logEntries.count == 7 && agent.logArchives.count == 3 }
+        await noteSortable("Agent’s Log", ["", "Date", "Message"], in: controller.window)
         check("sqlserver admin data: alerts say Linux has none; operators, proxies and Agent's log and its archives are read",
               agent.pageProblems[.alerts] == "SQL Server on Linux has no SQL Server Agent alerts." && agent.operators.first?.name == "DBA team"
                   && agent.proxies.first?.name == "Backup copier" && agent.logEntries.count == 7 && agent.logArchives.count == 3,
@@ -660,6 +670,86 @@ extension SelfTest {
 
     // MARK: Extended Events
 
+    /// Extended Events on an Azure SQL Database connection for a database other than the connection's own: what the tab,
+    /// its session sheet and its live data tab read and run goes to connections to that database, which keeps its
+    /// sessions to itself.
+    private static func checkEventsOfAnotherAzureDatabase(controller: SQLServerWindowController, azure: RelationalOpenConnection) async {
+        let workspace = controller.workspace
+        let name = "sqlserver admin data: on Azure SQL Database, Extended Events for a database other than the connection's lists, reads, stops, edits, makes, "
+            + "watches and drops that database's sessions on connections to it"
+        SampleSQLServer.recorder.clear()
+        selectDataDatabase("analytics", in: controller, connection: azure)
+        controller.showExtendedEvents(nil)
+        guard let events = workspace.selectedTab?.model as? SQLServerEventsTabModel, events.connection === azure, events.database == "analytics",
+              workspace.selectedTab?.identity == SQLServerEventsTabModel.identity(database: "analytics") else {
+            check(name, false, "no Extended Events tab for analytics")
+            return
+        }
+        defer {
+            closeDataSheets()
+            workspace.closeTabs { $0.model === events || ($0.model as? SQLServerLiveDataTabModel)?.connection === azure }
+        }
+        if !events.hasLoaded && !events.isLoading { events.load() }
+        _ = await waitFor { events.hasLoaded && !events.isLoading }
+        events.select("pugshop_waits")
+        _ = await waitFor { events.selected?.name == "pugshop_waits" }
+        events.readTarget()
+        let target = await waitFor { events.targetData != nil }
+
+        controller.stopEventSession(nil)
+        var stopped = false
+        if let review = await dataReview("Stop the session “pugshop_waits”?") { stopped = await review.run() }
+
+        events.editSelected()
+        let edited = await waitFor { SQLServerSessionSheetModel.shown?.old != nil && SQLServerSessionSheetModel.shown?.library != nil }
+        let editedIn = SQLServerSessionSheetModel.shown?.database
+        SQLServerSessionSheetModel.shown?.close()
+
+        events.newSession()
+        var made = false
+        if let sheet = SQLServerSessionSheetModel.shown, sheet.isNew {
+            _ = await waitFor { sheet.library != nil }
+            sheet.definition.name = "puggledb_t_waits"
+            sheet.template = .errors
+            await sheet.save()
+            made = SQLServerSessionSheetModel.shown == nil && events.notice?.text == "The session “puggledb_t_waits” was made."
+            sheet.close()
+        }
+
+        events.select("pugshop_waits")
+        _ = await waitFor { events.selected?.name == "pugshop_waits" }
+        controller.watchEventSession(nil)
+        let watching = await waitFor { workspace.selectedTab?.model is SQLServerLiveDataTabModel }
+        let live = workspace.selectedTab?.model as? SQLServerLiveDataTabModel
+        let liveIdentity = workspace.selectedTab?.identity
+        live?.start()
+        let read = await waitFor { live?.events.isEmpty == false }
+        live?.pause()
+        if let live { workspace.closeTabs { $0.model === live } }
+
+        events.dropSelected()
+        var dropped = false
+        if let review = await dataReview("Drop the session “pugshop_waits”?") { dropped = await review.run() }
+
+        let sessionRuns = SampleSQLServer.recorder.requests.filter { request in
+            request.server.isAzureSQLDatabase && (request.key.contains("event_session") || request.key.contains("event session") || request.key.contains("dm_xe_"))
+        }
+        func sent(_ text: String) -> Bool { sessionRuns.contains { $0.key.contains(text) } }
+        let elsewhere = sessionRuns.filter { $0.database != "analytics" }
+        check(name, target && stopped && edited && editedIn == "analytics" && made && watching && read && dropped && elsewhere.isEmpty
+                  && sent("from sys.database_event_sessions as s left join") && sent("declare @id int = (select event_session_id from sys.database_event_sessions")
+                  && sent("from sys.dm_xe_objects as o") && sent("t.target_data) as target_data from sys.dm_xe_database_sessions")
+                  && sent("as target_data, s.dropped_event_count from sys.dm_xe_database_sessions")
+                  && sent("alter event session [pugshop_waits] on database state = stop") && sent("create event session [puggledb_t_waits] on database")
+                  && sent("drop event session [pugshop_waits] on database"),
+              "target \(target), stopped \(stopped), edited \(edited) in \(editedIn ?? "none"), made \(made), watched \(watching && read), dropped \(dropped) · "
+                  + elsewhere.map { $0.database + ": " + String($0.sql.prefix(60)) }.joined(separator: " · "))
+        check("sqlserver admin data: …and its live data tab names that database",
+              liveIdentity == SQLServerLiveDataTabModel.identity(scope: .database, database: "analytics", name: "pugshop_waits") && live?.database == "analytics"
+                  && liveIdentity != SQLServerLiveDataTabModel.identity(scope: .database, database: "pugshop", name: "pugshop_waits"),
+              liveIdentity ?? "no live data tab")
+    }
+
     private static func checkEventsOnSample(controller: SQLServerWindowController, connection: RelationalOpenConnection) async {
         typealias S = SQLServerWindowController
         let workspace = controller.workspace
@@ -677,6 +767,7 @@ extension SelfTest {
               loaded && workspace.selectedTab?.identity == "sqlserver.events" && events.scope == .server && session("pugshop_errors")?.isRunning == true
                   && session("slow_queries")?.isRunning == false && session("system_health")?.isBuiltIn == true && session("pugshop_errors")?.isBuiltIn == false,
               events.sessions.map(\.name).joined(separator: ", "))
+        await noteSortable("Sessions", ["Session", "State", "Events"], in: controller.window)
 
         events.select("slow_queries")
         let stopped = controller.canPerform(#selector(S.startEventSession(_:))) && !controller.canPerform(#selector(S.stopEventSession(_:)))
@@ -691,6 +782,7 @@ extension SelfTest {
         var targetEvents = 0
         if case .events(let list, _, _)? = events.targetData { targetEvents = list.count }
         check("sqlserver admin data: a running session's ring buffer is read", target && targetEvents > 0, "\(targetEvents) events")
+        await noteSortable("Ring Buffer", ["Time", "Event", "Fields"], in: controller.window)
 
         events.select("slow_queries")
         controller.startEventSession(nil)
@@ -699,7 +791,8 @@ extension SelfTest {
                   review.change.statements == kept(SQLServerXESessions.stateSQL("slow_queries", scope: .server, start: true)), review.change.script)
             SampleSQLServer.recorder.clear()
             let ran = await review.run()
-            check("sqlserver admin data: …and starts it", ran && sentToSample.contains { $0.hasPrefix("ALTER EVENT SESSION [slow_queries] ON SERVER STATE = START") },
+            check("sqlserver admin data: …and starts it, on a connection to master as the server's sessions are",
+                  ran && SampleSQLServer.recorder.requests.contains { $0.sql.hasPrefix("ALTER EVENT SESSION [slow_queries] ON SERVER STATE = START") && $0.database == "master" },
                   review.problem ?? "")
         } else {
             check("sqlserver admin data: Start Session shows its ALTER EVENT SESSION first", false)
@@ -779,10 +872,11 @@ extension SelfTest {
         let count = live.events.count
         let more = await waitFor(6) { live.events.count > count }
         check("sqlserver admin data: Watch Live Data reads the session's new events every second and a half, without repeating any, an error's message first",
-              first && more && workspace.selectedTab?.identity == "sqlserver.events.live:server:pugshop_errors" && live.source == .ringBuffer
+              first && more && workspace.selectedTab?.identity == #"sqlserver.events.live:"server".*."pugshop_errors""# && live.source == .ringBuffer
                   && Set(live.events.map(\.id)).count == live.events.count && live.events.first?.name == "error_reported"
                   && SQLServerLiveDataTabModel.summary(live.events[0]).contains("REFERENCE constraint"),
               "\(count) then \(live.events.count) events · " + (live.events.first.map(SQLServerLiveDataTabModel.summary) ?? ""))
+        await noteSortable("Live Data", ["Time", "Event", "What"], in: controller.window)
         live.pause()
         let paused = live.events.count
         try? await Task.sleep(for: .milliseconds(1700))
@@ -833,6 +927,7 @@ extension SelfTest {
               running && reading && name.hasPrefix("puggledb_profiler_") && sentToSample.contains { $0.hasPrefix("CREATE EVENT SESSION [\(name)]") }
                   && profiler.events.contains { $0.text?.contains("dbo.Orders") == true },
               profiler.notice?.text ?? "\(profiler.events.count) events")
+        await noteSortable("Query Profiler", ["Event", "Text", "Application"], in: window)
         controller.pauseProfiler(nil)
         let resume = NSMenuItem(title: "Start Profiler", action: #selector(S.startProfiler(_:)), keyEquivalent: "")
         _ = controller.validateMenuItem(resume)
@@ -882,15 +977,20 @@ extension SelfTest {
                   && store.queries.map(\.queryID) == [917, 918, 919, 920] && store.selectedQueryID == 917 && store.plans.map(\.planID) == [9171, 9172]
                   && store.selectedPlanID == 9172 && store.selectedPlan?.isForced == true && !store.planPoints.isEmpty,
               store.notice?.text ?? store.statusText)
+        await noteSortable("Top Resource Consuming Queries", ["Query", "Text"], in: controller.window)
+        await noteSortable("Plans", ["Plan", "Parallel"], in: controller.window)
 
         store.report = .regressed
         let regressed = await waitFor { store.regressions.count == 2 }
+        await noteSortable("Regressed Queries", ["Query", "Text", "Recent"], in: controller.window)
         store.report = .overall
         let overall = await waitFor { store.intervals.count == 120 }
         store.report = .forcedPlans
         let forced = await waitFor { store.forcedPlans.count == 1 }
+        await noteSortable("Forced Plans", ["Query", "Plan", "Text"], in: controller.window)
         store.report = .waits
         let waits = await waitFor { store.waitCategories.count == 4 && !store.waitingQueries.isEmpty }
+        await noteSortable("Wait Statistics", ["Category", "Waited"], in: controller.window)
         store.report = .tracked
         store.trackedSearch = "Products"
         store.findTracked()
@@ -1130,10 +1230,12 @@ extension SelfTest {
               backup.result != nil && backup.failure == nil && backup.lastBackups?.lastFull != nil, backup.failure ?? "")
         _ = try? await session.execute("INSERT INTO dbo.puggledb_t_rows (note) VALUES (N'three');", in: source)
         backup.kind = .log
+        // The full backup started the log chain, which the sheet read again: nothing stands in the log backup's way.
+        let logProblems = backup.problems
         await backup.run()
         files += backup.destinations.map(\.path)
-        check("sqlserver admin data: …then its log, into a .trn file", backup.result != nil && backup.failure == nil
-              && backup.destinations.first?.path.hasSuffix(".trn") == true, backup.failure ?? "")
+        check("sqlserver admin data: …then its log, into a .trn file", logProblems.isEmpty && backup.failure == nil
+              && backup.result?.destinations.first?.hasSuffix(".trn") == true, backup.failure ?? logProblems.joined(separator: " "))
         backup.close()
 
         selectDataDatabase(source, in: controller, connection: connection)

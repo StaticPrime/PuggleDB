@@ -41,6 +41,12 @@ final class SQLServerTableHealthModel: SQLServerAdminTool {
     var selectedStatistics: Set<String> = []
     var selectedUsage: Set<String> = []
     var selectedMissing: Set<String> = []
+    /// The columns the lists are sorted by, the first first; none keeps the server's order.
+    var fragmentationOrder: [KeyPathComparator<SQLServerIndexFragmentation>] = []
+    var statisticsOrder: [KeyPathComparator<SQLServerStatisticsHealth>] = []
+    var usageOrder: [KeyPathComparator<SQLServerIndexUsage>] = []
+    var missingOrder: [KeyPathComparator<SQLServerMissingIndex>] = []
+    var checkOrder: [KeyPathComparator<SQLServerLogEntry>] = []
 
     init(connection: RelationalOpenConnection, database: String) {
         self.connection = connection
@@ -87,7 +93,9 @@ final class SQLServerTableHealthModel: SQLServerAdminTool {
                     missing = try await SQLServerHealth.missingIndexes(in: database, session: session)
                 case .integrity:
                     let records = try await SQLServerHealth.lastGoodIntegrityChecks(session: session)
-                    lastGoodCheck = .some(records.first { $0.database.caseInsensitiveCompare(database) == .orderedSame }?.lastGoodCheck)
+                    // The database as the server compares its name: under a binary collation, one whose name differs only in how
+                    // an accent is written is another.
+                    lastGoodCheck = .some(records.first { connection.isSameDatabase($0.database, database) }?.lastGoodCheck)
                     if let server, SQLServerErrorLog.unavailableReason(server: server) == nil {
                         checkEntries = (try? await SQLServerErrorLog.integrityCheckEntries(for: database, session: session)) ?? []
                     }
@@ -112,18 +120,19 @@ final class SQLServerTableHealthModel: SQLServerAdminTool {
 
     var shownFragmentation: [SQLServerIndexFragmentation] {
         fragmentation.filter { (!onlyNeedingWork || $0.recommendation != .none) && matches([$0.table.displayName, $0.index]) }
+            .sorted(using: fragmentationOrder)
     }
 
     var shownStatistics: [SQLServerStatisticsHealth] {
-        statistics.filter { matches([$0.table.displayName, $0.name] + $0.columns) }
+        statistics.filter { matches([$0.table.displayName, $0.name] + $0.columns) }.sorted(using: statisticsOrder)
     }
 
     var shownUsage: [SQLServerIndexUsage] {
-        (usage?.indexes ?? []).filter { (!onlyUnused || $0.isUnused) && matches([$0.table.displayName, $0.index]) }
+        (usage?.indexes ?? []).filter { (!onlyUnused || $0.isUnused) && matches([$0.table.displayName, $0.index]) }.sorted(using: usageOrder)
     }
 
     var shownMissing: [SQLServerMissingIndex] {
-        missing.filter { matches([$0.table.displayName] + $0.equalityColumns + $0.inequalityColumns) }
+        missing.filter { matches([$0.table.displayName] + $0.equalityColumns + $0.inequalityColumns) }.sorted(using: missingOrder)
     }
 
     /// The tables of what's selected in the pane in front, for Table ▸ Rebuild Indexes… and Update Statistics….
@@ -400,30 +409,30 @@ struct SQLServerTableHealthView: View {
             .padding(.vertical, 6)
             .background(Theme.bar)
             Divider()
-            Table(model.shownFragmentation, selection: $model.selectedIndexes) {
-                TableColumn("Table") { item in Text(item.table.displayName).font(.code(11.5)).lineLimit(1) }
+            Table(model.shownFragmentation, selection: $model.selectedIndexes, sortOrder: $model.fragmentationOrder) {
+                TableColumn("Table", value: \.tableText) { item in Text(item.table.displayName).font(.code(11.5)).lineLimit(1) }
                     .width(min: 90, ideal: 150)
-                TableColumn("Index") { item in
+                TableColumn("Index", value: \.indexText) { item in
                     Text(item.index + (item.partitionCount > 1 ? " · partition \(item.partition)" : "")).font(.db(12, .medium)).lineLimit(1)
                 }
                 .width(min: 90, ideal: 160)
-                TableColumn("Kind") { item in Text(item.kind.capitalized).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                TableColumn("Kind", value: \.kindText) { item in Text(item.kind.capitalized).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                     .width(min: 60, ideal: 100)
-                TableColumn("Fragmentation") { item in
+                TableColumn("Fragmentation", value: \.fragmentationOrDeleted) { item in
                     Text(item.isColumnstore ? (item.deletedRowsPercent.map { SQLServerAdminText.percent($0) + " deleted" } ?? "")
                          : SQLServerAdminText.percent(item.fragmentationPercent))
                         .monospacedDigit()
                         .foregroundStyle(item.recommendation == .rebuild ? Theme.danger : item.recommendation == .reorganize ? Theme.warning : Theme.textPrimary)
                 }
                 .width(min: 70, ideal: 100)
-                TableColumn("Page Density") { item in
+                TableColumn("Page Density", value: \.pageDensityOrNone) { item in
                     Text(item.pageDensityPercent.map(SQLServerAdminText.percent) ?? "—").monospacedDigit().foregroundStyle(Theme.textSecondary)
                         .help(item.pageDensityPercent == nil ? "A sampled or full scan says how full pages are" : "How full the index’s pages are")
                 }
                 .width(min: 60, ideal: 90)
-                TableColumn("Pages") { item in Text(item.pageCount.formatted()).monospacedDigit().foregroundStyle(Theme.textSecondary) }
+                TableColumn("Pages", value: \.pageCount) { item in Text(item.pageCount.formatted()).monospacedDigit().foregroundStyle(Theme.textSecondary) }
                     .width(min: 50, ideal: 80)
-                TableColumn("Needs") { item in
+                TableColumn("Needs", value: \.needsRank) { item in
                     switch item.recommendation {
                     case .rebuild: RelationalBadge(text: "Rebuild", color: Theme.danger).help(item.reason)
                     case .reorganize: RelationalBadge(text: "Reorganize", color: Theme.warning).help(item.reason)
@@ -431,7 +440,7 @@ struct SQLServerTableHealthView: View {
                     }
                 }
                 .width(min: 70, ideal: 90)
-                TableColumn("Why") { item in Text(item.reason).foregroundStyle(Theme.textSecondary).lineLimit(1).help(item.reason) }
+                TableColumn("Why", value: \.reason) { item in Text(item.reason).foregroundStyle(Theme.textSecondary).lineLimit(1).help(item.reason) }
             }
             .font(.db(12))
             .contextMenu(forSelectionType: String.self) { ids in
@@ -472,27 +481,27 @@ struct SQLServerTableHealthView: View {
                           help: "Read the statistics again from the tables", isDisabled: readOnly) { model.updateSelectedStatistics() }
             }
             Divider()
-            Table(model.shownStatistics, selection: $model.selectedStatistics) {
-                TableColumn("Table") { item in Text(item.table.displayName).font(.code(11.5)).lineLimit(1) }
+            Table(model.shownStatistics, selection: $model.selectedStatistics, sortOrder: $model.statisticsOrder) {
+                TableColumn("Table", value: \.tableText) { item in Text(item.table.displayName).font(.code(11.5)).lineLimit(1) }
                     .width(min: 90, ideal: 150)
-                TableColumn("Statistics") { item in
+                TableColumn("Statistics", value: \.name) { item in
                     HStack(spacing: 4) {
                         Text(item.name).font(.db(12, .medium)).lineLimit(1)
                         if item.isAutoCreated { RelationalBadge(text: "Auto", color: Theme.textSecondary) }
                     }
                 }
                 .width(min: 100, ideal: 170)
-                TableColumn("Columns") { item in Text(item.columns.joined(separator: ", ")).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                TableColumn("Columns", value: \.columnsText) { item in Text(item.columns.joined(separator: ", ")).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                     .width(min: 70, ideal: 120)
-                TableColumn("Updated") { item in Text(SQLServerAdminText.when(item.lastUpdated)).foregroundStyle(Theme.textSecondary) }
+                TableColumn("Updated", value: \.updatedOrNever) { item in Text(SQLServerAdminText.when(item.lastUpdated)).foregroundStyle(Theme.textSecondary) }
                     .width(min: 70, ideal: 110)
-                TableColumn("Rows") { item in Text(item.rows.map { $0.formatted() } ?? "").monospacedDigit() }
+                TableColumn("Rows", value: \.rowsOrNone) { item in Text(item.rows.map { $0.formatted() } ?? "").monospacedDigit() }
                     .width(min: 50, ideal: 80)
-                TableColumn("Sampled") { item in
+                TableColumn("Sampled", value: \.sampledOrNone) { item in
                     Text(item.samplePercent.map(SQLServerAdminText.percent) ?? "").monospacedDigit().foregroundStyle(Theme.textSecondary)
                 }
                 .width(min: 50, ideal: 70)
-                TableColumn("Changed Since") { item in
+                TableColumn("Changed Since", value: \.changedOrNone) { item in
                     Text(changedText(item)).monospacedDigit()
                         .foregroundStyle((item.modificationRatio ?? 0) > 0.2 ? Theme.warning : Theme.textSecondary)
                         .help("Rows changed since the statistics were last updated")
@@ -524,21 +533,21 @@ struct SQLServerTableHealthView: View {
                 BarButton(symbol: "arrow.clockwise", help: "Read the usage again") { model.load(.unused) }
             }
             Divider()
-            Table(model.shownUsage, selection: $model.selectedUsage) {
-                TableColumn("Table") { item in Text(item.table.displayName).font(.code(11.5)).lineLimit(1) }
+            Table(model.shownUsage, selection: $model.selectedUsage, sortOrder: $model.usageOrder) {
+                TableColumn("Table", value: \.tableText) { item in Text(item.table.displayName).font(.code(11.5)).lineLimit(1) }
                     .width(min: 90, ideal: 150)
-                TableColumn("Index") { item in Text(item.index).font(.db(12, .medium)).lineLimit(1) }
+                TableColumn("Index", value: \.index) { item in Text(item.index).font(.db(12, .medium)).lineLimit(1) }
                     .width(min: 90, ideal: 170)
-                TableColumn("Reads") { item in
+                TableColumn("Reads", value: \.reads) { item in
                     Text(item.reads.formatted()).monospacedDigit().foregroundStyle(item.reads == 0 ? Theme.warning : Theme.textPrimary)
                         .help("\(item.userSeeks.formatted()) seeks, \(item.userScans.formatted()) scans, \(item.userLookups.formatted()) lookups")
                 }
                 .width(min: 50, ideal: 80)
-                TableColumn("Writes") { item in Text(item.userUpdates.formatted()).monospacedDigit() }
+                TableColumn("Writes", value: \.userUpdates) { item in Text(item.userUpdates.formatted()).monospacedDigit() }
                     .width(min: 50, ideal: 80)
-                TableColumn("Size") { item in Text(item.sizeKB.map(SQLServerAdminText.kilobytes) ?? "").foregroundStyle(Theme.textSecondary) }
+                TableColumn("Size", value: \.sizeOrNone) { item in Text(item.sizeKB.map(SQLServerAdminText.kilobytes) ?? "").foregroundStyle(Theme.textSecondary) }
                     .width(min: 50, ideal: 80)
-                TableColumn("Last Read") { item in
+                TableColumn("Last Read", value: \.lastReadOrNever) { item in
                     Text(SQLServerAdminText.when([item.lastSeek, item.lastScan, item.lastLookup].compactMap { $0 }.max())).foregroundStyle(Theme.textSecondary)
                 }
                 .width(min: 60, ideal: 110)
@@ -574,20 +583,20 @@ struct SQLServerTableHealthView: View {
                 BarButton(symbol: "arrow.clockwise", help: "Read the suggestions again") { model.load(.missing) }
             }
             Divider()
-            Table(model.shownMissing, selection: $model.selectedMissing) {
-                TableColumn("Table") { item in Text(item.table.displayName).font(.code(11.5)).lineLimit(1) }
+            Table(model.shownMissing, selection: $model.selectedMissing, sortOrder: $model.missingOrder) {
+                TableColumn("Table", value: \.tableText) { item in Text(item.table.displayName).font(.code(11.5)).lineLimit(1) }
                     .width(min: 90, ideal: 150)
-                TableColumn("Equality") { item in Text(item.equalityColumns.joined(separator: ", ")).font(.code(11)).lineLimit(1) }
+                TableColumn("Equality", value: \.equalityText) { item in Text(item.equalityColumns.joined(separator: ", ")).font(.code(11)).lineLimit(1) }
                     .width(min: 70, ideal: 120)
-                TableColumn("Inequality") { item in Text(item.inequalityColumns.joined(separator: ", ")).font(.code(11)).lineLimit(1) }
+                TableColumn("Inequality", value: \.inequalityText) { item in Text(item.inequalityColumns.joined(separator: ", ")).font(.code(11)).lineLimit(1) }
                     .width(min: 70, ideal: 110)
-                TableColumn("Included") { item in Text(item.includedColumns.joined(separator: ", ")).font(.code(11)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                TableColumn("Included", value: \.includedText) { item in Text(item.includedColumns.joined(separator: ", ")).font(.code(11)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                     .width(min: 70, ideal: 120)
-                TableColumn("Seeks") { item in Text(item.userSeeks.formatted()).monospacedDigit() }
+                TableColumn("Seeks", value: \.userSeeks) { item in Text(item.userSeeks.formatted()).monospacedDigit() }
                     .width(min: 50, ideal: 70)
-                TableColumn("Impact") { item in Text(SQLServerAdminText.percent(item.averageImpact)).monospacedDigit() }
+                TableColumn("Impact", value: \.averageImpact) { item in Text(SQLServerAdminText.percent(item.averageImpact)).monospacedDigit() }
                     .width(min: 50, ideal: 70)
-                TableColumn("Score") { item in
+                TableColumn("Score", value: \.score) { item in
                     Text(SQLServerAdminText.number(item.score)).monospacedDigit().foregroundStyle(item.score > 100_000 ? Theme.accent : Theme.textSecondary)
                         .help("Cost × impact × uses: suggestions above 100,000 are worth a look")
                 }
@@ -636,10 +645,10 @@ struct SQLServerTableHealthView: View {
                 BarButton(title: "Check Integrity…", symbol: "checkmark.shield", help: "Run DBCC CHECKDB on \(model.database)") { model.checkIntegrity() }
             }
             Divider()
-            Table(model.checkEntries) {
-                TableColumn("When") { entry in Text(SQLServerAdminText.when(entry.date)).monospacedDigit().help(SQLServerAdminText.full(entry.date)) }
+            Table(model.checkEntries.sorted(using: model.checkOrder), sortOrder: $model.checkOrder) {
+                TableColumn("When", value: \.date) { entry in Text(SQLServerAdminText.when(entry.date)).monospacedDigit().help(SQLServerAdminText.full(entry.date)) }
                     .width(min: 80, ideal: 130)
-                TableColumn("What the error log says") { entry in
+                TableColumn("What the error log says", value: \.message) { entry in
                     Text(entry.message).foregroundStyle(entry.message.contains("found 0 errors") ? Theme.textPrimary : Theme.warning).lineLimit(2)
                         .help(entry.message)
                 }
@@ -651,4 +660,45 @@ struct SQLServerTableHealthView: View {
             }
         }
     }
+}
+
+// MARK: What the columns sort by
+
+/// What the lists' columns show, which a click on their header sorts by, blanks first; Needs sorts by how much an
+/// index needs.
+fileprivate extension SQLServerIndexFragmentation {
+    var tableText: String { table.displayName }
+    var indexText: String { index + (partitionCount > 1 ? " · partition \(partition)" : "") }
+    var kindText: String { kind.capitalized }
+    var fragmentationOrDeleted: Double { isColumnstore ? deletedRowsPercent ?? -1 : fragmentationPercent }
+    var pageDensityOrNone: Double { pageDensityPercent ?? -1 }
+    var needsRank: Int {
+        switch recommendation {
+        case .none: 0
+        case .reorganize: 1
+        case .rebuild: 2
+        }
+    }
+}
+
+fileprivate extension SQLServerStatisticsHealth {
+    var tableText: String { table.displayName }
+    var columnsText: String { columns.joined(separator: ", ") }
+    var updatedOrNever: Date { lastUpdated ?? .distantPast }
+    var rowsOrNone: Int64 { rows ?? -1 }
+    var sampledOrNone: Double { samplePercent ?? -1 }
+    var changedOrNone: Int64 { modifications ?? -1 }
+}
+
+fileprivate extension SQLServerIndexUsage {
+    var tableText: String { table.displayName }
+    var sizeOrNone: Int64 { sizeKB ?? -1 }
+    var lastReadOrNever: Date { [lastSeek, lastScan, lastLookup].compactMap { $0 }.max() ?? .distantPast }
+}
+
+fileprivate extension SQLServerMissingIndex {
+    var tableText: String { table.displayName }
+    var equalityText: String { equalityColumns.joined(separator: ", ") }
+    var inequalityText: String { inequalityColumns.joined(separator: ", ") }
+    var includedText: String { includedColumns.joined(separator: ", ") }
 }

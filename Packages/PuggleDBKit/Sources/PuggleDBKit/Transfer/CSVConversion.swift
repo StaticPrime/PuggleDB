@@ -4,10 +4,10 @@ import Foundation
 enum CSVColumnNames {
     static func placeholder(_ index: Int) -> String { "field_\(index)" }
 
-    /// The header's names, trimmed: an empty one is `field_<index>`, and a name used before gets `_2`, `_3`… so
-    /// every column keeps its own field.
+    /// The header's names, trimmed: an empty one is `field_<index>`, and a name used before (scalar by scalar, as
+    /// MongoDB tells field names apart) gets `_2`, `_3`… so every column keeps its own field.
     static func unique(_ header: [String]) -> [String] {
-        var used = Set<String>()
+        var used = Set<ScalarName>()
         return header.enumerated().map { index, cell in
             let trimmed = cell.trimmingCharacters(in: .whitespacesAndNewlines)
             let name = trimmed.isEmpty ? placeholder(index) : trimmed
@@ -24,6 +24,19 @@ enum CSVColumnNames {
         var suffix = 2
         while used.contains("\(name)_\(suffix)") { suffix += 1 }
         used.insert("\(name)_\(suffix)")
+        return "\(name)_\(suffix)"
+    }
+
+    /// `name`, or the first of `name_2`, `name_3`… not used yet, told apart from the used names by their scalars, as a
+    /// server that keeps `é` and `e` with U+0301 apart does.
+    static func claim(_ name: String, in used: inout Set<ScalarName>) -> String {
+        guard used.contains(ScalarName(name)) else {
+            used.insert(ScalarName(name))
+            return name
+        }
+        var suffix = 2
+        while used.contains(ScalarName("\(name)_\(suffix)")) { suffix += 1 }
+        used.insert(ScalarName("\(name)_\(suffix)"))
         return "\(name)_\(suffix)"
     }
 }
@@ -382,7 +395,8 @@ struct CSVDocumentPlan {
     private struct Node {
         var key: String
         var children: [Int] = []
-        var childByKey: [String: Int] = [:]
+        /// Children by their keys' scalars: `é` and `e` with U+0301 are two fields.
+        var childByKey: [ScalarName: Int] = [:]
         /// The field whose cell is this node's own value.
         var field: Int?
         var isArray = false
@@ -394,7 +408,7 @@ struct CSVDocumentPlan {
 
     init(columns: [CSVColumn], options: CSVImportOptions) {
         self.options = options
-        var used = Set<String>()
+        var used = Set<ScalarName>()
         for column in columns.sorted(by: { $0.index < $1.index }) where column.isIncluded {
             let base = options.nestsDottedNames ? column.name : column.name.replacingOccurrences(of: ".", with: "_")
             // Two columns never write the same field.
@@ -407,12 +421,12 @@ struct CSVDocumentPlan {
             }
             var node = 0
             for key in path {
-                if let child = nodes[node].childByKey[key] {
+                if let child = nodes[node].childByKey[ScalarName(key)] {
                     node = child
                 } else {
                     nodes.append(Node(key: key))
                     nodes[node].children.append(nodes.count - 1)
-                    nodes[node].childByKey[key] = nodes.count - 1
+                    nodes[node].childByKey[ScalarName(key)] = nodes.count - 1
                     node = nodes.count - 1
                 }
             }

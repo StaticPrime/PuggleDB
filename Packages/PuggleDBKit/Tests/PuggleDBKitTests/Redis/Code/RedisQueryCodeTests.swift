@@ -114,6 +114,22 @@ struct RedisQueryCodeTests {
         #expect(text.contains("for (var i = 0; i < 3; i++)\n{\n    await Run(\"INCR\", \"visits\");\n}"))
     }
 
+    @Test("With nothing to send, Go leaves out ctx and C# its Run and Text, and neither ends main in a blank line: catches Go refusing a variable never used, and C# warning of a function never called")
+    func nothingToSend() {
+        let go = RedisQueryCode.generate(RedisScript(""), profile: Self.plain, language: .go)
+        #expect(!go.contains("ctx :="))
+        #expect(go.contains("func main() {\n\tclient := redis.NewClient(&redis.Options{"))
+        #expect(go.contains("\tconn := client.Conn()\n\tdefer conn.Close()\n}\n\n// run sends a command and prints its reply, or its error.\n"))
+        for script in ["", "MULTI\nSELECT 1\nBLPOP q 0\nEXEC"] {
+            let csharp = RedisQueryCode.generate(RedisScript(script), profile: Self.plain, language: .csharp)
+            #expect(!csharp.contains("Run(") && !csharp.contains("Text("), "\(script)")
+            #expect(!csharp.hasSuffix("\n\n"), "\(script)")
+        }
+        let sent = RedisQueryCode.generate(RedisScript("MULTI\nPING\nEXEC"), profile: Self.plain, language: .csharp)
+        #expect(sent.contains("await Run(\"PING\");") && sent.contains("async Task Run(string command, params object[] arguments)"))
+        #expect(RedisQueryCode.generate(RedisScript("PING"), profile: Self.plain, language: .go).contains("func main() {\n\tctx := context.Background()\n"))
+    }
+
     @Test("Go is go-redis on one pinned connection, its options lined up as gofmt does: catches SELECT applied to a pooled connection")
     func go() {
         #expect(code(.go) == """

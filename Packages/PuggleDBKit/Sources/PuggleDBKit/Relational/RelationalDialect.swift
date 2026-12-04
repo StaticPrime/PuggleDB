@@ -125,8 +125,10 @@ public protocol RelationalQueryWriting: Sendable {
     /// The operators the builder offers for this kind, in menu order.
     var conditionOperators: [RelationalConditionOperator] { get }
 
-    /// The SELECT for one page, rows ordered so pages don’t overlap; `identity` (the row identity columns, when
-    /// editing) is selected too, so edited rows can be found again.
+    /// The SELECT for one page. `identity` (the row identity columns) is selected too, so edited rows can be found again,
+    /// and ends a sorted page’s ORDER BY where the sort doesn’t name it, so pages don’t overlap. An unsorted page is
+    /// ordered by `identity` alone, or comes in the server’s order without one; PostgreSQL’s unsorted page always comes
+    /// in the server’s order.
     func pageSQL(_ query: RelationalTableQuery, offset: Int, limit: Int, identity: [String]) -> String
 
     /// The SELECT that counts the query’s rows.
@@ -137,6 +139,11 @@ public protocol RelationalQueryWriting: Sendable {
 
     /// The WHERE condition a builder’s rows make, without the word ("" for none); `types` are the columns' types.
     func whereClause(_ root: RelationalConditionGroup, types: [String: RelationalColumnType]) -> String
+
+    /// The same, with the columns’ types told apart scalar by scalar, so of two columns whose names differ only in how an
+    /// accent is written each writes by its own type. A kind that keys its types by `String` writes by
+    /// `types.keyedByText` (the default).
+    func whereClause(_ root: RelationalConditionGroup, types: RelationalColumnTypes) -> String
 
     /// The ORDER BY list a builder’s sort columns make, without the words ("" for none).
     func orderByClause(_ sort: [RelationalSortColumn]) -> String
@@ -160,6 +167,12 @@ public protocol RelationalQueryWriting: Sendable {
 
     /// The statements that begin, commit and roll back a transaction.
     var transactionVerbs: (begin: String, commit: String, rollback: String) { get }
+}
+
+extension RelationalQueryWriting {
+    public func whereClause(_ root: RelationalConditionGroup, types: RelationalColumnTypes) -> String {
+        whereClause(root, types: types.keyedByText)
+    }
 }
 
 // MARK: Values

@@ -469,7 +469,8 @@ enum SQLServerPermissionStatements {
         }
     }
 
-    /// The batch that reads effective permissions, as `principal` (EXECUTE AS … REVERT) or as the caller.
+    /// The batch that reads effective permissions, as `principal` (EXECUTE AS … REVERT) or as the caller. EXECUTE AS
+    /// takes the name as a constant or a variable, so a name one literal can’t hold goes in a variable declared first.
     static func effectivePermissionsBatch(on securable: SQLServerSecurable, for principal: SQLServerEffectivePrincipal?) -> String? {
         guard let arguments = myPermissionsArguments(of: securable) else { return nil }
         let select = """
@@ -478,8 +479,8 @@ enum SQLServerPermissionStatements {
             """
         switch principal {
         case nil: return select
-        case .login(let name)?: return "EXECUTE AS LOGIN = \(Admin.literal(name));\n\(select)\nREVERT;"
-        case .user(let name)?: return "EXECUTE AS USER = \(Admin.literal(name));\n\(select)\nREVERT;"
+        case .login(let name)?: return TSQLVariables.declaring { "EXECUTE AS LOGIN = \($0.text(name));\n\(select)\nREVERT;" }
+        case .user(let name)?: return TSQLVariables.declaring { "EXECUTE AS USER = \($0.text(name));\n\(select)\nREVERT;" }
         }
     }
 }

@@ -31,7 +31,7 @@ nonisolated struct SQLServerPasswordChangingConnector: RelationalConnecting, SQL
                 throw required
             }
             let session = try await base.connect(profile, secrets: secrets, changingPasswordTo: newPassword)
-            await SQLServerPasswordChange.keep(newPassword, for: saved.id)
+            await SQLServerPasswordChange.keep(newPassword, for: saved)
             return session
         }
     }
@@ -54,12 +54,15 @@ enum SQLServerPasswordChange {
         let model = SQLServerPasswordChangeModel(required: required, connectionName: connectionName)
         question = model
         var panel: NSWindow?
+        let parent = window ?? DatabaseWindowController.frontmost?.presentingWindow
+        // Kept to the window's height as it's resized while the question shows.
+        let heightLimit = SheetHeightLimitFollower(over: parent)
         let newPassword = await withCheckedContinuation { continuation in
             model.finished = { continuation.resume(returning: $0) }
-            panel = SQLServerSignInScreens.present(SQLServerPasswordChangeView(model: model),
-                                                   over: window ?? DatabaseWindowController.frontmost?.presentingWindow)
+            panel = SQLServerSignInScreens.present(heightLimit.limiting(SQLServerPasswordChangeView(model: model)), title: "New Password", over: parent)
         }
         if let panel { SQLServerSignInScreens.dismiss(panel) }
+        heightLimit.stop()
         if question === model { question = nil }
         return newPassword
     }
@@ -67,29 +70,66 @@ enum SQLServerPasswordChange {
     /// Asks for a new password when a SQL Server window is connecting the connection, over that window; nil when no
     /// window is (a task connects it), or when the person cancels.
     static func askForWindow(connecting saved: SavedConnection, _ required: SQLServerPasswordChangeRequired) async -> String? {
-        guard let app = (NSApp.delegate as? AppDelegate)?.app else { return nil }
-        let window = app.sqlServerWindows.first { window in
+        guard let app = (NSApp.delegate as? AppDelegate)?.app, let window = window(connecting: saved, in: app) else { return nil }
+        return await ask(required, connectionName: saved.displayName, over: window.presentingWindow)
+    }
+
+    /// The SQL Server window that's connecting the connection, if one is.
+    private static func window(connecting saved: SavedConnection, in app: AppModel) -> SQLServerWindowController? {
+        app.sqlServerWindows.first { window in
             window.workspace.connections.contains { connection in
                 guard connection.id == saved.id else { return false }
                 if case .connecting = connection.state { return true }
                 return false
             }
         }
-        guard let window else { return nil }
-        return await ask(required, connectionName: saved.displayName, over: window.presentingWindow)
     }
 
-    /// Keeps a connection's new password in the keychain, with its other secrets as they were.
-    static func keep(_ newPassword: String, for id: ConnectionProfile.ID) async {
-        guard let app = (NSApp.delegate as? AppDelegate)?.app else { return }
-        await keep(newPassword, for: id, in: app.library)
+    /// Keeps the new password of a window's connection in the keychain, with its other secrets as they were; when the
+    /// keychain won't take it, an alert over that window says so.
+    static func keep(_ newPassword: String, for saved: SavedConnection) async {
+        guard let app = (NSApp.delegate as? AppDelegate)?.app, let account = saved.sqlServer,
+              let problem = await keep(newPassword, for: account, in: app.library) else { return }
+        let window = window(connecting: saved, in: app)?.presentingWindow ?? DatabaseWindowController.frontmost?.presentingWindow
+        tell("The new password isn’t in your keychain", problem, over: window)
     }
 
-    /// Keeps a connection's new password in a library's secrets, with its other secrets as they are, whether or not they
-    /// can be read.
-    static func keep(_ newPassword: String, for id: ConnectionProfile.ID, in library: LibraryModel) async {
-        guard let saved = library[id] else { return }
-        try? await library.save(saved, secrets: ConnectionSecrets(password: newPassword), keeping: Set(SecretKind.allCases))
+    /// Keeps the new password of the login `account` signs in as in a library's secrets, with the connection's other
+    /// secrets as they are, whether or not they can be read; what went wrong, in a sentence, or nil. A connection that's
+    /// been deleted, or that signs in to another server or as another login since, keeps what it has: the password isn't
+    /// its login's. Only the password is written, so settings saved meanwhile aren't saved over.
+    static func keep(_ newPassword: String, for account: SQLServerProfile, in library: LibraryModel) async -> String? {
+        guard let saved = library[account.id], isSameAccount(saved.sqlServer, account) else { return nil }
+        do {
+            try await library.secrets.setSecret(Data(newPassword.utf8), .password, for: saved.id)
+            return nil
+        } catch {
+            return "The server has the new password, but PuggleDB couldn’t keep it, so type it in the connection’s settings. \(OpenConnection.message(error))"
+        }
+    }
+
+    /// Whether two connections' settings sign in to the same server as the same SQL Server login.
+    static func isSameAccount(_ first: SQLServerProfile?, _ second: SQLServerProfile?) -> Bool {
+        guard let first, let second, case .sqlLogin(let firstUser) = first.authentication, case .sqlLogin(let secondUser) = second.authentication else {
+            return false
+        }
+        return isSameServer(first, second) && firstUser.trimmingCharacters(in: .whitespaces) == secondUser.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Whether two connections' settings reach the same server, the same way: its host, its port (or, without one, its
+    /// named instance), and the SSH tunnel and proxy they go through.
+    static func isSameServer(_ first: SQLServerProfile, _ second: SQLServerProfile) -> Bool {
+        func host(_ text: String) -> String { text.trimmingCharacters(in: .whitespaces).lowercased() }
+        func place(_ profile: SQLServerProfile) -> String {
+            if let port = profile.port { return String(port) }
+            let instance = host(profile.instanceName ?? "")
+            return instance.isEmpty ? String(SQLServerProfile.defaultPort) : "\\" + instance
+        }
+        func route(_ profile: SQLServerProfile) -> [String] {
+            let ssh = profile.usesSSH ? profile.ssh.map { host($0.host) + ":\($0.port)" } : nil
+            return [ssh ?? "", profile.proxy.map { host($0.host) + ":\($0.port)" } ?? ""]
+        }
+        return host(first.host) == host(second.host) && place(first) == place(second) && route(first) == route(second)
     }
 }
 
@@ -143,16 +183,19 @@ struct SQLServerPasswordChangeView: View {
                         .font(.db(12))
                         .foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .scrollsWhenShort()
                 }
             }
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
                 GridRow {
                     Text("New password:").font(.db(12.5)).gridColumnAlignment(.trailing)
                     SecureField("", text: $model.newPassword).textFieldStyle(.roundedBorder).frame(width: 260)
+                        .accessibilityLabel("New password")
                 }
                 GridRow {
                     Text("Confirm:").font(.db(12.5))
                     SecureField("", text: $model.confirmation).textFieldStyle(.roundedBorder).frame(width: 260)
+                        .accessibilityLabel("Confirm the new password")
                 }
             }
             .padding(.leading, 36)
@@ -172,5 +215,6 @@ struct SQLServerPasswordChangeView: View {
         }
         .padding(20)
         .frame(width: 520)
+        .fitsSheetHeightLimit()
     }
 }

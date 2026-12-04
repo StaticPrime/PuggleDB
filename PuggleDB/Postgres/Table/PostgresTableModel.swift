@@ -107,9 +107,10 @@ final class PostgresTableModel {
         PGTableQuery(relation: relation, whereClause: whereText, orderBy: orderByText, columns: builder.postgresSelectColumns())
     }
 
-    /// The columns' types by name, for the builder's SQL.
-    var columnTypes: [String: PGType] {
-        Dictionary((details?.columns ?? []).map { ($0.name, $0.type) }, uniquingKeysWith: { first, _ in first })
+    /// The columns' types by name, for the builder's SQL: scalar by scalar, so of two columns whose names differ only in
+    /// how an accent is written, each is written and read by its own type.
+    var columnTypes: PGColumnTypes {
+        PGColumnTypes((details?.columns ?? []).map { ($0.name, $0.type) })
     }
 
     // MARK: Opening
@@ -262,8 +263,10 @@ final class PostgresTableModel {
             return
         }
         let query = query ?? currentQuery
-        let identity = editing == .full ? details?.rowIdentity ?? [] : []
-        let sql = query.pageSQL(offset: pagination.offset, limit: pagination.pageSize, identity: identity)
+        // The key follows a sort that doesn't name it, so pages don't overlap, whether or not rows can be changed here;
+        // it's read into the page only when they can.
+        let key = details?.rowIdentity ?? []
+        let sql = query.pageSQL(offset: pagination.offset, limit: pagination.pageSize, identity: editing == .full ? key : [], tieBreakers: key)
         let database = relation.database
         let timeout = settings.queryTimeoutSeconds > 0 ? Duration.seconds(settings.queryTimeoutSeconds) : nil
         let knownTypes = columnTypes
@@ -308,21 +311,23 @@ final class PostgresTableModel {
         }
     }
 
-    /// The grid's columns: the page's columns with what the table says of each (keys, defaults, what can be edited).
+    /// The grid's columns: the page's columns with what the table says of each (keys, defaults, what can be edited),
+    /// found by name scalar by scalar, so of two columns whose names differ only in how an accent is written each is
+    /// shown, read and edited by its own type.
     private func gridColumns(for columns: [PGColumn], types: [UInt32: PGType]) -> [PostgresGridColumn] {
         let editing = editing
-        let identity = Set(details?.rowIdentity ?? [])
-        let infos = Dictionary((details?.columns ?? []).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let identity = Set((details?.rowIdentity ?? []).map(ScalarName.init))
+        let infos = Dictionary((details?.columns ?? []).map { (ScalarName($0.name), $0) }, uniquingKeysWith: { first, _ in first })
         let foreignKeys = (details?.constraints ?? []).filter { $0.kind == .foreignKey }
         return columns.map { column in
-            guard let info = infos[column.name] else {
+            guard let info = infos[ScalarName(column.name)] else {
                 return PostgresGridColumn(column: column, type: PostgresResultsGridModel.type(of: column, types: types))
             }
             var resultColumn = column
             resultColumn.typeName = info.type.name
             var gridColumn = PostgresGridColumn(column: resultColumn, type: info.type)
-            gridColumn.isPrimaryKey = info.isPrimaryKey || identity.contains(info.name)
-            gridColumn.foreignKey = (info.references ?? foreignKeys.first { $0.columns.contains(info.name) }?.foreignKey)?.relational
+            gridColumn.isPrimaryKey = info.isPrimaryKey || identity.contains(ScalarName(info.name))
+            gridColumn.foreignKey = (info.references ?? foreignKeys.first { $0.columns.containsByScalars(info.name) }?.foreignKey)?.relational
             gridColumn.isNullable = info.isNullable
             gridColumn.comment = info.comment
             if let generated = info.generatedExpression {
@@ -416,11 +421,11 @@ final class PostgresTableModel {
         guard grid.columns.indices.contains(request.column) else { return }
         let name = grid.columns[request.column].name
         var sorts = Self.sorts(in: orderByText)
-        let current = sorts.first { !$0.isExpression && $0.column == name }
-        let isFirst = sorts.first.map { !$0.isExpression && $0.column == name } ?? false
+        let current = sorts.first { !$0.isExpression && ScalarName.same($0.column, name) }
+        let isFirst = sorts.first.map { !$0.isExpression && ScalarName.same($0.column, name) } ?? false
         let ascending = request.ascending ?? ((request.adding || isFirst) ? !(current?.ascending ?? false) : true)
         if request.adding {
-            if let index = sorts.firstIndex(where: { !$0.isExpression && $0.column == name }) {
+            if let index = sorts.firstIndex(where: { !$0.isExpression && ScalarName.same($0.column, name) }) {
                 sorts[index].ascending = ascending
             } else {
                 sorts.append(PGSortColumn(column: name, ascending: ascending))
@@ -538,7 +543,7 @@ final class PostgresTableModel {
                 builderNote = "“\(drag.column)” is a column of \(from.qualifiedName), not of \(relation.qualifiedName)."
                 return
             }
-            if let details, !details.columns.contains(where: { $0.name == drag.column }) {
+            if let details, !details.columns.contains(where: { ScalarName.same($0.name, drag.column) }) {
                 builderNote = "\(relation.qualifiedName) has no column “\(drag.column)”."
                 return
             }
@@ -711,18 +716,14 @@ final class PostgresTableModel {
             var changes = PGRowChanges()
             if row.isNew {
                 if row.isDeleted { continue }
-                var values: [String: String?] = [:]
-                for column in row.edited where grid.columns.indices.contains(column) { values[grid.columns[column].name] = row.value(column) }
-                changes.inserts = [values]
-                changes.insertDefaults = [Set(row.defaults.compactMap { grid.columns.indices.contains($0) ? grid.columns[$0].name : nil })]
+                changes.inserts = [editedValues(of: row)]
+                changes.insertDefaults = [defaultColumns(of: row)]
             } else {
                 let key = try rowKey(row, identity: identity)
                 if row.isDeleted {
                     changes.deletes = [key]
                 } else {
-                    var edits: [String: String?] = [:]
-                    for column in row.edited where grid.columns.indices.contains(column) { edits[grid.columns[column].name] = row.value(column) }
-                    changes.updates = [key: edits]
+                    changes.updates = [key: editedValues(of: row)]
                 }
             }
             for statement in try changes.statements(for: details) {
@@ -740,23 +741,36 @@ final class PostgresTableModel {
 
     /// A row as it was read: its identity columns' values, to find it by.
     private func rowKey(_ row: PostgresGridRow, identity: [String]) throws -> PGRowChanges.RowKey {
-        var values: [String: String?] = [:]
+        var values: [ScalarName: String?] = [:]
         for name in identity {
             guard let column = grid.columnIndex(named: name), let original = row.original else {
                 throw DatabaseError.invalidWrite(message: "The page doesn’t have the “\(name)” column to find its rows by, so nothing was changed.")
             }
-            values[name] = original.indices.contains(column) ? original[column] : nil
+            values[ScalarName(name)] = original.indices.contains(column) ? original[column] : nil
         }
         return PGRowChanges.RowKey(values: values)
+    }
+
+    /// A row's edited values by column name, each column's under its own name: of two whose names differ only in how
+    /// an accent is written, both edits are kept.
+    private func editedValues(of row: PostgresGridRow) -> [ScalarName: String?] {
+        var values: [ScalarName: String?] = [:]
+        for column in row.edited where grid.columns.indices.contains(column) { values[ScalarName(grid.columns[column].name)] = row.value(column) }
+        return values
+    }
+
+    /// The columns of a new row left to their defaults.
+    private func defaultColumns(of row: PostgresGridRow) -> Set<ScalarName> {
+        Set(row.defaults.compactMap { grid.columns.indices.contains($0) ? ScalarName(grid.columns[$0].name) : nil })
     }
 
     /// Why the changes can't be sent as they are: a new row without a value its column needs.
     func changesProblem() -> String? {
         guard let details else { return nil }
-        let infos = Dictionary(details.columns.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let infos = Dictionary(details.columns.map { (ScalarName($0.name), $0) }, uniquingKeysWith: { first, _ in first })
         for (index, row) in grid.rows.enumerated() where row.isNew && !row.isDeleted {
             for column in row.defaults.sorted() where grid.columns.indices.contains(column) {
-                guard let info = infos[grid.columns[column].name] else { continue }
+                guard let info = infos[ScalarName(grid.columns[column].name)] else { continue }
                 if !info.mayBeOmitted {
                     let number = index - pageRowCount + 1
                     return "New row \(number) needs a value for “\(info.name)”, which can’t be NULL and has no default."
@@ -868,18 +882,14 @@ final class PostgresTableModel {
         var changes = PGRowChanges()
         for row in grid.rows where row.hasChanges {
             if row.isNew {
-                var values: [String: String?] = [:]
-                for column in row.edited where grid.columns.indices.contains(column) { values[grid.columns[column].name] = row.value(column) }
-                changes.inserts.append(values)
-                changes.insertDefaults.append(Set(row.defaults.compactMap { grid.columns.indices.contains($0) ? grid.columns[$0].name : nil }))
+                changes.inserts.append(editedValues(of: row))
+                changes.insertDefaults.append(defaultColumns(of: row))
             } else {
                 let key = try rowKey(row, identity: details.rowIdentity)
                 if row.isDeleted {
                     changes.deletes.insert(key)
                 } else {
-                    var edits: [String: String?] = [:]
-                    for column in row.edited where grid.columns.indices.contains(column) { edits[grid.columns[column].name] = row.value(column) }
-                    changes.updates[key] = edits
+                    changes.updates[key] = editedValues(of: row)
                 }
             }
         }
@@ -943,8 +953,8 @@ final class PostgresTableModel {
     func referencedRow() -> (table: PGRelationRef, whereClause: String)? {
         guard let details, let row = grid.selectedRow, let column = grid.focusedColumn, grid.columns.indices.contains(column) else { return nil }
         let name = grid.columns[column].name
-        let constraint = details.constraints.first { $0.kind == .foreignKey && $0.columns.contains(name) && $0.foreignKey != nil }
-        let target = constraint?.foreignKey ?? details.columns.first { $0.name == name }?.references
+        let constraint = details.constraints.first { $0.kind == .foreignKey && $0.columns.containsByScalars(name) && $0.foreignKey != nil }
+        let target = constraint?.foreignKey ?? details.columns.first { ScalarName.same($0.name, name) }?.references
         guard let target else { return nil }
         let local = constraint?.columns ?? [name]
         guard local.count == target.columns.count else { return nil }

@@ -169,6 +169,22 @@ struct SQLServerGenerateScriptsTests {
         #expect(order.notes == ["“dbo.p” refers to “dbo.Missing”, which isn’t in the database."])
     }
 
+    @Test("Objects are grouped by database as the server compares its names: under a binary collation two databases whose names differ only in how an accent is written are two, under the usual collations names that differ only in case are one: catches one twin’s objects ordered by the other’s dependencies")
+    func groupsByDatabaseName() {
+        let names = ["caf\u{E9}", "cafe\u{301}"]
+        var binaryServer = ServerAdminTest.sql2022
+        binaryServer.collation = "Latin1_General_100_BIN2"
+        let binary = ScriptedRelationalSession(dialect: SQLServerDialect(server: binaryServer)) { _, _, _ in [] }
+        let twins = names.map { RelationalDefinitionTarget.object(RelationalObjectRef(database: $0, schema: "dbo", name: "t"), .table) }
+        let groups = SQLServerScriptGenerator.group(twins, session: binary)
+        #expect(groups.count == 2 && zip(groups, names).allSatisfy { ScalarName.same($0.0 ?? "", $1) && $0.1.count == 1 }, "\(groups.map { $0.0 ?? "" })")
+
+        let usual = ScriptedRelationalSession(dialect: SQLServerDialect(server: ServerAdminTest.sql2022)) { _, _, _ in [] }
+        let cased = [RelationalDefinitionTarget.object(RelationalObjectRef(database: "Shop", schema: "dbo", name: "a"), .table),
+                     .object(RelationalObjectRef(database: "shop", schema: "dbo", name: "b"), .table)]
+        #expect(SQLServerScriptGenerator.group(cased, session: usual).map { [$0.0 ?? ""] + $0.1.map(\.name) } == [["Shop", "a", "b"]])
+    }
+
     @Test("Cancelling stops the script with CancellationError: catches a dump that can’t be stopped")
     func cancelling() async throws {
         let session = ScriptingResponder.session(Self.shop)

@@ -171,7 +171,7 @@ private struct RelationalPlanTree<Header: View>: View {
         if rolledBack {
             Label(words.rolledBack, systemImage: "arrow.uturn.backward.circle.fill")
                 .font(.db(12.5))
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(Theme.accentText)
         }
         let scans = steps.map(\.node).filter(RelationalPlanText.isFullScan)
         if !scans.isEmpty {

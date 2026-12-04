@@ -119,7 +119,7 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
 
     /// What a table tab shows, so opening the same object again brings it forward.
     static func identity(for object: RelationalObjectRef) -> String {
-        "table:\(object.database).\(object.schema).\(object.name)"
+        RelationalTabIdentity.make("table", object.database, object.schema, object.name)
     }
 
     var session: (any RelationalSession)? { connection.session }
@@ -144,9 +144,10 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
         RelationalTableQuery(object: object, whereClause: whereClause, orderBy: orderBy, columns: dialect?.selectList(builder.columns) ?? [])
     }
 
-    /// The columns’ types by name, for the builder’s SQL.
-    var columnTypes: [String: RelationalColumnType] {
-        Dictionary((details?.columns ?? []).map { ($0.name, $0.type) }, uniquingKeysWith: { first, _ in first })
+    /// The columns’ types by name, for the builder’s SQL: two columns whose names differ only in how an accent is written
+    /// keep a type each.
+    var columnTypes: RelationalColumnTypes {
+        RelationalColumnTypes((details?.columns ?? []).map { ($0.name, $0.type) })
     }
 
     /// Whether the table’s rows are read with every digit of their numbers asked for: its server rounds some unless it
@@ -213,7 +214,7 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
     /// to write the delete of a row holding every column.
     private static func findsRowsByValue(in details: RelationalTableDetails, using dialect: any RelationalDialect) -> Bool {
         guard details.rowIdentity.isEmpty, !details.columns.isEmpty else { return false }
-        let key = RelationalRowChanges.RowKey(values: Dictionary(details.columns.map { ($0.name, Optional("0")) }, uniquingKeysWith: { first, _ in first }))
+        let key = RelationalRowChanges.RowKey(values: Dictionary(details.columns.map { (ScalarName($0.name), Optional("0")) }, uniquingKeysWith: { first, _ in first }))
         return (try? dialect.rowChangeStatements(RelationalRowChanges(deletes: [key]), table: details, literals: true)).map { !$0.isEmpty } ?? false
     }
 
@@ -405,20 +406,21 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
     }
 
     /// The grid’s columns: the page’s columns with what the table says of each (keys, defaults, what can be edited).
-    /// Identity, computed, row version and GENERATED ALWAYS columns are the server’s to write.
+    /// Identity, computed, row version and GENERATED ALWAYS columns are the server’s to write. Names are matched scalar
+    /// by scalar: of two columns whose names differ only in how an accent is written, each has what the table says of it.
     private func gridColumns(for columns: [RelationalColumn]) -> [RelationalGridColumn] {
         let editing = editing
-        let identity = Set(details?.rowIdentity ?? [])
-        let infos = Dictionary((details?.columns ?? []).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let identity = Set((details?.rowIdentity ?? []).map(ScalarName.init))
+        let infos = Dictionary((details?.columns ?? []).map { (ScalarName($0.name), $0) }, uniquingKeysWith: { first, _ in first })
         let foreignKeys = (details?.constraints ?? []).filter { $0.kind == .foreignKey }
         return columns.map { column in
-            guard let info = infos[column.name] else { return RelationalGridColumn(column: column) }
+            guard let info = infos[ScalarName(column.name)] else { return RelationalGridColumn(column: column) }
             // The catalog’s type, with the result’s own identity for it (its collation) when the catalog has none.
             var type = info.type
             if type.nativeID.isEmpty { type.nativeID = column.type.nativeID }
             var gridColumn = RelationalGridColumn(column: column, type: type)
-            gridColumn.isPrimaryKey = info.isPrimaryKey || identity.contains(info.name)
-            gridColumn.foreignKey = info.references ?? foreignKeys.first { $0.columns.contains(info.name) }?.foreignKey
+            gridColumn.isPrimaryKey = info.isPrimaryKey || identity.contains(ScalarName(info.name))
+            gridColumn.foreignKey = info.references ?? foreignKeys.first { $0.columns.containsByScalars(info.name) }?.foreignKey
             gridColumn.isNullable = info.isNullable
             let readOnly = editingFacts.readOnlyColumns[info.name]
             gridColumn.comment = [info.comment, readOnly].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n").nilIfEmpty
@@ -514,11 +516,14 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
         guard grid.columns.indices.contains(request.column), let dialect else { return }
         let name = grid.columns[request.column].name
         var sorts = sorts(in: orderBy)
-        let current = sorts.first { !$0.isExpression && $0.column == name }
-        let isFirst = sorts.first.map { !$0.isExpression && $0.column == name } ?? false
+        // The header's column by its scalars, as the grid finds it: of two whose names differ only in how an accent is
+        // written, sorting by one is no sort by the other.
+        func isHeader(_ sort: RelationalSortColumn) -> Bool { !sort.isExpression && ScalarName.same(sort.column, name) }
+        let current = sorts.first(where: isHeader)
+        let isFirst = sorts.first.map(isHeader) ?? false
         let ascending = request.ascending ?? ((request.adding || isFirst) ? !(current?.ascending ?? false) : true)
         if request.adding {
-            if let index = sorts.firstIndex(where: { !$0.isExpression && $0.column == name }) {
+            if let index = sorts.firstIndex(where: isHeader) {
                 sorts[index].ascending = ascending
             } else {
                 sorts.append(RelationalSortColumn(column: name, ascending: ascending))
@@ -641,7 +646,7 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
                 builderNote = "“\(drag.column)” is a column of \(from.displayName), not of \(object.displayName)."
                 return
             }
-            if let details, !details.columns.contains(where: { $0.name == drag.column }) {
+            if let details, !details.columns.contains(where: { ScalarName.same($0.name, drag.column) }) {
                 builderNote = "\(object.displayName) has no column “\(drag.column)”."
                 return
             }
@@ -854,17 +859,17 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
         var changes = RelationalRowChanges()
         if row.isNew {
             guard !row.isDeleted else { return nil }
-            var values: [String: String?] = [:]
-            for column in row.edited where grid.columns.indices.contains(column) { values[grid.columns[column].name] = row.value(column) }
+            var values: [ScalarName: String?] = [:]
+            for column in row.edited where grid.columns.indices.contains(column) { values[ScalarName(grid.columns[column].name)] = row.value(column) }
             changes.inserts = [values]
-            changes.insertDefaults = [Set(row.defaults.compactMap { grid.columns.indices.contains($0) ? grid.columns[$0].name : nil })]
+            changes.insertDefaults = [Set(row.defaults.compactMap { grid.columns.indices.contains($0) ? ScalarName(grid.columns[$0].name) : nil })]
         } else {
             let key = try rowKey(row)
             if row.isDeleted {
                 changes.deletes = [key]
             } else {
-                var edits: [String: String?] = [:]
-                for column in row.edited where grid.columns.indices.contains(column) { edits[grid.columns[column].name] = row.value(column) }
+                var edits: [ScalarName: String?] = [:]
+                for column in row.edited where grid.columns.indices.contains(column) { edits[ScalarName(grid.columns[column].name)] = row.value(column) }
                 guard !edits.isEmpty else { return nil }
                 changes.updates = [key: edits]
             }
@@ -878,12 +883,12 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
         guard let details, let original = row.original else {
             throw DatabaseError.invalidWrite(message: "The row wasn’t read from the table, so it can’t be found there. Nothing was changed.")
         }
-        var values: [String: String?] = [:]
+        var values: [ScalarName: String?] = [:]
         let identity = details.rowIdentity
         if identity.isEmpty {
-            let known = Set(details.columns.map(\.name))
-            for (index, column) in grid.columns.enumerated() where known.contains(column.name) && !row.truncated.contains(index) {
-                values[column.name] = original.indices.contains(index) ? original[index] : nil
+            let known = Set(details.columns.map { ScalarName($0.name) })
+            for (index, column) in grid.columns.enumerated() where known.contains(ScalarName(column.name)) && !row.truncated.contains(index) {
+                values[ScalarName(column.name)] = original.indices.contains(index) ? original[index] : nil
             }
         } else {
             for name in identity {
@@ -894,7 +899,7 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
                     throw DatabaseError.invalidWrite(message: "A row’s “\(name)” value was too long to read whole, so the row can’t be found by it. "
                         + "Nothing was changed.")
                 }
-                values[name] = original.indices.contains(column) ? original[column] : nil
+                values[ScalarName(name)] = original.indices.contains(column) ? original[column] : nil
             }
         }
         return RelationalRowChanges.RowKey(values: values)
@@ -903,10 +908,10 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
     /// Why the changes can’t be sent as they are: a new row without a value its column needs.
     func changesProblem() -> String? {
         guard let details else { return nil }
-        let infos = Dictionary(details.columns.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let infos = Dictionary(details.columns.map { (ScalarName($0.name), $0) }, uniquingKeysWith: { first, _ in first })
         for (index, row) in grid.rows.enumerated() where row.isNew && !row.isDeleted {
             for column in row.defaults.sorted() where grid.columns.indices.contains(column) {
-                guard let info = infos[grid.columns[column].name], !info.mayBeOmitted else { continue }
+                guard let info = infos[ScalarName(grid.columns[column].name)], !info.mayBeOmitted else { continue }
                 return "\(rowNumber(ofGridRow: index)) needs a value for “\(info.name)”, which can’t be NULL and has no default."
             }
         }
@@ -1172,12 +1177,12 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
     func referencedRow() -> (table: RelationalObjectRef, whereClause: String)? {
         guard let details, let dialect, let row = grid.selectedRow, let column = grid.focusedColumn, grid.columns.indices.contains(column) else { return nil }
         let name = grid.columns[column].name
-        let constraint = details.constraints.first { $0.kind == .foreignKey && $0.columns.contains(name) && $0.foreignKey != nil }
-        guard let target = constraint?.foreignKey ?? details.columns.first(where: { $0.name == name })?.references else { return nil }
+        let constraint = details.constraints.first { $0.kind == .foreignKey && $0.columns.containsByScalars(name) && $0.foreignKey != nil }
+        guard let target = constraint?.foreignKey ?? details.columns.first(where: { ScalarName.same($0.name, name) })?.references else { return nil }
         let local = constraint?.columns ?? [name]
         guard local.count == target.columns.count else { return nil }
         var conditions: [RelationalConditionItem] = []
-        var types: [String: RelationalColumnType] = [:]
+        var types = RelationalColumnTypes()
         for (localName, remoteName) in zip(local, target.columns) {
             guard let index = grid.columnIndex(named: localName), let value = grid.value(row: row, column: index),
                   !grid.isTruncated(row: row, column: index) else { return nil }
@@ -1203,7 +1208,7 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
         return details.referencedBy.map { reference in
             guard let row, let dialect, grid.rows.indices.contains(row), let original = grid.rows[row].original else { return (reference, nil) }
             var conditions: [RelationalConditionItem] = []
-            var types: [String: RelationalColumnType] = [:]
+            var types = RelationalColumnTypes()
             for (theirs, ours) in zip(reference.columns, reference.referencedColumns) {
                 guard let index = grid.columnIndex(named: ours), original.indices.contains(index), let value = original[index],
                       !grid.isTruncated(row: row, column: index) else { return (reference, nil) }
@@ -1408,7 +1413,7 @@ extension RelationalTableModel: RelationalQueryBuilderHost, RelationalRecordHost
         (details?.columns ?? []).map { RelationalBuilderColumn(name: $0.name, type: $0.type) }
     }
 
-    var builderTypes: [String: RelationalColumnType] { columnTypes }
+    var builderTypes: RelationalColumnTypes { columnTypes }
     var builderDialect: any RelationalQueryWriting { dialect ?? RelationalTablePlainSQL() }
     var builderValues: any RelationalValueSemantics { dialect?.values ?? RelationalPlainValues() }
     /// The key columns come along when only some columns are shown, so rows found by their key stay editable.

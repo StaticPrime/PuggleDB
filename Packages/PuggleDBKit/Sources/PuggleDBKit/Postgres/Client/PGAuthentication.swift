@@ -252,6 +252,13 @@ final class PGSignInExchange: @unchecked Sendable {
             }
             return password
         case .awsIAM:
+            // The token works like a password, so it goes only over TLS, whatever the server asks for: the SSL mode
+            // prefer goes on without TLS when the server takes none.
+            guard usesTLS else {
+                throw DatabaseError.configuration(
+                    message: "The server took no TLS, and PuggleDB sends an AWS IAM token only over TLS. Turn TLS on in the server’s settings (ssl = on), or choose the SSL mode require to see why it wasn’t used."
+                )
+            }
             guard let token = credentials.password else { throw DatabaseError.configuration(message: "No AWS IAM token was made for \(user).") }
             return token
         case .none:

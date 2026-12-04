@@ -42,6 +42,44 @@ extension SelfTest {
 
     // MARK: Roles and privileges
 
+    /// Two roles whose names differ only in how an accent is written are two roles to PostgreSQL: the Privileges grid
+    /// gives each a row and boxes of its own, and taking one off revokes only what it had.
+    private static func checkPostgresTwinRolePrivileges(workspace: PostgresWorkspaceModel, connection: PostgresOpenConnection,
+                                                        session: any PostgresSession, database: String) async {
+        let role = writtenTwoWays("puggledb_selftest_r")
+        let composed = PostgresSQL.quoteIdentifier(role.composed), decomposed = PostgresSQL.quoteIdentifier(role.decomposed)
+        let table = "puggledb_selftest_twins"
+        let cleanUp = "DROP TABLE IF EXISTS public.\(table); DROP ROLE IF EXISTS \(composed); DROP ROLE IF EXISTS \(decomposed)"
+        _ = try? await session.execute(cleanUp, in: database)
+        let made = (try? await session.execute("CREATE ROLE \(composed) NOLOGIN; CREATE ROLE \(decomposed) NOLOGIN; CREATE TABLE public.\(table) (id integer); "
+            + "GRANT SELECT ON public.\(table) TO \(composed); GRANT UPDATE ON public.\(table) TO \(decomposed)", in: database)) != nil
+        let target = PostgresPrivilegeTarget.relation(PGRelationRef(database: database, schema: "public", name: table), kind: .table)
+        guard made, let privileges = workspace.openPrivileges(of: target, in: connection) else {
+            check("privileges: two roles whose names differ only in how an accent is written, and a table each has a privilege on, are made", false)
+            _ = try? await session.execute(cleanUp, in: database)
+            return
+        }
+        privileges.load()
+        _ = await waitFor(10) { privileges.hasLoaded && !privileges.isLoading }
+        let rows = privileges.grantees.filter { ScalarName.same($0, role.composed) || ScalarName.same($0, role.decomposed) }
+        check("privileges: two roles whose names differ only in how an accent is written each have a row of their own, with their own boxes",
+              rows.count == 2 && privileges.cell(role.composed, "SELECT") == .granted && privileges.cell(role.composed, "UPDATE") == .none
+                  && privileges.cell(role.decomposed, "UPDATE") == .granted && privileges.cell(role.decomposed, "SELECT") == .none && !privileges.hasChanges,
+              "\(rows.count) rows; \(privileges.statements.joined(separator: "; "))")
+        privileges.remove(role.decomposed)
+        let revoke = "REVOKE UPDATE ON public.\(table) FROM \(decomposed)"
+        check("privileges: taking one of the two off the grid revokes only what it had",
+              privileges.statements.count == 1 && privileges.statements.first.map { ScalarName.same($0, revoke) } == true,
+              privileges.statements.joined(separator: "; "))
+        privileges.apply()
+        let revoked = await waitFor(10) { !privileges.isApplying && !privileges.original.contains { ScalarName.same($0.grantee, role.decomposed) } }
+        check("privileges: …and the other keeps what it has",
+              revoked && privileges.original.contains { ScalarName.same($0.grantee, role.composed) && $0.privilege.uppercased() == "SELECT" },
+              privileges.notice?.text ?? "")
+        workspace.closeTabs { $0.adminTool == .privileges(privileges) }
+        _ = try? await session.execute(cleanUp, in: database)
+    }
+
     private static func checkPostgresRoles(controller: PostgresWindowController, connection: PostgresOpenConnection, session: any PostgresSession,
                                            database: String) async {
         let name = "puggledb_selftest_role"
@@ -118,6 +156,7 @@ extension SelfTest {
         } else {
             check("Privileges opens for the selected table", false)
         }
+        await checkPostgresTwinRolePrivileges(workspace: workspace, connection: connection, session: session, database: database)
 
         // Changed.
         guard let made else { return }
@@ -522,6 +561,24 @@ extension SelfTest {
         check("the scratch database is dropped afterwards",
               await value("SELECT count(*) FROM pg_catalog.pg_database WHERE datname = '\(scratch)'", in: database, session: session) == "0")
         await connection.loadDatabases()
+    }
+
+    /// The Dump sheet on the made-up server, for the main self-test: choosing a database whose name differs from the one
+    /// chosen only in how an accent is written (`é`, and `e` with U+0301: two databases to PostgreSQL) is a change the
+    /// sheet sees, and it lists that database's schemas.
+    static func checkPostgresDumpDatabaseWrittenTwoWays(connection: PostgresOpenConnection, window: NSWindow) async {
+        let (composed, decomposed) = ("\u{E9}", "e" + "\u{301}")
+        guard let dump = PostgresDumpSheet.show(scope: .schemas(database: composed, ["public"]), connection: connection, over: window) else {
+            check("the Dump sheet opens on the made-up server", false)
+            return
+        }
+        // The made-up server runs no SQL: it lists no schemas, and the sheet lets go of those chosen.
+        _ = await waitFor(5) { dump.chosenSchemas.isEmpty }
+        dump.chosenSchemas.insert(ScalarName("puggledb_t_gone"))
+        dump.database = decomposed
+        check("choosing a database in the Dump sheet whose name differs from the one chosen only in how an accent is written lists its schemas",
+              await waitFor(5) { dump.chosenSchemas.isEmpty }, "\(dump.chosenSchemas.count) still chosen")
+        await endTransferSheets(on: window)
     }
 
     // MARK: Tasks

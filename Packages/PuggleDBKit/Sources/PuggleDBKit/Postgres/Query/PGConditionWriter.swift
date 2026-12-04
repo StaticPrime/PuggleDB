@@ -10,7 +10,9 @@ import Foundation
 /// reading the text back finds the same groups), NOT groups as `NOT (… OR …)`, and a custom row's SQL as written, in
 /// parentheses when it holds an AND or OR of its own.
 struct PGConditionWriter {
-    var types: [String: PGType]
+    /// The columns' types, by name scalar by scalar: of two columns whose names differ only in how an accent is
+    /// written, each writes by its own.
+    var types: PGColumnTypes
     /// For comparing rows rather than sending them: no types, a literal written as an expression written as the
     /// literal, and a custom row written as what its SQL reads back as, so two rows that say the same thing write the
     /// same text (once `normalized` evens out its spacing).
@@ -27,12 +29,13 @@ struct PGConditionWriter {
     }
 
     func orderBy(_ sort: [PGSortColumn]) -> String {
-        var seen: Set<String> = []
+        // Each column once, scalar by scalar: two columns whose names differ only in how an accent is written are two.
+        var seen: Set<ScalarName> = []
         return sort.compactMap { item -> String? in
             let column = item.column.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !column.isEmpty else { return nil }
             var text = item.isExpression ? column : PostgresSQL.quoteIdentifier(column)
-            guard seen.insert(text).inserted else { return nil }
+            guard seen.insert(ScalarName(text)).inserted else { return nil }
             if !item.ascending { text += " DESC" }
             if let nullsFirst = item.nullsFirst { text += nullsFirst ? " NULLS FIRST" : " NULLS LAST" }
             return text
@@ -241,6 +244,8 @@ enum PGCastTypes {
             if !inQuotes {
                 if scalar == "(" { depth += 1; continue }
                 if scalar == ")" { depth = max(depth - 1, 0); continue }
+                // Spaces run together outside quotes only: a quoted name keeps its own.
+                if scalar == " ", result.last == " " { continue }
             }
             if depth == 0 { result.append(scalar) }
         }
@@ -250,7 +255,6 @@ enum PGCastTypes {
             suffix += "[]"
             base = String(base.dropLast(2)).trimmingCharacters(in: .whitespaces)
         }
-        while base.contains("  ") { base = base.replacingOccurrences(of: "  ", with: " ") }
         switch base {
         case "character", "char": base = "bpchar"
         case "bit": base = "bit varying"

@@ -374,18 +374,18 @@ struct PGCompleter {
         if path.count >= 2 {
             let schema = path[path.count - 2]
             let name = path[path.count - 1]
-            guard let relation = catalog.relations.first(where: { $0.ref.schema == schema && $0.ref.name == name }) else { return [] }
+            guard let relation = catalog.relations.first(where: { ScalarName.same($0.ref.schema, schema) && ScalarName.same($0.ref.name, name) }) else { return [] }
             return columns(of: [TableReference(relation: relation, name: name)], quoted: quoted, qualified: false, missing: &missing)
         }
-        if let table = tables.first(where: { $0.qualifier == first && ($0.relation != nil || $0.cte != nil) }) {
+        if let table = tables.first(where: { ScalarName.same($0.qualifier, first) && ($0.relation != nil || $0.cte != nil) }) {
             return columns(of: [table], quoted: quoted, qualified: false, missing: &missing)
         }
-        if catalog.schemas.contains(first) || catalog.relations.contains(where: { $0.ref.schema == first }) {
-            let relations = catalog.relations.filter { $0.ref.schema == first && $0.kind.hasRows }.map { relation in
+        if catalog.schemas.containsByScalars(first) || catalog.relations.contains(where: { ScalarName.same($0.ref.schema, first) }) {
+            let relations = catalog.relations.filter { ScalarName.same($0.ref.schema, first) && $0.kind.hasRows }.map { relation in
                 ShellCompletion(text: Self.written(relation.ref.name, quoted: quoted), kind: .collection,
                                 detail: relation.kind.displayName)
             }
-            let functions = catalog.functions.filter { $0.schema == first && $0.kind != .procedure }.map { function in
+            let functions = catalog.functions.filter { ScalarName.same($0.schema, first) && $0.kind != .procedure }.map { function in
                 ShellCompletion(text: Self.written(function.name, quoted: quoted), kind: .method, detail: Self.detail(function))
             }
             return relations + functions
@@ -411,14 +411,15 @@ struct PGCompleter {
                 }
             }
         }
-        var counts: [String: Int] = [:]
-        for entry in lists { for column in entry.columns { counts[column.name, default: 0] += 1 } }
+        // By the names' scalars: PostgreSQL keeps two names that differ only in how an accent is written apart.
+        var counts: [ScalarName: Int] = [:]
+        for entry in lists { for column in entry.columns { counts[ScalarName(column.name), default: 0] += 1 } }
         var items: [ShellCompletion] = []
         for entry in lists {
             for column in entry.columns {
                 let name = Self.written(column.name, quoted: quoted)
                 let detail = lists.count > 1 ? [entry.table.qualifier, column.type].compactMap { $0 }.joined(separator: " · ") : column.type
-                if qualified, !quoted, counts[column.name, default: 0] > 1 {
+                if qualified, !quoted, counts[ScalarName(column.name), default: 0] > 1 {
                     items.append(ShellCompletion(text: PostgresSQL.quoteIdentifier(entry.table.qualifier) + "." + name, kind: .field, detail: detail))
                 } else {
                     items.append(ShellCompletion(text: name, kind: .field, detail: detail))
@@ -437,17 +438,19 @@ struct PGCompleter {
             }
         }
         let path = catalog.searchPath.filter { !$0.hasPrefix("$") }
-        var visible: Set<String> = []
+        var visible: Set<ScalarName> = []
         var named: [ShellCompletion] = []
         var qualified: [ShellCompletion] = []
         for schema in path {
-            for relation in catalog.relations where relation.ref.schema == schema && relation.kind.hasRows && visible.insert(relation.ref.name).inserted {
+            for relation in catalog.relations where ScalarName.same(relation.ref.schema, schema) && relation.kind.hasRows
+                && visible.insert(ScalarName(relation.ref.name)).inserted {
                 named.append(ShellCompletion(text: Self.written(relation.ref.name, quoted: quoted), kind: .collection,
                                              detail: relation.kind.displayName))
             }
         }
         if !quoted {
-            for relation in catalog.relations where relation.kind.hasRows && !(path.contains(relation.ref.schema) && visible.contains(relation.ref.name)) {
+            for relation in catalog.relations where relation.kind.hasRows
+                && !(path.containsByScalars(relation.ref.schema) && visible.contains(ScalarName(relation.ref.name))) {
                 qualified.append(ShellCompletion(text: relation.ref.qualifiedName, kind: .collection, detail: relation.kind.displayName))
             }
         }
@@ -460,7 +463,7 @@ struct PGCompleter {
         let path = catalog.searchPath
         let own = catalog.functions.filter { $0.kind != .procedure }.map { function in
             let name = PostgresSQL.quoteIdentifier(function.name)
-            return ShellCompletion(text: path.contains(function.schema) ? name : PostgresSQL.quoteIdentifier(function.schema) + "." + name, kind: .method,
+            return ShellCompletion(text: path.containsByScalars(function.schema) ? name : PostgresSQL.quoteIdentifier(function.schema) + "." + name, kind: .method,
                                    detail: Self.detail(function))
         }
         return own + Self.builtInFunctions
@@ -526,7 +529,7 @@ struct PGCompleter {
 
     /// The relation or CTE named at `start` (`[ONLY] [schema.]name [*] [[AS] alias]`), resolved through the catalog
     /// and the search path, and where it ends.
-    private func reference(at start: Int, end: Int, ctes: [String: CTE] = [:]) -> (TableReference, Int)? {
+    private func reference(at start: Int, end: Int, ctes: [ScalarName: CTE] = [:]) -> (TableReference, Int)? {
         var position = start
         while let word = list.word(position), word == "only" || word == "lateral" { position += 1 }
         if list.isWord(position, "if"), list.isWord(position + 1, "exists") { position += 2 }
@@ -550,10 +553,11 @@ struct PGCompleter {
             position += 1
         }
         let name = parts[parts.count - 1]
-        if parts.count == 1, let cte = ctes[name] {
+        if parts.count == 1, let cte = ctes[ScalarName(name)] {
             return (TableReference(cte: cte, name: name, alias: alias), position)
         }
-        let relation = parts.count == 1 ? lookUp(name) : catalog.relations.first { $0.ref.schema == parts[parts.count - 2] && $0.ref.name == name }
+        let relation = parts.count == 1 ? lookUp(name)
+            : catalog.relations.first { ScalarName.same($0.ref.schema, parts[parts.count - 2]) && ScalarName.same($0.ref.name, name) }
         return (TableReference(relation: relation, name: name, alias: alias), position)
     }
 
@@ -568,7 +572,7 @@ struct PGCompleter {
     /// The relation an unqualified name finds on the search path.
     private func lookUp(_ name: String) -> PGRelation? {
         for schema in catalog.searchPath where !schema.hasPrefix("$") {
-            if let relation = catalog.relations.first(where: { $0.ref.schema == schema && $0.ref.name == name }) { return relation }
+            if let relation = catalog.relations.first(where: { ScalarName.same($0.ref.schema, schema) && ScalarName.same($0.ref.name, name) }) { return relation }
         }
         return nil
     }
@@ -594,11 +598,12 @@ struct PGCompleter {
         return bodies
     }
 
-    /// The statement's WITH queries and their columns: a column list, or the names its SELECT gives its columns
-    /// (`*` and `t.*` from the tables it reads).
-    private func commonTableExpressions(in range: Range<Int>) -> [String: CTE] {
+    /// The statement's WITH queries and their columns, by name (its scalars: PostgreSQL keeps two names that differ only
+    /// in how an accent is written apart): a column list, or the names its SELECT gives its columns (`*` and `t.*` from
+    /// the tables it reads).
+    private func commonTableExpressions(in range: Range<Int>) -> [ScalarName: CTE] {
         guard list.isWord(range.lowerBound, "with") else { return [:] }
-        var ctes: [String: CTE] = [:]
+        var ctes: [ScalarName: CTE] = [:]
         var position = range.lowerBound + 1
         if list.isWord(position, "recursive") { position += 1 }
         while position < range.upperBound, list.isName(position), let name = list.token(position).flatMap(source.name) {
@@ -616,7 +621,7 @@ struct PGCompleter {
             guard list.isMark(position, "(") else { break }
             let close = list.closing(position, limit: range.upperBound)
             if columns.isEmpty { columns = selectColumns((position + 1)..<close, ctes: ctes) }
-            ctes[name] = CTE(name: name, columns: columns)
+            ctes[ScalarName(name)] = CTE(name: name, columns: columns)
             position = close + 1
             guard list.isMark(position, ",") else { break }
             position += 1
@@ -625,7 +630,7 @@ struct PGCompleter {
     }
 
     /// The names a SELECT's columns get.
-    private func selectColumns(_ range: Range<Int>, ctes: [String: CTE]) -> [String] {
+    private func selectColumns(_ range: Range<Int>, ctes: [ScalarName: CTE]) -> [String] {
         guard list.isWord(range.lowerBound, "select") else { return [] }
         var start = range.lowerBound + 1
         if list.isWord(start, "distinct") || list.isWord(start, "all") {
@@ -660,7 +665,7 @@ struct PGCompleter {
             let last = item.upperBound - 1
             if list.isMark(last, "*") {
                 if item.count == 3, let qualifier = list.token(item.lowerBound).flatMap(source.name) {
-                    names += columnNames(of: tables.filter { $0.qualifier == qualifier })
+                    names += columnNames(of: tables.filter { ScalarName.same($0.qualifier, qualifier) })
                 } else {
                     names += columnNames(of: tables)
                 }

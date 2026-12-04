@@ -38,6 +38,8 @@ struct MySQLQueryCodeTests {
             # program: AWS publishes it at
             # https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem for every
             # commercial region.
+            # Use PyMySQL 1.2 or later: earlier versions go on without TLS when the server
+            # offers none.
 
             import os
             import ssl
@@ -99,14 +101,14 @@ struct MySQLQueryCodeTests {
         }
     }
 
-    @Test("Each language’s TLS follows the profile: verify identity, verify CA, required and disabled: catches a program that skips the certificate the connection checks")
+    @Test("Each language’s TLS follows the profile: verify identity, verify CA, required and disabled, with PHP’s settings named for its version: catches a program that skips the certificate the connection checks, or one PHP warns about")
     func tlsModes() {
         func tls(_ language: MySQLQueryCode.Language, _ mode: MySQLTLSMode, _ authorities: MySQLCertificateAuthorities = .amazonRDS) -> String {
             code(language, profile: Self.profile(tls: mode, authorities: authorities))
         }
         #expect(tls(.python, .verifyCA).contains("context.check_hostname = False\n") && !tls(.python, .verifyCA).contains("CERT_NONE"))
         #expect(tls(.python, .required).contains("context.verify_mode = ssl.CERT_NONE"))
-        #expect(!tls(.python, .disabled).contains("ssl"))
+        #expect(tls(.python, .disabled).contains("    ssl_disabled=True,\n") && !tls(.python, .disabled).contains("import ssl"))
         #expect(tls(.javascript, .verifyIdentity).contains("ssl: { ca: fs.readFileSync(\"global-bundle.pem\") },"))
         #expect(tls(.javascript, .verifyCA).contains("checkServerIdentity: () => undefined"))
         #expect(tls(.javascript, .required).contains("ssl: { rejectUnauthorized: false },"))
@@ -119,8 +121,18 @@ struct MySQLQueryCodeTests {
         #expect(tls(.java, .required).contains("\"sslMode\", \"REQUIRED\"") && !tls(.java, .required).contains("trustStore("))
         #expect(tls(.csharp, .verifyIdentity).contains("SslMode = MySqlSslMode.VerifyFull,\n    SslCa = \"global-bundle.pem\","))
         #expect(tls(.csharp, .disabled).contains("SslMode = MySqlSslMode.None,"))
-        #expect(tls(.php, .verifyIdentity).contains("PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT => true,"))
-        #expect(tls(.php, .required, .system).contains("PDO::MYSQL_ATTR_SSL_CIPHER => 'DEFAULT',"))
+        // PHP 8.5 deprecates PDO::MYSQL_ATTR_… for Pdo\Mysql::ATTR_…, which earlier versions don’t have: the program asks which.
+        #expect(tls(.php, .verifyIdentity).contains("\n$php85 = PHP_VERSION_ID >= 80500;\n$pdo = new PDO("))
+        #expect(tls(.php, .verifyIdentity).contains("\n    ($php85 ? Pdo\\Mysql::ATTR_SSL_CA : PDO::MYSQL_ATTR_SSL_CA) => 'global-bundle.pem',\n"))
+        #expect(tls(.php, .verifyIdentity).contains("\n    ($php85 ? Pdo\\Mysql::ATTR_SSL_VERIFY_SERVER_CERT : PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT) => true,\n"))
+        #expect(tls(.php, .required, .system).contains("\n    ($php85 ? Pdo\\Mysql::ATTR_SSL_CIPHER : PDO::MYSQL_ATTR_SSL_CIPHER) => 'DEFAULT',\n"))
+        #expect(!tls(.php, .disabled).contains("$php85") && !tls(.php, .disabled).contains("MYSQL_ATTR"))
+        #expect(header(tls(.php, .verifyIdentity, .system)).contains("Name the file of the CA certificates this Mac trusts in the SSL_CA setting."))
+        for mode in [MySQLTLSMode.disabled, .preferred, .required, .verifyCA, .verifyIdentity] {
+            for line in tls(.php, mode).split(separator: "\n") where line.contains("PDO::MYSQL_ATTR_") && !line.hasPrefix("//") {
+                #expect(line.hasPrefix("    ($php85 ? Pdo\\Mysql::ATTR_"), "\(line)")
+            }
+        }
         #expect(header(tls(.php, .verifyCA)).contains("VERIFY_IDENTITY rather than VERIFY_CA"))
         #expect(tls(.ruby, .verifyCA).contains("ssl_mode: :verify_ca,\n  sslca: \"global-bundle.pem\","))
         #expect(tls(.swift, .verifyCA).contains("tls.certificateVerification = .noHostnameVerification"))
@@ -152,8 +164,124 @@ struct MySQLQueryCodeTests {
         elsewhere.aws = nil
         elsewhere.host = "db.cluster-abc.eu-west-2.rds.amazonaws.com"
         #expect(code(.python, profile: elsewhere).contains("region_name=\"eu-west-2\""))
-        // A token needs TLS, and the note says so when the profile turns it off.
-        #expect(header(code(.go, profile: Self.profile(.awsIAM(user: "jane_iam"), tls: .disabled))).contains("only over TLS: turn TLS on"))
+    }
+
+    @Test("An IAM program connects only over TLS, as PuggleDB sends a token: Required, in each library’s own words, in place of Disabled or Preferred, with a note saying so, and the PyMySQL that stops without TLS named; Required and the modes that check the certificate as they are: catches a program that goes on in plain text, or never tries TLS, and sends the token in clear")
+    func iamRequiresTLS() {
+        let required: [MySQLQueryCode.Language: String] = [
+            .python: "context = ssl.create_default_context()\ncontext.check_hostname = False\ncontext.verify_mode = ssl.CERT_NONE\n",
+            .javascript: "    ssl: { rejectUnauthorized: false },\n",
+            .go: "\tsettings.TLSConfig = \"skip-verify\"\n",
+            .java: "        properties.setProperty(\"sslMode\", \"REQUIRED\");\n",
+            .csharp: "    SslMode = MySqlSslMode.Required,\n",
+            .php: "    ($php85 ? Pdo\\Mysql::ATTR_SSL_VERIFY_SERVER_CERT : PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT) => false,\n",
+            .ruby: "  ssl_mode: :required,\n",
+            .swift: "        tls.certificateVerification = .none\n",
+        ]
+        let pyMySQL = "Use PyMySQL 1.2 or later: earlier versions go on without TLS when the server offers none, and would then send the token in clear."
+        for mode in [MySQLTLSMode.disabled, .preferred] {
+            for authorities in [MySQLCertificateAuthorities.amazonRDS, .system] {
+                let profile = Self.profile(.awsIAM(user: "jane_iam"), tls: mode, authorities: authorities)
+                for language in MySQLQueryCode.Language.allCases {
+                    let program = code(language, profile: profile)
+                    #expect(program.contains(required[language] ?? "?"), "\(language), \(mode)")
+                    #expect(header(program).contains("An IAM sign-in token goes in clear, so PuggleDB sends it only over TLS, and this program connects with the "
+                        + "TLS mode Required in place of the connection’s \(mode.displayName)."), "\(language), \(mode)")
+                    #expect(!header(program).contains("no preferred TLS mode") && !program.contains("\"preferred\"") && !program.contains(":preferred"),
+                            "\(language), \(mode)")
+                    #expect(header(program).contains(pyMySQL) == (language == .python), "\(language), \(mode)")
+                }
+            }
+        }
+        // Required and the modes that check the certificate stay as they are, without the note.
+        for mode in [MySQLTLSMode.required, .verifyCA, .verifyIdentity] {
+            let profile = Self.profile(.awsIAM(user: "jane_iam"), tls: mode)
+            for language in MySQLQueryCode.Language.allCases {
+                #expect(!header(code(language, profile: profile)).contains("in place of the connection’s"), "\(language), \(mode)")
+            }
+            #expect(code(.java, profile: profile).contains("        properties.setProperty(\"sslMode\", \"\(mode.sslModeName)\");\n"), "\(mode)")
+            #expect(header(code(.python, profile: profile)).contains(pyMySQL), "\(mode)")
+        }
+        // Other sign-ins keep the connection’s mode.
+        #expect(code(.go, profile: Self.profile(tls: .preferred)).contains("\tsettings.TLSConfig = \"preferred\"\n"))
+        #expect(code(.ruby, profile: Self.profile(.secretsManager(secretID: "prod/shop"), tls: .disabled)).contains("  ssl_mode: :disabled,\n"))
+        #expect(!header(code(.csharp, profile: Self.profile(tls: .disabled))).contains("only over TLS"))
+    }
+
+    @Test("IAM programs say how each library sends the token in clear, never that the server asks for it only over TLS, which neither MySQL nor AWS promises (MySQL checks an account’s REQUIRE SSL after the sign-in’s exchange): catches a note that makes TLS sound optional")
+    func iamClearTextNotes() {
+        let iam = Self.profile(.awsIAM(user: "jane_iam"))
+        for language in MySQLQueryCode.Language.allCases {
+            let program = code(language, profile: iam)
+            #expect(!program.contains("asks for only over TLS") && !program.contains("which it does only over TLS"), "\(language)")
+        }
+        #expect(header(code(.python, profile: iam)).contains("PyMySQL sends the token in clear (mysql_clear_password) whenever the server asks for it, with or without TLS."))
+        #expect(code(.javascript, profile: iam).contains("    // The token goes in clear (mysql_clear_password) whenever the server asks for it, so ssl below requires TLS.\n"
+            + "    authPlugins: {"))
+        #expect(code(.go, profile: iam).contains("\t// The token goes in clear (mysql_clear_password) whenever the server asks for it, so TLSConfig below requires TLS.\n"
+            + "\tsettings.AllowCleartextPasswords = true\n"))
+        #expect(header(code(.java, profile: iam)).contains("Connector/J sends the token in clear (mysql_clear_password) when the server asks for it, and only over TLS."))
+        #expect(header(code(.csharp, profile: iam)).contains("MySqlConnector sends the token in clear (mysql_clear_password) when the server asks for it, and only over TLS or to "
+            + "this machine."))
+        #expect(header(code(.php, profile: iam)).contains("mysqlnd sends the token in clear (mysql_clear_password) whenever the server asks for it, with or without TLS, so "
+            + "this program requires TLS."))
+        #expect(code(.ruby, profile: iam).contains("  # The token goes in clear (mysql_clear_password) whenever the server asks for it, so ssl_mode below requires TLS.\n"
+            + "  enable_cleartext_plugin: true,\n"))
+    }
+
+    @Test("Python’s TLS that checks no certificate (Required, and Preferred, which leaves TLS to PyMySQL) loads no CA file, whichever CAs the profile names, and one that checks it loads the CAs’ file: catches a program stopped by a global-bundle.pem that nothing said to fetch")
+    func pythonUncheckedTLSLoadsNoCAFile() {
+        let custom = MySQLCertificateAuthorities.custom(CACertificate(fileName: "company-ca.pem", pem: "-----BEGIN CERTIFICATE-----"))
+        for mode in [MySQLTLSMode.required, .preferred] {
+            for authorities in [MySQLCertificateAuthorities.amazonRDS, custom, .system] {
+                let program = code(.python, profile: Self.profile(tls: mode, authorities: authorities))
+                let context = "\ncontext = ssl.create_default_context()\ncontext.check_hostname = False\ncontext.verify_mode = ssl.CERT_NONE\n"
+                #expect(program.contains(context) == (mode == .required), "\(mode), \(authorities)")
+                #expect(!program.contains("cafile") && !program.contains("global-bundle.pem") && !program.contains("company-ca.pem"), "\(mode), \(authorities)")
+            }
+        }
+        #expect(code(.python, profile: Self.profile(tls: .verifyCA)).contains("\ncontext = ssl.create_default_context(cafile=\"global-bundle.pem\")\n"))
+        #expect(code(.python, profile: Self.profile(tls: .verifyIdentity, authorities: custom)).contains("ssl.create_default_context(cafile=\"company-ca.pem\")\n"))
+    }
+
+    @Test("PHP’s TLS that checks no certificate (Required, Preferred) names no CA file, whichever CAs the profile names, and turns TLS on with the cipher list DEFAULT, a TLS setting that names no file, with a comment saying so; one that checks it names the CAs’ file: catches a program naming a global-bundle.pem it never reads, or one left with no TLS setting, which connects in plain text")
+    func phpUncheckedTLSNamesNoCAFile() {
+        let custom = MySQLCertificateAuthorities.custom(CACertificate(fileName: "company-ca.pem", pem: "-----BEGIN CERTIFICATE-----"))
+        let settings = "\n    // Any TLS setting turns TLS on; this one asks for OpenSSL’s default cipher list.\n"
+            + "    ($php85 ? Pdo\\Mysql::ATTR_SSL_CIPHER : PDO::MYSQL_ATTR_SSL_CIPHER) => 'DEFAULT',\n"
+            + "    ($php85 ? Pdo\\Mysql::ATTR_SSL_VERIFY_SERVER_CERT : PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT) => false,\n"
+        for mode in [MySQLTLSMode.required, .preferred] {
+            for authorities in [MySQLCertificateAuthorities.amazonRDS, custom, .system] {
+                let program = code(.php, profile: Self.profile(tls: mode, authorities: authorities))
+                #expect(program.contains(settings), "\(mode), \(authorities)")
+                #expect(!program.contains("SSL_CA") && !program.contains("global-bundle.pem") && !program.contains("company-ca.pem"), "\(mode), \(authorities)")
+            }
+        }
+        // An IAM program for a Disabled connection uses Required the same way.
+        let iam = code(.php, profile: Self.profile(.awsIAM(user: "jane_iam"), tls: .disabled))
+        #expect(iam.contains(settings) && !iam.contains("global-bundle.pem"))
+        let checked = code(.php, profile: Self.profile(tls: .verifyCA, authorities: custom))
+        #expect(checked.contains("ATTR_SSL_CA) => 'company-ca.pem',\n") && !checked.contains("SSL_CIPHER"))
+    }
+
+    @Test("Python’s TLS follows the connection’s mode as PyMySQL 1.2 and later read it: Disabled turns off the TLS they try by default, Preferred keeps that default, and Required and the modes that check the certificate pass an SSL context, with which 1.2 requires TLS; a note names the version each needs: catches a Disabled program on TLS, or a Preferred one that refuses a server without TLS")
+    func pythonTLSFollowsTheConnection() {
+        let disabled = code(.python, profile: Self.profile(tls: .disabled))
+        #expect(disabled.contains("    database=\"shop\",\n    ssl_disabled=True,\n    charset=\"utf8mb4\",\n"))
+        #expect(!disabled.contains("import ssl") && !disabled.contains("ssl=context") && header(disabled).isEmpty)
+        let preferred = code(.python, profile: Self.profile(tls: .preferred))
+        #expect(preferred.contains("    database=\"shop\",\n    charset=\"utf8mb4\",\n"))
+        #expect(!preferred.contains("import ssl") && !preferred.contains("ssl_disabled") && !preferred.contains("ssl=context"))
+        #expect(header(preferred) == "PyMySQL 1.2 and later try TLS first without checking the certificate, as Preferred does; earlier versions connect without TLS.")
+        for mode in [MySQLTLSMode.required, .verifyCA, .verifyIdentity] {
+            let program = code(.python, profile: Self.profile(tls: mode, authorities: .system))
+            #expect(program.contains("\nimport ssl\n") && program.contains("    ssl=context,\n") && !program.contains("ssl_disabled"), "\(mode)")
+            #expect(header(program) == "Use PyMySQL 1.2 or later: earlier versions go on without TLS when the server offers none.", "\(mode)")
+        }
+        // A Secrets Manager sign-in the same way; an IAM program names the version with its token.
+        #expect(code(.python, profile: Self.profile(.secretsManager(secretID: "prod/shop"), tls: .disabled)).contains("    ssl_disabled=True,\n"))
+        let iam = header(code(.python, profile: Self.profile(.awsIAM(user: "jane_iam"), tls: .required)))
+        #expect(iam.contains("and would then send the token in clear.") && !iam.contains("offers none. "))
     }
 
     @Test("A Secrets Manager sign-in reads the secret with each language’s AWS library and signs in with its user name and password: catches a secret’s password written into the code")
@@ -175,19 +303,61 @@ struct MySQLQueryCodeTests {
         #expect(code(.swift, profile: secret).contains("GetSecretValueInput(secretId: \"\(arn)\")"))
     }
 
-    @Test("A statement without rows prints how many it changed, the session’s settings run after connecting, and the console’s database wins: catches a write read as rows")
+    @Test("A program signs in as PuggleDB does: a secret’s ARN names its region, a region is written as its code, an IAM token’s host is in lower case, and the host, user and secret are trimmed: catches a program that fails where PuggleDB signs in")
+    func awsAsPuggleDBDoes() {
+        let arn = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:rds!cluster-abc"
+        var secret = Self.profile(.secretsManager(secretID: arn))
+        secret.aws = MySQLAWSSettings(region: " US-East-1 ")
+        #expect(code(.python, profile: secret).contains("secrets = boto3.client(\"secretsmanager\", region_name=\"eu-west-2\")"))
+        #expect(code(.javascript, profile: secret).contains("new SecretsManagerClient({ region: \"eu-west-2\" })"))
+        #expect(code(.go, profile: secret).contains("config.LoadDefaultConfig(ctx, config.WithRegion(\"eu-west-2\"))"))
+        #expect(code(.java, profile: secret).contains("SecretsManagerClient.builder().region(Region.of(\"eu-west-2\"))"))
+        #expect(code(.csharp, profile: secret).contains("new AmazonSecretsManagerClient(RegionEndpoint.GetBySystemName(\"eu-west-2\"))"))
+        #expect(code(.php, profile: secret).contains("new SecretsManagerClient(['region' => 'eu-west-2', 'version' => 'latest'])"))
+        #expect(code(.ruby, profile: secret).contains("Aws::SecretsManager::Client.new(region: \"eu-west-2\")"))
+        #expect(code(.swift, profile: secret).contains("SecretsManagerClient(region: \"eu-west-2\")"))
+        // A secret named without an ARN is read in the connection’s region, written as its code.
+        var named = Self.profile(.secretsManager(secretID: "prod/shop"))
+        named.aws = MySQLAWSSettings(region: " US-East-1 ")
+        #expect(code(.go, profile: named).contains("config.WithRegion(\"us-east-1\")"))
+        // AWS signs a token for the endpoint’s name in lower case.
+        var iam = Self.profile(.awsIAM(user: "jane_iam"))
+        iam.host = "PuggleDB-Test.Cluster-C0FFEE123ABC.us-east-1.rds.amazonaws.com"
+        iam.aws = MySQLAWSSettings(region: "US-EAST-1")
+        let lower = iam.host.lowercased()
+        #expect(code(.python, profile: iam).contains("HOST = \"\(lower)\"") && code(.python, profile: iam).contains("region_name=\"us-east-1\""))
+        #expect(code(.go, profile: iam).contains("auth.BuildAuthToken(ctx, \"\(lower):3306\", \"us-east-1\", \"jane_iam\", awsConfig.Credentials)"))
+        #expect(code(.csharp, profile: iam).contains("GenerateAuthToken(RegionEndpoint.GetBySystemName(\"us-east-1\"), \"\(lower)\", 3306, \"jane_iam\")"))
+        #expect(code(.php, profile: iam).contains("$generator->createToken('\(lower):3306', 'us-east-1', 'jane_iam')"))
+        // Other sign-ins keep the host as written.
+        var password = Self.profile()
+        password.host = "DB.Example.com"
+        #expect(code(.go, profile: password).contains("settings.Addr = \"DB.Example.com:3306\""))
+        // The host, user and secret lose the white space around them, and an IPv6 address its brackets, as PuggleDB
+        // connects with them.
+        var spaced = Self.profile(.secretsManager(secretID: " \(arn)\n"))
+        spaced.host = " [::1] "
+        #expect(code(.go, profile: spaced).contains("settings.Addr = \"[::1]:3306\""))
+        #expect(code(.go, profile: spaced).contains("SecretId: aws.String(\"\(arn)\")"))
+        #expect(code(.go, profile: spaced).contains("config.WithRegion(\"eu-west-2\")"))
+        #expect(code(.go, profile: Self.profile(.awsIAM(user: " jane_iam "))).contains(", \"jane_iam\", awsConfig.Credentials)"))
+        #expect(code(.go, profile: Self.profile(.password(user: " admin "))).contains("settings.User = \"admin\""))
+    }
+
+    @Test("A statement without rows prints how many it changed, the session’s settings run after connecting (lined up in Go as gofmt does), and the console’s database wins: catches a write read as rows")
     func writesAndSettings() {
         var profile = Self.profile()
         profile.sqlMode = "STRICT_TRANS_TABLES"
         profile.sessionTimeZone = "+02:00"
         let update = "UPDATE orders SET total = 0 WHERE id = ?"
         #expect(code(.go, sql: update, values: [nil], profile: profile).contains("result, err := db.Exec(query, nil)"))
-        #expect(code(.go, sql: update, values: [nil], profile: profile).contains("\"time_zone\": \"'+02:00'\",\n\t\t\"sql_mode\": \"'STRICT_TRANS_TABLES'\","))
+        // Lined up the way gofmt lines up a map literal’s values.
+        #expect(code(.go, sql: update, values: [nil], profile: profile).contains("\"time_zone\": \"'+02:00'\",\n\t\t\"sql_mode\":  \"'STRICT_TRANS_TABLES'\","))
         #expect(code(.swift, sql: update, values: [nil], profile: profile).contains("onMetadata: { metadata in"))
         #expect(code(.swift, sql: update, values: [nil], profile: profile).contains("[.null]"))
         #expect(code(.java, sql: update, values: [nil], profile: profile).contains("statement.setNull(1, Types.VARCHAR);"))
         #expect(code(.java, profile: profile).contains("\"sessionVariables\", \"time_zone='+02:00',sql_mode='STRICT_TRANS_TABLES'\""))
-        #expect(code(.php, profile: profile).contains("PDO::MYSQL_ATTR_INIT_COMMAND => 'SET SESSION time_zone = \\'+02:00\\', sql_mode = \\'STRICT_TRANS_TABLES\\''"))
+        #expect(code(.php, profile: profile).contains("    ($php85 ? Pdo\\Mysql::ATTR_INIT_COMMAND : PDO::MYSQL_ATTR_INIT_COMMAND) => 'SET SESSION time_zone = \\'+02:00\\', sql_mode = \\'STRICT_TRANS_TABLES\\'',"))
         #expect(code(.csharp, profile: profile).contains("new MySqlCommand(\"SET SESSION time_zone = '+02:00', sql_mode = 'STRICT_TRANS_TABLES'\", connection)"))
         #expect(code(.ruby, profile: profile).contains("init_command: \"SET SESSION time_zone = '+02:00', sql_mode = 'STRICT_TRANS_TABLES'\""))
         #expect(code(.python, profile: profile, database: "archive").contains("database=\"archive\""))
@@ -209,7 +379,7 @@ struct MySQLQueryCodeTests {
         profile.initStatements = "SET @x = 1"
         let comment = header(code(.ruby, profile: profile))
         #expect(comment.contains("SSH tunnel") && comment.contains("client certificate") && comment.contains("init statements"))
-        #expect(header(code(.python, profile: Self.profile(tls: .preferred))).contains("PyMySQL has no preferred TLS mode"))
+        #expect(header(code(.python, profile: Self.profile(tls: .preferred))).contains("PyMySQL 1.2 and later try TLS first"))
     }
 
     @Test("Strings are literals each language reads back exactly: quotes, backslashes, line breaks and invisible characters: catches a statement that ends early or runs something else")

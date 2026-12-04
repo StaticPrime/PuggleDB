@@ -59,6 +59,37 @@ enum SQLServerScriptText {
         text.map { literal($0) } ?? "NULL"
     }
 
+    /// Whether `literal` splits the text: it has a backslash right before a line break.
+    static func splits(_ text: String) -> Bool {
+        var previous: Unicode.Scalar?
+        for scalar in text.unicodeScalars {
+            if previous == "\\", scalar == "\n" || scalar == "\r" { return true }
+            previous = scalar
+        }
+        return false
+    }
+
+    /// Why text can’t go where T-SQL takes only quoted text, not even a variable (a module’s EXECUTE AS, a FileTable’s
+    /// directory), as a sentence naming it `subject` and what the place takes; nil when `literal` writes it as one
+    /// literal.
+    static func quotedOnlyProblem(_ text: String, _ subject: String, takes what: String) -> String? {
+        splits(text) ? TSQLText.lineEndProblem(subject, takes: what) : nil
+    }
+
+    /// Variables for text a script puts where T-SQL takes no expression, which a split literal is (a procedure’s
+    /// argument, DBCC’s): `TSQLVariables` writing the script’s own literals, skipping the names in `avoiding`.
+    static func variables(after count: Int = 0, avoiding names: [String] = []) -> TSQLVariables {
+        TSQLVariables(after: count, avoiding: names, literal: { literal($0) }, needsVariable: { splits($0) })
+    }
+
+    /// A batch of its own that puts text where T-SQL takes no expression: `write` gets the script’s variables, and
+    /// the ones it uses are declared before what it writes.
+    static func declaring(_ write: (inout TSQLVariables) -> String) -> String {
+        var variables = variables()
+        let statement = write(&variables)
+        return variables.statement(statement)
+    }
+
     /// A plain `'…'` literal for text the server reads as an option rather than a value (a mask function, an
     /// algorithm’s name), quotes doubled.
     static func plainLiteral(_ text: String) -> String {

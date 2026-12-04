@@ -194,9 +194,10 @@ final class RelationalWorkspaceModel {
         return tab
     }
 
-    /// The tab on a connection showing `identity`, without selecting it.
+    /// The tab on a connection showing `identity`, without selecting it. Identities are compared scalar by scalar, as
+    /// names are: two tables whose names differ only in how an accent is written have a tab each.
     func tab(_ identity: String, in connection: RelationalOpenConnection) -> RelationalTab? {
-        tabs.first { $0.connection === connection && $0.identity == identity }
+        tabs.first { $0.connection === connection && $0.identity.map { ScalarName.same($0, identity) } == true }
     }
 
     /// The tab whose model this is.
@@ -216,9 +217,10 @@ final class RelationalWorkspaceModel {
 
     // MARK: Switching databases
 
-    /// Moves a tab to another database (the console header's database menu): one that can't switch stays as it is.
+    /// Moves a tab to another database (the console header's database menu): one that can't switch stays as it is. The
+    /// names are compared scalar by scalar: MySQL keeps `é` and `e` with U+0301 as two databases.
     func switchDatabase(of tab: RelationalTab, to database: String) {
-        guard let model = tab.model as? any RelationalDatabaseTabModel, model.switchesDatabases, model.database != database else { return }
+        guard let model = tab.model as? any RelationalDatabaseTabModel, model.switchesDatabases, !ScalarName.same(model.database, database) else { return }
         model.switchDatabase(to: database)
     }
 

@@ -98,6 +98,7 @@ extension SelfTest {
                   && MySQLDatabasePrivilegesModel.like("pug_" + mark, pattern: "pug\\_" + mark) && !MySQLDatabasePrivilegesModel.like("pug\u{E9}", pattern: "pug_"))
         await checkMySQLServerAdminTools(app: app, controller: controller)
         await checkMySQLAccountsOffline(app: app, controller: controller)
+        await checkMySQLChangesAndLists(app: app, controller: controller)
     }
 
     /// The MySQL self-test's checks (`-DBSelfTestMySQL YES`), against a real server, on the window's connected

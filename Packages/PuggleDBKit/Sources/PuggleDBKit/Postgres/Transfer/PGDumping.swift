@@ -139,8 +139,8 @@ struct PGDumpRunner {
                 try script.statement("CREATE SEQUENCE " + sequence.qualifiedName + Self.sequenceOptions(sequence, withType: true) + ";")
                 if let comment = sequence.comment { try script.statement("COMMENT ON SEQUENCE " + sequence.qualifiedName + " IS " + PGValues.literal(comment) + ";") }
             }
-            let deferredDefaults = Set(plan.deferred.compactMap { item -> String? in
-                if case .defaultValue(let table, let column, _) = item { return table.qualifiedName + "." + column }
+            let deferredDefaults = Set(plan.deferred.compactMap { item -> ScalarName? in
+                if case .defaultValue(let table, let column, _) = item { return ScalarName(table.qualifiedName + "." + column) }
                 return nil
             })
             for table in plan.tables {
@@ -178,19 +178,19 @@ struct PGDumpRunner {
         }
 
         guard job.includesDefinitions else { return true }
-        let deferredConstraints = Set(plan.deferred.compactMap { item -> String? in
-            if case .constraint(let table, let constraint) = item { return table.name + "/" + constraint.name }
+        let deferredConstraints = Set(plan.deferred.compactMap { item -> ScalarName? in
+            if case .constraint(let table, let constraint) = item { return ScalarName(table.name + "/" + constraint.name) }
             return nil
         })
-        let deferredIndexes = Set(plan.deferred.compactMap { item -> String? in
-            if case .index(let table, let index) = item { return table.name + "/" + index.name }
+        let deferredIndexes = Set(plan.deferred.compactMap { item -> ScalarName? in
+            if case .index(let table, let index) = item { return ScalarName(table.name + "/" + index.name) }
             return nil
         })
         var wroteSection = false
         for table in plan.tables {
             let inherited = plan.inherited[table.ref] ?? []
             for constraint in PGTableDefinition.keyAndCheckConstraints(table.details)
-            where !inherited.contains(constraint.name) && !deferredConstraints.contains(table.name + "/" + constraint.name) {
+            where !inherited.contains(ScalarName(constraint.name)) && !deferredConstraints.contains(ScalarName(table.name + "/" + constraint.name)) {
                 if !wroteSection {
                     try script.section("Keys and checks")
                     wroteSection = true
@@ -202,7 +202,7 @@ struct PGDumpRunner {
         wroteSection = false
         for table in plan.tables {
             let inherited = plan.inherited[table.ref] ?? []
-            for constraint in table.details.constraints where constraint.kind == .foreignKey && !inherited.contains(constraint.name) {
+            for constraint in table.details.constraints where constraint.kind == .foreignKey && !inherited.contains(ScalarName(constraint.name)) {
                 guard let target = constraint.foreignKey?.table,
                       dumpedTables.contains(PGRelationRef(database: plan.database, schema: target.schema, name: target.name)) else {
                     report.record(TransferIssue(
@@ -222,7 +222,8 @@ struct PGDumpRunner {
         wroteSection = false
         for table in plan.tables {
             let inherited = plan.inherited[table.ref] ?? []
-            for index in PGTableDefinition.standaloneIndexes(table.details) where !inherited.contains(index.name) && !deferredIndexes.contains(table.name + "/" + index.name) {
+            for index in PGTableDefinition.standaloneIndexes(table.details)
+            where !inherited.contains(ScalarName(index.name)) && !deferredIndexes.contains(ScalarName(table.name + "/" + index.name)) {
                 if !wroteSection {
                     try script.section("Indexes")
                     wroteSection = true
@@ -253,12 +254,12 @@ struct PGDumpRunner {
             }
         }
         wroteSection = false
-        var triggerSources: [(PGRelationRef, [PGTrigger], Set<String>)] = plan.tables.map { ($0.ref, $0.details.triggers, plan.inherited[$0.ref] ?? []) }
+        var triggerSources: [(PGRelationRef, [PGTrigger], Set<ScalarName>)] = plan.tables.map { ($0.ref, $0.details.triggers, plan.inherited[$0.ref] ?? []) }
         for item in plan.late {
             if case .view(let details) = item { triggerSources.append((details.relation.ref, details.triggers, [])) }
         }
         for (ref, triggers, inherited) in triggerSources {
-            for trigger in triggers where !inherited.contains(trigger.name) {
+            for trigger in triggers where !inherited.contains(ScalarName(trigger.name)) {
                 if !wroteSection {
                     try script.section("Triggers")
                     wroteSection = true
@@ -285,17 +286,18 @@ struct PGDumpRunner {
     /// CREATE TABLE with the table's columns, or for a partition, `PARTITION OF` its parent; a partitioned table's key
     /// after its columns. Identity columns keep their sequences' settings; defaults that call the dump's functions come
     /// later.
-    static func createTable(_ table: PGDumpPlan.Table, plan: PGDumpPlan, deferredDefaults: Set<String>) -> String {
+    static func createTable(_ table: PGDumpPlan.Table, plan: PGDumpPlan, deferredDefaults: Set<ScalarName>) -> String {
         let suffix = table.partitionKey.map { " PARTITION BY " + $0 } ?? ""
         if let partition = table.partitionOf {
             return "CREATE TABLE " + table.name + " PARTITION OF " + partition.parent + " " + partition.bound + suffix + ";"
         }
         let columns = table.details.columns.map { column -> String in
-            var text = PGTableDefinition.column(column, defaultExpression: deferredDefaults.contains(table.name + "." + column.name) ? "" : nil)
+            var text = PGTableDefinition.column(column, defaultExpression: deferredDefaults.contains(ScalarName(table.name + "." + column.name)) ? "" : nil)
             if column.identity != .none,
-               let sequence = plan.sequences.first(where: { $0.isIdentity && $0.ownedBy?.table == table.ref && $0.ownedBy?.column == column.name }) {
+               let sequence = plan.sequences.first(where: { $0.isIdentity && $0.ownedBy?.table == table.ref && ScalarName.same($0.ownedBy?.column ?? "", column.name) }) {
                 let marker = " AS IDENTITY"
-                if let range = text.range(of: marker) {
+                // The clause is the last but NOT NULL: the column's quoted name may hold the words too.
+                if let range = text.range(of: marker, options: .backwards) {
                     text.replaceSubrange(range, with: marker + " (" + sequenceOptions(sequence, withType: false).trimmingCharacters(in: .whitespaces) + ")")
                 }
             }
@@ -312,7 +314,7 @@ struct PGDumpRunner {
     private func writeIndex(_ index: PGIndex, schema: String, isPartitioned: Bool, to script: inout PGDumpScript) throws {
         var definition = index.definition
         // A partitioned table's index without ONLY is made on its partitions too.
-        if isPartitioned, let range = definition.range(of: " ON ONLY ") { definition.replaceSubrange(range, with: " ON ") }
+        if isPartitioned { definition = PGDDLWriter.withoutOnly(definition) }
         try script.statement(definition.hasSuffix(";") ? definition : definition + ";")
         if let comment = index.comment {
             try script.statement("COMMENT ON INDEX " + PGTransferNames.qualified(schema, index.name) + " IS " + PGValues.literal(comment) + ";")
@@ -456,9 +458,9 @@ struct PGDumpRunner {
         for schema in plan.schemas where schema.name != "public" {
             let name = PostgresSQL.quoteIdentifier(schema.name)
             if !schema.owner.isEmpty { try script.statement("ALTER SCHEMA " + name + " OWNER TO " + PostgresSQL.quoteIdentifier(schema.owner) + ";") }
-            if plan.schemaACL.contains(schema.name) {
+            if plan.schemaACL.contains(ScalarName(schema.name)) {
                 try script.statement("REVOKE ALL ON SCHEMA " + name + " FROM PUBLIC;")
-                for grant in plan.schemaGrants[schema.name] ?? [] { try script.statement(Self.grantStatement(grant, on: "SCHEMA " + name)) }
+                for grant in plan.schemaGrants[ScalarName(schema.name)] ?? [] { try script.statement(Self.grantStatement(grant, on: "SCHEMA " + name)) }
             }
         }
         for (type, _) in plan.types {

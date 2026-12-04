@@ -86,8 +86,7 @@ private struct RelationalTableHeader: View {
                 .textSelection(.enabled)
                 .help(model.details?.object.comment ?? model.object.displayName)
             if model.connection.isProduction {
-                RelationalBadge(text: "Production", color: Theme.danger, symbol: "exclamationmark.shield.fill")
-                    .help("A production server: changes are confirmed before they’re sent")
+                ProductionCapsule(help: "A production server: changes are confirmed before they’re sent")
             }
         }
     }

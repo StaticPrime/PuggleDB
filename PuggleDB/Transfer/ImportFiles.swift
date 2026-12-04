@@ -152,12 +152,18 @@ nonisolated enum ImportFollowerMapping {
     /// The file's columns (by position) to the new table's: by name, to the column the first file's column of that
     /// name became (nil when it was left out); by position when no name matches at all, as for a file without a
     /// header. `first` is the first file's columns: each one's name in its file, and its name in the table (nil when
-    /// left out).
+    /// left out). Names match scalar by scalar, so two whose names differ only in how an accent is written stay two; a
+    /// name written the other way finds a column only when one alone matches.
     static func mapping(_ columns: [String], first: [(name: String, newName: String?)]) -> [String?] {
-        var byName: [String: String?] = [:]
-        for column in first where byName[column.name] == nil { byName[column.name] = column.newName }
-        if columns.contains(where: { byName[$0] != nil }) {
-            return columns.map { byName[$0] ?? nil }
+        var byName: [ScalarName: String?] = [:]
+        for column in first where byName[ScalarName(column.name)] == nil { byName[ScalarName(column.name)] = column.newName }
+        func found(_ name: String) -> String?? {
+            if let exact = byName[ScalarName(name)] { return exact }
+            let loose = first.filter { $0.name == name }
+            return loose.count == 1 ? loose[0].newName : nil
+        }
+        if columns.contains(where: { found($0) != nil }) {
+            return columns.map { found($0) ?? nil }
         }
         return columns.indices.map { first.indices.contains($0) ? first[$0].newName : nil }
     }

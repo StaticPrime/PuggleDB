@@ -28,10 +28,22 @@ final class MySQLProcessesModel: MySQLServerTool {
     var showsSleeping = true
     var showsSystem = false
     var search = ""
+    /// The columns the list is sorted by, from clicks on their headers; empty for the server's order.
+    var sortOrder: [KeyPathComparator<MySQLProcess>] = []
     var selection: Set<UInt64> = [] { didSet { if selection != oldValue { selectionChanged() } } }
     private(set) var details: MySQLProcessDetails?
     private(set) var detailsProblem: String?
     @ObservationIgnored private var detailsTask: Task<Void, Never>?
+    /// A connection another tab asked to show (`show(_:listedBy:)`) and the server that listed it, until the list is read
+    /// again.
+    private(set) var pendingShow: (id: UInt64, server: String?)?
+    /// The sentence `show` last put in the notice bar, taken away once a connection is shown.
+    @ObservationIgnored private var showNotice: String?
+    /// The server the list shown came from, as last known (`listingServer`): the selection is of a connection there.
+    @ObservationIgnored private var selectionServer: String?
+    /// The selected connections as they were last listed, by number: a number names the same connection only while its
+    /// server runs, and for the same user and host (`MySQLServerActivity.otherConnection`).
+    @ObservationIgnored private var selectedAsListed: [UInt64: MySQLProcess] = [:]
 
     init(connection: RelationalOpenConnection) {
         self.connection = connection
@@ -61,13 +73,14 @@ final class MySQLProcessesModel: MySQLServerTool {
         Task { await tick() }
     }
 
-    /// The connections the filters and the search let through.
+    /// The connections the filters and the search let through, sorted as the headers say.
     var shown: [MySQLProcess] {
-        processes.filter { process in
+        let shown = processes.filter { process in
             (showsSleeping || !process.isSleeping) && (showsSystem || !process.isSystem)
                 && MySQLServerText.matches(search, String(process.id), process.user, process.host, process.database, process.command, process.state,
                                            process.statement, process.program)
         }
+        return sortOrder.isEmpty ? shown : shown.sorted(using: sortOrder)
     }
 
     /// The selected connection, while it's still listed.
@@ -80,7 +93,8 @@ final class MySQLProcessesModel: MySQLServerTool {
     var waitingCount: Int { processes.filter(\.isWaitingForLock).count }
 
     /// Why the selected connection can't be stopped from here (none selected, PuggleDB's own, one of the server's
-    /// threads, a list from before a reconnect, or a read-only connection); nil when it can.
+    /// threads, one Amazon RDS for MySQL can't stop, a list from before a reconnect, or a read-only connection); nil when
+    /// it can.
     var killRefusal: String? {
         guard let process = selected else { return "Select a connection to stop." }
         return killRefusal(for: process)
@@ -95,48 +109,129 @@ final class MySQLProcessesModel: MySQLServerTool {
 
     /// Why a listed connection's statement can't be stopped from here; nil when it can.
     func killQueryRefusal(for process: MySQLProcess) -> String? {
-        killRefusal(for: process) ?? MySQLServerActivity.killQueryRefusal(for: process)
+        listRefusal ?? MySQLServerActivity.killQueryRefusal(for: process, server: server)
     }
 
     /// Why a connection listed can't be stopped from here; nil when it can.
     func killRefusal(for process: MySQLProcess) -> String? {
+        listRefusal ?? MySQLServerActivity.killRefusal(for: process, server: server)
+    }
+
+    /// Why nothing listed can be stopped from here: the connection is read-only, or the list is from before a reconnect.
+    private var listRefusal: String? {
         if isReadOnly { return "The connection is read-only: PuggleDB changes nothing on it." }
-        if reading.isFromBefore(connection) { return MySQLProcessKill.listFromBefore }
-        return MySQLServerActivity.killRefusal(for: process)
+        return reading.isFromBefore(connection) ? MySQLProcessKill.listFromBefore : nil
     }
 
     var hasLoaded: Bool { reading.hasFinished }
     var problem: String? { reading.problem }
     var isRefreshing: Bool { reading.isReading }
 
-    /// One refresh: the list, then the selected connection's details.
+    /// One refresh: the list, a connection another tab asked to show, then the selected connection's details.
     func tick() async {
         guard let list = await reading.read(on: connection, { try await MySQLServerActivity.processList(session: $0) }) else { return }
         polling.noteRefreshed()
         processes = list.processes
         limitation = list.limitation
-        if let process = selected, let session { await loadDetails(of: process.id, session: session) }
+        let selectionBefore = selection
+        if pendingShow != nil { showPending() } else { followSelection() }
+        selectionServer = listingServer ?? selectionServer
+        // A selection that changed loads its details itself.
+        if selection == selectionBefore, let process = selected, let session { await loadDetails(of: process, session: session) }
+    }
+
+    /// Keeps the selection on the connections it names, as the list just read has them. A name may lead to several
+    /// servers, each numbering its connections its own way, and each refresh reads the list on whichever the connection
+    /// reached; a restarted server keeps its UUID but numbers its connections from the start again. So the selection is
+    /// cleared rather than moved to another connection with the same number, and the notice bar says why, when the list
+    /// comes from another server than the one before, or a selected number now names another connection
+    /// (`MySQLServerActivity.otherConnection`: the server started again, or another user or host has it). A reconnect to
+    /// the same running server keeps it.
+    private func followSelection() {
+        if let before = selectionServer, let now = listingServer, now != before {
+            let text = selection.isEmpty
+                ? "The list now comes from another of the servers the address leads to, which numbers its connections its own way."
+                : "The list now comes from another of the servers the address leads to, so the selection was cleared: each server numbers its connections its own way."
+            selection = []
+            notice = (text, false)
+            return
+        }
+        for id in selection.sorted() {
+            guard let was = selectedAsListed[id], let now = processes.first(where: { $0.id == id }) else { continue }
+            if let reason = MySQLServerActivity.otherConnection(now, than: was) {
+                selection = []
+                notice = (reason + " The selection was cleared.", false)
+                return
+            }
+            selectedAsListed[id] = now
+        }
+    }
+
+    /// Notes the selected connections as the list now has them, keeping the last known row of one it doesn't list.
+    private func noteSelectedAsListed() {
+        selectedAsListed = selectedAsListed.filter { selection.contains($0.key) }
+        for process in processes where selection.contains(process.id) { selectedAsListed[process.id] = process }
+    }
+
+    /// The server the list was read from, as its rows say (`MySQLProcess.server`); nil when not known.
+    var listingServer: String? { processes.lazy.compactMap(\.server).first }
+
+    /// Selects a connection another tab listed (Locks' Show in Processes) once the list is read again, which it is at once.
+    /// A name may lead to several servers, each numbering its connections its own way: when the list comes from another
+    /// server than `server`, the one that listed it, the row by that number is another connection, so none is selected and
+    /// the notice bar says why.
+    func show(_ id: UInt64, listedBy server: String?) {
+        pendingShow = (id, server)
+        refresh()
+    }
+
+    /// Settles `pendingShow` against the list just read.
+    private func showPending() {
+        guard let request = pendingShow else { return }
+        pendingShow = nil
+        if let server = request.server, let listing = listingServer, listing != server {
+            selection = []
+            let text = "Locks listed connection \(request.id) on another of the servers the address leads to than the one this list comes from, so it isn’t "
+                + "selected: each server numbers its connections its own way, and connection \(request.id) here is another one."
+            notice = (text, false)
+            showNotice = text
+            return
+        }
+        selection = [request.id]
+        // The connection asked for, as this list has it, even when it was selected already.
+        noteSelectedAsListed()
+        if let showNotice, notice?.text == showNotice { notice = nil }
+        showNotice = nil
     }
 
     private func selectionChanged() {
         details = nil
         detailsProblem = nil
         detailsTask?.cancel()
+        noteSelectedAsListed()
         guard let process = selected, let session else { return }
-        detailsTask = Task { await loadDetails(of: process.id, session: session) }
+        detailsTask = Task { await loadDetails(of: process, session: session) }
     }
 
-    private func loadDetails(of id: UInt64, session: any MySQLSession) async {
+    /// Reads a connection's details on the server that listed it (`MySQLServerActivity.details(of:session:)`, given the
+    /// connection as listed), which says so when it doesn't reach that server again.
+    private func loadDetails(of process: MySQLProcess, session: any MySQLSession) async {
         do {
-            let read = try await MySQLServerActivity.details(of: id, session: session)
-            guard selected?.id == id else { return }
+            let read = try await MySQLServerActivity.details(of: process, session: session)
+            guard isSelected(process) else { return }
             details = read
             detailsProblem = nil
         } catch {
             if error is CancellationError { return }
-            guard selected?.id == id else { return }
+            guard isSelected(process) else { return }
             detailsProblem = MySQLServerText.message(error)
         }
+    }
+
+    /// Whether `process` is the selected connection, by its number and the server that listed it.
+    private func isSelected(_ process: MySQLProcess) -> Bool {
+        guard let selected else { return false }
+        return selected.id == process.id && selected.server == process.server
     }
 
     // MARK: Stopping
@@ -187,7 +282,8 @@ enum MySQLProcessKill {
             message: query ? "The statement connection \(process.id)\(who) is running stops, and what it changed is rolled back."
                 : "Connection \(process.id)\(who) closes, and any transaction it has open is rolled back.",
             actionTitle: query ? "Kill Query" : "Kill Connection", isDestructive: true, risk: .delete, connection: connection, area: nil,
-            change: change, problems: [query ? MySQLServerActivity.killQueryRefusal(for: process) : MySQLServerActivity.killRefusal(for: process)].compactMap { $0 })
+            change: change, problems: [query ? MySQLServerActivity.killQueryRefusal(for: process, server: server)
+                                             : MySQLServerActivity.killRefusal(for: process, server: server)].compactMap { $0 })
         review.apply = { [weak listed = session] session in
             guard session === listed else { throw DatabaseError.configuration(message: listFromBefore) }
             if query { try await MySQLServerActivity.stopQuery(process, session: session) } else { try await MySQLServerActivity.stop(process, session: session) }
@@ -264,8 +360,8 @@ struct MySQLProcessesView: View {
     }
 
     private var table: some View {
-        Table(model.shown, selection: $model.selection) {
-            TableColumn("ID") { process in
+        Table(model.shown, selection: $model.selection, sortOrder: $model.sortOrder) {
+            TableColumn("ID", value: \.id) { process in
                 HStack(spacing: 4) {
                     Text(String(process.id)).font(.code(11)).foregroundStyle(Theme.textSecondary)
                     if process.isOwnConnection {
@@ -274,30 +370,30 @@ struct MySQLProcessesView: View {
                     }
                 }
             }
-            .width(min: 45, ideal: 48, max: 70)
-            TableColumn("User") { process in Text(process.user).lineLimit(1) }
-                .width(min: 50, ideal: 54, max: 110)
-            TableColumn("Host") { process in Text(process.host).foregroundStyle(Theme.textSecondary).lineLimit(1) }
-                .width(min: 60, ideal: 70, max: 140)
-            TableColumn("Database") { process in Text(process.database ?? "").lineLimit(1) }
-                .width(min: 50, ideal: 54, max: 110)
-            TableColumn("Command") { process in
+            .width(min: 40, ideal: 46, max: 70)
+            TableColumn("User", value: \.user) { process in Text(process.user).lineLimit(1) }
+                .width(min: 44, ideal: 52, max: 110)
+            TableColumn("Host", value: \.host) { process in Text(process.host).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                .width(min: 46, ideal: 56, max: 140)
+            TableColumn("Database", value: \.databaseText) { process in Text(process.database ?? "").lineLimit(1) }
+                .width(min: 44, ideal: 50, max: 110)
+            TableColumn("Command", value: \.command) { process in
                 Text(process.command).foregroundStyle(process.isSleeping ? Theme.textTertiary : Theme.textPrimary).lineLimit(1)
             }
-            .width(min: 50, ideal: 54, max: 90)
-            TableColumn("Time") { process in
+            .width(min: 44, ideal: 50, max: 90)
+            TableColumn("Time", value: \.seconds) { process in
                 Text(MySQLServerText.wholeSeconds(process.seconds)).monospacedDigit().foregroundStyle(Theme.textSecondary)
             }
-            .width(min: 40, ideal: 44, max: 70)
-            TableColumn("State") { process in
+            .width(min: 38, ideal: 44, max: 70)
+            TableColumn("State", value: \.stateText) { process in
                 Text(process.state ?? "").foregroundStyle(process.isWaitingForLock ? Theme.warning : Theme.textSecondary).lineLimit(1)
             }
-            .width(min: 55, ideal: 62, max: 150)
-            TableColumn("Statement") { process in
+            .width(min: 46, ideal: 54, max: 150)
+            TableColumn("Statement", value: \.statementText) { process in
                 Text(MySQLServerText.oneLine(process.statement)).font(.code(11)).lineLimit(1).truncationMode(.tail)
                     .help(process.statement ?? "")
             }
-            .width(min: 110, ideal: 110)
+            .width(min: 90, ideal: 92)
         }
         .font(.db(12))
         .contextMenu(forSelectionType: UInt64.self) { ids in
@@ -465,4 +561,11 @@ private struct MySQLProcessDetailView: View {
             }
         }
     }
+}
+
+/// What Processes' columns sort by where a connection may have no value.
+extension MySQLProcess {
+    var databaseText: String { database ?? "" }
+    var stateText: String { state ?? "" }
+    var statementText: String { statement ?? "" }
 }

@@ -370,7 +370,7 @@ struct AuroraRoleBadge: View {
     let isWriter: Bool
 
     var body: some View {
-        RelationalBadge(text: isWriter ? "Writer" : "Reader", color: isWriter ? Theme.accent : Theme.textSecondary,
+        RelationalBadge(text: isWriter ? "Writer" : "Reader", color: isWriter ? Theme.accentText : Theme.textSecondary,
                         symbol: isWriter ? "pencil" : "book")
     }
 }

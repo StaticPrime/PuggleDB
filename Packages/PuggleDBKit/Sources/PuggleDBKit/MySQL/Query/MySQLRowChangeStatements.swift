@@ -23,9 +23,10 @@ import Foundation
 /// those out too, the columns left to their defaults, and an AUTO_INCREMENT column without a value, so the server numbers
 /// the row; with nothing left it’s `INSERT INTO … () VALUES ()`. MySQL returns no rows from INSERT or UPDATE, so each is
 /// followed by a SELECT that reads the row back as the server stored it (generated keys, defaults, what triggers and
-/// ON UPDATE columns changed): an inserted row by `LAST_INSERT_ID()` when the server numbered it, else by its key when it
-/// gave every key column; an updated row by its key, with the new values of key columns the edit changed. A table without
-/// a key isn’t read back after an UPDATE (its row can’t be found again for sure).
+/// ON UPDATE columns changed): an inserted row by its key, with `LAST_INSERT_ID()` for an AUTO_INCREMENT column the
+/// server numbered (alone when that column is unique on its own), when it gave every other key column; an updated row by
+/// its key, with the new values of key columns the edit changed. A table without a key isn’t read back after an UPDATE
+/// (its row can’t be found again for sure).
 struct MySQLRowChangeStatements {
     /// What to save.
     let changes: RelationalRowChanges
@@ -35,13 +36,18 @@ struct MySQLRowChangeStatements {
     let literals: Bool
     /// Whether the server has the casts and the collation that compare values exactly (`MySQLDialect.comparesExactly`).
     var comparesExactly = true
+    /// The session’s time zone, its name as the server gives it and the zone, when PuggleDB knows it
+    /// (`MySQLDialect.sessionTimeZone`): a TIMESTAMP key at a time it shows twice can’t find its row.
+    var sessionTimeZone: (name: String, zone: TimeZone)?
 
     /// The collation text is compared in when a table without a key finds a row by its values: exact, code point by code
     /// point, and with no trailing-space padding.
     static let exactCollation = "utf8mb4_0900_bin"
 
-    private var columns: [String: RelationalColumnInfo] {
-        Dictionary(table.columns.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+    /// The table's columns by name, scalar by scalar: of two whose names differ only in how an accent is written (which
+    /// MySQL keeps apart, comparing names code point by code point), each value is written for its own column.
+    private var columns: [ScalarName: RelationalColumnInfo] {
+        Dictionary(table.columns.map { (ScalarName($0.name), $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     private var objectName: String { MySQLQueryText.qualified(table.object.ref) }
@@ -50,7 +56,8 @@ struct MySQLRowChangeStatements {
     /// anything.
     func statements() throws -> [(sql: String, parameters: [RelationalParameter])] {
         let identity = table.rowIdentity
-        let finder = try Finder(identity: identity, columns: columns, table: table, changes: changes)
+        var finder = try Finder(identity: identity, columns: columns, table: table, changes: changes)
+        finder.sessionTimeZone = sessionTimeZone
         var statements: [(sql: String, parameters: [RelationalParameter])] = []
         for key in changes.deletes.sorted(by: finder.keyOrder) {
             var values = Values(literals: literals, comparesExactly: comparesExactly)
@@ -69,12 +76,13 @@ struct MySQLRowChangeStatements {
 
     // MARK: Updates
 
-    private func update(key: RelationalRowChanges.RowKey, edits: [String: String?], finder: Finder) throws -> [(sql: String, parameters: [RelationalParameter])] {
-        let writable = ordered(Array(edits.keys)).filter { name in column(named: name).map(Self.isWritten) ?? true }
+    private func update(key: RelationalRowChanges.RowKey, edits: [ScalarName: String?], finder: Finder) throws
+        -> [(sql: String, parameters: [RelationalParameter])] {
+        let writable = ordered(edits.keys.map(\.text)).filter { name in column(named: name).map(Self.isWritten) ?? true }
         guard !writable.isEmpty else { return [] }
         var values = Values(literals: literals, comparesExactly: comparesExactly)
         let assignments = writable.map { name -> String in
-            MySQLQueryText.backticked(name) + " = " + values.add(edits[name] ?? nil, column: column(named: name), comparing: false)
+            MySQLQueryText.backticked(name) + " = " + values.add(edits[ScalarName(name)] ?? nil, column: column(named: name), comparing: false)
         }
         let condition = try finder.condition(for: key, values: &values)
         var statements = [(finder.note + "UPDATE \(objectName) SET \(assignments.joined(separator: ", ")) WHERE \(condition)" + finder.limit, values.parameters)]
@@ -82,7 +90,7 @@ struct MySQLRowChangeStatements {
         // The row as stored, found by its key, with the new values of key columns the edit changed.
         var readBack = Values(literals: literals, comparesExactly: comparesExactly)
         let lookup = try finder.identity.map { name -> String in
-            if let edited = edits.first(where: { $0.key == name }) ?? edits.first(where: { $0.key.lowercased() == name.lowercased() }) {
+            if let edited = edits.first(where: { $0.key == ScalarName(name) }) ?? edits.first(where: { Self.sameIgnoringCase($0.key.text, name) }) {
                 guard let value = edited.value else { return MySQLQueryText.backticked(name) + " IS NULL" }
                 return Self.compared(name, column: column(named: name)) + " = " + readBack.add(value, column: column(named: name), comparing: true)
             }
@@ -94,13 +102,13 @@ struct MySQLRowChangeStatements {
 
     // MARK: Inserts
 
-    private func insert(_ row: [String: String?], defaults: Set<String>, identity: [String]) -> [(sql: String, parameters: [RelationalParameter])] {
+    private func insert(_ row: [ScalarName: String?], defaults: Set<ScalarName>, identity: [String]) -> [(sql: String, parameters: [RelationalParameter])] {
         var values = Values(literals: literals, comparesExactly: comparesExactly)
         var names: [String] = []
         var written: [String] = []
-        var given: [String: String] = [:]
-        for name in ordered(Array(row.keys)) where !defaults.contains(name) {
-            let value = row[name] ?? nil
+        var given: [ScalarName: String] = [:]
+        for name in ordered(row.keys.map(\.text)) where !defaults.contains(ScalarName(name)) {
+            let value = row[ScalarName(name)] ?? nil
             if let column = column(named: name) {
                 guard Self.isWritten(column) else { continue }
                 // An AUTO_INCREMENT column without a value is numbered by the server.
@@ -108,7 +116,7 @@ struct MySQLRowChangeStatements {
             }
             names.append(name)
             written.append(values.add(value, column: column(named: name), comparing: false))
-            if let value { given[name] = value }
+            if let value { given[ScalarName(name)] = value }
         }
         let insert: String
         if names.isEmpty {
@@ -121,28 +129,48 @@ struct MySQLRowChangeStatements {
         return statements
     }
 
-    /// The SELECT that reads an inserted row back: by `LAST_INSERT_ID()` when the server numbered its AUTO_INCREMENT
-    /// column, else by its key when the row gave every key column; nil when neither finds it.
-    private func readBack(afterInserting given: [String: String], identity: [String]) -> (sql: String, parameters: [RelationalParameter])? {
-        let limit = identity.isEmpty ? " LIMIT 1" : ""
-        if let numbered = table.columns.first(where: { $0.identity != .none && !given.keys.contains($0.name) }) {
-            return ("SELECT * FROM \(objectName) WHERE \(MySQLQueryText.backticked(numbered.name)) = LAST_INSERT_ID()" + limit, [])
+    /// The SELECT that reads an inserted row back: by its key, with `LAST_INSERT_ID()` for an AUTO_INCREMENT column the
+    /// server numbered and the other key columns as the row gave them (a number given within a group of a MyISAM key, or
+    /// in a column that isn’t unique, can repeat); by the number alone when its column is unique on its own, or as one
+    /// row in a table without a key; nil when nothing finds it for sure (a key column left to its default).
+    private func readBack(afterInserting given: [ScalarName: String], identity: [String]) -> (sql: String, parameters: [RelationalParameter])? {
+        let numbered = table.columns.first { $0.identity != .none && given[ScalarName($0.name)] == nil }
+        let byNumber = numbered.map { MySQLQueryText.backticked($0.name) + " = LAST_INSERT_ID()" }
+        if let numbered, let byNumber, identity.isEmpty || isUniqueAlone(numbered.name) {
+            return ("SELECT * FROM \(objectName) WHERE \(byNumber)" + (identity.isEmpty ? " LIMIT 1" : ""), [])
         }
         guard !identity.isEmpty else { return nil }
         var values = Values(literals: literals, comparesExactly: comparesExactly)
         var lookup: [String] = []
         for name in identity {
-            guard let value = given[name] ?? given.first(where: { $0.key.lowercased() == name.lowercased() })?.value else { return nil }
+            if let byNumber, let numbered, Self.sameIgnoringCase(numbered.name, name) {
+                lookup.append(byNumber)
+                continue
+            }
+            guard let value = given[ScalarName(name)] ?? given.first(where: { Self.sameIgnoringCase($0.key.text, name) })?.value else { return nil }
             lookup.append(Self.compared(name, column: column(named: name)) + " = " + values.add(value, column: column(named: name), comparing: true))
         }
         return ("SELECT * FROM \(objectName) WHERE \(lookup.joined(separator: " AND "))", values.parameters)
+    }
+
+    /// Whether a key or a unique index of the table is this column alone, so no two rows share its value.
+    private func isUniqueAlone(_ name: String) -> Bool {
+        table.constraints.contains { ($0.kind == .primaryKey || $0.kind == .unique) && $0.columns.count == 1 && Self.sameIgnoringCase($0.columns[0], name) }
+            || table.indexes.contains { $0.isUnique && $0.predicate == nil && $0.keys.count == 1 && !$0.keys[0].isExpression
+                && Self.sameIgnoringCase($0.keys[0].column, name) }
     }
 
     // MARK: Helpers
 
     /// The column with this name, matched exactly or else without regard to case, as MySQL matches column names.
     private func column(named name: String) -> RelationalColumnInfo? {
-        columns[name] ?? table.columns.first { $0.name.lowercased() == name.lowercased() }
+        columns[ScalarName(name)] ?? table.columns.first { Self.sameIgnoringCase($0.name, name) }
+    }
+
+    /// Whether two column names are one without regard to case, as MySQL matches them, but code point by code point
+    /// otherwise: `é` and `e` followed by U+0301 are two names.
+    static func sameIgnoringCase(_ lhs: String, _ rhs: String) -> Bool {
+        ScalarName.same(lhs.lowercased(), rhs.lowercased())
     }
 
     /// The column as a comparison reads it: by name, except a FLOAT(M,D), which compares as its own text (its D decimals,
@@ -163,6 +191,25 @@ struct MySQLRowChangeStatements {
         "CAST(CONVERT(" + sql + " USING utf8mb4) AS BINARY)"
     }
 
+    /// Whether a date and time as MySQL writes it (`2026-11-01 01:30:00`, perhaps with a fraction) happens twice in the
+    /// zone, as its clocks go back, so a TIMESTAMP shown as it may be either of two moments; false for a zero date.
+    static func happensTwice(_ text: String, in zone: TimeZone) -> Bool {
+        let halves = text.split(separator: " ")
+        guard halves.count == 2, let utc = TimeZone(secondsFromGMT: 0) else { return false }
+        let day = halves[0].split(separator: "-").compactMap { Int($0) }
+        let time = halves[1].split(separator: ":").map { $0.split(separator: ".").first.flatMap { Int($0) } }
+        guard day.count == 3, time.count == 3, let hour = time[0], let minute = time[1], let second = time[2], (1...9999).contains(day[0]),
+              (1...12).contains(day[1]), (1...31).contains(day[2]) else { return false }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = utc
+        guard let wall = calendar.date(from: DateComponents(year: day[0], month: day[1], day: day[2], hour: hour, minute: minute, second: second))
+        else { return false }
+        // The moments shown as this time: the time less each offset the zone has within a day of it, where it has that one.
+        let offsets = Set(stride(from: -86_400, through: 86_400, by: 1_800).map { zone.secondsFromGMT(for: wall.addingTimeInterval(TimeInterval($0))) })
+        let moments = offsets.map { wall.addingTimeInterval(-TimeInterval($0)) }.filter { zone.secondsFromGMT(for: $0) == Int(wall.timeIntervalSince($0)) }
+        return Set(moments).count > 1
+    }
+
     /// Whether a change writes the column: not a generated column, which the server computes.
     private static func isWritten(_ column: RelationalColumnInfo) -> Bool {
         column.computedExpression == nil && !column.isGeneratedAlways && !column.isRowVersion
@@ -175,7 +222,7 @@ struct MySQLRowChangeStatements {
             case let (l?, r?): l < r
             case (_?, nil): true
             case (nil, _?): false
-            case (nil, nil): left < right
+            case (nil, nil): ScalarName.precedes(left, right)
             }
         }
     }
@@ -183,11 +230,13 @@ struct MySQLRowChangeStatements {
     /// How rows are found: by the row identity, or by every comparable column the row key holds.
     private struct Finder {
         let identity: [String]
-        let columns: [String: RelationalColumnInfo]
+        let columns: [ScalarName: RelationalColumnInfo]
         let table: RelationalTableDetails
+        /// The session’s time zone, when PuggleDB knows it.
+        var sessionTimeZone: (name: String, zone: TimeZone)?
 
         /// A finder for the changes, which throws when a table without a key has a changed row it can’t compare.
-        init(identity: [String], columns: [String: RelationalColumnInfo], table: RelationalTableDetails, changes: RelationalRowChanges) throws {
+        init(identity: [String], columns: [ScalarName: RelationalColumnInfo], table: RelationalTableDetails, changes: RelationalRowChanges) throws {
             self.identity = identity
             self.columns = columns
             self.table = table
@@ -219,8 +268,8 @@ struct MySQLRowChangeStatements {
 
         /// The columns of a row key that find it when the table has no key: the ones whose values `=` compares, in the
         /// table’s order.
-        static func comparableNames(in key: RelationalRowChanges.RowKey, columns: [String: RelationalColumnInfo]) -> [String] {
-            key.values.keys.filter { name in
+        static func comparableNames(in key: RelationalRowChanges.RowKey, columns: [ScalarName: RelationalColumnInfo]) -> [String] {
+            key.values.keys.map(\.text).filter { name in
                 guard let type = column(name, in: columns)?.type else { return true }
                 switch MySQLQueryText.valueKind(type) {
                 case .spatial, .vector: return false
@@ -231,14 +280,14 @@ struct MySQLRowChangeStatements {
                 case let (l?, r?): l < r
                 case (_?, nil): true
                 case (nil, _?): false
-                case (nil, nil): left < right
+                case (nil, nil): ScalarName.precedes(left, right)
                 }
             }
         }
 
         /// The column with this name, matched exactly or else without regard to case.
-        static func column(_ name: String, in columns: [String: RelationalColumnInfo]) -> RelationalColumnInfo? {
-            columns[name] ?? columns.first { $0.key.lowercased() == name.lowercased() }?.value
+        static func column(_ name: String, in columns: [ScalarName: RelationalColumnInfo]) -> RelationalColumnInfo? {
+            columns[ScalarName(name)] ?? columns.first { MySQLRowChangeStatements.sameIgnoringCase($0.key.text, name) }?.value
         }
 
         /// `key = ? AND …`, by the row identity or by the row’s comparable columns.
@@ -247,24 +296,34 @@ struct MySQLRowChangeStatements {
             return try names.map { try comparison($0, in: key, values: &values) }.joined(separator: " AND ")
         }
 
-        /// `` `name` = value ``, or `` `name` IS NULL ``; text compared exactly when the table has no key.
+        /// `` `name` = value ``, or `` `name` IS NULL ``; text compared exactly when the table has no key. Throws for a
+        /// TIMESTAMP key at a time the session’s zone shows twice, as its clocks go back: MySQL reads the time as one of
+        /// the two moments, which may be the other row’s.
         func comparison(_ name: String, in key: RelationalRowChanges.RowKey, values: inout Values) throws -> String {
-            let found: String?? = key.values[name] ?? key.values.first(where: { $0.key.lowercased() == name.lowercased() }).map { $0.value }
+            let found: String?? = key.values[ScalarName(name)]
+                ?? key.values.first(where: { MySQLRowChangeStatements.sameIgnoringCase($0.key.text, name) }).map { $0.value }
             guard let value = found else {
                 throw DatabaseError.invalidWrite(message: "A changed row has no “\(name)” value to find it by, so nothing was changed.")
             }
             guard let value else { return MySQLQueryText.backticked(name) + " IS NULL" }
             let column = Self.column(name, in: columns)
+            if isByKey, let sessionTimeZone, let type = column?.type, MySQLQueryText.baseTypeName(type) == "timestamp",
+               MySQLRowChangeStatements.happensTwice(value, in: sessionTimeZone.zone) {
+                throw DatabaseError.invalidWrite(message: "A changed row’s “\(name)”, \(value), is a time that happens twice in the session’s time zone "
+                    + "(\(sessionTimeZone.name)), as its clocks go back, so the row can’t be told from another at that time, and nothing was changed. "
+                    + "To change it, set a time zone without daylight saving time, such as +00:00, in the connection’s Advanced settings.")
+            }
             return MySQLRowChangeStatements.compared(name, column: column, exactText: !isByKey, comparesExactly: values.comparesExactly) + " = "
                 + values.add(value, column: column, comparing: true, exactText: !isByKey)
         }
 
         /// Keys in a steady order: by the values that find them.
         func keyOrder(_ left: RelationalRowChanges.RowKey, _ right: RelationalRowChanges.RowKey) -> Bool {
-            let names = isByKey ? identity : Array(Set(left.values.keys).union(right.values.keys)).sorted()
+            let names = isByKey ? identity.map(ScalarName.init)
+                : Array(Set(left.values.keys).union(right.values.keys)).sorted { ScalarName.precedes($0.text, $1.text) }
             let l = names.map { (left.values[$0] ?? nil) ?? "\u{0}" }
             let r = names.map { (right.values[$0] ?? nil) ?? "\u{0}" }
-            return l.lexicographicallyPrecedes(r)
+            return l.lexicographicallyPrecedes(r, by: ScalarName.precedes)
         }
     }
 

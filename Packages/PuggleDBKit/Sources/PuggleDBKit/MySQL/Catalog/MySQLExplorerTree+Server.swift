@@ -10,7 +10,7 @@ extension MySQLExplorerTree {
         let options = context.options
         if options.listsOneDatabase {
             guard !system else { return [] }
-            let found = databases.first { $0.name == options.database }
+            let found = databases.first { MySQLQuoting.isSameText($0.name, options.database) }
             return [MySQLExplorerNodes.database(options.database, system: false, showsAllDatabases: false, characterSet: found?.characterSet,
                                                 collation: found?.collation)]
         }

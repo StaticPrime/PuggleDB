@@ -117,6 +117,12 @@ final class SQLServerQueryStoreTabModel: RelationalDatabaseTabModel {
     private(set) var planPoints: [SQLServerQueryStorePlanPoint] = []
     private(set) var plans: [SQLServerQueryStorePlan] = []
     var selectedPlanID: Int64?
+    /// The columns the lists are sorted by, the first first; none keeps Query Store's order.
+    var queryOrder: [KeyPathComparator<SQLServerQueryStoreQueryStats>] = []
+    var regressionOrder: [KeyPathComparator<SQLServerQueryStoreRegression>] = []
+    var forcedPlanOrder: [KeyPathComparator<SQLServerQueryStoreForcedPlan>] = []
+    var waitCategoryOrder: [KeyPathComparator<SQLServerQueryStoreWaitCategory>] = []
+    var planOrder: [KeyPathComparator<SQLServerQueryStorePlan>] = []
     private(set) var queryText: String?
     private(set) var hints: [SQLServerQueryStoreHint] = []
     private(set) var isLoading = false

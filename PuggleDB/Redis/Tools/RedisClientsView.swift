@@ -93,7 +93,7 @@ struct RedisClientsView: View {
                               ascending: { $0.client.address < $1.client.address }),
             RedisRowTableColumn(id: "name", title: "Name", width: 130, minWidth: 50,
                               text: { $0.client.name },
-                              color: { $0.isOwn ? Theme.accentNS : Theme.textPrimaryNS },
+                              color: { $0.isOwn ? Theme.accentTextNS : Theme.textPrimaryNS },
                               tooltip: { $0.isOwn ? "One of PuggleDB’s own connections" : $0.client.name },
                               ascending: { $0.client.name < $1.client.name }),
             RedisRowTableColumn(id: "user", title: "User", width: 70, minWidth: 40, text: { $0.client.user ?? "" },

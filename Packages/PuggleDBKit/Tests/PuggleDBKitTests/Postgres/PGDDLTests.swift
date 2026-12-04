@@ -457,6 +457,18 @@ struct PGDDLTests {
                 == "ALTER TABLE \"Sales\".orders ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES \"Sales\".x(id) NOT VALID;\n")
     }
 
+    @Test("A partitioned table's index loses the ONLY of its ON ONLY, and only that: catches an index whose name holds “ ON ONLY ” renamed and made on the parent alone")
+    func indexNamedOnOnly() async throws {
+        let table = PGRelationRef(database: "db", schema: "public", name: "p ON ONLY q")
+        let session = Self.session([
+            PGDDLSQL.index: .rows(["oid", "kind", "definition", "clustered", "comment"], [
+                ["601", "I", "CREATE INDEX \"i ON ONLY j\" ON ONLY public.\"p ON ONLY q\" USING btree (\"a ON ONLY b\")", "f", nil],
+            ]),
+        ])
+        #expect(try await PostgresDDL.definition(of: .index(table, name: "i ON ONLY j"), session: session)
+                == "CREATE INDEX \"i ON ONLY j\" ON public.\"p ON ONLY q\" USING btree (\"a ON ONLY b\");\n")
+    }
+
     @Test("A failure partway rolls the reading transaction back and throws; a missing object throws its SQLSTATE")
     func failures() async throws {
         struct Refused: Error {}

@@ -242,7 +242,7 @@ extension RelationalWindowController {
         let open = workspace.tabs.compactMap(\.console).filter { $0.connection === connection && $0.hasOpenTransaction }
         guard !open.isEmpty else { return disconnect() }
         Task { [weak self] in
-            let choice = await RelationalConsoleModel.askAboutTransactions(of: open, ending: "Disconnecting", over: self?.window)
+            let choice = await RelationalConsoleModel.askAboutTransactions(of: open, ending: "Disconnecting", over: self?.presentingWindow)
             guard await RelationalConsoleModel.settle(open, choice) else { return }
             disconnect()
         }

@@ -186,6 +186,20 @@ struct PGWireTests {
             .hasSuffix("&X-Amz-Security-Token=FQoGZXIvYXdzE%2B%2Ftoken%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=87ba1e62aabcb1a58d15e40a7c7a6af2e2d51cf30dbab71132f8bd3061001f67"))
     }
 
+    @Test("The RDS IAM token is signed and written for the host in lower case, however it's typed, as AWS writes an endpoint's name and its CLI signs it: catches a token signed for MyDB.… that the endpoint mydb.… doesn't match")
+    func rdsTokenHostCase() throws {
+        let date = try #require(ISO8601DateFormatter().date(from: "2026-11-28T12:00:00Z"))
+        let credentials = AWSCredentials(accessKeyID: "AKIDEXAMPLE", secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY")
+        let host = "mydb.abc123xyz.us-west-2.rds.amazonaws.com"
+        let token = PGRDSAuthToken.make(host: "MyDB.ABC123xyz.US-West-2.rds.AmazonAWS.com", port: 5432, user: "alice", region: "us-west-2",
+                                        credentials: credentials, date: date)
+        // A second Signature Version 4, whose canonical request signs the header line host:mydb.abc123xyz.us-west-2.rds.amazonaws.com:5432.
+        #expect(token == IndependentSigV4.connectToken(host: host, port: 5432, user: "alice", region: "us-west-2", credentials: credentials,
+                                                       amzDate: "20261128T120000Z"))
+        #expect(token.hasPrefix(host + ":5432/?Action=connect&DBUser=alice&")
+            && token.hasSuffix("&X-Amz-Signature=831704e776e3a57a24a11c86be092c3f4fe0511303df7c1c58ff4edd194d4568"))
+    }
+
     @Test("The region comes from an RDS host name")
     func rdsRegion() {
         #expect(PGRDSAuthToken.region(forHost: "mydb.abc123.us-east-1.rds.amazonaws.com") == "us-east-1")
@@ -212,9 +226,24 @@ struct PGWireTests {
             + "pg_catalog.unnest('{-1,259}'::pg_catalog.int4[])) AS t(o, m)")
         let names = PGTypeNames()
         let columns = [PGColumn(name: "a", typeOID: 23), PGColumn(name: "b", typeOID: 1043, typeModifier: 259), PGColumn(name: "c", typeOID: 16_385)]
-        #expect(names.missing(in: columns + columns) == [PGTypeNames.Key(oid: 1043, modifier: 259), PGTypeNames.Key(oid: 16_385, modifier: -1)])
-        names.store(PGTypeNames.entries([["1043", "259", "character varying(255)"], ["16385", "-1", "public.mood"], ["bad"]]))
-        #expect(names.named(columns).map(\.typeName) == ["integer", "character varying(255)", "public.mood"])
-        #expect(names.missing(in: columns).isEmpty)
+        #expect(names.missing(in: columns + columns, database: "shop") == [PGTypeNames.Key(oid: 1043, modifier: 259), PGTypeNames.Key(oid: 16_385, modifier: -1)])
+        names.store(PGTypeNames.entries([["1043", "259", "character varying(255)"], ["16385", "-1", "public.mood"], ["bad"]]), database: "shop")
+        #expect(names.named(columns, database: "shop").map(\.typeName) == ["integer", "character varying(255)", "public.mood"])
+        #expect(names.missing(in: columns, database: "shop").isEmpty)
+    }
+
+    @Test("Type names are kept per database, even of two whose names differ only in how an accent is written; the built-in ones serve every database: catches a type's name looked up in one database given to the same OID in another, where it's another type")
+    func typeNamesPerDatabase() {
+        let composed = "caf\u{E9}", decomposed = "cafe\u{301}"
+        let names = PGTypeNames()
+        let columns = [PGColumn(name: "a", typeOID: 23), PGColumn(name: "m", typeOID: 16_385)]
+        names.store([PGTypeNames.Key(oid: 16_385, modifier: -1): "public.mood"], database: composed)
+        #expect(names.named(columns, database: composed).map(\.typeName) == ["integer", "public.mood"])
+        #expect(names.missing(in: columns, database: decomposed) == [PGTypeNames.Key(oid: 16_385, modifier: -1)])
+        #expect(names.named(columns, database: decomposed).map(\.typeName) == ["integer", ""])
+        names.store([PGTypeNames.Key(oid: 16_385, modifier: -1): "public.color"], database: decomposed)
+        #expect(names.named(columns, database: decomposed).map(\.typeName) == ["integer", "public.color"])
+        #expect(names.named(columns, database: composed).map(\.typeName) == ["integer", "public.mood"])
+        #expect(names.missing(in: columns, database: "postgres") == [PGTypeNames.Key(oid: 16_385, modifier: -1)])
     }
 }

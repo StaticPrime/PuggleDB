@@ -27,10 +27,9 @@ enum RelationalSQLColoring {
         case (_, .string): Theme.stringNS
         case (_, .number): Theme.numberNS
         case (_, .operator), (_, .punctuation): Theme.punctuationNS
-        case (.editor, .comment), (.field, .comment): Theme.nullNS
-        case (.text, .comment), (.preview, .comment): .tertiaryLabelColor
+        case (_, .comment): Theme.nullNS
         case (.preview, .function): Theme.codeNS
-        case (_, .function): Theme.accentNS
+        case (_, .function): Theme.accentTextNS
         case (.preview, .type): Theme.dateNS
         case (_, .type): Theme.objectIdNS
         case (.field, .parameter), (.field, .variable): Theme.dateNS

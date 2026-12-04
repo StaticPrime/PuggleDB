@@ -64,6 +64,7 @@ extension SelfTest {
         await checkLogsAndReportsOnSample(controller: controller, connection: connection, send: send)
         await checkTopologyOnSample(controller: controller, connection: connection)
         await checkAzureOnSample(controller: controller)
+        checkSQLServerListsSort("admin server")
     }
 
     // MARK: Server Status
@@ -112,6 +113,8 @@ extension SelfTest {
               model.details?.runningObject ?? "none")
         await model.tick()
         check("sqlserver admin server: …and keeps the selection across refreshes", model.selectedProcess?.sessionID == 54)
+        await checkProcessesSort(model, window: controller.window)
+        await noteSortable("Its Locks", ["Mode", "On"], in: controller.window)
 
         SampleSQLServer.recorder.clear()
         model.killSelected()
@@ -141,6 +144,7 @@ extension SelfTest {
               model.shownWaits.contains { $0.category == .lock && $0.waitTimePerSecond > 0 } && !model.shownWaits.contains { $0.category.isHiddenByDefault }
                   && model.waitRates.contains { $0.category == .idle },
               model.shownWaits.map(\.category.displayName).joined(separator: ", "))
+        await noteSortable("Waits", ["Category", "Wait Time"], in: controller.window)
 
         model.show(.files)
         await model.tick()
@@ -149,6 +153,7 @@ extension SelfTest {
         check("sqlserver admin server: File I/O works out each file's reads, writes and response time",
               model.fileRates.count == 6 && model.fileRates.contains { $0.file.database == "tempdb" && $0.writtenMegabytesPerSecond > 0 },
               "\(model.fileRates.count)")
+        await noteSortable("File I/O", ["Database", "File", "Kind"], in: controller.window)
 
         SQLServerServerStatusModel.minimumQuerySpan = 1
         model.show(.queries)
@@ -167,10 +172,12 @@ extension SelfTest {
         check("sqlserver admin server: …and a database's Query Store when it's on there",
               queryStore && model.recentQueries.first?.id == "query 41" && model.querySource.explanation.contains("Query Store"),
               model.recentQueries.first?.id ?? "none")
+        await noteSortable("Expensive Queries", ["Query", "Executions"], in: controller.window)
         model.queryMode = .running
         await model.tick()
         check("sqlserver admin server: …and the queries running now, with their memory grants",
               model.activeQueries.count == 2 && model.activeQueries.first?.grantedMemoryKB == 8192, "\(model.activeQueries.count)")
+        await noteSortable("Running Now", ["Session", "Query", "For"], in: controller.window)
         model.queryDatabase = nil
         model.queryMode = .recent
 
@@ -178,12 +185,14 @@ extension SelfTest {
         await model.tick()
         check("sqlserver admin server: Locks lists who holds and who waits, the waiting first",
               model.locks.count >= 6 && model.locks.first?.isWaiting == true && model.waitedLockCount == 2, "\(model.locks.count)")
+        await noteSortable("Locks", ["Session", "Status", "Mode"], in: controller.window)
         model.onlyWaitedLocks = true
         let waited = model.shownLocks.count
         model.onlyWaitedLocks = false
         model.reveal(55)
         check("sqlserver admin server: …and a lock's session is revealed in Processes",
               waited == 2 && model.pane == .processes && model.selectedProcess?.sessionID == 55)
+        await checkServerStatusProblemBars(model, window: controller.window)
         model.close()
     }
 
@@ -199,6 +208,7 @@ extension SelfTest {
               read && model.shownLogins.count == 5 && model.logins.count == 6 && model.logins.first { $0.name == "shop_admin" }?.isLocked == true
                   && model.logins.first { $0.name == "pug" }?.serverRoles == ["sysadmin"],
               "\(model.shownLogins.count) of \(model.logins.count)")
+        await noteSortable("Logins", ["Name", "Signs In With"], in: controller.window)
 
         let editor = SQLServerLoginEditor(connection: connection, existing: nil)
         editor.load()
@@ -210,11 +220,11 @@ extension SelfTest {
         editor.confirmPassword = "Pug-Secret-41"
         editor.draft.defaultDatabase = "pugshop"
         editor.mappingDatabase = "pugshop"
-        let mapped = await waitFor { editor.editedMappings["pugshop"] != nil && editor.databaseRoles["pugshop"] != nil }
+        let mapped = await waitFor { editor.editedMappings["pugshop".scalarName] != nil && editor.databaseRoles["pugshop".scalarName] != nil }
         editor.setMapped(true)
-        if var mapping = editor.editedMappings["pugshop"] {
+        if var mapping = editor.editedMappings["pugshop".scalarName] {
             mapping.roles = ["db_datareader"]
-            editor.editedMappings["pugshop"] = mapping
+            editor.editedMappings["pugshop".scalarName] = mapping
         }
         let changes = editor.changes
         let shown = SQLServerAdminScript.display(changes, azure: false)
@@ -264,13 +274,16 @@ extension SelfTest {
         check("sqlserver admin server: Server Roles lists SQL Server's roles and the server's own, with their members",
               model.serverRoles.first { $0.name == "monitoring" }.map { !$0.isFixed && $0.members == ["reporting"] } == true
                   && model.serverRoles.first { $0.name == "sysadmin" }?.isFixed == true)
+        await noteSortable("Server Roles", ["Role", "Members", "Owner"], in: controller.window)
         model.show(.credentials)
         _ = await waitFor { model.loaded.contains(.credentials) }
         check("sqlserver admin server: Credentials lists them, their secrets never", model.credentials.count == 1)
+        await noteSortable("Credentials", ["Name", "Identity"], in: controller.window)
         model.show(.audits)
         _ = await waitFor { model.loaded.contains(.audits) }
         check("sqlserver admin server: Audits lists them with their state and specifications",
               model.audits.first?.isEnabled == true && model.specifications.first?.actions.count == 2)
+        await noteSortable("Audits", ["Audit", "State"], in: controller.window)
 
         guard let users = controller.openDatabaseUsers(of: "pugshop") else {
             check("sqlserver admin server: Users and Roles opens", false)
@@ -284,6 +297,14 @@ extension SelfTest {
               users.roles.first { $0.name == "order_clerks" }?.isFixed == false && users.applicationRoles.count == 1
                   && users.shownSchemas.map(\.name) == ["audit", "sales"],
               users.shownSchemas.map(\.name).joined(separator: ", "))
+        await noteSortable("Users", ["User", "Kind", "Login"], in: controller.window)
+        users.show(.roles)
+        await noteSortable("Roles", ["Role", "Members", "Owner", "Owns"], in: controller.window)
+        users.show(.applicationRoles)
+        await noteSortable("Application Roles", ["Application Role", "Default Schema"], in: controller.window)
+        users.show(.schemas)
+        await noteSortable("Schemas", ["Schema", "Owner"], in: controller.window)
+        users.show(.users)
         if let orphan = users.users.first(where: \.isOrphaned) {
             users.dropUser(orphan)
             let review = SQLServerChangeReview.shown
@@ -310,6 +331,7 @@ extension SelfTest {
         model.selectedPrincipal = "shop_app"
         let effective = await waitFor { model.effective != nil }
         check("sqlserver admin server: …with what the selected user has in effect", effective && model.effective?.contains("SELECT") == true)
+        await noteSortable("Privileges", ["Permission", "Grant"], except: ["Grant", "With Grant", "Deny"], in: controller.window)
         model.selectedPrincipal = "order_clerks"
         _ = await waitFor { model.effectiveNote != nil }
         check("sqlserver admin server: …and why a role has none to show", model.effectiveNote?.contains("role") == true)
@@ -327,6 +349,17 @@ extension SelfTest {
         check("sqlserver admin server: …and Apply… runs them in the table's database",
               SampleSQLServer.recorder.requests.contains { $0.database == "pugshop" && $0.sql.contains("GRANT INSERT") },
               SampleSQLServer.recorder.sentSQL.joined(separator: " | "))
+        // Names with colons and dots in them: each securable is a tab of its own (`RelationalTabIdentity` quotes each name).
+        let pairs: [(SQLServerSecurable, SQLServerSecurable)] = [
+            (.user(database: "a:b", name: "c"), .user(database: "a", name: "b:c")),
+            (.object(RelationalObjectRef(database: "x", schema: "a.b", name: "c")), .object(RelationalObjectRef(database: "x", schema: "a", name: "b.c"))),
+            (.database("a:b"), .schema(database: "a", name: "b")),
+        ]
+        let apart = pairs.map { one, other in SQLServerPrivilegesModel.identity(one) != SQLServerPrivilegesModel.identity(other) }
+        let written = SQLServerPrivilegesModel.identity(.object(RelationalObjectRef(database: "pugshop", schema: "dbo", name: #"Or:d"ers"#)))
+        check("sqlserver admin server: Privileges opens a tab of its own for each securable whose names hold colons or dots, so the database “a:b” with the user “c” "
+              + "isn’t the database “a” with the user “b:c”, nor the schema “a.b” with the table “c” the schema “a” with the table “b.c”",
+              apart == [true, true, true] && written == #"sqlserver.privileges:"OBJECT"."pugshop"."dbo"."Or:d\"ers""#, "\(apart) \(written)")
     }
 
     // MARK: Properties
@@ -344,6 +377,9 @@ extension SelfTest {
               server.overview?.name == "PUGSHOP-SQL" && server.options.count == 20 && remote?.needsRestart == true && maxdop?.needsReconfigure == true
                   && server.waitingCount == 3,
               "\(server.options.count) \(server.waitingCount)")
+        server.pane = .settings
+        await noteSortable("Server Properties", ["Setting", "Configured"], in: controller.window)
+        server.pane = .general
         if let memory = server.options.first(where: { $0.name == "max server memory (MB)" }) {
             server.setText("8192", of: memory)
             let script = SQLServerServerProperties.configure(server.values, options: server.options).script
@@ -381,6 +417,8 @@ extension SelfTest {
         check("sqlserver admin server: Files lists the files and filegroups, read-only ones marked",
               database.storage?.files.count == 3 && database.storage?.filegroups.first { $0.name == "ARCHIVE" }?.isReadOnly == true
                   && database.storage?.files.first { $0.isLog }.map { $0.growth == .percent(10) && $0.maxSize == .unlimited } == true)
+        await noteSortable("Files", ["File", "Kind", "Filegroup"], in: controller.window)
+        await noteSortable("Filegroups", ["Filegroup", "Holds"], in: controller.window)
         database.pane = .changeTracking
         _ = await waitFor { database.changeTracking != nil }
         database.editedTracking.isEnabled = false
@@ -390,6 +428,8 @@ extension SelfTest {
         _ = await waitFor { !database.configurations.isEmpty }
         check("sqlserver admin server: Scoped Configurations lists them, changed ones marked",
               database.configurations.count == 6 && database.configurations.contains { $0.isDefault == false })
+        await noteSortable("Scoped Configurations", ["Configuration", "Value"], in: controller.window)
+        await checkDatabasePropertiesProblemBar(database, window: controller.window)
     }
 
     // MARK: Table health
@@ -405,6 +445,7 @@ extension SelfTest {
                   && model.fragmentation.first { $0.index == "IX_Orders_Customer" }?.recommendation == .reorganize
                   && model.fragmentation.first { $0.index == "PK_OrderLines" }?.recommendation == SQLServerIndexAction.none,
               model.fragmentation.map { "\($0.index): \($0.recommendation)" }.joined(separator: ", "))
+        await noteSortable("Fragmentation", ["Table", "Index", "Kind", "Fragmentation"], in: controller.window)
         model.maintainIndexes()
         let review = SQLServerChangeReview.shown
         let script = review?.changes.map(\.script).joined(separator: "\n") ?? ""
@@ -417,13 +458,16 @@ extension SelfTest {
         _ = await waitFor { model.loaded.contains(.statistics) }
         check("sqlserver admin server: Statistics shows how much has changed since each was updated",
               model.statistics.count == 4 && (model.statistics.first { $0.table.name == "Invoices" }?.modificationRatio ?? 0) > 0.2)
+        await noteSortable("Statistics", ["Table", "Statistics"], in: controller.window)
         model.show(.unused)
         _ = await waitFor { model.loaded.contains(.unused) }
         check("sqlserver admin server: Unused Indexes lists those nothing reads, since SQL Server started",
               model.shownUsage.map(\.index) == ["IX_Orders_Status", "IX_Invoices_Legacy"] && model.usage?.since != nil,
               model.shownUsage.map(\.index).joined(separator: ", "))
+        await noteSortable("Unused Indexes", ["Table", "Index", "Reads"], in: controller.window)
         model.show(.missing)
         _ = await waitFor { model.loaded.contains(.missing) }
+        await noteSortable("Missing Indexes", ["Table", "Equality"], in: controller.window)
         if let first = model.missing.first {
             model.createIndex(first)
             let create = SQLServerChangeReview.shown
@@ -436,6 +480,7 @@ extension SelfTest {
         _ = await waitFor { model.loaded.contains(.integrity) }
         check("sqlserver admin server: Integrity shows when the database last passed DBCC CHECKDB, and the error log's checks",
               model.lastGoodCheck.flatMap { $0 } != nil && model.checkEntries.count == 2, "\(model.checkEntries.count)")
+        await noteSortable("Integrity", ["When", "What the error log says"], in: controller.window)
         SQLServerHealthSheets.checkIntegrity(of: "pugshop", connection: connection, over: controller.window)
         let check1 = SQLServerChangeReview.shown
         if let index = check1?.options.firstIndex(where: { $0.id == "physical" }) { check1?.options[index].isOn = true }
@@ -479,6 +524,7 @@ extension SelfTest {
         check("sqlserver admin server: Error Logs reads the current log newest first, with its archives",
               logs.entries.count == SampleSQLServerAdmin.logLines.count && dates == dates.sorted(by: >) && logs.archives.map(\.displayName).first == "Current",
               "\(logs.entries.count) \(logs.archives.count)")
+        await noteSortable("Error Logs", ["Date", "Source", "Message"], in: controller.window)
         logs.searchText = "Login failed"
         logs.search()
         _ = await waitFor { logs.entries.count == 2 }
@@ -519,6 +565,8 @@ extension SelfTest {
         _ = await waitFor { governor?.hasLoaded == true }
         check("sqlserver admin server: Resource Governor shows its classifier, pools and workload groups, read-only",
               governor?.resourceGovernor.map { $0.isEnabled && $0.pools.count == 3 && $0.groups.count == 3 && $0.classifier == "dbo.rg_classifier" } == true)
+        await noteSortable("Resource Pools", ["Pool", "CPU", "Memory"], in: controller.window)
+        await noteSortable("Workload Groups", ["Workload Group", "Pool"], in: controller.window)
         let alwaysOn = controller.openTopology(.alwaysOn)
         alwaysOn?.load()
         _ = await waitFor { alwaysOn?.hasLoaded == true }
@@ -530,6 +578,7 @@ extension SelfTest {
         let tested = await waitFor { linked?.tests["ARCHIVE01"] != nil }
         check("sqlserver admin server: Linked Servers lists them with their logins, and Test Connection asks one to answer",
               linked?.linkedServers.first?.logins.count == 2 && tested && linked?.tests["ARCHIVE01"]?.succeeded == true)
+        await noteSortable("Linked Servers", ["Linked Server", "Product"], except: ["Test"], in: controller.window)
     }
 
     // MARK: Azure SQL Database
@@ -553,6 +602,7 @@ extension SelfTest {
         _ = await waitFor { model.loaded.contains(.firewall) }
         check("sqlserver admin server: Azure Settings lists the server's and the database's firewall rules",
               model.serverRules.count == 2 && model.databaseRules.count == 1 && model.serverRules.contains(where: \.allowsAzureServices))
+        await noteSortable("Firewall", ["Rule", "For"], in: controller.window)
         if let rule = model.databaseRules.first {
             model.deleteRule(rule)
             let review = SQLServerChangeReview.shown
@@ -571,9 +621,12 @@ extension SelfTest {
         _ = await waitFor { model.loaded.contains(.tuning) }
         check("sqlserver admin server: …automatic tuning with its recommendations",
               model.tuning?.options.count == 4 && model.tuning?.recommendations.count == 1 && model.tuning?.actualMode == "AUTO")
+        await noteSortable("Automatic Tuning", ["Option", "Wanted"], in: controller.window)
+        await noteSortable("Recommendations", ["Recommendation", "Why"], in: controller.window)
         model.show(.replication)
         _ = await waitFor { model.loaded.contains(.replication) }
         check("sqlserver admin server: …and geo-replication", model.links.first?.partnerServer == "pugshop-dr")
+        await noteSortable("Geo-Replication", ["Partner", "This Database Is"], in: controller.window)
     }
 
     // MARK: Against a real server

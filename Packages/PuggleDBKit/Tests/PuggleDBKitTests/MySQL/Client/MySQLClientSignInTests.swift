@@ -300,7 +300,7 @@ struct MySQLClientSignInTests {
         }
     }
 
-    @Test("Every connection of a session starts by setting the character set, autocommit and schema tracking, before the profile’s statements, and does so again after a reset; a side connection doesn’t: catches text garbled, or a change rolled back, under a server’s defaults or init_connect")
+    @Test("Every connection of a session starts by saying which server it reached (the first asking whether it’s Aurora), then sets the character set, autocommit and schema tracking, before the profile’s statements, and does so again after a reset; a side connection doesn’t: catches text garbled, or a change rolled back, under a server’s defaults or init_connect, and settings that run before the connection could be stopped")
     func characterSetAndAutocommit() async throws {
         let server = try await ScriptedMySQLServer.start { settings in
             settings.variables = ["character_set_connection": "latin1", "collation_connection": "latin1_swedish_ci"]
@@ -313,7 +313,10 @@ struct MySQLClientSignInTests {
         func statements(of id: UInt32) -> [String] { server.requests.filter { $0.connectionID == id }.map(\.sql) }
         let ids = server.signIns.compactMap { if case .signIn(_, _, _, _, _, let id) = $0 { id } else { nil } }
         #expect(ids.count == 3)
-        for id in ids { #expect(Array(statements(of: id).prefix(2)) == [Self.setUp, "SET @a = 1"]) }
+        for (index, id) in ids.enumerated() {
+            let identity = (index == 0 ? [MySQLConnectionFactory.auroraCheck] : []) + [MySQLConnectionFactory.identityQuery(aurora: false)]
+            #expect(Array(statements(of: id).prefix(identity.count + 2)) == identity + [Self.setUp, "SET @a = 1"], "\(statements(of: id))")
+        }
         try await connection.reset()
         #expect(Array(statements(of: connection.connectionID).suffix(2)) == [Self.setUp, "SET @a = 1"])
         let run = Task { try await connection.execute("slow") }

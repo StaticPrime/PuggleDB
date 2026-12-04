@@ -166,49 +166,64 @@ enum SQLServerScriptStatements {
             PropertyLevels([("SCHEMA", schema), (type, name)] + (part.map { [$0] } ?? []))
         }
 
-        /// `@level0type = N'SCHEMA', @level0name = N'dbo', …`. A type that starts with `@` is a variable the batch
-        /// declares, written as it is.
-        var arguments: String {
-            levels.enumerated().map { index, level in
-                "@level\(index)type = \(Self.type(level.type)), @level\(index)name = \(SQLServerScriptText.literal(level.name))"
-            }.joined(separator: ", ")
-        }
-
-        /// The arguments `sys.fn_listextendedproperty` takes after the property’s name: three type and name pairs, NULL
-        /// where there’s no level.
-        var listArguments: String {
-            (0..<3).map { index in
-                index < levels.count ? Self.type(levels[index].type) + ", " + SQLServerScriptText.literal(levels[index].name) : "NULL, NULL"
-            }.joined(separator: ", ")
+        /// The levels as a batch writes them: each type a literal, or the variable it names when it starts with `@`
+        /// (one the batch declares); each name a literal, or one of `variables` when a procedure’s argument couldn’t
+        /// take its literal.
+        func written(_ variables: inout TSQLVariables) -> Written {
+            Written(levels: levels.map { (Self.type($0.type), variables.text($0.name)) })
         }
 
         private static func type(_ type: String) -> String {
             type.hasPrefix("@") ? type : SQLServerScriptText.literal(type)
         }
+
+        /// Levels written out, ready for the procedures’ arguments and the listing function’s.
+        struct Written {
+            var levels: [(type: String, name: String)]
+
+            /// `@level0type = N'SCHEMA', @level0name = N'dbo', …`.
+            var arguments: String {
+                levels.enumerated().map { index, level in "@level\(index)type = \(level.type), @level\(index)name = \(level.name)" }.joined(separator: ", ")
+            }
+
+            /// The arguments `sys.fn_listextendedproperty` takes after the property’s name: three type and name pairs,
+            /// NULL where there’s no level.
+            var listArguments: String {
+                (0..<3).map { index in index < levels.count ? levels[index].type + ", " + levels[index].name : "NULL, NULL" }.joined(separator: ", ")
+            }
+        }
     }
 
-    /// `EXEC sys.sp_addextendedproperty …`; a script that must run again updates the property when it’s there.
+    /// `EXEC sys.sp_addextendedproperty …`; a script that must run again updates the property when it’s there. Text a
+    /// procedure’s argument can’t take as a literal goes in variables declared first.
     static func addProperty(_ name: String, value: String?, levels: PropertyLevels, checkExistence: Bool) -> String {
-        let arguments = "@name = \(SQLServerScriptText.literal(name)), @value = \(SQLServerScriptText.literal(value))"
-            + (levels.levels.isEmpty ? "" : ", " + levels.arguments)
+        var variables = SQLServerScriptText.variables()
+        let property = variables.text(name)
+        let valueArgument = value.map { variables.text($0) } ?? "NULL"
+        let written = levels.written(&variables)
+        let arguments = "@name = \(property), @value = \(valueArgument)" + (levels.levels.isEmpty ? "" : ", " + written.arguments)
         let add = "EXEC sys.sp_addextendedproperty \(arguments);"
-        guard checkExistence else { return add }
-        let exists = "NOT EXISTS (SELECT 1 FROM sys.fn_listextendedproperty(\(SQLServerScriptText.literal(name)), \(levels.listArguments)))"
-        return "IF \(exists)\n    \(add)\nELSE\n    EXEC sys.sp_updateextendedproperty \(arguments);"
+        guard checkExistence else { return variables.statement(add) }
+        let exists = "NOT EXISTS (SELECT 1 FROM sys.fn_listextendedproperty(\(property), \(written.listArguments)))"
+        return variables.statement("IF \(exists)\n    \(add)\nELSE\n    EXEC sys.sp_updateextendedproperty \(arguments);")
     }
 
     /// Sets a property to `value`, adding or updating it as needed; an empty value drops it when it’s there. For
-    /// statements that run whatever is there already (the structure tab’s comments).
+    /// statements that run whatever is there already (the structure tab’s comments). Text a procedure’s argument can’t
+    /// take as a literal goes in variables declared first.
     static func setProperty(_ name: String, value: String, levels: PropertyLevels) -> String {
-        let nameArgument = "@name = \(SQLServerScriptText.literal(name))"
-        let levelArguments = levels.levels.isEmpty ? "" : ", " + levels.arguments
-        let exists = "EXISTS (SELECT 1 FROM sys.fn_listextendedproperty(\(SQLServerScriptText.literal(name)), \(levels.listArguments)))"
+        var variables = SQLServerScriptText.variables()
+        let property = variables.text(name)
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let valueArgument = trimmed.isEmpty ? "" : ", @value = " + variables.text(trimmed)
+        let written = levels.written(&variables)
+        let levelArguments = levels.levels.isEmpty ? "" : ", " + written.arguments
+        let exists = "EXISTS (SELECT 1 FROM sys.fn_listextendedproperty(\(property), \(written.listArguments)))"
         if trimmed.isEmpty {
-            return "IF \(exists)\n    EXEC sys.sp_dropextendedproperty \(nameArgument)\(levelArguments);"
+            return variables.statement("IF \(exists)\n    EXEC sys.sp_dropextendedproperty @name = \(property)\(levelArguments);")
         }
-        let arguments = "\(nameArgument), @value = \(SQLServerScriptText.literal(trimmed))\(levelArguments)"
-        return "IF \(exists)\n    EXEC sys.sp_updateextendedproperty \(arguments);\nELSE\n    EXEC sys.sp_addextendedproperty \(arguments);"
+        let arguments = "@name = \(property)\(valueArgument)\(levelArguments)"
+        return variables.statement("IF \(exists)\n    EXEC sys.sp_updateextendedproperty \(arguments);\nELSE\n    EXEC sys.sp_addextendedproperty \(arguments);")
     }
 
     // MARK: Permissions and owners

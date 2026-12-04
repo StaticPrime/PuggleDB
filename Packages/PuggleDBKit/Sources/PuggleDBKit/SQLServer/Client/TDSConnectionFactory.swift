@@ -110,14 +110,15 @@ struct TDSConnectionFactory: Sendable {
 
     /// A signed-in connection to `database` (nil: the login’s default), reporting Test Connection’s steps from
     /// `resolving` to `authenticating` when `steps` is given. Throws `DatabaseError` with a sentence, or
-    /// `SQLServerPasswordChangeRequired`.
-    func open(database: String?, steps: StepReporter? = nil) async throws -> TDSClientConnection {
+    /// `SQLServerPasswordChangeRequired`. `full` hears when the server refused the connection for want of room.
+    func open(database: String?, steps: StepReporter? = nil, full: () -> Void = {}) async throws -> TDSClientConnection {
         var retries = 0
         while true {
             do {
                 return try await openWithPartner(database: database, steps: steps)
             } catch let refusal as TDSSignInRefusal {
                 guard retriesTransientErrors, let transient = refusal.transient, retries < min(transient.maxRetries, services.retryDelays.count) else {
+                    if refusal.errors.contains(where: { TDSSignInRefusal.noRoomErrors.contains($0.number) }) { full() }
                     throw refusal.error
                 }
                 let delay = max(services.retryDelays[retries], transient.minimumDelay)

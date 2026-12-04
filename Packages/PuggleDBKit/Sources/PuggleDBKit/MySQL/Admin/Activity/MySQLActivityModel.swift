@@ -166,10 +166,19 @@ public struct MySQLProcess: Hashable, Sendable, Identifiable {
     /// One of PuggleDB’s own: a connection of the session that read the list (the one that read it, a pooled one, or a
     /// console’s).
     public var isOwnConnection: Bool
+    /// The server that listed it, as text to compare (its `@@server_uuid`, and on Aurora its instance too): a name may
+    /// lead to several servers, each numbering its connections its own way, so it’s stopped only on that one. Nil when
+    /// not known.
+    public var server: String?
+    /// When the server that listed it started, by that server’s clock (`UNIX_TIMESTAMP()` less its `Uptime`): a restarted
+    /// server keeps its `@@server_uuid` but numbers its connections from the start again, so a number names the same
+    /// connection only while this stays the same (`MySQLServerActivity.otherConnection`). Nil when not known.
+    public var serverStarted: Date?
 
     public init(id: UInt64, user: String, host: String = "", database: String? = nil, command: String = "Sleep", seconds: Int = 0, state: String? = nil,
                 statement: String? = nil, threadID: UInt64? = nil, connectionType: String? = nil, program: String? = nil, transactionState: String? = nil,
-                transactionStarted: Date? = nil, rowsLocked: Int? = nil, rowsModified: Int? = nil, isOwnConnection: Bool = false) {
+                transactionStarted: Date? = nil, rowsLocked: Int? = nil, rowsModified: Int? = nil, isOwnConnection: Bool = false, server: String? = nil,
+                serverStarted: Date? = nil) {
         self.id = id
         self.user = user
         self.host = host
@@ -186,6 +195,8 @@ public struct MySQLProcess: Hashable, Sendable, Identifiable {
         self.rowsLocked = rowsLocked
         self.rowsModified = rowsModified
         self.isOwnConnection = isOwnConnection
+        self.server = server
+        self.serverStarted = serverStarted
     }
 
     /// One of the server’s own threads (the event scheduler, replication, InnoDB’s background threads), which can’t be

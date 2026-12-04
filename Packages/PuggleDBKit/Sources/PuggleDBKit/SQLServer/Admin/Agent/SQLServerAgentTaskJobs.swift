@@ -47,7 +47,8 @@ public enum SQLServerAgentTaskJobs {
         lines.append("DECLARE @path nvarchar(4000) = \(AdminDataSQL.literal(folder)) + @name;")
         var options = sample
         options.statsPercent = 10
-        lines.append(SQLServerBackup.backupStatement(options, clock: nil, devices: (isURL ? "URL" : "DISK") + " = @path"))
+        var variables = TSQLVariables()
+        lines.append(SQLServerBackup.backupStatement(options, clock: nil, devices: (isURL ? "URL" : "DISK") + " = @path", variables: &variables))
         if task.verify {
             lines.append("""
                 DECLARE @position int = (SELECT TOP (1) bs.position FROM msdb.dbo.backupset AS bs

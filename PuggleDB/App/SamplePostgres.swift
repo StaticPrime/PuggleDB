@@ -8,6 +8,14 @@ import PuggleDBKit
 nonisolated enum SamplePostgres {
     /// A host the sample server refuses, to see a connection fail.
     static let unreachableHost = "unreachable.example"
+    /// A host whose sample server also has `twinDatabases`, for the self-test's checks of names written two ways.
+    static let twinsHost = "twins.example"
+    /// Two databases whose names differ only in how an accent is written (`é` as one scalar, and `e` with U+0301), which
+    /// PostgreSQL keeps apart, with different owners so the two can be told apart.
+    static let twinDatabases: [PGDatabase] = [
+        PGDatabase(name: "puggledb_t_caf\u{E9}", owner: "pug"),
+        PGDatabase(name: "puggledb_t_cafe\u{301}", owner: "ann"),
+    ]
 
     static var connector: any PostgresConnector { SamplePostgresConnector() }
 
@@ -111,7 +119,9 @@ nonisolated private final class SamplePostgresSession: PostgresSession {
         self.profile = profile
     }
 
-    func databases() async throws -> [PGDatabase] { SamplePostgres.databases }
+    func databases() async throws -> [PGDatabase] {
+        profile.hosts.first?.host == SamplePostgres.twinsHost ? SamplePostgres.databases + SamplePostgres.twinDatabases : SamplePostgres.databases
+    }
 
     func execute(_ sql: String, parameters: [String?], in database: String, options: PGExecuteOptions) async throws -> [PGResult] {
         throw Self.noSQL

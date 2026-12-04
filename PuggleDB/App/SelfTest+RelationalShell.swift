@@ -6,7 +6,7 @@ import os
 /// The self-test's checks of what every SQL kind's windows share, on a made-up MySQL server
 /// (`SelfTestRelationalServer`): an open connection goes by the settings saved since it last tried, a change that waits
 /// for a lock waits only so long and can be stopped, a table without transactions keeps what a submit saved before it
-/// failed, and Change Column… changes what’s edited and nothing else.
+/// failed, and Change Column… and Rename… change what’s edited and nothing else.
 /// They use the windows' models without a window, so nothing shows on screen. Check names start with "sql shell: ".
 extension SelfTest {
     static func checkRelationalShell(app: AppModel) async {
@@ -14,6 +14,7 @@ extension SelfTest {
         await checkWaitingChanges(app)
         await checkKeptRows()
         checkSpacedColumn()
+        checkSpacedRename()
     }
 
     /// An app of the check's own: its saved connections in memory, and the made-up server for MySQL's.
@@ -273,6 +274,20 @@ extension SelfTest {
               opened == column && problem == nil && changed == RelationalColumnDraft(name: " a", type: "int", isNullable: false, comment: "note ")
                   && typed == RelationalColumnDraft(name: "b", type: "int", isNullable: false, comment: "other"),
               "“\(opened.name)” “\(opened.comment ?? "")” \(problem ?? "") “\(typed.name)”")
+    }
+
+    /// Rename… on a table whose name starts and ends with a space, beside one named without them.
+    private static func checkSpacedRename() {
+        let form = RelationalExplorerNameForm(what: "table", existing: [], maxLength: 128, original: " a ")
+        let untouched = form.problem
+        form.name = " b "
+        let typed = (problem: form.problem, name: form.trimmedName)
+        form.name = "a"
+        let unspaced = form.problem
+        form.name = " a "
+        check("sql shell: Rename… takes the name a table has, white space and all, for no new name, and trims a name typed",
+              untouched == "Type its new name." && typed.problem == nil && typed.name == "b" && unspaced == nil && form.problem == untouched,
+              "untouched: \(untouched ?? "no problem"); typed: “\(typed.name)” \(typed.problem ?? ""); unspaced: \(unspaced ?? "no problem")")
     }
 }
 

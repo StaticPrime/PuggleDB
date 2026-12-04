@@ -5,25 +5,47 @@ import Foundation
 /// An id is the path of its ancestors’ components and its own, joined by "/". A folder’s component is its kind
 /// (“tables”); an item’s is its kind, a colon and its name (“table:dbo.Orders”), with “%”, “/”, “:” and “.” in names
 /// percent-escaped so the path reads back unambiguously.
+///
+/// Ids are compared as Swift compares text, which takes two names that differ only in how an accent is written (`é`,
+/// and `e` followed by U+0301) for one, as SQL Server’s usual collations do. Under a binary collation they’re two names,
+/// so there every scalar past ASCII is escaped too, as its UTF-8 bytes, and their ids stay two. Which collation compares
+/// the names under a node is its `name_collation` value (`nameCollation`): the server’s at the top, set on the roots;
+/// a database’s below its node. Folders and items inherit it.
 enum SQLServerExplorerNodes {
     // MARK: Ids
 
-    /// A name made safe for an id’s component.
-    static func escape(_ name: String) -> String {
+    /// The value that names the collation the names under a node are compared by.
+    static let nameCollation = "name_collation"
+
+    /// A name made safe for an id’s component: “%”, “/”, “:” and “.” as `%25`, `%2F`, `%3A` and `%2E`; with
+    /// `binary`, every scalar past ASCII as its UTF-8 bytes too (“é” as `%C3%A9`).
+    static func escape(_ name: String, binary: Bool = false) -> String {
         ScalarText.rewriting(name) { scalar in
             switch scalar {
             case "%": "%25"
             case "/": "%2F"
             case ":": "%3A"
             case ".": "%2E"
-            default: nil
+            default: binary && !scalar.isASCII ? String(scalar).utf8.map { String(format: "%%%02X", $0) }.joined() : nil
             }
         }
     }
 
-    /// An item’s component: its kind, then its name’s parts (schema and name) escaped and joined by ".".
-    static func component(_ kind: SQLServerExplorerKind, _ parts: String...) -> String {
-        kind.rawValue + ":" + parts.map(escape).joined(separator: ".")
+    /// An item’s component: its kind, then its name’s parts (schema and name) escaped and joined by "."; `binary` as
+    /// `escape` takes it.
+    static func component(_ kind: SQLServerExplorerKind, _ parts: String..., binary: Bool = false) -> String {
+        kind.rawValue + ":" + parts.map { escape($0, binary: binary) }.joined(separator: ".")
+    }
+
+    /// Whether the names under `node` are compared scalar by scalar: its `name_collation` is binary.
+    static func comparesScalars(under node: RelationalExplorerNode?) -> Bool {
+        SQLServerNameRule.isBinary(node?.values[nameCollation])
+    }
+
+    /// The values a root carries: the server’s collation, which compares the names under it (empty when unknown).
+    static func rootValues(collation: String?) -> [String: String] {
+        guard let collation, !collation.isEmpty else { return [:] }
+        return [nameCollation: collation]
     }
 
     static func id(_ parent: String?, _ component: String) -> String {
@@ -34,12 +56,13 @@ enum SQLServerExplorerNodes {
     // MARK: Nodes
 
     /// A folder under `parent` (nil for a root). It inherits its parent’s database, object and the values that say
-    /// where it is (the schema it’s grouped under, the parent object’s type and name).
+    /// where it is (the schema it’s grouped under, the parent object’s type and name, the collation its names are
+    /// compared by).
     static func folder(_ kind: SQLServerExplorerKind, under parent: RelationalExplorerNode?, title: String? = nil, symbol: String? = nil,
                        detail: String? = nil, badges: [RelationalExplorerBadge] = [], isExpandable: Bool = true, isDimmed: Bool = false,
                        values: [String: String] = [:]) -> RelationalExplorerNode {
         var inherited: [String: String] = [:]
-        for key in ["schema_group", "parent_type", "availability_group"] {
+        for key in ["schema_group", "parent_type", "availability_group", nameCollation] {
             if let value = parent?.values[key] { inherited[key] = value }
         }
         inherited.merge(values) { _, new in new }
@@ -48,15 +71,19 @@ enum SQLServerExplorerNodes {
                                       database: parent?.database, object: parent?.object, values: inherited)
     }
 
-    /// An item under `parent`, named by `parts` in its id.
+    /// An item under `parent`, named by `parts` in its id, escaped by the collation its parent’s names are compared by.
+    /// It inherits that collation unless `values` names another (a database’s own).
     static func item(_ kind: SQLServerExplorerKind, _ parts: [String], under parent: RelationalExplorerNode, title: String, detail: String? = nil,
                      symbol: String? = nil, badges: [RelationalExplorerBadge] = [], isExpandable: Bool = false, isDimmed: Bool = false,
                      database: String? = nil, object: RelationalObjectRef? = nil, target: RelationalDefinitionTarget? = nil,
                      values: [String: String] = [:]) -> RelationalExplorerNode {
         var inherited: [String: String] = [:]
-        if let group = parent.values["schema_group"] { inherited["schema_group"] = group }
+        for key in ["schema_group", nameCollation] {
+            if let value = parent.values[key] { inherited[key] = value }
+        }
         inherited.merge(values) { _, new in new }
-        let component = kind.rawValue + ":" + parts.map(escape).joined(separator: ".")
+        let binary = comparesScalars(under: parent)
+        let component = kind.rawValue + ":" + parts.map { escape($0, binary: binary) }.joined(separator: ".")
         return RelationalExplorerNode(id: id(parent.id, component), kind: kind.rawValue, title: title, detail: detail, symbol: symbol ?? itemSymbol(kind),
                                       badges: badges, isExpandable: isExpandable, isDimmed: isDimmed, database: database ?? parent.database,
                                       object: object, target: target, values: inherited)

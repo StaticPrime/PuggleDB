@@ -174,13 +174,16 @@ extension MySQLConnector {
                 throw DatabaseError.configuration(message: refusal)
             }
             steps.succeeded(.serverVersion, server.serverDescription + ".")
-            server.isAmazonRDS = !server.isAurora && factory.isAmazonRDSHost
+            server.isAmazonRDS = !server.isAurora && (server.isAmazonRDS || factory.isAmazonRDSHost)
             factory.sqlMode.set(server.sqlMode)
             factory.isAurora.set(server.isAurora)
+            factory.isAmazonRDS.set(server.isAmazonRDS)
             factory.account.set(server.currentUser)
-            try await factory.identify(first)
             // Aurora’s instance and topology, read once; a failure here leaves them to be read when they’re first asked for.
             let aurora = server.isAurora ? try? await AuroraTopologyReader().info(on: first) : nil
+            // The geographic systems the server defines beyond MySQL’s own, read once: which way round their points are.
+            server.spatialSystems = await MySQLSpatial.systems(on: first, timeout: Self.connectTimeout(profile))
+            factory.spatialSystems.set(server.spatialSystems)
             let user = try await factory.signIn.credentials().user
             let session = MySQLClientSession(
                 profile: profile, server: server, user: user, first: first, factory: factory, tunnel: tunnel, aurora: aurora, poolSize: poolSize,
@@ -235,7 +238,7 @@ extension MySQLConnector {
             let factory = MySQLConnectionFactory(
                 profile: profile, host: host, plan: plan, streams: MySQLStreamOpener(proxy: proxy, tunnel: tunnel), signIn: signIn,
                 connectTimeout: Self.connectTimeout(profile), greetingLimit: greetingLimit(profile, host: host),
-                commandTimeout: Self.commandTimeout(profile), readOnlyRefusal: profile.isReadOnly ? readOnlyRefusal : nil, appVersion: appVersion
+                auroraGreetingLimit: auroraGreetingLimit(profile), commandTimeout: Self.commandTimeout(profile), readOnlyRefusal: profile.isReadOnly ? readOnlyRefusal : nil, appVersion: appVersion
             )
             try await lookUpHost(host, profile: profile, steps: steps, progress: progress)
             return (factory, tunnel)
@@ -335,12 +338,18 @@ extension MySQLConnector {
         return .seconds(seconds)
     }
 
-    /// How long to wait for the greeting once TCP is connected: for Aurora (by kind or by an RDS host name) up to the
-    /// wake-up limit, since a paused serverless instance holds the greeting while it wakes; otherwise the connect
-    /// timeout.
+    /// How long to wait for the greeting once TCP is connected: for an Aurora connection up to the wake-up limit, since a
+    /// paused serverless instance holds the greeting while it wakes; otherwise the connect timeout (a MySQL connection’s
+    /// later ones wait `auroraGreetingLimit` once the server says it’s Aurora). Amazon RDS for MySQL doesn’t pause.
     func greetingLimit(_ profile: MySQLProfile, host: String) -> Duration {
         let connect = Self.connectTimeout(profile) ?? wakeUpLimit
-        guard profile.kind == .auroraMySQL || RDSAuthToken.region(fromHost: host) != nil else { return connect }
-        return max(connect, wakeUpLimit)
+        guard profile.kind == .auroraMySQL else { return connect }
+        return auroraGreetingLimit(profile)
+    }
+
+    /// How long to wait for the greeting of a server that is Aurora: up to the wake-up limit, or the connect timeout when
+    /// that’s longer.
+    func auroraGreetingLimit(_ profile: MySQLProfile) -> Duration {
+        max(Self.connectTimeout(profile) ?? wakeUpLimit, wakeUpLimit)
     }
 }

@@ -24,9 +24,10 @@ enum SQLServerServerAdmin {
         quote(schema: object.schema, name: object.name)
     }
 
-    /// Unicode text as a T-SQL literal, with `'` doubled: `N'O''Brien'`.
+    /// Unicode text as a T-SQL literal, with `'` doubled: `N'O''Brien'`, joined on where T-SQL would lose characters
+    /// (`TSQLText.stringLiteral`).
     static func literal(_ text: String) -> String {
-        "N'" + ScalarText.doubling("'", in: text) + "'"
+        TSQLText.stringLiteral(text)
     }
 
     /// `N'…'`, or `NULL` for nil.

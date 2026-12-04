@@ -66,7 +66,13 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
     @ObservationIgnored weak var hostWindow: NSWindow?
 
     /// The database the console works in: the header's chooser and `USE` in a script change it.
-    private(set) var database: String
+    private(set) var database: String {
+        get { databaseName.text }
+        set { databaseName = ScalarName(newValue) }
+    }
+    /// `database` by its name's scalars, so that a move to the other of two names that differ only in how an accent is
+    /// written (MySQL keeps both) is a change those watching it see.
+    private var databaseName: ScalarName
     /// The script in the editor.
     var script = "" {
         didSet {
@@ -109,6 +115,8 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
     private(set) var connectionState: ConnectionState = .connecting
     /// The server's number for the console's connection (SQL Server's session ID).
     private(set) var processID: Int?
+    /// Why the header shows no number for the console's connection, whose number may not be the server's.
+    private(set) var processNote: String?
     @ObservationIgnored private(set) var serverConnection: (any RelationalConnection)?
     @ObservationIgnored private var connectTask: Task<(any RelationalConnection)?, Never>?
     @ObservationIgnored private var connectGeneration = 0
@@ -221,7 +229,7 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
 
     init(connection: RelationalOpenConnection, database: String) {
         self.connection = connection
-        self.database = database
+        databaseName = ScalarName(database)
         let preferences = Self.preferences(for: connection)
         layout = preferences.resultsAsText ? .text : .grid
         keepsGoingAfterErrors = preferences.continuesAfterError
@@ -348,6 +356,7 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
             }
             serverConnection = opened
             processID = support?.processID(of: opened)
+            processNote = support?.processNote(of: opened)
             if sessionOptions.isEmpty { sessionOptions = preferences.sessionOptions }
             if let support, !sessionOptions.isEmpty {
                 do {
@@ -360,7 +369,7 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
             defaultSchemas = await support?.defaultSchemas(on: opened) ?? []
             connectionState = .ready
             // A database chosen while the connection opened is moved to now.
-            if self.database != database { await moveSession(to: self.database, from: database) }
+            if !ScalarName.same(self.database, database) { await moveSession(to: self.database, from: database) }
             loadCatalog()
             return opened
         } catch {
@@ -397,6 +406,7 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
         connectTask = nil
         connectGeneration &+= 1
         processID = nil
+        processNote = nil
         transactionStatus = .idle
         madeTemporaryTables = false
         if let old { await old.close() }
@@ -406,6 +416,7 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
     func connectionLost(_ message: String) {
         serverConnection = nil
         processID = nil
+        processNote = nil
         connectionState = .failed(message)
         if transactionStatus != .idle {
             note("The connection was lost, and its transaction with it: nothing in it was committed.", isError: true)
@@ -419,7 +430,7 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
     /// (its temporary tables, options and transaction stay); otherwise (Azure SQL Database) a new connection to it,
     /// after a warning when a transaction or temporary tables would be lost. The header follows at once.
     func switchDatabase(to name: String) {
-        guard name != database, !isClosed else { return }
+        guard !ScalarName.same(name, database), !isClosed else { return }
         let previous = database
         database = name
         problem = nil
@@ -431,13 +442,13 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
     /// Moves the session from one database to another (the console's `database` already says the new one).
     private func moveSession(to name: String, from previous: String) async {
         while isBusy, !isClosed { try? await Task.sleep(for: .milliseconds(50)) }
-        guard !isClosed, database == name else { return }
+        guard !isClosed, ScalarName.same(database, name) else { return }
         if let statement = support?.useDatabaseStatement(name, server: connection.session) {
             guard let serverConnection else { return }
             activity = .working
             let moved = await runControl(statement, on: serverConnection)
             activity = nil
-            if !moved, database == name {
+            if !moved, ScalarName.same(database, name) {
                 database = previous
                 resetCompletions()
                 loadCatalog()
@@ -454,7 +465,7 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
                                         + "nothing in an open transaction is committed.",
                                      action: "Switch")
             guard goOn, !isClosed else {
-                if database == name {
+                if ScalarName.same(database, name) {
                     database = previous
                     resetCompletions()
                     loadCatalog()
@@ -468,7 +479,7 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
 
     /// The run moved the session to another database (`USE` in the script).
     func followDatabase(_ name: String) {
-        guard name != database else { return }
+        guard !ScalarName.same(name, database) else { return }
         database = name
         resetCompletions()
         loadCatalog()

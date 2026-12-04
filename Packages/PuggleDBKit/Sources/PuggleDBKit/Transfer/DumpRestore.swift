@@ -53,7 +53,7 @@ enum DumpFolderReading {
             throw TransferError("“\(url.lastPathComponent)” doesn’t hold a dump: there are no .bson or .metadata.json files in it or in the folders inside it.")
         }
         collections.sort { lhs, rhs in
-            if lhs.database != rhs.database { return naturalOrder(lhs.database, rhs.database) }
+            if !ScalarName.same(lhs.database, rhs.database) { return naturalOrder(lhs.database, rhs.database) }
             return naturalOrder(lhs.name, rhs.name)
         }
         return DumpFolder(url: url, collections: collections)
@@ -92,7 +92,7 @@ enum DumpFolderReading {
             collections.append(DumpFolder.Collection(database: database, name: name, documentsFile: documentsFile, metadata: info, bytes: size(of: documentsFile)))
         }
         if let views = documents["system.views"] {
-            for view in try legacyViews(views, database: database) where !collections.contains(where: { $0.name == view.name }) {
+            for view in try legacyViews(views, database: database) where !collections.contains(where: { ScalarName.same($0.name, view.name) }) {
                 collections.append(view)
             }
         }
@@ -229,9 +229,9 @@ struct DumpImportRunner {
             return
         }
         // A view on a collection restored under another name follows it there.
-        var renamed: [String: String] = [:]
-        for other in job.items where other.source.database == item.source.database && other.target.database == target.database {
-            renamed[other.source.name] = renamed[other.source.name] ?? other.target.collection
+        var renamed: [ScalarName: String] = [:]
+        for other in job.items where ScalarName.same(other.source.database, item.source.database) && ScalarName.same(other.target.database, target.database) {
+            renamed[ScalarName(other.source.name)] = renamed[ScalarName(other.source.name)] ?? other.target.collection
         }
         let definition = CollectionMaking.viewOptions(options, renamed: renamed)
         do {

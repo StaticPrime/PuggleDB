@@ -35,8 +35,10 @@ struct SQLServerRowChangeStatements {
     /// The type every parameter is sent as: Unicode text, which the statements convert where they must.
     static let parameterType = RelationalColumnType(name: "nvarchar(max)", category: .text)
 
-    private var columns: [String: RelationalColumnInfo] {
-        Dictionary(table.columns.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+    /// The table's columns by name, scalar by scalar: of two whose names differ only in how an accent is written (which a
+    /// binary collation keeps apart), each value is written for its own column.
+    private var columns: [ScalarName: RelationalColumnInfo] {
+        Dictionary(table.columns.map { (ScalarName($0.name), $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     private var objectName: String { SQLServerQueryText.qualified(table.object.ref) }
@@ -67,15 +69,17 @@ struct SQLServerRowChangeStatements {
 
     // MARK: Updates
 
-    private func update(key: RelationalRowChanges.RowKey, edits: [String: String?], finder: Finder) throws -> (sql: String, parameters: [RelationalParameter])? {
+    private func update(key: RelationalRowChanges.RowKey, edits: [ScalarName: String?], finder: Finder) throws
+        -> (sql: String, parameters: [RelationalParameter])? {
+        let columns = self.columns
         let writable = ordered(Array(edits.keys)).filter { name in columns[name].map(Self.isWritten) ?? true }
         guard !writable.isEmpty else { return nil }
         var values = Values(literals: literals)
-        var assigned: [String: String] = [:]
+        var assigned: [ScalarName: String] = [:]
         let assignments = writable.map { name -> String in
             let written = values.add(edits[name] ?? nil, column: columns[name], comparing: false)
             assigned[name] = written
-            return SQLServerQueryText.bracketed(name) + " = " + written
+            return SQLServerQueryText.bracketed(name.text) + " = " + written
         }
         let condition = try finder.condition(for: key, values: &values)
         var sql = "UPDATE \(objectName) SET \(assignments.joined(separator: ", "))"
@@ -85,8 +89,9 @@ struct SQLServerRowChangeStatements {
             // The row as stored, found by its key, with the new values of key columns the edit changed.
             var readBack = Values(literals: literals, parameters: values.parameters)
             let lookup = try finder.identity.map { name -> String in
-                if let written = assigned[name] {
-                    return edits[name].flatMap { $0 } == nil ? SQLServerQueryText.bracketed(name) + " IS NULL" : SQLServerQueryText.bracketed(name) + " = " + written
+                if let written = assigned[ScalarName(name)] {
+                    return edits[ScalarName(name)].flatMap { $0 } == nil ? SQLServerQueryText.bracketed(name) + " IS NULL"
+                        : SQLServerQueryText.bracketed(name) + " = " + written
                 }
                 return try finder.comparison(name, in: key, values: &readBack)
             }
@@ -98,10 +103,11 @@ struct SQLServerRowChangeStatements {
 
     // MARK: Inserts
 
-    private func insert(_ row: [String: String?], defaults: Set<String>, identity: [String]) -> (sql: String, parameters: [RelationalParameter]) {
+    private func insert(_ row: [ScalarName: String?], defaults: Set<ScalarName>, identity: [String]) -> (sql: String, parameters: [RelationalParameter]) {
+        let columns = self.columns
         var values = Values(literals: literals)
-        var names: [String] = []
-        var written: [String: String] = [:]
+        var names: [ScalarName] = []
+        var written: [ScalarName: String] = [:]
         var identityInsert = false
         for name in ordered(Array(row.keys)) where !defaults.contains(name) {
             let value = row[name] ?? nil
@@ -120,7 +126,7 @@ struct SQLServerRowChangeStatements {
         if names.isEmpty {
             insert = "INSERT INTO \(objectName)\(output) DEFAULT VALUES;"
         } else {
-            let list = names.map(SQLServerQueryText.bracketed).joined(separator: ", ")
+            let list = names.map { SQLServerQueryText.bracketed($0.text) }.joined(separator: ", ")
             let row = names.compactMap { written[$0] }.joined(separator: ", ")
             insert = "INSERT INTO \(objectName) (\(list))\(output) VALUES (\(row));"
         }
@@ -145,14 +151,14 @@ struct SQLServerRowChangeStatements {
 
     /// The SELECT that reads an inserted row back on a table whose triggers rule out OUTPUT: by its new identity value
     /// when the server picked one, else by its key when the row gave every key column; nil when neither finds it.
-    private func readBack(afterInserting written: [String: String], row: [String: String?], identity: [String]) -> String? {
-        if let generated = table.columns.first(where: { $0.identity != .none && written[$0.name] == nil }) {
+    private func readBack(afterInserting written: [ScalarName: String], row: [ScalarName: String?], identity: [String]) -> String? {
+        if let generated = table.columns.first(where: { $0.identity != .none && written[ScalarName($0.name)] == nil }) {
             return "SELECT * FROM \(objectName) WHERE \(SQLServerQueryText.bracketed(generated.name)) = SCOPE_IDENTITY();"
         }
         guard !identity.isEmpty else { return nil }
         var lookup: [String] = []
         for name in identity {
-            guard let value = written[name], row[name].flatMap({ $0 }) != nil else { return nil }
+            guard let value = written[ScalarName(name)], row[ScalarName(name)].flatMap({ $0 }) != nil else { return nil }
             lookup.append(SQLServerQueryText.bracketed(name) + " = " + value)
         }
         return "SELECT * FROM \(objectName) WHERE \(lookup.joined(separator: " AND "));"
@@ -167,14 +173,14 @@ struct SQLServerRowChangeStatements {
     }
 
     /// Column names in the table’s order, then any it doesn’t have, by name.
-    private func ordered(_ names: [String]) -> [String] {
+    private func ordered(_ names: [ScalarName]) -> [ScalarName] {
         let columns = self.columns
         return names.sorted { left, right in
             switch (columns[left]?.position, columns[right]?.position) {
             case let (l?, r?): l < r
             case (_?, nil): true
             case (nil, _?): false
-            case (nil, nil): left < right
+            case (nil, nil): ScalarName.precedes(left.text, right.text)
             }
         }
     }
@@ -182,11 +188,11 @@ struct SQLServerRowChangeStatements {
     /// How rows are found: by the row identity, or by every comparable column the row key holds.
     private struct Finder {
         let identity: [String]
-        let columns: [String: RelationalColumnInfo]
+        let columns: [ScalarName: RelationalColumnInfo]
         let table: RelationalTableDetails
 
         /// A finder for the changes, which throws when a table without a key has a changed row it can’t compare.
-        init(identity: [String], columns: [String: RelationalColumnInfo], table: RelationalTableDetails, changes: RelationalRowChanges) throws {
+        init(identity: [String], columns: [ScalarName: RelationalColumnInfo], table: RelationalTableDetails, changes: RelationalRowChanges) throws {
             self.identity = identity
             self.columns = columns
             self.table = table
@@ -202,15 +208,15 @@ struct SQLServerRowChangeStatements {
 
         /// The columns of a row key that find it when the table has no key: the ones whose type `=` compares, in the
         /// table’s order.
-        static func comparableNames(in key: RelationalRowChanges.RowKey, columns: [String: RelationalColumnInfo]) -> [String] {
+        static func comparableNames(in key: RelationalRowChanges.RowKey, columns: [ScalarName: RelationalColumnInfo]) -> [String] {
             key.values.keys.filter { name in columns[name].map { SQLServerQueryText.isComparable($0.type) } ?? true }.sorted { left, right in
                 switch (columns[left]?.position, columns[right]?.position) {
                 case let (l?, r?): l < r
                 case (_?, nil): true
                 case (nil, _?): false
-                case (nil, nil): left < right
+                case (nil, nil): ScalarName.precedes(left.text, right.text)
                 }
-            }
+            }.map(\.text)
         }
 
         /// `key = @p1 AND …`, by the row identity or by the row’s comparable columns.
@@ -221,11 +227,11 @@ struct SQLServerRowChangeStatements {
 
         /// `[name] = value`, or `[name] IS NULL`.
         func comparison(_ name: String, in key: RelationalRowChanges.RowKey, values: inout Values) throws -> String {
-            guard let value = key.values[name] else {
+            guard let value = key.values[ScalarName(name)] else {
                 throw DatabaseError.invalidWrite(message: "A changed row has no “\(name)” value to find it by, so nothing was changed.")
             }
             guard let value else { return SQLServerQueryText.bracketed(name) + " IS NULL" }
-            return SQLServerQueryText.bracketed(name) + " = " + values.add(value, column: columns[name], comparing: true)
+            return SQLServerQueryText.bracketed(name) + " = " + values.add(value, column: columns[ScalarName(name)], comparing: true)
         }
 
         /// What runs right after an UPDATE or DELETE: a sentence, thrown, when it touched no row or several, so the
@@ -241,10 +247,11 @@ struct SQLServerRowChangeStatements {
 
         /// Keys in a steady order: by the values that find them.
         func keyOrder(_ left: RelationalRowChanges.RowKey, _ right: RelationalRowChanges.RowKey) -> Bool {
-            let names = isByKey ? identity : Array(Set(left.values.keys).union(right.values.keys)).sorted()
+            let names = isByKey ? identity.map(ScalarName.init)
+                : Array(Set(left.values.keys).union(right.values.keys)).sorted { ScalarName.precedes($0.text, $1.text) }
             let l = names.map { (left.values[$0] ?? nil) ?? "\u{0}" }
             let r = names.map { (right.values[$0] ?? nil) ?? "\u{0}" }
-            return l.lexicographicallyPrecedes(r)
+            return l.lexicographicallyPrecedes(r, by: ScalarName.precedes)
         }
     }
 

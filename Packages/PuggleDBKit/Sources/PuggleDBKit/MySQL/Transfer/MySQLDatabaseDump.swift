@@ -96,22 +96,24 @@ public struct MySQLDatabaseDump: Sendable {
         return try await runner.run()
     }
 
-    /// The databases the scope covers, each with the objects chosen in it (nil: all of them), in order.
+    /// The databases the scope covers, each with the objects chosen in it (nil: all of them), in order. Names are told
+    /// apart by their scalars: MySQL keeps `é` and `e` with U+0301 as two databases, or two tables.
     var databases: [(name: String, objects: [String]?)] {
         switch scope {
         case .database(let database):
             return [(database, nil)]
         case .schemas(let database, let schemas):
             let names = schemas.isEmpty ? [database] : schemas
-            return names.reduce(into: [String]()) { list, name in if !name.isEmpty, !list.contains(name) { list.append(name) } }.map { ($0, nil) }
+            return names.filter { !$0.isEmpty }.uniqueByScalars().map { ($0, nil) }
         case .objects(let refs):
             var order: [String] = []
-            var chosen: [String: [String]] = [:]
+            var chosen: [ScalarName: [String]] = [:]
             for ref in refs {
-                if chosen[ref.database] == nil { order.append(ref.database) }
-                if chosen[ref.database]?.contains(ref.name) != true { chosen[ref.database, default: []].append(ref.name) }
+                let database = ScalarName(ref.database)
+                if chosen[database] == nil { order.append(ref.database) }
+                if chosen[database]?.containsByScalars(ref.name) != true { chosen[database, default: []].append(ref.name) }
             }
-            return order.map { ($0, chosen[$0]) }
+            return order.map { ($0, chosen[ScalarName($0)]) }
         }
     }
 }
@@ -194,11 +196,11 @@ struct MySQLDatabaseDumpRunner {
             var current = plans.count == 1 ? plans[0].name : nil
             var written: String?
             func enter(_ database: String, isNew: Bool = false) async throws {
-                if current != database {
+                if current.map({ ScalarName.same($0, database) }) != true {
                     _ = try await connection.execute("USE " + MySQLTransferSQL.quote(database))
                     current = database
                 }
-                if makesDatabases, written != database {
+                if makesDatabases, written.map({ ScalarName.same($0, database) }) != true {
                     try file.write((isNew ? "" : "\n") + "USE " + MySQLTransferSQL.quote(database) + ";\n")
                     written = database
                 }
@@ -285,7 +287,8 @@ struct MySQLDatabaseDumpRunner {
     }
 
     /// Writes an object’s definition: a DROP first when the options say, then its statements, a routine’s, trigger’s or
-    /// event’s between DELIMITER lines and under the settings it was made with.
+    /// event’s between DELIMITER lines and under the settings it was made with. A table whose emoji MySQL gave back as
+    /// question marks has a comment above its CREATE saying where.
     private func define(_ object: MySQLDatabaseDumpObject, settings: MySQLDatabaseDumpRoutine? = nil, into file: RelationalDumpFile,
                         on connection: any RelationalConnection) async throws {
         var statements = try await definitions.statements(for: object, on: connection)
@@ -298,9 +301,20 @@ struct MySQLDatabaseDumpRunner {
         var text = MySQLDatabaseDumpText.heading(for: object)
         if options.dropsExisting { text += "DROP " + object.keyword + " IF EXISTS " + object.dropName + ";\n" }
         if let settings { text += MySQLDatabaseDumpText.enter(settings) }
+        if let note = await lostTextNote(object, statements: statements, on: connection) { text += note + "\n" }
         for statement in statements { text += MySQLTransferSQL.scriptStatement(statement, compound: object.isCompound) }
         if let settings { text += MySQLDatabaseDumpText.leave(settings) }
         try file.write(text)
+    }
+
+    /// The comment that goes above a table’s CREATE when MySQL gave back the emoji in its statement as question marks, saying
+    /// where (`MySQLLostText`), as scripts have it; nil for other objects, a table without them, or when that can’t be read.
+    /// Only a statement with a “?” costs a query.
+    private func lostTextNote(_ object: MySQLDatabaseDumpObject, statements: [String], on connection: any RelationalConnection) async -> String? {
+        guard case .table(let table) = object, let create = statements.first else { return nil }
+        let parts = (try? await MySQLLostText.find(in: MySQLCreateStatement(text: create), table: table, server: server,
+                                                   query: { try await connection.query($0).mySQLCatalogRows })) ?? []
+        return MySQLLostText.note(parts, before: "restoring the dump")
     }
 
     /// Writes a table’s rows as INSERT statements, streamed from the snapshot. False when the dump was stopped.

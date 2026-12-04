@@ -345,7 +345,7 @@ private struct RedisCommandDetail: View {
 
     private func badge(for argument: RedisCommandArgument) -> some View {
         let (title, color): (String, Color) = argument.isMultiple ? ("Multiple", Theme.groupAny)
-            : argument.isOptional ? ("Optional", Theme.textTertiary) : ("Required", Theme.accent)
+            : argument.isOptional ? ("Optional", Theme.textTertiary) : ("Required", Theme.accentText)
         return Text(title)
             .font(.db(9.5, .semibold))
             .foregroundStyle(color)

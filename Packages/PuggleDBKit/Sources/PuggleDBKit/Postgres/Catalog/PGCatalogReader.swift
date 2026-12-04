@@ -34,7 +34,7 @@ enum PGCatalogReader {
         var start = relations.startIndex
         while start < relations.endIndex {
             let schema = relations[start].ref.schema
-            let end = relations[start...].firstIndex { $0.ref.schema != schema } ?? relations.endIndex
+            let end = relations[start...].firstIndex { !ScalarName.same($0.ref.schema, schema) } ?? relations.endIndex
             result += partitionsAfterParents(Array(relations[start..<end]))
             start = end
         }
@@ -65,7 +65,7 @@ enum PGCatalogReader {
         var partitionOf: String?
         if let parent = row.optional("parent_name") {
             let parentSchema = row.optional("parent_schema") ?? schema
-            partitionOf = parentSchema == schema ? parent : parentSchema + "." + parent
+            partitionOf = ScalarName.same(parentSchema, schema) ? parent : parentSchema + "." + parent
         }
         return PGRelation(ref: PGRelationRef(database: database, schema: schema, name: try row.text("name")), kind: kind,
                           oid: row.oid("oid") ?? 0, owner: row.optional("owner") ?? "", estimatedRows: row.int64("estimated_rows") ?? -1,
@@ -75,26 +75,27 @@ enum PGCatalogReader {
     /// Relations of one schema in name order, each partition moved right after its parent (and its own partitions
     /// after it). A partition whose parent is elsewhere stays in name order.
     static func partitionsAfterParents(_ relations: [PGRelation]) -> [PGRelation] {
-        let names = Set(relations.map(\.ref.name))
-        var children: [String: [PGRelation]] = [:]
+        // By the names' scalars, as PostgreSQL tells them apart.
+        let names = Set(relations.map { ScalarName($0.ref.name) })
+        var children: [ScalarName: [PGRelation]] = [:]
         var roots: [PGRelation] = []
         for relation in relations {
-            if let parent = relation.partitionOf, names.contains(parent), parent != relation.ref.name {
+            if let parent = relation.partitionOf.map(ScalarName.init), names.contains(parent), parent != ScalarName(relation.ref.name) {
                 children[parent, default: []].append(relation)
             } else {
                 roots.append(relation)
             }
         }
         var result: [PGRelation] = []
-        var visited: Set<String> = []
+        var visited: Set<ScalarName> = []
         func add(_ relation: PGRelation) {
-            guard visited.insert(relation.ref.name).inserted else { return }
+            guard visited.insert(ScalarName(relation.ref.name)).inserted else { return }
             result.append(relation)
-            for child in children[relation.ref.name] ?? [] { add(child) }
+            for child in children[ScalarName(relation.ref.name)] ?? [] { add(child) }
         }
         roots.forEach(add)
         // Anything left (a cycle can't happen, but never lose a relation).
-        relations.filter { !visited.contains($0.ref.name) }.forEach(add)
+        relations.filter { !visited.contains(ScalarName($0.ref.name)) }.forEach(add)
         return result
     }
 
@@ -106,13 +107,13 @@ enum PGCatalogReader {
         return try await columnInfos(rows, database: relation.database, session: session)
     }
 
-    static func columnsByRelation(in schema: String, database: String, session: any PostgresSession) async throws -> [String: [PGColumnInfo]] {
+    static func columnsByRelation(in schema: String, database: String, session: any PostgresSession) async throws -> [ScalarName: [PGColumnInfo]] {
         let filter = "n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm', 'f')"
         let rows = try await session.query(PGCatalogSQL.columns(filter: filter), parameters: [schema], in: database).catalogRows
         let columns = try await columnInfos(rows, database: database, session: session)
-        var byRelation: [String: [PGColumnInfo]] = [:]
+        var byRelation: [ScalarName: [PGColumnInfo]] = [:]
         for (row, column) in zip(rows, columns) {
-            byRelation[try row.text("relation"), default: []].append(column)
+            byRelation[ScalarName(try row.text("relation")), default: []].append(column)
         }
         return byRelation
     }

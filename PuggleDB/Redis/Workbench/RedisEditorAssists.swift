@@ -242,15 +242,15 @@ private final class RedisCompletionRow: NSTableCellView {
         self.item = item
         let emphasized = backgroundStyle == .emphasized
         let (letter, color): (String, NSColor) = switch item.kind {
-        case .command: ("C", Theme.accentNS)
-        case .subcommand: ("S", Theme.accentNS)
+        case .command: ("C", Theme.accentFillNS)
+        case .subcommand: ("S", Theme.accentFillNS)
         case .keyword: ("K", Theme.keyNS)
         case .key: ("k", Theme.stringNS)
         case .index: ("I", Theme.objectIdNS)
         case .field: ("F", Theme.numberNS)
         }
         badge.stringValue = letter
-        badge.textColor = .white
+        badge.textColor = Theme.onAccentNS
         badge.layer?.backgroundColor = color.cgColor
         let textColor: NSColor = emphasized ? .white : item.isDeprecated ? .secondaryLabelColor : .labelColor
         var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: textColor, .font: Theme.codeFont(12)]
@@ -293,7 +293,7 @@ final class RedisSignatureHint {
     static func text(for help: RedisSignatureHelp) -> NSAttributedString {
         let text = NSMutableAttributedString(string: help.syntax, attributes: [.font: Theme.codeFont(11.5), .foregroundColor: NSColor.labelColor])
         if let active = help.activeRange, NSMaxRange(active) <= text.length {
-            text.addAttributes([.font: Theme.codeFont(11.5, .bold), .foregroundColor: Theme.accentNS], range: active)
+            text.addAttributes([.font: Theme.codeFont(11.5, .bold), .foregroundColor: Theme.accentTextNS], range: active)
         }
         if !help.summary.isEmpty {
             text.append(NSAttributedString(string: "\n" + help.summary, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))

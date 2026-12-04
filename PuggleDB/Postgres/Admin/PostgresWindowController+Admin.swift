@@ -159,6 +159,8 @@ extension PostgresWindowController {
         item.target = self
         item.action = made.3
         item.isBordered = true
+        // Export and the server's tools are the main ones: the last to go to the » menu when the window runs short of room.
+        if identifier != AdminTransferItem.importData, identifier != AdminTransferItem.roles { item.visibilityPriority = .high }
         return item
     }
 }

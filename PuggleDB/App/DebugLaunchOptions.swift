@@ -864,7 +864,7 @@ extension DebugLaunchOptions {
             if let name = defaults.string(forKey: "DBSection"), let section = PostgresStructureModel.Section.allCases.first(where: { "\($0)" == name }) {
                 model?.section = section
             }
-            model?.selectedColumn = "customer_id"
+            model?.selectedColumn = ScalarName("customer_id")
         case "ddl":
             switch defaults.string(forKey: "DBObject") ?? "table" {
             case "function":

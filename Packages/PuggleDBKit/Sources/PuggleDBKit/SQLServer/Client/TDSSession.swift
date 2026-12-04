@@ -4,10 +4,15 @@ import os
 /// The pooled connections to one database: at most `maxSize` at once, each lent to one caller at a time. Every
 /// connection signs in to the pool’s database itself, so pools never switch databases (Azure SQL Database can’t). Idle
 /// ones are reused (reset first when a caller left them in another database), or closed by the session’s sweep once
-/// they’ve sat for its idle limit; broken ones, and ones given back in a transaction or still busy, are closed.
+/// they’ve sat for its idle limit; broken ones, and ones given back in a transaction or still busy, are closed. When the
+/// server has no room for another connection, a caller waits up to `waitLimit` for one another caller has to come back;
+/// it never waits for one it holds itself.
 actor TDSPool {
-    let database: String
+    /// The database every connection of the pool signs in to, as the session was first asked for it.
+    nonisolated let database: String
     let maxSize: Int
+    /// How long a caller waits for a connection to come back when the server has no room for another.
+    let waitLimit: Duration
     private let open: @Sendable () async throws -> TDSClientConnection
     private let clock = ContinuousClock()
     private var idle: [(connection: TDSClientConnection, since: ContinuousClock.Instant)] = []
@@ -17,14 +22,16 @@ actor TDSPool {
     private var nextWaiter = 0
     private var isClosed = false
 
-    init(database: String, maxSize: Int, open: @escaping @Sendable () async throws -> TDSClientConnection) {
+    init(database: String, maxSize: Int, waitLimit: Duration = .seconds(15), open: @escaping @Sendable () async throws -> TDSClientConnection) {
         self.database = database
         self.maxSize = max(maxSize, 1)
+        self.waitLimit = waitLimit
         self.open = open
     }
 
     /// A connection for one caller; hand it back with `checkIn`.
     func checkOut() async throws -> TDSClientConnection {
+        var deadline: ContinuousClock.Instant?
         while true {
             guard !isClosed else { throw CancellationError() }
             try Task.checkCancellation()
@@ -45,11 +52,23 @@ actor TDSPool {
                 }
                 return entry.connection
             }
-            if lent.count + opening < maxSize {
+            // A caller holding every lent connection (a use inside its own) would wait for itself: it gets one more.
+            if lent.count + opening < maxSize || (opening == 0 && !anotherCallerHoldsOne) {
                 opening += 1
                 let connection: TDSClientConnection
                 do {
                     connection = try await open()
+                } catch let refusal as PoolRoomRefusal {
+                    opening -= 1
+                    let limit = deadline ?? clock.now + waitLimit
+                    deadline = limit
+                    if !idle.isEmpty { continue }
+                    guard anotherCallerHoldsOne || opening > 0, clock.now < limit else {
+                        wakeWaiter()
+                        throw refusal.error
+                    }
+                    if let handed = try await waitInLine(until: limit, failure: refusal.error) { return handed }
+                    continue
                 } catch {
                     opening -= 1
                     wakeWaiter()
@@ -68,6 +87,11 @@ actor TDSPool {
         }
     }
 
+    /// Whether a connection is lent to a caller other than the running task: one that will come back without it.
+    private var anotherCallerHoldsOne: Bool {
+        lent.values.contains { !PooledConnections.isHeld($0) }
+    }
+
     /// Takes a connection back: kept for the next caller when it’s idle and healthy, closed otherwise.
     func checkIn(_ connection: TDSClientConnection) async {
         guard lent.removeValue(forKey: connection.id) != nil else { return }
@@ -80,6 +104,9 @@ actor TDSPool {
         if let waiter = popWaiter() {
             lent[connection.id] = connection
             waiter.resume(returning: connection)
+        } else if lent.count + idle.count + opening >= maxSize {
+            // One more than the pool holds, opened for a use inside another.
+            await connection.close()
         } else {
             idle.append((connection, clock.now))
         }
@@ -129,12 +156,23 @@ actor TDSPool {
 
     // MARK: Waiting
 
-    private func waitInLine() async throws -> TDSClientConnection? {
+    /// Waits for a connection given back (or nil: room to open one), until `deadline` when there is one, after which it
+    /// throws `failure`.
+    private func waitInLine(until deadline: ContinuousClock.Instant? = nil, failure: any Error = CancellationError()) async throws -> TDSClientConnection? {
         nextWaiter += 1
         let id = nextWaiter
+        var timer: Task<Void, Never>?
+        defer { timer?.cancel() }
         let handed = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<TDSClientConnection?, any Error>) in
                 waiters.append((id, continuation))
+                timer = deadline.map { deadline in
+                    Task.detached { [weak self] in
+                        try? await Task.sleep(until: deadline, clock: .continuous)
+                        guard !Task.isCancelled else { return }
+                        await self?.leaveLine(id, throwing: failure)
+                    }
+                }
             }
         } onCancel: {
             Task { await self.leaveLine(id) }
@@ -146,9 +184,9 @@ actor TDSPool {
         return handed
     }
 
-    private func leaveLine(_ id: Int) {
+    private func leaveLine(_ id: Int, throwing error: any Error = CancellationError()) {
         guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
-        waiters.remove(at: index).continuation.resume(throwing: CancellationError())
+        waiters.remove(at: index).continuation.resume(throwing: error)
     }
 
     private func popWaiter() -> CheckedContinuation<TDSClientConnection?, any Error>? {
@@ -181,7 +219,10 @@ final class TDSClientSession: SQLServerSession {
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     private struct State: Sendable {
-        var pools: [String: TDSPool] = [:]
+        /// A pool a database, found by its name as the server compares database names (`isSameDatabase`): under a
+        /// binary collation two databases whose names differ only in how an accent is written have a pool each, which a
+        /// `String` key would take for one.
+        var pools: [TDSPool] = []
         var dedicated: [Int: WeakConnection] = [:]
         var isDisconnected = false
         var sweeper: Task<Void, Never>?
@@ -205,7 +246,7 @@ final class TDSClientSession: SQLServerSession {
             while !Task.isCancelled {
                 try? await Task.sleep(for: sweepInterval)
                 guard let self else { return }
-                for pool in self.state.withLock({ Array($0.pools.values) }) {
+                for pool in self.state.withLock({ $0.pools }) {
                     await pool.closeIdle(olderThan: idleLimit)
                 }
             }
@@ -233,13 +274,19 @@ final class TDSClientSession: SQLServerSession {
     }
 
     /// Opens one more connection. One that can’t be opened while others of the session’s are open isn’t a lost connection
-    /// (the server, a logon trigger or the database’s limit of sessions takes no more): what’s open goes on.
-    private func openOneMore(in database: String?) async throws -> TDSClientConnection {
+    /// (the server, a logon trigger or the database’s limit of sessions takes no more): what’s open goes on. For a pool,
+    /// one the server has no room for is a `PoolRoomRefusal`, so the pool can wait for one of its own to come back.
+    private func openOneMore(in database: String?, forPool: Bool = false) async throws -> TDSClientConnection {
+        var noRoom = false
         do {
-            return try await factory.open(database: database)
+            return try await factory.open(database: database, full: { noRoom = true })
         } catch let error as DatabaseError where error.isConnectionFailure {
             guard await hasOpenConnection else { throw error }
-            throw DatabaseError.configuration(message: error.errorDescription ?? "")
+            let refusal = DatabaseError.configuration(message: error.errorDescription ?? "")
+            if forPool, noRoom { throw PoolRoomRefusal(error: refusal) }
+            throw refusal
+        } catch where forPool && noRoom {
+            throw PoolRoomRefusal(error: error)
         }
     }
 
@@ -247,27 +294,37 @@ final class TDSClientSession: SQLServerSession {
     /// the server or the network ends one).
     private var hasOpenConnection: Bool {
         get async {
-            let (pools, dedicated) = state.withLock { state in (Array(state.pools.values), state.dedicated.values.compactMap(\.connection)) }
+            let (pools, dedicated) = state.withLock { state in (state.pools, state.dedicated.values.compactMap(\.connection)) }
             if dedicated.contains(where: \.isUsable) { return true }
             for pool in pools where await pool.hasOpenConnection { return true }
             return false
         }
     }
 
-    /// The pool for `database`, made on first use.
+    /// The pool for `database`, made on first use: the one for a name the server takes for the same database.
     private func pool(for database: String) throws -> TDSPool {
-        let made = TDSPool(database: database, maxSize: poolSize) { [weak self] in
+        let made = TDSPool(database: database, maxSize: poolSize, waitLimit: factory.connectTimeout ?? .seconds(15)) { [weak self] in
             guard let self else { throw CancellationError() }
-            return try await openOneMore(in: database)
+            return try await openOneMore(in: database, forPool: true)
         }
+        let kind = self.kind, dialect = self.dialect
         let pool = state.withLock { state -> TDSPool? in
             guard !state.isDisconnected else { return nil }
-            if let pool = state.pools[database] { return pool }
-            state.pools[database] = made
+            if let pool = state.pools.first(where: { Self.isSameDatabase($0.database, database, kind: kind, dialect: dialect) }) { return pool }
+            state.pools.append(made)
             return made
         }
         guard let pool else { throw CancellationError() }
         return pool
+    }
+
+    /// Whether two names are one database to the server, by its collation (`RelationalDatabaseNames.areSame`), never
+    /// taking two it keeps apart for one: spaces at the end ignored, and capitals and small letters, kana and widths
+    /// alike unless its flags or its family’s sort tell them apart (Czech’s “cH” and “ch”), accents too under `_AI`
+    /// but only in Latin1_General’s family; under a binary one (`_BIN`, `_BIN2`), only names written alike scalar by
+    /// scalar.
+    static func isSameDatabase(_ one: String, _ other: String, kind: DatabaseKind, dialect: any RelationalDialect) -> Bool {
+        RelationalDatabaseNames.areSame(one, other, kind: kind, dialect: dialect)
     }
 
     func withConnection<T: Sendable>(to database: String, _ body: @Sendable (any RelationalConnection) async throws -> T) async throws -> T {
@@ -288,7 +345,7 @@ final class TDSClientSession: SQLServerSession {
         let pool = try pool(for: database)
         let connection = try await pool.checkOut()
         do {
-            let value = try await body(connection)
+            let value = try await PooledConnections.holding(connection) { try await body(connection) }
             await pool.checkIn(connection)
             return value
         } catch {
@@ -321,11 +378,11 @@ final class TDSClientSession: SQLServerSession {
         let (pools, dedicated, sweeper) = state.withLock { state -> ([TDSPool], [TDSClientConnection], Task<Void, Never>?) in
             state.isDisconnected = true
             defer {
-                state.pools = [:]
+                state.pools = []
                 state.dedicated = [:]
                 state.sweeper = nil
             }
-            return (Array(state.pools.values), state.dedicated.values.compactMap(\.connection), state.sweeper)
+            return (state.pools, state.dedicated.values.compactMap(\.connection), state.sweeper)
         }
         sweeper?.cancel()
         for pool in pools { await pool.close() }
@@ -334,7 +391,7 @@ final class TDSClientSession: SQLServerSession {
     }
 
     /// The pools, for tests.
-    var pools: [String: TDSPool] { state.withLock { $0.pools } }
+    var pools: [TDSPool] { state.withLock { $0.pools } }
 
     // MARK: Databases
 

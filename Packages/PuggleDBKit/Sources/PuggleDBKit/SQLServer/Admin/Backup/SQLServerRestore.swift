@@ -145,7 +145,7 @@ public enum SQLServerRestore {
             problems.append("PuggleDB doesn’t restore \(target.lowercased()): master needs the server started in single-user mode, and tempdb is made anew "
                             + "at every start.")
         }
-        if targetExists, !options.replaces, plan.tailLog == nil, target.caseInsensitiveCompare(plan.sourceDatabase) != .orderedSame {
+        if targetExists, !options.replaces, plan.tailLog == nil, !RelationalDatabaseNames.areSame(target, plan.sourceDatabase, sqlServer: server) {
             problems.append("\(target) is already on the server: choose to overwrite it (WITH REPLACE), or restore under another name.")
         }
         if options.recovery == .standby, (options.standbyFile ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
@@ -177,8 +177,9 @@ public enum SQLServerRestore {
     /// tail-log backup, else the first restore — so nothing can take the database between them; each later step is a
     /// batch of its own (the database is restoring, so no one can connect); the clean-up batch opens the database to
     /// everyone again. Every step but the last is WITH NORECOVERY; the last leaves the database as `options` says.
-    /// Managed Instance gets a bare `RESTORE DATABASE … FROM URL`, the only form it takes. Throws the first of
-    /// `problems` (as if the target weren’t on the server).
+    /// Managed Instance gets a bare `RESTORE DATABASE … FROM URL`, the only form it takes. BACKUP and RESTORE take only
+    /// constants and variables, so a path or name one literal can’t hold is set in a variable at the batch’s start.
+    /// Throws the first of `problems` (as if the target weren’t on the server).
     public static func script(_ plan: SQLServerRestorePlan, options: SQLServerRestoreOptions, server: SQLServerServerInfo,
                               clock: SQLServerServerClock) throws -> SQLServerRestoreScript {
         if let problem = problems(plan, options: options, server: server, targetExists: false).first { throw SQLServerToolsError(.invalid, problem) }
@@ -187,33 +188,42 @@ public enum SQLServerRestore {
         let words = { (date: Date) in AdminDataTime.words(date, zone: clock.timeZone, locale: Locale(identifier: "en_US_POSIX")) }
         if server.isManagedInstance {
             let step = plan.steps[0]
+            var variables = TSQLVariables()
+            let from = step.backup.fromSQL(&variables)
             return SQLServerRestoreScript(database: target, batches: [
-                .init(sql: "RESTORE DATABASE \(name) \(step.backup.fromSQL);", description: description(of: step, words: words), stepIndex: 0),
+                .init(sql: variables.statement("RESTORE DATABASE \(name) \(from);"), description: description(of: step, words: words), stepIndex: 0),
             ])
         }
         let closeConnections = options.closesConnections
             ? "IF DATABASEPROPERTYEX(\(AdminDataSQL.literal(target)), 'Status') = N'ONLINE'\n    ALTER DATABASE \(name) SET SINGLE_USER WITH ROLLBACK IMMEDIATE;\n" : ""
         var batches: [SQLServerRestoreScript.Batch] = []
         if let tailLog = plan.tailLog {
-            var items = ["NORECOVERY", "INIT", "NAME = " + AdminDataSQL.literal(String("\(plan.sourceDatabase) tail-log backup".prefix(128)))]
+            var variables = TSQLVariables()
+            let destination = tailLog.destination.sql(&variables)
+            var items = ["NORECOVERY", "INIT", "NAME = " + variables.text(String("\(plan.sourceDatabase) tail-log backup".prefix(128)))]
             if tailLog.noTruncate { items.insert("NO_TRUNCATE", at: 1) }
             items.append("STATS = \(max(min(options.statsPercent, 100), 1))")
-            let backup = "BACKUP LOG \(AdminDataSQL.name(plan.sourceDatabase)) TO \(tailLog.destination.sql)\n    WITH " + items.joined(separator: ", ") + ";"
-            batches.append(.init(sql: closeConnections + backup, description: "Back up the tail of \(plan.sourceDatabase)’s log", stepIndex: nil))
+            let backup = "BACKUP LOG \(AdminDataSQL.name(plan.sourceDatabase)) TO \(destination)\n    WITH " + items.joined(separator: ", ") + ";"
+            batches.append(.init(sql: variables.statement(closeConnections + backup), description: "Back up the tail of \(plan.sourceDatabase)’s log", stepIndex: nil))
         }
         for (index, step) in plan.steps.enumerated() {
             let isFirst = index == 0
             let isLast = index == plan.steps.count - 1
+            var variables = TSQLVariables()
+            let from = step.isTailLog ? "FROM " + plan.tailLog!.destination.sql(&variables) : step.backup.fromSQL(&variables)
             var items = ["FILE = \(step.isTailLog ? 1 : step.backup.position)"]
             if isFirst {
-                items += options.fileMoves.map { "MOVE \(AdminDataSQL.literal($0.logicalName)) TO \(AdminDataSQL.literal($0.path))" }
+                for move in options.fileMoves {
+                    let logicalName = variables.text(move.logicalName)
+                    items.append("MOVE \(logicalName) TO \(variables.text(move.path))")
+                }
                 if options.replaces { items.append("REPLACE") }
             }
             if isLast {
                 switch options.recovery {
                 case .recovery: items.append("RECOVERY")
                 case .noRecovery: items.append("NORECOVERY")
-                case .standby: items.append("STANDBY = " + AdminDataSQL.literal(options.standbyFile ?? ""))
+                case .standby: items.append("STANDBY = " + variables.text(options.standbyFile ?? ""))
                 }
             } else {
                 items.append("NORECOVERY")
@@ -225,10 +235,9 @@ public enum SQLServerRestore {
             if options.continuesAfterError { items.append("CONTINUE_AFTER_ERROR") }
             items.append("STATS = \(max(min(options.statsPercent, 100), 1))")
             let verb = step.backup.type == .log ? "RESTORE LOG" : "RESTORE DATABASE"
-            let from = step.isTailLog ? "FROM " + plan.tailLog!.destination.sql : step.backup.fromSQL
             let restore = "\(verb) \(name) \(from)\n    WITH " + items.joined(separator: ",\n         ") + ";"
             let prefix = isFirst && plan.tailLog == nil ? closeConnections : ""
-            batches.append(.init(sql: prefix + restore, description: description(of: step, words: words), stepIndex: index))
+            batches.append(.init(sql: variables.statement(prefix + restore), description: description(of: step, words: words), stepIndex: index))
         }
         let cleanup = options.closesConnections ? """
             IF DATABASEPROPERTYEX(\(AdminDataSQL.literal(target)), 'Status') = N'ONLINE' AND DATABASEPROPERTYEX(\(AdminDataSQL.literal(target)), 'UserAccess') = N'SINGLE_USER'
@@ -245,12 +254,12 @@ public enum SQLServerRestore {
 
     /// Where the backup’s files go when restoring `sourceDatabase`’s backup as `targetDatabase` on this server: only the
     /// files that must move are listed. A file keeps its path when it’s written in this server’s style and the database
-    /// keeps its name; otherwise (a Windows backup on Linux, a copy under a new name, or `relocatesAll`) it goes to the
-    /// default data or log folder, renamed after the target (`shop.mdf` → `shop_copy.mdf`), without two files on one
-    /// path.
+    /// keeps its name, as `server`’s collation compares names (the usual collations’ rule without one); otherwise (a
+    /// Windows backup on Linux, a copy under a new name, or `relocatesAll`) it goes to the default data or log folder,
+    /// renamed after the target (`shop.mdf` → `shop_copy.mdf`), without two files on one path.
     public static func fileMoves(for files: [SQLServerBackupFile], sourceDatabase: String, targetDatabase: String, folders: SQLServerServerFolders,
-                                 relocatesAll: Bool = false) -> [SQLServerRestoreTask.FileMove] {
-        let renames = sourceDatabase.caseInsensitiveCompare(targetDatabase) != .orderedSame
+                                 server: SQLServerServerInfo? = nil, relocatesAll: Bool = false) -> [SQLServerRestoreTask.FileMove] {
+        let renames = !RelationalDatabaseNames.areSame(sourceDatabase, targetDatabase, sqlServer: server)
         var taken: Set<String> = []
         var moves: [SQLServerRestoreTask.FileMove] = []
         for file in files where file.isPresent {

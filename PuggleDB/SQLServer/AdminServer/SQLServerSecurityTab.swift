@@ -30,6 +30,12 @@ final class SQLServerSecurityModel: SQLServerAdminTool {
     var showsSystemLogins = false
     var loginSearch = ""
     var selectedLogins: Set<String> = []
+    /// The columns the lists are sorted by, the first first; none keeps the server's order.
+    var loginOrder: [KeyPathComparator<SQLServerLogin>] = []
+    var serverRoleOrder: [KeyPathComparator<SQLServerServerRole>] = []
+    var credentialOrder: [KeyPathComparator<SQLServerCredential>] = []
+    var auditOrder: [KeyPathComparator<SQLServerAudit>] = []
+    var recordOrder: [KeyPathComparator<SQLServerAuditRecord>] = []
     // Server roles
     private(set) var serverRoles: [SQLServerServerRole] = []
     var selectedRole: String?
@@ -116,6 +122,7 @@ final class SQLServerSecurityModel: SQLServerAdminTool {
             return login.name.localizedCaseInsensitiveContains(text) || login.kind.displayName.localizedCaseInsensitiveContains(text)
                 || login.serverRoles.contains { $0.localizedCaseInsensitiveContains(text) }
         }
+        .sorted(using: loginOrder)
     }
 
     var selectedLogin: SQLServerLogin? {
@@ -334,31 +341,31 @@ struct SQLServerSecurityView: View {
                 }
             }
             Divider()
-            Table(model.shownLogins, selection: $model.selectedLogins) {
-                TableColumn("Name") { login in
+            Table(model.shownLogins, selection: $model.selectedLogins, sortOrder: $model.loginOrder) {
+                TableColumn("Name", value: \.name) { login in
                     HStack(spacing: 5) {
                         Image(systemName: symbol(login.kind)).foregroundStyle(Theme.accent).frame(width: 15)
                         Text(login.name).font(.db(12, .medium)).lineLimit(1)
                     }
                 }
                 .width(min: 120, ideal: 190)
-                TableColumn("Signs In With") { login in Text(login.kind.displayName).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                TableColumn("Signs In With", value: \.kindText) { login in Text(login.kind.displayName).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                     .width(min: 80, ideal: 130)
-                TableColumn("Status") { login in loginStatus(login) }
+                TableColumn("Status", value: \.statusText) { login in loginStatus(login) }
                     .width(min: 70, ideal: 110)
-                TableColumn("Server Roles") { login in
+                TableColumn("Server Roles", value: \.serverRolesText) { login in
                     Text(login.serverRoles.joined(separator: ", ")).foregroundStyle(login.serverRoles.contains("sysadmin") ? Theme.warning : Theme.textSecondary)
                         .lineLimit(1).help(login.serverRoles.joined(separator: ", "))
                 }
                 .width(min: 80, ideal: 160)
-                TableColumn("Default Database") { login in Text(login.defaultDatabase ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                TableColumn("Default Database", value: \.defaultDatabaseText) { login in Text(login.defaultDatabase ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
                     .width(min: 70, ideal: 110)
-                TableColumn("Policy") { login in
-                    Text(login.kind == .sqlLogin ? (login.checksPolicy ? (login.checksExpiration ? "Policy, expiry" : "Policy") : "None") : "")
+                TableColumn("Policy", value: \.policyText) { login in
+                    Text(login.policyText)
                         .foregroundStyle(Theme.textSecondary)
                 }
                 .width(min: 50, ideal: 90)
-                TableColumn("Created") { login in Text(SQLServerAdminText.when(login.created)).foregroundStyle(Theme.textSecondary) }
+                TableColumn("Created", value: \.createdOrNever) { login in Text(SQLServerAdminText.when(login.created)).foregroundStyle(Theme.textSecondary) }
                     .width(min: 60, ideal: 110)
             }
             .font(.db(12))
@@ -449,8 +456,8 @@ struct SQLServerSecurityView: View {
                 }
             }
             Divider()
-            Table(model.serverRoles, selection: $model.selectedRole) {
-                TableColumn("Role") { role in
+            Table(model.serverRoles.sorted(using: model.serverRoleOrder), selection: $model.selectedRole, sortOrder: $model.serverRoleOrder) {
+                TableColumn("Role", value: \.name) { role in
                     HStack(spacing: 5) {
                         Image(systemName: role.isFixed ? "shield" : "person.2").foregroundStyle(Theme.accent).frame(width: 15)
                         Text(role.name).font(.db(12, .medium))
@@ -458,10 +465,10 @@ struct SQLServerSecurityView: View {
                     }
                 }
                 .width(min: 150, ideal: 230)
-                TableColumn("Members") { role in
+                TableColumn("Members", value: \.membersText) { role in
                     Text(role.members.joined(separator: ", ")).foregroundStyle(Theme.textSecondary).lineLimit(1).help(role.members.joined(separator: "\n"))
                 }
-                TableColumn("Owner") { role in Text(role.owner ?? "").foregroundStyle(Theme.textSecondary) }
+                TableColumn("Owner", value: \.ownerText) { role in Text(role.owner ?? "").foregroundStyle(Theme.textSecondary) }
                     .width(min: 60, ideal: 90)
             }
             .font(.db(12))
@@ -497,13 +504,13 @@ struct SQLServerSecurityView: View {
                 }
             }
             Divider()
-            Table(model.credentials, selection: $model.selectedCredential) {
-                TableColumn("Name") { credential in Text(credential.name).font(.db(12, .medium)).lineLimit(1) }
+            Table(model.credentials.sorted(using: model.credentialOrder), selection: $model.selectedCredential, sortOrder: $model.credentialOrder) {
+                TableColumn("Name", value: \.name) { credential in Text(credential.name).font(.db(12, .medium)).lineLimit(1) }
                     .width(min: 150, ideal: 260)
-                TableColumn("Identity") { credential in Text(credential.identity).foregroundStyle(Theme.textSecondary).lineLimit(1) }
-                TableColumn("Provider") { credential in Text(credential.provider ?? "").foregroundStyle(Theme.textSecondary) }
+                TableColumn("Identity", value: \.identity) { credential in Text(credential.identity).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                TableColumn("Provider", value: \.providerText) { credential in Text(credential.provider ?? "").foregroundStyle(Theme.textSecondary) }
                     .width(min: 60, ideal: 90)
-                TableColumn("Changed") { credential in Text(SQLServerAdminText.when(credential.modified)).foregroundStyle(Theme.textSecondary) }
+                TableColumn("Changed", value: \.modifiedOrNever) { credential in Text(SQLServerAdminText.when(credential.modified)).foregroundStyle(Theme.textSecondary) }
                     .width(min: 60, ideal: 110)
             }
             .font(.db(12))
@@ -537,19 +544,19 @@ struct SQLServerSecurityView: View {
             }
             Divider()
             VSplitView {
-                Table(model.audits, selection: $model.selectedAudit) {
-                    TableColumn("Audit") { audit in Text(audit.name).font(.db(12, .medium)) }
+                Table(model.audits.sorted(using: model.auditOrder), selection: $model.selectedAudit, sortOrder: $model.auditOrder) {
+                    TableColumn("Audit", value: \.name) { audit in Text(audit.name).font(.db(12, .medium)) }
                         .width(min: 120, ideal: 180)
-                    TableColumn("State") { audit in
+                    TableColumn("State", value: \.stateText) { audit in
                         Label(audit.isEnabled ? "On" : "Off", systemImage: audit.isEnabled ? "record.circle" : "stop.circle")
                             .foregroundStyle(audit.isEnabled ? Theme.success : Theme.textSecondary)
                     }
                     .width(min: 50, ideal: 70)
-                    TableColumn("Records Go To") { audit in Text(audit.destination.displayName).foregroundStyle(Theme.textSecondary) }
+                    TableColumn("Records Go To", value: \.destinationText) { audit in Text(audit.destination.displayName).foregroundStyle(Theme.textSecondary) }
                         .width(min: 80, ideal: 120)
-                    TableColumn("Status") { audit in Text(audit.status ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                    TableColumn("Status", value: \.statusText) { audit in Text(audit.status ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
                         .width(min: 60, ideal: 110)
-                    TableColumn("File") { audit in
+                    TableColumn("File", value: \.fileText) { audit in
                         Text(audit.currentFile ?? "").font(.code(11)).foregroundStyle(Theme.textSecondary).lineLimit(1).truncationMode(.middle)
                     }
                 }
@@ -582,21 +589,21 @@ struct SQLServerSecurityView: View {
                 if let problem = model.recordsProblem {
                     Text(problem).font(.db(11.5)).foregroundStyle(Theme.danger)
                 }
-                Table(model.records) {
-                    TableColumn("When") { record in Text(SQLServerAdminText.when(record.time)).monospacedDigit() }.width(min: 70, ideal: 120)
-                    TableColumn("Action") { record in Text(record.action ?? record.actionID).lineLimit(1) }.width(min: 60, ideal: 120)
+                Table(model.records.sorted(using: model.recordOrder), sortOrder: $model.recordOrder) {
+                    TableColumn("When", value: \.time) { record in Text(SQLServerAdminText.when(record.time)).monospacedDigit() }.width(min: 70, ideal: 120)
+                    TableColumn("Action", value: \.actionText) { record in Text(record.action ?? record.actionID).lineLimit(1) }.width(min: 60, ideal: 120)
                     TableColumn("") { record in
                         Image(systemName: record.succeeded ? "checkmark" : "xmark").foregroundStyle(record.succeeded ? Theme.success : Theme.danger)
                             .accessibilityLabel(record.succeeded ? "Succeeded" : "Failed")
                     }
                     .width(20)
-                    TableColumn("Who") { record in Text(record.serverPrincipal ?? "").lineLimit(1) }.width(min: 60, ideal: 100)
-                    TableColumn("Object") { record in
+                    TableColumn("Who", value: \.whoText) { record in Text(record.serverPrincipal ?? "").lineLimit(1) }.width(min: 60, ideal: 100)
+                    TableColumn("Object", value: \.objectText) { record in
                         Text([record.database, record.schema, record.object].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "."))
                             .font(.code(11)).lineLimit(1)
                     }
                     .width(min: 60, ideal: 130)
-                    TableColumn("Statement") { record in
+                    TableColumn("Statement", value: \.statementText) { record in
                         Text(SQLServerAdminText.oneLine(record.statement)).font(.code(11)).foregroundStyle(Theme.textSecondary).lineLimit(1)
                             .help(record.statement ?? "")
                     }
@@ -608,4 +615,46 @@ struct SQLServerSecurityView: View {
             EmptyStateView(symbol: "list.bullet.clipboard", title: "Select an Audit", message: "Its specifications and latest records show here.")
         }
     }
+}
+
+// MARK: What the columns sort by
+
+/// What the lists' columns show, which a click on their header sorts by.
+fileprivate extension SQLServerLogin {
+    var kindText: String { kind.displayName }
+    var statusText: String {
+        if isLocked { return "Locked out" }
+        if isDisabled { return "Disabled" }
+        if connectPermission == .deny { return "Can’t connect" }
+        if isExpired { return "Expired" }
+        return kind.canConnect ? "Enabled" : "For signing code"
+    }
+    var serverRolesText: String { serverRoles.joined(separator: ", ") }
+    var defaultDatabaseText: String { defaultDatabase ?? "" }
+    var policyText: String { kind == .sqlLogin ? (checksPolicy ? (checksExpiration ? "Policy, expiry" : "Policy") : "None") : "" }
+    var createdOrNever: Date { created ?? .distantPast }
+}
+
+fileprivate extension SQLServerServerRole {
+    var membersText: String { members.joined(separator: ", ") }
+    var ownerText: String { owner ?? "" }
+}
+
+fileprivate extension SQLServerCredential {
+    var providerText: String { provider ?? "" }
+    var modifiedOrNever: Date { modified ?? .distantPast }
+}
+
+fileprivate extension SQLServerAudit {
+    var stateText: String { isEnabled ? "On" : "Off" }
+    var destinationText: String { destination.displayName }
+    var statusText: String { status ?? "" }
+    var fileText: String { currentFile ?? "" }
+}
+
+fileprivate extension SQLServerAuditRecord {
+    var actionText: String { action ?? actionID }
+    var whoText: String { serverPrincipal ?? "" }
+    var objectText: String { [database, schema, object].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ".") }
+    var statementText: String { SQLServerAdminText.oneLine(statement) }
 }

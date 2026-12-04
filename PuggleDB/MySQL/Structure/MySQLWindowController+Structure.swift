@@ -85,6 +85,21 @@ extension MySQLWindowController {
     /// The kinds of new object made in MySQL's own sheets.
     static var mySQLOwnNewObjectKinds: Set<String> { ["procedure", "function", "trigger"] }
 
+    /// New Object ▸ Index… and Trigger… aren't offered on a view, which has no indexes or triggers in MySQL: the explorer's
+    /// view or a node of its own (its columns), else the view in the tab in front, as New Object ▸ finds its table
+    /// (`structureObject`).
+    func offersMySQLObject(_ kind: String) -> Bool {
+        guard kind == "index" || kind == "trigger" else { return true }
+        if let selection = workspace.treeSelection, selection.connectionID == structureConnection?.id, selection.object != nil {
+            return !(selection.node.map(Self.isViews) ?? false)
+        }
+        guard let tab = workspace.selectedTab, tab.connection === structureConnection else { return true }
+        if let structure = tab.structure { return !structure.isView }
+        if let table = tab.table { return table.details?.viewDefinition == nil }
+        if let ddl = tab.ddl, case .object(_, .view) = ddl.target { return false }
+        return true
+    }
+
     /// New Object ▸ Procedure…, Function… or Trigger… (and the explorer's and the structure tab's): MySQL's sheet.
     func makeMySQLObject(_ kind: String, in database: String, table: RelationalObjectRef?, on connection: RelationalOpenConnection) {
         guard !connection.isReadOnly else { return }

@@ -100,14 +100,15 @@ public enum ParallelImport {
         /// the target is emptied or made once.
         public var preparesTarget: Bool
         /// Targets whose items are done before this one starts: those its rows refer to (a MySQL table's foreign keys).
-        /// Targets that wait for each other in a circle don't wait.
-        public var after: Set<String>
+        /// Targets that wait for each other in a circle don't wait. Told apart scalar by scalar, as targets are: an item
+        /// whose rows refer to two tables whose names differ only in how an accent is written waits for both.
+        public var after: Set<ScalarName>
         /// The target whose first item empties this item’s target too, with its own (MySQL tables whose rows refer to one
         /// another): this item waits for that one and then only adds, as if they had one target. Nil when its own target’s
         /// first item prepares it.
         public var preparedBy: String?
 
-        public init(name: String, bytes: Int64, target: String, preparesTarget: Bool = false, after: Set<String> = [], preparedBy: String? = nil) {
+        public init(name: String, bytes: Int64, target: String, preparesTarget: Bool = false, after: Set<ScalarName> = [], preparedBy: String? = nil) {
             self.name = name
             self.bytes = max(bytes, 0)
             self.target = target
@@ -178,11 +179,12 @@ struct ImportSchedule {
         pending = items.indices.sorted { lhs, rhs in
             items[lhs].bytes != items[rhs].bytes ? items[lhs].bytes > items[rhs].bytes : lhs < rhs
         }
-        var firsts: [String: Int] = [:]
-        for index in items.indices where firsts[items[index].target] == nil { firsts[items[index].target] = index }
+        // Targets are the same when their names are, scalar by scalar: `é` and `e` with U+0301 are two tables.
+        var firsts: [ScalarName: Int] = [:]
+        for index in items.indices where firsts[ScalarName(items[index].target)] == nil { firsts[ScalarName(items[index].target)] = index }
         var firstOfTarget: [Int: Int] = [:]
         for index in items.indices {
-            let first = items[index].preparedBy.flatMap { firsts[$0] } ?? firsts[items[index].target]
+            let first = items[index].preparedBy.flatMap { firsts[ScalarName($0)] } ?? firsts[ScalarName(items[index].target)]
             if let first, first != index { firstOfTarget[index] = first }
         }
         self.firstOfTarget = firstOfTarget
@@ -193,14 +195,15 @@ struct ImportSchedule {
     /// through others doesn't wait for those.
     private static func preceding(_ items: [ParallelImport.Item]) -> [Int: [Int]] {
         guard items.contains(where: { !$0.after.isEmpty }) else { return [:] }
-        let indexes = Dictionary(grouping: items.indices, by: { items[$0].target })
-        var waits: [String: Set<String>] = [:]
+        let indexes = Dictionary(grouping: items.indices, by: { ScalarName(items[$0].target) })
+        var waits: [ScalarName: Set<ScalarName>] = [:]
         for item in items {
-            for target in item.after where target != item.target && indexes[target] != nil { waits[item.target, default: []].insert(target) }
+            let own = ScalarName(item.target)
+            for target in item.after where target != own && indexes[target] != nil { waits[own, default: []].insert(target) }
         }
         /// Whether `target` waits for `other`, straight or through others.
-        func reaches(_ target: String, _ other: String) -> Bool {
-            var seen: Set<String> = [target]
+        func reaches(_ target: ScalarName, _ other: ScalarName) -> Bool {
+            var seen: Set<ScalarName> = [target]
             var next = [target]
             while let current = next.popLast() {
                 for waited in waits[current] ?? [] {
@@ -212,7 +215,8 @@ struct ImportSchedule {
         }
         var result: [Int: [Int]] = [:]
         for index in items.indices {
-            let targets = (waits[items[index].target] ?? []).filter { !reaches($0, items[index].target) }
+            let own = ScalarName(items[index].target)
+            let targets = (waits[own] ?? []).filter { !reaches($0, own) }
             let found = targets.flatMap { indexes[$0] ?? [] }.sorted()
             if !found.isEmpty { result[index] = found }
         }

@@ -92,7 +92,7 @@ final class PostgresServerStatusModel: PostgresAdminModel {
     var settingsCategory = ""
     var onlyChangedSettings = false
     var onlyPendingRestart = false
-    var selectedSetting: String?
+    var selectedSetting: PGSetting.ID?
     private(set) var isLoadingSettings = false
     var settingsProblem: String?
     @ObservationIgnored weak var hostWindow: NSWindow?

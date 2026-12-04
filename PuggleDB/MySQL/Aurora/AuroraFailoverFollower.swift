@@ -52,8 +52,9 @@ final class AuroraFailoverFollower {
 
     // MARK: Following the window's connections
 
-    /// Follows the window's connections (the window model calls it whenever they change): hears each Aurora session's
-    /// events, follows a connection that was lost, and lets go of connections that went.
+    /// Follows the window's connections (the window model calls it whenever they change): has each connection remember
+    /// what its server said it is, hears each Aurora session's events, follows a connection that was lost, and lets go of
+    /// connections that went.
     func connectionsChanged() {
         guard let workspace else { return }
         let present = Set(workspace.connections.map(\.id))
@@ -61,7 +62,9 @@ final class AuroraFailoverFollower {
         for connection in workspace.connections {
             switch connection.state {
             case .connected(let session):
-                guard let session = session as? any MySQLSession, session.server.isAurora || connection.kind == .auroraMySQL else { continue }
+                guard let session = session as? any MySQLSession else { continue }
+                connection.noteMySQLServer(session.server)
+                guard session.server.isAurora || connection.kind == .auroraMySQL else { continue }
                 if heard[connection.id]?.session !== session { listen(to: session, of: connection) }
                 if knownWriters[connection.id] == nil, let instance = mySQL?.auroraInstance(of: connection) {
                     knownWriters[connection.id] = Self.writer(in: instance)

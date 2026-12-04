@@ -47,6 +47,9 @@ final class ScriptedPostgresServer: Sendable {
         var tampersServerSignature = false
         /// How long a cancel request takes to reach its connection.
         var cancelDelay = Duration.zero
+        /// How long a connection stays open after the client's Terminate, as a server process dropping temporary tables
+        /// takes to end.
+        var endDelay = Duration.zero
         /// Fails the client's type name lookups, as a very short statement_timeout would.
         var failsTypeLookups = false
         /// How many times in a row, on each connection, putting `statement_timeout` back is cancelled by the short
@@ -62,6 +65,9 @@ final class ScriptedPostgresServer: Sendable {
         var isReadOnly = false
         /// Answers the client's type name lookups for these OIDs (any modifier); others get format_type's "???".
         var typeNames: [UInt32: String] = [:]
+        /// A database's own type names, in place of `typeNames` on connections to it: an OID names a type only in its
+        /// own database.
+        var typeNamesByDatabase: [ScalarName: [UInt32: String]] = [:]
         var databases: [PGDatabase] = [PGDatabase(name: "postgres", owner: "postgres", size: 7_000_000)]
         /// Answers every other statement.
         var respond: @Sendable (_ sql: String, _ parameters: [String?]) async -> Reply = { _, _ in .command("SELECT 0") }
@@ -296,6 +302,8 @@ final class ScriptedPGSession: @unchecked Sendable {
     private lazy var restoresToCancel = server?.settings.cancelledTimeoutRestores ?? 0
     private var transaction = PGTransactionStatus.idle
     private var user = ""
+    /// The database the startup named.
+    private var database = ""
     // Extended protocol
     private var statements: [String: String] = [:]
     private var portals: [String: Portal] = [:]
@@ -560,6 +568,7 @@ final class ScriptedPGSession: @unchecked Sendable {
         server.record(.startup(parameters))
         user = parameters["user"] ?? ""
         let database = parameters["database"] ?? user
+        self.database = database
         let usesTLS = connection.metadata(definition: NWProtocolTLS.definition) != nil
         if settings.requiresTLS, !usesTLS {
             error(PGNotice(severity: "FATAL", code: "28000", message: "no pg_hba.conf entry for host \"127.0.0.1\", user \"\(user)\", database \"\(database)\", no encryption"), severity: "FATAL")
@@ -830,6 +839,11 @@ final class ScriptedPGSession: @unchecked Sendable {
             server.record(.copyFail(text(body[...])))
         case "X":
             server.record(.terminate)
+            // As a server does: the process ends, its place under a connection limit with it, then the connection.
+            if server.settings.endDelay > .zero {
+                try? await Task.sleep(for: server.settings.endDelay)
+                server.ended(processID)
+            }
             return false
         default:
             error(PGNotice(severity: "FATAL", code: "08P01", message: "invalid frontend message type \(type)"), severity: "FATAL")
@@ -1049,8 +1063,9 @@ final class ScriptedPGSession: @unchecked Sendable {
             guard arrays.count == 2 else { return .error(PGNotice(severity: "ERROR", code: "42601", message: "bad lookup")) }
             let oids = arrays[0].trimmingCharacters(in: CharacterSet(charactersIn: "{}")).split(separator: ",").map(String.init)
             let modifiers = arrays[1].trimmingCharacters(in: CharacterSet(charactersIn: "{}")).split(separator: ",").map(String.init)
+            let names = settings.typeNamesByDatabase[ScalarName(database)] ?? settings.typeNames
             let rows: [PGRow] = zip(oids, modifiers).map { oid, modifier in
-                let name = UInt32(oid).flatMap { settings.typeNames[$0] } ?? "???"
+                let name = UInt32(oid).flatMap { names[$0] } ?? "???"
                 let shown = modifier == "-1" ? name : "\(name)(\(Int(modifier).map { $0 - 4 } ?? 0))"
                 return [oid, modifier, shown]
             }

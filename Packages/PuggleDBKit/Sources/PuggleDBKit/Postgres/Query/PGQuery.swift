@@ -22,10 +22,18 @@ public struct PGTableQuery: Hashable, Sendable, Codable {
 
     /// The SELECT for one page: `SELECT … FROM schema.table WHERE … ORDER BY … LIMIT n OFFSET m`. `identity` (the
     /// row identity columns, when editing) are selected too, so edited rows can be found again even when `columns`
-    /// leaves them out. A clause's own keywords typed with it (`WHERE status = 'a'`, `ORDER BY id`) are taken off,
-    /// and a clause ending in a `--` comment ends its line, so the comment can't swallow what follows.
+    /// leaves them out, and sorted by after a sort that doesn't name them, so rows that tie on it don't move from page
+    /// to page; without a sort there's no ORDER BY. A clause's own keywords typed with it (`WHERE status = 'a'`,
+    /// `ORDER BY id`) are taken off, and a clause ending in a `--` comment ends its line, so the comment can't swallow
+    /// what follows.
     public func pageSQL(offset: Int, limit: Int, identity: [String] = []) -> String {
-        PGTableQuerySQL.page(self, offset: offset, limit: limit, identity: identity)
+        pageSQL(offset: offset, limit: limit, identity: identity, tieBreakers: identity)
+    }
+
+    /// The same, with the columns that follow a sort given apart from those read: a tab that can't change rows still
+    /// breaks a sort's ties by the table's key (`tieBreakers`) without reading the key into the page (`identity` empty).
+    public func pageSQL(offset: Int, limit: Int, identity: [String], tieBreakers: [String]) -> String {
+        PGTableQuerySQL.page(self, offset: offset, limit: limit, identity: identity, tieBreakers: tieBreakers)
     }
 
     /// `SELECT count(*) FROM … WHERE …`.
@@ -75,6 +83,12 @@ extension PGQueryBuilder {
     /// in parentheses, a none group as `NOT (… OR …)`, a custom row as written (in parentheses when it holds an AND or
     /// OR of its own).
     public func whereClause(types: [String: PGType]) -> String {
+        whereClause(types: PGColumnTypes(types))
+    }
+
+    /// The same, with the columns' types told apart scalar by scalar: of two columns whose names differ only in how an
+    /// accent is written, each is written by its own type.
+    public func whereClause(types: PGColumnTypes) -> String {
         isWhereEnabled ? PGConditionWriter(types: types).whereClause(root) : ""
     }
 
@@ -84,14 +98,20 @@ extension PGQueryBuilder {
         isSortEnabled ? PGConditionWriter(types: [:]).orderBy(sort) : ""
     }
 
-    /// The columns to show as `PGTableQuery.columns` takes them: quoted as needed, empty for all.
+    /// The columns to show as `PGTableQuery.columns` takes them: quoted as needed, each once (scalar by scalar, so two
+    /// columns whose names differ only in how an accent is written are both shown), empty for all.
     public func postgresSelectColumns() -> [String] {
-        var seen: Set<String> = []
-        return columns.map(\.column).filter { !$0.isEmpty && seen.insert($0).inserted }.map(PostgresSQL.quoteIdentifier)
+        var seen: Set<ScalarName> = []
+        return columns.map(\.column).filter { !$0.isEmpty && seen.insert(ScalarName($0)).inserted }.map(PostgresSQL.quoteIdentifier)
     }
 
     /// The table query this builder makes for a relation: its WHERE (typed with `types`), ORDER BY and columns.
     public func tableQuery(for relation: PGRelationRef, types: [String: PGType] = [:]) -> PGTableQuery {
+        tableQuery(for: relation, types: PGColumnTypes(types))
+    }
+
+    /// The same, with the columns' types told apart scalar by scalar.
+    public func tableQuery(for relation: PGRelationRef, types: PGColumnTypes) -> PGTableQuery {
         PGTableQuery(relation: relation, whereClause: whereClause(types: types), orderBy: postgresOrderByClause(), columns: postgresSelectColumns())
     }
 
@@ -119,8 +139,8 @@ extension PGQueryBuilder {
 
 // MARK: Editing rows
 
-/// Changes made in a table tab and not sent yet: the shared model (`RelationalRowChanges`), under the name PostgreSQL’s
-/// code knows.
+/// Changes made in a table tab and not sent yet: the shared model (`RelationalRowChanges`, keyed by `ScalarName` as
+/// PostgreSQL tells names apart), under the name PostgreSQL’s code knows.
 public typealias PGRowChanges = RelationalRowChanges
 
 extension PGRowChanges {

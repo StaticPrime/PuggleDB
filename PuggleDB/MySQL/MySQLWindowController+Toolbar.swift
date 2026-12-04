@@ -5,7 +5,8 @@ import SwiftUI
 /// What a MySQL window adds to the shared SQL toolbar: after Disconnect, the database picker (Connection ▸ Use Database
 /// ▸ in the menu bar), Run (⌘↩) and Explain (⇧⌘E); on the right, the Aurora badge, which says whether the connection in
 /// front reached the cluster's writer or a reader, and “Waking Up” while a paused serverless instance wakes. Each button
-/// is a menu command's, so it's enabled when the command is.
+/// is a menu command's, so it's enabled when the command is. Explain, used less than Run, goes to the » menu first when
+/// the window runs short of room.
 extension MySQLWindowController {
     enum MySQLToolbarItem {
         static let database = NSToolbarItem.Identifier("MySQLDatabase")
@@ -24,7 +25,7 @@ extension MySQLWindowController {
             toolbarButton(identifier, "Run", "play.fill", "Run the Selection, or the Statement at the Cursor (⌘↩)", #selector(runQuery(_:)))
         case MySQLToolbarItem.explain:
             toolbarButton(identifier, "Explain", "point.3.connected.trianglepath.dotted", "Explain the Selection, or the Statement at the Cursor (⇧⌘E)",
-                          #selector(explainQuery(_:)))
+                          #selector(explainQuery(_:)), priority: .low)
         case MySQLToolbarItem.aurora:
             willBeInserted || showsAuroraCommands ? auroraToolbarItem(identifier) : nil
         default:
@@ -51,9 +52,10 @@ extension MySQLWindowController {
         item.label = ""
         item.paletteLabel = "Aurora Status"
         item.toolTip = "The Aurora Instance the Connection in Front Reached"
+        // A click opens the cluster of the connection the badge speaks of, the one in front, whatever the explorer has selected.
         item.view = NSHostingView(rootView: MySQLAuroraBadge(workspace: workspace, mySQL: mySQL) { [weak self] in
-            guard let self, canPerform(#selector(showAuroraCluster(_:))) else { return }
-            showAuroraCluster(nil)
+            guard let self, let connection = workspace.frontConnection else { return }
+            openAuroraCluster(of: connection)
         })
         item.visibilityPriority = .high
         followAuroraBadge(item)
@@ -118,10 +120,10 @@ extension MySQLWindowController {
     }
 
     /// The explorer's node for a database: the one it has read, else one like it (the window's commands act on its
-    /// database either way).
+    /// database either way). Its name is compared scalar by scalar: MySQL keeps `é` and `e` with U+0301 as two.
     func databaseNode(named name: String, in connection: RelationalOpenConnection) -> RelationalExplorerNode {
         let read = (connection.explorerRoots ?? []) + connection.explorerChildren.values.joined()
-        return read.first { $0.kind == RelationalExplorerKinds.database && $0.database == name }
+        return read.first { $0.kind == RelationalExplorerKinds.database && $0.database.map { ScalarName.same($0, name) } == true }
             ?? RelationalExplorerNode(id: "db:" + name, kind: RelationalExplorerKinds.database, title: name, symbol: "cylinder", isExpandable: true,
                                       database: name)
     }
@@ -132,13 +134,14 @@ extension MySQLWindowController {
         let databases = connection.databases ?? []
         var user = databases.filter { !$0.isSystem }.map(\.name)
         let system = connection.saved.relationalSettings.hidesSystemObjects ? [] : databases.filter(\.isSystem).map(\.name)
-        if let current, !current.isEmpty, !user.contains(current), !system.contains(current) { user.insert(current, at: 0) }
+        if let current, !current.isEmpty, !user.containsByScalars(current), !system.containsByScalars(current) { user.insert(current, at: 0) }
         return (user, system)
     }
 }
 
 /// The toolbar's database picker: the database in front (the selected tab's, else the explorer's, else the connection's
-/// own), and the connection's other databases to use instead; then a Production capsule and a lock when they apply.
+/// own), and the connection's other databases to use instead; then a lock when it's read-only. (A production connection
+/// says so in its tabs' headers, which leaves the toolbar room for its tools.)
 struct MySQLDatabaseToolbarView: View {
     let workspace: RelationalWorkspaceModel
     let choose: (String) -> Void
@@ -150,12 +153,13 @@ struct MySQLDatabaseToolbarView: View {
                 let current = workspace.frontDatabase ?? ""
                 let choices = MySQLWindowController.databaseChoices(for: connection, including: current)
                 let canChange = (workspace.selectedTab?.model as? any RelationalDatabaseTabModel)?.switchesDatabases ?? true
-                Picker("Database", selection: Binding(get: { current }, set: { choose($0) })) {
-                    if current.isEmpty { Text("No Database").tag("") }
-                    ForEach(choices.user, id: \.self) { name in Text(name).tag(name) }
+                // By the names' scalars: of two names that differ only in how an accent is written, each is a choice.
+                Picker("Database", selection: Binding(get: { current.scalarName }, set: { choose($0.text) })) {
+                    if current.isEmpty { Text("No Database").tag(ScalarName("")) }
+                    ForEach(choices.user, id: \.scalarName) { name in Text(name).tag(name.scalarName) }
                     if !choices.system.isEmpty {
                         Divider()
-                        ForEach(choices.system, id: \.self) { name in Text(name).tag(name) }
+                        ForEach(choices.system, id: \.scalarName) { name in Text(name).tag(name.scalarName) }
                     }
                 }
                 .pickerStyle(.menu)
@@ -174,16 +178,6 @@ struct MySQLDatabaseToolbarView: View {
                 .fixedSize()
                 .disabled(true)
                 .accessibilityLabel("Database")
-            }
-            if connection?.isProduction == true {
-                Text("Production")
-                    .font(.db(10.5, .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Theme.connectionColor(.red) ?? Theme.danger))
-                    .help("A production connection: PuggleDB asks before every change, and bulk changes are confirmed by typing the connection’s name.")
-                    .accessibilityLabel("Production connection")
             }
             if connection?.isReadOnly == true {
                 Image(systemName: "lock.fill")
@@ -210,6 +204,9 @@ struct MySQLAuroraBadge: View {
         if #available(macOS 26.0, *) { false } else { true }
     }
 
+    /// The capsule's tint behind the Writer's words, and behind the others': light enough for them to read at 4.5:1.
+    static let capsuleTints = (writer: 0.13, other: 0.1)
+
     var body: some View {
         // The toolbar measures the item's view even while the item is hidden, and logs a warning about a view of no size,
         // which a badge with nothing to say would be: a clear point keeps its size.
@@ -228,7 +225,7 @@ struct MySQLAuroraBadge: View {
             } else if connection.isAurora, connection.session != nil, let instance = mySQL.auroraInstance(of: connection) {
                 let role = instance.isWriter ? "Writer" : "Reader"
                 badge(text: role, symbol: instance.isWriter ? "pencil.circle.fill" : "book.circle.fill",
-                      color: instance.isWriter ? Theme.accent : Theme.textSecondary, filled: instance.isWriter,
+                      color: instance.isWriter ? Theme.accentText : Theme.textSecondary, filled: instance.isWriter,
                       help: "Connected to \(instance.serverID), the cluster’s \(role.lowercased()) (Aurora MySQL \(instance.auroraVersion)). Click to see the cluster.",
                       label: "Aurora \(role.lowercased()), \(instance.serverID)")
             }
@@ -248,7 +245,7 @@ struct MySQLAuroraBadge: View {
             .foregroundStyle(color)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(Self.drawsCapsule ? Capsule().fill(color.opacity(filled ? 0.16 : 0.1)) : nil)
+            .background(Self.drawsCapsule ? Capsule().fill(color.opacity(filled ? Self.capsuleTints.writer : Self.capsuleTints.other)) : nil)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -285,7 +282,7 @@ final class MySQLDatabaseMenu: NSObject, NSMenuDelegate {
             for name in names {
                 let item = NSMenuItem(title: name, action: #selector(MySQLWindowController.useDatabase(_:)), keyEquivalent: "")
                 item.representedObject = name
-                item.state = name == current ? .on : .off
+                item.state = ScalarName.same(name, current ?? "") ? .on : .off
                 menu.addItem(item)
             }
         }

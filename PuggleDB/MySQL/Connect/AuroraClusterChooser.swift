@@ -170,6 +170,7 @@ struct AuroraClusterChooserView: View {
         }
         .padding(20)
         .frame(width: 720)
+        .fitsSheetHeightLimit()
         .onAppear { if case .loading = model.state { model.load() } }
     }
 
@@ -194,7 +195,7 @@ struct AuroraClusterChooserView: View {
                 .frame(maxWidth: .infinity, minHeight: 200, alignment: .topLeading)
         case .loaded:
             clusterTable
-            if let cluster = model.selectedCluster { endpointPicker(cluster) }
+            if let cluster = model.selectedCluster { endpointPicker(cluster).scrollsWhenShort() }
         }
     }
 

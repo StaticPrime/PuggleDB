@@ -42,3 +42,20 @@ public struct SQLServerDialect: RelationalDialect, RelationalScripting {
         return capabilities
     }
 }
+
+/// A dialect that knows the SQL Server it speaks to: SQL Server’s own, and one built on it. Its server’s collation says
+/// how databases’ names compare (`RelationalDatabaseNames.areSame`).
+public protocol SQLServerServerDescribing {
+    /// What the server said about itself; nil before connecting.
+    var server: SQLServerServerInfo? { get }
+}
+
+extension SQLServerDialect: SQLServerServerDescribing {}
+
+extension RelationalDatabaseNames {
+    /// Whether `one` and `other` name one database on `server`, as its collation compares names (`areSame`); by the
+    /// usual collations’ rule while the server isn’t known.
+    static func areSame(_ one: String, _ other: String, sqlServer server: SQLServerServerInfo?) -> Bool {
+        areSame(one, other, kind: .sqlServer, dialect: server.map { SQLServerDialect(server: $0) })
+    }
+}

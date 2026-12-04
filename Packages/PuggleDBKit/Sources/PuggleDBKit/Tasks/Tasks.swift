@@ -93,19 +93,19 @@ public struct ImportTask: Hashable, Sendable, Codable {
 }
 
 /// Copies collections from one connection's database to another's (or the same one's).
-public struct CopyTask: Hashable, Sendable, Codable {
+public struct CopyTask: Hashable, Sendable {
     public var sourceConnectionID: ConnectionProfile.ID
     public var targetConnectionID: ConnectionProfile.ID
     public var sources: [CollectionNamespace]
     public var targetDatabase: String
-    /// A target name other than the source's, by the source's "database.collection".
-    public var renames: [String: String]
+    /// A target name other than the source's, by source.
+    public var renames: [CollectionNamespace: String]
     public var existing: ExistingCollectionPolicy
     public var copiesIndexes: Bool
     public var copiesOptions: Bool
 
     public init(sourceConnectionID: ConnectionProfile.ID, targetConnectionID: ConnectionProfile.ID, sources: [CollectionNamespace], targetDatabase: String,
-                renames: [String: String] = [:], existing: ExistingCollectionPolicy = .append, copiesIndexes: Bool = true, copiesOptions: Bool = true) {
+                renames: [CollectionNamespace: String] = [:], existing: ExistingCollectionPolicy = .append, copiesIndexes: Bool = true, copiesOptions: Bool = true) {
         self.sourceConnectionID = sourceConnectionID
         self.targetConnectionID = targetConnectionID
         self.sources = sources
@@ -114,6 +114,61 @@ public struct CopyTask: Hashable, Sendable, Codable {
         self.existing = existing
         self.copiesIndexes = copiesIndexes
         self.copiesOptions = copiesOptions
+    }
+}
+
+/// Renames are kept as a list (`"renamedCollections": [{ "source": {…}, "name": "orders_2026" }]`), which keeps apart two
+/// collections whose names differ only in how an accent is written, and as the older `"renames"` object by
+/// "database.collection" too, for versions that read only that.
+extension CopyTask: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case sourceConnectionID, targetConnectionID, sources, targetDatabase, renames, renamedCollections, existing, copiesIndexes, copiesOptions
+    }
+
+    /// A source and its new name, as the list keeps them.
+    private struct Rename: Codable {
+        var source: CollectionNamespace
+        var name: String
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let sources = try container.decode([CollectionNamespace].self, forKey: .sources)
+        var renames: [CollectionNamespace: String] = [:]
+        if let list = try container.decodeIfPresent([Rename].self, forKey: .renamedCollections) {
+            for rename in list { renames[rename.source] = rename.name }
+        } else {
+            // A task saved before the list: each key is its source's "database.collection", byte for byte.
+            let older = try container.decodeIfPresent([String: String].self, forKey: .renames) ?? [:]
+            for source in sources {
+                if let name = older.first(where: { ScalarName.same($0.key, source.description) })?.value { renames[source] = name }
+            }
+        }
+        self.init(
+            sourceConnectionID: try container.decode(ConnectionProfile.ID.self, forKey: .sourceConnectionID),
+            targetConnectionID: try container.decode(ConnectionProfile.ID.self, forKey: .targetConnectionID),
+            sources: sources,
+            targetDatabase: try container.decode(String.self, forKey: .targetDatabase),
+            renames: renames,
+            existing: try container.decode(ExistingCollectionPolicy.self, forKey: .existing),
+            copiesIndexes: try container.decode(Bool.self, forKey: .copiesIndexes),
+            copiesOptions: try container.decode(Bool.self, forKey: .copiesOptions)
+        )
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(sourceConnectionID, forKey: .sourceConnectionID)
+        try container.encode(targetConnectionID, forKey: .targetConnectionID)
+        try container.encode(sources, forKey: .sources)
+        try container.encode(targetDatabase, forKey: .targetDatabase)
+        // In the sources' order, so the file doesn't change when nothing did.
+        let renamed = sources.compactMap { source in renames[source].map { Rename(source: source, name: $0) } }
+        try container.encode(Dictionary(renamed.map { ($0.source.description, $0.name) }, uniquingKeysWith: { first, _ in first }), forKey: .renames)
+        try container.encode(renamed, forKey: .renamedCollections)
+        try container.encode(existing, forKey: .existing)
+        try container.encode(copiesIndexes, forKey: .copiesIndexes)
+        try container.encode(copiesOptions, forKey: .copiesOptions)
     }
 }
 

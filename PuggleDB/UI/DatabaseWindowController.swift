@@ -72,9 +72,11 @@ class DatabaseWindowController: NSWindowController, NSWindowDelegate {
         window.toolbarStyle = .unified
     }
 
-    /// The Operations button for the toolbar. A job that starts shows its popover in the frontmost window only.
+    /// The Operations button for the toolbar. A job that starts shows its popover in the frontmost window only. It's
+    /// among the last to go to the » menu when the window runs short of room, as the jobs running show there.
     func makeOperationsItem(_ identifier: NSToolbarItem.Identifier, willBeInserted: Bool) -> NSToolbarItem {
         let item = OperationsToolbarItem(identifier: identifier, model: app.operations)
+        item.visibilityPriority = .high
         item.revealsHere = { [weak self] in self.map { $0.app.frontmostWindow === $0 } ?? false }
         if willBeInserted { operationsItem = item }
         return item
@@ -113,6 +115,11 @@ class DatabaseWindowController: NSWindowController, NSWindowDelegate {
 
     /// Disconnects every connection, closing their tabs: the window is closing, or PuggleDB quitting.
     func disconnectAll() {}
+
+    /// What Disconnect asks before one of the window's connections goes (open transactions, changes not submitted,
+    /// running tools), which deleting the connection asks too: `disconnect` runs once they're answered, and not when one
+    /// is cancelled. With nothing to ask it runs at once.
+    func askBeforeDisconnecting(_ id: ConnectionProfile.ID, then disconnect: @escaping () -> Void) { disconnect() }
 
     /// Puts the window in front, out of the Dock if it was minimized.
     func bringForward() {

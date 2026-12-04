@@ -109,6 +109,11 @@ struct TDSSignInRefusal: Error {
     /// Whether the server refused the account itself.
     var isAccountRefusal: Bool { errors.contains { Self.accountErrors.contains($0.number) } }
 
+    /// Errors that mean the server has no room for another connection: its limit of user connections (17809), a logon
+    /// trigger counting the login’s connections (17892), and Azure SQL Database’s limits of sessions and workers (10928,
+    /// 10929).
+    static let noRoomErrors: Set<Int> = [17809, 17892, 10928, 10929]
+
     /// Azure SQL’s transient errors on connecting (Microsoft’s retry guidance): resuming, failing over, throttled or busy.
     static func transient(_ errors: [TDSServerMessage]) -> Transient? {
         for error in errors {

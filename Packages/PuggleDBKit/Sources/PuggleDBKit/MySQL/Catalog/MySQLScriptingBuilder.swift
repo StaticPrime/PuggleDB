@@ -123,7 +123,9 @@ enum MySQLScriptingBuilder {
         }
     }
 
-    /// One kind of script for one target. Kinds that don’t apply (ALTER for a table) throw a sentence.
+    /// One kind of script for one target. Kinds that don’t apply (ALTER for a table) throw a sentence. Definitions are
+    /// read as Generate Scripts reads them (`MySQLScriptReading`: names in backticks, TIMESTAMPs in UTC), and each
+    /// CREATE or ALTER comes after the settings it needs (`settingLines`), the session’s own put back at the end.
     static func script(_ kind: RelationalScriptKind, for target: RelationalDefinitionTarget, options: RelationalScriptOptions, server: MySQLServerInfo?,
                        session: any RelationalSession) async throws -> String {
         guard let subject = MySQLScriptSubject(target, defaultDatabase: session.defaultDatabase) else {
@@ -132,12 +134,26 @@ enum MySQLScriptingBuilder {
         guard scriptKinds(for: target).contains(kind) else {
             throw MySQLCatalogError("A \(kind.displayName) script doesn’t apply to “\(subject.displayName)”.")
         }
+        let reading = MySQLScriptReading(session)
+        do {
+            let script = try await script(kind, for: subject, options: options, server: server, session: session, reading: reading)
+            await reading.close()
+            return script
+        } catch {
+            await reading.close()
+            throw error
+        }
+    }
+
+    private static func script(_ kind: RelationalScriptKind, for subject: MySQLScriptSubject, options: RelationalScriptOptions, server: MySQLServerInfo?,
+                               session: any RelationalSession, reading: MySQLScriptReading) async throws -> String {
         let reader = MySQLCatalogReader(server: server)
         var parts: [String] = []
+        var settings = MySQLScriptSettings()
         if options.includeUse, let database = subject.database { parts.append("USE \(Text.quote(database));") }
         switch kind {
         case .create:
-            parts += try await createScripts(subject, options: options, server: server, reader: reader, session: session)
+            parts += try await createScripts(subject, options: options, server: server, reader: reader, session: session, reading: reading, settings: &settings)
         case .drop:
             parts.append(dropScript(subject, ifExists: options.checkExistence, server: server))
         case .dropAndCreate:
@@ -145,16 +161,19 @@ enum MySQLScriptingBuilder {
             var createOptions = options
             createOptions.checkExistence = false
             if case .trigger(let database, let name, let table) = subject {
-                let statement = try await placedTrigger(name, on: table, in: database, reader: reader, session: session)
-                parts.append(createText(statement, subject: subject, options: createOptions, server: server))
+                let statement = try await placedTrigger(name, on: table, in: database, reader: reader, session: reading)
+                parts.append((settingLines(for: statement, subject: subject, settings: &settings)
+                              + [createText(statement, subject: subject, options: createOptions, server: server)]).joined(separator: "\n"))
             } else {
-                parts += try await createScripts(subject, options: createOptions, server: server, reader: reader, session: session)
+                parts += try await createScripts(subject, options: createOptions, server: server, reader: reader, session: session, reading: reading,
+                                                 settings: &settings)
             }
         case .alter, .createOrAlter:
-            let statement = try await reader.createStatement(for: subject.target, session: session)
+            let statement = try await reader.createStatement(for: subject.target, session: reading)
             let text = options.includeOwner ? statement.text : statement.withoutDefiner
             let edited = MySQLCreateStatement(text: text)
-            parts.append(MySQLCreateStatement.scripted(kind == .alter ? edited.asAlter : edited.orReplace))
+            parts.append((settingLines(for: statement, subject: subject, settings: &settings)
+                          + [MySQLCreateStatement.scripted(kind == .alter ? edited.asAlter : edited.orReplace)]).joined(separator: "\n"))
         case .select:
             parts.append(try await selectScript(subject, server: server, reader: reader, session: session))
         case .insert, .update, .delete:
@@ -166,30 +185,71 @@ enum MySQLScriptingBuilder {
             let routine = RelationalRoutine(database: database, schema: "", name: name, routineID: "PROCEDURE", kind: .procedure)
             parts.append(callScript(try await reader.routineInfo(routine, session: session)))
         }
+        let restoring = [settings.restore(.sqlMode), settings.restore(.timeZone)].compactMap { $0 }
+        if !restoring.isEmpty { parts.append(restoring.joined(separator: "\n")) }
         return parts.joined(separator: "\n\n") + "\n"
+    }
+
+    /// The statements that set what a definition needs, as Generate Scripts sets it: the `sql_mode` a routine, trigger
+    /// or event was made with (its body runs in it), or the neutral one for a definition that another would read
+    /// otherwise (a backslash in a literal); UTC for a TIMESTAMP default read in UTC, and an event’s own time zone (its
+    /// schedule is in it). None for what `settings` has set already.
+    static func settingLines(for statement: MySQLCreateStatement, subject: MySQLScriptSubject, settings: inout MySQLScriptSettings) -> [String] {
+        var lines: [String] = []
+        let mode = subject.keepsSQLMode ? statement.sqlMode : statement.dependsOnSQLMode ? MySQLScriptingGenerator.neutralMode : nil
+        if let mode, let set = settings.set(.sqlMode, mode) { lines.append(set) }
+        let zone = MySQLScriptingGenerator.isEvent(subject) ? statement.timeZone : statement.hasTimestampDefault ? MySQLScriptingGenerator.utc : nil
+        if let zone, let set = settings.set(.timeZone, zone) { lines.append(set) }
+        return lines
     }
 
     // MARK: CREATE and DROP
 
-    /// The CREATE statements for a subject, each ready for a script (DELIMITER around compound bodies), with a table’s
-    /// triggers after it when the options ask.
+    /// The CREATE statements for a subject, each ready for a script (DELIMITER around compound bodies) after the
+    /// settings it needs (`settingLines`), with a table’s triggers after it when the options ask. Definitions are read
+    /// through `reading` (the session itself when it’s nil, without settings).
     static func createScripts(_ subject: MySQLScriptSubject, options: RelationalScriptOptions, server: MySQLServerInfo?, reader: MySQLCatalogReader,
                               session: any RelationalSession) async throws -> [String] {
+        var settings = MySQLScriptSettings()
+        return try await createScripts(subject, options: options, server: server, reader: reader, session: session, reading: nil, settings: &settings)
+    }
+
+    static func createScripts(_ subject: MySQLScriptSubject, options: RelationalScriptOptions, server: MySQLServerInfo?, reader: MySQLCatalogReader,
+                              session: any RelationalSession, reading: MySQLScriptReading?, settings: inout MySQLScriptSettings) async throws -> [String] {
         if case .account(let name, _) = subject {
             var statements = try await reader.accountStatements(name, session: session)
             if options.checkExistence, let first = statements.first { statements[0] = MySQLScriptingAccounts.ifNotExists(first) }
             return [statements.map { $0 + ";" }.joined(separator: "\n")]
         }
-        let statement = try await reader.createStatement(for: subject.target, session: session)
-        var scripts = [createText(statement, subject: subject, options: options, server: server)]
+        let source: any RelationalSession = reading ?? session
+        func script(_ statement: MySQLCreateStatement, _ subject: MySQLScriptSubject, note: String? = nil, settings: inout MySQLScriptSettings) -> String {
+            let lines = reading == nil ? [] : settingLines(for: statement, subject: subject, settings: &settings)
+            return (lines + [note, createText(statement, subject: subject, options: options, server: server)].compactMap { $0 }).joined(separator: "\n")
+        }
+        let statement = try await reader.createStatement(for: subject.target, session: source)
+        let note = await lostTextNote(statement, subject: subject, server: server, session: source)
+        var scripts = [script(statement, subject, note: note, settings: &settings)]
         if case .table(let ref) = subject, options.includeTriggers {
-            for trigger in try await reader.triggers(in: ref.database, table: ref.name, session: session) {
+            for trigger in try await reader.triggers(in: ref.database, table: ref.name, session: source) {
                 let triggerSubject = MySQLScriptSubject.trigger(database: ref.database, name: trigger.name, table: ref)
-                let triggerStatement = try await reader.createStatement(for: triggerSubject.target, session: session)
-                scripts.append(createText(triggerStatement, subject: triggerSubject, options: options, server: server))
+                let triggerStatement = try await reader.createStatement(for: triggerSubject.target, session: source)
+                scripts.append(script(triggerStatement, triggerSubject, settings: &settings))
             }
         }
         return scripts
+    }
+
+    /// The comment that goes above a CREATE when MySQL gave back the emoji in its statement as question marks, saying where:
+    /// in a table’s, as its statement has them (`MySQLLostText.find`); in an index’s or check’s, as the reader wrote it
+    /// (`MySQLCreateStatement.lostText`). Nil when it didn’t, or when that can’t be read.
+    static func lostTextNote(_ statement: MySQLCreateStatement, subject: MySQLScriptSubject, server: MySQLServerInfo?,
+                             session: any RelationalSession) async -> String? {
+        var parts = statement.lostText
+        if case .table(let table) = subject {
+            parts = (try? await MySQLLostText.find(in: statement, table: table, server: server,
+                                                   query: { try await session.query($0, in: table.database).mySQLCatalogRows })) ?? []
+        }
+        return MySQLLostText.note(parts, before: "running it")
     }
 
     /// A trigger’s statement with its place among the table’s triggers of its timing and event (FOLLOWS the one before it, or

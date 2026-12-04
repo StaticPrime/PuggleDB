@@ -213,8 +213,17 @@ enum SQLServerFileStatements {
         if let newName, newName != file.logicalName {
             if newName.trimmingCharacters(in: .whitespaces).isEmpty { problems.append("Enter the file’s new logical name.") }
             if server.isManagedInstance { problems.append("Azure SQL Managed Instance can’t rename database files.") }
+            problems += quotedOnlyProblems(logicalName: nil, newName: newName, path: nil)
         }
-        return problems
+        return quotedOnlyProblems(logicalName: file.logicalName, newName: nil, path: nil) + problems
+    }
+
+    /// What a file’s spec takes only as quoted text (its logical name, new name and path) that a literal can’t hold in
+    /// one piece, each in a sentence.
+    static func quotedOnlyProblems(logicalName: String?, newName: String?, path: String?) -> [String] {
+        [logicalName.flatMap { TSQLText.quotedOnlyProblem($0, "The logical name “\($0)”", takes: "a file’s logical name") },
+         newName.flatMap { TSQLText.quotedOnlyProblem($0, "The new logical name", takes: "a file’s logical name") },
+         path.flatMap { TSQLText.quotedOnlyProblem($0, "The path", takes: "a database file’s path") }].compactMap { $0 }
     }
 
     static func modify(database: String, file: SQLServerFileProperties, sizeMB: Double?, growth: SQLServerFileGrowth?, maxSize: SQLServerFileMaxSize?,
@@ -384,9 +393,17 @@ public enum SQLServerDatabaseSettings {
                                         filegroups: try (sets.dropFirst().first ?? []).map(SQLServerFileStatements.filegroup(from:)))
     }
 
-    /// What’s wrong with changing a file, each in a sentence: making it smaller, or renaming it where that’s not allowed.
+    /// What’s wrong with changing a file, each in a sentence: making it smaller, renaming it where that’s not allowed,
+    /// or a name SQL Server can’t take (it takes them only as quoted text, which drops a backslash at the end of a line
+    /// along with the line break and can’t hold a NUL).
     public static func fileProblems(_ file: SQLServerFileProperties, sizeMB: Double? = nil, newName: String? = nil, server: SQLServerServerInfo) -> [String] {
         SQLServerFileStatements.modifyProblems(file, sizeMB: sizeMB, newName: newName, server: server)
+    }
+
+    /// What’s wrong with a new file’s logical name and path, each in a sentence: SQL Server takes them only as quoted
+    /// text, which drops a backslash at the end of a line along with the line break and can’t hold a NUL.
+    public static func newFileProblems(logicalName: String, path: String?) -> [String] {
+        SQLServerFileStatements.quotedOnlyProblems(logicalName: logicalName, newName: nil, path: path)
     }
 
     /// `ALTER DATABASE … MODIFY FILE` with only what changes: size, autogrowth, maximum size, logical name.

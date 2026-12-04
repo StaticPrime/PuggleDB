@@ -445,12 +445,20 @@ struct SQLServerShowplanReader {
 
     // MARK: Missing indexes
 
-    /// Every missing index the plan names, each once, with a CREATE INDEX that makes it.
+    /// Every missing index the plan names, each once, with a CREATE INDEX that makes it. The plan writes each name as the
+    /// catalog keeps it, so names are compared scalar by scalar: under a binary collation two tables or columns whose
+    /// names differ only in case or in how an accent is written are two. The index’s table is memory-optimized when the
+    /// plan’s object written as it is; with none written so, when one whose names match ignoring case is.
     static func missingIndexes(_ queryPlan: Element) -> [RelationalMissingIndex] {
         var indexes: [RelationalMissingIndex] = []
-        let memoryOptimized = Set(queryPlan.descendants("Object").filter { $0["Storage"] == "MemoryOptimized" }.map { object in
-            [object["Database"], object["Schema"], object["Table"]].map { ($0 ?? "").lowercased() }.joined(separator: ".")
-        })
+        let objects = queryPlan.descendants("Object").map { object in
+            (names: [object["Database"], object["Schema"], object["Table"]].map { ScalarName($0 ?? "") }, isMemoryOptimized: object["Storage"] == "MemoryOptimized")
+        }
+        func isMemoryOptimized(_ names: [ScalarName]) -> Bool {
+            let written = objects.filter { $0.names == names }
+            let matching = written.isEmpty ? objects.filter { $0.names.map { $0.text.lowercased() } == names.map { $0.text.lowercased() } } : written
+            return matching.contains { $0.isMemoryOptimized }
+        }
         for group in queryPlan.child("MissingIndexes")?.children("MissingIndexGroup") ?? [] {
             let impact = group.double("Impact") ?? 0
             for missing in group.children("MissingIndex") {
@@ -460,15 +468,21 @@ struct SQLServerShowplanReader {
                 var index = RelationalMissingIndex(impact: impact, database: unbracketed(missing["Database"] ?? ""), schema: unbracketed(missing["Schema"] ?? ""),
                                                    table: unbracketed(missing["Table"] ?? ""), equality: columns("EQUALITY"), inequality: columns("INEQUALITY"),
                                                    include: columns("INCLUDE"))
-                let key = [missing["Database"], missing["Schema"], missing["Table"]].map { ($0 ?? "").lowercased() }.joined(separator: ".")
-                index.createStatement = createStatement(for: index, memoryOptimized: memoryOptimized.contains(key))
-                if !indexes.contains(where: { $0.database == index.database && $0.schema == index.schema && $0.table == index.table
-                    && $0.equality == index.equality && $0.inequality == index.inequality && $0.include == index.include }) {
+                let names = [missing["Database"], missing["Schema"], missing["Table"]].map { ScalarName($0 ?? "") }
+                index.createStatement = createStatement(for: index, memoryOptimized: isMemoryOptimized(names))
+                if !indexes.contains(where: { isSameIndex($0, index) }) {
                     indexes.append(index)
                 }
             }
         }
         return indexes
+    }
+
+    /// Whether two missing indexes are one: their database, schema, table and columns written alike, scalar by scalar.
+    static func isSameIndex(_ one: RelationalMissingIndex, _ other: RelationalMissingIndex) -> Bool {
+        func same(_ one: [String], _ other: [String]) -> Bool { one.map(ScalarName.init) == other.map(ScalarName.init) }
+        return same([one.database, one.schema, one.table], [other.database, other.schema, other.table])
+            && same(one.equality, other.equality) && same(one.inequality, other.inequality) && same(one.include, other.include)
     }
 
     /// `CREATE NONCLUSTERED INDEX [IX_Orders_CustomerID] ON [dbo].[Orders] ([CustomerID]) INCLUDE ([Total]);`, keys

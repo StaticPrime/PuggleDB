@@ -126,7 +126,7 @@ struct MySQLValueSemanticsTests {
         #expect(values.compare(text, "838:59:59", type: type) == (isNegative ? .orderedAscending : .orderedDescending))
         #expect(values.compare("-838:59:59", text, type: type) == (isNegative ? .orderedDescending : .orderedAscending))
         // Sent all the same, it’s still past the server’s range: more than 34 days.
-        let sent = try #require(try MySQLValueCodec.encodeParameter(text, type: type).data)
+        let sent = try #require(try MySQLValueCodec.encodeParameter(text, type: type, spatialSystems: .builtIn).data)
         #expect(sent.count >= 9 && sent[0] >= 8 && sent[1] == (isNegative ? 1 : 0))
         #expect(UInt32(sent[2]) | UInt32(sent[3]) << 8 | UInt32(sent[4]) << 16 | UInt32(sent[5]) << 24 > 34)
         #expect(MySQLTemporalText.dateTime("2024-05-08 " + text) == nil)

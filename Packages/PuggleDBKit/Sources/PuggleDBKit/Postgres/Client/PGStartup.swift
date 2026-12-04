@@ -82,7 +82,7 @@ struct PGConnectionFactory: Sendable {
                 if failure.notice.code == "28000", !retried {
                     if tls.mode == .allow, stream.tlsVersion == nil, let options = tls.options {
                         retried = true
-                        request = PGTLSRequest(isRequired: true, options: options)
+                        request = PGTLSRequest(isRequired: true, options: options, signInNeedsTLS: tls.signInNeedsTLS)
                         continue
                     }
                     if tls.mode == .prefer, stream.tlsVersion != nil {

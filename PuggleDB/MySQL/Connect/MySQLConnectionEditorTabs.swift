@@ -375,6 +375,7 @@ struct MySQLTLSTab: View {
                 if case .custom = editor.draft.profile.certificateAuthorities {
                     FormRow(label: "") {
                         Button("Choose Another…", action: chooseCA)
+                            .accessibilityLabel("Choose another certificate authority’s certificate")
                     }
                 }
                 Note(text: isAurora
@@ -390,8 +391,10 @@ struct MySQLTLSTab: View {
                         editor.draft.clientCertificateName = nil
                         editor.draft.clientCertificatePassword = ""
                     }
+                    .accessibilityLabel("Remove the client certificate")
                 }
                 Button("Choose…", action: chooseClientCertificate)
+                    .accessibilityLabel("Choose your client certificate")
             }
             if editor.draft.clientCertificate != nil {
                 FormRow(label: "Certificate password:") {
@@ -543,7 +546,7 @@ struct MySQLAdvancedTab: View {
                         }
                         .buttonStyle(.borderless)
                         .help("Remove this setting")
-                        .accessibilityLabel("Remove this setting")
+                        .accessibilityLabel("Remove other setting \(index + 1)")
                     }
                 }
                 Button {

@@ -13,7 +13,7 @@ struct MySQLRowChangeTests {
         try dialect.rowChangeStatements(changes, table: details, literals: literals)
     }
 
-    private static func key(_ values: [String: String?]) -> RelationalRowChanges.RowKey {
+    private static func key(_ values: [ScalarName: String?]) -> RelationalRowChanges.RowKey {
         RelationalRowChanges.RowKey(values: values)
     }
 
@@ -28,6 +28,33 @@ struct MySQLRowChangeTests {
         #expect(result[0].parameters.allSatisfy { $0.name == nil && $0.type == nil })
         #expect(result[1].sql == "SELECT * FROM `shop`.`orders` WHERE `id` = CAST(? AS UNSIGNED)")
         #expect(result[1].parameters.map(\.value) == ["7"])
+    }
+
+    @Test("Of two columns whose names differ only in how an accent is written, which MySQL keeps apart, both edits of one row are written, each to its own column, and so are both in a new row; rows of a table without a key whose values differ that way are two rows: catches one edit dropped, or written to the other column")
+    func accentTwinColumns() throws {
+        let (composed, decomposed) = ("caf" + EquivalentNames.composed, "caf" + EquivalentNames.decomposed)
+        let details = RelationalTableDetails(object: RelationalObject(ref: RelationalObjectRef(database: "shop", schema: "", name: "twins"), kind: .table), columns: [
+            RelationalColumnInfo(name: "id", position: 1, type: MySQLQueryTypes.intUnsigned, isNullable: false, isPrimaryKey: true),
+            RelationalColumnInfo(name: composed, position: 2, type: MySQLQueryTypes.varchar),
+            RelationalColumnInfo(name: decomposed, position: 3, type: MySQLQueryTypes.bigintUnsigned),
+        ], constraints: [RelationalConstraint(name: "PRIMARY", kind: .primaryKey, columns: ["id"])])
+        let update = try statements(RelationalRowChanges(updates: [Self.key(["id": "7"]): [ScalarName(decomposed): "2", ScalarName(composed): "a"]]), details)
+        #expect(EquivalentNames.bytes(update.map(\.sql)) == EquivalentNames.bytes([
+            "UPDATE `shop`.`twins` SET `\(composed)` = ?, `\(decomposed)` = ? WHERE `id` = CAST(? AS UNSIGNED)",
+            "SELECT * FROM `shop`.`twins` WHERE `id` = CAST(? AS UNSIGNED)",
+        ]))
+        #expect(update.first?.parameters.map(\.value) == ["a", "2", "7"])
+        let insert = try statements(RelationalRowChanges(inserts: [["id": "8", ScalarName(decomposed): "2", ScalarName(composed): "a"]]), details)
+        #expect(EquivalentNames.bytes(insert.map(\.sql)) == EquivalentNames.bytes([
+            "INSERT INTO `shop`.`twins` (`id`, `\(composed)`, `\(decomposed)`) VALUES (?, ?, ?)",
+            "SELECT * FROM `shop`.`twins` WHERE `id` = CAST(? AS UNSIGNED)",
+        ]))
+        #expect(insert.first?.parameters.map(\.value) == ["8", "a", "2"])
+        // Rows of a table without a key whose values differ only in how an accent is written: two rows, the smaller bytes first.
+        let keyless = MySQLQueryTables.ordersDetails(primaryKey: false)
+        let deletes = try statements(RelationalRowChanges(deletes: [Self.key(["name": .some(composed)]), Self.key(["name": .some(decomposed)])]), keyless)
+        #expect(deletes.count == 2)
+        #expect(EquivalentNames.bytes(deletes.compactMap { $0.parameters.first?.value }) == EquivalentNames.bytes([decomposed, composed]))
     }
 
     @Test("An edit of the key reads the row back by its new key, and NULL is written as NULL: catches a read-back that finds nothing after the key changed")
@@ -90,6 +117,73 @@ struct MySQLRowChangeTests {
         let plain = MySQLQueryTables.ordersDetails(autoIncrement: false)
         let keyless = try statements(RelationalRowChanges(inserts: [["name": "x"]]), plain)
         #expect(keyless.map(\.sql) == ["INSERT INTO `shop`.`orders` (`name`) VALUES (?)"])
+    }
+
+    @Test("A number the server gave that other rows can have too (AUTO_INCREMENT numbered within a group of a MyISAM key, or a column that isn’t unique) reads the row back with the key’s other columns as given, and not at all when one of them was left to its default; a number unique on its own finds the row alone: catches the grid showing another row as the new one")
+    func insertReadBackByMoreThanTheNumber() throws {
+        // PRIMARY KEY (grp, id): MyISAM numbers id within each grp.
+        var grouped = MySQLQueryTables.ordersDetails(primaryKey: false)
+        grouped.columns.append(RelationalColumnInfo(name: "grp", position: 14, type: MySQLQueryTypes.varchar, isNullable: false, defaultExpression: "'a'"))
+        grouped.constraints = [RelationalConstraint(name: "PRIMARY", kind: .primaryKey, columns: ["grp", "id"])]
+        let given = try statements(RelationalRowChanges(inserts: [["grp": "b", "name": "x"]]), grouped)
+        #expect(given.map(\.sql) == ["INSERT INTO `shop`.`orders` (`name`, `grp`) VALUES (?, ?)", "SELECT * FROM `shop`.`orders` WHERE `grp` = ? AND `id` = LAST_INSERT_ID()"])
+        #expect(given.last?.parameters.map(\.value) == ["b"])
+        // grp left to its default: nothing finds the row for sure.
+        #expect(try statements(RelationalRowChanges(inserts: [["name": "x"]]), grouped).map(\.sql) == ["INSERT INTO `shop`.`orders` (`name`) VALUES (?)"])
+        // A key of its own, given, beside an AUTO_INCREMENT column that isn’t unique: the key finds the row.
+        var coded = grouped
+        coded.constraints = [RelationalConstraint(name: "PRIMARY", kind: .primaryKey, columns: ["grp"])]
+        #expect(try statements(RelationalRowChanges(inserts: [["grp": "b"]]), coded).last?.sql == "SELECT * FROM `shop`.`orders` WHERE `grp` = ?")
+        // The key left to its default, and a number unique on its own: the number finds the row.
+        coded.constraints.append(RelationalConstraint(name: "id", kind: .unique, columns: ["id"]))
+        #expect(try statements(RelationalRowChanges(inserts: [["name": "x"]]), coded).last?.sql == "SELECT * FROM `shop`.`orders` WHERE `id` = LAST_INSERT_ID()")
+        // A table without a key reads one row with the number, as it changes one row.
+        let keyless = try statements(RelationalRowChanges(inserts: [["name": "x"]]), MySQLQueryTables.ordersDetails(primaryKey: false))
+        #expect(keyless.last?.sql == "SELECT * FROM `shop`.`orders` WHERE `id` = LAST_INSERT_ID() LIMIT 1")
+    }
+
+    @Test("A TIMESTAMP key at a time the session’s zone shows twice, as its clocks go back, isn’t changed or deleted, with a sentence saying why; other times, zones without daylight saving time and DATETIME keys find the row as before: catches an edit that lands on the other row of that hour")
+    func timestampKeyInARepeatedHour() throws {
+        var stamped = MySQLQueryTables.ordersDetails(primaryKey: false, autoIncrement: false)
+        stamped.columns.append(RelationalColumnInfo(name: "ts", position: 14, type: MySQLQueryTypes.timestamp, isNullable: false))
+        stamped.constraints = [RelationalConstraint(name: "PRIMARY", kind: .primaryKey, columns: ["ts"])]
+        func statements(_ changes: RelationalRowChanges, zone: String, system: String = "UTC", _ details: RelationalTableDetails? = nil) throws -> [String] {
+            var server = MySQLQueryServers.mysql84
+            server.timeZone = zone
+            server.systemTimeZone = system
+            return try MySQLDialect(server: server).rowChangeStatements(changes, table: details ?? stamped, literals: false).map(\.sql)
+        }
+        func refusal(_ changes: RelationalRowChanges, zone: String, system: String = "UTC") -> String? {
+            do {
+                _ = try statements(changes, zone: zone, system: system)
+                return nil
+            } catch {
+                return (error as? LocalizedError)?.errorDescription ?? "\(error)"
+            }
+        }
+        // 1:30 on 1 November 2026 is 5:30 and 6:30 UTC in New York.
+        let repeated = Self.key(["ts": "2026-11-01 01:30:00"])
+        let update = RelationalRowChanges(updates: [repeated: ["name": "x"]])
+        let delete = RelationalRowChanges(deletes: [repeated])
+        #expect(refusal(update, zone: "America/New_York") == "A changed row’s “ts”, 2026-11-01 01:30:00, is a time that happens twice in the session’s time zone "
+            + "(America/New_York), as its clocks go back, so the row can’t be told from another at that time, and nothing was changed. To change it, set a time "
+            + "zone without daylight saving time, such as +00:00, in the connection’s Advanced settings.")
+        #expect(refusal(delete, zone: "America/New_York") != nil)
+        #expect(refusal(update, zone: "SYSTEM", system: "EST") != nil)
+        #expect(refusal(RelationalRowChanges(updates: [Self.key(["ts": "2026-10-25 02:30:00.250000"]): ["name": "x"]]), zone: "Europe/Berlin") != nil)
+        // An hour later, a zone without daylight saving time, a zero date and a DATETIME key find the row by its key.
+        let plain = "UPDATE `shop`.`orders` SET `name` = ? WHERE `ts` = ?"
+        #expect(try statements(RelationalRowChanges(updates: [Self.key(["ts": "2026-11-01 02:30:00"]): ["name": "x"]]), zone: "America/New_York").first == plain)
+        #expect(try statements(update, zone: "+00:00").first == plain)
+        #expect(try statements(update, zone: "SYSTEM", system: "UTC").first == plain)
+        #expect(try statements(update, zone: "Asia/Tokyo").first == plain)
+        #expect(try statements(RelationalRowChanges(updates: [Self.key(["ts": "0000-00-00 00:00:00"]): ["name": "x"]]), zone: "America/New_York").first == plain)
+        var dated = stamped
+        dated.columns[dated.columns.count - 1].type = MySQLQueryTypes.datetime
+        #expect(try statements(update, zone: "America/New_York", dated).first == plain)
+        // A new row at that time goes in as the server reads it, and is read back the same way.
+        #expect(try statements(RelationalRowChanges(inserts: [["ts": "2026-11-01 01:30:00"]]), zone: "America/New_York").last
+            == "SELECT * FROM `shop`.`orders` WHERE `ts` = ?")
     }
 
     @Test("A table without a key finds the row by every comparable value, text exactly, and changes at most one row, saying so: catches an edit that lands on a row that only looks alike")
@@ -171,7 +265,7 @@ struct MySQLRowChangeTests {
             try statements(RelationalRowChanges(deletes: [Self.key(["place": "POINT(1 2)"])]), details)
         }
         // The probe the table tab makes: every column’s value, written as literals.
-        let probe = Self.key(Dictionary(details.columns.map { ($0.name, Optional("0")) }, uniquingKeysWith: { first, _ in first }))
+        let probe = Self.key(Dictionary(details.columns.map { (ScalarName($0.name), Optional("0")) }, uniquingKeysWith: { first, _ in first }))
         #expect(try !statements(RelationalRowChanges(deletes: [probe]), details, literals: true).isEmpty)
     }
 

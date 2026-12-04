@@ -195,8 +195,7 @@ struct PGScriptReader {
             try startCopyData()
             return .copyFromStdin(text, line: statement.line)
         }
-        if statement.words.first == "SET", statement.words.dropFirst().first(where: { $0 != "SESSION" && $0 != "LOCAL" }) == "STANDARD_CONFORMING_STRINGS",
-           let value = Self.settingValue(text) {
+        if statement.words.first == "SET", let value = Self.settingValue(text) {
             switch value {
             case "off", "false", "no", "0": standardConformingStrings = false
             case "on", "true", "yes", "1", "default": standardConformingStrings = true
@@ -210,20 +209,17 @@ struct PGScriptReader {
         return .statement(text, line: statement.line)
     }
 
-    /// The value a `SET name = value` or `SET name TO value` statement gives, lower case and unquoted.
+    /// The value a `SET [SESSION | LOCAL] standard_conforming_strings { = | TO } value` statement gives, lower case and
+    /// unquoted; nil for any other statement. By its words, as the server reads it: the name may be quoted, in any case.
     private static func settingValue(_ text: String) -> String? {
-        let lowered = text.lowercased()
-        guard let range = lowered.range(of: "standard_conforming_strings") else { return nil }
-        var rest = lowered[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
-        if rest.hasPrefix("=") {
-            rest.removeFirst()
-        } else if rest.hasPrefix("to") {
-            rest.removeFirst(2)
-        } else {
-            return nil
-        }
-        rest = rest.trimmingCharacters(in: CharacterSet(charactersIn: " \t\n\r;'\""))
-        return rest
+        let source = PGSource(text)
+        var tokens = source.tokens.filter { $0.kind != .comment }[...]
+        guard source.isWord(tokens.popFirst(), "set") else { return nil }
+        if source.isWord(tokens.first, "session") || source.isWord(tokens.first, "local") { tokens.removeFirst() }
+        guard let name = tokens.popFirst().flatMap(source.name),
+              PGSource.folded(ArraySlice(name.utf16)).unicodeScalars.elementsEqual("standard_conforming_strings".unicodeScalars),
+              source.isMark(tokens.first, "=") || source.isWord(tokens.first, "to"), tokens.count >= 2 else { return nil }
+        return source.text(of: tokens[tokens.startIndex + 1]).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
     }
 
     /// Keeps track of what a statement is, from its words.

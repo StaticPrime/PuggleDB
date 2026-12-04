@@ -141,7 +141,9 @@ extension SQLServerCatalogReader {
 
     /// CREATE TABLE for a table as it is: its columns, keys and constraints, the period and system versioning, graph,
     /// memory-optimized and ledger options, where it’s stored, then its other indexes and its triggers. An external
-    /// table gets CREATE EXTERNAL TABLE.
+    /// table gets CREATE EXTERNAL TABLE, its location one literal, as SQL Server takes it only as quoted text: when the
+    /// text ends a line with a backslash, which SQL Server drops there along with the line break, a comment before the
+    /// statement says so in the words the scripts that run it refuse it with.
     static func createTable(_ facts: SQLServerTableDetails) -> String {
         let details = facts.details
         let object = details.object
@@ -152,10 +154,16 @@ extension SQLServerCatalogReader {
         }
         if object.kind == .externalTable {
             var options: [String] = []
-            if let location = facts.externalLocation { options.append("LOCATION = " + SQLServerCatalogText.literal(location)) }
+            var note = ""
+            if let location = facts.externalLocation {
+                options.append("LOCATION = N'" + ScalarText.doubling("'", in: location) + "'")
+                if let problem = TSQLText.quotedOnlyProblem(location, "The location of “\(object.ref.displayName)”", takes: "an external table’s location") {
+                    note = SQLServerScriptText.comment(problem) + "\n"
+                }
+            }
             if let source = facts.externalDataSource { options.append("DATA_SOURCE = " + SQLServerCatalogText.quote(source)) }
             if let format = facts.externalFileFormat { options.append("FILE_FORMAT = " + SQLServerCatalogText.quote(format)) }
-            return "CREATE EXTERNAL TABLE \(table) (\n" + lines.map { "    " + $0 }.joined(separator: ",\n") + "\n)"
+            return note + "CREATE EXTERNAL TABLE \(table) (\n" + lines.map { "    " + $0 }.joined(separator: ",\n") + "\n)"
                 + (options.isEmpty ? "" : "\nWITH (" + options.joined(separator: ", ") + ")") + ";"
         }
         if let start = facts.periodStart, let end = facts.periodEnd {
@@ -223,9 +231,9 @@ extension SQLServerCatalogReader {
         if let computed = column.computedExpression {
             return name + " AS " + computed + (column.isPersisted ? " PERSISTED" : "") + (column.isPersisted && !column.isNullable ? " NOT NULL" : "")
         }
-        var type = facts.userType.map(quoteTypeName) ?? column.type.name
+        var type = facts.userType.map { quoteTypeName($0, schema: facts.userTypeSchema) } ?? column.type.name
         if let collection = facts.xmlSchemaCollection {
-            type = "xml(" + (facts.isXMLDocument ? "DOCUMENT " : "CONTENT ") + quoteTypeName(collection) + ")"
+            type = "xml(" + (facts.isXMLDocument ? "DOCUMENT " : "CONTENT ") + quoteTypeName(collection, schema: facts.xmlSchemaCollectionSchema) + ")"
         }
         var line = name + " " + type
         if let collation = column.collation, collation != table.databaseCollation, facts.userType == nil { line += " COLLATE " + collation }
@@ -253,9 +261,13 @@ extension SQLServerCatalogReader {
     }
 
     /// A type’s name as a statement writes it: a user’s `schema.name` bracketed (`[dbo].[Phone]`), a system alias
-    /// such as `sysname` as it is.
-    static func quoteTypeName(_ name: String) -> String {
+    /// such as `sysname` as it is. The name is parted after `schema` when it starts with it, since a schema’s name may
+    /// have a dot in it, else at its first dot.
+    static func quoteTypeName(_ name: String, schema: String? = nil) -> String {
         let scalars = name.unicodeScalars
+        if let schema, scalars.starts(with: (schema + ".").unicodeScalars) {
+            return SQLServerCatalogText.qualified(schema, String(scalars.dropFirst(schema.unicodeScalars.count + 1)))
+        }
         guard let dot = scalars.firstIndex(of: ".") else { return name }
         return SQLServerCatalogText.qualified(String(scalars[..<dot]), String(scalars[scalars.index(after: dot)...]))
     }
@@ -356,7 +368,8 @@ extension SQLServerCatalogReader {
         let parameters = [SQLServerCatalogText.name("@schema", ref.schema), SQLServerCatalogText.name("@collection", ref.name)]
         guard let content = try await session.query(SQLServerCatalogSQL.xmlSchemaCollection, parameters: parameters, in: ref.database)
             .catalogRows.first?.optional("content") else { throw SQLServerCatalogErrors.missing("The XML schema collection “\(ref.displayName)”") }
-        return "CREATE XML SCHEMA COLLECTION \(SQLServerCatalogText.qualified(ref)) AS \(SQLServerCatalogText.literal(content));"
+        // The collection’s text is a constant or a variable, never text joined on.
+        return TSQLVariables.declaring { "CREATE XML SCHEMA COLLECTION \(SQLServerCatalogText.qualified(ref)) AS \($0.text(content));" }
     }
 
     // MARK: Storage
@@ -377,11 +390,13 @@ extension SQLServerCatalogReader {
     }
 
     /// A boundary value written as a literal of its category: numbers and binary as they are, everything else quoted.
+    /// A boundary value is a constant expression, so text one literal can’t hold (a backslash right before a line break,
+    /// which SQL Server would drop with the break) is joined from pieces (`TSQLText.stringLiteral`).
     func literal(_ text: String?, category: RelationalValueCategory) -> String {
         guard let text else { return "NULL" }
         switch category {
         case .integer, .decimal, .floatingPoint, .money, .boolean, .binary: return text
-        default: return SQLServerCatalogText.literal(text)
+        default: return TSQLText.stringLiteral(text)
         }
     }
 
@@ -397,23 +412,28 @@ extension SQLServerCatalogReader {
     func planGuideDefinition(_ name: String, database: String, session: any RelationalSession) async throws -> String {
         guard let row = try await session.query(SQLServerCatalogSQL.planGuide, parameters: [SQLServerCatalogText.name("@guide", name)], in: database)
             .catalogRows.first else { throw SQLServerCatalogErrors.missing("The plan guide “\(name)”") }
-        var arguments = ["@name = " + SQLServerCatalogText.literal(name), "@stmt = " + SQLServerCatalogText.literal(row.optional("query_text") ?? "")]
+        // A procedure’s argument takes no expression, so text one literal can’t hold (a statement with a backslash
+        // right before a line break) goes in a variable declared first.
+        var variables = TSQLVariables()
+        func text(_ value: String?) -> String { value.map { variables.text($0) } ?? "NULL" }
+        let guide = variables.text(name)
+        var arguments = ["@name = " + guide, "@stmt = " + text(row.optional("query_text") ?? "")]
         switch row.optional("scope_type_desc") {
         case "OBJECT":
             arguments.append("@type = N'OBJECT'")
-            arguments.append("@module_or_batch = " + SQLServerCatalogText.literal(SQLServerCatalogText.qualified(row.optional("scope_schema") ?? "dbo", row.optional("scope_name") ?? "")))
+            arguments.append("@module_or_batch = " + text(SQLServerCatalogText.qualified(row.optional("scope_schema") ?? "dbo", row.optional("scope_name") ?? "")))
         case "TEMPLATE":
             arguments.append("@type = N'TEMPLATE'")
             arguments.append("@module_or_batch = NULL")
         default:
             arguments.append("@type = N'SQL'")
-            arguments.append("@module_or_batch = " + SQLServerCatalogText.literal(row.optional("scope_batch")))
+            arguments.append("@module_or_batch = " + text(row.optional("scope_batch")))
         }
-        arguments.append("@params = " + SQLServerCatalogText.literal(row.optional("parameters")))
-        arguments.append("@hints = " + SQLServerCatalogText.literal(row.optional("hints")))
+        arguments.append("@params = " + text(row.optional("parameters")))
+        arguments.append("@hints = " + text(row.optional("hints")))
         var sql = "EXEC sys.sp_create_plan_guide\n    " + arguments.joined(separator: ",\n    ") + ";"
-        if row.bool("is_disabled") { sql += "\nEXEC sys.sp_control_plan_guide @operation = N'DISABLE', @name = \(SQLServerCatalogText.literal(name));" }
-        return sql
+        if row.bool("is_disabled") { sql += "\nEXEC sys.sp_control_plan_guide @operation = N'DISABLE', @name = \(guide);" }
+        return variables.statement(sql)
     }
 
     // MARK: Databases and principals

@@ -41,6 +41,8 @@ final class ScriptedTDSServer: Sendable {
         var defaultDatabase = "master"
         var databases = ["master", "tempdb", "model", "msdb", "shop"]
         var collation = SQLServerCollation(lcid: 0x0409, flags: 0x0D, version: 0, sortID: 52)
+        /// The server’s collation as `SERVERPROPERTY('Collation')` names it.
+        var collationName = "SQL_Latin1_General_CP1_CI_AS"
         /// Refuses every sign-in with this error (18456 by default).
         var loginError: (number: Int, message: String)?
         /// Refuses the first sign-ins with these errors, one each, then signs in.
@@ -989,7 +991,8 @@ final class ScriptedTDSSession: @unchecked Sendable {
         }
         var writer = TDSWriter()
         writer.raw([0xE3, 3, 0, 18, 0, 0])
-        if old != login { writer.raw(environment(type: 1, new: login, old: old)) }
+        // Scalar by scalar: a database whose name differs only in how an accent is written is another one.
+        if !ScalarName.same(old, login) { writer.raw(environment(type: 1, new: login, old: old)) }
         return writer.bytes
     }
 
@@ -1027,7 +1030,7 @@ final class ScriptedTDSSession: @unchecked Sendable {
         let columns = ["server_name", "instance_name", "product_version", "product_level", "update_level", "edition", "engine_edition", "collation",
                        "login", "default_database", "host_platform"].map { ScriptedTDSServer.Column($0, $0 == "engine_edition" ? "int" : "nvarchar(256)") }
         return resultSet(columns, [[settings.serverName, nil, settings.productVersion, "RTM", nil, settings.edition, String(settings.engineEdition),
-                                    "SQL_Latin1_General_CP1_CI_AS", settings.user, settings.defaultDatabase, settings.hostPlatform]])
+                                    settings.collationName, settings.user, settings.defaultDatabase, settings.hostPlatform]])
     }
 
     private func databaseList() -> [UInt8] {

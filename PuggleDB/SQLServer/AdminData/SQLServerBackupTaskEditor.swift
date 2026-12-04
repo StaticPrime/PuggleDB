@@ -298,8 +298,9 @@ struct SQLServerBackupTaskEditor: View {
                 FieldRow("Database") {
                     TextField("Database", text: $state.database).textFieldStyle(.roundedBorder)
                     if !state.databaseNames.isEmpty {
+                        // By the names' scalars: of two that differ only in how an accent is written, each is a choice.
                         Menu("Choose") {
-                            ForEach(state.databaseNames, id: \.self) { name in Button(name) { state.database = name } }
+                            ForEach(state.databaseNames, id: \.scalarName) { name in Button(name) { state.database = name } }
                         }
                         .fixedSize()
                     }

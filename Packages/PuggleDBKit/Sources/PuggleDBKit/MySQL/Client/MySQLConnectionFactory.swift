@@ -2,8 +2,8 @@ import Foundation
 import Network
 
 /// Opens a session’s connections, each within the connect timeout: the stream (TCP, the greeting, TLS), the sign-in
-/// (with a secret read again once when a sign-in with it is refused), then the profile’s session settings and init
-/// statements. It also opens the short side connections that stop a running statement.
+/// (with a secret read again once when a sign-in with it is refused) and which server the connection reached, then the
+/// profile’s session settings and init statements. It also opens the short side connections that stop a running statement.
 struct MySQLConnectionFactory: Sendable {
     let profile: MySQLProfile
     /// The host as the profile names it (trimmed): what TLS checks and IAM tokens are signed for.
@@ -17,6 +17,8 @@ struct MySQLConnectionFactory: Sendable {
     /// How long a connection waits for the server’s greeting: longer for Aurora, whose paused serverless instances
     /// hold it while they wake.
     let greetingLimit: Duration
+    /// How long a connection waits for the greeting once the server’s facts say it’s Aurora, whatever the profile’s kind.
+    let auroraGreetingLimit: Duration
     let commandTimeout: Duration?
     /// A read-only profile’s check of a statement, given the session’s `sql_mode`; nil allows everything.
     let readOnlyRefusal: (@Sendable (_ sql: String, _ sqlMode: String) -> String?)?
@@ -24,16 +26,24 @@ struct MySQLConnectionFactory: Sendable {
     let sqlMode = LockedValue("")
     /// Whether the server is Amazon Aurora, as its facts say; nil until they’re read, when the profile’s kind stands in.
     let isAurora = LockedValue<Bool?>(nil)
+    /// Whether connections say which server they reached in Aurora’s form (`identityQuery(aurora:)`), as the server told
+    /// the session’s first connection right after its sign-in (`auroraCheck`); nil until then, and when it wouldn’t say.
+    let auroraIdentity = LockedValue<Bool?>(nil)
+    /// Whether the server is Amazon RDS for MySQL, as its facts and the host’s name say (`MySQLServerInfo.isAmazonRDS`); nil
+    /// until the facts are read, when the host’s name stands in.
+    let isAmazonRDS = LockedValue<Bool?>(nil)
     /// The account it signs in as, as `CURRENT_USER()` names it: empty until the facts are read.
     let account = LockedValue("")
+    /// The geographic spatial reference systems the server defines beyond MySQL’s own: MySQL’s own alone until they’re read.
+    let spatialSystems = LockedValue(MySQLSpatialSystems.builtIn)
     let appVersion: String
     /// Who hears about failover signs from the session’s connections, set once the session exists.
     let watch: LockedValue<MySQLFailoverWatch>
     private let counter = LockedValue(0)
 
     init(profile: MySQLProfile, host: String, plan: MySQLTLSPlan, streams: MySQLStreamOpener, signIn: MySQLSignIn, connectTimeout: Duration?,
-         greetingLimit: Duration, commandTimeout: Duration?, readOnlyRefusal: (@Sendable (_ sql: String, _ sqlMode: String) -> String?)?,
-         appVersion: String) {
+         greetingLimit: Duration, auroraGreetingLimit: Duration? = nil, commandTimeout: Duration?,
+         readOnlyRefusal: (@Sendable (_ sql: String, _ sqlMode: String) -> String?)?, appVersion: String) {
         self.profile = profile
         self.host = host
         port = profile.effectivePort
@@ -42,6 +52,7 @@ struct MySQLConnectionFactory: Sendable {
         self.signIn = signIn
         self.connectTimeout = connectTimeout
         self.greetingLimit = greetingLimit
+        self.auroraGreetingLimit = max(auroraGreetingLimit ?? greetingLimit, greetingLimit)
         self.commandTimeout = commandTimeout
         self.readOnlyRefusal = readOnlyRefusal
         self.appVersion = appVersion
@@ -58,8 +69,12 @@ struct MySQLConnectionFactory: Sendable {
     /// The host’s name is Amazon RDS’s: the server is Amazon RDS for MySQL, unless it turns out to be Aurora.
     var isAmazonRDSHost: Bool { MySQLAmazonRDS.isHost(host) }
 
-    /// Connections report a slow greeting as a server waking up: Aurora’s, by kind or by an RDS host name.
-    var reportsWaking: Bool { profile.kind == .auroraMySQL || isAmazonRDSHost }
+    /// Connections report a slow greeting as a server waking up: Aurora’s, by kind or once the server’s facts say so.
+    var reportsWaking: Bool { profile.kind == .auroraMySQL || isAurora.value == true }
+
+    /// How long the next connection waits for the greeting: as long as a paused instance may take to wake once the
+    /// server’s facts say it’s Aurora.
+    var currentGreetingLimit: Duration { isAurora.value == true ? auroraGreetingLimit : greetingLimit }
 
     /// Whether a sign-in without TLS may ask the server for its RSA public key: as the profile says, else only when nobody in
     /// between could answer with a key of their own, the server being on this Mac, or the SSH server the tunnel ends on.
@@ -114,9 +129,11 @@ struct MySQLConnectionFactory: Sendable {
     /// A signed-in connection to `database` (nil or empty: none), reporting Test Connection’s `connecting` and
     /// `authenticating` steps when `steps` is given and the connect’s progress to `progress`. Throws `DatabaseError`
     /// with a sentence, or `MySQLPasswordExpired` when the account’s password has expired. With `remote` it goes to that
-    /// address rather than look the host up again.
+    /// address rather than look the host up again. `refused` hears the server’s error when it refuses the connection. A
+    /// session’s connection says which server it reached before anything else runs on it (`signedInIdentity`).
     func open(database: String?, steps: StepReporter? = nil, progress: (@Sendable (MySQLConnectProgress) -> Void)? = nil,
-              for purpose: Purpose = .session, at remote: NWEndpoint? = nil) async throws -> MySQLClientConnection {
+              for purpose: Purpose = .session, at remote: NWEndpoint? = nil,
+              refused: (MySQLServerError) -> Void = { _ in }) async throws -> MySQLClientConnection {
         let database = database.flatMap { $0.isEmpty ? nil : $0 }
         var credentials = try await signIn.credentials()
         var refreshed = false
@@ -127,13 +144,14 @@ struct MySQLConnectionFactory: Sendable {
             if database == nil { wanted.remove(.connectWithDB) }
             if purpose == .passwordChange { wanted.insert(.canHandleExpiredPasswords) }
             let options = MySQLStreamOptions(connectTimeout: connectTimeout,
-                                             greetingLimit: purpose == .side ? min(greetingLimit, .seconds(15)) : greetingLimit,
+                                             greetingLimit: purpose == .side ? min(currentGreetingLimit, .seconds(15)) : currentGreetingLimit,
                                              reportsWaking: reportsWaking && purpose != .side, tls: plan, wanted: wanted, proxy: streams.proxy,
                                              remote: remote, progress: progress)
             let stream: any MySQLByteStream
             do {
                 stream = try await streams.open(host: host, port: port, options: options)
             } catch let refusal as MySQLGreetingRefusal {
+                refused(refusal.error.serverError)
                 throw MySQLSignInWords.refusal(refusal.error.serverError, user: credentials.user, database: database, place: place, signIn: signIn)
             } catch let unsupported as MySQLUnsupportedServer {
                 // Refused right after its greeting, before signing in: Test Connection’s Connecting step says why.
@@ -151,17 +169,23 @@ struct MySQLConnectionFactory: Sendable {
             steps?.running(.authenticating, "Signing in as \(credentials.user)…")
             let packets = MySQLDirectPackets(stream: stream)
             let ok: MySQLOK
+            let identity: (server: String, keepsNumbers: Bool)?
             do {
                 // The sign-in has the connect timeout too, and a cancel closes the stream, so a server that takes the
-                // handshake response and never answers can’t hold the connect.
+                // handshake response and never answers can’t hold the connect. A session’s connection then says which
+                // server it reached within the same time, so a timeout or cancel there ends the connect as the sign-in’s
+                // would: no statement of the person’s has run, and there’s nothing to stop.
                 let attributes = attributes
                 let place = place
                 let mayFetchPublicKey = mayFetchPublicKey
-                ok = try await MySQLDeadline.run(connectTimeout, expire: { stream.close() }, onTimeout: { limit in
+                let identifies = purpose == .session
+                (ok, identity) = try await MySQLDeadline.run(connectTimeout, expire: { stream.close() }, onTimeout: { limit in
                     DatabaseError.connection(message: "\(place) didn’t answer the sign-in within \(limit.wholeSecondsText).")
                 }) {
-                    try await MySQLAuthenticator.signIn(packets, credentials: credentials, database: database, attributes: attributes,
-                                                        mayFetchPublicKey: mayFetchPublicKey)
+                    let ok = try await MySQLAuthenticator.signIn(packets, credentials: credentials, database: database, attributes: attributes,
+                                                                 mayFetchPublicKey: mayFetchPublicKey)
+                    guard identifies else { return (ok, nil) }
+                    return (ok, try await signedInIdentity(packets))
                 }
             } catch let error as MySQLServerError {
                 stream.close()
@@ -177,6 +201,7 @@ struct MySQLConnectionFactory: Sendable {
                 if MySQLPasswordExpired.codes.contains(error.code) {
                     throw passwordExpired(usedTLS: stream.tlsVersion != nil)
                 }
+                refused(error)
                 let refusal = MySQLSignInWords.refusal(error, user: credentials.user, database: database, place: place, signIn: signIn)
                 // MySQL refuses an account that requires TLS or a client certificate as it refuses a wrong password.
                 if error.code == 1045, !signIn.usesIAM, !signIn.usesSecret, case .configuration(let message) = refusal,
@@ -206,15 +231,21 @@ struct MySQLConnectionFactory: Sendable {
             let sqlMode = sqlMode
             let refusal = readOnlyRefusal.map { check in { @Sendable (sql: String) in check(sql, sqlMode.value) } }
             let isAurora = isAurora
+            let isAmazonRDS = isAmazonRDS
             let account = account
             let kindIsAurora = profile.kind == .auroraMySQL
+            let hostIsAmazonRDS = isAmazonRDSHost
             let startup = MySQLClientConnection.Startup(
                 id: id, database: database ?? "", place: place, currentDatabase: current, status: ok.status, readOnlyRefusal: refusal,
                 commandTimeout: commandTimeout, allowsLocalFiles: profile.allowsLocalFiles && purpose == .session, setupStatements: setupStatements,
+                spatialSystems: { [spatialSystems] in spatialSystems.value },
                 hooks: purpose == .session ? hooks : MySQLClientConnection.Hooks(), serverIsAurora: { isAurora.value ?? kindIsAurora },
-                account: { account.value }, isAmazonRDSHost: isAmazonRDSHost
+                account: { account.value }, serverIsAmazonRDS: { isAmazonRDS.value ?? hostIsAmazonRDS }
             )
             let connection = MySQLClientConnection(stream: stream, leftover: packets.takeRemaining(), startup: startup)
+            // Known before anything runs on it, so even its settings and init statements can be stopped with KILL QUERY.
+            connection.server.set(identity?.server)
+            connection.keepsNumbers.set(identity?.keepsNumbers ?? false)
             for statement in setupStatements {
                 do {
                     _ = try await connection.runInternal(statement, options: RelationalExecuteOptions(timeout: connectTimeout))
@@ -229,7 +260,6 @@ struct MySQLConnectionFactory: Sendable {
                     throw error
                 }
             }
-            if purpose == .session { try await identify(connection) }
             steps?.succeeded(.authenticating, "Signed in as \(credentials.user).")
             return connection
         }
@@ -249,29 +279,107 @@ struct MySQLConnectionFactory: Sendable {
 
     // MARK: Stopping statements
 
-    /// Which server a connection reached, as text to compare: its UUID, and on Aurora its instance too. A name may lead to
-    /// several servers (a cluster’s reader endpoint, a load balancer, a proxy), each with connection IDs of its own. Nil
-    /// when the server won’t say.
-    func identity(of connection: MySQLClientConnection) async throws -> String? {
-        let sql = isAurora.value == true ? "SELECT @@server_uuid, @@aurora_server_id" : "SELECT @@server_uuid"
+    /// The columns that end a row saying which server read it: its UUID, and on Aurora, whose instances share the cluster’s
+    /// UUID, its instance too. A name may lead to several servers (a cluster’s reader endpoint, a load balancer, a proxy),
+    /// each numbering its connections its own way. Every account may read them.
+    static func identityColumns(aurora: Bool) -> String {
+        "@@server_uuid AS server_uuid" + (aurora ? ", @@aurora_server_id AS aurora_server_id" : "")
+    }
+
+    /// The statement a connection says which server it reached with, as `identityColumns` has a row say it, and the number
+    /// that server knows the connection by (`connection_id`).
+    static func identityQuery(aurora: Bool) -> String {
+        "SELECT \(identityColumns(aurora: aurora)), CONNECTION_ID() AS connection_id"
+    }
+
+    /// Whether the server is Aurora, asked in a way that’s no error where it isn’t: a row (its instance) only on Aurora.
+    static let auroraCheck = "SHOW VARIABLES LIKE 'aurora_server_id'"
+
+    /// The form connections say which server they reached in (`identityQuery(aurora:)`), the same for all of a session’s
+    /// connections so their answers compare: as the server told the first one (`auroraIdentity`), else as its facts say,
+    /// else as the profile’s kind does.
+    var identityForm: Bool { auroraIdentity.value ?? isAurora.value ?? (profile.kind == .auroraMySQL) }
+
+    /// What a row of `identityQuery` says: which server read it, as text to compare, and whether that server knows the
+    /// connection by `connectionID`, the number its greeting gave and the one `KILL QUERY` takes; something in between,
+    /// such as a proxy, may number connections its own way. Nil for a row that doesn’t say.
+    static func identity(from row: RelationalRow, connectionID: UInt32) -> (server: String, keepsNumbers: Bool)? {
+        guard row.count > 1 else { return nil }
+        let number = row[row.count - 1].flatMap { UInt64($0) }
+        return (row.dropLast().map { $0 ?? "" }.joined(separator: " "), number == UInt64(connectionID))
+    }
+
+    /// Which server a connection reached, and whether that server knows it by its greeting’s number, as one statement says
+    /// both (`identityQuery`): a side connection’s, before its `KILL QUERY`. Nil when the server won’t say.
+    func identity(of connection: MySQLClientConnection) async throws -> (server: String, keepsNumbers: Bool)? {
+        let sql = Self.identityQuery(aurora: identityForm)
         do {
-            let row = try await connection.runInternal(sql, options: RelationalExecuteOptions(timeout: connectTimeout)).last?.rows.first
-            return row?.map { $0 ?? "" }.joined(separator: " ")
+            guard let row = try await connection.runInternal(sql, options: RelationalExecuteOptions(timeout: connectTimeout)).last?.rows.first else {
+                return nil
+            }
+            return Self.identity(from: row, connectionID: connection.connectionID)
         } catch let error as MySQLServerError where !error.isTimeout {
             return nil
         }
     }
 
-    /// Has a session’s connection say which server it reached, for the stops that may come; the first one says it once the
-    /// facts are read.
-    func identify(_ connection: MySQLClientConnection) async throws {
-        guard isAurora.value != nil else { return }
-        do {
-            connection.server.set(try await identity(of: connection))
-        } catch {
-            await connection.close()
-            throw error
+    /// What a session’s connection says right after its sign-in, before anything else runs on it: which server it reached,
+    /// and whether that server knows it by its greeting’s number, so every statement after, its settings and the profile’s
+    /// init statements too, can be stopped with `KILL QUERY` wherever that surely reaches it. The session’s first connection
+    /// asks first whether the server is Aurora (`auroraCheck`), whose instances share the cluster’s UUID, and its answer sets
+    /// the form for them all. Nil when the server won’t say, and when it won’t say whether it’s Aurora: the UUID alone might
+    /// then be the one a cluster’s instances share, so that connection is one PuggleDB can’t be sure of (the session’s later
+    /// connections say it in the form the server’s facts give). Throws the server’s refusal when the account’s password has
+    /// expired.
+    private func signedInIdentity(_ packets: MySQLDirectPackets) async throws -> (server: String, keepsNumbers: Bool)? {
+        if auroraIdentity.value == nil, isAurora.value == nil {
+            do {
+                let named = try await Self.firstRow(of: Self.auroraCheck, on: packets) != nil
+                auroraIdentity.set(named)
+            } catch let error as MySQLServerError where !MySQLPasswordExpired.codes.contains(error.code) {
+                return nil
+            }
         }
+        do {
+            guard let row = try await Self.firstRow(of: Self.identityQuery(aurora: identityForm), on: packets) else { return nil }
+            return Self.identity(from: row, connectionID: packets.stream.greeting.connectionID)
+        } catch let error as MySQLServerError where !MySQLPasswordExpired.codes.contains(error.code) {
+            return nil
+        }
+    }
+
+    /// The first row `sql` answers (nil for none) on a connection its sign-in still holds, read with the replies numbered
+    /// as the client’s reader checks them. Throws the server’s refusal as `MySQLServerError`.
+    private static func firstRow(of sql: String, on packets: MySQLDirectPackets) async throws -> RelationalRow? {
+        var sequence = try await packets.send([MySQLCommand.query.rawValue] + Array(sql.utf8), sequenceID: 0)
+        var tracker = MySQLResponseTracker(capabilities: packets.stream.capabilities)
+        var columns = 0
+        var first: RelationalRow?
+        var refusal: MySQLServerError?
+        while !tracker.isFinished {
+            let packet = try await packets.next()
+            guard packet.firstSequenceID == sequence || packet.isError else {
+                throw MySQLProtocolError("a reply was numbered \(packet.firstSequenceID) where \(sequence) was due")
+            }
+            sequence = packet.sequenceID &+ 1
+            switch try tracker.consume(packet, readsColumns: false) {
+            case .columnCount(let count):
+                columns = count
+            case .row(let row) where first == nil:
+                var reader = MySQLReader(row.payload)
+                var values: RelationalRow = []
+                for _ in 0..<columns { values.append(try reader.readLengthEncodedBytes().map { String(decoding: $0, as: UTF8.self) }) }
+                first = values
+            case .error(let error):
+                refusal = error.serverError
+            case .localFile:
+                throw MySQLProtocolError("the server asked for a local file")
+            case .ok, .column, .columnsEnded, .row, .endOfRows:
+                break
+            }
+        }
+        if let refusal { throw refusal }
+        return first
     }
 
     /// How long the server may take to answer a `KILL QUERY`.
@@ -280,22 +388,65 @@ struct MySQLConnectionFactory: Sendable {
     static let killAttempts = 4
 
     /// Stops the statement `stop` is for: `KILL QUERY` on a short side connection to the address its connection reached,
-    /// unless the stop has been withdrawn by the time that’s up; a side connection that reached another server than the
-    /// statement’s, where its number is another connection’s, is tried again a few times. When Aurora refuses `KILL QUERY`,
-    /// its `CALL mysql.rds_kill_query` (only on Aurora, by the server’s facts or else the profile’s kind: elsewhere the
-    /// procedure doesn’t exist). Failures are ignored: the statement then runs to its end.
+    /// unless the stop has been withdrawn by the time that’s up. It goes out only where PuggleDB is sure its number names
+    /// the statement’s connection: the server knows both connections by the numbers their greetings gave, and the side
+    /// connection checked, in one transaction with the `KILL QUERY`, that it reached the statement’s server (proxies keep a
+    /// transaction on one server, as they don’t keep single statements). A side connection that reached another server,
+    /// where the number is another connection’s, is tried again a few times. Where PuggleDB can’t be sure, nothing goes
+    /// out, and the stop is refused (`MySQLStopRefusal`): the statement’s connection is closed instead, saying why. When
+    /// Aurora refuses `KILL QUERY`, its `CALL mysql.rds_kill_query` (only on Aurora, by the server’s facts or else the
+    /// profile’s kind: elsewhere the procedure doesn’t exist). Other failures are ignored: the statement then runs to its
+    /// end.
     func killQuery(_ stop: MySQLStatementStop) async {
+        guard stop.server != nil, stop.keepsNumbers else {
+            stop.refuse(stop.server == nil ? .unknown : .renumbered)
+            return
+        }
         for _ in 0..<Self.killAttempts {
             guard !stop.isWithdrawn, let side = try? await open(database: nil, for: .side, at: stop.remote) else { return }
-            var reachedIt = true
-            try? await MySQLDeadline.run(Self.killLimit, expire: { side.closeNow() }, onTimeout: { _ in CancellationError() }) {
-                if let server = stop.server { reachedIt = try await identity(of: side) == server }
-                guard reachedIt, stop.send() else { return }
-                try await Self.kill(stop.connectionID, on: side, isAurora: isAurora.value ?? (profile.kind == .auroraMySQL))
+            let outcome = try? await MySQLDeadline.run(Self.killLimit, expire: { side.closeNow() }, onTimeout: { _ in CancellationError() }) {
+                try await tryKill(stop, on: side)
             }
             await side.close()
-            if reachedIt { return }
+            switch outcome {
+            case .otherServer?:
+                continue
+            case .refused(let reason)?:
+                stop.refuse(reason)
+            case .done?, nil:
+                break
+            }
+            return
         }
+        stop.refuse(.otherServers)
+    }
+
+    /// How a side connection’s try at stopping a statement ended.
+    private enum KillTry: Sendable {
+        /// `KILL QUERY` went out, or the stop was withdrawn first.
+        case done
+        /// The side connection reached another server than the statement’s, or couldn’t say which.
+        case otherServer
+        /// PuggleDB can’t be sure `KILL QUERY` would reach the statement’s connection.
+        case refused(MySQLStopRefusal)
+    }
+
+    /// One side connection’s try at the stop: the check that it reached the statement’s server, and that the server knows it
+    /// by its greeting’s number, then `KILL QUERY`, in one transaction.
+    private func tryKill(_ stop: MySQLStatementStop, on side: MySQLClientConnection) async throws -> KillTry {
+        guard !stop.isWithdrawn else { return .done }
+        do {
+            _ = try await side.runInternal("START TRANSACTION")
+        } catch let error as MySQLServerError where !error.isTimeout {
+            return .refused(.transactionRefused)
+        }
+        guard let reached = try await identity(of: side), reached.server == stop.server else { return .otherServer }
+        guard reached.keepsNumbers else { return .refused(.renumbered) }
+        guard stop.send() else { return .done }
+        try await Self.kill(stop.connectionID, on: side, isAurora: isAurora.value ?? (profile.kind == .auroraMySQL))
+        stop.answered()
+        _ = try? await side.runInternal("COMMIT")
+        return .done
     }
 
     private static func kill(_ id: UInt32, on side: MySQLClientConnection, isAurora: Bool) async throws {

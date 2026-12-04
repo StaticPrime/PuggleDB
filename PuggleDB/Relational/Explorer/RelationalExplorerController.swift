@@ -47,7 +47,7 @@ final class RelationalExplorerController: NSViewController, NSOutlineViewDataSou
     private var reloadScheduled = false
     private var selectionSyncScheduled = false
     /// Each connection's catalog stamps as last seen, by database, for the check for changes.
-    private var stamps: [ConnectionProfile.ID: [String: String]] = [:]
+    private var stamps: [ConnectionProfile.ID: RelationalCatalogStamps] = [:]
     private var lastStampCheck: [ConnectionProfile.ID: ContinuousClock.Instant] = [:]
     /// Watches the window coming forward (removed as the explorer goes).
     nonisolated(unsafe) private var keyObserver: NSObjectProtocol?
@@ -750,13 +750,15 @@ final class RelationalExplorerController: NSViewController, NSOutlineViewDataSou
     }
 
     /// Another area changed a connection's catalog (DDL it ran: a structure change, a console's CREATE): the database's
-    /// open parts of the tree are read again, or with no database the whole connection's, and its databases.
+    /// open parts of the tree are read again (the database the server takes the name for, by `RelationalDatabaseNames`),
+    /// or with no database the whole connection's, and its databases.
     func noteCatalogChange(on connection: RelationalOpenConnection, database: String?) {
         guard let database else {
             refresh(connection)
             return
         }
-        for node in loadedNodes(in: connection) where node.kind == RelationalExplorerKinds.database && node.database == database {
+        let isNamed = { (name: String) in RelationalDatabaseNames.areSame(name, database, kind: connection.kind, dialect: connection.dialect) }
+        for node in loadedNodes(in: connection) where node.kind == RelationalExplorerKinds.database && node.database.map(isNamed) == true {
             forgetSubtree(of: node.id, in: connection)
         }
     }
@@ -786,14 +788,13 @@ final class RelationalExplorerController: NSViewController, NSOutlineViewDataSou
         for connection in workspace.connections {
             guard let session = connection.session, let planner = session.dialect as? any RelationalExplorerPlanning else { continue }
             if !force, let last = lastStampCheck[connection.id], last.duration(to: now) < .seconds(20) { continue }
-            let databases = Set(loadedNodes(in: connection).filter { $0.kind == RelationalExplorerKinds.database && connection.explorerChildren[$0.id] != nil }
-                .compactMap(\.database))
+            // Told apart by their names as written: of two whose names differ only in how an accent is written, each is checked.
+            let databases = loadedNodes(in: connection).filter { $0.kind == RelationalExplorerKinds.database && connection.explorerChildren[$0.id] != nil }
+                .compactMap(\.database).uniqueByScalars()
             guard !databases.isEmpty else { continue }
             lastStampCheck[connection.id] = now
             guard let found = try? await planner.explorerStamps(of: databases.sorted(), session: session) else { continue }
-            let before = stamps[connection.id] ?? [:]
-            stamps[connection.id, default: [:]].merge(found) { _, new in new }
-            for (database, stamp) in found where before[database] != nil && before[database] != stamp {
+            for database in stamps[connection.id, default: RelationalCatalogStamps()].take(found) {
                 noteCatalogChange(on: connection, database: database)
             }
         }

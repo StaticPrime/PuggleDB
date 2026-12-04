@@ -22,8 +22,25 @@ public struct MySQLAccountName: Hashable, Sendable, Codable, Comparable, Identif
     /// `jane@%`: how lists show it.
     public var description: String { user + "@" + host }
 
-    /// Unique even when a user name holds an `@`.
-    public var id: String { sqlName }
+    /// Unique even when a user name holds an `@`, and for names that look alike but are written with other characters
+    /// (`é`, or `e` and a combining accent), which Swift’s strings take for the same: a name outside ASCII has its
+    /// characters’ code points after it.
+    public var id: String {
+        let name = sqlName
+        guard !name.unicodeScalars.allSatisfy(\.isASCII) else { return name }
+        return name + " " + name.unicodeScalars.map { String($0.value, radix: 16) }.joined(separator: ".")
+    }
+
+    /// The same user name and host, character for character: MySQL compares account names by their bytes, so `café`
+    /// written with `é` and with `e` and a combining accent are two accounts, which Swift’s strings would take for one.
+    public static func == (lhs: MySQLAccountName, rhs: MySQLAccountName) -> Bool {
+        lhs.user.utf8.elementsEqual(rhs.user.utf8) && lhs.host.utf8.elementsEqual(rhs.host.utf8)
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(Array(user.utf8))
+        hasher.combine(Array(host.utf8))
+    }
 
     /// Reads an account name as people and statements write it: `` `jane`@`%` ``, `'jane'@'localhost'`, `"jane"@"%"`,
     /// `jane@10.0.%`, or `jane` alone (any host). Nil for an empty user name or unbalanced quotes.
@@ -40,11 +57,15 @@ public struct MySQLAccountName: Hashable, Sendable, Codable, Comparable, Identif
         self.init(user: String(scalars[..<at]), host: String(scalars[scalars.index(after: at)...]))
     }
 
-    /// By user name, then host, as people read names (without regard to case, numbers by value).
+    /// By user name, then host, as people read names (without regard to case, numbers by value); names that read alike,
+    /// by their bytes.
     public static func < (lhs: MySQLAccountName, rhs: MySQLAccountName) -> Bool {
         let users = lhs.user.localizedStandardCompare(rhs.user)
         if users != .orderedSame { return users == .orderedAscending }
-        return lhs.host.localizedStandardCompare(rhs.host) == .orderedAscending
+        let hosts = lhs.host.localizedStandardCompare(rhs.host)
+        if hosts != .orderedSame { return hosts == .orderedAscending }
+        if !lhs.user.utf8.elementsEqual(rhs.user.utf8) { return lhs.user.utf8.lexicographicallyPrecedes(rhs.user.utf8) }
+        return lhs.host.utf8.lexicographicallyPrecedes(rhs.host.utf8)
     }
 }
 

@@ -94,21 +94,21 @@ struct SQLServerAgentAlertsPage: View {
         if let problem = model.pageProblems[.alerts] {
             EmptyStateView(symbol: "bell.slash", title: "No Alerts Here", message: problem)
         } else {
-            Table(model.alerts, selection: $model.selectedAlert) {
-                TableColumn("Name") { alert in
+            Table(model.alerts.sorted(using: model.alertOrder), selection: $model.selectedAlert, sortOrder: $model.alertOrder) {
+                TableColumn("Name", value: \.name) { alert in
                     HStack(spacing: 5) {
                         Image(systemName: alert.isEnabled ? "bell.fill" : "bell.slash").foregroundStyle(alert.isEnabled ? Theme.accent : Theme.textTertiary)
                         Text(alert.name).foregroundStyle(alert.isEnabled ? Theme.textPrimary : Theme.textTertiary)
                     }
                 }
                 .width(min: 120, ideal: 200)
-                TableColumn("Watches For") { alert in Text(Self.condition(alert.condition)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                TableColumn("Watches For", value: \.conditionText) { alert in Text(Self.condition(alert.condition)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                     .width(min: 140, ideal: 260)
-                TableColumn("Fired") { alert in Text(alert.occurrenceCount.formatted()).monospacedDigit() }
+                TableColumn("Fired", value: \.occurrenceCount) { alert in Text(alert.occurrenceCount.formatted()).monospacedDigit() }
                     .width(min: 40, ideal: 60)
-                TableColumn("Last Fired") { alert in Text(alert.lastOccurrence.map { SQLServerDataTime.short($0, in: model.zone) } ?? "Never").foregroundStyle(Theme.textSecondary) }
+                TableColumn("Last Fired", value: \.lastFiredOrNever) { alert in Text(alert.lastOccurrence.map { SQLServerDataTime.short($0, in: model.zone) } ?? "Never").foregroundStyle(Theme.textSecondary) }
                     .width(min: 90, ideal: 130)
-                TableColumn("Runs Job") { alert in Text(alert.jobName ?? "").foregroundStyle(Theme.textSecondary) }
+                TableColumn("Runs Job", value: \.jobText) { alert in Text(alert.jobName ?? "").foregroundStyle(Theme.textSecondary) }
                     .width(min: 80, ideal: 150)
             }
             .font(.db(12))
@@ -147,23 +147,23 @@ struct SQLServerAgentOperatorsPage: View {
     @Bindable var model: SQLServerAgentTabModel
 
     var body: some View {
-        Table(model.operators, selection: $model.selectedOperator) {
-            TableColumn("Name") { person in
+        Table(model.operators.sorted(using: model.operatorOrder), selection: $model.selectedOperator, sortOrder: $model.operatorOrder) {
+            TableColumn("Name", value: \.name) { person in
                 HStack(spacing: 5) {
                     Image(systemName: "person.crop.circle").foregroundStyle(person.isEnabled ? Theme.accent : Theme.textTertiary)
                     Text(person.name).foregroundStyle(person.isEnabled ? Theme.textPrimary : Theme.textTertiary)
                 }
             }
             .width(min: 120, ideal: 180)
-            TableColumn("E-mail") { person in Text(person.emailAddress ?? "").foregroundStyle(Theme.textSecondary) }
+            TableColumn("E-mail", value: \.emailText) { person in Text(person.emailAddress ?? "").foregroundStyle(Theme.textSecondary) }
                 .width(min: 120, ideal: 200)
-            TableColumn("Pager") { person in Text(person.pagerAddress ?? "").foregroundStyle(Theme.textSecondary) }
+            TableColumn("Pager", value: \.pagerText) { person in Text(person.pagerAddress ?? "").foregroundStyle(Theme.textSecondary) }
                 .width(min: 80, ideal: 150)
-            TableColumn("On Duty") { person in
+            TableColumn("On Duty", value: \.onDutyText) { person in
                 Text(person.pagerDays.isEmpty ? "" : person.pagerDays.sorted().map { String($0.name.prefix(3)) }.joined(separator: ", ")).foregroundStyle(Theme.textSecondary)
             }
             .width(min: 80, ideal: 150)
-            TableColumn("Last E-mailed") { person in Text(person.lastEmail.map { SQLServerDataTime.short($0, in: model.zone) } ?? "Never").foregroundStyle(Theme.textSecondary) }
+            TableColumn("Last E-mailed", value: \.lastEmailedOrNever) { person in Text(person.lastEmail.map { SQLServerDataTime.short($0, in: model.zone) } ?? "Never").foregroundStyle(Theme.textSecondary) }
                 .width(min: 90, ideal: 130)
         }
         .font(.db(12))
@@ -190,18 +190,18 @@ struct SQLServerAgentProxiesPage: View {
         if let problem = model.pageProblems[.proxies] {
             EmptyStateView(symbol: "person.badge.key", title: "No Proxies Here", message: problem)
         } else {
-            Table(model.proxies, selection: $model.selectedProxy) {
-                TableColumn("Name") { proxy in
+            Table(model.proxies.sorted(using: model.proxyOrder), selection: $model.selectedProxy, sortOrder: $model.proxyOrder) {
+                TableColumn("Name", value: \.name) { proxy in
                     Text(proxy.name).foregroundStyle(proxy.isEnabled ? Theme.textPrimary : Theme.textTertiary)
                 }
                 .width(min: 100, ideal: 160)
-                TableColumn("Credential") { proxy in
+                TableColumn("Credential", value: \.credentialText) { proxy in
                     Text([proxy.credential, proxy.credentialIdentity.map { "(\($0))" }].compactMap { $0 }.joined(separator: " ")).foregroundStyle(Theme.textSecondary)
                 }
                 .width(min: 120, ideal: 200)
-                TableColumn("Subsystems") { proxy in Text(proxy.subsystems.joined(separator: ", ")).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                TableColumn("Subsystems", value: \.subsystemsText) { proxy in Text(proxy.subsystems.joined(separator: ", ")).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                     .width(min: 100, ideal: 180)
-                TableColumn("Used By") { proxy in Text(proxy.principals.joined(separator: ", ")).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                TableColumn("Used By", value: \.usedByText) { proxy in Text(proxy.principals.joined(separator: ", ")).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                     .width(min: 100, ideal: 180)
             }
             .font(.db(12))
@@ -221,14 +221,14 @@ struct SQLServerAgentLogPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Table(model.logEntries) {
+            Table(model.logEntries.sorted(using: model.logOrder), sortOrder: $model.logOrder) {
                 TableColumn("") { entry in
                     Image(systemName: Self.symbol(entry.level)).foregroundStyle(Self.color(entry.level)).accessibilityLabel(Self.title(entry.level))
                 }
                 .width(20)
-                TableColumn("Date") { entry in Text(SQLServerDataTime.full(entry.date, in: model.zone)).foregroundStyle(Theme.textSecondary) }
+                TableColumn("Date", value: \.dateOrNever) { entry in Text(SQLServerDataTime.full(entry.date, in: model.zone)).foregroundStyle(Theme.textSecondary) }
                     .width(min: 110, ideal: 150)
-                TableColumn("Message") { entry in
+                TableColumn("Message", value: \.messageText) { entry in
                     Text((entry.code.map { "[\($0)] " } ?? "") + entry.text).lineLimit(2).textSelection(.enabled)
                 }
                 .width(min: 200, ideal: 600)
@@ -273,4 +273,31 @@ struct SQLServerAgentLogPage: View {
         case .information: "Information"
         }
     }
+}
+
+// MARK: What the columns sort by
+
+/// What the pages' columns show, which a click on their header sorts by, blanks first.
+fileprivate extension SQLServerAgentAlert {
+    var conditionText: String { SQLServerAgentAlertsPage.condition(condition) }
+    var lastFiredOrNever: Date { lastOccurrence ?? .distantPast }
+    var jobText: String { jobName ?? "" }
+}
+
+fileprivate extension SQLServerAgentOperator {
+    var emailText: String { emailAddress ?? "" }
+    var pagerText: String { pagerAddress ?? "" }
+    var onDutyText: String { pagerDays.sorted().map { String($0.name.prefix(3)) }.joined(separator: ", ") }
+    var lastEmailedOrNever: Date { lastEmail ?? .distantPast }
+}
+
+fileprivate extension SQLServerAgentProxy {
+    var credentialText: String { [credential, credentialIdentity.map { "(\($0))" }].compactMap { $0 }.joined(separator: " ") }
+    var subsystemsText: String { subsystems.joined(separator: ", ") }
+    var usedByText: String { principals.joined(separator: ", ") }
+}
+
+fileprivate extension SQLServerAgentLogEntry {
+    var dateOrNever: Date { date ?? .distantPast }
+    var messageText: String { (code.map { "[\($0)] " } ?? "") + text }
 }

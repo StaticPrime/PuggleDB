@@ -93,6 +93,8 @@ public enum SQLServerServerStatus {
             for try await event in connection.run("KILL \(sessionID) WITH STATUSONLY;", parameters: [], options: RelationalExecuteOptions()) {
                 if case .message(let message) = event { messages.append(message) }
             }
+            // A stopped task’s run ends early without an error: that isn’t “not rolling back”.
+            try Task.checkCancellation()
             return messages
         }
         return messages.first(where: { !$0.isError })?.message

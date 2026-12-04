@@ -3,7 +3,7 @@ import Testing
 @testable import PuggleDBKit
 
 /// PostgreSQL through a real SSH server to servers only it can reach (`PUGGLEDB_LIVE_PG_SSH`).
-@Suite("Live: PostgreSQL through SSH tunnels", .enabled(if: PGLiveServers.hasSSH), .timeLimit(.minutes(3)))
+@Suite("Live: PostgreSQL through SSH tunnels", .enabled(if: PGLiveServers.hasSSH), .inPGTurns, .timeLimit(.minutes(3)))
 struct LivePostgresSSHTests {
     private func request(_ uri: String, _ configure: (inout PostgresProfile) -> Void = { _ in }) throws -> PostgresConnectionRequest {
         let server = try #require(PGLiveServers.sshServer())
@@ -97,7 +97,7 @@ struct LivePostgresSSHTests {
 }
 
 /// PostgreSQL through real SOCKS5 and HTTP proxies to a server only they can reach (`PUGGLEDB_LIVE_PG_PROXY_TARGET_URI`).
-@Suite("Live: PostgreSQL through proxies", .enabled(if: PGLiveServers.proxyTargetURI != nil), .timeLimit(.minutes(3)))
+@Suite("Live: PostgreSQL through proxies", .enabled(if: PGLiveServers.proxyTargetURI != nil), .inPGTurns, .timeLimit(.minutes(3)))
 struct LivePostgresProxyTests {
     private var uri: String { PGLiveServers.proxyTargetURI ?? "" }
 

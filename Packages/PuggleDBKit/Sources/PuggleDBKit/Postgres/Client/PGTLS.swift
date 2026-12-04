@@ -10,6 +10,8 @@ struct PGTLSPlan: Sendable {
     let options: TLSOptions?
     /// PostgreSQL 17's direct TLS (`sslnegotiation=direct`) instead of an SSLRequest.
     let isDirect: Bool
+    /// The sign-in method needs TLS: an AWS IAM token goes only over TLS, and a client certificate is presented in it.
+    let signInNeedsTLS: Bool
 
     /// - require, prefer and allow encrypt without checking the certificate; verify-ca checks that the profile's CA
     ///   certificate (or one the Mac trusts) signed it; verify-full checks the host name too.
@@ -19,6 +21,7 @@ struct PGTLSPlan: Sendable {
         mode = profile.sslMode
         let negotiation = profile.extraParameters["sslnegotiation"]
         isDirect = negotiation == "direct"
+        signInNeedsTLS = profile.auth == .awsIAM || profile.auth == .clientCertificate
         let usesClientCertificate = profile.auth == .clientCertificate || profile.tls.usesClientCertificate
         guard mode != .disable else {
             if profile.auth == .clientCertificate {
@@ -45,7 +48,7 @@ struct PGTLSPlan: Sendable {
         switch mode {
         case .disable, .allow: nil
         case .prefer: options.map { PGTLSRequest(isRequired: false, options: $0) }
-        case .require, .verifyCA, .verifyFull: options.map { PGTLSRequest(isRequired: true, options: $0, isDirect: isDirect) }
+        case .require, .verifyCA, .verifyFull: options.map { PGTLSRequest(isRequired: true, options: $0, isDirect: isDirect, signInNeedsTLS: signInNeedsTLS) }
         }
     }
 

@@ -137,11 +137,22 @@ struct RelationalGridRow: Hashable {
     }
 }
 
-/// A column the rows are sorted by, as the headers show it.
+/// A column the rows are sorted by, as the headers show it. Its column is the name the server gave, so two sorts are
+/// one only when their columns' names are the same scalar by scalar: after sorting by one of two columns whose names
+/// differ only in how an accent is written, sorting by the other alone is a change, and its header shows the arrow.
 struct RelationalGridSort: Hashable {
     /// The column’s name.
     var column: String
     var ascending: Bool
+
+    static func == (lhs: RelationalGridSort, rhs: RelationalGridSort) -> Bool {
+        lhs.ascending == rhs.ascending && ScalarName.same(lhs.column, rhs.column)
+    }
+
+    func hash(into hasher: inout Hasher) {
+        ScalarName.hash(column, into: &hasher)
+        hasher.combine(ascending)
+    }
 }
 
 /// A header clicked to sort: by which column (an index into the grid’s columns), which way (nil: the other way from
@@ -289,7 +300,7 @@ final class RelationalResultsGridModel {
         editProblem = nil
         if columnsChanged {
             columnsRevision &+= 1
-            sortIndicators = sortIndicators.filter { sort in columns.contains { $0.name == sort.column } }
+            sortIndicators = sortIndicators.filter { sort in columns.contains { ScalarName.same($0.name, sort.column) } }
         }
         let keptRows = selectedRows.filteredIndexSet { $0 < rows.count }
         selectedRows = keptRows
@@ -313,9 +324,10 @@ final class RelationalResultsGridModel {
         rows.indices.contains(row) && rows[row].truncated.contains(column)
     }
 
-    /// The index of a column by name, the first one when names repeat.
+    /// The index of a column by its name as the server gave it, scalar by scalar, so of two whose names differ only in
+    /// how an accent is written each is found by its own; the first one when names repeat.
     func columnIndex(named name: String) -> Int? {
-        columns.firstIndex { $0.name == name }
+        columns.firstIndex { ScalarName.same($0.name, name) }
     }
 
     // MARK: Selection
@@ -436,14 +448,14 @@ final class RelationalResultsGridModel {
             return problem
         }
         editProblem = nil
-        if rows[row].values.indices.contains(column), rows[row].values[column] == value, !rows[row].defaults.contains(column) { return nil }
+        if rows[row].values.indices.contains(column), Self.isSameValue(rows[row].values[column], value), !rows[row].defaults.contains(column) { return nil }
         registerUndo("Edit Value")
         var gridRow = rows[row]
         while gridRow.values.count < columns.count { gridRow.values.append(nil) }
         gridRow.values[column] = value
         if let original = gridRow.original {
             let before = original.indices.contains(column) ? original[column] : nil
-            if before == value { gridRow.edited.remove(column) } else { gridRow.edited.insert(column) }
+            if Self.isSameValue(before, value) { gridRow.edited.remove(column) } else { gridRow.edited.insert(column) }
         } else {
             gridRow.defaults.remove(column)
             gridRow.edited.insert(column)
@@ -451,6 +463,17 @@ final class RelationalResultsGridModel {
         rows[row] = gridRow
         changed(rows: [row])
         return nil
+    }
+
+    /// Whether two values (nil for NULL) are one, scalar by scalar. `String` takes text that differs only in how an
+    /// accent is written (`é`, and `e` followed by U+0301) for the same, but every server stores what’s written, so a
+    /// value edited only that way is a change that’s kept and sent.
+    static func isSameValue(_ lhs: String?, _ rhs: String?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): true
+        case let (lhs?, rhs?): ScalarName.same(lhs, rhs)
+        default: false
+        }
     }
 
     /// Leaves a new row’s cell to its default.
@@ -566,11 +589,12 @@ final class RelationalResultsGridModel {
         _controller?.applySelection()
     }
 
-    /// A row the server returned (all the table’s columns, named `names`) as the grid’s columns, by name; a column it
-    /// doesn’t have keeps `current`’s value.
+    /// A row the server returned (all the table’s columns, named `names`) as the grid’s columns, by name scalar by
+    /// scalar, so of two columns whose names differ only in how an accent is written each gets its own value; a column
+    /// it doesn’t have keeps `current`’s value.
     func values(fromColumnsNamed names: [String], row: RelationalRow, current: RelationalRow) -> RelationalRow {
         columns.indices.map { index in
-            if let position = names.firstIndex(of: columns[index].name), row.indices.contains(position) {
+            if let position = names.firstIndex(where: { ScalarName.same($0, columns[index].name) }), row.indices.contains(position) {
                 return row[position]
             }
             return current.indices.contains(index) ? current[index] : nil
@@ -630,9 +654,9 @@ final class RelationalResultsGridModel {
     func sortRows(_ request: RelationalGridSortRequest) {
         guard columns.indices.contains(request.column) else { return }
         let name = columns[request.column].name
-        let current = sortIndicators.first { $0.column == name }
+        let current = sortIndicators.first { ScalarName.same($0.column, name) }
         let ascending = request.ascending ?? (current.map { !$0.ascending } ?? true)
-        var sorts = request.adding ? sortIndicators.filter { $0.column != name } : []
+        var sorts = request.adding ? sortIndicators.filter { !ScalarName.same($0.column, name) } : []
         sorts.append(RelationalGridSort(column: name, ascending: ascending))
         let keys: [(index: Int, type: RelationalColumnType, ascending: Bool)] = sorts.compactMap { sort in
             columnIndex(named: sort.column).map { ($0, columns[$0].type, sort.ascending) }

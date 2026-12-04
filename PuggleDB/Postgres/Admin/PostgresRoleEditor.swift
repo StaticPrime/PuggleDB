@@ -42,10 +42,11 @@ final class PostgresRoleEditorState: Identifiable {
 
     var isEditing: Bool { original != nil }
 
-    /// Renaming clears a password stored with MD5, which uses the name as its salt.
+    /// Renaming clears a password stored with MD5, which uses the name as its salt. Names are compared scalar by scalar,
+    /// as PostgreSQL compares them: one that differs only in how an accent is written is a rename.
     var isRenaming: Bool {
         guard let original else { return false }
-        return original.name != draft.name.trimmingCharacters(in: .whitespaces)
+        return !ScalarName.same(original.name, draft.name.trimmingCharacters(in: .whitespaces))
     }
 
     /// The role as the sheet has it, with the password to set (nil to keep it, empty to remove it), or why it can't be.
@@ -54,7 +55,8 @@ final class PostgresRoleEditorState: Identifiable {
         role.name = role.name.trimmingCharacters(in: .whitespaces)
         guard !role.name.isEmpty else { return .failure("Name the role.") }
         guard !role.name.hasPrefix("pg_") else { return .failure("Names starting with pg_ are kept for the server’s own roles.") }
-        if role.name != original?.name, model.role(named: role.name) != nil {
+        // A name the role has already is one it can have; another role's, scalar by scalar, is taken.
+        if original.map({ !ScalarName.same(role.name, $0.name) }) ?? true, model.role(named: role.name) != nil {
             return .failure("There’s already a role named “\(role.name)”.")
         }
         role.connectionLimit = limitsConnections ? max(connectionLimit, 0) : -1
@@ -108,9 +110,10 @@ final class PostgresRoleEditorState: Identifiable {
 
     func pickGroups() {
         picking = PostgresRolePickerRequest(title: "Add to Groups", message: "The role gets the groups’ privileges.", roles: model.roles,
-                                            chosen: Set(draft.memberOf), excluded: [draft.name, original?.name ?? ""], action: "Add") { [weak self] groups in
+                                            chosen: Set(draft.memberOf.map(ScalarName.init)), excluded: [ScalarName(draft.name), ScalarName(original?.name ?? "")],
+                                            action: "Add") { [weak self] groups in
             guard let self else { return }
-            for group in groups where !draft.memberOf.contains(group) { draft.memberOf.append(group) }
+            for group in groups where !draft.memberOf.containsByScalars(group) { draft.memberOf.append(group) }
         }
     }
 
@@ -130,7 +133,7 @@ final class PostgresRoleEditorState: Identifiable {
                 problem = failure
                 return false
             }
-            model.selection = [built.role.name]
+            model.selection = [built.role.id]
             return true
         }
     }
@@ -258,7 +261,7 @@ struct PostgresRoleEditorView: View {
                 Text("No groups.").font(.db(11.5)).foregroundStyle(Theme.textSecondary)
             } else {
                 PostgresRoleChips(names: state.draft.memberOf, isBuiltin: { $0.hasPrefix("pg_") }) { group in
-                    state.draft.memberOf.removeAll { $0 == group }
+                    state.draft.memberOf.removeAll { ScalarName.same($0, group) }
                 }
             }
         }
@@ -284,27 +287,42 @@ final class PostgresRoleDropState: Identifiable {
     @ObservationIgnored unowned let model: PostgresRolesModel
     let role: PGRole
     var owned: Owned = .refuse
-    var heir: String
-    var typedName = ""
+    /// The role that takes what it owns, as it's written. It's held by its scalars (`chosenHeir`), so choosing one whose
+    /// name differs from the chosen one's only in how an accent is written is a change the sheet sees.
+    var heir: String {
+        get { chosenHeir.text }
+        set { chosenHeir = ScalarName(newValue) }
+    }
+    /// The name typed to confirm, as it's typed. It's held by its scalars (`typed`), so retyping it only in how an accent
+    /// is written is a change the Drop Role button sees at once.
+    var typedName: String {
+        get { typed.text }
+        set { typed = ScalarName(newValue) }
+    }
     /// The databases DROP OWNED and REASSIGN OWNED run in: every one that takes connections.
     private(set) var databases: [String] = []
     var problem: String?
     var isDropping = false
+    private var chosenHeir = ScalarName("")
+    private var typed = ScalarName("")
 
     init(model: PostgresRolesModel, role: PGRole) {
         self.model = model
         self.role = role
         let user = model.session.user
-        heir = user != role.name ? user : model.roles.first { !$0.isPredefined && $0.name != role.name }?.name ?? ""
+        heir = !ScalarName.same(user, role.name) ? user : model.roles.first { !$0.isPredefined && !ScalarName.same($0.name, role.name) }?.name ?? ""
     }
 
-    /// The roles that can take what it owns.
+    /// The roles that can take what it owns: every other one, scalar by scalar (a role whose name differs only in how an
+    /// accent is written is another role).
     var heirs: [String] {
-        model.roles.filter { !$0.isPredefined && $0.name != role.name }.map(\.name)
+        model.roles.filter { !$0.isPredefined && !ScalarName.same($0.name, role.name) }.map(\.name)
     }
 
+    /// The role's own name is typed, scalar by scalar: typing the name of another role whose name differs from it only in
+    /// how an accent is written doesn't confirm dropping this one.
     var canDrop: Bool {
-        typedName == role.name && !isDropping && (owned != .reassign || !heir.isEmpty)
+        ScalarName.same(typedName, role.name) && !isDropping && (owned != .reassign || !heir.isEmpty)
     }
 
     func loadDatabases() async {
@@ -349,7 +367,8 @@ final class PostgresRoleDropState: Identifiable {
         if !statements.isEmpty {
             for database in databases {
                 do {
-                    try await PostgresAdmin.run(statements, in: database, session: session, ownConnection: database != session.profile.initialDatabase)
+                    try await PostgresAdmin.run(statements, in: database, session: session,
+                                                ownConnection: !ScalarName.same(database, session.profile.initialDatabase))
                 } catch {
                     problem = "In \(database): " + PostgresAdmin.message(error, needs: PostgresRolesModel.needs)
                     return false
@@ -367,7 +386,7 @@ final class PostgresRoleDropState: Identifiable {
             problem = PostgresAdmin.message(error, needs: PostgresRolesModel.needs)
             return false
         }
-        model.selection.remove(role.name)
+        model.selection.remove(role.id)
         model.notice = ("“\(role.name)” was dropped.", false)
         model.load()
         return true
@@ -403,8 +422,8 @@ struct PostgresRoleDropView: View {
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
                 if state.owned == .reassign {
-                    Picker("Give it to", selection: $state.heir) {
-                        ForEach(state.heirs, id: \.self) { name in Text(name).tag(name) }
+                    Picker("Give it to", selection: $state.heir.scalarName) {
+                        ForEach(state.heirs, id: \.scalarName) { name in Text(name).tag(name.scalarName) }
                     }
                     .fixedSize()
                     .padding(.leading, 20)

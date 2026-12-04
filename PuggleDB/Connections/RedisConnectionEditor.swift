@@ -282,7 +282,14 @@ final class RedisConnectionEditorState {
         openedDraft.unseenSecrets = typedOver
     }
 
-    var canSave: Bool { !draft.profile.name.trimmingCharacters(in: .whitespaces).isEmpty && !isSaving }
+    var canSave: Bool { !isSaving }
+
+    /// The name a connection saved without one gets: its first server's (a Sentinel connection's group's), with the
+    /// database, that no other connection has; nil while it has no host.
+    var suggestedName: String? {
+        let profile = draft.makeProfile()
+        return profile.hosts.isEmpty ? nil : app.library.library.unusedName(profile.suggestedName)
+    }
 
     /// Checks the settings, saves them (with the tags, and the secrets they use), and returns the saved connection. The
     /// saved secrets are read first, so that one that isn't in the form yet is never taken for one removed; when they
@@ -295,6 +302,7 @@ final class RedisConnectionEditorState {
         guard !isClosed else { return nil }
         problem = validate()
         guard problem == nil else { return nil }
+        if draft.profile.name.trimmingCharacters(in: .whitespaces).isEmpty, let name = suggestedName { draft.profile.name = name }
         var saved = SavedConnection(redis: draft.makeProfile(), folderID: draft.folderID)
         saved.tags = draft.tags
         do {
@@ -331,7 +339,8 @@ final class RedisConnectionEditorState {
     }
 
     /// Lists the groups the sentinels watch (`SENTINEL MASTERS` on the first one that answers, signing in with the
-    /// sentinels' user and password). When there's only one and none is chosen, it's chosen.
+    /// sentinels' user and password). When there's only one and none is chosen, it's chosen. The sentinels' saved
+    /// password may still be on its way from the keychain: the lookup waits for it.
     func findSentinelGroups() {
         stopFindingGroups()
         if let problem = hostsProblem() {
@@ -342,9 +351,11 @@ final class RedisConnectionEditorState {
         isFindingGroups = true
         groupsLookup += 1
         let lookup = groupsLookup
-        let request = RedisConnectionRequest(profile: draft.makeProfile(), secrets: draft.secrets)
         let connector = connector
         groupsTask = Task {
+            while isReadingSecrets, let reading = secretsTask { await reading.value }
+            guard lookup == groupsLookup else { return }
+            let request = RedisConnectionRequest(profile: draft.makeProfile(), secrets: draft.secrets)
             let outcome: Result<[RedisSentinelGroup], any Error>
             do {
                 outcome = .success(try await connector.sentinelGroups(request))
@@ -519,6 +530,16 @@ final class RedisConnectionEditorState {
         }
     }
 
+    /// What to check when nothing took the connection at a server's port, which the failure's sentence doesn't say; nil
+    /// for any other failure, and through an SSH tunnel or a proxy.
+    var testAdvice: String? {
+        let profile = draft.makeProfile()
+        guard profile.transport != .ssh, profile.proxy == nil,
+              profile.hosts.contains(where: { testFailure == "Couldn’t reach \($0.displayString): connection refused." }) else { return nil }
+        return "Nothing takes connections there. Check that the \(profile.deployment == .sentinel ? "sentinel" : "Redis server") is running, that the port is "
+            + "the one it listens on (its port setting), and, on another machine, that it listens on the network (bind) and no firewall is in the way."
+    }
+
     func stopTest() {
         testTask?.cancel()
         testTask = nil
@@ -574,9 +595,10 @@ struct RedisConnectionEditorView: View {
             ConnectionEditorHeader(title: editor.isNew ? "New Redis Connection" : "Edit Redis Connection", name: $editor.draft.profile.name,
                                    color: $editor.draft.profile.color, folderID: $editor.draft.folderID, folders: editor.app.library.folders,
                                    tags: $editor.draft.tags,
-                                   tagSuggestions: ConnectionTagInput.suggestions(from: editor.app.library.connections, excluding: editor.draft.profile.id))
+                                   tagSuggestions: ConnectionTagInput.suggestions(from: editor.app.library.connections, excluding: editor.draft.profile.id),
+                                   namePlaceholder: editor.suggestedName ?? "Connection name")
             Divider()
-            Picker("", selection: $editor.tab) {
+            Picker("Settings", selection: $editor.tab) {
                 ForEach(RedisConnectionEditorState.Tab.allCases) { tab in Text(tab.rawValue).tag(tab) }
             }
             .pickerStyle(.segmented)
@@ -601,8 +623,8 @@ struct RedisConnectionEditorView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 12)
             }
-            // The Server tab's settings scroll rather than making the sheet taller than its window.
-            .frame(minHeight: 330, maxHeight: 580)
+            // The Server tab's settings scroll rather than making the sheet taller than its window, or than a small display.
+            .editorTabsHeight()
             if let problem = editor.secretsProblem {
                 ConnectionEditorSecretsProblem(text: problem) { editor.readSecrets() }
             }
@@ -647,7 +669,8 @@ struct RedisTestConnectionView: View {
         ConnectionTestSheet(connectionName: editor.draft.profile.name, color: editor.draft.profile.color, isTesting: editor.isTesting,
                             steps: editor.testSteps, connected: editor.testResult.map(Self.summary),
                             failure: editor.testFailure, stop: { editor.stopTest() }, done: { editor.showsTest = false },
-                            accessory: groups.isEmpty ? nil : AnyView(RedisSentinelOffer(editor: editor, groups: groups)))
+                            accessory: groups.isEmpty ? nil : AnyView(RedisSentinelOffer(editor: editor, groups: groups)),
+                            saysFailureOnce: true, advice: editor.testAdvice)
     }
 
     /// "Redis 8.2.1, TLS 1.3", "Redis 7.2.4 cluster of 6 nodes, without TLS", "Redis 7.2.4 sentinel watching 2 groups…".
@@ -680,7 +703,7 @@ private struct RedisSentinelOffer: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("This server is a Redis Sentinel", systemImage: "info.circle.fill")
                 .font(.db(12.5, .semibold))
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(Theme.accentText)
             Text("A sentinel holds no keys: it watches the primary of each group below and tells PuggleDB which server that is, even after a failover. Make this a Sentinel connection, and choose the group to connect to.")
                 .font(.db(11.5))
                 .foregroundStyle(Theme.textSecondary)

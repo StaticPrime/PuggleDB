@@ -20,9 +20,9 @@ enum SQLServerCatalogText {
         qualified(ref.schema, ref.name)
     }
 
-    /// `N'text'`, with any `'` doubled.
+    /// `N'text'`, with any `'` doubled, joined on where T-SQL would lose characters (`TSQLText.stringLiteral`).
     static func literal(_ text: String) -> String {
-        "N'" + ScalarText.doubling("'", in: text) + "'"
+        TSQLText.stringLiteral(text)
     }
 
     /// A literal, or `NULL` for nil.

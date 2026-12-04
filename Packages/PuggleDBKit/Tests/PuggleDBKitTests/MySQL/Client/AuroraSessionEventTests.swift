@@ -53,6 +53,25 @@ struct AuroraSessionEventTests {
         await session.disconnect()
     }
 
+    @Test("A MySQL connection whose server says it’s Aurora waits for a later connection’s greeting while a paused instance wakes, and tells the handler so: catches a console’s connection cut off by the connect timeout because the connection’s kind is MySQL")
+    func laterConnectionWakingWhenTheServerIsAurora() async throws {
+        let server = try await ScriptedMySQLServer.start { settings in
+            settings.auroraVersion = "3.10.2"
+            settings.greetingDelay = .milliseconds(4_500)
+            settings.greetingDelayStartsAfter = 1
+        }
+        defer { server.stop() }
+        var profile = server.profile()
+        profile.connectTimeoutSeconds = 3
+        let session = try await MySQLConnector(appVersion: "9.9.9").connect(profile, secrets: server.secrets)
+        let recorder = EventRecorder()
+        session.setEventHandler(recorder.handler)
+        let connection = try await session.openConnection(database: nil)
+        #expect((recorder.longestWait ?? .zero) >= .seconds(3))
+        await connection.close()
+        await session.disconnect()
+    }
+
     @Test("Losing the connections tells the handler it’s a failover’s sign, once the session notices: catches a window that never learns of a failover")
     func lostConnectionSign() async throws {
         let server = try await ScriptedMySQLServer.start { settings in

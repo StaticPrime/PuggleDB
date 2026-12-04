@@ -47,9 +47,11 @@ public struct MySQLValueSemantics: RelationalValueSemantics {
     }
 
     /// Why `text` can’t be a value of `type`, checked before an edit is sent ("“300” is out of range for tinyint,
-    /// which holds -128 to 127."), or nil when it may be (the server has the last word).
+    /// which holds -128 to 127."), or nil when it may be (the server has the last word). A spatial value is checked in
+    /// the axis order of the server’s systems; before connecting, by MySQL’s own systems alone, so a geographic system
+    /// only a server defines has its coordinates checked by that server as the value is saved.
     public func problem(with text: String, for type: RelationalColumnType) -> String? {
-        MySQLValueCheck.problem(with: text, for: type)
+        MySQLValueCheck.problem(with: text, for: type, spatialSystems: server?.spatialSystems ?? .builtIn)
     }
 
     /// The text an editor starts from: JSON indented two spaces a level, everything else as it is ("" for NULL).
@@ -255,8 +257,9 @@ enum MySQLValueOrder {
 /// bytes, a character set’s characters, ENUM’s labels and SET’s members, a date’s calendar, TIME’s and TIMESTAMP’s
 /// ranges, WKT that MySQL reads.
 enum MySQLValueCheck {
-    /// Why `text` can’t be a value of the column type, or nil.
-    static func problem(with text: String, for columnType: RelationalColumnType) -> String? {
+    /// Why `text` can’t be a value of the column type, or nil; a spatial value in the axis order of the `spatialSystems`
+    /// of the server it goes to.
+    static func problem(with text: String, for columnType: RelationalColumnType, spatialSystems: MySQLSpatialSystems) -> String? {
         let info = MySQLTypeCache.info(for: columnType)
         switch info.kind {
         case .tinyint, .smallint, .mediumint, .int, .bigint:
@@ -296,7 +299,7 @@ enum MySQLValueCheck {
             return "That isn’t valid JSON: \(problem.reason) (at character \(problem.position))."
         case .spatial:
             do {
-                _ = try MySQLSpatial.bytes(of: text)
+                _ = try MySQLSpatial.bytes(of: text, systems: spatialSystems)
                 return nil
             } catch {
                 return error.localizedDescription

@@ -416,8 +416,8 @@ struct PGCopyRunner {
         let sourceColumns = item.details.columns.filter { $0.generatedExpression == nil }
         var columns = sourceColumns.map(\.name)
         if !creates {
-            let targetColumns = Set(try await services.columns(item.target, target).filter { $0.generatedExpression == nil }.map(\.name))
-            columns = columns.filter(targetColumns.contains)
+            let targetColumns = Set(try await services.columns(item.target, target).filter { $0.generatedExpression == nil }.map { ScalarName($0.name) })
+            columns = columns.filter { targetColumns.contains(ScalarName($0)) }
             guard !columns.isEmpty || !copy.copiesRows else {
                 throw TransferError("\(item.target.qualifiedName) has none of the source’s columns, so no rows could be copied into it.")
             }

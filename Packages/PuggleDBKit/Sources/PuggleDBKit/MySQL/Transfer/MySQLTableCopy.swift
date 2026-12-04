@@ -48,8 +48,9 @@ struct MySQLTableCopyRunner {
         var source: RelationalObjectRef
         var target: RelationalObjectRef
         var isView: Bool
-        /// A table’s definition, as `SHOW CREATE TABLE` gives it.
+        /// A table’s definition, as `SHOW CREATE TABLE` gives it, and its text.
         var definition: MySQLCreateTable?
+        var definitionText: String?
         var columns: [Column]
         /// What’s there under the target’s name before the copy ("BASE TABLE", "VIEW"); nil when nothing is.
         var existingKind: String?
@@ -98,6 +99,7 @@ struct MySQLTableCopyRunner {
         }
         var items = try await resolve(reading: reading, writing: writing)
         try await checkNotOntoThemselves(items, reading: reading, writing: writing)
+        items = await withoutLostText(items, reading: reading)
         items = Self.referencedFirst(items)
         if copy.copiesRows {
             var expected: Int? = 0
@@ -158,19 +160,20 @@ struct MySQLTableCopyRunner {
     private mutating func resolve(reading: any RelationalConnection, writing: any RelationalConnection) async throws -> [Item] {
         var items: [Item] = []
         var seen = Set<RelationalObjectRef>()
-        var objectsByDatabase: [String: [(name: String, type: String)]] = [:]
+        // By database, scalar by scalar: two databases whose names differ only in how an accent is written are two.
+        var objectsByDatabase: [ScalarName: [(name: String, type: String)]] = [:]
         for ref in copy.sources where seen.insert(ref).inserted {
             do {
-                if objectsByDatabase[ref.database] == nil {
+                if objectsByDatabase[ScalarName(ref.database)] == nil {
                     let rows = try await reading.query("SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = "
                                                        + MySQLTransferSQL.literal(ref.database)).rows
-                    objectsByDatabase[ref.database] = rows.compactMap { row in
+                    objectsByDatabase[ScalarName(ref.database)] = rows.compactMap { row in
                         guard let name = row.first ?? nil else { return nil }
                         return (name, (row.count > 1 ? row[1] : nil)?.uppercased() ?? "")
                     }
                 }
-                let objects = objectsByDatabase[ref.database] ?? []
-                guard let found = Self.match(ref.name, in: objects.map(\.name)), let type = objects.first(where: { $0.name == found })?.type else {
+                let objects = objectsByDatabase[ScalarName(ref.database)] ?? []
+                guard let found = Self.match(ref.name, in: objects.map(\.name)), let type = objects.first(where: { ScalarName.same($0.name, found) })?.type else {
                     report.record(TransferIssue(location: RelationalTransferNames.display(ref), message: "It isn’t there, so it wasn’t copied."))
                     continue
                 }
@@ -181,6 +184,7 @@ struct MySQLTableCopyRunner {
                 let actual = RelationalObjectRef(database: ref.database, schema: "", name: found)
                 let columns = try await Self.columns(of: actual, on: reading)
                 var definition: MySQLCreateTable?
+                var definitionText: String?
                 if type == "BASE TABLE" {
                     let text = try await reading.query("SHOW CREATE TABLE " + MySQLTransferSQL.qualifiedName(actual)).rows.first.flatMap { $0.count > 1 ? $0[1] : nil }
                     guard let text, let parsed = MySQLCreateTable(text) else {
@@ -188,16 +192,18 @@ struct MySQLTableCopyRunner {
                         continue
                     }
                     definition = parsed
+                    definitionText = text
                 }
                 let name = copy.renames[ref].flatMap { $0.isEmpty ? nil : $0 } ?? found
                 items.append(Item(source: actual, target: RelationalObjectRef(database: copy.targetDatabase, schema: "", name: name), isView: type == "VIEW",
-                                  definition: definition, columns: columns))
+                                  definition: definition, definitionText: definitionText, columns: columns))
             } catch let error where RelationalTransferErrors.isServerRefusal(error) {
                 report.record(TransferIssue(location: RelationalTransferNames.display(ref), message: RelationalTransferErrors.message(error)))
             }
         }
-        let targets = items.map { $0.target.name.lowercased() }
-        if let repeated = items.first(where: { item in targets.filter { $0 == item.target.name.lowercased() }.count > 1 }) {
+        // In any case, but scalar by scalar: MySQL keeps two names that differ only in how an accent is written apart.
+        let targets = items.map { ScalarName($0.target.name.lowercased()) }
+        if let repeated = items.first(where: { item in targets.filter { $0 == ScalarName(item.target.name.lowercased()) }.count > 1 }) {
             throw TransferError("Two tables would be pasted as \(TransferText.quoted(repeated.target.name)). Give one of them another name.")
         }
         guard !items.isEmpty else { return [] }
@@ -207,16 +213,47 @@ struct MySQLTableCopyRunner {
         for index in items.indices {
             guard let found = Self.match(items[index].target.name, in: names) else { continue }
             items[index].target.name = found
-            items[index].existingKind = existing.first { ($0.first ?? nil) == found }.flatMap { $0.count > 1 ? $0[1]?.uppercased() : nil } ?? "BASE TABLE"
+            items[index].existingKind = existing.first { ($0.first ?? nil).map { ScalarName.same($0, found) } == true }
+                .flatMap { $0.count > 1 ? $0[1]?.uppercased() : nil } ?? "BASE TABLE"
         }
         return items
     }
 
+    /// The items without the tables the copy would make from a definition MySQL gave back with question marks for emoji
+    /// (`MySQLLostText`), each an issue saying what to do instead. Only a definition with a “?” is looked at closer; one
+    /// that can’t be is copied as before.
+    private mutating func withoutLostText(_ items: [Item], reading: any RelationalConnection) async -> [Item] {
+        guard copy.createsTables else { return items }
+        let server = (source as? any MySQLSession)?.server ?? (source.dialect as? MySQLDialect)?.server
+        var kept: [Item] = []
+        for item in items {
+            guard let text = item.definitionText, item.existingKind == nil || copy.existing == .replace,
+                  let parts = try? await MySQLLostText.find(in: MySQLCreateStatement(text: text), table: item.source, server: server,
+                                                            query: { try await reading.query($0).mySQLCatalogRows }),
+                  !parts.isEmpty else {
+                kept.append(item)
+                continue
+            }
+            report.record(TransferIssue(location: RelationalTransferNames.display(item.source), message: Self.lostTextRefusal(parts, item: item)))
+        }
+        return kept
+    }
+
+    /// Why a table whose definition MySQL gave back with question marks for emoji wasn’t copied, and how to copy it.
+    static func lostTextRefusal(_ parts: [MySQLLostText.Part], item: Item) -> String {
+        let made = ScalarName.same(item.target.name, item.source.name) ? "it" : TransferText.quoted(item.target.name)
+        return "MySQL gives back the emoji in \(MySQLLostText.described(parts)) as question marks, so \(TransferText.quoted(item.source.name)) wasn’t copied: "
+            + "make \(made) in \(TransferText.quoted(item.target.database)) with them typed again (CREATE TABLE … LIKE does that on one server), "
+            + "then paste it with “Add the rows to it”."
+    }
+
     /// A name as the server has it: exactly, or in another case when only one name matches (a server that stores names in
-    /// lower case).
+    /// lower case). Scalar by scalar either way, as MySQL keeps two names that differ only in how an accent is written
+    /// apart.
     static func match(_ name: String, in names: [String]) -> String? {
-        if names.contains(name) { return name }
-        let matches = names.filter { $0.caseInsensitiveCompare(name) == .orderedSame }
+        if names.containsByScalars(name) { return name }
+        let lowered = name.lowercased()
+        let matches = names.filter { ScalarName.same($0.lowercased(), lowered) }
         return matches.count == 1 ? matches[0] : nil
     }
 
@@ -263,11 +300,12 @@ struct MySQLTableCopyRunner {
         let sourceServer = (source as? any MySQLSession)?.server ?? (source.dialect as? MySQLDialect)?.server
         let targetServer = (target as? any MySQLSession)?.server ?? (target.dialect as? MySQLDialect)?.server
         if !sameSession, await !Self.reachOneServer(sourceServer, reading, targetServer, writing) { return }
-        // Database names differ by case only on a server that tells them apart so.
+        // Database names differ by case only on a server that tells them apart so; names are compared scalar by scalar,
+        // as MySQL keeps two that differ only in how an accent is written apart.
         let foldsCase = (targetServer ?? sourceServer).map { $0.lowerCaseTableNames != 0 } ?? true
         func isSame(_ one: RelationalObjectRef, _ other: RelationalObjectRef) -> Bool {
-            (foldsCase ? one.database.caseInsensitiveCompare(other.database) == .orderedSame : one.database == other.database)
-                && one.name.caseInsensitiveCompare(other.name) == .orderedSame
+            (foldsCase ? ScalarName.same(one.database.lowercased(), other.database.lowercased()) : ScalarName.same(one.database, other.database))
+                && ScalarName.same(one.name.lowercased(), other.name.lowercased())
         }
         for item in items {
             for other in items where isSame(other.source, item.target) {
@@ -390,9 +428,13 @@ struct MySQLTableCopyRunner {
         if creates {
             pairs = item.columns.filter { !$0.isGenerated && (copy.keepsIdentity || !$0.isAutoIncrement) }.map { ($0, $0) }
         } else {
-            let bySource = Dictionary(item.columns.map { ($0.name.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
+            // In any case, but scalar by scalar: of two columns whose names differ only in how an accent is written, each
+            // reads its own.
+            let bySource = Dictionary(item.columns.map { (ScalarName($0.name.lowercased()), $0) }, uniquingKeysWith: { first, _ in first })
             pairs = try await Self.columns(of: item.target, on: writing).compactMap { column in
-                guard !column.isGenerated, copy.keepsIdentity || !column.isAutoIncrement, let read = bySource[column.name.lowercased()], !read.isGenerated else { return nil }
+                guard !column.isGenerated, copy.keepsIdentity || !column.isAutoIncrement, let read = bySource[ScalarName(column.name.lowercased())], !read.isGenerated else {
+                    return nil
+                }
                 return (column, read)
             }
             guard !pairs.isEmpty || !copy.copiesRows else { throw TransferError("\(display) has none of the source’s columns, so no rows could be copied into it.") }
@@ -569,7 +611,7 @@ struct MySQLTableCopyRunner {
         for item in created {
             for key in item.definition?.foreignKeys ?? [] {
                 guard let referenced = copied[key.referenced(in: item.source.database)] ?? lowered[Self.key(key.referenced(in: item.source.database))] else { continue }
-                let name = item.source.name == item.target.name
+                let name = ScalarName.same(item.source.name, item.target.name)
                     ? key.name : RelationalTransferNames.renamed(key.name, from: item.source.name, to: item.target.name, maxLength: Self.maxNameLength)
                 do {
                     _ = try await writing.execute(key.addStatement(to: item.target, pointingAt: referenced, name: name))

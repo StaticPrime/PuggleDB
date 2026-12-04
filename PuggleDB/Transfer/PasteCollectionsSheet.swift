@@ -88,10 +88,10 @@ enum PasteCollectionsSheet {
     /// Duplicate Collection: a copy of a collection beside it, under a new name.
     static func duplicate(_ namespace: CollectionNamespace, in connection: OpenConnection, app: AppModel, over window: NSWindow?) {
         guard let session = connection.session else { return }
-        let existing = Set((connection.database(namespace.database)?.collections ?? []).map(\.name))
+        let existing = Set((connection.database(namespace.database)?.collections ?? []).map { ScalarName($0.name) })
         var name = namespace.collection + "_copy"
         var number = 2
-        while existing.contains(name) {
+        while existing.contains(ScalarName(name)) {
             name = "\(namespace.collection)_copy_\(number)"
             number += 1
         }
@@ -106,7 +106,7 @@ enum PasteCollectionsSheet {
         alert.window.initialFirstResponder = field
         let finish: (NSApplication.ModalResponse) -> Void = { response in
             let newName = field.stringValue.trimmingCharacters(in: .whitespaces)
-            guard response == .alertFirstButtonReturn, !newName.isEmpty, newName != namespace.collection else { return }
+            guard response == .alertFirstButtonReturn, !newName.isEmpty, !ScalarName.same(newName, namespace.collection) else { return }
             let target = CollectionNamespace(database: namespace.database, collection: newName)
             let copy = CollectionCopy(source: .collection(namespace), target: target, existing: .append)
             app.operations.start("Duplicate \(namespace.collection)", detail: "as \(newName)", symbol: "plus.square.on.square",
@@ -143,7 +143,8 @@ final class PasteCollectionsState {
     var existing: ExistingCollectionPolicy = .append
     var copiesIndexes = true
     var copiesOptions = true
-    private(set) var targetCollections: Set<String> = []
+    /// The target database's collections, by their names' scalars.
+    private(set) var targetCollections: Set<ScalarName> = []
     private(set) var problem: String?
 
     init(clipboard: CollectionClipboard, source: OpenConnection, sourceSession: any MongoSession, target: OpenConnection, targetSession: any MongoSession,
@@ -160,7 +161,7 @@ final class PasteCollectionsState {
         self.database = pastedDatabase
         // Pasted beside itself, a collection is named as a copy.
         rows = clipboard.namespaces.map { namespace in
-            let ontoItself = source.id == target.id && namespace.database == pastedDatabase
+            let ontoItself = source.id == target.id && ScalarName.same(namespace.database, pastedDatabase)
             return Row(source: namespace, name: ontoItself ? namespace.collection + "_copy" : namespace.collection)
         }
     }
@@ -170,13 +171,13 @@ final class PasteCollectionsState {
         let session = targetSession
         Task {
             let names = (try? await session.collections(in: database))?.map(\.name) ?? []
-            targetCollections = Set(names)
+            targetCollections = Set(names.map(ScalarName.init))
         }
     }
 
     /// A row pasting onto itself: same connection, same database, same name.
     func pastesOntoItself(_ row: Row) -> Bool {
-        source.id == target.id && row.source.database == database && row.name == row.source.collection
+        source.id == target.id && ScalarName.same(row.source.database, database) && ScalarName.same(row.name, row.source.collection)
     }
 
     var title: String {
@@ -188,8 +189,8 @@ final class PasteCollectionsState {
         problem = nil
         let database = database.trimmingCharacters(in: .whitespaces)
         guard !database.isEmpty else { problem = "Name the database to paste into."; return }
-        var renames: [String: String] = [:]
-        for row in rows where row.name != row.source.collection { renames[row.source.description] = row.name.trimmingCharacters(in: .whitespaces) }
+        var renames: [CollectionNamespace: String] = [:]
+        for row in rows where !ScalarName.same(row.name, row.source.collection) { renames[row.source] = row.name.trimmingCharacters(in: .whitespaces) }
         let task = CopyTask(sourceConnectionID: source.id, targetConnectionID: target.id, sources: rows.map(\.source), targetDatabase: database,
                             renames: renames, existing: existing, copiesIndexes: copiesIndexes, copiesOptions: copiesOptions)
         let parent = closer.window?.sheetParent
@@ -207,7 +208,7 @@ final class PasteCollectionsState {
         }
         guard rows.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespaces).isEmpty }) else { problem = "Every collection needs a name."; return }
         var renames: [CollectionNamespace: String] = [:]
-        for row in rows where row.name != row.source.collection { renames[row.source] = row.name.trimmingCharacters(in: .whitespaces) }
+        for row in rows where !ScalarName.same(row.name, row.source.collection) { renames[row.source] = row.name.trimmingCharacters(in: .whitespaces) }
         let copy = CollectionsCopy(sources: rows.map(\.source), targetDatabase: database, renames: renames, existing: existing,
                                    copiesIndexes: copiesIndexes, copiesOptions: copiesOptions)
         let sourceSession = sourceSession
@@ -251,7 +252,7 @@ private struct PasteCollectionsView: View {
                             TextField("Name", text: $row.name).textFieldStyle(.plain).font(.db(12, .medium))
                             if state.pastesOntoItself(row) {
                                 Label("Itself", systemImage: "exclamationmark.triangle.fill").font(.db(10.5)).foregroundStyle(Theme.danger)
-                            } else if state.targetCollections.contains(row.name) {
+                            } else if state.targetCollections.contains(ScalarName(row.name)) {
                                 Text("exists").font(.db(10.5)).foregroundStyle(Theme.warning)
                             } else {
                                 Text("new").font(.db(10.5)).foregroundStyle(Theme.textTertiary)

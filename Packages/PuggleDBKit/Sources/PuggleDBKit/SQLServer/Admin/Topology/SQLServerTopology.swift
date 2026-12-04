@@ -571,9 +571,11 @@ public enum SQLServerTopology {
     /// own words. It needs no change to anything, but a read-only connection refuses procedures it can’t vouch for.
     public static func testLinkedServer(named name: String, session: any SQLServerSession) async throws -> SQLServerLinkedServerTest {
         try Admin.require(linkedServersUnavailableReason(server: session.server))
+        // A procedure’s argument takes no expression, so a name one literal can’t hold goes in a variable.
+        let statement = TSQLVariables.declaring { "EXEC sys.sp_testlinkedserver \($0.text(name))" }
         let messages = try await session.withConnection(to: session.defaultDatabase) { connection in
             var messages: [RelationalMessage] = []
-            for try await event in connection.run("EXEC sys.sp_testlinkedserver \(Admin.literal(name))", parameters: [],
+            for try await event in connection.run(statement, parameters: [],
                                                   options: RelationalExecuteOptions(timeout: .seconds(120))) {
                 if case .message(let message) = event { messages.append(message) }
             }

@@ -16,12 +16,17 @@ public enum SQLServerShowplan {
     public static let fileExtension = "sqlplan"
 
     /// What an actual plan’s view says about its run.
-    public static let rolledBackNote = "The batch ran inside a transaction that was rolled back, so it changed nothing."
+    public static let rolledBackNote = "The batch ran inside a transaction that was rolled back (in the console’s own, to a savepoint before it), so it "
+        + "changed nothing."
 
     /// What a console runs, each a batch of its own, before and after a run that includes its actual plan (Include
     /// Actual Plan): the batch runs for real, and its results hold a plan after each statement’s, which `documents(in:)`
     /// finds and `plan(fromDocuments:isActual:)` reads. Unlike `explain`, nothing is rolled back.
     public static let includeActualPlan = (before: ["SET STATISTICS XML ON"], after: ["SET STATISTICS XML OFF"])
+
+    /// What an actual plan asks first on a connection with a transaction open: `xact_state` is 1 when the transaction can
+    /// still commit, −1 when it can only be rolled back and 0 when there’s none; `xact_abort` isn’t 0 when XACT_ABORT is on.
+    public static let transactionCheck = "SELECT XACT_STATE() AS xact_state, @@OPTIONS & 16384 AS xact_abort"
 
     // MARK: Finding plans
 
@@ -105,31 +110,50 @@ public enum SQLServerShowplan {
     }
 
     /// Explains one batch (no `GO` lines; explain a script batch by batch) on a connection the caller keeps, such as a
-    /// console’s: runs `dialect.explainScript(for:analyze:)` in order and reads the plan. What puts the connection back
-    /// (SHOWPLAN or STATISTICS XML off, the rollback) runs even when the batch fails. An estimated plan of a batch that
-    /// fails throws a sentence that says why (`problem(with:sql:)`); an actual plan returns what ran, and throws only
-    /// when no statement made a plan.
+    /// console’s: runs `dialect.explainScript(for:analyze:inTransaction:)` in order and reads the plan. What puts the
+    /// connection back (SHOWPLAN or STATISTICS XML off, the rollback) runs for each step before the batch that took, even
+    /// when the batch fails or the task is stopped, which then throws `CancellationError`. An estimated plan of a batch
+    /// that fails throws a sentence that says why (`problem(with:sql:)`); an actual plan returns what ran, and throws
+    /// only when no statement made a plan. On a connection with a transaction open, an actual plan runs behind a
+    /// savepoint it rolls back to, so the transaction and its changes stay; it’s refused, saying why, where it couldn’t
+    /// get back to the savepoint (`actualPlanRefusal(for:inTransaction:)`, a transaction that failed, XACT_ABORT on, a
+    /// distributed transaction), and a rollback to the savepoint that fails throws a sentence that says so.
     public static func explain(_ sql: String, analyze: Bool, dialect: SQLServerDialect = SQLServerDialect(server: nil),
                                on connection: any RelationalConnection, options: RelationalExecuteOptions = RelationalExecuteOptions()) async throws -> Explanation {
-        let script = dialect.explainScript(for: sql, analyze: analyze)
+        let inTransaction = analyze ? try await actualPlanRunsInTransaction(sql, on: connection) : false
+        let script = dialect.explainScript(for: sql, analyze: analyze, inTransaction: inTransaction)
         guard let batchIndex = script.firstIndex(of: sql) else { throw SQLServerPlanError("There’s nothing to explain.") }
         var collector = RelationalResultCollector()
         var failure: (any Error)?
-        for (index, batch) in script.enumerated() {
-            // After a failure, only what puts the connection back still runs.
-            if failure != nil, index <= batchIndex { continue }
+        // How many of the steps before the batch took: after it, each step undoes one of them, the last first.
+        var took = 0
+        for (index, batch) in script[...batchIndex].enumerated() {
             do {
                 var stepCollector = RelationalResultCollector()
                 for try await event in connection.run(batch, parameters: [], options: index == batchIndex ? options : RelationalExecuteOptions()) {
                     stepCollector.add(event)
                     collector.add(event)
                 }
-                if index < batchIndex, let error = stepCollector.firstError {
-                    failure = RelationalStatementError(error)
+                if index < batchIndex {
+                    if let error = stepCollector.firstError { failure = RelationalStatementError(error) } else { took += 1 }
                 }
             } catch {
-                if failure == nil { failure = error }
+                failure = error
             }
+            if failure != nil { break }
+        }
+        let undoing = script[(batchIndex + 1)...].enumerated().filter { batchIndex - 1 - $0.offset < took }.map(\.element)
+        // In a task of its own, since a stopped task’s runs end before they start.
+        let undone = await Task { await run(undoing, on: connection) }.value
+        for step in undone { step.events.forEach { collector.add($0) } }
+        if inTransaction, undoing.last == script.last, let problem = undone.last?.problem {
+            throw SQLServerPlanError("The batch ran, but PuggleDB couldn’t roll back to before it: the transaction open on this connection has ended, or can "
+                + "only be rolled back. Check it before going on. \(problem)")
+        }
+        try Task.checkCancellation()
+        if inTransaction, took == 0, (failure as? any RelationalServerError)?.serverMessage.number == 627 {
+            throw SQLServerPlanError("The transaction open on this connection is a distributed one, which takes no savepoints, so an actual plan can’t run "
+                + "inside it. Commit or roll back first, then show the actual plan.")
         }
         if let failure, collector.results.isEmpty { throw failure }
         let results = collector.finish()
@@ -143,6 +167,118 @@ public enum SQLServerShowplan {
         }
         let plan = try plan(fromDocuments: documents, isActual: analyze)
         return Explanation(plan: plan, results: results.filter { !isShowplanResult($0) }, messages: messages, wasRolledBack: analyze)
+    }
+
+    /// Runs batches in order, each whatever came of the one before: the events of each, and what went wrong in it.
+    private static func run(_ batches: [String], on connection: any RelationalConnection) async -> [(events: [RelationalEvent], problem: String?)] {
+        var steps: [(events: [RelationalEvent], problem: String?)] = []
+        for batch in batches {
+            var collector = RelationalResultCollector()
+            var events: [RelationalEvent] = []
+            do {
+                for try await event in connection.run(batch, parameters: [], options: RelationalExecuteOptions()) {
+                    collector.add(event)
+                    events.append(event)
+                }
+                steps.append((events, collector.firstError?.message))
+            } catch {
+                steps.append((events, error.localizedDescription))
+            }
+        }
+        return steps
+    }
+
+    /// The sentence that refuses an actual plan inside a transaction that failed.
+    private static let failedTransaction = "The connection’s transaction failed, so an actual plan can’t run inside it. Roll the transaction back first."
+
+    /// Whether an actual plan of `sql` runs inside a transaction the connection has open, behind a savepoint, once it’s
+    /// checked that it can: throws a sentence for a batch the plan couldn’t make (`actualPlanRefusal(for:inTransaction:)`),
+    /// for a transaction that failed (the client’s status, or `XACT_STATE()` of −1), and for XACT_ABORT on, with which an
+    /// error in the batch would roll back the whole transaction.
+    private static func actualPlanRunsInTransaction(_ sql: String, on connection: any RelationalConnection) async throws -> Bool {
+        let status = await connection.transactionStatus
+        if status == .failed { throw SQLServerPlanError(failedTransaction) }
+        if let refusal = actualPlanRefusal(for: sql, inTransaction: status == .inTransaction) { throw SQLServerPlanError(refusal) }
+        guard status == .inTransaction else { return false }
+        var collector = RelationalResultCollector()
+        for try await event in connection.run(transactionCheck, parameters: [], options: RelationalExecuteOptions()) { collector.add(event) }
+        if let error = collector.firstError { throw RelationalStatementError(error) }
+        let row = collector.finish().first?.rows.first ?? []
+        func number(_ index: Int) -> Int? {
+            row.indices.contains(index) ? row[index].flatMap { Int($0.trimmingCharacters(in: .whitespaces)) } : nil
+        }
+        switch number(0) {
+        case -1: throw SQLServerPlanError(failedTransaction)
+        case 0: return false
+        default: break
+        }
+        if let xactAbort = number(1), xactAbort != 0 {
+            throw SQLServerPlanError("XACT_ABORT is on for this connection, so an error in the batch would roll back the whole transaction open on it, not "
+                + "only the batch. Set XACT_ABORT OFF, or commit or roll back first, then show the actual plan.")
+        }
+        return true
+    }
+
+    /// The sentence an actual plan of `sql` is refused with before anything runs, or nil: a statement SQL Server runs only
+    /// outside a transaction (the plan runs the batch inside one); and with a transaction open on the connection
+    /// (`inTransaction`: the plan runs behind a savepoint), a statement that begins, commits or rolls back a
+    /// transaction, or sets XACT_ABORT ON, which would take the transaction past the savepoint. A procedure, function or
+    /// trigger the batch makes doesn’t run, so its statements don’t count.
+    static func actualPlanRefusal(for sql: String, inTransaction: Bool) -> String? {
+        let list = TSQLTokenList(TSQLSource(sql, clientCommands: false))
+        let parser = TSQLStatementParser(list: list)
+        func words(_ position: Int, _ count: Int) -> String {
+            (position..<position + count).compactMap { list.word($0)?.uppercased() }.joined(separator: " ")
+        }
+        func refusal(of statement: TSQLStatement) -> String? {
+            let start = statement.positions.lowerBound
+            let first = list.word(start) ?? ""
+            let second = list.word(start + 1) ?? ""
+            var outside: String?
+            if ["alter", "create", "drop"].contains(first), second == "database", !["scoped", "audit", "encryption"].contains(list.word(start + 2) ?? "") {
+                outside = words(start, 2)
+            } else if ["alter", "create", "drop"].contains(first), second == "fulltext", ["catalog", "index"].contains(list.word(start + 2) ?? "") {
+                outside = words(start, 3)
+            } else if ["backup", "restore"].contains(first), ["database", "log"].contains(second) {
+                outside = words(start, 1)
+            } else if first == "reconfigure" {
+                outside = words(start, 1)
+            }
+            if let outside {
+                return "SQL Server doesn’t run \(outside) inside a transaction, and an actual plan runs the batch inside one, so it can’t be made of this batch."
+            }
+            guard inTransaction else { return nil }
+            var name: String?
+            if first == "begin", ["tran", "transaction", "distributed"].contains(second) {
+                name = words(start, second == "distributed" ? 3 : 2)
+            } else if first == "commit" || first == "rollback" {
+                name = words(start, ["tran", "transaction", "work"].contains(second) ? 2 : 1)
+            }
+            if let name {
+                return "The batch’s \(name) would act on the transaction open on this connection, so the actual plan couldn’t roll back to before the batch. "
+                    + "Commit or roll back first, then show the actual plan."
+            }
+            if first == "set", let option = statement.positions.first(where: { list.isWord($0, "xact_abort") }),
+               (option..<statement.positions.upperBound).first(where: { list.isWord($0, "on") || list.isWord($0, "off") }).map({ list.isWord($0, "on") }) == true {
+                return "The batch sets XACT_ABORT ON, so an error in it would roll back the whole transaction open on this connection, not only the batch. "
+                    + "Commit or roll back first, then show the actual plan."
+            }
+            return nil
+        }
+        func walk(_ statements: [TSQLStatement]) -> String? {
+            for statement in statements {
+                switch statement.kind {
+                case .module, .label:
+                    continue
+                case .simple:
+                    if let found = refusal(of: statement) { return found }
+                default:
+                    if let found = walk(statement.children + statement.otherChildren) { return found }
+                }
+            }
+            return nil
+        }
+        return list.batches.lazy.compactMap { walk(parser.statements(in: $0)) }.first
     }
 
     /// A sentence for a failure explaining is known for, in place of the server’s: an estimated plan of a batch that uses

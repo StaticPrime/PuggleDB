@@ -153,6 +153,8 @@ final class MySQLRunOperation: @unchecked Sendable {
     }
 
     private let connection: MySQLClientConnection
+    /// The server’s spatial reference systems, which say the axis order its spatial values are read and sent in.
+    private let spatialSystems: MySQLSpatialSystems
     private let request: Request
     private let options: RelationalExecuteOptions
     private let identity = LockedValue<Int?>(nil)
@@ -192,6 +194,7 @@ final class MySQLRunOperation: @unchecked Sendable {
 
     init(connection: MySQLClientConnection, request: Request, options: RelationalExecuteOptions) {
         self.connection = connection
+        spatialSystems = connection.spatialSystems()
         self.request = request
         self.options = options
         tracker = MySQLResponseTracker(capabilities: connection.capabilities)
@@ -453,7 +456,7 @@ final class MySQLRunOperation: @unchecked Sendable {
             var encoded: [(type: MySQLFieldType, isUnsigned: Bool, data: [UInt8]?)] = []
             for (index, parameter) in parameters.enumerated() {
                 do {
-                    let sent = try MySQLValueCodec.encodeParameter(parameter.value, type: parameter.type)
+                    let sent = try MySQLValueCodec.encodeParameter(parameter.value, type: parameter.type, spatialSystems: spatialSystems)
                     encoded.append((sent.type, sent.isUnsigned, sent.data.map { [UInt8]($0) }))
                 } catch {
                     let name = parameter.name ?? "value \(index + 1)"
@@ -537,7 +540,7 @@ final class MySQLRunOperation: @unchecked Sendable {
             }
             sawError = true
             report(Self.explained(error, allowsLocalFiles: connection.allowsLocalFiles, account: connection.account(), isAurora: connection.serverIsAurora(),
-                                  isAmazonRDS: connection.isAmazonRDSHost))
+                                  isAmazonRDS: connection.serverIsAmazonRDS()))
         case .localFile(let name):
             flushRows()
             try await sendLocalFile(name, after: packet.sequenceID, stopping: stopping)
@@ -607,7 +610,7 @@ final class MySQLRunOperation: @unchecked Sendable {
         case 1227:
             message.hint = MySQLAdvice.missingPrivilege(error.message, account: account, isAurora: isAurora, isAmazonRDS: isAmazonRDS)
         case 1095:
-            message.hint = MySQLAdvice.notOwner(account: account, isAurora: isAurora)
+            message.hint = MySQLAdvice.notOwner(account: account, isAurora: isAurora, isAmazonRDS: isAmazonRDS)
         case 1418:
             message.hint = MySQLAdvice.unsafeFunction(isAurora: isAurora, isAmazonRDS: isAmazonRDS)
         case 1419:
@@ -660,7 +663,9 @@ final class MySQLRunOperation: @unchecked Sendable {
                 } else {
                     let bytes = try Self.binaryValue(&reader, layout: column.type.binaryLayout)
                     do {
-                        value = try bytes.withUnsafeBytes { try MySQLValueDecoder.binaryProtocol($0, column: column, limit: options.maxValueLength) }
+                        value = try bytes.withUnsafeBytes {
+                            try MySQLValueDecoder.binaryProtocol($0, column: column, limit: options.maxValueLength, spatialSystems: spatialSystems)
+                        }
                     } catch {
                         value = (MySQLWireText.hex(bytes), false)
                         warnUnreadable(column, error)
@@ -668,7 +673,9 @@ final class MySQLRunOperation: @unchecked Sendable {
                 }
             } else if let bytes = try reader.readLengthEncodedBytes() {
                 do {
-                    value = try bytes.withUnsafeBytes { try MySQLValueDecoder.textProtocol($0, column: column, limit: options.maxValueLength) }
+                    value = try bytes.withUnsafeBytes {
+                        try MySQLValueDecoder.textProtocol($0, column: column, limit: options.maxValueLength, spatialSystems: spatialSystems)
+                    }
                 } catch {
                     value = (MySQLWireText.hex(bytes), false)
                     warnUnreadable(column, error)
@@ -713,10 +720,16 @@ final class MySQLRunOperation: @unchecked Sendable {
 
     // MARK: Local files
 
+    /// What becomes of a `LOAD DATA LOCAL INFILE` whose connection closed before its file ended, in a sentence: the server
+    /// can’t finish the statement, and undoes it only where the table takes transactions.
+    static let unendedFile = "Without the rest of the file the statement fails on the server: a table that takes transactions keeps none of the "
+        + "file, and one that doesn’t, such as a MyISAM table, keeps the rows already loaded."
+
     /// Answers a `LOCAL INFILE` request with the registered provider’s file, a packet at a time, then an empty packet.
     /// A name the provider refuses (or no provider at all) gets an empty file and an error message, so nothing is
-    /// loaded; a provider that fails part way closes the connection, so the server rolls the statement back rather than
-    /// keep part of the file.
+    /// loaded; a provider that fails part way closes the connection with the file unended, so the statement fails
+    /// (`unendedFile`) rather than keep part of the file as if it were all of it, and so does a stop the server can’t be
+    /// told of, or one refused (`MySQLClientConnection.stopSendingFile`, `sendingFile(_:operation:)`).
     private func sendLocalFile(_ name: String, after sequence: UInt8, stopping: Bool) async throws {
         var next = sequence &+ 1
         func packet(_ bytes: ArraySlice<UInt8>) -> [UInt8] {
@@ -737,6 +750,7 @@ final class MySQLRunOperation: @unchecked Sendable {
             report(RelationalMessage(severity: .error, code: "HY000", number: 2068, message: "PuggleDB didn’t send the file “\(name)” the server asked for: \(reason)."))
             return
         }
+        connection.sendingFile(name, operation: number)
         var sentAny = false
         do {
             let chunks = try await provider(name)
@@ -750,9 +764,12 @@ final class MySQLRunOperation: @unchecked Sendable {
                     offset = end
                 }
                 if self.stopping() {
-                    // An empty packet ends the file, and the server would keep what it has of it, so it’s told to stop first.
+                    // An empty packet ends the file, and the server would keep what it has of it, so it’s ended only once the
+                    // server has stopped the statement; otherwise the connection is closed with the file unended.
                     dropped = true
-                    await connection.requestStop(operation: number, reason: .cancel)?.value
+                    let unstopped = "PuggleDB couldn’t get KILL QUERY through to \(connection.place) to stop the statement loading “\(name)”, "
+                        + "so it closed the connection without ending the file. " + Self.unendedFile
+                    if let failure = await connection.stopSendingFile(operation: number, unstopped: unstopped) { throw failure }
                     break
                 }
             }
@@ -762,15 +779,18 @@ final class MySQLRunOperation: @unchecked Sendable {
             guard !sentAny else {
                 let reason = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 throw connection.fail(.connection(
-                    message: "Reading the file “\(name)” failed part way (\(reason)), so PuggleDB closed the connection and the server kept none of it."
+                    message: "Reading the file “\(name)” failed part way (\(reason)), so PuggleDB closed the connection without ending the file. "
+                        + Self.unendedFile
                 ))
             }
+            if let failure = connection.endingFile(operation: number) { throw failure }
             try await connection.sendRaw(packet([]))
             sawError = true
             let reason = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             report(RelationalMessage(severity: .error, code: "HY000", number: 2068, message: "PuggleDB didn’t send the file “\(name)”: \(reason)"))
             return
         }
+        if let failure = connection.endingFile(operation: number) { throw failure }
         try await connection.sendRaw(packet([]))
     }
 

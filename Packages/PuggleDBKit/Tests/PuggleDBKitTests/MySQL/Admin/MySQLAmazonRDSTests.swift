@@ -7,24 +7,55 @@ import Testing
 struct MySQLAmazonRDSTests {
     static let host = "shop.c0ffee123abc.eu-west-1.rds.amazonaws.com"
 
-    @Test("A server is Amazon RDS’s by its host’s name, or by RDS’s own account where the host’s name is hidden, and an account that can’t read accounts isn’t told it is: catches a tunnel to RDS taken for a server of one’s own")
-    func manages() async throws {
+    @Test("A server is Amazon RDS’s by its host’s name, or by what it said of itself as PuggleDB signed in, and nothing is asked to find out: catches a tunnel to RDS taken for a server of one’s own, and a question about RDS’s accounts that fails for an account that can’t read them")
+    func manages() {
+        var hiddenRDS = MySQLServerAdminTest.mysql84
+        hiddenRDS.isAmazonRDS = true
         let named = MySQLServerAdminTestSession(host: Self.host) { _, _ in MySQLServerAdminTest.ok }
-        #expect(try await MySQLAmazonRDS.manages(session: named))
-        #expect(named.sentSQL.isEmpty)
-        let hidden = MySQLServerAdminTestSession(host: "127.0.0.1", replies: [("User = 'rdsadmin'", MySQLServerAdminTest.rows(["found"], [["1"]]))])
-        #expect(try await MySQLAmazonRDS.manages(session: hidden))
-        let own = MySQLServerAdminTestSession(host: "db.example.com", replies: [("User = 'rdsadmin'", MySQLServerAdminTest.rows(["found"], []))])
-        #expect(try await !MySQLAmazonRDS.manages(session: own))
-        let ordinary = MySQLServerAdminTestSession(host: "db.example.com", replies: [
-            ("User = 'rdsadmin'", MySQLServerAdminTest.refused("SELECT command denied to user 'app'@'%' for table 'user'", number: 1142, sqlState: "42000")),
-        ])
-        #expect(try await !MySQLAmazonRDS.manages(session: ordinary))
+        let hidden = MySQLServerAdminTestSession(server: hiddenRDS, host: "127.0.0.1") { _, _ in MySQLServerAdminTest.rows(["found"], []) }
+        let own = MySQLServerAdminTestSession(host: "db.example.com") { _, _ in MySQLServerAdminTest.rows(["found"], [["1"]]) }
         let aurora = MySQLServerAdminTestSession(server: MySQLServerAdminTest.aurora3, host: Self.host) { _, _ in MySQLServerAdminTest.ok }
-        #expect(try await !MySQLAmazonRDS.manages(session: aurora))
+        #expect(MySQLAmazonRDS.manages(session: named))
+        #expect(MySQLAmazonRDS.manages(session: hidden))
+        #expect(!MySQLAmazonRDS.manages(session: own))
+        #expect(!MySQLAmazonRDS.manages(session: aurora))
+        let sent = [named, hidden, own, aurora].flatMap(\.sentSQL)
+        #expect(sent.isEmpty, "\(sent)")
     }
 
-    @Test("RDS’s own accounts are flagged on a server connected to by its Amazon RDS name, and Aurora’s roles and other servers’ names aren’t: catches Lock… offered for rdsadmin, which RDS refuses")
+    @Test("A server that keeps its data and programs where Amazon RDS does is Amazon RDS for MySQL however it’s reached, in its facts and its errors’ advice; Aurora there isn’t, nor a server of one’s own: catches RDS behind a tunnel or a name of one’s own given plain MySQL’s advice")
+    func byWhereItKeepsItsData() async throws {
+        let refusal = "Access denied; you need (at least one of) the SUPER or SYSTEM_VARIABLES_ADMIN privilege(s) for this operation"
+        let cases: [(datadir: String, basedir: String, auroraVersion: String?, isAmazonRDS: Bool)] = [
+            ("/rdsdbdata/db/", "/rdsdbbin/mysql-8.4.7.R1/", nil, true),
+            ("/rdsdbdata/db/", "/usr/", nil, true),
+            ("/var/lib/mysql/", "/rdsdbbin/mysql/", nil, true),
+            ("/rdsdbdata/db/", "/rdsdbbin/oscar/", "3.08.0", false),
+            ("/var/lib/mysql/", "/usr/", nil, false),
+            ("/srv/rdsdbdata/db/", "/opt/rdsdbbin/", nil, false),
+        ]
+        for item in cases {
+            let server = try await ScriptedMySQLServer.start { settings in
+                settings.auroraVersion = item.auroraVersion
+                settings.variables["datadir"] = item.datadir
+                settings.variables["basedir"] = item.basedir
+                settings.respond = { request in
+                    request.sql.hasPrefix("SET GLOBAL") ? .error(ScriptedMySQLError(code: 1227, message: refusal)) : .ok()
+                }
+            }
+            defer { server.stop() }
+            let session = try await MySQLConnector(appVersion: "9.9.9").connect(server.profile(), secrets: ConnectionSecrets(password: ScriptedMySQLServer.password))
+            #expect(session.server.isAmazonRDS == item.isAmazonRDS, "\(item)")
+            #expect(MySQLAmazonRDS.manages(session: session) == item.isAmazonRDS, "\(item)")
+            let refused = await #expect(throws: RelationalStatementError.self) { _ = try await session.execute("SET GLOBAL max_connections = 500", in: "") }
+            let hint = refused?.serverMessage.hint ?? ""
+            #expect(hint.contains(item.auroraVersion != nil ? "On Amazon Aurora" : item.isAmazonRDS ? "no account on Amazon RDS for MySQL" : "GRANT SYSTEM_VARIABLES_ADMIN"),
+                    "\(item): \(hint)")
+            await session.disconnect()
+        }
+    }
+
+    @Test("RDS’s own accounts are flagged on a server connected to by its Amazon RDS name, or that said it’s RDS as PuggleDB signed in, and Aurora’s roles and other servers’ names aren’t: catches Lock… offered for rdsadmin, which RDS refuses")
     func accounts() async throws {
         let rows = [MySQLAccountTests.accountRow("rdsadmin", host: "localhost"), MySQLAccountTests.accountRow("rds_superuser_role", hasPassword: "0", locked: "Y", expired: "Y"),
                     MySQLAccountTests.accountRow("mysql.sys", host: "localhost", locked: "Y"), MySQLAccountTests.accountRow("AWS_LOAD_S3_ACCESS"),
@@ -37,6 +68,9 @@ struct MySQLAmazonRDSTests {
         }
         #expect(try await reservations(Self.host) == ["rdsadmin": .amazonRDS, "rds_superuser_role": .amazonRDS, "mysql.sys": .mysql])
         #expect(try await reservations("db.example.com") == ["mysql.sys": .mysql])
+        var hiddenRDS = MySQLServerAdminTest.mysql84
+        hiddenRDS.isAmazonRDS = true
+        #expect(try await reservations("127.0.0.1", server: hiddenRDS) == ["rdsadmin": .amazonRDS, "rds_superuser_role": .amazonRDS, "mysql.sys": .mysql])
         #expect(try await reservations(Self.host, server: MySQLServerAdminTest.aurora84)
             == ["rdsadmin": .aurora, "rds_superuser_role": .aurora, "AWS_LOAD_S3_ACCESS": .aurora, "mysql.sys": .mysql])
         #expect(MySQLAccountReservation.amazonRDS.explanation(for: MySQLAccountName(user: "rdsadmin", host: "localhost"))
@@ -84,8 +118,24 @@ struct MySQLAmazonRDSTests {
             #expect(word.contains("the instance’s DB parameter group") && !word.contains("SET PERSIST") && !word.contains("GRANT") && !word.contains("Aurora"), "\(word)")
         }
         #expect(words[0].contains("On Amazon RDS") && words[3].hasPrefix("The account lacks SUPER or SYSTEM_VARIABLES_ADMIN, which no account on Amazon RDS for MySQL has"))
-        #expect(hint(1227, "Access denied; you need (at least one of) the SUPER or CONNECTION_ADMIN privilege(s) for this operation")
-            == "The account lacks CONNECTION_ADMIN, which this statement needs. An administrator can grant it with GRANT CONNECTION_ADMIN ON *.* TO `admin`@`%`.")
+        #expect(hint(1227, "Access denied; you need (at least one of) the PROCESS privilege(s) for this operation")
+            == "The account lacks PROCESS, which this statement needs. An administrator can grant it with GRANT PROCESS ON *.* TO `admin`@`%`.")
+    }
+
+    @Test("A privilege refusal on Amazon RDS for MySQL that names CONNECTION_ADMIN, which nobody has there, says how another account’s connections and statements stop there, never to grant it; elsewhere it’s still a GRANT: catches GRANT CONNECTION_ADMIN advised where nobody can run it")
+    func connectionAdminAdvice() {
+        func hint(_ message: String, isAmazonRDS: Bool) -> String {
+            MySQLRunOperation.explained(MySQLErrorPacket(code: 1227, sqlState: "42000", message: message), allowsLocalFiles: true, account: "admin@%", isAurora: false,
+                                        isAmazonRDS: isAmazonRDS).hint ?? ""
+        }
+        let refusal = "Access denied; you need (at least one of) the SUPER or CONNECTION_ADMIN privilege(s) for this operation"
+        #expect(hint(refusal, isAmazonRDS: true) == "The account lacks SUPER or CONNECTION_ADMIN, which no account on Amazon RDS for MySQL has or can be granted: "
+            + "another account’s connections and statements stop with CALL mysql.rds_kill(id) and CALL mysql.rds_kill_query(id), and global settings change in "
+            + "the instance’s DB parameter group.")
+        let alone = hint("Access denied; you need (at least one of) the CONNECTION_ADMIN privilege(s) for this operation", isAmazonRDS: true)
+        #expect(alone.contains("CALL mysql.rds_kill(id)") && !alone.contains("GRANT"), "\(alone)")
+        #expect(hint(refusal, isAmazonRDS: false)
+            == "The account lacks CONNECTION_ADMIN (or SUPER), which this statement needs. An administrator can grant it with GRANT CONNECTION_ADMIN ON *.* TO `admin`@`%`.")
     }
 
     @Test("A server connected to by its Amazon RDS name is Amazon RDS for MySQL in its facts and its errors’ advice; Aurora, or a server of another name, isn’t: catches RDS taken for a server of one’s own")
@@ -127,5 +177,46 @@ struct MySQLAmazonRDSTests {
         #expect(MySQLLogs.rotateGeneralLog(server: server, isAmazonRDS: true).statements == ["CALL mysql.rds_rotate_general_log"])
         let session = MySQLServerAdminTestSession(replies: [("mysql.slow_log_backup", MySQLServerAdminTest.rows(["sql_text"], [["SELECT 1"]]))])
         #expect(try await MySQLLogs.slowLog(fromBackup: true, isAmazonRDS: true, session: session).map(\.sql) == ["SELECT 1"])
+    }
+
+    @Test("On Amazon RDS for MySQL, Kill Connection and Kill Query go through mysql.rds_kill and mysql.rds_kill_query, and a console’s KILL refused for another account’s connection says to use them: catches KILL, which RDS’s master user can’t send for another account’s connection, and advice to grant CONNECTION_ADMIN, which no account there has")
+    func stoppingConnections() {
+        var rds = MySQLServerAdminTest.mysql84
+        rds.isAmazonRDS = true
+        let kill = MySQLServerActivity.kill(42, server: rds), killQuery = MySQLServerActivity.killQuery(42, server: rds)
+        #expect(kill.statements == ["CALL mysql.rds_kill(42)"] && killQuery.statements == ["CALL mysql.rds_kill_query(42)"])
+        for change in [kill, killQuery] {
+            #expect(change.notes.contains { $0.contains("Amazon RDS") } && !change.notes.joined().contains("Aurora"), "\(change.notes)")
+            let advice = change.privilegeAdvice ?? ""
+            #expect(advice.contains("mysql.rds_kill") && !advice.contains("Aurora"), "\(advice)")
+        }
+        #expect(MySQLServerActivity.kill(42, server: MySQLServerAdminTest.mysql84).statements == ["KILL 42"])
+        let notOwner = MySQLErrorPacket(code: 1095, sqlState: "HY000", message: "You are not owner of thread 42")
+        let hint = MySQLRunOperation.explained(notOwner, allowsLocalFiles: false, account: "admin@%", isAurora: false, isAmazonRDS: true).hint ?? ""
+        #expect(hint.contains("CALL mysql.rds_kill(id)") && !hint.contains("GRANT CONNECTION_ADMIN") && !hint.contains("Aurora"), "\(hint)")
+    }
+
+    @Test("On Amazon RDS for MySQL 8.0.32 and earlier, a connection of a user whose name is longer than 16 characters, which mysql.rds_kill and mysql.rds_kill_query can’t stop there, is refused before anything is sent, saying so and how that user can stop it; later versions, shorter names, Aurora and MySQL elsewhere aren’t: catches a kill that fails with the procedure’s own error")
+    func longUserNames() async throws {
+        let rds = MySQLServerInfo(versionString: "8.0.32", isAmazonRDS: true)
+        let long = MySQLProcess(id: 42, user: "reporting_service_01", host: "10.0.0.9:51234", command: "Query", statement: "SELECT SLEEP(60)")
+        let short = MySQLProcess(id: 43, user: "reporting", host: "10.0.0.9:51235", command: "Query", statement: "SELECT SLEEP(60)")
+        let refusal = try #require(MySQLServerActivity.killRefusal(for: long, server: rds))
+        #expect(refusal == "Amazon RDS for MySQL 8.0.32 and earlier can’t stop a connection of a user whose name is longer than 16 characters with mysql.rds_kill, "
+            + "and connection 42’s user, reporting_service_01, has 20. Only that user can stop it, with KILL 42 in a console signed in as reporting_service_01.")
+        let queryRefusal = MySQLServerActivity.killQueryRefusal(for: long, server: rds) ?? ""
+        #expect(queryRefusal.contains("a statement") && queryRefusal.contains("mysql.rds_kill_query") && queryRefusal.contains("KILL QUERY 42"), "\(queryRefusal)")
+        #expect(MySQLServerActivity.killRefusal(for: short, server: rds) == nil && MySQLServerActivity.killQueryRefusal(for: short, server: rds) == nil)
+        let others = [MySQLServerInfo(versionString: "8.0.33", isAmazonRDS: true), MySQLServerInfo(versionString: "8.4.7", isAmazonRDS: true),
+                      MySQLServerAdminTest.mysql80, MySQLServerAdminTest.aurora3]
+        #expect(others.map { MySQLServerActivity.killRefusal(for: long, server: $0) } == [nil, nil, nil, nil])
+        #expect(MySQLServerActivity.killRefusal(for: long, server: nil) == nil)
+        // Nothing is sent for it, and a shorter name still goes through mysql.rds_kill.
+        let session = MySQLServerAdminTestSession(server: rds) { _, _ in MySQLServerAdminTest.ok }
+        await #expect(throws: DatabaseError.configuration(message: refusal)) { try await MySQLServerActivity.stop(long, session: session) }
+        await #expect(throws: DatabaseError.configuration(message: queryRefusal)) { try await MySQLServerActivity.stopQuery(long, session: session) }
+        #expect(session.sentSQL.isEmpty)
+        try await MySQLServerActivity.stop(short, session: session)
+        #expect(session.sentSQL == ["CALL mysql.rds_kill(43)"])
     }
 }

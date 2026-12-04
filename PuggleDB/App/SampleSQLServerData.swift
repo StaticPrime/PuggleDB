@@ -148,9 +148,10 @@ nonisolated struct SampleSQLServerData: Sendable {
         azure ? allDatabases.filter { !$0.isSystem || $0.name == "master" } : allDatabases
     }
 
-    /// A table's or view's details, or the error SQL Server gives for one that isn't there.
-    func details(of object: RelationalObjectRef) throws -> RelationalTableDetails {
-        if let found = details[object] ?? details.first(where: { Self.same($0.key, object) })?.value { return found }
+    /// A table's or view's details, or the error SQL Server gives for one that isn't there. Names are compared without
+    /// case, or scalar by scalar when `exact` (a server whose collation is binary, `SampleSQLServer.twinsHost`'s).
+    func details(of object: RelationalObjectRef, exact: Bool = false) throws -> RelationalTableDetails {
+        if let found = details[object] ?? details.first(where: { Self.same($0.key, object, exact: exact) })?.value { return found }
         throw RelationalStatementError(RelationalMessage(severity: .error, code: "208", number: 208, state: 1, level: 16,
                                                          message: "Invalid object name '\(object.schema).\(object.name)'."))
     }
@@ -172,8 +173,10 @@ nonisolated struct SampleSQLServerData: Sendable {
         scripts[Self.scriptKey(kind, target)] ?? "-- PuggleDB’s sample server has no \(kind.displayName) script for \(target.name).\n"
     }
 
-    private static func same(_ lhs: RelationalObjectRef, _ rhs: RelationalObjectRef) -> Bool {
-        lhs.database.caseInsensitiveCompare(rhs.database) == .orderedSame && lhs.schema.caseInsensitiveCompare(rhs.schema) == .orderedSame
+    /// Whether two objects are one: their names without case, or scalar by scalar when `exact`.
+    private static func same(_ lhs: RelationalObjectRef, _ rhs: RelationalObjectRef, exact: Bool = false) -> Bool {
+        if exact { return lhs == rhs }
+        return lhs.database.caseInsensitiveCompare(rhs.database) == .orderedSame && lhs.schema.caseInsensitiveCompare(rhs.schema) == .orderedSame
             && lhs.name.caseInsensitiveCompare(rhs.name) == .orderedSame
     }
 

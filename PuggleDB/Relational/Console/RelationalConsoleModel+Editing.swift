@@ -33,7 +33,7 @@ extension RelationalConsoleModel {
                 guard !Task.isCancelled else { return }
                 routines += (try? await reader.routines(in: schema.name, database: database, session: session)) ?? []
             }
-            guard let self, !Task.isCancelled, self.database == database else { return }
+            guard let self, !Task.isCancelled, ScalarName.same(self.database, database) else { return }
             self.completionCatalog = RelationalCompletionCatalog(database: database, databases: databases, schemas: schemas.map(\.name),
                                                                  defaultSchemas: defaults, objects: objects, routines: routines)
             self.loadingColumnSchemas = []
@@ -76,9 +76,9 @@ extension RelationalConsoleModel {
             var loaded: [RelationalObjectRef: [RelationalColumnInfo]] = [:]
             for (place, schema) in pending.values.map({ ($0.0, $0.1) }) {
                 let columns = (try? await reader.columnsByObject(in: schema, database: place, session: session)) ?? [:]
-                for (name, list) in columns { loaded[RelationalObjectRef(database: place, schema: schema, name: name)] = list }
+                loaded.merge(columns) { _, new in new }
             }
-            guard let self, self.database == database else { return }
+            guard let self, ScalarName.same(self.database, database) else { return }
             self.completionCatalog.columns.merge(loaded) { _, new in new }
             self.loadedColumnSchemas.formUnion(pending.keys)
             for object in objects where self.completionCatalog.columns[object] == nil { self.completionCatalog.columns[object] = [] }

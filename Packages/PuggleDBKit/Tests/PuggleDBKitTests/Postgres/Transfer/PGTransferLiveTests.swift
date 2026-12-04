@@ -4,7 +4,7 @@ import Testing
 
 /// Transfers on a live server (`PUGGLEDB_LIVE_PG_URI`) through PuggleDB's own client: exports read back by imports
 /// into tables they make, scripts with copies, rows piped from one connection's COPY into another's, and tasks.
-@Suite("PostgreSQL transfers, live", .enabled(if: PGLive.isAvailable))
+@Suite("PostgreSQL transfers, live", .enabled(if: PGLive.isAvailable), .inPGTurns)
 struct PGTransferLiveTests {
     /// A table of every kind of value the transfers must keep: text with tabs, line breaks, quotes and backslashes,
     /// the empty string beside NULL, numbers past a double's digits, booleans, jsonb, arrays, bytes, times.
@@ -254,7 +254,7 @@ struct PGTransferLiveTests {
 
 /// Round trips on a live server that need the catalog: tables copied between databases, imports into tables that are
 /// there, and a database dumped and restored into another, each compared row for row and by the catalog.
-@Suite("PostgreSQL transfers with the catalog, live", .enabled(if: PGLive.isAvailable))
+@Suite("PostgreSQL transfers with the catalog, live", .enabled(if: PGLive.isAvailable), .inPGTurns)
 struct PGTransferCatalogLiveTests {
     @Test("An import into a table that's there matches the file's columns by name and leaves its generated column alone: catches a file's column order taken for the table's")
     func importIntoExistingTable() async throws {

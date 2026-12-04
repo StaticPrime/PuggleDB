@@ -3,7 +3,9 @@ import Foundation
 // MARK: Objects
 
 /// A table, view or other object, by name: what tabs, drags and tasks refer to. Names are as the database stores them,
-/// never quoted; the dialect quotes them (`RelationalSyntax.qualifiedName`).
+/// never quoted; the dialect quotes them (`RelationalSyntax.qualifiedName`). Two refs are one object only when their
+/// database, schema and name are the same scalar by scalar, as PostgreSQL and MySQL compare names: Swift’s own `==`
+/// takes canonically equivalent names (`é`, and `e` with U+0301) for one, which those servers keep apart.
 public struct RelationalObjectRef: Hashable, Sendable, Codable {
     public var database: String
     /// The schema it’s in; empty for kinds without schemas (MySQL’s database is its schema).
@@ -14,6 +16,18 @@ public struct RelationalObjectRef: Hashable, Sendable, Codable {
         self.database = database
         self.schema = schema
         self.name = name
+    }
+
+    /// Whether the two are one object: database, schema and name each the same scalar by scalar.
+    public static func == (lhs: RelationalObjectRef, rhs: RelationalObjectRef) -> Bool {
+        ScalarName.same(lhs.name, rhs.name) && ScalarName.same(lhs.schema, rhs.schema) && ScalarName.same(lhs.database, rhs.database)
+    }
+
+    /// Hashes the three names’ scalars, as `==` compares them.
+    public func hash(into hasher: inout Hasher) {
+        ScalarName.hash(database, into: &hasher)
+        ScalarName.hash(schema, into: &hasher)
+        ScalarName.hash(name, into: &hasher)
     }
 
     /// "schema.name" (or the name alone without a schema), unquoted: for showing, never for SQL.
@@ -434,16 +448,17 @@ public struct RelationalTableDetails: Hashable, Sendable, Codable {
     }
 
     /// The columns that identify a row for editing: the primary key’s, else a unique, not-null key’s; empty when there’s
-    /// none (rows can then be added, but not changed or deleted).
+    /// none (rows can then be added, but not changed or deleted). Columns are told apart scalar by scalar: of two whose
+    /// names differ only in how an accent is written, a key on the one that may be NULL doesn’t identify rows.
     public var rowIdentity: [String] {
         if let primary = constraints.first(where: { $0.kind == .primaryKey }) { return primary.columns }
-        let notNull = Set(columns.filter { !$0.isNullable }.map(\.name))
-        if let unique = constraints.first(where: { $0.kind == .unique && !$0.columns.isEmpty && $0.columns.allSatisfy(notNull.contains) }) {
+        let notNull = Set(columns.filter { !$0.isNullable }.map { ScalarName($0.name) })
+        if let unique = constraints.first(where: { $0.kind == .unique && !$0.columns.isEmpty && $0.columns.allSatisfy { notNull.contains(ScalarName($0)) } }) {
             return unique.columns
         }
         // A unique index that isn’t a constraint identifies rows too (SQL Server often has these).
         let index = indexes.first { $0.isUnique && $0.isValid && $0.predicate == nil && !$0.keys.isEmpty
-            && $0.keys.allSatisfy { !$0.isExpression && notNull.contains($0.column) } }
+            && $0.keys.allSatisfy { !$0.isExpression && notNull.contains(ScalarName($0.column)) } }
         return index?.keys.map(\.column) ?? []
     }
 }
@@ -479,6 +494,27 @@ public struct RelationalRoutine: Hashable, Sendable, Identifiable, Codable {
 
     public var id: String { database + "\u{0}" + schema + "\u{0}" + name + "\u{0}" + routineID }
 
+    /// Whether the two are one routine: its names and identity the same scalar by scalar (`ScalarName`: MySQL and
+    /// PostgreSQL keep two names that differ only in how an accent is written apart), and the rest the same.
+    public static func == (lhs: RelationalRoutine, rhs: RelationalRoutine) -> Bool {
+        ScalarName.same(lhs.name, rhs.name) && ScalarName.same(lhs.schema, rhs.schema) && ScalarName.same(lhs.database, rhs.database)
+            && ScalarName.same(lhs.routineID, rhs.routineID) && lhs.kind == rhs.kind && lhs.arguments == rhs.arguments && lhs.result == rhs.result
+            && lhs.language == rhs.language && lhs.comment == rhs.comment
+    }
+
+    /// Hashes the names’ and identity’s scalars, as `==` compares them, and the rest.
+    public func hash(into hasher: inout Hasher) {
+        ScalarName.hash(database, into: &hasher)
+        ScalarName.hash(schema, into: &hasher)
+        ScalarName.hash(name, into: &hasher)
+        ScalarName.hash(routineID, into: &hasher)
+        hasher.combine(kind)
+        hasher.combine(arguments)
+        hasher.combine(result)
+        hasher.combine(language)
+        hasher.combine(comment)
+    }
+
     public init(database: String, schema: String, name: String, routineID: String = "", kind: Kind = .function, arguments: String = "",
                 result: String = "", language: String = "", comment: String? = nil) {
         self.database = database
@@ -506,6 +542,65 @@ public enum RelationalDefinitionTarget: Hashable, Sendable, Codable {
     /// Any other kind of object, in the kind’s own words: a login, a job, a type, a user, a database ("login", "job",
     /// "type", "user", "database"…). `parent` is the table it belongs to, when it belongs to one.
     case other(kind: String, database: String?, schema: String?, name: String, parent: RelationalObjectRef?)
+
+    /// Whether the two are one target: their names the same scalar by scalar (`ScalarName`: MySQL and PostgreSQL keep two
+    /// names that differ only in how an accent is written apart).
+    public static func == (lhs: RelationalDefinitionTarget, rhs: RelationalDefinitionTarget) -> Bool {
+        func same(_ lhs: String?, _ rhs: String?) -> Bool {
+            switch (lhs, rhs) {
+            case let (lhs?, rhs?): ScalarName.same(lhs, rhs)
+            case (nil, nil): true
+            default: false
+            }
+        }
+        switch (lhs, rhs) {
+        case let (.object(one, oneKind), .object(other, otherKind)): return one == other && oneKind == otherKind
+        case let (.routine(one), .routine(other)): return one == other
+        case let (.schema(oneDatabase, one), .schema(otherDatabase, other)): return same(oneDatabase, otherDatabase) && same(one, other)
+        case let (.index(oneTable, one), .index(otherTable, other)), let (.trigger(oneTable, one), .trigger(otherTable, other)):
+            return oneTable == otherTable && same(one, other)
+        case let (.other(oneKind, oneDatabase, oneSchema, one, oneParent), .other(otherKind, otherDatabase, otherSchema, other, otherParent)):
+            return oneKind == otherKind && same(oneDatabase, otherDatabase) && same(oneSchema, otherSchema) && same(one, other) && oneParent == otherParent
+        default:
+            return false
+        }
+    }
+
+    /// Hashes the case and its names’ scalars, as `==` compares them.
+    public func hash(into hasher: inout Hasher) {
+        func hash(_ text: String?) {
+            hasher.combine(text == nil)
+            if let text { ScalarName.hash(text, into: &hasher) }
+        }
+        switch self {
+        case .object(let ref, let kind):
+            hasher.combine(0)
+            hasher.combine(ref)
+            hasher.combine(kind)
+        case .routine(let routine):
+            hasher.combine(1)
+            hasher.combine(routine)
+        case .schema(let database, let name):
+            hasher.combine(2)
+            hash(database)
+            hash(name)
+        case .index(let table, let name), .trigger(let table, let name):
+            hasher.combine(isTrigger ? 4 : 3)
+            hasher.combine(table)
+            hash(name)
+        case .other(let kind, let database, let schema, let name, let parent):
+            hasher.combine(5)
+            hasher.combine(kind)
+            hash(database)
+            hash(schema)
+            hash(name)
+            hasher.combine(parent)
+        }
+    }
+
+    private var isTrigger: Bool {
+        if case .trigger = self { true } else { false }
+    }
 
     /// Its name, unquoted.
     public var name: String {
@@ -567,8 +662,8 @@ public protocol RelationalCatalogReader: Sendable {
     /// An object’s columns in order. One that isn’t there throws the server’s error.
     func columns(of object: RelationalObjectRef, session: any RelationalSession) async throws -> [RelationalColumnInfo]
 
-    /// The columns of every table and view in a schema at once, keyed by object name: for completions.
-    func columnsByObject(in schema: String, database: String, session: any RelationalSession) async throws -> [String: [RelationalColumnInfo]]
+    /// The columns of every table and view in a schema at once, by object: for completions.
+    func columnsByObject(in schema: String, database: String, session: any RelationalSession) async throws -> [RelationalObjectRef: [RelationalColumnInfo]]
 
     /// The object with its columns, constraints, indexes, triggers, the foreign keys that point at it, its view
     /// definition and sizes. One that isn’t there throws the server’s error.

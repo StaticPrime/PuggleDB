@@ -67,6 +67,8 @@ struct MySQLServerActivityTests {
 
     static let processColumns = ["id", "user", "host", "db", "command", "seconds", "state", "info", "thread_id", "connection_type", "program", "trx_state",
                                  "trx_started", "rows_locked", "rows_modified", "is_own"]
+    static let lockWaitColumns = ["waiting_trx", "blocking_trx", "waiting_pid", "blocking_pid", "db", "table_name", "index_name", "lock_type", "waiting_mode",
+                                  "blocking_mode", "lock_data", "waiting_query", "blocking_query", "wait_started"]
 
     @Test("The process list comes from performance_schema.processlist from 8.0.22, and information_schema before: catches 8.0.19 failing on a table it doesn’t have")
     func processListByVersion() async throws {
@@ -179,6 +181,54 @@ struct MySQLServerActivityTests {
         #expect(details.locks.first?.lockMode == "X,REC_NOT_GAP" && details.locks.first?.isGranted == false && details.locks.first?.lockData == "2")
     }
 
+    @Test("Every way of reading the process list has each connection say when its server started, by the server’s clock: catches a restarted server’s connection taken for the one with its number before")
+    func listedServerStart() async throws {
+        for query in [MySQLServerActivity.processesQuery(server: MySQLServerAdminTest.mysql80),
+                      MySQLServerActivity.processesQuery(server: MySQLServerAdminTest.mysql8019),
+                      MySQLServerActivity.processesQuery(server: MySQLServerAdminTest.noPerformanceSchema),
+                      MySQLServerActivity.processesQuery(server: MySQLServerAdminTest.mysql80, details: false, transactions: false, performanceSchema: false)] {
+            #expect(query.contains("CAST(UNIX_TIMESTAMP() AS SIGNED) - CAST((SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Uptime') AS SIGNED) AS server_started, @@server_uuid AS server_uuid"),
+                    "\(query)")
+        }
+        let session = MySQLServerAdminTestSession(replies: [("processlist", MySQLServerAdminTest.rows(Self.processColumns + ["server_started", "server_uuid"], [
+            ["8", "admin", "10.0.1.5:51234", "shop", "Query", "12", "updating", "UPDATE t SET v = 1", nil, nil, nil, nil, nil, nil, nil, "0", "1764500000",
+             "puggledb-test-server-1"],
+        ]))])
+        let process = try #require(try await MySQLServerActivity.processes(session: session).first)
+        #expect(process.serverStarted == Date(timeIntervalSince1970: 1_764_500_000) && process.server == "puggledb-test-server-1")
+    }
+
+    @Test("A number names the connection it named before only on the same server, started at the same time, for the same user and host, so a reconnect to the same running server keeps it: catches a restarted server’s new connection 43 taken for the one selected before")
+    func sameConnectionAcrossReadings() {
+        let started = Date(timeIntervalSince1970: 1_764_500_000)
+        let before = MySQLProcess(id: 43, user: "app", host: "10.0.0.9:4712", command: "Query", seconds: 2, server: "puggledb-test-server-1", serverStarted: started)
+        // Read again later, by a connection made anew to the same running server: its own state, the same start within a second.
+        var again = before
+        again.command = "Sleep"
+        again.seconds = 40
+        again.serverStarted = started.addingTimeInterval(1)
+        #expect(MySQLServerActivity.otherConnection(again, than: before) == nil)
+        var restarted = before
+        restarted.serverStarted = started.addingTimeInterval(86_400)
+        #expect(MySQLServerActivity.otherConnection(restarted, than: before)
+            == "The server started again since connection 43 was listed, and numbers its connections from the start, so connection 43 is another one now.")
+        var anotherHost = before
+        anotherHost.host = "10.0.0.7:5100"
+        #expect(MySQLServerActivity.otherConnection(anotherHost, than: before)
+            == "Connection 43 now belongs to app@10.0.0.7:5100 rather than app@10.0.0.9:4712, so it’s another connection with the same number.")
+        var anotherUser = before
+        anotherUser.user = "report"
+        anotherUser.serverStarted = nil
+        #expect(MySQLServerActivity.otherConnection(anotherUser, than: before)?.contains("report@10.0.0.9:4712") == true)
+        // Without when the server started, the same user and host is all there is to go by.
+        var unknownStart = before
+        unknownStart.serverStarted = nil
+        #expect(MySQLServerActivity.otherConnection(unknownStart, than: before) == nil)
+        var elsewhere = before
+        elsewhere.server = "puggledb-test-server-2"
+        #expect(MySQLServerActivity.otherConnection(elsewhere, than: before)?.contains("another of the servers the address leads to") == true)
+    }
+
     // MARK: Stopping
 
     @Test("Stopping a connection writes KILL on MySQL and mysql.rds_kill on Aurora, and the same for a statement: catches Aurora’s restricted KILL used")
@@ -220,6 +270,281 @@ struct MySQLServerActivityTests {
             try await MySQLServerActivity.stop(MySQLProcess(id: 10, user: "admin", host: "h:1", isOwnConnection: true), session: session)
         }
         #expect(session.sentSQL == ["KILL 7", "KILL 8", "KILL QUERY 9"])
+    }
+
+    // MARK: Names that spread connections over several servers
+
+    /// Two scripted servers behind a relay that takes connections to one, then the other, as `routes` says (0 for the
+    /// first), and a session through it. Each server lists another client’s connection 42 as its own process list has it,
+    /// with its thread (48 on the first, 77 on the second) and an attribute naming the server, each row saying which server
+    /// read it, and a lock wait on a lock it holds, runs statements starting with "slow" for a few seconds, and answers
+    /// anything else with OK.
+    private static func spread(_ routes: [Int], aurora: Bool = false,
+                               _ body: (ScriptedMySQLServer, ScriptedMySQLServer, any MySQLSession) async throws -> Void) async throws {
+        func start(_ instance: String, thread: String) async throws -> ScriptedMySQLServer {
+            try await ScriptedMySQLServer.start { settings in
+                if aurora {
+                    settings.auroraVersion = "3.10.2"
+                    settings.auroraServerID = instance
+                    settings.serverUUID = "the-cluster-volume"
+                }
+                let identity: [String?] = [settings.serverUUID, aurora ? instance : nil]
+                settings.respond = { request in
+                    if request.sql.hasPrefix("slow") { return .delay(.seconds(4), then: .ok()) }
+                    // Connection 42’s details, as this server has them.
+                    if request.sql.contains("FROM performance_schema.threads WHERE PROCESSLIST_ID = 42") {
+                        return .text(["THREAD_ID", "server_uuid", "aurora_server_id"], [[thread] + identity])
+                    }
+                    if request.sql.contains("FROM performance_schema.session_connect_attrs WHERE PROCESSLIST_ID = 42") {
+                        return .text(["ATTR_NAME", "ATTR_VALUE", "server_uuid", "aurora_server_id"], [["_server", instance] + identity])
+                    }
+                    if request.sql.contains("data_lock_waits") {
+                        let wait: [String?] = ["1849", "1850", "21", "42", "shop", "t", "PRIMARY", "RECORD", "X,REC_NOT_GAP", "X,REC_NOT_GAP", "2",
+                                               "UPDATE t SET v = 1 WHERE id = 2", nil, "1764590400"]
+                        return .text(Self.lockWaitColumns + ["server_uuid", "aurora_server_id"], [wait + identity])
+                    }
+                    guard request.sql.localizedCaseInsensitiveContains("processlist") else { return .ok() }
+                    let row: [String?] = ["42", "app", "10.0.0.9:51234", "shop", "Query", "3", "updating", "UPDATE t SET v = 1", nil, nil, nil, nil, nil, nil, nil, "0"]
+                    return .text(Self.processColumns + ["server_uuid", "aurora_server_id"], [row + identity])
+                }
+            }
+        }
+        let first = try await start("puggledb-test-instance-1", thread: "48"), second = try await start("puggledb-test-instance-2", thread: "77")
+        defer {
+            first.stop()
+            second.stop()
+        }
+        let relay = try await MySQLSpreadingRelay.start(routes: routes.map { $0 == 0 ? first.port : second.port })
+        defer { relay.stop() }
+        var profile = first.profile()
+        profile.port = Int(relay.port)
+        let session = try await MySQLConnector(appVersion: "test").connect(profile, secrets: first.secrets)
+        do {
+            try await body(first, second, session)
+        } catch {
+            await session.disconnect()
+            throw error
+        }
+        await session.disconnect()
+    }
+
+    /// The KILLs a scripted server received, `KILL` and Aurora’s `mysql.rds_kill` alike.
+    private static func kills(_ server: ScriptedMySQLServer) -> [String] {
+        server.events.compactMap { event in
+            guard case .query(let sql) = event, sql.hasPrefix("KILL") || sql.hasPrefix("CALL mysql.rds_kill") else { return nil }
+            return sql
+        }
+    }
+
+    /// The statements reading connection 42’s details that a scripted server received.
+    private static func detailsReads(_ server: ScriptedMySQLServer) -> [String] {
+        server.events.compactMap { event in
+            guard case .query(let sql) = event, sql.contains("trx_mysql_thread_id = 42") || sql.contains("WHERE PROCESSLIST_ID = 42") else { return nil }
+            return sql
+        }
+    }
+
+    @Test("Behind a name that spreads connections over several servers, Kill Connection goes out on the server that listed the connection, told apart by its UUID and on Aurora by its instance, on a connection of its own when the pooled one reached another: catches another client’s connection with the same number on another server ended",
+          arguments: [false, true])
+    func killsOnTheServerThatListed(aurora: Bool) async throws {
+        // The session’s connection reads the list on the first server; while a statement keeps it busy, the pool’s next
+        // connection goes to the second, and one of the kill’s own to the first again.
+        try await Self.spread([0, 1, 0], aurora: aurora) { first, second, session in
+            let process = try #require(try await MySQLServerActivity.processes(session: session).first)
+            let busy = Task { try await session.query("slow", in: "") }
+            #expect(await MySQLClientTestSupport.eventually { first.events.contains(.query("slow")) })
+            try await MySQLServerActivity.stop(process, session: session)
+            let statement = aurora ? "CALL mysql.rds_kill(42)" : "KILL 42"
+            #expect(Self.kills(first) == [statement] && Self.kills(second).isEmpty, "first: \(Self.kills(first)), second: \(Self.kills(second))")
+            busy.cancel()
+            _ = try? await busy.value
+        }
+    }
+
+    @Test("When every connection reaches another server than the one that listed the connection, Kill Connection sends no KILL and says why after a few tries: catches a KILL sent to whichever server answers")
+    func killGivesUpOnOtherServers() async throws {
+        try await Self.spread([0, 1]) { first, second, session in
+            let process = try #require(try await MySQLServerActivity.processes(session: session).first)
+            let busy = Task { try await session.query("slow", in: "") }
+            #expect(await MySQLClientTestSupport.eventually { first.events.contains(.query("slow")) })
+            await #expect(throws: DatabaseError.self) { try await MySQLServerActivity.stop(process, session: session) }
+            #expect(Self.kills(first).isEmpty && Self.kills(second).isEmpty, "first: \(Self.kills(first)), second: \(Self.kills(second))")
+            _ = try? await busy.value
+        }
+    }
+
+    @Test("Behind a name that spreads connections over several servers, Kill Blocking Connection… reads the connection holding the lock on the server that listed the wait, on a connection of its own when the pooled one reached another, and its kill goes out there: catches another client’s connection with the same number on another server ended",
+          arguments: [false, true])
+    func blockerOnTheServerThatListedTheWait(aurora: Bool) async throws {
+        // The session’s connection reads the wait on the first server; while a statement keeps it busy, the pool’s next
+        // connection goes to the second, and the connections of their own that read the blocker and stop it to the first.
+        try await Self.spread([0, 1, 0], aurora: aurora) { first, second, session in
+            let wait = try #require(try await MySQLInnoDB.lockWaits(session: session).first)
+            let busy = Task { try await session.query("slow", in: "") }
+            #expect(await MySQLClientTestSupport.eventually { first.events.contains(.query("slow")) })
+            let process = try #require(try await MySQLServerActivity.blockingProcess(of: wait, session: session))
+            #expect(wait.server != nil && process.id == 42 && process.server == wait.server, "\(wait.server ?? "nil") \(process.server ?? "nil")")
+            try await MySQLServerActivity.stop(process, session: session)
+            let statement = aurora ? "CALL mysql.rds_kill(42)" : "KILL 42"
+            #expect(Self.kills(first) == [statement] && Self.kills(second).isEmpty, "first: \(Self.kills(first)), second: \(Self.kills(second))")
+            busy.cancel()
+            _ = try? await busy.value
+        }
+    }
+
+    @Test("When no connection reaches the server that listed a lock wait again, Kill Blocking Connection… finds no connection to stop and says why: catches the connection with the blocker’s number on whichever server answers offered for a kill")
+    func blockerGivesUpOnOtherServers() async throws {
+        try await Self.spread([0, 1]) { first, second, session in
+            let wait = try #require(try await MySQLInnoDB.lockWaits(session: session).first)
+            let busy = Task { try await session.query("slow", in: "") }
+            #expect(await MySQLClientTestSupport.eventually { first.events.contains(.query("slow")) })
+            await #expect(throws: DatabaseError.self) { _ = try await MySQLServerActivity.blockingProcess(of: wait, session: session) }
+            #expect(Self.kills(first).isEmpty && Self.kills(second).isEmpty, "first: \(Self.kills(first)), second: \(Self.kills(second))")
+            _ = try? await busy.value
+        }
+    }
+
+    @Test("Behind a name that spreads connections over several servers, a listed connection’s details are read on the server that listed it, told apart by its UUID and on Aurora by its instance, on a connection of its own when the pooled one reached another: catches another client’s connection with the same number on another server shown as the one selected",
+          arguments: [false, true])
+    func detailsOnTheServerThatListed(aurora: Bool) async throws {
+        // The session’s connection reads the list on the first server; while a statement keeps it busy, the pool’s next
+        // connection goes to the second, and the details’ own connection to the first again.
+        try await Self.spread([0, 1, 0], aurora: aurora) { first, second, session in
+            let process = try #require(try await MySQLServerActivity.processes(session: session).first)
+            let busy = Task { try await session.query("slow", in: "") }
+            #expect(await MySQLClientTestSupport.eventually { first.events.contains(.query("slow")) })
+            let details = try await MySQLServerActivity.details(of: process, session: session)
+            #expect(details.threadID == 48 && details.connectAttributes == ["_server": "puggledb-test-instance-1"], "\(details)")
+            #expect(!Self.detailsReads(first).isEmpty && Self.detailsReads(second).isEmpty, "second: \(Self.detailsReads(second))")
+            busy.cancel()
+            _ = try? await busy.value
+        }
+    }
+
+    @Test("When no connection reaches the server that listed a connection again, its details aren’t read on another and a sentence says why: catches the details of whichever server’s connection has the number shown as the one selected")
+    func detailsGiveUpOnOtherServers() async throws {
+        try await Self.spread([0, 1]) { first, second, session in
+            let process = try #require(try await MySQLServerActivity.processes(session: session).first)
+            let busy = Task { try await session.query("slow", in: "") }
+            #expect(await MySQLClientTestSupport.eventually { first.events.contains(.query("slow")) })
+            await #expect(throws: DatabaseError.configuration(message: "Connection 42 is on another of the servers the address leads to, and PuggleDB didn’t reach that one again to read its details (each server numbers its connections its own way). Refresh the list and try again.")) {
+                _ = try await MySQLServerActivity.details(of: process, session: session)
+            }
+            #expect(Self.detailsReads(first).isEmpty && Self.detailsReads(second).isEmpty, "first: \(Self.detailsReads(first)), second: \(Self.detailsReads(second))")
+            _ = try? await busy.value
+        }
+    }
+
+    // MARK: Proxies that send each statement on its own
+
+    @Test("Kill Connection checks which server its connection reached and sends KILL in one transaction on that connection, which proxies keep on one server, then ends it: catches a proxy that routes each statement on its own sending the KILL to another server than the check",
+          arguments: [false, true])
+    func killsInOneTransaction(aurora: Bool) async throws {
+        try await Self.spread([0], aurora: aurora) { first, _, session in
+            let process = try #require(try await MySQLServerActivity.processes(session: session).first)
+            try await MySQLServerActivity.stop(process, session: session)
+            let statement = aurora ? "CALL mysql.rds_kill(42)" : "KILL 42"
+            let kill = try #require(first.requests.last { $0.sql == statement })
+            let sent = Array(first.requests.filter { $0.connectionID == kill.connectionID }.map(\.sql).suffix(4))
+            #expect(sent == ["START TRANSACTION", MySQLServerActivity.identityQuery(server: session.server), statement, "COMMIT"], "\(sent)")
+        }
+    }
+
+    @Test("Behind something that numbers connections its own way, such as a proxy, which CONNECTION_ID() differing from the number the connection was given when it signed in shows, Kill Connection and Kill Query send no KILL, which it may take for its own connection by that number, another client’s, and say so; Aurora’s mysql.rds_kill, which the server runs itself, still goes out, and straight to the server KILL does: catches another client’s connection through the proxy ended",
+          arguments: [false, true])
+    func killsBehindRenumberingProxies(aurora: Bool) async throws {
+        let server = aurora ? MySQLServerAdminTest.aurora3 : MySQLServerAdminTest.mysql80
+        let identity = MySQLServerActivity.identityQuery(server: server)
+        /// A session whose server knows its connections by `number` (a session’s first connection was given 101).
+        func session(knowingThemAs number: String) -> MySQLServerAdminTestSession {
+            MySQLServerAdminTestSession(server: server) { sql, _ in
+                guard sql == identity else { return MySQLServerAdminTest.ok }
+                return MySQLServerAdminTest.rows(["server_uuid", "aurora_server_id", "connection_id"], [["uuid-1", aurora ? "instance-1" : nil, number]])
+            }
+        }
+        let process = MySQLProcess(id: 42, user: "app", host: "10.0.0.9:51234", command: "Query", statement: "SELECT SLEEP(60)",
+                                   server: aurora ? "uuid-1 instance-1" : "uuid-1")
+        let kill = aurora ? "CALL mysql.rds_kill(42)" : "KILL 42"
+        let proxied = session(knowingThemAs: "9")
+        if aurora {
+            try await MySQLServerActivity.stop(process, session: proxied)
+            #expect(proxied.sentSQL == ["START TRANSACTION", identity, kill, "COMMIT"], "\(proxied.sentSQL)")
+        } else {
+            let refusal = try #require(MySQLServerActivity.pinRefusal(MySQLServerActivity.Pin(isHeld: true, keepsNumbers: false), statement: kill, processID: 42,
+                                                                      server: server))
+            #expect(refusal.contains("such as a proxy") && refusal.contains("KILL 42"), "\(refusal)")
+            await #expect(throws: DatabaseError.configuration(message: refusal)) { try await MySQLServerActivity.stop(process, session: proxied) }
+            await #expect(throws: DatabaseError.self) { try await MySQLServerActivity.stopQuery(process, session: proxied) }
+            #expect(!proxied.sentSQL.contains { $0.hasPrefix("KILL") } && proxied.sentSQL.filter { $0 == "ROLLBACK" }.count == 2, "\(proxied.sentSQL)")
+        }
+        let direct = session(knowingThemAs: "101")
+        try await MySQLServerActivity.stop(process, session: direct)
+        #expect(direct.sentSQL == ["START TRANSACTION", identity, kill, "COMMIT"], "\(direct.sentSQL)")
+    }
+
+    @Test("Where the server refuses the transaction that keeps the check of which server was reached and what follows on one server, Kill Connection sends no KILL and says why, while a connection’s details are still read, each row saying which server read it: catches a KILL sent where a proxy may route it apart from the check")
+    func withoutTheTransaction() async throws {
+        let server = MySQLServerAdminTest.mysql80
+        let identity = MySQLServerActivity.identityQuery(server: server)
+        let session = MySQLServerAdminTestSession(server: server) { sql, _ in
+            if sql.hasPrefix("START TRANSACTION") { return MySQLServerAdminTest.refused("Transactions aren’t taken here", number: 1105) }
+            if sql == identity { return MySQLServerAdminTest.rows(["server_uuid", "connection_id"], [["uuid-1", "101"]]) }
+            if sql.contains("FROM performance_schema.threads WHERE PROCESSLIST_ID = 42") {
+                return MySQLServerAdminTest.rows(["THREAD_ID", "server_uuid"], [["48", "uuid-1"]])
+            }
+            return MySQLServerAdminTest.ok
+        }
+        let process = MySQLProcess(id: 42, user: "app", host: "10.0.0.9:51234", command: "Query", statement: "SELECT SLEEP(60)", server: "uuid-1")
+        let refusal = try #require(MySQLServerActivity.pinRefusal(MySQLServerActivity.Pin(isHeld: false, keepsNumbers: true), statement: "KILL 42", processID: 42,
+                                                                  server: server))
+        #expect(refusal.contains("refused the transaction"), "\(refusal)")
+        await #expect(throws: DatabaseError.configuration(message: refusal)) { try await MySQLServerActivity.stop(process, session: session) }
+        #expect(!session.sentSQL.contains { $0.hasPrefix("KILL") }, "\(session.sentSQL)")
+        let details = try await MySQLServerActivity.details(of: process, session: session)
+        #expect(details.threadID == 48, "\(details)")
+    }
+
+    @Test("A listed connection’s details are read in a read-only transaction that begins with the check of which server was reached, each row saying which server read it, and rows from another server than the one that listed the connection are refused, saying so: catches a proxy that sends one of the details’ statements elsewhere showing another server’s connection by that number")
+    func detailsRowsFromAnotherServer() async throws {
+        let server = MySQLServerAdminTest.mysql80
+        let identity = MySQLServerActivity.identityQuery(server: server)
+        let session = MySQLServerAdminTestSession(server: server) { sql, _ in
+            if sql == identity { return MySQLServerAdminTest.rows(["server_uuid", "connection_id"], [["uuid-1", "101"]]) }
+            if sql.contains("FROM performance_schema.threads WHERE PROCESSLIST_ID = 42") {
+                return MySQLServerAdminTest.rows(["THREAD_ID", "server_uuid"], [["48", "uuid-1"]])
+            }
+            // The attributes come from another server, as from a proxy that sent this statement elsewhere.
+            if sql.contains("FROM performance_schema.session_connect_attrs WHERE PROCESSLIST_ID = 42") {
+                return MySQLServerAdminTest.rows(["ATTR_NAME", "ATTR_VALUE", "server_uuid"], [["program_name", "report", "uuid-2"]])
+            }
+            return MySQLServerAdminTest.ok
+        }
+        let process = MySQLProcess(id: 42, user: "app", host: "10.0.0.9:51234", server: "uuid-1")
+        await #expect(throws: DatabaseError.configuration(message: "Some of connection 42’s details came from another of the servers the address leads to, where that number may be another connection (each server numbers its connections its own way), so none are shown. Refresh the list and try again.")) {
+            _ = try await MySQLServerActivity.details(of: process, session: session)
+        }
+        let sent = session.sentSQL
+        let reads = sent.filter { $0.contains("PROCESSLIST_ID = 42") || $0.contains("trx_mysql_thread_id = 42") }
+        #expect(sent.first == "START TRANSACTION READ ONLY" && sent.dropFirst().first == identity && sent.last == "ROLLBACK", "\(sent)")
+        #expect(reads.count == 3 && reads.allSatisfy { $0.contains(MySQLServerActivity.identityColumns(server: server)) }, "\(reads)")
+    }
+
+    @Test("Kill Blocking Connection… takes the connection holding the lock from a list whose own rows say the server that listed the wait read it, rather than from a separate check a proxy may send elsewhere: catches the blocker’s number on another server offered for a kill")
+    func blockerFromTheListsOwnRows() async throws {
+        // Every connection’s check says it reached the server that listed the wait, but the lists come from another.
+        let session = MySQLServerAdminTestSession(server: MySQLServerAdminTest.mysql80) { sql, _ in
+            if sql == "SELECT @@server_uuid" { return MySQLServerAdminTest.rows(["@@server_uuid"], [["uuid-1"]]) }
+            if sql == MySQLServerActivity.identityQuery(server: MySQLServerAdminTest.mysql80) {
+                return MySQLServerAdminTest.rows(["server_uuid", "connection_id"], [["uuid-1", "101"]])
+            }
+            guard sql.localizedCaseInsensitiveContains("processlist") else { return MySQLServerAdminTest.ok }
+            let row: [String?] = ["42", "app", "10.0.0.9:51234", "shop", "Query", "3", "updating", "UPDATE t SET v = 1", nil, nil, nil, nil, nil, nil, nil, "0", "uuid-2"]
+            return MySQLServerAdminTest.rows(Self.processColumns + ["server_uuid"], [row])
+        }
+        let wait = MySQLLockWait(waitingProcessID: 43, waitingTransactionID: "1849", blockingProcessID: 42, blockingTransactionID: "1850", server: "uuid-1")
+        await #expect(throws: DatabaseError.configuration(message: "The lock wait was listed by another of the servers the address leads to, and PuggleDB didn’t reach that one again, so nothing was stopped (each server numbers its connections its own way). Refresh the list and try again.")) {
+            _ = try await MySQLServerActivity.blockingProcess(of: wait, session: session)
+        }
     }
 }
 
@@ -398,20 +723,21 @@ struct MySQLInnoDBStatusTests {
         }
     }
 
-    @Test("Locks, lock waits and metadata locks read their rows, and need the Performance Schema: catches a lock wait’s two sides swapped")
+    @Test("Locks, lock waits and metadata locks read their rows, and need the Performance Schema; each wait says which server listed it: catches a lock wait’s two sides swapped")
     func locksAndWaits() async throws {
         let session = MySQLServerAdminTestSession(replies: [
-            ("data_lock_waits", MySQLServerAdminTest.rows(["waiting_trx", "blocking_trx", "waiting_pid", "blocking_pid", "db", "table_name", "index_name", "lock_type",
-                                                      "waiting_mode", "blocking_mode", "lock_data", "waiting_query", "blocking_query", "wait_started"],
+            ("data_lock_waits", MySQLServerAdminTest.rows(MySQLServerActivityTests.lockWaitColumns + ["server_uuid"],
                                                      [["1849", "1850", "21", "22", "shop", "t", "PRIMARY", "RECORD", "X,REC_NOT_GAP", "X,REC_NOT_GAP", "2",
-                                                       "UPDATE t SET v = 1 WHERE id = 2", nil, "1764590400"]])),
+                                                       "UPDATE t SET v = 1 WHERE id = 2", nil, "1764590400", "the-server"]])),
             ("metadata_locks", MySQLServerAdminTest.rows(["object_type", "db", "name", "lock_type", "duration", "lock_status", "process_id", "thread_id"],
                                                     [["TABLE", "shop", "t", "EXCLUSIVE", "TRANSACTION", "PENDING", "23", "50"]])),
         ])
         let wait = try #require(try await MySQLInnoDB.lockWaits(session: session).first)
         #expect(wait.waitingProcessID == 21 && wait.blockingProcessID == 22 && wait.blockingQuery == nil && wait.lockData == "2")
-        #expect(wait.waitStarted == Date(timeIntervalSince1970: 1_764_590_400) && wait.table == "t")
-        #expect(MySQLInnoDB.lockWaitsQuery.contains("COALESCE(rt.PROCESSLIST_INFO, rx.trx_query)"))
+        #expect(wait.waitStarted == Date(timeIntervalSince1970: 1_764_590_400) && wait.table == "t" && wait.server == "the-server")
+        #expect(MySQLInnoDB.lockWaitsQuery(server: MySQLServerAdminTest.mysql80).contains("COALESCE(rt.PROCESSLIST_INFO, rx.trx_query)"))
+        #expect(session.sentSQL.first?.contains("@@server_uuid AS server_uuid") == true && session.sentSQL.first?.contains("aurora_server_id") == false)
+        #expect(MySQLInnoDB.lockWaitsQuery(server: MySQLServerAdminTest.aurora3).contains("@@server_uuid AS server_uuid, @@aurora_server_id AS aurora_server_id"))
         let metadata = try await MySQLInnoDB.metadataLocks(session: session)
         #expect(metadata == [MySQLMetadataLock(objectType: "TABLE", database: "shop", name: "t", lockType: "EXCLUSIVE", duration: "TRANSACTION", isGranted: false,
                                                processID: 23, threadID: 50)])

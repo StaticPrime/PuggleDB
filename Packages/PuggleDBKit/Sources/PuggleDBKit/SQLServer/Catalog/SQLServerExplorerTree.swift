@@ -179,4 +179,8 @@ struct SQLServerExplorerContext: Sendable {
 
     /// The database server-level folders are read in: master.
     var master: String { "master" }
+
+    /// The values the tree’s roots carry: the server’s collation, which compares databases’ and server objects’ names
+    /// (`SQLServerExplorerNodes.nameCollation`).
+    var rootValues: [String: String] { SQLServerExplorerNodes.rootValues(collation: server?.collation) }
 }

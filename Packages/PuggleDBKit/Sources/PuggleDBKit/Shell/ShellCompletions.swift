@@ -598,11 +598,13 @@ struct ShellCompleter {
     }
 
     /// Candidates that start with the partial word: those matching its case first, then the rest, each in their order.
+    /// Repeats are told apart scalar by scalar, so two names that differ only in how an accent is written (two tables,
+    /// collections or fields the server keeps apart) are each offered.
     static func filter(_ candidates: [ShellCompletion], by partial: String) -> [ShellCompletion] {
-        var seen: Set<String> = []
-        let unique = candidates.filter { seen.insert($0.text).inserted }
+        var seen: Set<ScalarName> = []
+        let unique = candidates.filter { seen.insert(ScalarName($0.text)).inserted }
         guard !partial.isEmpty else { return unique }
-        let exact = unique.filter { $0.text.hasPrefix(partial) && $0.text != partial }
+        let exact = unique.filter { $0.text.hasPrefix(partial) && !ScalarName.same($0.text, partial) }
         let lowered = partial.lowercased()
         let loose = unique.filter { !$0.text.hasPrefix(partial) && $0.text.lowercased().hasPrefix(lowered) }
         return exact + loose

@@ -153,7 +153,10 @@ enum SQLServerDataScript {
         var after = ["SET IDENTITY_INSERT \(name) OFF;"]
         // The copy goes on numbering where the table did, not after its largest row.
         if let current = table.identityCurrent, SQLServerScriptLiterals.isDecimal(current) {
-            after.append("DBCC CHECKIDENT (\(SQLServerScriptText.literal(name)), RESEED, \(current)) WITH NO_INFOMSGS;")
+            // DBCC takes no expression: a name one literal can’t hold is set in a variable first.
+            var variables = SQLServerScriptText.variables()
+            let target = variables.text(name)
+            after.append(variables.statement("DBCC CHECKIDENT (\(target), RESEED, \(current)) WITH NO_INFOMSGS;"))
         }
         try await emit(after)
     }

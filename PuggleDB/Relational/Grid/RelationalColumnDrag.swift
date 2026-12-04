@@ -77,7 +77,7 @@ nonisolated struct RelationalColumnDrag: Codable, Equatable, Sendable {
         let name = syntax?.quoteIdentifier(column) ?? column
         guard let cellValue else { return name }
         guard let value = cellValue else { return name + " IS NULL" }
-        return name + " = " + (syntax?.stringLiteral(value) ?? "'" + value.replacingOccurrences(of: "'", with: "''") + "'")
+        return name + " = " + (syntax?.stringLiteral(value) ?? "'" + ScalarText.doubling("'", in: value) + "'")
     }
 
     /// A pasteboard item carrying the drag, and its text for other apps.

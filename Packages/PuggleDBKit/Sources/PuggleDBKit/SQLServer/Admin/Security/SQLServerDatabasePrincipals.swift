@@ -272,6 +272,7 @@ enum SQLServerPrincipalStatements {
             if login.trimmingCharacters(in: .whitespaces).isEmpty { problems.append("Choose the login the user signs in with.") }
         case .password(let password):
             if isNew && password.isEmpty { problems.append("Enter a password for the user.") }
+            if let problem = SQLServerLoginStatements.passwordProblem(password) { problems.append(problem) }
         case .certificate(let name), .asymmetricKey(let name):
             if isNew && name.trimmingCharacters(in: .whitespaces).isEmpty { problems.append("Choose the certificate or key the user comes from.") }
             if let schema = draft.defaultSchema, !schema.isEmpty, schema != existing?.defaultSchema {

@@ -14,6 +14,15 @@ extension SelfTest {
         checkMySQLNamesWithoutSchema(controller)
         checkMySQLColumnForm()
         checkMySQLKeyForms()
+        checkMySQLCommentForms()
+        await checkMySQLCommentEdits(app: app, controller: controller)
+        checkMySQLEquivalentNames()
+        await checkMySQLEquivalentDiagram(app: app, controller: controller)
+        await checkMySQLEquivalentNameTabs(app: app, controller: controller)
+        await checkMySQLDottedNameTabs(app: app, controller: controller)
+        await checkMySQLDroppedTwinDatabase(app: app, controller: controller)
+        await checkMySQLImportTableNames(app: app, controller: controller)
+        await checkMySQLImportNewTableNames(app: app, controller: controller)
         checkMySQLImportWords()
         await checkMySQLExplorerTools(app: app, controller: controller)
         await checkMySQLDropNotes(app: app, controller: controller)
@@ -33,13 +42,13 @@ extension SelfTest {
               [0, 4, 59].map(MySQLServerText.wholeSeconds) == ["0 s", "4 s", "59 s"] && !MySQLServerText.wholeSeconds(200).contains("."), MySQLServerText.wholeSeconds(200))
     }
 
-    /// Connects a made-up MySQL server in the window for `body`, then disconnects and forgets it, leaving the window's tabs
-    /// and selection as they were.
-    private static func withMadeUpMySQL(_ name: String, app: AppModel, controller: MySQLWindowController,
+    /// Connects a made-up MySQL server in the window for `body` (one that says `info` of itself, when it's given), then
+    /// disconnects and forgets it, leaving the window's tabs and selection as they were.
+    private static func withMadeUpMySQL(_ name: String, info: MySQLServerInfo? = nil, app: AppModel, controller: MySQLWindowController,
                                         body: @MainActor (MadeUpMySQLServer, RelationalOpenConnection) async -> Void) async {
         let workspace = controller.workspace
         let tabsBefore = Set(workspace.tabs.map(\.id)), selectionBefore = workspace.treeSelection
-        let server = MadeUpMySQLServer(name)
+        let server = info.map { MadeUpMySQLServer(name, info: $0) } ?? MadeUpMySQLServer(name)
         if let connection = await server.connect(app: app, in: workspace) {
             await body(server, connection)
         } else {
@@ -183,8 +192,7 @@ extension SelfTest {
         }
     }
 
-    /// Explain Analyze in a console's open transaction runs behind a savepoint, which is rolled back to and released; SQL
-    /// Server's actual plan, whose own transaction would roll the console's back too, is refused there.
+    /// Explain Analyze in a console's open transaction runs behind a savepoint, which is rolled back to and released.
     private static func checkMySQLExplainInTransaction(app: AppModel, controller: MySQLWindowController) async {
         await withMadeUpMySQL("Self-Test Savepoint", app: app, controller: controller) { server, connection in
             server.respond { sql in
@@ -202,17 +210,11 @@ extension SelfTest {
             let plan = RelationalPlanDocument(title: "Explain Analyze", support: connection.planSupport, connection: connection)
             await plan.make("SELECT * FROM pets", analyze: true, on: own)
             let sent = sentByPlan()
-            server.forgetSent()
-            let batch = RelationalPlanDocument(title: "Actual Plan", support: SQLServerDialect(server: nil), connection: nil)
-            await batch.make("SELECT * FROM pets", analyze: true, on: own)
-            var refusal = ""
-            if case .failed(let message, _) = batch.phase { refusal = message }
-            check("mysql plans: Explain Analyze in a console’s open transaction runs behind a savepoint and leaves the transaction open; SQL Server’s actual plan is refused there, in its own words",
+            check("mysql plans: Explain Analyze in a console’s open transaction runs behind a savepoint and leaves the transaction open",
                   plan.phase == .made && plan.rolledBack && plan.plan?.nodes.first?.actualRows == 1
                       && sent == ["SAVEPOINT puggledb_explain", "EXPLAIN ANALYZE SELECT * FROM pets", "SHOW WARNINGS", "ROLLBACK TO SAVEPOINT puggledb_explain",
-                                  "RELEASE SAVEPOINT puggledb_explain"]
-                      && refusal.hasPrefix("A transaction is open on this connection, and an actual plan runs the batch") && sentByPlan().isEmpty,
-                  "\(plan.phase) " + sent.joined(separator: " | ") + " / \(refusal) " + sentByPlan().joined(separator: " | "))
+                                  "RELEASE SAVEPOINT puggledb_explain"],
+                  "\(plan.phase) " + sent.joined(separator: " | "))
             server.setInTransaction(false)
         }
     }
@@ -325,6 +327,281 @@ extension SelfTest {
                   && batch.uncheckedKinds == [.unique, .check, .foreignKey] && batch.setsDefaults && batch.unchecked.contains("untrusted"))
         check("mysql structure: the keys’ suggested names fit in the 64 characters MySQL takes", [foreignKey.name, key.name].allSatisfy { $0.count <= 64 } && foreignKey.name.hasPrefix("FK_tt"),
               "\(foreignKey.name.count), \(key.name.count)")
+        let primary = RelationalKeyForm(kind: .primaryKey, table: long, columns: ["id"], takenNames: [], capabilities: MySQLDialect(server: nil).capabilities,
+                                        hasClusteredIndex: false, words: mySQL, maxNameLength: 64)
+        let batchPrimary = RelationalKeyForm(kind: .primaryKey, table: long, columns: ["id"], takenNames: [], capabilities: SQLServerDialect(server: nil).capabilities,
+                                             hasClusteredIndex: false, words: batch)
+        primary.keys = [RelationalIndexKey(column: "id")]
+        let suggested = primary.name
+        primary.name = "pk_typed"
+        check("mysql structure: Add Primary Key names a MySQL table’s key PRIMARY, as MySQL always does, and the name can’t be changed; SQL Server’s suggests one to change",
+              suggested == "PRIMARY" && primary.hasFixedName && primary.draft.name == "PRIMARY" && primary.problem == nil && !batchPrimary.hasFixedName
+                  && batchPrimary.name.hasPrefix("PK_tt"), "\(suggested) / \(primary.draft.name) / \(batchPrimary.name)")
+    }
+
+    // MARK: Comments
+
+    /// Add Column, New Table and New Event refuse a comment with emoji before anything is saved: MySQL would keep a question
+    /// mark for each. SQL Server's columns keep them.
+    private static func checkMySQLCommentForms() {
+        let emoji = "a 🙂 face", refused = MySQLQuoting.commentProblem(emoji)
+        let dialect = MySQLDialect(server: nil)
+        let column = RelationalColumnForm(original: nil, types: dialect.ddlOptions.columnTypes, takenNames: [], capabilities: dialect.capabilities,
+                                          words: .words(for: .mySQL), maxNameLength: 64)
+        let batch = RelationalColumnForm(original: nil, types: ["int"], takenNames: [], capabilities: SQLServerDialect(server: nil).capabilities,
+                                         words: .words(for: .sqlServer))
+        for form in [column, batch] {
+            form.name = "note"
+            form.type = "int"
+            form.comment = emoji
+        }
+        let event = MySQLNewEventForm(database: "shop")
+        event.name = "purge"
+        event.comment = emoji
+        let table = MySQLNewTableForm(database: "shop", types: dialect.ddlOptions.columnTypes, isAurora: false)
+        table.name = "notes"
+        table.comment = emoji
+        let snow = MySQLNewEventForm(database: "shop")
+        snow.name = "purge"
+        snow.comment = "☃\u{FE0F} snow"
+        check("mysql structure: Add Column, New Table and New Event refuse a comment with emoji before anything is saved, saying MySQL would keep question marks; SQL Server’s columns keep them",
+              refused != nil && column.problem == refused && batch.problem == nil && event.problem == refused && table.problem == refused && snow.problem == nil,
+              [column.problem, batch.problem, event.problem, table.problem, snow.problem].map { $0 ?? "fine" }.joined(separator: " / "))
+    }
+
+    /// Edit Description… and the explorer's Comment refuse a comment with emoji, saying why, before a change is kept or sent.
+    private static func checkMySQLCommentEdits(app: AppModel, controller: MySQLWindowController) async {
+        await withMadeUpMySQL("Self-Test Comments", app: app, controller: controller) { server, connection in
+            let emoji = "a 🙂 face", refused = MySQLQuoting.commentProblem(emoji)
+            let structure = RelationalStructureModel(connection: connection, object: RelationalObjectRef(database: "shop", schema: "", name: "pets"))
+            let said = structure.setTableComment(emoji)
+            let kept = structure.edits.count
+            let details = MySQLExplorerDetailsModel()
+            details.comment = emoji
+            let node = RelationalExplorerNode(id: "databases/database:shop/events/event:purge", kind: MySQLExplorerKind.event.rawValue, title: "purge", symbol: "calendar",
+                                              database: "shop", target: .other(kind: "event", database: "shop", schema: nil, name: "purge", parent: nil))
+            let review = await details.review(node, connection: connection)
+            check("mysql structure: Edit Description… and the explorer’s Comment refuse a comment with emoji, saying why, before a change is kept or sent",
+                  said == refused && kept == 0 && review == nil && details.commentProblem == refused && details.typedCommentProblem == refused
+                      && !server.sent.contains { $0.contains("COMMENT") }, "\(said ?? "nothing said") · \(kept) kept · \(details.commentProblem ?? "nothing said")")
+        }
+    }
+
+    // MARK: Names MySQL keeps apart
+
+    /// Names Swift takes for one (`é`, and `e` with U+0301) are two columns, indexes, checks and triggers to MySQL: each has
+    /// Details of its own.
+    private static func checkMySQLEquivalentNames() {
+        let names = ["\u{E9}", "e\u{301}"]
+        let ref = RelationalObjectRef(database: "shop", schema: "", name: "pets")
+        let columns = zip(names, [("int", "one"), ("bigint", "two")]).enumerated().map { position, column in
+            RelationalColumnInfo(name: column.0, position: position + 1, type: RelationalColumnType(name: column.1.0), isNullable: true, defaultExpression: nil,
+                                 computedExpression: nil, isPersisted: false, collation: nil, comment: column.1.1, isPrimaryKey: false, references: nil)
+        }
+        let indexes = zip(names, [16_384, 65_536]).map { name, size in RelationalIndex(name: name, keys: [.init(column: name)], method: "BTREE", size: Int64(size)) }
+        let checks = zip(names, ["(`a` > 0)", "(`a` > 1)"]).map { name, definition in RelationalConstraint(name: name, kind: .check, columns: [], definition: definition) }
+        let triggers = zip(names, [1, 2]).map { name, order in
+            MySQLTriggerInfo(database: "shop", name: name, table: "pets", timing: "BEFORE", event: "INSERT", order: order, body: "SET @a = \(order)",
+                             definer: "admin@%", sqlMode: "", created: "2026-12-01 10:00:00.00")
+        }
+        let subject = MySQLExplorerDetailsModel.Subject.table(MySQLTableDetails(
+            details: RelationalTableDetails(object: RelationalObject(ref: ref, kind: .table), columns: columns, constraints: checks, indexes: indexes),
+            columnFacts: zip(names, ["int", "bigint"]).map { MySQLColumnFacts(name: $0, dataType: $1, columnType: $1) },
+            indexFacts: names.map { MySQLIndexFacts(name: $0, parts: [.init(column: $0)]) }, triggers: triggers))
+        @MainActor func node(_ kind: MySQLExplorerKind, _ name: String) -> RelationalExplorerNode {
+            let target: RelationalDefinitionTarget = switch kind {
+            case .index: .index(ref, name)
+            case .trigger: .trigger(ref, name)
+            default: .other(kind: kind.rawValue, database: "shop", schema: nil, name: name, parent: ref)
+            }
+            return RelationalExplorerNode(id: "databases/database:shop/tables/table:pets/\(kind.rawValue):\(name)", kind: kind.rawValue, title: name, symbol: "circle",
+                                          database: "shop", object: ref, target: target)
+        }
+        @MainActor func rows(_ kind: MySQLExplorerKind, _ name: String) -> [String: String] {
+            Dictionary(MySQLExplorerFacts.properties(of: node(kind, name), subject: subject) ?? [], uniquingKeysWith: { first, _ in first })
+        }
+        let said = names.map { name in
+            [rows(.column, name)["Type"], MySQLExplorerFacts.comment(of: node(.column, name), subject: subject), rows(.index, name)["Size"],
+             rows(.checkConstraint, name)["Expression"], MySQLExplorerFacts.code(of: node(.trigger, name), subject: subject)?.text]
+        }
+        check("mysql explorer: names MySQL keeps apart, “é” and “e” with a combining accent, have Details of their own: columns, indexes, checks and triggers",
+              said[0].prefix(2) == ["int", "one"] && said[1].prefix(2) == ["bigint", "two"] && said[0][2] != nil && said[0][2] != said[1][2]
+                  && said[0].suffix(2) == ["(`a` > 0)", "SET @a = 1"] && said[1].suffix(2) == ["(`a` > 1)", "SET @a = 2"],
+              said.map { $0.map { $0 ?? "nil" }.joined(separator: ", ") }.joined(separator: " / "))
+    }
+
+    /// A diagram of tables named “café” both ways (MySQL keeps them apart) draws each with its own columns and keys.
+    private static func checkMySQLEquivalentDiagram(app: AppModel, controller: MySQLWindowController) async {
+        await withMadeUpMySQL("Self-Test Diagram Names", app: app, controller: controller) { server, connection in
+            guard let session = connection.session, let dialect = connection.dialect as? MySQLDialect else { return }
+            let (composed, decomposed) = ("caf\u{E9}", "cafe\u{301}")
+            server.respond { sql in
+                if sql.contains("FROM information_schema.TABLES") {
+                    return MadeUpMySQLServer.rows(["name", "row_count", "comment", "engine", "options"], [[decomposed, "1", "", "InnoDB", ""], [composed, "1", "", "InnoDB", ""]])
+                }
+                if sql.contains("FROM information_schema.COLUMNS") {
+                    return MadeUpMySQLServer.rows(["tbl", "name", "type", "nullable", "col_key", "extra"], [
+                        [decomposed, "id", "int", "NO", "PRI", ""], [decomposed, "c_id", "int", "NO", "MUL", ""], [composed, "id", "int", "NO", "PRI", ""],
+                    ])
+                }
+                if sql.contains("FROM information_schema.KEY_COLUMN_USAGE") {
+                    return MadeUpMySQLServer.rows(["tbl", "name", "col", "ref_db", "ref_tbl", "ref_col", "on_delete"],
+                                                  [[decomposed, "fk", "c_id", "shop", composed, "id", "CASCADE"]])
+                }
+                if sql.contains("FROM information_schema.STATISTICS") {
+                    return MadeUpMySQLServer.rows(["tbl", "name", "col"], [[decomposed, "PRIMARY", "id"], [decomposed, "uq", "c_id"], [composed, "PRIMARY", "id"]])
+                }
+                return []
+            }
+            let data = try? await MySQLDiagramReader.diagram(database: "shop", session: session, dialect: dialect)
+            func table(_ name: String) -> RelationalDiagramData.Table? { data?.tables.first { MySQLQuoting.isSameText($0.ref.name, name) } }
+            let columns = [table(decomposed), table(composed)].map { $0.map { $0.columns.map { $0.name + ($0.isForeignKey ? " →" : "") } } ?? [] }
+            let line = data?.relationships.first
+            let drawn = line.map { MySQLQuoting.isSameText($0.from.name, decomposed) && MySQLQuoting.isSameText($0.to.name, composed) && !$0.fromIsMany && !$0.toIsOptional }
+            check("mysql structure: a diagram draws tables MySQL keeps apart, “é” and “e” with a combining accent, each with its own columns and keys",
+                  data?.tables.count == 2 && columns == [["id", "c_id →"], ["id"]] && data?.relationships.count == 1 && drawn == true,
+                  "\(columns) \(data?.relationships.map { "\($0.from.name.debugDescription) → \($0.to.name.debugDescription) many: \($0.fromIsMany)" } ?? [])")
+        }
+    }
+
+    /// Tables named “café” both ways (MySQL keeps them apart) open a table tab, a structure tab and a definition tab each,
+    /// and opening one again brings its own tab forward.
+    private static func checkMySQLEquivalentNameTabs(app: AppModel, controller: MySQLWindowController) async {
+        await withMadeUpMySQL("Self-Test Tab Names", app: app, controller: controller) { _, connection in
+            let workspace = controller.workspace
+            let refs = ["caf\u{E9}", "cafe\u{301}"].map { RelationalObjectRef(database: "shop", schema: "", name: $0) }
+            let tables = refs.map { workspace.openTable($0, in: connection) }
+            let structures = refs.map { workspace.openStructure($0, in: connection) }
+            let scripts = refs.map { workspace.openDDL(.object($0, .table), in: connection) }
+            let again = [workspace.openTable(refs[1], in: connection) === tables[1], workspace.openStructure(refs[1], in: connection) === structures[1],
+                         workspace.openDDL(.object(refs[1], .table), in: connection) === scripts[1]]
+            check("mysql window: tables MySQL keeps apart, “é” and “e” with a combining accent, open a table, structure and definition tab each, and opening one again brings its own",
+                  tables[0] !== tables[1] && structures[0] !== structures[1] && scripts[0] !== scripts[1] && again == [true, true, true],
+                  workspace.tabs.filter { $0.connection === connection }.map { $0.identity?.debugDescription ?? "nil" }.joined(separator: ", "))
+        }
+    }
+
+    /// Names with dots in them open a tab each: the database “a.” with the table “c” isn't the database “a” with the table
+    /// “.c”, nor the schema “a.b” with the table “c” the schema “a” with the table “b.c”, and a diagram of a schema named
+    /// “*” isn't the whole database's (`RelationalTabIdentity` quotes each name).
+    private static func checkMySQLDottedNameTabs(app: AppModel, controller: MySQLWindowController) async {
+        await withMadeUpMySQL("Self-Test Dotted Names", app: app, controller: controller) { _, connection in
+            let workspace = controller.workspace
+            let pairs = [(RelationalObjectRef(database: "a.", schema: "", name: "c"), RelationalObjectRef(database: "a", schema: "", name: ".c")),
+                         (RelationalObjectRef(database: "x", schema: "a.b", name: "c"), RelationalObjectRef(database: "x", schema: "a", name: "b.c"))]
+            let apart = pairs.map { one, other in
+                let tables = [workspace.openTable(one, in: connection), workspace.openTable(other, in: connection)]
+                let structures = [workspace.openStructure(one, in: connection), workspace.openStructure(other, in: connection)]
+                return tables[0] !== tables[1] && structures[0] !== structures[1]
+                    && workspace.openTable(one, in: connection) === tables[0] && workspace.openStructure(other, in: connection) === structures[1]
+            }
+            let diagrams = [workspace.openDiagram(database: "a", schema: "b.c", in: connection), workspace.openDiagram(database: "a.b", schema: "c", in: connection),
+                            workspace.openDiagram(database: "x", schema: "*", in: connection), workspace.openDiagram(database: "x", in: connection)]
+            let diagramsApart = Set(diagrams.map { ObjectIdentifier($0) }).count == 4 && workspace.openDiagram(database: "x", in: connection) === diagrams[3]
+            let written = RelationalTableModel.identity(for: RelationalObjectRef(database: "pugshop", schema: "dbo", name: #"Or"de\rs"#))
+            check("mysql window: names with dots in them open a tab each, so the database “a.” with the table “c” isn't the database “a” with the table “.c”, "
+                  + "nor the schema “a.b” with the table “c” the schema “a” with the table “b.c”, and a diagram of a schema named “*” isn't the whole database's",
+                  apart == [true, true] && diagramsApart && written == #"table:"pugshop"."dbo"."Or\"de\\rs""#,
+                  "\(apart) \(diagramsApart) \(written) / " + workspace.tabs.filter { $0.connection === connection }.map { $0.identity ?? "nil" }.joined(separator: ", "))
+        }
+    }
+
+    /// Dropping one of two databases whose names differ only in how an accent is written (MySQL keeps them apart) closes
+    /// only the tabs on it.
+    private static func checkMySQLDroppedTwinDatabase(app: AppModel, controller: MySQLWindowController) async {
+        await withMadeUpMySQL("Self-Test Dropped Twin", app: app, controller: controller) { _, connection in
+            let workspace = controller.workspace
+            let cafe = writtenTwoWays("puggledb_t_caf")
+            let tables = [cafe.composed, cafe.decomposed].map { workspace.openTable(RelationalObjectRef(database: $0, schema: "", name: "menu"), in: connection) }
+            let dropped = RelationalExplorerNode(id: "db:" + cafe.composed, kind: RelationalExplorerKinds.database, title: cafe.composed, symbol: "cylinder",
+                                                 database: cafe.composed)
+            let closes = tables.map { table in workspace.tab(of: table).map { RelationalWindowController.isInDatabase($0, of: [dropped], on: connection) } }
+            check("mysql explorer: dropping one of two databases whose names differ only in how an accent is written closes only the tabs on it",
+                  closes == [true, false], "\(closes)")
+        }
+    }
+
+    /// The import takes a typed table, and a file's column, for the server's own: the one written exactly so of two whose
+    /// names differ only in how an accent is written, else the only one in another case, or written the other way.
+    private static func checkMySQLImportTableNames(app: AppModel, controller: MySQLWindowController) async {
+        await withMadeUpMySQL("Self-Test Import Names", app: app, controller: controller) { server, connection in
+            guard let session = connection.session else { return }
+            let cafe = writtenTwoWays("puggledb_t_caf")
+            @MainActor func listing(_ names: [String]) {
+                server.respond { sql in
+                    guard sql.contains("FROM information_schema.TABLES WHERE TABLE_SCHEMA") else { return [] }
+                    return MadeUpMySQLServer.rows(["name", "table_type"], names.map { [$0, "BASE TABLE"] })
+                }
+            }
+            func bytes(_ name: String?) -> [UInt8] { Array((name ?? "").utf8) }
+            listing([cafe.composed, cafe.decomposed, "pets"])
+            let state = RelationalImportState(connection: connection, session: session, database: "shop", schema: nil, table: cafe.decomposed, app: app,
+                                              closer: SheetCloser())
+            state.loadTargets()
+            _ = await waitFor(5) { state.tableNames.count == 3 }
+            let exact = (bytes(state.target.name), state.isNewTable)
+            state.table = "PETS"
+            let byCase = (state.target.name, state.isNewTable)
+            listing([cafe.composed])
+            state.loadTargets()
+            _ = await waitFor(5) { state.tableNames.count == 1 }
+            state.table = cafe.decomposed
+            let alike = (bytes(state.target.name), state.isNewTable)
+            check("mysql transfer: the import takes a typed table for the one written exactly so of two whose names differ only in how an accent is written, "
+                  + "else for the only one in another case or written the other way, and a file's column for the table's own",
+                  exact == (bytes(cafe.decomposed), false) && byCase == ("pets", false) && alike == (bytes(cafe.composed), false)
+                      && bytes(RelationalImportState.listed(cafe.decomposed, in: [cafe.composed, cafe.decomposed])) == bytes(cafe.decomposed)
+                      && bytes(RelationalImportState.listed(cafe.decomposed, in: [cafe.composed])) == bytes(cafe.composed)
+                      && RelationalImportState.listed("NAME", in: ["name", "Name"]) == nil && RelationalImportState.listed("NAME", in: ["name", "id"]) == "name",
+                  "\(exact) \(byCase) \(alike)")
+            check("mysql transfer: a new table's columns whose names differ only in how an accent is written are two to MySQL and one to SQL Server, "
+                  + "and two of a file's columns may go into a table's two such columns",
+                  !RelationalImportState.repeatsColumnName([cafe.composed, cafe.decomposed], kind: .mySQL) && RelationalImportState.repeatsColumnName(["Name", "name "], kind: .mySQL)
+                      && RelationalImportState.repeatsColumnName([cafe.composed, cafe.decomposed], kind: .sqlServer)
+                      && !RelationalImportState.repeatsMapping([cafe.composed, cafe.decomposed]) && RelationalImportState.repeatsMapping(["id", "id"]))
+        }
+    }
+
+    /// An import of four files into new tables, on a made-up server with `lower_case_table_names` 0 and on one with 1: the
+    /// two whose tables' names differ only in case make a table each on the first, and one table on the second, which the
+    /// first of them makes and the other adds to; the two whose names differ only in how an accent is written make a table
+    /// each on both, as MySQL never takes those for one. What the sheet says makes each file's table (`newTableMaker`, which
+    /// the import follows) and the plan's tables both show it.
+    private static func checkMySQLImportNewTableNames(app: AppModel, controller: MySQLWindowController) async {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("PuggleDB self-test \(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cafe = writtenTwoWays("puggledb_t_caf")
+        let tables = ["puggledb_t_Toys", "puggledb_t_toys", cafe.composed, cafe.decomposed]
+        let urls = tables.indices.map { index in
+            let url = folder.appendingPathComponent("file \(index + 1).csv")
+            try? Data("id\n\(index + 1)\n".utf8).write(to: url)
+            return url
+        }
+        for setting in [0, 1] {
+            let info = MySQLServerInfo(versionString: "8.4.7", lowerCaseTableNames: setting, currentUser: "admin@%")
+            await withMadeUpMySQL("Self-Test Import New Tables \(setting)", info: info, app: app, controller: controller) { _, connection in
+                guard let session = connection.session else { return }
+                let state = RelationalImportState(connection: connection, session: session, database: "shop", schema: nil, table: nil, app: app,
+                                                  closer: SheetCloser())
+                state.open(urls)
+                for (slot, table) in zip(state.files, tables) {
+                    state.selectFile(slot.id)
+                    state.table = table
+                }
+                let makers = state.files.map { state.newTableMaker(before: $0.id)?.fileName }
+                let planned = Set(state.planItems.map { ScalarName($0.target) }).count
+                if setting == 0 {
+                    check("mysql transfer: files of an import going into new tables whose names differ only in case, or only in how an accent is written, "
+                          + "make a table each where lower_case_table_names is 0",
+                          makers == [nil, nil, nil, nil] && planned == 4, "\(makers.map { $0 ?? "its own" }), \(planned) tables planned")
+                } else {
+                    check("mysql transfer: …where it’s 1, the two whose names differ only in case go into one, which the first makes, and the two whose names "
+                          + "differ only in how an accent is written still make one each",
+                          makers == [nil, "file 1.csv", nil, nil] && planned == 3, "\(makers.map { $0 ?? "its own" }), \(planned) tables planned")
+                }
+            }
+        }
     }
 
     /// Drop… says that rows, indexes and triggers go only where there are some.
@@ -389,6 +666,19 @@ extension SelfTest {
                 tabs.append(controller.maintenanceTarget?.tables.map(\.name).joined(separator: "+") ?? "nothing")
                 sections.append(structure.sections.map(\.rawValue))
             }
+            @MainActor func offers(_ object: String, _ path: String, _ kind: String, of name: String) -> Bool {
+                _ = target(path, kind, of: name)
+                let item = NSMenuItem(title: "\(object.capitalized)…", action: #selector(RelationalWindowController.newObject(_:)), keyEquivalent: "")
+                item.representedObject = object
+                return controller.validateMenuItem(item)
+            }
+            let offered = ["index", "trigger"].map { object in
+                [offers(object, "tables/table:pets", "table", of: "pets"), offers(object, "views/view:active_pets", "view", of: "active_pets"),
+                 offers(object, "views/view:active_pets/columns/column:active_pets.name", "column", of: "active_pets")]
+            }
+            workspace.treeSelection = .connection(connection.id)
+            check("mysql explorer: New Object ▸ Index… and Trigger… are offered on a table and not on a view, which has no indexes or triggers in MySQL",
+                  offered == [[true, false, false], [true, false, false]], "\(offered)")
             check("mysql admin: Table ▸ Analyze, Optimize, Check and Checksum act on a table, its columns and its structure, and never on a view’s",
                   selected == ["pets", "pets", "nothing", "nothing", "nothing"] && tabs == ["pets", "nothing"], "\(selected) \(tabs)")
             check("mysql structure: a MySQL view’s structure has its columns, options and definition, and no Indexes or Triggers, which MySQL’s views don’t have",

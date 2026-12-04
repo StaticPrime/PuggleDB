@@ -100,7 +100,13 @@ enum CSharpQueryCode {
                 if binary.subtype == BSONBinary.oldBinarySubtype {
                     notes.add("The C# driver writes binary subtype 2 (old binary) as subtype 0.")
                 }
-                return .text("new BsonBinaryData(Convert.FromBase64String(\"\(QueryCodeText.base64(binary))\"), \(subtype(binary.subtype)))")
+                var subtype = binary.subtype
+                // BsonBinaryData throws for a UUID subtype (3, the old one, or 4) whose bytes aren't 16.
+                if subtype == 0x03 || subtype == BSONBinary.uuidSubtype, binary.data.count != 16 {
+                    notes.add("The C# driver refuses a UUID (binary subtype 3 or 4) that isn't 16 bytes long, so it's written as subtype 0.")
+                    subtype = 0x00
+                }
+                return .text("new BsonBinaryData(Convert.FromBase64String(\"\(QueryCodeText.base64(binary))\"), \(self.subtype(subtype)))")
             case .undefined: return .text("BsonUndefined.Value")
             case .objectId(let id): return .text("ObjectId.Parse(\"\(id.hex)\")")
             case .bool(let bool): return .text(String(bool))

@@ -183,18 +183,14 @@ final class MySQLServerAccess {
     }
 
     private(set) var refusals: [Area: String] = [:]
-    /// Whether the server is Amazon RDS for MySQL, as far as it's known (`findAmazonRDS`).
+    /// Whether the server is Amazon RDS for MySQL, as the session last read with says (`findAmazonRDS`).
     private(set) var isAmazonRDS = false
-    @ObservationIgnored private var knowsAmazonRDS = false
 
-    /// Finds out, once for the connection, whether the server is Amazon RDS for MySQL: the tools whose advice depends on it
-    /// ask before they read.
-    func findAmazonRDS(with session: any MySQLSession) async throws {
-        guard !knowsAmazonRDS else { return }
-        let isManaged = try await MySQLAmazonRDS.manages(session: session)
-        guard !Task.isCancelled else { return }
-        isAmazonRDS = isManaged
-        knowsAmazonRDS = true
+    /// Notes whether the session's server is Amazon RDS for MySQL, by its host's name or what it said as PuggleDB signed in
+    /// (`MySQLAmazonRDS.manages`, which asks the server nothing): the tools whose advice depends on it note it as they read.
+    func findAmazonRDS(with session: any MySQLSession) {
+        let isManaged = MySQLAmazonRDS.manages(session: session)
+        if isAmazonRDS != isManaged { isAmazonRDS = isManaged }
     }
 
     /// The record for a connection.

@@ -31,11 +31,13 @@ enum PGTableDefinition {
     private static func unwrapped(_ expression: String) -> String {
         let trimmed = expression.trimmingCharacters(in: .whitespaces)
         guard trimmed.hasPrefix("("), trimmed.hasSuffix(")") else { return trimmed }
+        // By tokens: a parenthesis in a string or a quoted name isn't one.
+        let source = PGSource(trimmed)
         var depth = 0
-        for (index, character) in trimmed.enumerated() {
-            if character == "(" { depth += 1 }
-            if character == ")" { depth -= 1 }
-            if depth == 0, index < trimmed.count - 1 { return trimmed }
+        for token in source.tokens {
+            if source.isMark(token, "(") { depth += 1 }
+            if source.isMark(token, ")") { depth -= 1 }
+            if depth == 0, token.end < source.units.count { return trimmed }
         }
         return String(trimmed.dropFirst().dropLast())
     }
@@ -61,8 +63,8 @@ enum PGTableDefinition {
 
     /// The indexes that aren't made by a constraint.
     static func standaloneIndexes(_ details: PGTableDetails) -> [PGIndex] {
-        let constraintNames = Set(details.constraints.filter { [.primaryKey, .unique, .exclusion].contains($0.kind) }.map(\.name))
-        return details.indexes.filter { !$0.isPrimary && !constraintNames.contains($0.name) }
+        let constraintNames = Set(details.constraints.filter { [.primaryKey, .unique, .exclusion].contains($0.kind) }.map { ScalarName($0.name) })
+        return details.indexes.filter { !$0.isPrimary && !constraintNames.contains(ScalarName($0.name)) }
     }
 
     /// The column default `nextval('orders_id_seq'::regclass)` names, as the sequence's own text: `orders_id_seq`.

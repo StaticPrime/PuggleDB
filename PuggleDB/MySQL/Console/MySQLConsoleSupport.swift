@@ -62,9 +62,21 @@ nonisolated extension MySQLDialect: RelationalConsoleSupport {
 
     // MARK: The connection
 
+    /// The number the connection's greeting gave, which is the server's (`CONNECTION_ID()`) only where the server keeps it.
     func processID(of connection: any RelationalConnection) -> Int? {
-        (connection as? any MySQLConnection).map { Int($0.connectionID) }
+        guard let connection = connection as? any MySQLConnection, connection.keepsConnectionID else { return nil }
+        return Int(connection.connectionID)
     }
+
+    func processNote(of connection: any RelationalConnection) -> String? {
+        guard let connection = connection as? any MySQLConnection, !connection.keepsConnectionID else { return nil }
+        return Self.unknownConnectionNumber
+    }
+
+    /// Why a console behind something that numbers connections its own way shows no number for its connection.
+    static let unknownConnectionNumber = "PuggleDB can’t be sure which number the server knows this console’s connection by: something in between, "
+        + "such as a proxy, may number connections its own way, and the server may know the console by another number from one statement to the "
+        + "next. A number shown here could find another client’s connection in Processes, so none is shown."
 
     func useDatabaseStatement(_ database: String, server: (any RelationalSession)?) -> String? {
         "USE " + quoteIdentifier(database)

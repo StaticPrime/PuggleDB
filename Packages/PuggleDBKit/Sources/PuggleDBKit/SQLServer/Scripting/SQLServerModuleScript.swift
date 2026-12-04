@@ -328,12 +328,19 @@ enum SQLServerModuleScript {
                 return [SQLServerScriptBatch(try written(.createOrAlter), settings: settings)]
             }
             if canCreateOrAlter, let stub {
-                let makeStub = SQLServerScriptStatements.guarded(existence, "EXEC sys.sp_executesql \(SQLServerScriptText.literal(stub));")
-                return [SQLServerScriptBatch(makeStub), SQLServerScriptBatch(try written(.alter), settings: settings)]
+                return [SQLServerScriptBatch(executed(stub, unless: existence)), SQLServerScriptBatch(try written(.alter), settings: settings)]
             }
-            let create = SQLServerScriptStatements.guarded(existence, "EXEC sys.sp_executesql \(SQLServerScriptText.literal(try written(.create)));")
-            return [SQLServerScriptBatch(create, settings: settings)]
+            return [SQLServerScriptBatch(executed(try written(.create), unless: existence), settings: settings)]
         }
+    }
+
+    /// `EXEC sys.sp_executesql` of `statement` under `IF <existence>`. sp_executesql takes its statement as a constant
+    /// or a variable, never as text joined on, so a statement with a backslash right before a line break (a comment
+    /// that ends with a folder’s path) goes in a variable declared before the IF.
+    static func executed(_ statement: String, unless existence: String) -> String {
+        var variables = SQLServerScriptText.variables()
+        let text = variables.text(statement)
+        return variables.statement(SQLServerScriptStatements.guarded(existence, "EXEC sys.sp_executesql \(text);"))
     }
 
     /// A trigger’s state after CREATE: DISABLE when it’s disabled, and its firing order.
@@ -358,18 +365,23 @@ enum SQLServerModuleScript {
             namespace = "SERVER"
         }
         if module.isDisabled { statements.append("DISABLE TRIGGER \(triggerName) ON \(on);") }
-        statements += triggerOrder(trigger: triggerName, events: module.events, namespace: namespace)
-        return statements.isEmpty ? [] : [statements.joined(separator: "\n")]
+        var variables = SQLServerScriptText.variables()
+        statements += triggerOrder(trigger: triggerName, events: module.events, namespace: namespace, variables: &variables)
+        return statements.isEmpty ? [] : [variables.statement(statements.joined(separator: "\n"))]
     }
 
-    /// `EXEC sys.sp_settriggerorder …` for each event the trigger fires first or last on.
-    static func triggerOrder(trigger: String, events: [SQLServerTableDefinition.TriggerEvent], namespace: String?) -> [String] {
-        events.flatMap { event -> [String] in
+    /// `EXEC sys.sp_settriggerorder …` for each event the trigger fires first or last on. A procedure’s argument takes
+    /// no expression, so a trigger name a literal can’t hold in one piece goes in one of `variables`, which the batch
+    /// declares first.
+    static func triggerOrder(trigger: String, events: [SQLServerTableDefinition.TriggerEvent], namespace: String?, variables: inout TSQLVariables) -> [String] {
+        guard events.contains(where: { $0.isFirst || $0.isLast }) else { return [] }
+        let name = variables.text(trigger)
+        return events.flatMap { event -> [String] in
             var orders: [String] = []
             if event.isFirst { orders.append("First") }
             if event.isLast { orders.append("Last") }
             return orders.map { order in
-                "EXEC sys.sp_settriggerorder @triggername = \(SQLServerScriptText.literal(trigger)), @order = \(SQLServerScriptText.literal(order)), "
+                "EXEC sys.sp_settriggerorder @triggername = \(name), @order = \(SQLServerScriptText.literal(order)), "
                     + "@stmttype = \(SQLServerScriptText.literal(event.type))" + (namespace.map { ", @namespace = \(SQLServerScriptText.literal($0))" } ?? "") + ";"
             }
         }
@@ -495,7 +507,13 @@ enum SQLServerModuleScript {
         switch module.executeAsPrincipalID {
         case nil: break
         case -2: options.append("EXECUTE AS OWNER")
-        default: if let user = module.executeAs { options.append("EXECUTE AS " + SQLServerScriptText.literal(user)) }
+        default:
+            if let user = module.executeAs {
+                if let problem = SQLServerScriptText.quotedOnlyProblem(user, "The user “\(user)” that “\(module.displayName)” runs as", takes: "the user a module runs as") {
+                    throw SQLServerScriptingError(.notScriptable, problem)
+                }
+                options.append("EXECUTE AS " + SQLServerScriptText.literal(user))
+            }
         }
         let with = options.isEmpty ? "" : "\nWITH " + options.joined(separator: ", ")
         let arguments = module.arguments.map(parameterDeclaration)

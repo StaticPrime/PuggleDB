@@ -5,7 +5,7 @@ import Testing
 /// Awkward names and values on a real server (`PUGGLEDB_LIVE_PG_URI`): quotes, backslashes, wildcards and line breaks with
 /// a mark joined to them, in objects made, opened, filtered, edited, copied, scripted, dumped, restored and dropped. Each
 /// test works in databases of its own, beside a table that only a name or a value run as SQL would drop.
-@Suite("Live: PostgreSQL awkward names", .enabled(if: PGLive.isAvailable), .serialized, .timeLimit(.minutes(3)))
+@Suite("Live: PostgreSQL awkward names", .enabled(if: PGLive.isAvailable), .inPGTurns, .serialized, .timeLimit(.minutes(3)))
 struct PGQuotingLiveTests {
     private typealias Server = PGServerReading
 
@@ -84,7 +84,7 @@ struct PGQuotingLiveTests {
                 #expect(details.columns.map { Server.scalars($0.name) } == ["id", Self.column, "tags", "state"].map(Server.scalars))
                 #expect(details.relation.comment.map(Server.scalars) == Server.scalars(Self.values[0]) && details.columns[1].collation.map(Server.scalars) == Server.scalars(Self.collation))
                 // Added as a table tab adds rows, then opened.
-                let added = PGRowChanges(inserts: Self.values.map { [Self.column: $0, "tags": PGDumpFacts.arrayText([$0, "plain"]), "state": $0] })
+                let added = PGRowChanges(inserts: Self.values.map { .byName([Self.column: $0, "tags": PGDumpFacts.arrayText([$0, "plain"]), "state": $0]) })
                 for statement in try added.statements(for: details) {
                     #expect(try await session.query(statement.sql, parameters: statement.parameters, in: database).rowCount == 1)
                 }
@@ -112,9 +112,9 @@ struct PGQuotingLiveTests {
                     #expect(try await Self.count(tags.tableQuery(for: ref, types: types).countSQL, session: session, database: database) == 1)
                 }
                 // Edited by its preview, run as one script.
-                let key = PGRowChanges.RowKey(values: ["id": page.rows[0][0]])
-                let edits = PGRowChanges(updates: [key: [Self.column: Self.values[1]]], inserts: [[Self.column: Self.values[0], "state": nil]],
-                                         deletes: [PGRowChanges.RowKey(values: ["id": page.rows[2][0]])])
+                let key = PGRowChanges.RowKey(values: .byName(["id": page.rows[0][0]]))
+                let edits = PGRowChanges(updates: [key: .byName([Self.column: Self.values[1]])], inserts: [.byName([Self.column: Self.values[0], "state": nil])],
+                                         deletes: [PGRowChanges.RowKey(values: .byName(["id": page.rows[2][0]]))])
                 #expect(try await Self.run(.text(edits.previewSQL(for: details)), session: session, database: database).isEmpty)
                 let after = try await session.query(query.selectSQL, in: database)
                 #expect(after.rows.map { Server.scalars($0[1] ?? "") } == ([Self.values[1], Self.values[1]] + Self.values.dropFirst(3) + [Self.values[0]]).map(Server.scalars))

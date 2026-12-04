@@ -27,12 +27,14 @@ final class PostgresStructureModel {
     private(set) var loadError: String?
     var notice: (text: String, isError: Bool)?
     var section: Section = .columns
-    var selectedColumn: String?
-    var selectedConstraint: String?
-    var selectedIndex: String?
-    var selectedTrigger: String?
+    /// The rows selected, by their names' scalars (the tables' IDs): of two whose names differ only in how an accent is
+    /// written, each is selected on its own.
+    var selectedColumn: ScalarName?
+    var selectedConstraint: ScalarName?
+    var selectedIndex: ScalarName?
+    var selectedTrigger: ScalarName?
     /// A foreign key pointing here, by its table and name ("public.order_items/order_items_order_id_fkey").
-    var selectedReference: String?
+    var selectedReference: ScalarName?
     @ObservationIgnored private var task: Task<Void, Never>?
 
     init(relation: PGRelationRef, connection: PostgresOpenConnection, workspace: PostgresWorkspaceModel?) {
@@ -110,6 +112,7 @@ final class PostgresStructureModel {
     /// Shows a section with one of its rows selected (the explorer's rows open it this way).
     func select(_ section: Section, _ name: String) {
         self.section = section
+        let name = ScalarName(name)
         switch section {
         case .columns: selectedColumn = name
         case .constraints: selectedConstraint = name
@@ -144,12 +147,12 @@ final class PostgresStructureModel {
     }
 
     func editColumn(_ name: String) {
-        guard let details, canChange, let column = details.columns.first(where: { $0.name == name }) else { return }
+        guard let details, canChange, let column = details.columns.first(where: { ScalarName.same($0.name, name) }) else { return }
         PostgresStructureActions.editColumn(column, of: details, connection: connection, over: window) { [weak self] in self?.changed($0) }
     }
 
     func dropColumn(_ name: String) {
-        guard let details, canChange, let column = details.columns.first(where: { $0.name == name }) else { return }
+        guard let details, canChange, let column = details.columns.first(where: { ScalarName.same($0.name, name) }) else { return }
         PostgresStructureActions.dropColumn(column, of: details, connection: connection, over: window) { [weak self] in
             self?.selectedColumn = nil
             self?.changed($0)
@@ -162,7 +165,7 @@ final class PostgresStructureModel {
     }
 
     func dropIndex(_ name: String) {
-        guard let details, canChange, let index = details.indexes.first(where: { $0.name == name }) else { return }
+        guard let details, canChange, let index = details.indexes.first(where: { ScalarName.same($0.name, name) }) else { return }
         PostgresStructureActions.dropIndex(index, of: details, connection: connection, over: window) { [weak self] in
             self?.selectedIndex = nil
             self?.changed($0)
@@ -182,7 +185,7 @@ final class PostgresStructureModel {
     }
 
     func dropConstraint(_ name: String) {
-        guard let details, canChange, let constraint = details.constraints.first(where: { $0.name == name }) else { return }
+        guard let details, canChange, let constraint = details.constraints.first(where: { ScalarName.same($0.name, name) }) else { return }
         PostgresStructureActions.dropConstraint(constraint, of: details, connection: connection, over: window) { [weak self] in
             self?.selectedConstraint = nil
             self?.changed($0)
@@ -190,7 +193,7 @@ final class PostgresStructureModel {
     }
 
     func dropTrigger(_ name: String) {
-        guard let details, canChange, let trigger = details.triggers.first(where: { $0.name == name }) else { return }
+        guard let details, canChange, let trigger = details.triggers.first(where: { ScalarName.same($0.name, name) }) else { return }
         PostgresStructureActions.dropTrigger(trigger, of: details, connection: connection, over: window) { [weak self] in
             self?.selectedTrigger = nil
             self?.changed($0)
@@ -225,3 +228,12 @@ extension PostgresStructureModel: Hashable {
     static func == (lhs: PostgresStructureModel, rhs: PostgresStructureModel) -> Bool { lhs === rhs }
     func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 }
+
+#if DEBUG
+extension PostgresStructureModel {
+    /// Shows `details` as if they were read, for the self-test's checks, which have no server to read them from.
+    func show(_ details: PGTableDetails) {
+        self.details = details
+    }
+}
+#endif

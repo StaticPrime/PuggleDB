@@ -235,7 +235,7 @@ final class RelationalColumnForm {
         if words.needsDefault, !isNullable, original == nil, !hasIdentity, !isComputed, defaultExpression.trimmingCharacters(in: .whitespaces).isEmpty {
             return "A new column that can’t be NULL needs a default for the rows already there."
         }
-        return nil
+        return words.commentProblem(comment)
     }
 }
 
@@ -350,8 +350,12 @@ final class RelationalKeyForm {
         case .unique: "UQ"
         default: "CK"
         }
-        name = RelationalStructureNames.unique(prefix + "_" + table.name, taken: takenNames, maxLength: maxNameLength)
+        let fixed = kind == .primaryKey ? words.primaryKeyName : nil
+        name = fixed ?? RelationalStructureNames.unique(prefix + "_" + table.name, taken: takenNames, maxLength: maxNameLength)
     }
+
+    /// The key's name is the server's for every primary key (MySQL's PRIMARY): shown, and not changed.
+    var hasFixedName: Bool { kind == .primaryKey && words.primaryKeyName != nil }
 
     var title: String {
         switch kind {
@@ -362,15 +366,16 @@ final class RelationalKeyForm {
     }
 
     var draft: RelationalConstraintDraft {
-        RelationalConstraintDraft(name: name.trimmingCharacters(in: .whitespaces), kind: kind, columns: keys.map(\.column),
-                                  expression: kind == .check ? expression.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
-                                  isClustered: kind == .check || !hasClusteredIndexes ? nil : isClustered, checksExistingRows: checksExistingRows)
+        let name = hasFixedName ? words.primaryKeyName ?? name : name.trimmingCharacters(in: .whitespaces)
+        return RelationalConstraintDraft(name: name, kind: kind, columns: keys.map(\.column),
+                                         expression: kind == .check ? expression.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                                         isClustered: kind == .check || !hasClusteredIndexes ? nil : isClustered, checksExistingRows: checksExistingRows)
     }
 
     var problem: String? {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
-        if trimmed.isEmpty { return "Enter a name." }
-        if takenNames.contains(trimmed.lowercased()) { return "The table already has something named “\(trimmed)”." }
+        if !hasFixedName, trimmed.isEmpty { return "Enter a name." }
+        if !hasFixedName, takenNames.contains(trimmed.lowercased()) { return "The table already has something named “\(trimmed)”." }
         if kind == .check {
             if expression.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter the condition every row must meet." }
         } else if keys.isEmpty {
@@ -392,6 +397,8 @@ struct RelationalKeyFormView: View {
                                      sql: shown.sql, syntax: syntax, sqlNote: shown.note, action: form.title, done: { done(form.draft) }) {
             FieldRow("Name") {
                 TextField("Name", text: $form.name).textFieldStyle(.roundedBorder).font(.code(12)).accessibilityLabel("Name")
+                    .disabled(form.hasFixedName)
+                    .help(form.hasFixedName ? "The server calls every primary key \(form.name)." : "")
             }
             if form.kind == .check {
                 FieldRow("Condition") {

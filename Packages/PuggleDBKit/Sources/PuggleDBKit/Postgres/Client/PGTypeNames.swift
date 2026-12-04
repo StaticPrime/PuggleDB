@@ -1,39 +1,45 @@
 import Foundation
 import os
 
-/// The names `format_type(oid, typmod)` gives result columns' types, per session. The built-in types without a
-/// modifier are known from the start; anything else is asked for once, on the connection that met it, right after
-/// its result, and remembered.
+/// The names `format_type(oid, typmod)` gives result columns' types, per session and database. The built-in types
+/// without a modifier are known from the start, in every database; anything else is asked for once in each database,
+/// on the connection that met it, right after its result, and remembered for that database alone: an OID names a type
+/// only in its own database (a type copied from a template keeps its OID, and either copy can be renamed).
 final class PGTypeNames: Sendable {
     struct Key: Hashable, Sendable {
         var oid: UInt32
         var modifier: Int32
     }
 
-    private let names = OSAllocatedUnfairLock<[Key: String]>(initialState: PGTypeNames.builtIns)
+    /// The names looked up, by database, scalar by scalar.
+    private let names = OSAllocatedUnfairLock<[ScalarName: [Key: String]]>(initialState: [:])
 
-    /// The keys among `columns` without a name yet, each once.
-    func missing(in columns: [PGColumn]) -> [Key] {
+    /// The keys among `columns` without a name yet in `database`, each once.
+    func missing(in columns: [PGColumn], database: String) -> [Key] {
         names.withLock { names in
+            let known = names[ScalarName(database)] ?? [:]
             var seen = Set<Key>()
             return columns.compactMap { column in
                 let key = Key(oid: column.typeOID, modifier: column.typeModifier)
-                guard names[key] == nil, seen.insert(key).inserted else { return nil }
+                guard PGTypeNames.builtIns[key] == nil, known[key] == nil, seen.insert(key).inserted else { return nil }
                 return key
             }
         }
     }
 
-    func store(_ entries: [Key: String]) {
-        names.withLock { $0.merge(entries) { _, new in new } }
+    /// Names `lookupSQL` read in `database`.
+    func store(_ entries: [Key: String], database: String) {
+        names.withLock { $0[ScalarName(database), default: [:]].merge(entries) { _, new in new } }
     }
 
-    /// `columns` with every type name known so far.
-    func named(_ columns: [PGColumn]) -> [PGColumn] {
+    /// `columns` with every type name known so far in `database`.
+    func named(_ columns: [PGColumn], database: String) -> [PGColumn] {
         names.withLock { names in
-            columns.map { column in
+            let known = names[ScalarName(database)] ?? [:]
+            return columns.map { column in
                 var named = column
-                if named.typeName.isEmpty { named.typeName = names[Key(oid: column.typeOID, modifier: column.typeModifier)] ?? "" }
+                let key = Key(oid: column.typeOID, modifier: column.typeModifier)
+                if named.typeName.isEmpty { named.typeName = PGTypeNames.builtIns[key] ?? known[key] ?? "" }
                 return named
             }
         }

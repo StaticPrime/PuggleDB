@@ -451,6 +451,8 @@ final class ValueCellView: NSTableCellView {
     private let icon = NSImageView()
     private let label = NSTextField(labelWithString: "")
     private let showsIcon: Bool
+    /// The text's own color, which a selected row's blue turns white.
+    private var textColor = NSColor.labelColor
 
     init(identifier: NSUserInterfaceItemIdentifier, showsIcon: Bool) {
         self.showsIcon = showsIcon
@@ -488,12 +490,23 @@ final class ValueCellView: NSTableCellView {
     func show(text: String, color: NSColor, icon symbol: String? = nil, iconColor: NSColor = .secondaryLabelColor,
               weight: NSFont.Weight = .regular, monospaced: Bool = false) {
         label.stringValue = text
-        label.textColor = color
+        textColor = color
+        applyTextColor()
         label.font = monospaced ? Theme.codeFont(12, weight) : .systemFont(ofSize: 12.5, weight: weight)
         if showsIcon {
             icon.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
             icon.contentTintColor = iconColor
         }
+    }
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        // A value being edited keeps the color its editing gave it.
+        didSet { if !label.isEditable { applyTextColor() } }
+    }
+
+    /// Selected rows' text is white on the accent color, as a SQL table's is.
+    private func applyTextColor() {
+        label.textColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : textColor
     }
 
     /// The SF Symbol for a value's type, as the tree's keys and the table's cells show it.

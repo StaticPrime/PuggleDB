@@ -24,6 +24,12 @@ struct RelationalStructureFormWords {
     var uncheckedKey: String
     /// A foreign key's action can set its columns to their defaults.
     var setsDefaults: Bool
+    /// The name the server gives every primary key, which Add Primary Key shows and can't change (MySQL's PRIMARY); nil
+    /// where a key is named in its form.
+    var primaryKeyName: String? = nil
+    /// Why the server can't keep a comment (a description) as it's typed, in a sentence; nil when it can. MySQL's turn
+    /// characters past U+FFFF into question marks.
+    var commentProblem: @Sendable (String) -> String? = { _ in nil }
 
     /// A kind's words (an Azure SQL Database connection's are SQL Server's, an Amazon Aurora MySQL one's MySQL's).
     static func words(for kind: DatabaseKind) -> RelationalStructureFormWords {

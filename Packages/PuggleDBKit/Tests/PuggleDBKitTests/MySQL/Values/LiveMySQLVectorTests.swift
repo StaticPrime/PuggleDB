@@ -54,10 +54,10 @@ struct LiveMySQLVectorTests {
                 == [["1", "[3,2,1]"], ["4", "[0.5,0.25,0.125]"]])
 
             // Filters, written and read back.
-            let types = Dictionary(details.columns.map { ($0.name, $0.type) }, uniquingKeysWith: { first, _ in first })
+            let types = RelationalColumnTypes(details.columns.map { ($0.name, $0.type) })
             func ids(_ condition: RelationalCondition) async throws -> [String] {
                 let clause = dialect.whereClause(RelationalConditionGroup(items: [.condition(condition)]), types: types)
-                let again = dialect.whereClause(dialect.readConditions(clause), types: types)
+                let again = dialect.whereClause(dialect.readConditions(clause, types: types), types: types)
                 #expect(again == clause, "\(clause) read back as \(again)")
                 let query = RelationalTableQuery(object: table, whereClause: clause, orderBy: "id")
                 return try await session.query(dialect.selectSQL(query), in: database).rows.compactMap { $0.first ?? nil }

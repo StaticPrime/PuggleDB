@@ -3,7 +3,7 @@ import Testing
 @testable import PuggleDBKit
 
 /// The client against a real server (`PUGGLEDB_LIVE_PG_URI`).
-@Suite("Live: PostgreSQL client", .enabled(if: PGLive.isAvailable), .timeLimit(.minutes(3)))
+@Suite("Live: PostgreSQL client", .enabled(if: PGLive.isAvailable), .inPGTurns, .timeLimit(.minutes(3)))
 struct LivePostgresClientTests {
     private var uri: String { PGLive.uri ?? "" }
 
@@ -92,7 +92,8 @@ struct LivePostgresClientTests {
         #expect(batches.value == 60)
         let clock = ContinuousClock()
         let start = clock.now
-        let first = try await session.execute("SELECT g FROM generate_series(1, 50000000) g", parameters: [], in: "postgres", options: PGExecuteOptions(maxRows: 100))
+        // In the select list the server makes the series a row at a time; in FROM it makes all 50 million rows before the first.
+        let first = try await session.execute("SELECT generate_series(1, 50000000) AS g", parameters: [], in: "postgres", options: PGExecuteOptions(maxRows: 100))
         #expect(first.first?.rows.count == 100)
         #expect(first.first?.commandTag == "")
         #expect(start.duration(to: clock.now) < .seconds(5))
@@ -312,6 +313,74 @@ struct LivePostgresClientTests {
         await admin.disconnect()
     }
 
+    @Test("A connection closed with a wait for the server is gone from it when the close returns, though its process first drops 400 temporary tables: catches a console's Reconnect refused at its role's connection limit")
+    func closeAndWaitForServer() async throws {
+        let admin = try await PGLive.session()
+        let database = admin.profile.initialDatabase
+        let role = "puggledb_t_wait_" + UUID().uuidString.prefix(8).lowercased()
+        _ = try await admin.execute("CREATE ROLE \(role) LOGIN PASSWORD 'wait'", in: database)
+        do {
+            let request = try PGLiveServers.request(uri, secrets: ConnectionSecrets(password: "wait")) { profile in
+                profile.username = role
+                profile.auth = .password
+            }
+            let session = try await PGLiveServers.connector.connect(request)
+            var console = try await session.openConnection(to: database)
+            for _ in 0..<3 {
+                _ = try await console.execute("DO $$ BEGIN FOR i IN 1..400 LOOP EXECUTE format('CREATE TEMPORARY TABLE t%s (a integer PRIMARY KEY, b text)', i); END LOOP; END $$")
+                // The role at its limit: the console's own connection and the session's pooled one.
+                let count = try await admin.query("SELECT count(*)::text FROM pg_catalog.pg_stat_activity WHERE usename = $1", parameters: [role], in: database)
+                _ = try await admin.execute("ALTER ROLE \(role) CONNECTION LIMIT \(count.rows.first?.first.flatMap { $0 } ?? "1")", in: database)
+                await console.closeAndWaitForServer()
+                #expect(try await admin.query("SELECT count(*)::text FROM pg_catalog.pg_stat_activity WHERE pid = $1", parameters: [String(console.processID)],
+                                              in: database).rows == [["0"]])
+                console = try await session.openConnection(to: database)
+                _ = try await admin.execute("ALTER ROLE \(role) CONNECTION LIMIT -1", in: database)
+            }
+            await console.close()
+            await session.disconnect()
+        } catch {
+            _ = try? await admin.execute("DROP ROLE \(role)", in: database)
+            await admin.disconnect()
+            throw error
+        }
+        _ = try await admin.execute("DROP ROLE \(role)", in: database)
+        await admin.disconnect()
+    }
+
+    @Test("Statements on pooled connections to two databases whose names differ only in how an accent is written each run in their own database: catches a statement for one run in the other, as pools kept under a String take the two for one")
+    func accentTwinDatabases() async throws {
+        let admin = try await PGLive.session()
+        let home = admin.profile.initialDatabase
+        let suffix = UUID().uuidString.prefix(8).lowercased()
+        let names = ["puggledb_t_caf\u{E9}_" + suffix, "puggledb_t_cafe\u{301}_" + suffix]
+        let force = admin.serverVersion.major >= 13 ? " WITH (FORCE)" : ""
+        func dropBoth() async {
+            for name in names { _ = try? await admin.execute("DROP DATABASE IF EXISTS " + PostgresSQL.quoteIdentifier(name) + force, in: home) }
+            await admin.disconnect()
+        }
+        do {
+            for (index, name) in names.enumerated() {
+                _ = try await admin.execute("CREATE DATABASE " + PostgresSQL.quoteIdentifier(name), in: home)
+                // Made on a connection of its own to each, as the pools are what's checked.
+                let connection = try await admin.openConnection(to: name)
+                _ = try await connection.execute("CREATE TABLE marker (n integer); INSERT INTO marker VALUES (\(index))")
+                await connection.close()
+            }
+            let session = try await PGLive.session()
+            for index in [0, 1, 0, 1] {
+                let row = try await session.query("SELECT n::text, pg_catalog.current_database()::text FROM marker", in: names[index]).rows.first ?? []
+                #expect(row.count == 2 && row[0] == String(index), "\(index): \(row)")
+                #expect(EquivalentNames.bytes([row.last.flatMap { $0 } ?? ""]) == EquivalentNames.bytes([names[index]]))
+            }
+            await session.disconnect()
+        } catch {
+            await dropBoth()
+            throw error
+        }
+        await dropBoth()
+    }
+
     @Test("A wrong database or password reads as a sentence")
     func refusals() async throws {
         await #expect(throws: DatabaseError.configuration(message: "There’s no database no_such_db on 127.0.0.1:\(try port(uri)). Check the database name.")) {
@@ -332,7 +401,7 @@ struct LivePostgresClientTests {
 }
 
 /// Users that sign in each way the server can ask (`PUGGLEDB_LIVE_PG_SCRAM_URI`, `_MD5_URI`, `_TRUST_URI`).
-@Suite("Live: PostgreSQL sign-in", .enabled(if: PGLiveServers.scramURI != nil), .timeLimit(.minutes(2)))
+@Suite("Live: PostgreSQL sign-in", .enabled(if: PGLiveServers.scramURI != nil), .inPGTurns, .timeLimit(.minutes(2)))
 struct LivePostgresSignInTests {
     private func signedIn(_ uri: String?) async throws -> String? {
         guard let uri else { return nil }
@@ -367,7 +436,7 @@ struct LivePostgresSignInTests {
 }
 
 /// TLS against a server with `ssl = on` (`PUGGLEDB_LIVE_PG_TLS_URI` and `PUGGLEDB_LIVE_PG_TLS_CA`).
-@Suite("Live: PostgreSQL TLS", .enabled(if: PGLiveServers.hasTLS), .timeLimit(.minutes(2)))
+@Suite("Live: PostgreSQL TLS", .enabled(if: PGLiveServers.hasTLS), .inPGTurns, .timeLimit(.minutes(2)))
 struct LivePostgresTLSTests {
     private var uri: String { PGLiveServers.tlsURI ?? "" }
 
@@ -490,7 +559,7 @@ struct LivePostgresTLSTests {
 }
 
 /// target_session_attrs with two servers, one read-only (`PUGGLEDB_LIVE_PG_URI` and `PUGGLEDB_LIVE_PG_READONLY_URI`).
-@Suite("Live: PostgreSQL target sessions", .enabled(if: PGLive.isAvailable && PGLiveServers.readOnlyURI != nil), .timeLimit(.minutes(2)))
+@Suite("Live: PostgreSQL target sessions", .enabled(if: PGLive.isAvailable && PGLiveServers.readOnlyURI != nil), .inPGTurns, .timeLimit(.minutes(2)))
 struct LivePostgresTargetTests {
     private func chosen(_ target: PostgresTargetSession, readOnlyFirst: Bool = true) async throws -> Int? {
         let (writable, _) = try PostgresConnectionString.parse(PGLive.uri ?? "")

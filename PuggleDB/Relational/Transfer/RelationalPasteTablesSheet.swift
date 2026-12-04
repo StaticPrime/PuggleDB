@@ -128,7 +128,14 @@ final class RelationalPasteTablesState {
     let targetSession: any RelationalSession
     let app: AppModel
     let closer: SheetCloser
-    var database: String
+    /// The database pasted into, by its name's scalars: choosing `é` after `e` with U+0301 (two databases to MySQL) is a
+    /// change the sheet sees, and lists that database's schemas and tables, though a `String`'s `==` takes the two for one.
+    var chosenDatabase: ScalarName
+    /// The database pasted into, as written.
+    var database: String {
+        get { chosenDatabase.text }
+        set { chosenDatabase = ScalarName(newValue) }
+    }
     var schema: String
     var rows: [Row]
     var existing: RelationalExistingTablePolicy = .append
@@ -157,7 +164,7 @@ final class RelationalPasteTablesState {
         let first = clipboard.tables.first
         let database = database ?? (source.id == target.id ? first?.database : nil) ?? target.initialDatabase
         let schema = schema ?? first?.schema ?? RelationalTransferChoices.choices(for: target.kind).defaultSchema
-        self.database = database
+        chosenDatabase = ScalarName(database)
         self.schema = schema
         // Pasted beside itself, a table is named as a copy.
         rows = clipboard.tables.map { table in
@@ -340,7 +347,7 @@ private struct RelationalPasteTablesView: View {
                         Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(Theme.textTertiary)
                             .accessibilityHidden(true)
                         RelationalTransferDatabasePicker(database: $state.database, names: state.databaseNames)
-                            .onChange(of: state.database) { _, _ in state.loadTarget() }
+                            .onChange(of: state.chosenDatabase) { _, _ in state.loadTarget() }
                     }
                 }
                 if state.usesSchemas {

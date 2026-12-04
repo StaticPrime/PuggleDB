@@ -35,7 +35,10 @@ enum SQLServerObjectScripts {
         }
         create += ";"
         if context.options.checkExistence {
-            create = Statements.guarded("SCHEMA_ID(\(literal)) IS NULL", "EXEC sys.sp_executesql \(SQLServerScriptText.literal(create));")
+            // sp_executesql takes its statement as a constant or a variable, never as text joined on.
+            var variables = SQLServerScriptText.variables()
+            let statement = variables.text(create)
+            create = variables.statement(Statements.guarded("SCHEMA_ID(\(literal)) IS NULL", "EXEC sys.sp_executesql \(statement);"))
         }
         script.create = [SQLServerScriptBatch(create)]
         if context.options.includeExtendedProperties {
@@ -203,18 +206,21 @@ enum SQLServerObjectScripts {
         var script = SQLServerObjectScript()
         var create: String
         var after: [String] = []
+        // The bindings’ batch: a procedure’s argument takes no expression, so a name a literal can’t hold in one piece
+        // goes in a variable.
+        var variables = SQLServerScriptText.variables()
         switch kind {
         case .alias:
             let base = SQLServerScriptText.systemTypeName(row.text("base_type"), maxLength: row.int("max_length") ?? 0, precision: row.int("precision") ?? 0,
                                                           scale: row.int("scale") ?? 0)
             create = "CREATE TYPE \(qualified.sql) FROM \(base) \(row.bool("is_nullable") ? "NULL" : "NOT NULL");"
             if let rule = row.optional("rule_name") {
-                after.append("EXEC sys.sp_bindrule @rulename = \(SQLServerScriptText.literal(SQLServerQualifiedName(schema: row.text("rule_schema"), name: rule).sql)), "
-                             + "@objname = \(SQLServerScriptText.literal(qualified.sql));")
+                after.append("EXEC sys.sp_bindrule @rulename = \(variables.text(SQLServerQualifiedName(schema: row.text("rule_schema"), name: rule).sql)), "
+                             + "@objname = \(variables.text(qualified.sql));")
             }
             if let boundDefault = row.optional("default_name") {
-                after.append("EXEC sys.sp_bindefault @defname = \(SQLServerScriptText.literal(SQLServerQualifiedName(schema: row.text("default_schema"), name: boundDefault).sql)), "
-                             + "@objname = \(SQLServerScriptText.literal(qualified.sql));")
+                after.append("EXEC sys.sp_bindefault @defname = \(variables.text(SQLServerQualifiedName(schema: row.text("default_schema"), name: boundDefault).sql)), "
+                             + "@objname = \(variables.text(qualified.sql));")
             }
         case .clr:
             create = "CREATE TYPE \(qualified.sql)\nEXTERNAL NAME \(SQLServerScriptText.quote(row.text("assembly_name"))).\(SQLServerScriptText.quote(row.text("assembly_class")));"
@@ -226,7 +232,7 @@ enum SQLServerObjectScripts {
         if context.options.checkExistence {
             create = Statements.guarded("TYPE_ID(\(SQLServerScriptText.literal(qualified.sql))) IS NULL", create)
         }
-        script.create = [SQLServerScriptBatch(create)] + (after.isEmpty ? [] : [SQLServerScriptBatch(after.joined(separator: "\n"))])
+        script.create = [SQLServerScriptBatch(create)] + (after.isEmpty ? [] : [SQLServerScriptBatch(variables.statement(after.joined(separator: "\n")))])
         if context.options.includeExtendedProperties {
             script.properties = (sets["properties"] ?? []).map {
                 Statements.addProperty($0.text("name"), value: $0.optional("value"), levels: .object(schema: schema, type: "TYPE", name: name),
@@ -283,12 +289,14 @@ enum SQLServerObjectScripts {
         guard let row = sets["collection"]?.first, let content = row.optional("content") else {
             throw SQLServerScriptingError.notFound("The XML schema collection “\(qualified.display)”", database: database)
         }
-        var create = "CREATE XML SCHEMA COLLECTION \(qualified.sql) AS \(SQLServerScriptText.literal(content));"
+        // The collection’s text is a constant or a variable, never text joined on.
+        var variables = SQLServerScriptText.variables()
+        var create = "CREATE XML SCHEMA COLLECTION \(qualified.sql) AS \(variables.text(content));"
         if context.options.checkExistence {
             create = Statements.guarded("NOT EXISTS (SELECT 1 FROM sys.xml_schema_collections WHERE schema_id = SCHEMA_ID(\(SQLServerScriptText.literal(schema))) "
                                         + "AND name = \(SQLServerScriptText.literal(name)))", create)
         }
-        var script = SQLServerObjectScript(create: [SQLServerScriptBatch(create)])
+        var script = SQLServerObjectScript(create: [SQLServerScriptBatch(variables.statement(create))])
         if context.options.includeExtendedProperties {
             script.properties = (sets["properties"] ?? []).map {
                 Statements.addProperty($0.text("name"), value: $0.optional("value"), levels: .object(schema: schema, type: "XML SCHEMA COLLECTION", name: name),
@@ -425,7 +433,11 @@ enum SQLServerObjectScripts {
         var batches = [SQLServerScriptBatch(create)]
         for file in files.dropFirst() {
             guard let bytes = file.optional("content") else { continue }
-            batches.append(SQLServerScriptBatch("ALTER ASSEMBLY \(SQLServerScriptText.quote(name)) ADD FILE FROM \(bytes) AS \(SQLServerScriptText.literal(file.text("name")));"))
+            let fileName = file.text("name")
+            if let problem = SQLServerScriptText.quotedOnlyProblem(fileName, "The name of the assembly “\(name)”’s file “\(fileName)”", takes: "an assembly file’s name") {
+                throw SQLServerScriptingError(.notScriptable, problem)
+            }
+            batches.append(SQLServerScriptBatch("ALTER ASSEMBLY \(SQLServerScriptText.quote(name)) ADD FILE FROM \(bytes) AS \(SQLServerScriptText.literal(fileName));"))
         }
         var script = SQLServerObjectScript(create: batches)
         if context.options.includePermissions {

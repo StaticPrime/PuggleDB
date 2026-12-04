@@ -113,13 +113,19 @@ extension RelationalStructureModel {
                              notes: setting.note.map { [$0] } ?? [], done: "“\(setting.title)” is now “\(choice.title)”.")
     }
 
-    /// Edit Description…: the table’s description, kept as an edit until the changes are applied.
+    /// Edit Description…: the table’s description, kept as an edit until the changes are applied. One the server can’t keep
+    /// as it’s typed is asked for again, with what was typed and why.
     func editTableDescription() {
         let current = preview?.comment ?? ""
         Task {
-            guard let text = await askForText("Describe \(object.displayName)", "The description is kept with the table, for people reading its structure.",
-                                              value: current, placeholder: "What the table holds", action: "Set Description", over: hostWindow) else { return }
-            setTableComment(text)
+            var text = current
+            var message = "The description is kept with the table, for people reading its structure."
+            while let typed = await askForText("Describe \(object.displayName)", message, value: text, placeholder: "What the table holds",
+                                               action: "Set Description", over: hostWindow) {
+                guard let problem = setTableComment(typed) else { return }
+                text = typed
+                message = problem
+            }
         }
     }
 

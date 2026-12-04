@@ -38,25 +38,25 @@ enum MySQLValueVectors {
 
     /// The canonical text of a text-protocol value given as hex.
     static func textRow(_ hex: String, _ column: MySQLColumnDefinition, limit: Int? = nil) throws -> String? {
-        try MySQLValueCodec.text(fromTextProtocol: Data(bytes(hex)), column: column, limit: limit).text
+        try MySQLValueCodec.text(fromTextProtocol: Data(bytes(hex)), column: column, limit: limit, spatialSystems: .builtIn).text
     }
 
     /// The canonical text of a text-protocol value given as text (its UTF-8 bytes).
     static func textRow(text: String, _ column: MySQLColumnDefinition, limit: Int? = nil) throws -> (String?, Bool) {
-        let result = try MySQLValueCodec.text(fromTextProtocol: Data(text.utf8), column: column, limit: limit)
+        let result = try MySQLValueCodec.text(fromTextProtocol: Data(text.utf8), column: column, limit: limit, spatialSystems: .builtIn)
         return (result.text, result.isTruncated)
     }
 
     /// The canonical text of a binary-protocol value given as hex.
     static func binaryRow(_ hex: String, _ column: MySQLColumnDefinition, limit: Int? = nil) throws -> String? {
-        try MySQLValueCodec.text(fromBinaryProtocol: Data(bytes(hex)), column: column, limit: limit).text
+        try MySQLValueCodec.text(fromBinaryProtocol: Data(bytes(hex)), column: column, limit: limit, spatialSystems: .builtIn).text
     }
 
     /// A value’s canonical text and whether it was cut, from either protocol.
     static func cut(_ hex: String, _ column: MySQLColumnDefinition, limit: Int?, binary: Bool = false) throws -> (String?, Bool) {
         let data = Data(bytes(hex))
-        let result = binary ? try MySQLValueCodec.text(fromBinaryProtocol: data, column: column, limit: limit)
-            : try MySQLValueCodec.text(fromTextProtocol: data, column: column, limit: limit)
+        let result = binary ? try MySQLValueCodec.text(fromBinaryProtocol: data, column: column, limit: limit, spatialSystems: .builtIn)
+            : try MySQLValueCodec.text(fromTextProtocol: data, column: column, limit: limit, spatialSystems: .builtIn)
         return (result.text, result.isTruncated)
     }
 
@@ -72,7 +72,7 @@ enum MySQLValueVectors {
 
     /// What `encodeParameter` sends, as (type, unsigned, hex of the bytes); "NULL" for no bytes.
     static func parameter(_ text: String?, _ type: RelationalColumnType?) throws -> (MySQLFieldType, Bool, String) {
-        let result = try MySQLValueCodec.encodeParameter(text, type: type)
+        let result = try MySQLValueCodec.encodeParameter(text, type: type, spatialSystems: .builtIn)
         return (result.type, result.isUnsigned, result.data.map { hex($0) } ?? "NULL")
     }
 

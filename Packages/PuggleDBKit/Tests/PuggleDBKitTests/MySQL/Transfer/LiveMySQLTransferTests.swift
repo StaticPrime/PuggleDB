@@ -220,6 +220,11 @@ struct LiveMySQLTransferTests {
           arguments: MySQLLive.Server.allCases)
     func loadsEveryValue(server: MySQLLive.Server) async throws {
         guard MySQLLive.isAvailable(server), try await Self.takesLocalFiles(server) else { return }
+        try await Self.loadsEveryValue(on: server)
+    }
+
+    /// The check, which `LiveMySQLLocalFilesTests` runs too, on a fresh install with `local_infile` turned on.
+    static func loadsEveryValue(on server: MySQLLive.Server) async throws {
         try await MySQLLive.withScratchDatabase("transfer_load", on: server) { session, database in
             _ = try await session.execute(Self.loadTable, in: database)
             let connection = try await session.openConnection(database: database)
@@ -238,6 +243,11 @@ struct LiveMySQLTransferTests {
           arguments: MySQLLive.Server.allCases)
     func loadWarnings(server: MySQLLive.Server) async throws {
         guard MySQLLive.isAvailable(server), try await Self.takesLocalFiles(server) else { return }
+        try await Self.loadWarnings(on: server)
+    }
+
+    /// The check, which `LiveMySQLLocalFilesTests` runs too, on a fresh install with `local_infile` turned on.
+    static func loadWarnings(on server: MySQLLive.Server) async throws {
         try await MySQLLive.withScratchDatabase("transfer_warnings", on: server) { session, database in
             _ = try await session.execute("CREATE TABLE w (id INT PRIMARY KEY, n INT NULL, d DECIMAL(10,2) NULL)", in: database)
             let table = RelationalObjectRef(database: database, schema: "", name: "w")
@@ -281,7 +291,11 @@ struct LiveMySQLTransferTests {
           arguments: MySQLLive.Server.allCases)
     func spatialBytes(server: MySQLLive.Server) async throws {
         guard MySQLLive.isAvailable(server) else { return }
-        let method: MySQLBulkLoader.Method = try await Self.takesLocalFiles(server) ? .loadData : .inserts
+        try await Self.spatialBytes(on: server, method: try await Self.takesLocalFiles(server) ? .loadData : .inserts)
+    }
+
+    /// The check, which `LiveMySQLLocalFilesTests` runs too, on a fresh install with `local_infile` turned on.
+    static func spatialBytes(on server: MySQLLive.Server, method: MySQLBulkLoader.Method) async throws {
         try await MySQLLive.withScratchDatabase("transfer_spatial", on: server) { session, database in
             try await LiveMySQLTransfer.run(["CREATE TABLE s (id INT PRIMARY KEY, p POINT SRID 4326 NULL, g GEOMETRY NULL)",
                                              "CREATE TABLE t LIKE s", "CREATE TABLE u LIKE s",

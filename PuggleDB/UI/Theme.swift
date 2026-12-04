@@ -49,7 +49,9 @@ enum Theme {
 
     static let textPrimary = dynamic(light: 0x1D1F21, dark: 0xE4E6E8)
     static let textSecondary = dynamic(light: 0x50565D, dark: 0xB0B5BB)
-    static let textTertiary = dynamic(light: 0x80868D, dark: 0x868C93)
+    /// The quietest text, which still says something (a hint under a field, a count, a placeholder): at least 4.5:1 on the
+    /// canvas, the bars and the panels in both appearances.
+    static let textTertiary = dynamic(light: 0x6A7077, dark: 0x8F959C)
     static let icon = dynamic(light: 0x50565D, dark: 0xB0B5BB)
 
     // MARK: Accents
@@ -57,15 +59,30 @@ enum Theme {
     /// PuggleDB's blue, from the logo.
     static let accent = dynamic(light: 0x0A8AC9, dark: 0x3DC3F2)
     static let accentNS = dynamicNS(light: 0x0A8AC9, dark: 0x3DC3F2)
-    /// Text and icons on the accent color.
+    /// PuggleDB's blue for words (a tool's name in its capsule, a badge, a link): darker in light, so it reads at 4.5:1 or
+    /// more on the canvas, the bars, the panels and the blue's own tints; the same as `accent` in dark.
+    static let accentText = dynamic(light: 0x066A9C, dark: 0x3DC3F2)
+    static let accentTextNS = dynamicNS(light: 0x066A9C, dark: 0x3DC3F2)
+    /// PuggleDB's blue behind words and icons in `onAccent` (a prominent button, a step's number, a count of new tips):
+    /// darker in light, so white reads at 4.5:1 or more on it, also under the pointer; the same as `accent` in dark.
+    static let accentFill = dynamic(light: 0x066A9C, dark: 0x3DC3F2)
+    static let accentFillNS = dynamicNS(light: 0x066A9C, dark: 0x3DC3F2)
+    /// Text and icons on `accentFill`.
     static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x00263A)
+    static let onAccentNS = dynamicNS(light: 0xFFFFFF, dark: 0x00263A)
     /// The pill behind what's chosen, and the update banner.
     static let selection = dynamic(light: 0xD8EFFB, dark: 0x0B3A55)
     static let onSelection = dynamic(light: 0x04324D, dark: 0xCDEBFB)
-    static let danger = dynamic(light: 0xC5221F, dark: 0xF28B82)
-    static let dangerNS = dynamicNS(light: 0xC5221F, dark: 0xF28B82)
-    static let success = dynamic(light: 0x188038, dark: 0x81C995)
-    static let warning = dynamic(light: 0xA05A00, dark: 0xF6C26B)
+    /// The danger, success and warning colors, for words and icons too: in light, dark enough to read at 4.5:1 or more on
+    /// the canvas, the bars and the panels and on their own tints (up to a badge's 14%).
+    static let danger = dynamic(light: 0xBC201E, dark: 0xF28B82)
+    static let dangerNS = dynamicNS(light: 0xBC201E, dark: 0xF28B82)
+    /// The red behind the white “Production” of a production connection: one red in both appearances, 5.8:1 with white.
+    static let productionFill = dynamic(light: 0xC5221F, dark: 0xC5221F)
+    static let success = dynamic(light: 0x157232, dark: 0x81C995)
+    static let successNS = dynamicNS(light: 0x157232, dark: 0x81C995)
+    static let warning = dynamic(light: 0x945300, dark: 0xF6C26B)
+    static let warningNS = dynamicNS(light: 0x945300, dark: 0xF6C26B)
     /// A drop target the pointer is over, while something is dragged.
     static let dropTarget = dynamic(light: 0x0A8AC9, dark: 0x3DC3F2, lightAlpha: 0.12, darkAlpha: 0.18)
 
@@ -74,9 +91,11 @@ enum Theme {
     /// A field's chip (its name), an operator's and a value's.
     static let fieldChip = dynamic(light: 0xE3F2FC, dark: 0x103A52)
     static let onFieldChip = dynamic(light: 0x074E72, dark: 0xBFE6FA)
-    static let groupAll = dynamic(light: 0x0A8AC9, dark: 0x3DC3F2)
-    static let groupAny = dynamic(light: 0xC26A00, dark: 0xF6B05C)
-    static let groupNone = dynamic(light: 0xC5221F, dark: 0xF28B82)
+    /// A group's color (ALL, ANY, NONE): its bar, and words such as Redis's OPTIONAL and a plan's steps. In light, dark
+    /// enough to read at 4.5:1 or more on the canvas, the bars and the panels and on its own tint (up to 14%).
+    static let groupAll = dynamic(light: 0x086998, dark: 0x3DC3F2)
+    static let groupAny = dynamic(light: 0x965200, dark: 0xF6B05C)
+    static let groupNone = dynamic(light: 0xBC201E, dark: 0xF28B82)
 
     // MARK: Values
 
@@ -100,15 +119,17 @@ enum Theme {
 
     static let textPrimaryNS = dynamicNS(light: 0x1D1F21, dark: 0xE4E6E8)
     static let textSecondaryNS = dynamicNS(light: 0x50565D, dark: 0xB0B5BB)
-    static let textTertiaryNS = dynamicNS(light: 0x80868D, dark: 0x868C93)
+    static let textTertiaryNS = dynamicNS(light: 0x6A7077, dark: 0x8F959C)
     /// Field names in the JSON view.
     static let keyNS = dynamicNS(light: 0x7A2E8E, dark: 0xD9A5EC)
-    static let stringNS = dynamicNS(light: 0x0B7A3E, dark: 0x8ED9A6)
+    /// Strings: in light, dark enough to read at 4.5:1 or more on their own 12% tint too (a search plan's steps).
+    static let stringNS = dynamicNS(light: 0x0A743B, dark: 0x8ED9A6)
     static let numberNS = dynamicNS(light: 0x1557B0, dark: 0x8CBDFF)
     static let boolNS = dynamicNS(light: 0xA33EA1, dark: 0xF0A6EE)
     static let dateNS = dynamicNS(light: 0xA04E00, dark: 0xF6B26B)
     static let objectIdNS = dynamicNS(light: 0x8A5300, dark: 0xE6BF6E)
-    static let nullNS = dynamicNS(light: 0x80868D, dark: 0x8F959C)
+    /// Nulls and comments: the quietest text's color.
+    static let nullNS = dynamicNS(light: 0x6A7077, dark: 0x8F959C)
     static let binaryNS = dynamicNS(light: 0x5B4BB7, dark: 0xB7ADFF)
     static let regexNS = dynamicNS(light: 0xB3261E, dark: 0xFF9E95)
     static let codeNS = dynamicNS(light: 0x5D4037, dark: 0xD7B8AA)

@@ -147,7 +147,8 @@ extension PostgresWindowController {
         guard let target = explorerTarget, let name = target.selection?.database, Self.isWritable(target.connection),
               let session = target.connection.session else { return }
         let connection = target.connection
-        let home = [connection.profile.initialDatabase, "postgres", "template1"].first { $0 != name } ?? "postgres"
+        // Names compared scalar by scalar: a database whose name differs only in how an accent is written is another one.
+        let home = [connection.profile.initialDatabase, "postgres", "template1"].first { !ScalarName.same($0, name) } ?? "postgres"
         let canForce = session.serverVersion.number >= 130_000
         let state = PostgresChangeState(
             title: "Drop the database “\(name)”?",
@@ -156,7 +157,7 @@ extension PostgresWindowController {
             options: canForce ? [PostgresChangeOption(id: "force", title: "Disconnect everyone using it first (WITH (FORCE))",
                                                       help: "PostgreSQL won’t drop a database while anyone is connected to it.", isOn: false)] : [],
             confirmName: name,
-            warning: name == connection.profile.initialDatabase
+            warning: ScalarName.same(name, connection.profile.initialDatabase)
                 ? "It’s the database this connection opens first: once it’s gone, edit the connection to open another." : nil
         ) { options in
             PostgresChange(statements: [PostgresChangeSQL.dropDatabase(name, force: options["force"] == true)], mode: .eachOnItsOwn, database: home)
@@ -485,9 +486,14 @@ final class PostgresRenameForm {
 
     var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
 
+    /// Whether `text` is the name the relation has, scalar for scalar: an untouched name is no new name, even when white
+    /// space at its ends makes it another name than the one typed would be (the field trims what's typed).
+    private func isOriginal(_ text: String) -> Bool { text.unicodeScalars.elementsEqual(relation.name.unicodeScalars) }
+
     var problem: String? {
+        if isOriginal(name) { return "Type its new name." }
         if let problem = PostgresChangeSQL.problem(withName: name, what: kind.displayName.lowercased()) { return problem }
-        if trimmedName == relation.name { return "Type its new name." }
+        if isOriginal(trimmedName) { return "Type its new name." }
         if existing.contains(trimmedName) { return "\(relation.schema) already has something named “\(trimmedName)”." }
         return nil
     }

@@ -265,26 +265,28 @@ public enum SQLServerExtendedProperties {
     // MARK: Writing
 
     /// The statement that sets an owner’s property to `value`, adding it or replacing it; nil or empty text drops it.
-    /// It’s one statement that checks first, so it runs whether or not the property is there. Throws a sentence for a
-    /// value longer than the server keeps.
+    /// It’s one statement that checks first, so it runs whether or not the property is there. A procedure’s argument
+    /// can only be a constant or a variable, so a name or value written as pieces joined on is set in a variable
+    /// declared first. Throws a sentence for a value longer than the server keeps.
     public static func statement(setting name: String = descriptionName, to value: String?, on owner: SQLServerPropertyOwner) throws -> String {
-        let levels = owner.levels.enumerated().map { index, level in
-            "@level\(index)type = \(SQLServerCatalogText.literal(level.type)), @level\(index)name = \(SQLServerCatalogText.literal(level.name))"
-        }
-        let arguments = (0..<3).map { index in
-            index < owner.levels.count
-                ? SQLServerCatalogText.literal(owner.levels[index].type) + ", " + SQLServerCatalogText.literal(owner.levels[index].name) : "NULL, NULL"
-        }.joined(separator: ", ")
-        let exists = "IF EXISTS (SELECT 1 FROM sys.fn_listextendedproperty(\(SQLServerCatalogText.literal(name)), \(arguments)))"
-        let target = ([("@name = " + SQLServerCatalogText.literal(name))] + levels).joined(separator: ", ")
+        var variables = TSQLVariables()
+        let property = variables.text(name)
+        let written = owner.levels.map { (type: variables.text($0.type), name: variables.text($0.name)) }
+        let levels = written.enumerated().map { index, level in "@level\(index)type = \(level.type), @level\(index)name = \(level.name)" }
+        let arguments = (0..<3).map { index in index < written.count ? written[index].type + ", " + written[index].name : "NULL, NULL" }.joined(separator: ", ")
+        let exists = "IF EXISTS (SELECT 1 FROM sys.fn_listextendedproperty(\(property), \(arguments)))"
+        let target = (["@name = " + property] + levels).joined(separator: ", ")
         guard let value, !value.isEmpty else {
-            return "\(exists)\n    EXEC sys.sp_dropextendedproperty \(target);"
+            return variables.statement("\(exists)\n    EXEC sys.sp_dropextendedproperty \(target);")
         }
         guard value.utf16.count <= maximumLength else {
             throw SQLServerCatalogError("A value can be at most \(maximumLength.formatted()) characters long; this one has \(value.utf16.count.formatted()).")
         }
-        let withValue = ([("@name = " + SQLServerCatalogText.literal(name)), "@value = " + SQLServerCatalogText.literal(value)] + levels).joined(separator: ", ")
-        return "\(exists)\n    EXEC sys.sp_updateextendedproperty \(withValue);\nELSE\n    EXEC sys.sp_addextendedproperty \(withValue);"
+        // The value goes in a sql_variant, the parameter’s own type.
+        let joined = TSQLText.needsJoining(value)
+        let declaration = joined ? "DECLARE @value sql_variant = \(SQLServerCatalogText.literal(value));\n" : ""
+        let withValue = (["@name = " + property, "@value = " + (joined ? "@value" : SQLServerCatalogText.literal(value))] + levels).joined(separator: ", ")
+        return variables.statement("\(declaration)\(exists)\n    EXEC sys.sp_updateextendedproperty \(withValue);\nELSE\n    EXEC sys.sp_addextendedproperty \(withValue);")
     }
 
     /// Sets an owner’s property (its `MS_Description` unless `name` says otherwise) to `value`, or drops it for nil or

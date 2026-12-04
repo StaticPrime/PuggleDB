@@ -38,6 +38,8 @@ final class SQLServerProfilerTabModel: RelationalTabModel {
     private(set) var events: [SQLServerProfilerEvent] = []
     var selectedEventID: String?
     var search = ""
+    /// The columns the statements are sorted by, the first first; none keeps the order they came in.
+    var eventOrder: [KeyPathComparator<SQLServerProfilerEvent>] = []
     private(set) var droppedEvents: Int?
     private(set) var isTruncated = false
     private(set) var leftOut = 0
@@ -205,10 +207,11 @@ final class SQLServerProfilerTabModel: RelationalTabModel {
 
     var shownEvents: [SQLServerProfilerEvent] {
         let text = search.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else { return events }
+        guard !text.isEmpty else { return events.sorted(using: eventOrder) }
         return events.filter { event in
             [event.text, event.application, event.login, event.database, event.eventClass].contains { ($0 ?? "").localizedCaseInsensitiveContains(text) }
         }
+        .sorted(using: eventOrder)
     }
 
     var selected: SQLServerProfilerEvent? { events.first { $0.id == selectedEventID } }
@@ -353,26 +356,26 @@ struct SQLServerProfilerView: View {
     }
 
     private var table: some View {
-        Table(model.shownEvents, selection: $model.selectedEventID) {
-            TableColumn("Event") { event in Text(event.eventClass).lineLimit(1) }
+        Table(model.shownEvents, selection: $model.selectedEventID, sortOrder: $model.eventOrder) {
+            TableColumn("Event", value: \.eventClass) { event in Text(event.eventClass).lineLimit(1) }
                 .width(min: 80, ideal: 120)
-            TableColumn("Text") { event in Text(SQLServerDataText.oneLine(event.text ?? "")).font(.code(11)).lineLimit(1) }
+            TableColumn("Text", value: \.oneLineText) { event in Text(SQLServerDataText.oneLine(event.text ?? "")).font(.code(11)).lineLimit(1) }
                 .width(min: 200, ideal: 380)
-            TableColumn("Application") { event in Text(event.application ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Application", value: \.applicationText) { event in Text(event.application ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 70, ideal: 120)
-            TableColumn("Login") { event in Text(event.login ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Login", value: \.loginText) { event in Text(event.login ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 50, ideal: 80)
-            TableColumn("Database") { event in Text(event.database ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Database", value: \.databaseText) { event in Text(event.database ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 60, ideal: 90)
-            TableColumn("Session") { event in Text(event.sessionID.map(String.init) ?? "").monospacedDigit().foregroundStyle(Theme.textSecondary) }
+            TableColumn("Session", value: \.sessionOrNone) { event in Text(event.sessionID.map(String.init) ?? "").monospacedDigit().foregroundStyle(Theme.textSecondary) }
                 .width(min: 40, ideal: 55)
-            TableColumn("Duration") { event in Text(event.durationMS.map(SQLServerDataTime.milliseconds) ?? "").monospacedDigit() }
+            TableColumn("Duration", value: \.durationOrNone) { event in Text(event.durationMS.map(SQLServerDataTime.milliseconds) ?? "").monospacedDigit() }
                 .width(min: 50, ideal: 75)
-            TableColumn("CPU") { event in Text(event.cpuMS.map(SQLServerDataTime.milliseconds) ?? "").monospacedDigit() }
+            TableColumn("CPU", value: \.cpuOrNone) { event in Text(event.cpuMS.map(SQLServerDataTime.milliseconds) ?? "").monospacedDigit() }
                 .width(min: 40, ideal: 65)
-            TableColumn("Reads") { event in Text(event.logicalReads.map { $0.formatted() } ?? "").monospacedDigit() }
+            TableColumn("Reads", value: \.readsOrNone) { event in Text(event.logicalReads.map { $0.formatted() } ?? "").monospacedDigit() }
                 .width(min: 40, ideal: 60)
-            TableColumn("Time") { event in Text(SQLServerDataTime.time(event.started ?? event.timestamp)).monospacedDigit().foregroundStyle(Theme.textSecondary) }
+            TableColumn("Time", value: \.timeOrNever) { event in Text(SQLServerDataTime.time(event.started ?? event.timestamp)).monospacedDigit().foregroundStyle(Theme.textSecondary) }
                 .width(min: 60, ideal: 85)
         }
         .font(.db(12))
@@ -420,4 +423,19 @@ struct SQLServerProfilerView: View {
             EmptyStateView(symbol: "stopwatch", title: "Select an Event", message: "Its whole text and its numbers show here.")
         }
     }
+}
+
+// MARK: What the columns sort by
+
+/// What the statements' columns show, which a click on their header sorts by, blanks first.
+fileprivate extension SQLServerProfilerEvent {
+    var oneLineText: String { SQLServerDataText.oneLine(text ?? "") }
+    var applicationText: String { application ?? "" }
+    var loginText: String { login ?? "" }
+    var databaseText: String { database ?? "" }
+    var sessionOrNone: Int { sessionID ?? -1 }
+    var durationOrNone: Double { durationMS ?? -1 }
+    var cpuOrNone: Double { cpuMS ?? -1 }
+    var readsOrNone: Int64 { logicalReads ?? -1 }
+    var timeOrNever: Date { started ?? timestamp ?? .distantPast }
 }

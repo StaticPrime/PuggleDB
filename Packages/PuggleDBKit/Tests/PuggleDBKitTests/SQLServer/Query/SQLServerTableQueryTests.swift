@@ -37,12 +37,42 @@ struct SQLServerTableQueryTests {
         #expect(dialect.selectSQL(query) == "SELECT * FROM [dbo].[Orders] WHERE status = 1 -- shipped\nORDER BY name -- by name\n")
     }
 
+    @Test("A filter of nothing but comments is no filter, so the page, the count and the whole SELECT have no WHERE, and the bar finds nothing wrong with it: catches WHERE with nothing after it")
+    func commentOnlyFilter() {
+        for whereClause in ["-- status = 1", "/* status = /* nested */ 1 */", "--" + SQLServerJoinedMarks.accent + "x", " -- one\n-- two\n"] {
+            let query = RelationalTableQuery(object: orders, whereClause: whereClause, orderBy: "total DESC")
+            #expect(dialect.pageSQL(query, offset: 0, limit: 50, identity: ["id"]) == "SELECT * FROM [dbo].[Orders] ORDER BY total DESC, [id] OFFSET 0 ROWS FETCH NEXT 50 ROWS ONLY", "\(whereClause)")
+            #expect(dialect.countSQL(query) == "SELECT COUNT_BIG(*) AS [count] FROM [dbo].[Orders]", "\(whereClause)")
+            #expect(dialect.selectSQL(query) == "SELECT * FROM [dbo].[Orders] ORDER BY total DESC", "\(whereClause)")
+            #expect(dialect.clauseProblem(in: whereClause) == nil, "\(whereClause)")
+        }
+        let unsorted = RelationalTableQuery(object: orders, whereClause: "-- status = 1")
+        #expect(dialect.pageSQL(unsorted, offset: 0, limit: 50, identity: [])
+            == "SELECT * FROM [dbo].[Orders] ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 50 ROWS ONLY")
+        #expect(dialect.selectSQL(unsorted) == "SELECT * FROM [dbo].[Orders]")
+    }
+
     @Test("Chosen columns get the identity columns they leave out, and a page asks for at least one row: catches edits that can’t find their rows")
     func columnsAndLimits() {
         let query = RelationalTableQuery(object: orders, columns: ["name", "[total]", "[id]"])
         #expect(dialect.pageSQL(query, offset: -5, limit: 0, identity: ["id", "line"])
             == "SELECT name, [total], [id], [line] FROM [dbo].[Orders] ORDER BY [id], [line] OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY")
         #expect(dialect.selectSQL(query) == "SELECT name, [total], [id] FROM [dbo].[Orders]")
+    }
+
+    @Test("A key column whose name differs only in how an accent is written from a column shown or sorted by, which a binary collation keeps apart, is still read and still breaks ties: catches edits that can’t find their rows, and pages that overlap")
+    func keyTwins() {
+        let key = "Caf\u{E9}", twin = "Cafe\u{301}"
+        func bytes(_ sql: String) -> [UInt8] { Array(sql.utf8) }
+        let shown = RelationalTableQuery(object: orders, columns: ["[\(twin)]"])
+        #expect(bytes(dialect.pageSQL(shown, offset: 0, limit: 10, identity: [key]))
+            == bytes("SELECT [\(twin)], [\(key)] FROM [dbo].[Orders] ORDER BY [\(key)] OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY"))
+        let sorted = RelationalTableQuery(object: orders, orderBy: "[\(twin)] DESC")
+        #expect(bytes(dialect.pageSQL(sorted, offset: 0, limit: 10, identity: [key]))
+            == bytes("SELECT * FROM [dbo].[Orders] ORDER BY [\(twin)] DESC, [\(key)] OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY"))
+        let itself = RelationalTableQuery(object: orders, orderBy: "[\(key)] DESC", columns: ["[\(key)]"])
+        #expect(bytes(dialect.pageSQL(itself, offset: 0, limit: 10, identity: [key]))
+            == bytes("SELECT [\(key)] FROM [dbo].[Orders] ORDER BY [\(key)] DESC OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY"))
     }
 
     @Test("Names with brackets are doubled inside their brackets, and an object without a schema stands alone: catches SQL that breaks on ]")
@@ -59,6 +89,16 @@ struct SQLServerTableQueryTests {
             let page = dialect.pageSQL(query, offset: 0, limit: 10, identity: [])
             #expect(page.unicodeScalars.filter { $0 == "\n" }.count == 2, "\(page)")
             #expect(dialect.countSQL(query).unicodeScalars.last == "\n" && dialect.selectSQL(query).unicodeScalars.last == "\n")
+        }
+    }
+
+    @Test("A sort of nothing but comments is no sort, so the page is ordered as an unsorted one is: catches ORDER BY with nothing after it")
+    func commentOnlySort() {
+        for orderBy in ["-- later", "/* by /* nested */ total */", "--" + SQLServerJoinedMarks.accent + "x"] {
+            let query = RelationalTableQuery(object: orders, orderBy: orderBy)
+            #expect(dialect.pageSQL(query, offset: 0, limit: 50, identity: ["id"]) == "SELECT * FROM [dbo].[Orders] ORDER BY [id] OFFSET 0 ROWS FETCH NEXT 50 ROWS ONLY", "\(orderBy)")
+            #expect(dialect.pageSQL(query, offset: 0, limit: 50, identity: []) == "SELECT * FROM [dbo].[Orders] ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 50 ROWS ONLY", "\(orderBy)")
+            #expect(dialect.selectSQL(query) == "SELECT * FROM [dbo].[Orders]", "\(orderBy)")
         }
     }
 

@@ -6,7 +6,7 @@ import Testing
 @Suite("MySQL query builder", .timeLimit(.minutes(1)))
 struct MySQLQueryBuilderTests {
     private let dialect = MySQLDialect(server: MySQLQueryServers.mysql80)
-    private let types: [String: RelationalColumnType] = [
+    private let types: RelationalColumnTypes = [
         "id": MySQLQueryTypes.int, "name": MySQLQueryTypes.varchar, "total": MySQLQueryTypes.decimal, "weight": MySQLQueryTypes.float,
         "active": MySQLQueryTypes.tinyint1, "created": MySQLQueryTypes.datetime, "data": MySQLQueryTypes.varbinary, "flags": MySQLQueryTypes.bit,
         "doc": MySQLQueryTypes.json, "status": MySQLQueryTypes.enumeration, "big": MySQLQueryTypes.bigintUnsigned,
@@ -17,7 +17,7 @@ struct MySQLQueryBuilderTests {
     }
 
     private func read(_ text: String, dialect: MySQLDialect? = nil) -> [RelationalCondition] {
-        (dialect ?? self.dialect).readConditions(text).items.compactMap(\.condition)
+        (dialect ?? self.dialect).readConditions(text, types: types).items.compactMap(\.condition)
     }
 
     /// The one row a WHERE clause reads as (an empty custom row when it reads as none).
@@ -91,6 +91,9 @@ struct MySQLQueryBuilderTests {
         func written(_ condition: RelationalCondition) -> String {
             dialect.whereClause(RelationalConditionGroup(items: [.condition(condition)]), types: types)
         }
+        func one(_ text: String) -> RelationalCondition {
+            dialect.readConditions(text, types: types).items.first?.condition ?? RelationalCondition(op: .custom, values: [])
+        }
         let equals = RelationalCondition(column: "e", values: ["[1,2.5,-3]"])
         #expect(written(equals) == "e = STRING_TO_VECTOR('[1,2.5,-3]')")
         let contains = RelationalCondition(column: "e", op: .contains, values: ["2.5"])
@@ -132,9 +135,134 @@ struct MySQLQueryBuilderTests {
         #expect(written(RelationalCondition(column: "name", op: .contains, values: ["a\\b"])) == "name LIKE '%a\\\\b%' ESCAPE '!'")
         #expect(written(RelationalCondition(column: "created", op: .startsWith, values: ["2024-05"])) == "created LIKE '2024-05%'")
         #expect(written(RelationalCondition(column: "flags", op: .startsWith, values: ["0000"])) == "LPAD(BIN(flags), 8, '0') LIKE '0000%'")
-        #expect(written(RelationalCondition(column: "data", op: .startsWith, values: ["0x0A"])) == "CONCAT('0x', HEX(data)) LIKE '0x0A%'")
+        #expect(written(RelationalCondition(column: "data", op: .startsWith, values: ["0x0A"])) == "HEX(data) LIKE '0A%'")
         #expect(written(RelationalCondition(column: "name", op: .startsWith, values: ["@prefix"], valuesAreExpressions: true)) == "name LIKE CONCAT(@prefix, '%')")
         #expect(written(RelationalCondition(column: "name", op: .iLike, values: ["a%"])) == "LOWER(name) LIKE LOWER('a%')")
+    }
+
+    @Test("A binary column’s patterns match HEX(column), its digits, with the 0x PuggleDB shows before them matched here, and read back as rows that write the same; CONCAT('0x', HEX()) stays where a collation decides what matches 0x, and for regular expressions and expressions: catches a value over half of max_allowed_packet, which CONCAT makes NULL, so no pattern finds it")
+    func binaryPatterns() {
+        func data(_ op: RelationalConditionOperator, _ value: String, expression: Bool = false) -> String {
+            written(RelationalCondition(column: "data", op: op, values: [value], valuesAreExpressions: expression))
+        }
+        #expect(data(.startsWith, "0x0A") == "HEX(data) LIKE '0A%'")
+        #expect(data(.contains, "0A") == "HEX(data) LIKE '%0A%'")
+        #expect(data(.endsWith, "0b") == "HEX(data) LIKE '%0b'")
+        // The x can only be the one before the digits, and every value has 0x.
+        #expect(data(.contains, "x0A") == "HEX(data) LIKE '0A%'")
+        #expect(data(.contains, "0x") == "HEX(data) LIKE '%'")
+        #expect(data(.like, "0x0_%") == "HEX(data) LIKE '0_%'")
+        #expect(data(.like, "_x%") == "HEX(data) LIKE '%'")
+        #expect(data(.notLike, "%0A") == "HEX(data) NOT LIKE '%0A'")
+        // `0X` is `0x` only in a collation that ignores case, a fullwidth zero only in one that ignores width, and no value
+        // holds a %.
+        #expect(data(.startsWith, "0X0A") == "CONCAT('0x', HEX(data)) LIKE '0X0A%'")
+        #expect(data(.contains, "\u{FF10}A").hasPrefix("CONCAT('0x', HEX(data)) LIKE "))
+        #expect(data(.contains, "%") == "CONCAT('0x', HEX(data)) LIKE '%!%%' ESCAPE '!'")
+        #expect(data(.matchesRegex, "^0x0A") == "CONCAT('0x', HEX(data)) REGEXP '^0x0A'")
+        #expect(data(.contains, "@digits", expression: true) == "CONCAT('0x', HEX(data)) LIKE CONCAT('%', @digits, '%')")
+        // Each reads back as a row that writes it again.
+        let rows: [(RelationalConditionOperator, String)] = [(.startsWith, "0x0A"), (.contains, "0A"), (.endsWith, "0b"), (.contains, "x0A"),
+                                                             (.contains, "0x"), (.like, "0x0_%"), (.notLike, "%0A"), (.startsWith, "0X0A"), (.contains, "%")]
+        for (op, value) in rows {
+            let text = data(op, value)
+            let back = read(text)
+            #expect(back.count == 1 && back.first?.op != .custom && back.first.map { written($0) } == text, "\(text) → \(back)")
+        }
+        let starts = one("HEX(data) LIKE '0A%'")
+        #expect(starts.column == "data" && starts.op == .startsWith && starts.values == ["0x0A"])
+        let contains = one("HEX(data) LIKE '%0A%'")
+        #expect(contains.column == "data" && contains.op == .contains && contains.values == ["0A"])
+        let pattern = one("HEX(data) NOT LIKE '0_%'")
+        #expect(pattern.column == "data" && pattern.op == .notLike && pattern.values == ["0x0_%"])
+        // What the writer doesn’t write on the digits is SQL of its own.
+        #expect(one("HEX(data) REGEXP '^0A'").op == .custom)
+        #expect(one("REGEXP_LIKE(HEX(data), '^0a', 'i')").op == .custom)
+        #expect(one("HEX(data) LIKE '%x%'").op == .custom)
+        #expect(one("HEX(data) LIKE CONCAT('%', @x, '%')").op == .custom)
+        #expect(one("HEX(data) = '0A'").op == .custom)
+    }
+
+    @Test("HEX(column) LIKE reads back as a binary column’s condition only on a column whose type is binary, and is the SQL as typed on any other: catches HEX(name) LIKE '%41%' typed by hand read as name contains 41, which the builder would write back as name LIKE '%41%'")
+    func hexDigitsOnlyOnBinary() {
+        func one(_ text: String, _ types: RelationalColumnTypes) -> RelationalCondition {
+            dialect.readConditions(text, types: types).items.first?.condition ?? RelationalCondition(op: .custom, values: [])
+        }
+        let contains = one("HEX(data) LIKE '%0A%'", types)
+        #expect(contains.column == "data" && contains.op == .contains && contains.values == ["0A"])
+        // The column’s name in another case, as MySQL compares names, reads by its type and writes back by it too, as do
+        // other columns’ conditions read with a name in another case.
+        for text in ["HEX(Data) NOT LIKE '0_%'", "DATA = 0x0A", "WEIGHT = CAST(1.1 AS FLOAT)", "Flags = b'0101'"] {
+            let row = one(text, types)
+            #expect(row.op != .custom && dialect.whereClause(RelationalConditionGroup(items: [.condition(row)]), types: types) == text, "\(text)")
+        }
+        #expect(one("HEX(Data) NOT LIKE '0_%'", types).op == .notLike)
+        // A text, BIT, number or unknown column, or none whose type is known: the person’s own SQL.
+        for (text, types) in [("HEX(name) LIKE '%41%'", types), ("HEX(flags) LIKE '%41%'", types), ("HEX(id) NOT LIKE '41%'", types),
+                              ("HEX(unknown) LIKE '%41%'", types), ("HEX(data) LIKE '%0A%'", [:])] {
+            let row = one(text, types)
+            #expect(row.op == .custom && row.values == [text], "\(text)")
+        }
+        // Read into the builder, a text column’s stays as typed beside a binary column’s condition, and writes the same.
+        let text = "HEX(name) LIKE '%41%' AND HEX(data) LIKE '%0A%'"
+        let builder = dialect.reading(RelationalQueryBuilder(), whereClause: text, orderBy: "", types: types)
+        #expect(builder.root.items.compactMap(\.condition).map(\.op) == [.custom, .contains])
+        #expect(builder.whereClause(using: dialect, types: types) == text)
+    }
+
+    @Test("LPAD(BIN()), CONCAT('0x', HEX()) and VECTOR_TO_STRING() read back as the column only on one of the type (and BIT width) the writer writes them for, and LIKE or REGEXP on a BIT, binary or vector column itself stays as typed, also over a row the builder had: catches a search typed on another column, or on the bytes MySQL keeps, read as a row the builder writes as other SQL")
+    func textFormsOnlyOnTheirTypes() {
+        var types = types
+        types["e"] = RelationalColumnType(name: "vector(3)", category: .vector)
+        func one(_ text: String) -> RelationalCondition {
+            dialect.readConditions(text, types: types).items.first?.condition ?? RelationalCondition(op: .custom, values: [])
+        }
+        func written(_ row: RelationalCondition) -> String {
+            dialect.whereClause(RelationalConditionGroup(items: [.condition(row)]), types: types)
+        }
+        // On the type they’re written for, rows that write the same again.
+        for text in ["LPAD(BIN(flags), 8, '0') LIKE '0000%'", "CONCAT('0x', HEX(data)) REGEXP '^0x0A'", "VECTOR_TO_STRING(e) LIKE '%2.5%'",
+                     "REGEXP_LIKE(CONCAT('0x', HEX(data)), '^0x0a', 'i')", "name LIKE '%a%'", "created LIKE '2024-05%'"] {
+            let row = one(text)
+            #expect(row.op != .custom && written(row) == text, "\(text) → \(written(row))")
+        }
+        // On another column, another BIT width, a column whose type isn’t known, or such a column itself: as typed.
+        for text in ["LPAD(BIN(flags), 3, '0') LIKE '1%'", "LPAD(BIN(name), 8, '0') LIKE '1%'", "CONCAT('0x', HEX(name)) LIKE '0x41%'",
+                     "CONCAT('0x', HEX(flags)) LIKE '0x0%'", "VECTOR_TO_STRING(name) LIKE '%1%'", "VECTOR_TO_STRING(unknown) LIKE '%1%'",
+                     "data LIKE '%abc%'", "data NOT LIKE 'a%'", "flags LIKE '1%'", "e LIKE '%2.5%'", "data REGEXP '^a'", "REGEXP_LIKE(data, '^a', 'i')"] {
+            let row = one(text)
+            #expect(row.op == .custom && row.values == [text], "\(text) → \(row.op)")
+        }
+        // Without the types, a form written for a type is SQL of its own, and a column itself reads as it did.
+        #expect(dialect.readConditions("CONCAT('0x', HEX(data)) LIKE '0x0A%'").items.first?.condition?.op == .custom)
+        #expect(dialect.readConditions("data LIKE '%abc%'").items.first?.condition?.op == .contains)
+        // Typed over the builder’s row, a search on the bytes takes that row’s place (and ID) instead of being taken for it.
+        let row = RelationalCondition(column: "data", op: .contains, values: ["abc"])
+        let builder = RelationalQueryBuilder(root: RelationalConditionGroup(items: [.condition(row)]))
+        let typed = "data LIKE '%abc%'"
+        let read = dialect.reading(builder, whereClause: typed, orderBy: "", types: types)
+        #expect(read.root.items.first?.condition?.op == .custom && read.whereClause(using: dialect, types: types) == typed)
+        #expect(read.root.items.first?.condition?.id == row.id)
+    }
+
+    @Test("A spatial value, as Filter by Selection takes it from a cell, compares as a geometry (ST_GeomFromText with its SRID, or its own bytes) and reads back as the value: catches a point compared with its text, which matches no row and says nothing")
+    func spatialValues() {
+        var types = types
+        types["place"] = MySQLQueryTypes.point
+        func written(_ op: RelationalConditionOperator, _ values: String...) -> String {
+            dialect.whereClause(RelationalConditionGroup(items: [.condition(RelationalCondition(column: "place", op: op, values: values))]), types: types)
+        }
+        #expect(written(.equals, "SRID=4326;POINT(1 2)") == "place = ST_GeomFromText('POINT(1 2)', 4326)")
+        #expect(written(.notEquals, "POINT(1 2)") == "place <> ST_GeomFromText('POINT(1 2)', 0)")
+        #expect(written(.isIn, "SRID=3857;POINT(1 2)", "0x000000000101000000000000000000F03F0000000000000040")
+            == "place IN (ST_GeomFromText('POINT(1 2)', 3857), 0x000000000101000000000000000000F03F0000000000000040)")
+        let read = one("place = ST_GeomFromText('POINT(1 2)', 4326)")
+        #expect(read.column == "place" && read.op == .equals && read.values == ["SRID=4326;POINT(1 2)"] && !read.valuesAreExpressions)
+        #expect(one("place <> ST_GeomFromText('POINT(1 2)', 0)").values == ["POINT(1 2)"])
+        #expect(one("place IN (ST_GeomFromText('POINT(1 2)', 3857), 0x0101)").values == ["SRID=3857;POINT(1 2)", "0x0101"])
+        // Anything else stays the expression it is.
+        let other = one("place = ST_GeomFromText(@wkt, 4326)")
+        #expect(other.values == ["ST_GeomFromText(@wkt, 4326)"] && other.valuesAreExpressions)
     }
 
     @Test("MySQL’s own forms: REGEXP, REGEXP_LIKE ignoring case, IS TRUE, JSON_CONTAINS and JSON_CONTAINS_PATH: catches PostgreSQL operators sent to MySQL")
@@ -239,6 +367,87 @@ struct MySQLQueryBuilderTests {
         #expect(expression.values == ["NOW()"] && expression.valuesAreExpressions)
     }
 
+    @Test("A value typed in the form the writer writes for its column’s type, or in one MySQL reads the same, is the value; in another it’s the SQL typed, which says something else, also over a row the builder had: catches data = '0x0A' (four characters) read as the byte 0x0A, or flags = '0101' (the number 101) as b'0101' (5)")
+    func valuesInTheirOwnForm() {
+        var types = types
+        types["place"] = MySQLQueryTypes.point
+        types["e"] = RelationalColumnType(name: "vector(3)", category: .vector)
+        func written(_ row: RelationalCondition) -> String {
+            dialect.whereClause(RelationalConditionGroup(items: [.condition(row)]), types: types)
+        }
+        func one(_ text: String) -> RelationalCondition {
+            dialect.readConditions(text, types: types).items.first?.condition ?? RelationalCondition(op: .custom, values: [])
+        }
+        // In the writer’s form: the value, which writes the same.
+        for text in ["data = 0x0A", "data = 'abc'", "flags = b'0101'", "flags = 5", "doc = CAST('{\"a\":1}' AS JSON)", "e = STRING_TO_VECTOR('[1,2,3]')",
+                     "place = ST_GeomFromText('POINT(1 2)', 4326)", "place = 0x0101", "id = 5", "name = 'x'", "active = 1", "status = 'paid'",
+                     "total > -3.5", "created < '2024-05-01'"] {
+            let row = one(text)
+            #expect(row.op != .custom && !row.valuesAreExpressions && written(row) == text, "\(text) → \(written(row))")
+        }
+        // In a form MySQL reads the same (on a BIT column a number of 0s and 1s that’s the same number read as bits, on a
+        // FLOAT one a number the writer compares as the FLOAT that shows it): the value, in the writer’s form.
+        for (text, value, again) in [("flags = 1", "1", "flags = b'1'"), ("flags = 0", "0", "flags = b'0'"), ("weight = 1.1", "1.1", "weight = CAST(1.1 AS FLOAT)")] {
+            let row = one(text)
+            #expect(!row.valuesAreExpressions && row.values == [value] && written(row) == again, "\(text) → \(written(row))")
+        }
+        // In another form: the SQL typed, which writes the same.
+        for text in ["data = '0x0A'", "data = 5", "data = b'0101'", "flags = '0101'", "flags = 10", "flags = 0x05", "doc = '{\"a\":1}'", "e = '[1,2,3]'",
+                     "place = 'POINT(1 2)'", "place = ST_GeomFromText('SRID=4326;POINT(1 2)', 0)", "name = 5", "name = 0x41", "name = CAST('{}' AS JSON)",
+                     "name = _binary'abc'", "name = _latin1'abc'", "status = 1", "total = b'101'", "active = 'true'", "weight = '1.1'", "id = '5'",
+                     "data IN (0x0A, '0x0B')", "flags BETWEEN 1 AND 10", "name LIKE 0x25", "name REGEXP 0x5E"] {
+            let row = one(text)
+            #expect(row.op != .custom && row.valuesAreExpressions && written(row) == text, "\(text) → \(row.values) → \(written(row))")
+        }
+        // A value before its column is read only in the column’s own form; without the types, any literal is the value.
+        #expect(one("'0x0A' = data").op == .custom && one("5 < total").values == ["5"])
+        let untyped = dialect.readConditions("data = '0x0A'").items.first?.condition
+        #expect(untyped?.values == ["0x0A"] && untyped?.valuesAreExpressions == false)
+        // Typed over the builder’s row for the byte 0x0A, the four characters take that row’s place (and ID) instead of
+        // being taken for it; the byte typed again leaves the row as it was.
+        let row = RelationalCondition(column: "data", values: ["0x0a"])
+        let builder = RelationalQueryBuilder(root: RelationalConditionGroup(items: [.condition(row)]))
+        #expect(builder.whereClause(using: dialect, types: types) == "data = 0x0A")
+        let characters = dialect.reading(builder, whereClause: "data = '0x0A'", orderBy: "", types: types)
+        #expect(characters.root.items.first?.condition?.id == row.id && characters.root.items.first?.condition?.valuesAreExpressions == true)
+        #expect(characters.whereClause(using: dialect, types: types) == "data = '0x0A'")
+        #expect(dialect.reading(builder, whereClause: "data = 0x0A", orderBy: "", types: types) == builder)
+    }
+
+    @Test("Two columns whose names differ only in how an accent is written, which MySQL keeps apart, are written and read each by its own type: catches the bytes 0x0A on a binary column written as four characters because the other column’s type took its place")
+    func accentTwins() {
+        let composed = "caf\u{E9}"
+        let decomposed = "cafe\u{301}"
+        let types: RelationalColumnTypes = [composed: MySQLQueryTypes.varbinary, decomposed: MySQLQueryTypes.varchar]
+        func scalars(_ text: String?) -> [UInt32]? { text.map { $0.unicodeScalars.map(\.value) } }
+        func written(_ row: RelationalCondition) -> String {
+            dialect.whereClause(RelationalConditionGroup(items: [.condition(row)]), types: types)
+        }
+        func one(_ text: String) -> RelationalCondition {
+            dialect.readConditions(text, types: types).items.first?.condition ?? RelationalCondition(op: .custom, values: [])
+        }
+        // The byte 0x0A on the binary column, the four characters on the text one.
+        let bytes = written(RelationalCondition(column: composed, values: ["0x0A"]))
+        let characters = written(RelationalCondition(column: decomposed, values: ["0x0A"]))
+        #expect(scalars(bytes) == scalars("`\(composed)` = 0x0A") && scalars(characters) == scalars("`\(decomposed)` = '0x0A'"), "\(bytes) \(characters)")
+        // Each reads back as its column’s value, and writes the same; typed the other way round, each is the SQL typed.
+        for text in [bytes, characters] {
+            let row = one(text)
+            #expect(row.op == .equals && !row.valuesAreExpressions && row.values == ["0x0A"] && scalars(written(row)) == scalars(text), "\(text)")
+        }
+        for text in ["`\(composed)` = '0x0A'", "`\(decomposed)` = 0x0A"] {
+            let row = one(text)
+            #expect(row.valuesAreExpressions && scalars(written(row)) == scalars(text), "\(text)")
+        }
+        // HEX(column) LIKE is a row on the binary column only.
+        let digits = one("HEX(`\(composed)`) LIKE '%0A%'")
+        #expect(scalars(digits.column) == scalars(composed) && digits.op == .contains && digits.values == ["0A"])
+        #expect(one("HEX(`\(decomposed)`) LIKE '%0A%'").op == .custom)
+        // A name in other capitals is the same column, by its own type.
+        #expect(MySQLQueryText.type(of: "CAF\u{C9}", in: types) == MySQLQueryTypes.varbinary)
+        #expect(MySQLQueryText.type(of: "CAFE\u{301}", in: types) == MySQLQueryTypes.varchar)
+    }
+
     /// Scalars Swift joins to the character before them, a quote or a backslash among them.
     static let joiningScalars = ["\u{0300}", "\u{0301}", "\u{FE0F}", "\u{200C}", "\u{20E3}", "\u{1F3FB}", "\u{E0061}"]
 
@@ -253,6 +462,9 @@ struct MySQLQueryBuilderTests {
             let condition = one("name = \(text)")
             #expect(condition.column == "name" && !condition.valuesAreExpressions && scalars(condition.values.first) == scalars(value), "\(text)")
         }
+        // A character set’s name with the mark in it isn’t UTF-8’s, so its string stays the SQL as typed.
+        let introduced = one("name = _\(mark)utf8mb4'x'")
+        #expect(introduced.column == "name" && introduced.valuesAreExpressions && scalars(introduced.values.first) == scalars("_\(mark)utf8mb4'x'"))
         for (text, name) in [("`\(mark)x`", mark + "x"), ("`a``\(mark)b`", "a`" + mark + "b"), ("`a\(mark)`", "a" + mark)] {
             #expect(scalars(one("\(text) = 1").column) == scalars(name), "\(text)")
             #expect(scalars(dialect.readSort("\(text) DESC").first?.column) == scalars(name), "\(text)")
@@ -301,6 +513,27 @@ struct MySQLQueryBuilderTests {
         #expect(sort.map(\.ascending) == [false, true, false, true, true, true])
         #expect(sort.map(\.nullsFirst) == [nil, false, true, false, nil, nil])
         #expect(sort.map(\.isExpression) == [false, false, false, false, true, true])
+    }
+
+    @Test("Two columns whose names differ only in how an accent is written, which MySQL keeps apart, are each sorted by and shown, each once, and a NULLs key reads as its own column's alone: catches ⇧-clicking the second one's header sorting by the first alone")
+    func accentTwinSorts() {
+        let composed = "caf\u{E9}", decomposed = "cafe\u{301}"
+        func bytes(_ texts: [String]) -> [[UInt8]] { texts.map { Array($0.utf8) } }
+        let one = dialect.orderByClause([RelationalSortColumn(column: composed)])
+        let other = dialect.orderByClause([RelationalSortColumn(column: decomposed, ascending: false)])
+        let both = dialect.orderByClause([RelationalSortColumn(column: composed), RelationalSortColumn(column: decomposed, ascending: false),
+                                          RelationalSortColumn(column: composed)])
+        #expect(bytes([both]) == bytes([one + ", " + other]))
+        let read = dialect.readSort(both)
+        #expect(bytes(read.map(\.column)) == bytes([composed, decomposed]) && read.map(\.ascending) == [true, false])
+        #expect(bytes(dialect.selectList([RelationalSelectColumn(column: composed), RelationalSelectColumn(column: decomposed),
+                                          RelationalSelectColumn(column: composed)]))
+            == bytes(dialect.selectList([RelationalSelectColumn(column: composed)]) + dialect.selectList([RelationalSelectColumn(column: decomposed)])))
+        let keyed = dialect.readSort(dialect.orderByClause([RelationalSortColumn(column: composed, nullsFirst: false)]))
+        #expect(keyed.count == 1 && keyed.first?.nullsFirst == false && bytes(keyed.map(\.column)) == bytes([composed]))
+        let keyOfOne = dialect.readSort("\(one) IS NULL, \(dialect.orderByClause([RelationalSortColumn(column: decomposed)]))")
+        #expect(keyOfOne.count == 2 && keyOfOne.first?.isExpression == true && bytes([keyOfOne.last?.column ?? ""]) == bytes([decomposed])
+            && keyOfOne.last?.nullsFirst == nil)
     }
 
     @Test("Writing then reading gives the same rows, for every operator MySQL offers: catches a round trip that changes a row")

@@ -18,7 +18,7 @@ extension PostgresConsoleModel {
             for schema in schemas where !schema.isSystem {
                 functions += (try? await PostgresCatalog.functions(in: schema.name, database: database, session: session)) ?? []
             }
-            guard let self, !Task.isCancelled, self.database == database else { return }
+            guard let self, !Task.isCancelled, ScalarName.same(self.database, database) else { return }
             self.completionCatalog = PostgresSQL.CompletionCatalog(schemas: schemas.map(\.name), searchPath: self.searchPath,
                                                                   relations: relations, functions: functions)
             self.loadingColumns = []
@@ -39,15 +39,16 @@ extension PostgresConsoleModel {
         return found.completions
     }
 
-    /// Loads the columns of every table and view in the relations' schemas (one query a schema).
+    /// Loads the columns of every table and view in the relations' schemas (one query a schema). Schemas and tables are
+    /// told apart scalar by scalar, as PostgreSQL tells them apart.
     private func loadColumns(of relations: [PGRelationRef], askingAgainAt cursor: Int) {
         guard let session = connection.session else { return }
-        let schemas = Set(relations.map(\.schema)).subtracting(loadingColumns)
+        let schemas = Set(relations.map { ScalarName($0.schema) }).subtracting(loadingColumns)
         guard !schemas.isEmpty else {
             // Their schemas were read already: a relation still missing has no columns to offer. One whose schema is
             // still being read waits for it (which asks again, through `onCompletionsReady`), rather than being taken
             // for a relation without columns meanwhile.
-            for relation in relations where completionCatalog.columns[relation] == nil && loadedColumns.contains(relation.schema) {
+            for relation in relations where completionCatalog.columns[relation] == nil && loadedColumns.contains(ScalarName(relation.schema)) {
                 completionCatalog.columns[relation] = []
             }
             return
@@ -57,10 +58,10 @@ extension PostgresConsoleModel {
         Task { [weak self] in
             var loaded: [PGRelationRef: [PGColumnInfo]] = [:]
             for schema in schemas {
-                let columns = (try? await PostgresCatalog.columnsByRelation(in: schema, database: database, session: session)) ?? [:]
-                for (name, list) in columns { loaded[PGRelationRef(database: database, schema: schema, name: name)] = list }
+                let columns = (try? await PostgresCatalog.columnsByRelation(in: schema.text, database: database, session: session)) ?? [:]
+                for (name, list) in columns { loaded[PGRelationRef(database: database, schema: schema.text, name: name.text)] = list }
             }
-            guard let self, self.database == database else { return }
+            guard let self, ScalarName.same(self.database, database) else { return }
             self.completionCatalog.columns.merge(loaded) { _, new in new }
             self.loadedColumns.formUnion(schemas)
             self.onCompletionsReady?(cursor)

@@ -28,6 +28,8 @@ final class SQLServerErrorLogModel: SQLServerAdminTool {
     private(set) var hasLoaded = false
     var notice: (text: String, isError: Bool)?
     var selectedEntry: String?
+    /// The columns the log is sorted by, the first first; none keeps the newest first, as it's read.
+    var entryOrder: [KeyPathComparator<SQLServerLogEntry>] = []
     /// The query the entries shown came from, for Load Older.
     @ObservationIgnored private var query = SQLServerLogQuery()
     /// Counts searches, so a read that finishes after a newer search began is dropped.
@@ -163,14 +165,14 @@ struct SQLServerErrorLogView: View {
                 Divider()
             }
             VSplitView {
-                Table(model.entries, selection: $model.selectedEntry) {
-                    TableColumn("Date") { entry in
+                Table(model.entries.sorted(using: model.entryOrder), selection: $model.selectedEntry, sortOrder: $model.entryOrder) {
+                    TableColumn("Date", value: \.date) { entry in
                         Text(entry.date.formatted(date: .numeric, time: .standard)).monospacedDigit().foregroundStyle(Theme.textSecondary)
                     }
                     .width(min: 120, ideal: 160)
-                    TableColumn("Source") { entry in Text(entry.source).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+                    TableColumn("Source", value: \.source) { entry in Text(entry.source).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                         .width(min: 50, ideal: 80)
-                    TableColumn("Message") { entry in
+                    TableColumn("Message", value: \.message) { entry in
                         Text(entry.message).foregroundStyle(color(entry)).lineLimit(1).help(entry.message)
                     }
                 }

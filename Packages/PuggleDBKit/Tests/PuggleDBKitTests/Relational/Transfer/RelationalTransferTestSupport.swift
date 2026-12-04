@@ -239,6 +239,8 @@ struct TransferTestDialect: RelationalDialect, RelationalScripting, RelationalTr
 
     func transferIdentitySQL(for object: RelationalObjectRef) -> String? { "SELECT IDENTITY OF " + qualifiedName(object) }
 
+    func transferIsLockWait(_ error: any Error) -> Bool { SQLServerDialect(server: nil).transferIsLockWait(error) }
+
     func load(_ rows: AsyncThrowingStream<[RelationalRow], any Error>, into table: RelationalObjectRef, columns: [RelationalColumnInfo],
               on connection: any RelationalConnection) async throws -> Int {
         guard let bulk else { throw TransferError("This dialect has no bulk load.") }
@@ -326,7 +328,7 @@ final class TransferTestCatalog: RelationalCatalogReader, @unchecked Sendable {
         return details.columns
     }
 
-    func columnsByObject(in schema: String, database: String, session: any RelationalSession) async throws -> [String: [RelationalColumnInfo]] { [:] }
+    func columnsByObject(in schema: String, database: String, session: any RelationalSession) async throws -> [RelationalObjectRef: [RelationalColumnInfo]] { [:] }
 
     func details(of object: RelationalObjectRef, session: any RelationalSession) async throws -> RelationalTableDetails {
         guard let details = lock.withLock({ detailsByRef[object] }) else { throw RelationalStatementError(Scripted.error("Invalid object name '\(object.name)'.", number: 208)) }
@@ -359,6 +361,8 @@ final class TransferTestBulkLoads: @unchecked Sendable {
     private let refuses: @Sendable (RelationalRow) -> Bool
     /// A refused load ends the transaction it’s in. Set before the loads run.
     var endsTransactions = false
+    /// What the server says when it refuses a load. Set before the loads run.
+    var refusal = Scripted.error("Violation of PRIMARY KEY constraint 'PK_t'. Cannot insert duplicate key.", number: 2627, level: 14)
 
     /// `refuses` names the rows the server would refuse: a load holding one fails whole.
     init(refusing refuses: @escaping @Sendable (RelationalRow) -> Bool = { _ in false }) {
@@ -373,9 +377,7 @@ final class TransferTestBulkLoads: @unchecked Sendable {
     func load(_ stream: AsyncThrowingStream<[RelationalRow], any Error>, into table: RelationalObjectRef, columns: [RelationalColumnInfo]) async throws -> Int {
         var rows: [RelationalRow] = []
         for try await batch in stream { rows += batch }
-        if rows.contains(where: refuses) {
-            throw RelationalStatementError(Scripted.error("Violation of PRIMARY KEY constraint 'PK_t'. Cannot insert duplicate key.", number: 2627, level: 14))
-        }
+        if rows.contains(where: refuses) { throw RelationalStatementError(refusal) }
         let load = Load(table: table, columns: columns.map(\.name), rows: rows)
         lock.withLock { log.append(load) }
         return rows.count

@@ -109,9 +109,11 @@ final class PostgresWorkspaceModel {
 
     /// Opens an administration tool (`PostgresAdminTool`), or brings forward the tab already showing the one with the
     /// same `key` on this connection (each tool has its own `open…` method, in Postgres/Admin/PostgresAdminTool.swift).
+    /// Keys are compared scalar by scalar, as the names in them are: two databases (or tables, or roles) whose names
+    /// differ only in how an accent is written each have their own tab.
     @discardableResult
     func openAdmin(key: String, in connection: PostgresOpenConnection, make: () -> PostgresAdminTool?) -> PostgresAdminTool? {
-        if let tab = tabs.first(where: { $0.connection.id == connection.id && $0.adminTool?.key == key }) {
+        if let tab = tabs.first(where: { $0.connection.id == connection.id && $0.adminTool.map { ScalarName.same($0.key, key) } == true }) {
             selectedTabID = tab.id
             return tab.adminTool
         }
@@ -203,7 +205,8 @@ extension PostgresWorkspaceModel: TabStripModel {
     }
 }
 
-/// What's selected in the PostgreSQL explorer.
+/// What's selected in the PostgreSQL explorer. Names are compared scalar by scalar, as PostgreSQL compares them: of two
+/// databases (or schemas) whose names differ only in how an accent is written, choosing the other is a change.
 enum PostgresTreeSelection: Hashable {
     case connection(ConnectionProfile.ID)
     case database(ConnectionProfile.ID, String)
@@ -212,6 +215,47 @@ enum PostgresTreeSelection: Hashable {
     case folder(ConnectionProfile.ID, database: String, schema: String, PostgresObjectFolder)
     case relation(ConnectionProfile.ID, PGRelationRef)
     case function(ConnectionProfile.ID, database: String, schema: String, oid: UInt32)
+
+    static func == (lhs: PostgresTreeSelection, rhs: PostgresTreeSelection) -> Bool {
+        let same = ScalarName.same
+        return switch (lhs, rhs) {
+        case (.connection(let a), .connection(let b)): a == b
+        case (.database(let a, let x), .database(let b, let y)): a == b && same(x, y)
+        case (.schema(let a, let x, let xs), .schema(let b, let y, let ys)): a == b && same(x, y) && same(xs, ys)
+        case (.folder(let a, let x, let xs, let xf), .folder(let b, let y, let ys, let yf)): a == b && same(x, y) && same(xs, ys) && xf == yf
+        case (.relation(let a, let x), .relation(let b, let y)): a == b && x == y
+        case (.function(let a, let x, let xs, let xo), .function(let b, let y, let ys, let yo)): a == b && same(x, y) && same(xs, ys) && xo == yo
+        default: false
+        }
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(connectionID)
+        switch self {
+        case .connection:
+            hasher.combine(0)
+        case .database(_, let name):
+            hasher.combine(1)
+            ScalarName.hash(name, into: &hasher)
+        case .schema(_, let database, let schema):
+            hasher.combine(2)
+            ScalarName.hash(database, into: &hasher)
+            ScalarName.hash(schema, into: &hasher)
+        case .folder(_, let database, let schema, let folder):
+            hasher.combine(3)
+            ScalarName.hash(database, into: &hasher)
+            ScalarName.hash(schema, into: &hasher)
+            hasher.combine(folder)
+        case .relation(_, let relation):
+            hasher.combine(4)
+            hasher.combine(relation)
+        case .function(_, let database, let schema, let oid):
+            hasher.combine(5)
+            ScalarName.hash(database, into: &hasher)
+            ScalarName.hash(schema, into: &hasher)
+            hasher.combine(oid)
+        }
+    }
 
     var connectionID: ConnectionProfile.ID {
         switch self {

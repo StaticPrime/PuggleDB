@@ -8,7 +8,11 @@ import SwiftUI
 /// stopped), newest last, with what each carried. It stops reading when the tab closes; the session goes on.
 @Observable
 final class SQLServerLiveDataTabModel: RelationalTabModel {
-    static func identity(scope: SQLServerXEScope, name: String) -> String { "sqlserver.events.live:\(scope.rawValue):\(name)" }
+    /// The tab's identity: the session's scope, its database (Azure SQL Database's sessions are each database's own) and
+    /// its name, each quoted (`RelationalTabIdentity`), so same-named sessions of two databases are two tabs.
+    static func identity(scope: SQLServerXEScope, database: String?, name: String) -> String {
+        RelationalTabIdentity.make("sqlserver.events.live", scope.rawValue, scope == .database ? database : nil, name)
+    }
 
     /// The most events kept; older ones go.
     static let kept = 5000
@@ -16,12 +20,16 @@ final class SQLServerLiveDataTabModel: RelationalTabModel {
     let connection: RelationalOpenConnection
     let sessionName: String
     let scope: SQLServerXEScope
+    /// The database whose session it is (Azure SQL Database), whose connections read its events; nil for the server's.
+    let database: String?
     let source: SQLServerXELiveReader.Source
     @ObservationIgnored weak var hostWindow: NSWindow?
     @ObservationIgnored private let reader: SQLServerXELiveReader
     private(set) var events: [SQLServerXEEvent] = []
     var selectedEventID: String?
     var filter = ""
+    /// The columns the events are sorted by, the first first; none keeps the order they came in.
+    var eventOrder: [KeyPathComparator<SQLServerXEEvent>] = []
     private(set) var isPaused = false
     /// The session runs (a stopped one's ring buffer is gone).
     private(set) var sessionRuns = true
@@ -32,18 +40,19 @@ final class SQLServerLiveDataTabModel: RelationalTabModel {
     var notice: (text: String, isError: Bool)?
     @ObservationIgnored private var poll: Task<Void, Never>?
 
-    init(connection: RelationalOpenConnection, sessionName: String, scope: SQLServerXEScope, source: SQLServerXELiveReader.Source) {
+    init(connection: RelationalOpenConnection, sessionName: String, scope: SQLServerXEScope, database: String? = nil, source: SQLServerXELiveReader.Source) {
         self.connection = connection
         self.sessionName = sessionName
         self.scope = scope
+        self.database = scope == .database ? database : nil
         self.source = source
-        reader = SQLServerXELiveReader(sessionName: sessionName, scope: scope, source: source)
+        reader = SQLServerXELiveReader(sessionName: sessionName, scope: scope, database: self.database, source: source)
     }
 
     var tabArea: RelationalTabArea { .tool }
     var tabTitle: String { sessionName }
     var tabSymbol: String { "dot.radiowaves.left.and.right" }
-    var tabIdentity: String? { Self.identity(scope: scope, name: sessionName) }
+    var tabIdentity: String? { Self.identity(scope: scope, database: database, name: sessionName) }
 
     func refresh() { readOnce() }
 
@@ -112,10 +121,11 @@ final class SQLServerLiveDataTabModel: RelationalTabModel {
 
     var shownEvents: [SQLServerXEEvent] {
         let text = filter.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else { return events }
+        guard !text.isEmpty else { return events.sorted(using: eventOrder) }
         return events.filter { event in
             event.name.localizedCaseInsensitiveContains(text) || (event.fields + event.actions).contains { $0.display.localizedCaseInsensitiveContains(text) }
         }
+        .sorted(using: eventOrder)
     }
 
     var selected: SQLServerXEEvent? { events.first { $0.id == selectedEventID } }
@@ -140,8 +150,8 @@ struct SQLServerLiveDataView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            RelationalToolHeader(connection: SQLServerDataConnectionDisplay(model.connection), item: (symbol: "waveform.path.ecg", name: model.sessionName),
-                                 tool: "Live Data") {
+            RelationalToolHeader(connection: SQLServerDataConnectionDisplay(model.connection), database: model.database,
+                                 item: (symbol: "waveform.path.ecg", name: model.sessionName), tool: "Live Data") {
                 BarButton(title: model.isPaused ? "Resume" : "Pause", symbol: model.isPaused ? "play.fill" : "pause.fill",
                           help: model.isPaused ? "Read the session’s events again" : "Stop reading for now") {
                     model.isPaused ? model.resume() : model.pause()
@@ -191,20 +201,20 @@ struct SQLServerLiveDataView: View {
     }
 
     private var table: some View {
-        Table(model.shownEvents, selection: $model.selectedEventID) {
-            TableColumn("Time") { event in Text(SQLServerDataTime.time(event.timestamp)).monospacedDigit() }
+        Table(model.shownEvents, selection: $model.selectedEventID, sortOrder: $model.eventOrder) {
+            TableColumn("Time", value: \.timeOrNever) { event in Text(SQLServerDataTime.time(event.timestamp)).monospacedDigit() }
                 .width(min: 70, ideal: 90)
-            TableColumn("Event") { event in Text(event.name).lineLimit(1) }
+            TableColumn("Event", value: \.name) { event in Text(event.name).lineLimit(1) }
                 .width(min: 100, ideal: 150)
-            TableColumn("What") { event in Text(SQLServerLiveDataTabModel.summary(event)).font(.code(11)).lineLimit(1) }
+            TableColumn("What", value: \.summaryText) { event in Text(SQLServerLiveDataTabModel.summary(event)).font(.code(11)).lineLimit(1) }
                 .width(min: 200, ideal: 420)
-            TableColumn("Duration") { event in Text(SQLServerLiveDataTabModel.duration(event)).monospacedDigit() }
+            TableColumn("Duration", value: \.durationOrNone) { event in Text(SQLServerLiveDataTabModel.duration(event)).monospacedDigit() }
                 .width(min: 50, ideal: 80)
-            TableColumn("Database") { event in Text(event.value("database_name") ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Database", value: \.databaseText) { event in Text(event.value("database_name") ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 60, ideal: 90)
-            TableColumn("Application") { event in Text(event.value("client_app_name") ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TableColumn("Application", value: \.applicationText) { event in Text(event.value("client_app_name") ?? "").foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 70, ideal: 120)
-            TableColumn("Session") { event in Text(event.value("session_id") ?? "").monospacedDigit().foregroundStyle(Theme.textSecondary) }
+            TableColumn("Session", value: \.sessionText) { event in Text(event.value("session_id") ?? "").monospacedDigit().foregroundStyle(Theme.textSecondary) }
                 .width(min: 40, ideal: 60)
         }
         .font(.db(12))
@@ -237,4 +247,16 @@ struct SQLServerLiveDataView: View {
             EmptyStateView(symbol: "list.bullet.rectangle", title: "Select an Event", message: "Every field and global field it carried shows here.")
         }
     }
+}
+
+// MARK: What the columns sort by
+
+/// What the events' columns show, which a click on their header sorts by, blanks first.
+fileprivate extension SQLServerXEEvent {
+    var timeOrNever: Date { timestamp ?? .distantPast }
+    var summaryText: String { SQLServerLiveDataTabModel.summary(self) }
+    var durationOrNone: Double { fields.first { $0.name == "duration" }.flatMap { Double($0.value) } ?? -1 }
+    var databaseText: String { value("database_name") ?? "" }
+    var applicationText: String { value("client_app_name") ?? "" }
+    var sessionText: String { value("session_id") ?? "" }
 }
