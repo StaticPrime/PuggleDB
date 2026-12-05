@@ -332,7 +332,7 @@ extension SavedConnection {
             RelationalConnectionSettings(database: profile.database, showsAllDatabases: profile.showsAllDatabases,
                                          hidesSystemObjects: !profile.showsSystemDatabases, isProduction: profile.environment == .production,
                                          isDevelopment: profile.environment == .development)
-        case .mongoDB, .postgreSQL, .redis:
+        case .mongoDB, .postgreSQL, .redis, .sqlite:
             RelationalConnectionSettings()
         }
     }

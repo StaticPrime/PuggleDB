@@ -59,6 +59,7 @@ extension TaskDefinition.Job {
         case redisExport, redisImport, redisCopy, redisUpload
         case relationalScript, relationalExport, relationalImport, relationalCopy, relationalDump
         case sqlServerBackup, sqlServerRestore, sqlServerMaintenance
+        case sqliteMaintenance, sqliteBackup
     }
 
     public init(from decoder: any Decoder) throws {
@@ -88,6 +89,8 @@ extension TaskDefinition.Job {
         case "sqlServerBackup": self = .sqlServerBackup(try container.decode(SQLServerBackupTask.self, forKey: .sqlServerBackup))
         case "sqlServerRestore": self = .sqlServerRestore(try container.decode(SQLServerRestoreTask.self, forKey: .sqlServerRestore))
         case "sqlServerMaintenance": self = .sqlServerMaintenance(try container.decode(SQLServerMaintenanceTask.self, forKey: .sqlServerMaintenance))
+        case "sqliteMaintenance": self = .sqliteMaintenance(try container.decode(SQLiteMaintenanceTask.self, forKey: .sqliteMaintenance))
+        case "sqliteBackup": self = .sqliteBackup(try container.decode(SQLiteBackupTask.self, forKey: .sqliteBackup))
         default: throw DecodingError.dataCorruptedError(forKey: .kind, in: container, debugDescription: "A task of a kind this version doesn’t know: \(kind).")
         }
     }
@@ -164,6 +167,12 @@ extension TaskDefinition.Job {
         case .sqlServerMaintenance(let task):
             try container.encode("sqlServerMaintenance", forKey: .kind)
             try container.encode(task, forKey: .sqlServerMaintenance)
+        case .sqliteMaintenance(let task):
+            try container.encode("sqliteMaintenance", forKey: .kind)
+            try container.encode(task, forKey: .sqliteMaintenance)
+        case .sqliteBackup(let task):
+            try container.encode("sqliteBackup", forKey: .kind)
+            try container.encode(task, forKey: .sqliteBackup)
         }
     }
 }

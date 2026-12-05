@@ -142,7 +142,27 @@ private struct RelationalWelcomeView: View {
                 .interpolation(.high)
                 .frame(width: 150, height: 150)
                 .accessibilityHidden(true)
-            if workspace.connections.isEmpty {
+            if workspace.connections.isEmpty, workspace.kind == .sqlite {
+                // A SQLite window opens database files, rather than connecting to a server.
+                Text("No Database Open")
+                    .font(.db(19, .bold))
+                    .foregroundStyle(Theme.textPrimary)
+                Text("Open a SQLite database file to browse its tables and what’s in them, or make a new one. Its tables, consoles and tools open here as tabs.")
+                    .font(.db(13))
+                    .foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+                HStack(spacing: 10) {
+                    Button("New Database…") { (NSApp.delegate as? AppDelegate)?.newSQLiteDatabase(nil) }
+                        .controlSize(.large)
+                    Button("Saved Connections…") { window?.showConnectionManager(nil) }
+                        .controlSize(.large)
+                    Button("Open…") { (NSApp.delegate as? AppDelegate)?.openDatabaseFile(nil) }
+                        .controlSize(.large)
+                        .keyboardShortcut(.defaultAction)
+                }
+                .padding(.top, 4)
+            } else if workspace.connections.isEmpty {
                 Text("Not Connected")
                     .font(.db(19, .bold))
                     .foregroundStyle(Theme.textPrimary)

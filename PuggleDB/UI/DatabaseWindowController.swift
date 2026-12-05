@@ -84,7 +84,8 @@ class DatabaseWindowController: NSWindowController, NSWindowDelegate {
 
     /// The name the first window of each kind keeps its frame under: "PuggleDBMainWindow" for MongoDB, as it always
     /// was, "PuggleDBPostgresWindow" for PostgreSQL, "PuggleDBRedisWindow" for Redis, "PuggleDBSQLServerWindow" for
-    /// SQL Server (and Azure SQL Database) and "PuggleDBMySQLWindow" for MySQL (and Amazon Aurora MySQL). The others
+    /// SQL Server (and Azure SQL Database), "PuggleDBMySQLWindow" for MySQL (and Amazon Aurora MySQL) and
+    /// "PuggleDBSQLiteWindow" for SQLite. The others
     /// cascade from the window they came from.
     static func frameAutosaveName(for kind: DatabaseKind) -> String {
         switch kind {
@@ -92,7 +93,8 @@ class DatabaseWindowController: NSWindowController, NSWindowDelegate {
         case .redis: "PuggleDBRedisWindow"
         case .sqlServer, .azureSQL: "PuggleDBSQLServerWindow"
         case .mySQL, .auroraMySQL, .mariaDB: "PuggleDBMySQLWindow"
-        case .mongoDB, .sqlite: "PuggleDBMainWindow"
+        case .sqlite: "PuggleDBSQLiteWindow"
+        case .mongoDB: "PuggleDBMainWindow"
         }
     }
 

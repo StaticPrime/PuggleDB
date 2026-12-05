@@ -354,6 +354,12 @@ extension SelfTest {
             await checkMariaDBOffline(app: app, from: mongoWindow)
         }
 
+        // MARK: SQLite windows
+        if checks(.sqlite) {
+            mongoWindow.bringForward()
+            await checkSQLiteOffline(app: app, from: mongoWindow)
+        }
+
         // MARK: What SQL windows share
         if checks(.sqlServer) || checks(.mySQL) { await checkRelationalShell(app: app) }
 

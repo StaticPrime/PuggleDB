@@ -16,6 +16,7 @@ enum RelationalNewObjects {
     static func newTable(in database: String, schema: String, on connection: RelationalOpenConnection, over window: NSWindow?) {
         guard let kind = RelationalStructureKind(connection), let runner = RelationalConnectionChangeRunner(connection) else { return }
         let form = RelationalNewTableForm(schema: schema, types: kind.dialect.ddlOptions.columnTypes, capabilities: kind.capabilities)
+        form.needsSchema = connection.kind.windowKind != .sqlite
         loadSchemas(into: { form.schemas = $0 }, database: database, connection: connection)
         let flow = RelationalFormFlow()
         flow.makeChange = {
@@ -39,6 +40,7 @@ enum RelationalNewObjects {
     static func newView(in database: String, schema: String, on connection: RelationalOpenConnection, over window: NSWindow?) {
         guard let kind = RelationalStructureKind(connection), let runner = RelationalConnectionChangeRunner(connection) else { return }
         let form = RelationalNewViewForm(schema: schema)
+        form.needsSchema = connection.kind.windowKind != .sqlite
         loadSchemas(into: { form.schemas = $0 }, database: database, connection: connection)
         let flow = RelationalFormFlow()
         flow.makeChange = {
@@ -179,6 +181,8 @@ final class RelationalNewTableForm {
     }
 
     var schema: String
+    /// Whether the table goes in a schema chosen here: SQLite's databases have none.
+    var needsSchema = true
     var name = ""
     var columns: [Column]
     var comment = ""
@@ -210,11 +214,16 @@ final class RelationalNewTableForm {
         }
     }
 
-    /// CREATE TABLE, then the primary key, as the kind writes them.
+    /// CREATE TABLE, then the primary key, as the kind writes them. SQLite adds a key only by making a table again, so
+    /// its CREATE TABLE has the key in it.
     func statements(dialect: any RelationalDialect, database: String) -> [String] {
         let ref = ref(in: database)
-        var statements = dialect.createTable(ref, columns: drafts, comment: comment.trimmingCharacters(in: .whitespacesAndNewlines))
         let key = columns.filter(\.isPrimaryKey).map { $0.name.trimmingCharacters(in: .whitespaces) }
+        if let sqlite = dialect as? SQLiteDialect {
+            return sqlite.createTable(ref, columns: drafts, constraints: key.isEmpty ? [] : [RelationalConstraintDraft(kind: .primaryKey, columns: key)],
+                                      comment: comment.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        var statements = dialect.createTable(ref, columns: drafts, comment: comment.trimmingCharacters(in: .whitespacesAndNewlines))
         if !key.isEmpty {
             statements += dialect.addConstraint(RelationalConstraintDraft(name: "PK_" + ref.name, kind: .primaryKey, columns: key,
                                                                           isClustered: dialect.capabilities.contains(.clusteredIndexes) ? true : nil), to: ref)
@@ -226,7 +235,7 @@ final class RelationalNewTableForm {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty { return "Enter the table’s name." }
         if trimmed.count > 128 { return "Names are at most 128 characters long." }
-        if schema.isEmpty { return "Choose the schema the table goes in." }
+        if needsSchema, schema.isEmpty { return "Choose the schema the table goes in." }
         if columns.isEmpty { return "Add a column." }
         if let column = columns.first(where: { $0.name.trimmingCharacters(in: .whitespaces).isEmpty }) {
             return column.type.isEmpty ? "Enter each column’s name and type." : "Enter each column’s name."
@@ -250,7 +259,7 @@ struct RelationalNewTableView: View {
         RelationalFormSheet(title: "New Table", subtitle: "A table with these columns; more can be added in its structure afterwards.", flow: flow,
                             syntax: syntax, problem: form.problem, preview: (sql: form.problem == nil ? script(statements()) : "", action: "Create Table"),
                             width: 640) {
-            RelationalSchemaNameFields(schema: $form.schema, name: $form.name, schemas: form.schemas, placeholder: "Table name")
+            RelationalSchemaNameFields(schema: $form.schema, name: $form.name, schemas: form.schemas, placeholder: "Table name", showsSchema: form.needsSchema)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text("Column").frame(width: 150, alignment: .leading)
@@ -308,15 +317,19 @@ struct RelationalSchemaNameFields: View {
     @Binding var name: String
     let schemas: [String]
     let placeholder: String
+    /// Whether the schema can be chosen: SQLite's databases have none.
+    var showsSchema = true
 
     var body: some View {
-        FieldRow("Schema") {
-            Picker("Schema", selection: $schema) {
-                ForEach(schemas.contains(schema) ? schemas : [schema] + schemas, id: \.self) { Text($0).tag($0) }
+        if showsSchema {
+            FieldRow("Schema") {
+                Picker("Schema", selection: $schema) {
+                    ForEach(schemas.contains(schema) ? schemas : [schema] + schemas, id: \.self) { Text($0).tag($0) }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .accessibilityLabel("Schema")
             }
-            .labelsHidden()
-            .fixedSize()
-            .accessibilityLabel("Schema")
         }
         FieldRow("Name") {
             TextField(placeholder, text: $name).textFieldStyle(.roundedBorder).font(.code(12)).accessibilityLabel("Name")
@@ -330,6 +343,8 @@ struct RelationalSchemaNameFields: View {
 @Observable
 final class RelationalNewViewForm {
     var schema: String
+    /// Whether the view goes in a schema chosen here: SQLite's databases have none.
+    var needsSchema = true
     var name = ""
     var query = "SELECT\nFROM "
     var schemas: [String] = []
@@ -348,7 +363,7 @@ final class RelationalNewViewForm {
 
     var problem: String? {
         if name.trimmingCharacters(in: .whitespaces).isEmpty { return "Enter the view’s name." }
-        if schema.isEmpty { return "Choose the schema the view goes in." }
+        if needsSchema, schema.isEmpty { return "Choose the schema the view goes in." }
         let words = query.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if !words.hasPrefix("SELECT") && !words.hasPrefix("WITH") { return "Enter the SELECT that gives the view’s rows." }
         if words == "SELECT\nFROM" || words.count < 10 { return "Enter the SELECT that gives the view’s rows." }
@@ -365,7 +380,7 @@ struct RelationalNewViewView: View {
     var body: some View {
         RelationalFormSheet(title: "New View", subtitle: "A view shows the rows its SELECT returns, as if it were a table.", flow: flow, syntax: syntax,
                             problem: form.problem, preview: (sql: form.problem == nil ? script() : "", action: "Create View"), width: 620) {
-            RelationalSchemaNameFields(schema: $form.schema, name: $form.name, schemas: form.schemas, placeholder: "View name")
+            RelationalSchemaNameFields(schema: $form.schema, name: $form.name, schemas: form.schemas, placeholder: "View name", showsSchema: form.needsSchema)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Its rows").font(.db(12)).foregroundStyle(Theme.textSecondary)
                 TextEditor(text: $form.query)

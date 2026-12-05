@@ -506,13 +506,21 @@ enum RelationalTableDuplicate {
                                   computedExpression: column.computedExpression, isPersisted: column.isPersisted, collation: column.collation,
                                   comment: column.comment)
         }
-        var statements = dialect.createTable(target, columns: drafts, comment: details.object.comment ?? "")
-        for constraint in details.constraints where [.primaryKey, .unique, .check].contains(constraint.kind) {
-            let index = details.indexes.first { $0.name == constraint.index }
-            statements += dialect.addConstraint(RelationalConstraintDraft(name: renamed(constraint.name, from: source.name, to: target.name), kind: constraint.kind,
-                                                                          columns: constraint.columns,
-                                                                          expression: constraint.kind == .check ? constraint.definition : nil,
-                                                                          isClustered: index.map(\.isClustered)), to: target)
+        let constraints = details.constraints.filter { [.primaryKey, .unique, .check].contains($0.kind) }.map { constraint in
+            RelationalConstraintDraft(name: renamed(constraint.name, from: source.name, to: target.name), kind: constraint.kind, columns: constraint.columns,
+                                      expression: constraint.kind == .check ? constraint.definition : nil,
+                                      isClustered: details.indexes.first { $0.name == constraint.index }.map(\.isClustered))
+        }
+        var statements: [String]
+        if let sqlite = dialect as? SQLiteDialect {
+            // SQLite adds a key or a check only by making a table again: the copy is made with them, WITHOUT ROWID and
+            // STRICT as its table is.
+            let options = SQLiteDialect.tableOptions(of: details.definition)
+            statements = sqlite.createTable(target, columns: drafts, constraints: constraints, comment: details.object.comment ?? "",
+                                            withoutRowID: options.withoutRowID, isStrict: options.isStrict)
+        } else {
+            statements = dialect.createTable(target, columns: drafts, comment: details.object.comment ?? "")
+            for constraint in constraints { statements += dialect.addConstraint(constraint, to: target) }
         }
         if rows {
             let written = details.columns.filter { $0.computedExpression == nil && !$0.isRowVersion && !$0.isGeneratedAlways }

@@ -190,7 +190,9 @@ final class RelationalPlansArea: RelationalAreaState {
 
     /// A run of the console (or one batch of it) ended: the plans among its results (Include Actual Plan) become the
     /// console's plan, with every statement the run's batches planned so far; a live plan ends with them, or keeps its
-    /// last reading. Returns the results without the plans, for the console's grids.
+    /// last reading. In a SQLite window, which has no Include Actual Plan, a console's own EXPLAIN QUERY PLAN becomes its
+    /// estimated plan, and the Plan pane shows it when the run gave nothing else. Returns the results without the plans,
+    /// for the console's grids.
     @discardableResult
     func runFinished(for console: RelationalConsoleModel, results: [RelationalResult]) async -> [RelationalResult] {
         guard let support = console.connection.planSupport else { return results }
@@ -199,16 +201,21 @@ final class RelationalPlansArea: RelationalAreaState {
         guard let id = tabID(of: console) else { return rest }
         let watched = consolePlans[id]?.live != nil
         consolePlans[id]?.stopWatching()
-        guard !plans.isEmpty, includesActualPlan(console) || watched else { return rest }
+        let ownPlan = console.connection.dialect?.kind.windowKind == .sqlite
+        guard !plans.isEmpty, includesActualPlan(console) || watched || ownPlan else { return rest }
         runPlanResults[id, default: []] += plans
         let all = runPlanResults[id] ?? plans
-        let document = document(for: console, title: "Actual Plan")
+        let document = document(for: console, title: ownPlan ? console.words.estimatedPlan : "Actual Plan")
         do {
             let plan = try await RelationalPlanDocument.read(results: all, support: support)
             document.finish(with: plan)
             document.remember(batch: runBatches[id].map { $0.count == 1 ? $0[0] : nil } ?? nil)
         } catch {
             document.fail(error.localizedDescription)
+        }
+        if ownPlan, console.results.isEmpty {
+            console.showsResults = true
+            console.pane = .plan
         }
         return rest
     }

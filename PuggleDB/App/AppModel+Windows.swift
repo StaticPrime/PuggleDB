@@ -32,6 +32,9 @@ extension AppModel {
     /// The MySQL windows (which MySQL and Amazon Aurora MySQL connections open in), the one in front first.
     var mySQLWindows: [MySQLWindowController] { windows.compactMap { $0 as? MySQLWindowController } }
 
+    /// The SQLite windows, the one in front first.
+    var sqliteWindows: [SQLiteWindowController] { windows.compactMap { $0 as? SQLiteWindowController } }
+
     /// Every MongoDB connection open in a window (connecting, connected or failed), the frontmost window's first.
     var mongoConnections: [OpenConnection] { mongoWindows.flatMap(\.workspace.connections) }
 
@@ -119,8 +122,7 @@ extension AppModel {
     }
 
     /// A new window for a kind of database: SQL Server and Azure SQL Database connections share SQL Server windows, and
-    /// Amazon Aurora MySQL and MySQL connections MySQL windows. A kind still to come (which `AppSettings.lastWindowKind`
-    /// and the windows never ask for) gets a MongoDB window.
+    /// Amazon Aurora MySQL and MySQL connections MySQL windows.
     private func makeWindow(_ kind: DatabaseKind) -> DatabaseWindowController {
         switch kind {
         case .mongoDB: MainWindowController(app: self)
@@ -128,7 +130,7 @@ extension AppModel {
         case .redis: RedisWindowController(app: self)
         case .sqlServer, .azureSQL: SQLServerWindowController(app: self)
         case .mySQL, .auroraMySQL, .mariaDB: MySQLWindowController(app: self)
-        case .sqlite: MainWindowController(app: self)
+        case .sqlite: SQLiteWindowController(app: self)
         }
     }
 
@@ -240,6 +242,7 @@ extension AppModel {
             case .redis: return "Connect to a Redis server first: the query has no connection of its own."
             case .sqlServer, .azureSQL: return "Connect to a SQL Server first: the query has no connection of its own."
             case .mySQL, .auroraMySQL, .mariaDB: return "Connect to a MySQL server first: the query has no connection of its own."
+            case .sqlite: return "Open a SQLite database first: the query has no connection of its own."
             default: return "Open a collection first: the query has no target of its own."
             }
         }
@@ -268,6 +271,7 @@ extension QueryBody {
         case .sqlServer: .sqlServer
         // MySQL's queries run on MySQL and Amazon Aurora MySQL connections: both open in MySQL windows.
         case .mySQL: .mySQL
+        case .sqlite: .sqlite
         }
     }
 }

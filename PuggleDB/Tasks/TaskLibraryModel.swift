@@ -59,10 +59,11 @@ final class TaskLibraryModel {
 
     func isRunning(_ id: UUID) -> Bool { running.contains(id) }
 
-    /// What a run of a job counts, as its connection's kind runs it: a MySQL script task's statements (MySQL sends each
-    /// statement on its own), else the job's own unit (a SQL Server script task's batches).
+    /// What a run of a job counts, as its connection's kind runs it: a MySQL or SQLite script task's statements (each
+    /// statement runs on its own), else the job's own unit (a SQL Server script task's batches).
     func unit(of job: TaskDefinition.Job) -> OperationUnit {
-        if case .relationalScript(let script) = job, app?.library.connections.first(where: { $0.id == script.connectionID })?.kind.windowKind == .mySQL {
+        if case .relationalScript(let script) = job,
+           let kind = app?.library.connections.first(where: { $0.id == script.connectionID })?.kind.windowKind, kind == .mySQL || kind == .sqlite {
             return .statements
         }
         return job.unit
@@ -238,7 +239,7 @@ extension TaskDefinition.Job {
         case .redisImport(let task): task.format == .commands ? .commands : .keys
         case .redisUpload: .commands
         case .relationalScript: .batches
-        case .sqlServerBackup, .sqlServerRestore, .sqlServerMaintenance: .statements
+        case .sqlServerBackup, .sqlServerRestore, .sqlServerMaintenance, .sqliteMaintenance, .sqliteBackup: .statements
         case .relationalExport, .relationalImport, .relationalCopy: .rows
         case .relationalDump: .objects
         case .export, .importData, .copy, .restore, .script, .compare: .documents

@@ -266,6 +266,7 @@ private struct QueryList: View {
         case .redisSearch: "text.magnifyingglass"
         case .sqlServer: "cylinder"
         case .mySQL: "cylinder.split.1x2"
+        case .sqlite: "internaldrive"
         }
     }
 }

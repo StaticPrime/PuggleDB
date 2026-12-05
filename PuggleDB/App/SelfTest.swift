@@ -550,9 +550,9 @@ enum SelfTest {
         // MARK: New Connection's kinds of database
         let missingLogos = DatabaseKind.allCases.filter { (NSImage(named: $0.logoName)?.size.width ?? 0) <= 0 }
         check("every kind of database has its logo", missingLogos.isEmpty, missingLogos.map(\.displayName).joined(separator: ", "))
-        check("New Connection offers MongoDB first, then Amazon Aurora MySQL, Azure SQL Database, Microsoft SQL Server, MySQL, PostgreSQL and Redis, then the databases still to come",
-              DatabaseKind.offered.prefix(7) == [.mongoDB, .auroraMySQL, .azureSQL, .sqlServer, .mySQL, .postgreSQL, .redis]
-                  && DatabaseKind.offered.dropFirst(7).allSatisfy { !$0.isSupported },
+        check("New Connection offers MongoDB first, then Amazon Aurora MySQL, Azure SQL Database, MariaDB, Microsoft SQL Server, MySQL, PostgreSQL, Redis and SQLite",
+              DatabaseKind.offered == [.mongoDB, .auroraMySQL, .azureSQL, .mariaDB, .sqlServer, .mySQL, .postgreSQL, .redis, .sqlite]
+                  && DatabaseKind.offered.allSatisfy(\.isSupported),
               DatabaseKind.offered.map(\.displayName).joined(separator: ", "))
         if let window = controller.window {
             ConnectionManager.show(app: app, over: window, startingWith: .newConnection)

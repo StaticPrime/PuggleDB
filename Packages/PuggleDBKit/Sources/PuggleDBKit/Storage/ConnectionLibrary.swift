@@ -31,8 +31,7 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
     /// Whether PuggleDB connects to it yet. The rest are offered as coming soon, and can't be chosen.
     public var isSupported: Bool {
         switch self {
-        case .mongoDB, .mySQL, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mariaDB: true
-        case .sqlite: false
+        case .mongoDB, .mySQL, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mariaDB, .sqlite: true
         }
     }
 
@@ -82,6 +81,8 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case sqlServer(SQLServerProfile)
         /// An Amazon Aurora MySQL, MariaDB or MySQL connection: the profile’s `kind` says which.
         case mySQL(MySQLProfile)
+        /// A SQLite database file.
+        case sqlite(SQLiteProfile)
     }
 
     public var settings: Settings
@@ -114,6 +115,11 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         self.folderID = folderID
     }
 
+    public init(sqlite: SQLiteProfile, folderID: UUID? = nil) {
+        settings = .sqlite(sqlite)
+        self.folderID = folderID
+    }
+
     public var kind: DatabaseKind {
         switch settings {
         case .mongoDB: .mongoDB
@@ -121,6 +127,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .redis: .redis
         case .sqlServer(let profile): profile.kind
         case .mySQL(let profile): profile.kind
+        case .sqlite: .sqlite
         }
     }
 
@@ -155,6 +162,12 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         set { if let newValue { settings = .mySQL(newValue) } }
     }
 
+    /// The SQLite settings, nil for another kind. Setting them makes this a SQLite connection.
+    public var sqlite: SQLiteProfile? {
+        get { if case .sqlite(let profile) = settings { profile } else { nil } }
+        set { if let newValue { settings = .sqlite(newValue) } }
+    }
+
     public var id: ConnectionProfile.ID {
         switch settings {
         case .mongoDB(let profile): profile.id
@@ -162,6 +175,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .redis(let profile): profile.id
         case .sqlServer(let profile): profile.id
         case .mySQL(let profile): profile.id
+        case .sqlite(let profile): profile.id
         }
     }
 
@@ -173,6 +187,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .redis(let profile): profile.name
         case .sqlServer(let profile): profile.name
         case .mySQL(let profile): profile.name
+        case .sqlite(let profile): profile.name
         }
     }
 
@@ -185,10 +200,12 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .redis(let profile): return profile.suggestedName
         case .sqlServer(let profile): return profile.suggestedName
         case .mySQL(let profile): return profile.suggestedName
+        case .sqlite(let profile): return profile.suggestedName
         }
     }
 
-    /// The servers, for lists: "cluster0.example.net", "db.example.com:5432".
+    /// The servers, for lists: "cluster0.example.net", "db.example.com:5432"; for SQLite, the file's folder
+    /// ("~/Documents/Data").
     public var serverDescription: String {
         switch settings {
         case .mongoDB(let profile): profile.endpoint.allHostsDescription
@@ -196,6 +213,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .redis(let profile): profile.serverDescription
         case .sqlServer(let profile): profile.serverDescription
         case .mySQL(let profile): profile.serverDescription
+        case .sqlite(let profile): profile.serverDescription
         }
     }
 
@@ -207,6 +225,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .redis(let profile): profile.color
             case .sqlServer(let profile): profile.color
             case .mySQL(let profile): profile.color
+            case .sqlite(let profile): profile.color
             }
         }
         set {
@@ -226,6 +245,9 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .mySQL(var profile):
                 profile.color = newValue
                 settings = .mySQL(profile)
+            case .sqlite(var profile):
+                profile.color = newValue
+                settings = .sqlite(profile)
             }
         }
     }
@@ -237,6 +259,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .redis(let profile): profile.isReadOnly
         case .sqlServer(let profile): profile.isReadOnly
         case .mySQL(let profile): profile.isReadOnly
+        case .sqlite(let profile): profile.opensReadOnly
         }
     }
 
@@ -248,6 +271,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .redis(let profile): profile.lastConnectedAt
             case .sqlServer(let profile): profile.lastConnectedAt
             case .mySQL(let profile): profile.lastConnectedAt
+            case .sqlite(let profile): profile.lastConnectedAt
             }
         }
         set {
@@ -267,6 +291,9 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .mySQL(var profile):
                 profile.lastConnectedAt = newValue
                 settings = .mySQL(profile)
+            case .sqlite(var profile):
+                profile.lastConnectedAt = newValue
+                settings = .sqlite(profile)
             }
         }
     }
@@ -280,6 +307,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .redis(let profile): copy.settings = .redis(profile.duplicate(id: id))
         case .sqlServer(let profile): copy.settings = .sqlServer(profile.duplicate(id: id))
         case .mySQL(let profile): copy.settings = .mySQL(profile.duplicate(id: id))
+        case .sqlite(let profile): copy.settings = .sqlite(profile.duplicate(id: id))
         }
         return copy
     }
@@ -478,7 +506,8 @@ private struct LibraryFile: Codable {
 /// One connection in the file: `{ "kind": "mongodb", "folder": "…", "tags": […], "mongodb": { … } }`, or the same
 /// with `"postgresql"` or `"redis"`. SQL Server and Azure SQL Database connections both keep their settings under
 /// `"sqlserver"`, with the entry’s kind saying which (`"sqlserver"` or `"azuresql"`), and Amazon Aurora MySQL and MySQL
-/// connections theirs under `"mysql"` (`"auroramysql"` or `"mysql"`). Entries this version can’t read keep their JSON.
+/// connections theirs under `"mysql"` (`"auroramysql"` or `"mysql"`). SQLite connections keep theirs under `"sqlite"`.
+/// Entries this version can’t read keep their JSON.
 private struct LibraryEntry: Codable {
     var connection: SavedConnection?
     var raw: JSONValue
@@ -494,7 +523,7 @@ private struct LibraryEntry: Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, folder, tags, mongodb, postgresql, redis, sqlserver, mysql
+        case kind, folder, tags, mongodb, postgresql, redis, sqlserver, mysql, sqlite
     }
 
     init(from decoder: any Decoder) throws {
@@ -524,6 +553,8 @@ private struct LibraryEntry: Codable {
                 }
                 return SavedConnection(mySQL: profile, folderID: folder)
             }
+        case DatabaseKind.sqlite.rawValue?:
+            connection = (try? container.decode(SQLiteProfile.self, forKey: .sqlite)).map { SavedConnection(sqlite: $0, folderID: folder) }
         default:
             connection = nil
         }
@@ -544,6 +575,7 @@ private struct LibraryEntry: Codable {
         case .redis(let profile): try container.encode(profile, forKey: .redis)
         case .sqlServer(let profile): try container.encode(profile, forKey: .sqlserver)
         case .mySQL(let profile): try container.encode(profile, forKey: .mysql)
+        case .sqlite(let profile): try container.encode(profile, forKey: .sqlite)
         }
     }
 }

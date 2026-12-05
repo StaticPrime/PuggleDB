@@ -139,11 +139,12 @@ final class RelationalPlanDocument {
     /// What the plan's kind runs at a time: "batch", "statement".
     var unit: String { RelationalConsoleWords.words(for: connection?.kind ?? .sqlServer).unit }
 
-    /// The words the tree view uses, with the kind's note about a rolled-back run, and nothing expected of MySQL's steps
-    /// without an estimate.
+    /// The words the tree view uses, with the kind's note about a rolled-back run, and nothing expected of MySQL's or
+    /// SQLite's steps without an estimate.
     var words: RelationalPlanView.Words {
-        RelationalPlanView.Words(rolledBack: support?.rolledBackNote ?? RelationalPlanView.Words().rolledBack,
-                                 countsNoEstimateAsZero: connection?.kind.windowKind != .mySQL)
+        let kind = connection?.kind.windowKind
+        return RelationalPlanView.Words(rolledBack: support?.rolledBackNote ?? RelationalPlanView.Words().rolledBack,
+                                        countsNoEstimateAsZero: kind != .mySQL && kind != .sqlite)
     }
 
     /// Shows another statement of the batch, with nothing chosen in it.

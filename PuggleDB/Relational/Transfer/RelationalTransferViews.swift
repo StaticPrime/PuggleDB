@@ -45,6 +45,7 @@ struct RelationalTransferChoices {
         switch kind.windowKind {
         case .sqlServer: .sqlServer
         case .mySQL: .mySQL
+        case .sqlite: .sqlite
         default: .standard
         }
     }

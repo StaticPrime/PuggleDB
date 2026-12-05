@@ -1,5 +1,6 @@
 import Foundation
 import PuggleDBKit
+import UniformTypeIdentifiers
 
 /// What a SQL kind adds to the shared plan views: its plan files and documents, asking its server for a plan, finding
 /// plans in a run's results, comparing two plans, saying what an operator does and which icon it has, scripts for the
@@ -27,6 +28,11 @@ nonisolated protocol RelationalPlanSupport: Sendable {
     func fileData(of plan: RelationalPlan) -> Data
     /// The plan as the server sent it, laid out for reading.
     func readableSource(of plan: RelationalPlan) -> String
+    /// The file types the kind's plan files open as, the first what they're saved as; nil for files with its extension
+    /// that are XML, and XML files.
+    var planFileTypes: [UTType]? { get }
+    /// What the save panel says about the kind's plan files; nil for "Other tools open … files too."
+    var planFileSaveNote: String? { get }
 
     // MARK: Runs
 
@@ -188,6 +194,8 @@ nonisolated struct RelationalLivePlanReading: Sendable {
 
 extension RelationalPlanSupport {
     nonisolated var explainsInsideTransactions: Bool { false }
+    nonisolated var planFileTypes: [UTType]? { nil }
+    nonisolated var planFileSaveNote: String? { nil }
 }
 
 extension RelationalOpenConnection {

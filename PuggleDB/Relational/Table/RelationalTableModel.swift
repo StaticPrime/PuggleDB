@@ -229,6 +229,7 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
         let name = object.name
         switch details.object.kind {
         case .view:
+            if connection.kind.windowKind == .sqlite { return sqliteViewEditing(details) }
             return .none("Views show other tables’ rows, so they’re read-only here: change the tables they read instead.")
         case .materializedView:
             return .none("A materialized view keeps its query’s rows, so they can’t be changed: refresh the view instead.")
@@ -243,6 +244,15 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
         }
         if details.object.traits.contains(.historyTable) {
             return .none("“\(name)” is a temporal table’s history: the server writes its rows, so they can’t be changed.")
+        }
+        if details.object.traits.contains(.shadow) {
+            return .none("“\(name)” is a shadow table, where a virtual table keeps its data: it changes only through its virtual table.")
+        }
+        if details.object.traits.contains(.virtual) {
+            return .none("“\(name)” is a virtual table, whose module keeps its rows, so they’re read-only here: change them with SQL in a console.")
+        }
+        if connection.kind.windowKind == .sqlite, details.object.traits.contains(.system) {
+            return .none("“\(name)” is one of SQLite’s own tables, which SQLite writes itself, so its rows are read-only here.")
         }
         if let reason = editingFacts.insertOnlyReason { return .insertOnly(reason) }
         guard details.rowIdentity.isEmpty else { return .full }
@@ -414,7 +424,12 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
         let infos = Dictionary((details?.columns ?? []).map { (ScalarName($0.name), $0) }, uniquingKeysWith: { first, _ in first })
         let foreignKeys = (details?.constraints ?? []).filter { $0.kind == .foreignKey }
         return columns.map { column in
-            guard let info = infos[ScalarName(column.name)] else { return RelationalGridColumn(column: column) }
+            guard let info = infos[ScalarName(column.name)] else {
+                // A row identifier the table's columns don't list (SQLite's rowid) finds rows, and is never written.
+                var gridColumn = RelationalGridColumn(column: column)
+                gridColumn.isPrimaryKey = identity.contains(ScalarName(column.name))
+                return gridColumn
+            }
             // The catalog’s type, with the result’s own identity for it (its collation) when the catalog has none.
             var type = info.type
             if type.nativeID.isEmpty { type.nativeID = column.type.nativeID }

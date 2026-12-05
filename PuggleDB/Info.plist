@@ -2,6 +2,78 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>SQLite Database</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>org.sqlite.sqlite3</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>sqlite-journal</string>
+				<string>sqlite3-journal</string>
+				<string>db-journal</string>
+				<string>db3-journal</string>
+				<string>s3db-journal</string>
+				<string>sl3-journal</string>
+			</array>
+			<key>CFBundleTypeName</key>
+			<string>SQLite Rollback Journal</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>None</string>
+			<key>NSIsRelatedItemType</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>sqlite-wal</string>
+				<string>sqlite3-wal</string>
+				<string>db-wal</string>
+				<string>db3-wal</string>
+				<string>s3db-wal</string>
+				<string>sl3-wal</string>
+			</array>
+			<key>CFBundleTypeName</key>
+			<string>SQLite Write-Ahead Log</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>None</string>
+			<key>NSIsRelatedItemType</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>sqlite-shm</string>
+				<string>sqlite3-shm</string>
+				<string>db-shm</string>
+				<string>db3-shm</string>
+				<string>s3db-shm</string>
+				<string>sl3-shm</string>
+			</array>
+			<key>CFBundleTypeName</key>
+			<string>SQLite Shared Memory Index</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>None</string>
+			<key>NSIsRelatedItemType</key>
+			<true/>
+		</dict>
+	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -84,6 +156,32 @@
 			<string>PuggleDB Query Part</string>
 			<key>UTTypeIdentifier</key>
 			<string>com.pugglesoft.puggledb.query-part</string>
+		</dict>
+	</array>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.database</string>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>SQLite Database</string>
+			<key>UTTypeIdentifier</key>
+			<string>org.sqlite.sqlite3</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>sqlite</string>
+					<string>sqlite3</string>
+					<string>db</string>
+					<string>db3</string>
+					<string>s3db</string>
+					<string>sl3</string>
+				</array>
+			</dict>
 		</dict>
 	</array>
 </dict>

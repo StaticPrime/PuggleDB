@@ -267,10 +267,12 @@ final class RelationalWorkspaceModel {
     func load(_ query: SavedQuery) -> String? {
         let sql: String
         switch (query.body, kind.windowKind) {
-        case (.sqlServer(let text), .sqlServer), (.mySQL(let text), .mySQL):
+        case (.sqlServer(let text), .sqlServer), (.mySQL(let text), .mySQL), (.sqlite(let text), .sqlite):
             sql = text
         case (_, .mySQL):
             return "It isn’t a MySQL query."
+        case (_, .sqlite):
+            return "It isn’t a SQLite query."
         default:
             return "It isn’t a SQL Server query."
         }
@@ -284,8 +286,11 @@ final class RelationalWorkspaceModel {
             connection = frontConnection ?? connections.first
         }
         guard let connection else {
-            return kind.windowKind == .mySQL ? "Connect to a MySQL server first: the query has no connection of its own."
-                : "Connect to a SQL Server first: the query has no connection of its own."
+            switch kind.windowKind {
+            case .mySQL: return "Connect to a MySQL server first: the query has no connection of its own."
+            case .sqlite: return "Open a SQLite database first: the query has no connection of its own."
+            default: return "Connect to a SQL Server first: the query has no connection of its own."
+            }
         }
         let database = query.target.map(\.database).flatMap { $0.isEmpty ? nil : $0 } ?? frontDatabase
         let model = openConsole(in: connection, database: database, script: sql)

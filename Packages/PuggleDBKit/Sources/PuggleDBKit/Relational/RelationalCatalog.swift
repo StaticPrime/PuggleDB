@@ -99,6 +99,11 @@ public struct RelationalObjectTraits: OptionSet, Hashable, Sendable, Codable {
     public static let partitioned = RelationalObjectTraits(rawValue: 1 << 9)
     /// A module whose definition is encrypted, so it can’t be shown or scripted.
     public static let encryptedModule = RelationalObjectTraits(rawValue: 1 << 10)
+    /// A virtual table: its rows come from a module's code (SQLite's FTS5, R*Tree), which keeps them in shadow tables.
+    public static let virtual = RelationalObjectTraits(rawValue: 1 << 11)
+    /// A table a virtual table keeps its data in (SQLite's shadow tables): changed through the virtual table, never on its
+    /// own.
+    public static let shadow = RelationalObjectTraits(rawValue: 1 << 12)
 }
 
 /// A schema in a database.
@@ -430,10 +435,17 @@ public struct RelationalTableDetails: Hashable, Sendable, Codable {
     public var indexesSize: Int64?
     /// Facts the kind knows that the shared views list as they are, by title (“Filegroup”: “PRIMARY”).
     public var properties: [String: String]
+    /// The name a kind's own row identifier is read by, for a table whose rows are found by it rather than by a key:
+    /// SQLite's `rowid` (or `_rowid_`, `oid`) of a table without an INTEGER PRIMARY KEY. Nil for every other kind.
+    public var rowIDName: String?
+    /// The statement that creates the object, as the database keeps it (SQLite's CREATE TABLE as written); nil for kinds
+    /// that don't keep one.
+    public var definition: String?
 
     public init(object: RelationalObject, columns: [RelationalColumnInfo], constraints: [RelationalConstraint] = [], indexes: [RelationalIndex] = [],
                 triggers: [RelationalTrigger] = [], referencedBy: [RelationalConstraintReference] = [], viewDefinition: String? = nil,
-                historyTable: RelationalObjectRef? = nil, tableSize: Int64? = nil, indexesSize: Int64? = nil, properties: [String: String] = [:]) {
+                historyTable: RelationalObjectRef? = nil, tableSize: Int64? = nil, indexesSize: Int64? = nil, properties: [String: String] = [:],
+                rowIDName: String? = nil, definition: String? = nil) {
         self.object = object
         self.columns = columns
         self.constraints = constraints
@@ -445,12 +457,16 @@ public struct RelationalTableDetails: Hashable, Sendable, Codable {
         self.tableSize = tableSize
         self.indexesSize = indexesSize
         self.properties = properties
+        self.rowIDName = rowIDName
+        self.definition = definition
     }
 
-    /// The columns that identify a row for editing: the primary key’s, else a unique, not-null key’s; empty when there’s
-    /// none (rows can then be added, but not changed or deleted). Columns are told apart scalar by scalar: of two whose
+    /// The columns that identify a row for editing: the kind's own row identifier when it has one (`rowIDName`), else the
+    /// primary key’s, else a unique, not-null key’s; empty when there’s none (rows can then be added, but not changed or
+    /// deleted). Columns are told apart scalar by scalar: of two whose
     /// names differ only in how an accent is written, a key on the one that may be NULL doesn’t identify rows.
     public var rowIdentity: [String] {
+        if let rowIDName { return [rowIDName] }
         if let primary = constraints.first(where: { $0.kind == .primaryKey }) { return primary.columns }
         let notNull = Set(columns.filter { !$0.isNullable }.map { ScalarName($0.name) })
         if let unique = constraints.first(where: { $0.kind == .unique && !$0.columns.isEmpty && $0.columns.allSatisfy { notNull.contains(ScalarName($0)) } }) {

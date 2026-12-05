@@ -184,6 +184,7 @@ private struct ResultsSettings: View {
             }
             SQLServerResultsSettings(settings: settings)
             MySQLResultsSettings(settings: settings)
+            SQLiteResultsSettings(settings: settings)
         }
         .formStyle(.grouped)
         .frame(width: 520)
@@ -230,6 +231,7 @@ private struct QuerySettings: View {
             }
             SQLServerQuerySettings(settings: settings)
             MySQLQuerySettings(settings: settings)
+            SQLiteQuerySettings(settings: settings)
         }
         .formStyle(.grouped)
         .frame(width: 520)

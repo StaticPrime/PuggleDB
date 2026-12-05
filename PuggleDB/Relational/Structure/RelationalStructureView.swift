@@ -226,6 +226,11 @@ struct RelationalStructureView: View {
         return capabilities.contains(.autoIncrementColumns) && !capabilities.contains(.identityColumns)
     }
 
+    /// The kind's word for such a column: AUTO_INCREMENT, SQLite's AUTOINCREMENT.
+    private var autoIncrementWord: String {
+        model.connection.kind.windowKind == .sqlite ? "AUTOINCREMENT" : "AUTO_INCREMENT"
+    }
+
     private func columns(_ preview: RelationalStructurePreview) -> some View {
         Table(preview.columns, selection: $model.selectedColumn) {
             TableColumn("Name") { row in
@@ -249,7 +254,7 @@ struct RelationalStructureView: View {
             }
             .width(min: 70, ideal: 130)
             TableColumn(usesAutoIncrementWords ? "Generated" : "Identity or Computed") { row in
-                let text = row.draft.computedExpression ?? (usesAutoIncrementWords && row.draft.identity != nil ? "AUTO_INCREMENT" : row.generation)
+                let text = row.draft.computedExpression ?? (usesAutoIncrementWords && row.draft.identity != nil ? autoIncrementWord : row.generation)
                 Text(text).font(.code(11.5)).foregroundStyle(Theme.textSecondary).lineLimit(1)
                     .help(text)
             }

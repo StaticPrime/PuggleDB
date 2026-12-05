@@ -104,11 +104,14 @@ final class AppSettings {
     let sqlServer: SQLServerSettings
     /// MySQL's own settings (for MySQL and Amazon Aurora MySQL connections), kept in the same defaults.
     let mySQL: MySQLSettings
+    /// SQLite's own settings (results, Run All), kept in the same defaults.
+    let sqlite: SQLiteAppSettings
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
         sqlServer = SQLServerSettings(defaults: defaults)
         mySQL = MySQLSettings(defaults: defaults)
+        sqlite = SQLiteAppSettings(defaults: defaults)
         defaults.register(defaults: [
             Key.showsConnectionManagerAtLaunch: true,
             Key.defaultResultView: ResultView.tree.rawValue,

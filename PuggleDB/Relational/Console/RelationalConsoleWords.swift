@@ -1,7 +1,8 @@
 import PuggleDBKit
 
 /// The words consoles and plans use for what a kind's server runs, where the kinds differ: SQL Server's takes batches on
-/// sessions, MySQL's (`RelationalConsoleWords.mySQL`, in its folder) a statement at a time on connections.
+/// sessions, MySQL's (`RelationalConsoleWords.mySQL`, in its folder) a statement at a time on connections, and SQLite's
+/// (`RelationalConsoleWords.sqlite`, in its folder) a statement at a time on a file.
 struct RelationalConsoleWords {
     /// What a console sends at a time, and several of them.
     var unit: String
@@ -26,7 +27,11 @@ struct RelationalConsoleWords {
 
     /// A kind's words (an Azure SQL Database connection's are SQL Server's, an Amazon Aurora MySQL one's MySQL's).
     static func words(for kind: DatabaseKind) -> RelationalConsoleWords {
-        kind.windowKind == .mySQL ? .mySQL : .sqlServer
+        switch kind.windowKind {
+        case .mySQL: .mySQL
+        case .sqlite: .sqlite
+        default: .sqlServer
+        }
     }
 
     static let sqlServer = RelationalConsoleWords(

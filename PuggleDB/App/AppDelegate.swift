@@ -149,9 +149,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// editor for its kind (a `mysql://` link to an Amazon RDS host opens Amazon Aurora MySQL's, a `mariadb://` link
     /// MariaDB's), once PuggleDB has opened (in the new version, without its password, should PuggleDB restart to finish
     /// updating first). Nothing connects, and no password is saved, until the person says so in the editor.
+    ///
+    /// SQLite database files from Finder (Open With, or dragged onto the Dock icon) open in a SQLite window, through
+    /// their saved connection or a new one named after the file (`SQLiteFileOpening`).
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where Self.connectionSchemes.contains(url.scheme?.lowercased() ?? "") {
             let handoff = LaunchHandoff.connectionString(url.absoluteString)
+            UpdateController.shared.whenLaunched(handoff: handoff.forNewCopy) { [weak self] in self?.perform(handoff) }
+        }
+        let files = urls.filter(\.isFileURL)
+        if !files.isEmpty {
+            // Bookmarks are made now, while PuggleDB may reach the files: a restart to finish updating hands them over.
+            let handoff = LaunchHandoff.databaseFiles(files.map(SQLiteFileOpening.GivenFile.init))
             UpdateController.shared.whenLaunched(handoff: handoff.forNewCopy) { [weak self] in self?.perform(handoff) }
         }
     }
@@ -163,7 +172,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case let .connectionString(text):
             guard UpdateController.shared.hasLaunched else { return }
             app.showFrontmostWindow().newConnection(fromConnectionString: text)
+        case let .databaseFiles(files):
+            guard UpdateController.shared.hasLaunched else { return }
+            Task { await SQLiteFileOpening.open(files, in: app) }
         }
+    }
+
+    // MARK: SQLite's database files
+
+    /// File ▸ Open…: SQLite database files chosen in an open panel, each in a SQLite window.
+    @objc func openDatabaseFile(_ sender: Any?) {
+        guard UpdateController.shared.hasLaunched else { return }
+        SQLiteFileOpening.chooseAndOpen(in: app)
+    }
+
+    /// File ▸ New SQLite Database…: a new, empty database where the person chooses, in a SQLite window.
+    @objc func newSQLiteDatabase(_ sender: Any?) {
+        guard UpdateController.shared.hasLaunched else { return }
+        SQLiteFileOpening.createAndOpen(in: app)
     }
 
     @objc func showAboutWindow(_ sender: Any?) { AboutWindowController.show() }
@@ -172,9 +198,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 /// Something PuggleDB was asked to open as it started, kept for the new version should PuggleDB restart to finish
-/// updating first (see UpdateController): a connection string to make a connection from.
+/// updating first (see UpdateController): a connection string to make a connection from, or SQLite database files to open.
 enum LaunchHandoff: Codable {
     case connectionString(String)
+    /// Database files from Finder, with bookmarks made while this copy could reach them, so the new copy can too.
+    case databaseFiles([SQLiteFileOpening.GivenFile])
 
     var encoded: String { (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? "" }
 
@@ -184,6 +212,8 @@ enum LaunchHandoff: Codable {
     var forNewCopy: String? {
         switch self {
         case let .connectionString(text): Self.withoutSecrets(text).map { LaunchHandoff.connectionString($0).encoded }
+        // A file's path and bookmark: no secrets.
+        case .databaseFiles: encoded
         }
     }
 
@@ -194,6 +224,7 @@ enum LaunchHandoff: Codable {
         case .redis?: (try? RedisConnectionString.parse(text)).map { RedisConnectionString.format($0.profile) }
         case .sqlServer?, .azureSQL?: (try? SQLServerConnectionString.parse(text)).map { SQLServerConnectionString.format($0.profile) }
         case let kind? where kind.windowKind == .mySQL: (try? MySQLConnectionString.parse(text, kind: kind)).map { MySQLConnectionString.format($0.profile) }
+        case .sqlite?: (try? SQLiteConnectionString.parse(text)).map { SQLiteConnectionString.format($0) }
         default: nil
         }
     }

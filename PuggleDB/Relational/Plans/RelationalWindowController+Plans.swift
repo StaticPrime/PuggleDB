@@ -163,9 +163,11 @@ extension RelationalWindowController {
 
     // MARK: Files
 
-    /// The file types plan files open and save as: the kind's (`.sqlplan`), and XML.
+    /// The file types plan files open and save as: the kind's (`.sqlplan`), and XML; or the kind's own list (SQLite's
+    /// JSON).
     static func planFileTypes(_ support: any RelationalPlanSupport) -> [UTType] {
-        [UTType(filenameExtension: support.planFileExtension, conformingTo: .xml), .xml].compactMap { $0 }
+        if let types = support.planFileTypes { return types }
+        return [UTType(filenameExtension: support.planFileExtension, conformingTo: .xml), .xml].compactMap { $0 }
     }
 
     /// File ▸ Open Plan File…: a saved plan (.sqlplan) in a tab of its own.
@@ -212,7 +214,7 @@ extension RelationalWindowController {
         let panel = NSSavePanel()
         panel.allowedContentTypes = Self.planFileTypes(support).prefix(1).map { $0 }
         panel.nameFieldStringValue = Self.fileName(for: document)
-        panel.message = "Other tools open \(support.planFileKind) files too."
+        panel.message = support.planFileSaveNote ?? "Other tools open \(support.planFileKind) files too."
         let save: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             do {

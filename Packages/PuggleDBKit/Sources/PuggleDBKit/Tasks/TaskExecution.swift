@@ -39,6 +39,8 @@ struct TaskExecution {
         case .sqlServerBackup(let task): try await sqlServerBackup(task)
         case .sqlServerRestore(let task): try await sqlServerRestore(task)
         case .sqlServerMaintenance(let task): try await sqlServerMaintenance(task)
+        case .sqliteMaintenance(let task): try await sqliteMaintenance(task)
+        case .sqliteBackup(let task): try await sqliteBackup(task)
         }
     }
 

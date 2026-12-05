@@ -112,6 +112,8 @@ final class ConnectionManagerState {
         case sqlServerEditor(SQLServerConnectionEditorState)
         /// A MySQL or Amazon Aurora MySQL connection's editor.
         case mySQLEditor(MySQLConnectionEditorState)
+        /// A SQLite connection's editor.
+        case sqliteEditor(SQLiteConnectionEditorState)
     }
 
     let app: AppModel
@@ -182,6 +184,7 @@ final class ConnectionManagerState {
         case .redisEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
         case .sqlServerEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
         case .mySQLEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
+        case .sqliteEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
         case .list, .chooseKind, .pasteOrManual: nil
         }
     }
@@ -199,6 +202,8 @@ final class ConnectionManagerState {
             .sqlServerEditor(SQLServerConnectionEditorState(app: app, draft: SQLServerConnectionDraft(saved: saved), isNew: false))
         case .mySQL:
             .mySQLEditor(MySQLConnectionEditorState(app: app, draft: MySQLConnectionDraft(saved: saved), isNew: false))
+        case .sqlite:
+            .sqliteEditor(SQLiteConnectionEditorState(app: app, saved: saved))
         }
     }
 
@@ -211,6 +216,8 @@ final class ConnectionManagerState {
         switch Self.kind(ofConnectionString: text) {
         case let kind? where kind.windowKind == .mySQL:
             return mySQLEditorPage(for: text, kind: kind)
+        case .sqlite?:
+            return sqliteEditorPage(for: text)
         case .sqlServer?, .azureSQL?:
             do {
                 let draft = try SQLServerConnectionDraft(parsing: text, library: library)
@@ -230,6 +237,18 @@ final class ConnectionManagerState {
         default:
             let draft = ConnectionDraft(connectionString: text, library: library) ?? ConnectionDraft(library: library)
             return .editor(ConnectionEditorState(app: app, draft: draft, isNew: true))
+        }
+    }
+
+    /// A SQLite connection string in SQLite's editor: the file it names, which the person then picks in an open panel
+    /// that starts there (a path gives the sandbox no access). One that can't be read leaves the editor blank, saying why.
+    private func sqliteEditorPage(for text: String) -> Page {
+        do {
+            return .sqliteEditor(try SQLiteConnectionEditorState(app: app, connectionString: text))
+        } catch {
+            let editor = SQLiteConnectionEditorState(newIn: app)
+            editor.problem = "That connection string couldn’t be read. " + OpenConnection.message(error)
+            return .sqliteEditor(editor)
         }
     }
 
@@ -442,6 +461,8 @@ final class ConnectionManagerState {
             // A MySQL or Amazon Aurora MySQL connection's `mysql://` link: its settings, never its password or other
             // secrets (nor Aurora's AWS settings, which no link holds).
             case .mySQL(let profile): MySQLConnectionString.format(profile)
+            // A SQLite connection's `file:` URI.
+            case .sqlite(let profile): SQLiteConnectionString.format(profile)
             }
         }
         guard !strings.isEmpty else { return }
@@ -452,9 +473,11 @@ final class ConnectionManagerState {
     /// The kind of database a connection string is for, or nil when it isn't one: MongoDB's (`mongodb://`,
     /// `mongodb+srv://`), Redis's (`redis://`, `rediss://`), MySQL's (`mysql://`, `jdbc:mysql://`, or `Server=…;Port=…`
     /// settings with MySQL's keywords), MariaDB's (`mariadb://`, `jdbc:mariadb://`), Amazon Aurora MySQL's (an Amazon RDS
-    /// endpoint's host name, or a MySQL string to one), SQL Server's (`Server=…;…` settings, `jdbc:sqlserver://`, `sqlserver://`, `mssql://`) or PostgreSQL's (a URI
+    /// endpoint's host name, or a MySQL string to one), SQLite's (a database file's path, a `file:` URI, `sqlite:` and
+    /// `jdbc:sqlite:` strings, `Data Source=` naming a file), SQL Server's (`Server=…;…` settings, `jdbc:sqlserver://`, `sqlserver://`, `mssql://`) or PostgreSQL's (a URI
     /// or key=value pairs). Redis's, MySQL's and SQL Server's are recognized before PostgreSQL's, whose key=value form
-    /// they could look like, and MySQL's before SQL Server's, which takes any `Server=` string.
+    /// they could look like, MySQL's before SQL Server's, which takes any `Server=` string, and SQLite's before SQL
+    /// Server's, which takes any `Data Source=` one.
     static func kind(ofConnectionString text: String) -> DatabaseKind? {
         if text.hasPrefix("mongodb://") || text.hasPrefix("mongodb+srv://") { return .mongoDB }
         if RedisConnectionString.looksLikeConnectionString(text) { return .redis }
@@ -462,6 +485,7 @@ final class ConnectionManagerState {
             // A kind still to come never gets a connection from a paste or the clipboard.
             return kind.isSupported ? kind : nil
         }
+        if !text.isEmpty, SQLiteConnectionString.looksLikeConnectionString(text) { return .sqlite }
         if SQLServerConnectionDraft.looksLikeConnectionString(text) { return .sqlServer }
         if !text.isEmpty, PostgresConnectionString.looksLikeConnectionString(text) { return .postgreSQL }
         return nil
@@ -507,6 +531,7 @@ final class ConnectionManagerState {
         case .mySQL: "a mysql:// or jdbc:mysql:// link, or Server=… settings"
         case .auroraMySQL: "a mysql:// or jdbc:mysql:// link, Server=… settings, or an endpoint’s host name from the cluster’s page in AWS"
         case .mariaDB: "a mariadb://, jdbc:mariadb:// or mysql:// link, or Server=… settings"
+        case .sqlite: "a database file’s path, a file: URI, or a sqlite:, jdbc:sqlite: or Data Source= string"
         default: "standard or SRV"
         }
     }
@@ -604,6 +629,17 @@ final class ConnectionManagerState {
             } catch {
                 pasteProblem = OpenConnection.message(error)
             }
+        case .sqlite:
+            guard usesPastedString else {
+                page = .sqliteEditor(SQLiteConnectionEditorState(newIn: app))
+                return
+            }
+            guard pastedKind == .sqlite else {
+                pasteProblem = pastedKind.map(Self.otherKindProblem)
+                    ?? "That isn’t a SQLite connection string: it’s a database file’s path, a file: URI, or a sqlite:, jdbc:sqlite: or Data Source= string."
+                return
+            }
+            page = sqliteEditorPage(for: text)
         case .redis:
             guard usesPastedString else {
                 page = .redisEditor(RedisConnectionEditorState(app: app, draft: RedisConnectionDraft(), isNew: true))
@@ -660,6 +696,8 @@ private struct ConnectionManagerView: View {
                 SQLServerConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
             case .mySQLEditor(let editor):
                 MySQLConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
+            case .sqliteEditor(let editor):
+                SQLiteConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
             }
         }
         .frame(maxWidth: state.widthLimit, maxHeight: state.heightLimit, alignment: .top)
@@ -1086,6 +1124,7 @@ private struct ConnectionRow: View {
         case .redis(let profile): profile.serverDescription
         case .sqlServer(let profile): profile.serverDescription
         case .mySQL(let profile): profile.serverDescription
+        case .sqlite(let profile): profile.serverDescription
         }
     }
 
@@ -1115,6 +1154,9 @@ private struct ConnectionRow: View {
             if profile.tlsMode.requiresTLS { parts.append("[TLS]") }
             let user = profile.authentication.userName.flatMap { $0.isEmpty ? nil : $0 } ?? profile.authentication.displayName
             parts.append(user + " @ " + (profile.database.isEmpty ? "no database" : profile.database))
+        case .sqlite:
+            // A file on this Mac: nobody signs in.
+            parts.append("None")
         }
         return parts.joined(separator: " ")
     }
@@ -1145,7 +1187,7 @@ private struct ChooseKindPage: View {
                 .foregroundStyle(Theme.textSecondary)
             LazyVGrid(columns: columns, spacing: 12) {
                 ForEach(DatabaseKind.offered, id: \.self) { kind in
-                    KindTile(kind: kind, isDefault: kind == DatabaseKind.offered.first) { choose(kind) }
+                    KindTile(kind: kind, isDefault: kind == DatabaseKind.offered.first) { state.choose(kind) }
                 }
             }
             .scrollsWhenShort()
@@ -1159,11 +1201,16 @@ private struct ChooseKindPage: View {
         .frame(width: 4 * KindTile.width + 3 * 12 + 48)
     }
 
-    private func choose(_ kind: DatabaseKind) {
+}
+
+extension ConnectionManagerState {
+    /// A tile chosen in New Connection: the page for pasting its kind's string or setting it up by hand; SQLite's editor
+    /// for SQLite, whose database file is chosen there (a pasted path's too, since a path gives no access to the file).
+    func choose(_ kind: DatabaseKind) {
         guard kind.isSupported else { return }
         switch kind {
-        case .mongoDB, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mySQL, .mariaDB: state.choosePasteOrManual(kind)
-        case .sqlite: break
+        case .mongoDB, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mySQL, .mariaDB: choosePasteOrManual(kind)
+        case .sqlite: page = .sqliteEditor(SQLiteConnectionEditorState(newIn: app))
         }
     }
 }
@@ -1301,6 +1348,7 @@ private struct PasteOrManualPage: View {
         case .mySQL: "mysql://root@db.example.com:3306/shop"
         case .auroraMySQL: "puggledb.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com"
         case .mariaDB: "mariadb://root@db.example.com:3306/shop"
+        case .sqlite: "~/Data/shop.sqlite"
         default: "mongodb+srv://user@cluster0.example.net/"
         }
     }

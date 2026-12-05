@@ -46,6 +46,8 @@ final class TasksWindowState {
     var editingRelational: RelationalTaskEditorState?
     /// The SQL Server maintenance task being edited (see SQLServerMaintenanceTaskEditor.swift).
     var editingSQLServerMaintenance: SQLServerMaintenanceTaskEditorState?
+    /// The SQLite maintenance or backup task being edited (`SQLiteTaskEditor`).
+    var editingSQLite: SQLiteTaskEditorState?
     @ObservationIgnored weak var window: NSWindow?
 
     init(model: TaskLibraryModel) {
@@ -213,6 +215,9 @@ private struct TasksView: View {
                 if state.selectedIsSQLServerMaintenance {
                     BarButton(symbol: "slider.horizontal.3", help: "Edit the task’s databases, steps and thresholds") { state.editSQLServerMaintenanceTask() }
                 }
+                if state.selectedIsSQLite {
+                    BarButton(symbol: "slider.horizontal.3", help: "Edit the task’s database, steps or file") { state.editSQLiteTask() }
+                }
                 if let allows = state.selectedScriptAllowsChanges {
                     BarButton(symbol: "curlybraces", help: "Edit the script") { state.editScript() }
                     Toggle("Allow changes without asking", isOn: Binding(get: { allows }, set: { _ in state.toggleAllowsChanges() }))
@@ -250,6 +255,7 @@ private struct TasksView: View {
         .sheet(item: $state.editingRedis) { editor in RedisTaskEditor(state: editor) { state.editingRedis = nil } }
         .sheet(item: $state.editingRelational) { editor in RelationalTaskEditor(state: editor) { state.editingRelational = nil } }
         .sheet(item: $state.editingSQLServerMaintenance) { editor in SQLServerMaintenanceTaskEditor(state: editor) { state.editingSQLServerMaintenance = nil } }
+        .sheet(item: $state.editingSQLite) { editor in SQLiteTaskEditor(state: editor) { state.editingSQLite = nil } }
     }
 
     /// A date in a table: without its year when it's this year's ("Nov 28, 3:00 AM").
@@ -313,6 +319,9 @@ private struct TasksView: View {
                 if let id = ids.first, let task = state.model.library[id], SQLServerMaintenanceTaskEditorState.isMaintenance(task.job) {
                     Button("Edit…") { state.selection = ids; state.editSQLServerMaintenanceTask() }
                 }
+                if let id = ids.first, let task = state.model.library[id], SQLiteTaskEditorState.isSQLite(task.job) {
+                    Button("Edit…") { state.selection = ids; state.editSQLiteTask() }
+                }
                 Button("Rename…") { state.selection = ids; state.rename() }
                 Button("Duplicate") { state.selection = ids; state.duplicate() }
             }
@@ -348,6 +357,8 @@ private struct TasksView: View {
         case .sqlServerBackup: "archivebox"
         case .sqlServerRestore: "square.and.arrow.down.on.square"
         case .sqlServerMaintenance: "wrench.and.screwdriver"
+        case .sqliteMaintenance: "wrench.and.screwdriver"
+        case .sqliteBackup: "archivebox"
         }
     }
 

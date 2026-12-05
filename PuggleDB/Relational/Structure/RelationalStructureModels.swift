@@ -125,7 +125,8 @@ final class RelationalStructureModel: RelationalDatabaseTabModel {
     var isTable: Bool {
         guard kind == .table || kind == .partitionedTable else { return false }
         let traits = details?.object.traits ?? []
-        return !traits.contains(.historyTable) && !traits.contains(.external) && !traits.contains(.system)
+        // SQLite's virtual tables keep their rows in their module, and their shadow tables change only through them.
+        return traits.isDisjoint(with: [.historyTable, .external, .system, .virtual, .shadow])
     }
 
     /// Whether changes can be made: connected, not read-only, and a table.
@@ -134,9 +135,13 @@ final class RelationalStructureModel: RelationalDatabaseTabModel {
     /// Whether anything can be changed through the review sheet: connected and not read-only.
     var canRunChanges: Bool { connection.session != nil && !connection.isReadOnly }
 
-    /// The sections its kind has (MySQL's views have no indexes or triggers).
+    /// The sections its kind has (MySQL's views have no indexes or triggers; SQLite's views no indexes or options, and its
+    /// tables no options).
     var sections: [Section] {
+        let isSQLite = connection.kind.windowKind == .sqlite
+        if isView, isSQLite { return [.columns, .triggers, .definition] }
         if isView { return connection.kind.windowKind == .mySQL ? [.columns, .options, .definition] : [.columns, .indexes, .triggers, .options, .definition] }
+        if isSQLite, kind == .table { return [.columns, .keys, .indexes, .constraints, .triggers, .storage] }
         switch kind {
         case .table, .partitionedTable: return [.columns, .keys, .indexes, .constraints, .triggers, .storage, .options]
         default: return [.columns, .storage, .options]

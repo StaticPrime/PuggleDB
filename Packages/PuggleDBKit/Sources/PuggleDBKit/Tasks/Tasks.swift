@@ -331,6 +331,10 @@ public struct TaskDefinition: Identifiable, Hashable, Sendable, Codable {
         case sqlServerRestore(SQLServerRestoreTask)
         /// SQL Server’s integrity checks, index maintenance and statistics.
         case sqlServerMaintenance(SQLServerMaintenanceTask)
+        /// SQLite's checks, statistics, VACUUM and checkpoint on a connection's databases.
+        case sqliteMaintenance(SQLiteMaintenanceTask)
+        /// A SQLite database copied to a file.
+        case sqliteBackup(SQLiteBackupTask)
     }
 
     public var id: UUID
@@ -375,6 +379,8 @@ public struct TaskDefinition: Identifiable, Hashable, Sendable, Codable {
         case .sqlServerBackup(let task): [task.connectionID]
         case .sqlServerRestore(let task): [task.connectionID]
         case .sqlServerMaintenance(let task): [task.connectionID]
+        case .sqliteMaintenance(let task): [task.connectionID]
+        case .sqliteBackup(let task): [task.connectionID]
         }
     }
 

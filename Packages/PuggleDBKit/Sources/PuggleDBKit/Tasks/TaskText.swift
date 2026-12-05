@@ -75,6 +75,8 @@ enum TaskText {
         case .sqlServerBackup(let task): return task.summary(connectionName: connectionName)
         case .sqlServerRestore(let task): return task.summary(connectionName: connectionName)
         case .sqlServerMaintenance(let task): return task.summary(connectionName: connectionName)
+        case .sqliteMaintenance(let task): return task.summary(connectionName: connectionName)
+        case .sqliteBackup(let task): return task.summary(connectionName: connectionName)
         }
     }
 

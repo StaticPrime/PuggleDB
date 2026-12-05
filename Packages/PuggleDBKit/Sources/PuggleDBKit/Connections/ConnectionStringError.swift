@@ -100,6 +100,13 @@ public enum ConnectionStringError: Error, Hashable, Sendable, LocalizedError {
     case invalidMySQLValue(key: String, value: String, expected: String)
     /// A setting PuggleDB can’t use (a Unix socket, a named pipe, a file on the Mac), with why.
     case unsupportedMySQLSetting(key: String, reason: String)
+    // SQLite connection strings
+    /// Nothing was entered where a SQLite connection string was expected.
+    case emptySQLite
+    /// Not a path, a `file:` URI, a `sqlite:` link, a `jdbc:sqlite:` string or `Data Source=` settings.
+    case notSQLite
+    /// A setting that names no file PuggleDB can open (an in-memory or temporary database), with why.
+    case unsupportedSQLiteSetting(key: String, reason: String)
 
     public var errorDescription: String? {
         switch self {
@@ -188,6 +195,10 @@ public enum ConnectionStringError: Error, Hashable, Sendable, LocalizedError {
             "A MariaDB connection string starts with mariadb:// or mysql://, like mariadb://admin@db.example.com:3306/shop, or lists settings like Server=db.example.com;Database=shop."
         case let .invalidMySQLValue(key, value, expected): "“\(value)” isn’t a value \(key) takes. Use \(expected)."
         case let .unsupportedMySQLSetting(key, reason): "\(key) isn’t supported: \(reason)"
+        case .emptySQLite: "Enter the path of a SQLite database file, like ~/Documents/shop.sqlite, or a file: URI."
+        case .notSQLite:
+            "A SQLite connection string is a database file’s path, like ~/Documents/shop.sqlite, a file: URI, or a sqlite:, jdbc:sqlite: or Data Source= string naming the file."
+        case let .unsupportedSQLiteSetting(key, reason): "\(key) isn’t supported: \(reason)"
         }
     }
 

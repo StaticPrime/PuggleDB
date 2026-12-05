@@ -131,8 +131,8 @@ extension RelationalStructureModel {
 
     // MARK: Triggers
 
-    /// Whether the kind turns triggers on and off (MySQL can't).
-    var togglesTriggers: Bool { connection.kind.windowKind != .mySQL }
+    /// Whether the kind turns triggers on and off (MySQL and SQLite can't).
+    var togglesTriggers: Bool { connection.kind.windowKind != .mySQL && connection.kind.windowKind != .sqlite }
 
     /// Turns a trigger on or off, through the review sheet.
     @discardableResult
