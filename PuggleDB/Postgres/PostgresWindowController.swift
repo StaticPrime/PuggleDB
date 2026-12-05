@@ -144,6 +144,7 @@ final class PostgresWindowController: DatabaseWindowController, NSToolbarDelegat
         titleConsoleItem(menuItem)
         retitleTableCommand(menuItem)
         retitleTransferItem(menuItem)
+        retitleSeveralRowsItem(menuItem)
         return canPerform(action)
     }
 
@@ -153,6 +154,8 @@ final class PostgresWindowController: DatabaseWindowController, NSToolbarDelegat
         if selectedTable != nil, let allowed = canPerformTableCommand(action) { return allowed }
         if let allowed = canPerformConsoleCommand(action) { return allowed }
         if let allowed = canPerformTableCommand(action) { return allowed }
+        // With several rows selected in the explorer, the commands for one object wait.
+        if let allowed = canPerformSeveralRowsCommand(action) { return allowed }
         if let allowed = canPerformExplorerCommand(action) { return allowed }
         if let allowed = canPerformAdminCommand(action) ?? canPerformTransferCommand(action) { return allowed }
         switch action {

@@ -178,6 +178,19 @@ nonisolated extension MySQLDialect: RelationalChangeLocking {
     }
 }
 
+/// TRUNCATE refuses a table a foreign key points at, even from a table emptied with it, while the session checks foreign
+/// keys. Several tables foreign keys point at only from others among them are emptied with the checks off, on the
+/// change's own connection (`MySQLChangeRunning.run`), which closes after it; with keys pointing at them from tables
+/// left alone, the checks stay on and the server refuses.
+nonisolated extension MySQLDialect: RelationalLinkedTruncating {
+    func truncateLinked(_ tables: [RelationalObjectRef], options: Set<String>, pointedAtFromElsewhere: Bool) -> (statements: [String], note: String?)? {
+        guard !pointedAtFromElsewhere else { return nil }
+        return (["SET FOREIGN_KEY_CHECKS = 0"] + truncate(tables, options: options) + ["SET FOREIGN_KEY_CHECKS = 1"],
+                "Foreign keys point at some of them only from others among them, so \(serverName)’s foreign key checks are off while they’re emptied, "
+                    + "on this change’s own connection.")
+    }
+}
+
 /// Runs MySQL changes the way MySQL takes them (the explorer's and the structure area's).
 nonisolated enum MySQLChangeRunning {
     /// How long a change waits for a lock, in seconds (`lock_wait_timeout`): as long as a busy table's statements take to

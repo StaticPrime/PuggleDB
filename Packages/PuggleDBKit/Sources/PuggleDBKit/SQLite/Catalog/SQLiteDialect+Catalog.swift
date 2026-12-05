@@ -81,9 +81,13 @@ extension SQLiteDialect {
         return ["ALTER TABLE \(qualifiedName(object)) RENAME TO \(SQLiteNames.quoted(name))"]
     }
 
-    /// DELETE FROM each table: SQLite's fast way to empty one. AUTOINCREMENT goes on from its last number.
+    /// DELETE FROM each table: SQLite's fast way to empty one. AUTOINCREMENT goes on from its last number. Several tables
+    /// are emptied in one transaction with their foreign keys checked as it commits (`defer_foreign_keys`, which ends
+    /// with the transaction), so a table can be emptied before the tables that point at it; rows left pointing at
+    /// them from a table not emptied still stop it.
     public func truncate(_ objects: [RelationalObjectRef], options: Set<String>) -> [String] {
-        objects.map { "DELETE FROM " + qualifiedName($0) }
+        let deletes = objects.map { "DELETE FROM " + qualifiedName($0) }
+        return objects.count > 1 ? ["PRAGMA defer_foreign_keys = ON"] + deletes : deletes
     }
 
     /// Nothing: SQLite keeps comments only in a table's CREATE statement, which `plan` writes again with a comment

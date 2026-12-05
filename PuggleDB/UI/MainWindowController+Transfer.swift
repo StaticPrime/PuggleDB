@@ -30,12 +30,13 @@ extension MainWindowController {
     // MARK: Export
 
     /// What Export works on: the selected tab's results when the tabs have the keyboard (or nothing's selected in the
-    /// tree), else the tree's collection or database.
+    /// tree), else the tree's collection or database, or its several collections.
     func exportSource(preferringTab: Bool = false) -> (choices: [ExportSheetState.SourceChoice], name: String, connection: OpenConnection)? {
         if preferringTab || isContentFocused || workspace.treeSelection == nil, let tab = workspace.selectedTab,
            let source = tabExportChoices(tab) {
             return source
         }
+        if workspace.treeSelections.count > 1 { return severalExportSource() }
         guard let selection = workspace.treeSelection, let connection = workspace.connection(selection.connectionID), connection.session != nil else {
             return workspace.selectedTab.flatMap(tabExportChoices)
         }
@@ -138,14 +139,24 @@ extension MainWindowController {
 
     private func importTarget() -> (String?, String?) {
         if isContentFocused, let namespace = workspace.selectedTab?.namespace { return (namespace.database, namespace.collection) }
+        if workspace.treeSelections.count > 1 {
+            // Several rows: their database, when they're all in one, with the collection to be chosen.
+            let databases = Set(workspace.treeSelections.compactMap(\.database))
+            return (databases.count == 1 ? databases.first : nil, nil)
+        }
         if let selection = workspace.treeSelection { return (selection.database, selection.namespace?.collection) }
         return (workspace.selectedTab?.namespace?.database, workspace.selectedTab?.namespace?.collection)
     }
 
     // MARK: Copy and paste
 
-    /// The collections Copy takes from the tree: a collection, a bucket's two, or a database's (without system ones).
+    /// The collections Copy takes from the tree: a collection, a bucket's two, or a database's (without system ones); with
+    /// several rows selected, every collection and bucket of them.
     private func collectionsToCopy() -> (connection: OpenConnection, namespaces: [CollectionNamespace], database: String?)? {
+        if workspace.treeSelections.count > 1 {
+            guard let (connection, rows) = severalCollections else { return nil }
+            return (connection, Self.namespaces(of: rows), nil)
+        }
         guard let selection = workspace.treeSelection, let connection = workspace.connection(selection.connectionID), connection.session != nil else {
             return nil
         }

@@ -11,11 +11,48 @@ extension RedisExplorerController: NSMenuDelegate, NSMenuItemValidation {
         menu.removeAllItems()
         let row = outline.clickedRow
         guard row >= 0, let item = outline.item(atRow: row) as? RedisTreeItem else { return }
-        // The menu acts on the row clicked: select it, so the window's commands act on it too.
-        if outline.selectedRow != row {
+        // The menu acts on the row clicked: select it, so the window's commands act on it too. A row that's one of
+        // several selected keeps them selected, and the menu acts on them all.
+        if !outline.selectedRowIndexes.contains(row) {
             outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         }
+        let rows = selectedItems
+        if rows.count > 1, rows.contains(item) {
+            buildSeveral(menu, rows: rows)
+            return
+        }
         build(menu, for: item)
+    }
+
+    /// The menu for several rows selected together. Databases of one connection are exported (a file each), copied
+    /// (each into the database of the same number on the connection chosen) and flushed together, by the window's
+    /// commands, which act on every database selected; any rows refresh.
+    func buildSeveral(_ menu: NSMenu, rows: [RedisTreeItem]) {
+        let window = windowController
+        func command(_ title: String, _ action: Selector, _ symbol: String) {
+            let menuItem = Self.item(title, action, symbol)
+            menuItem.target = window
+            menu.addItem(menuItem)
+        }
+        func local(_ title: String, _ action: Selector, _ symbol: String?, _ object: Any) {
+            let menuItem = Self.item(title, action, symbol)
+            menuItem.target = self
+            menuItem.representedObject = object
+            menu.addItem(menuItem)
+        }
+        let databases = rows.compactMap { item -> Int? in if case .database(_, let database) = item.kind { database } else { nil } }
+        guard databases.count == rows.count, Set(rows.compactMap(\.connectionID)).count == 1 else {
+            local("Refresh", #selector(refreshRowsClicked(_:)), "arrow.clockwise", rows)
+            return
+        }
+        let what = "\(databases.count.formatted()) Databases"
+        command("Export \(what)…", #selector(R.exportSelectedDatabases(_:)), "square.and.arrow.up")
+        command("Copy \(what) To…", #selector(R.copySelectedDatabases(_:)), "doc.on.doc")
+        menu.addItem(.separator())
+        local("Copy Numbers", #selector(copyText(_:)), nil, databases.map(String.init).joined(separator: "\n"))
+        local("Refresh", #selector(refreshRowsClicked(_:)), "arrow.clockwise", rows)
+        menu.addItem(.separator())
+        command("Flush \(what)…", #selector(R.flushDatabase(_:)), "trash")
     }
 
     /// Fills `menu` with the row's items (for the context menu, and for the self-test).
@@ -115,6 +152,10 @@ extension RedisExplorerController: NSMenuDelegate, NSMenuItemValidation {
 
     @objc func refreshClicked(_ sender: NSMenuItem) {
         if let item = row(sender) { refresh(item) }
+    }
+
+    @objc func refreshRowsClicked(_ sender: NSMenuItem) {
+        if let rows = sender.representedObject as? [RedisTreeItem] { refresh(rows) }
     }
 
     @objc func copyText(_ sender: NSMenuItem) {

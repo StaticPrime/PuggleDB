@@ -299,15 +299,26 @@ private struct RedisBulkDeleteView: View {
 // MARK: Flush Database
 
 /// Connection ▸ Flush Database…: every key in a logical database deleted (FLUSHDB, on each primary of a cluster), after
-/// asking (by typing the connection's name on a production connection). On a server with search, it says first that
-/// flushing any database drops every search index on the server, as Redis 8 does.
+/// asking (by typing the connection's name on a production connection); several databases selected in the explorer are
+/// flushed together, after asking once. On a server with search, it says first that flushing any database drops every
+/// search index on the server, as Redis 8 does.
 @MainActor
 enum RedisFlushDatabase {
     static func run(in controller: RedisWindowController, connection: RedisOpenConnection, database: Int) {
-        guard let session = connection.session, !connection.isReadOnly else { return }
+        run(in: controller, connection: connection, databases: [database])
+    }
+
+    static func run(in controller: RedisWindowController, connection: RedisOpenConnection, databases: [Int]) {
+        guard let session = connection.session, !connection.isReadOnly, let first = databases.first else { return }
+        let one = databases.count == 1
+        let names = one ? "db\(first)" : SeveralRows.list(databases.map { "db\($0)" })
         Task {
-            var message = "Every key in db\(database) of “\(connection.name)” will be deleted"
-            if let keys = connection.keys(in: database) { message += keys == 0 ? " (it has none now)" : " (\(RedisBrowserText.keys(keys)) now)" }
+            var message = "Every key in \(names) of “\(connection.name)” will be deleted"
+            let counts = databases.compactMap { connection.keys(in: $0) }
+            if counts.count == databases.count {
+                let keys = counts.reduce(0, +)
+                message += keys == 0 ? (one ? " (it has none now)" : " (they have none now)") : " (\(RedisBrowserText.keys(keys)) now)"
+            }
             message += ". This can’t be undone."
             if connection.capabilities.search {
                 let names = (try? await RedisIndexes.names(session: session)) ?? []
@@ -316,25 +327,45 @@ enum RedisFlushDatabase {
                     : " Flushing any database also drops every search index on the server, as Redis 8 does: its "
                         + (names.count == 1 ? "index “\(names[0])” will be dropped too." : "\(names.count) indexes will be dropped too.")
             }
-            guard await controller.confirm(.bulk, on: connection, title: "Flush db\(database)?", message: message, action: "Flush Database") else { return }
-            do {
-                if connection.isCluster {
-                    for node in await session.primaries {
-                        _ = try await session.send(RedisCommand("FLUSHDB"), database: 0, on: node)
+            let title = one ? "Flush db\(first)?" : "Flush \(databases.count) databases?"
+            guard await controller.confirm(.bulk, on: connection, title: title, message: message,
+                                           action: one ? "Flush Database" : "Flush \(databases.count) Databases") else { return }
+            var flushed: [Int] = []
+            var failures: [String] = []
+            for database in databases {
+                do {
+                    if connection.isCluster {
+                        for node in await session.primaries {
+                            _ = try await session.send(RedisCommand("FLUSHDB"), database: 0, on: node)
+                        }
+                    } else {
+                        _ = try await session.send(RedisCommand("FLUSHDB"), database: database)
                     }
-                } else {
-                    _ = try await session.send(RedisCommand("FLUSHDB"), database: database)
+                    flushed.append(database)
+                } catch {
+                    if error is CancellationError || connection.noteFailure(error) { return }
+                    if one {
+                        controller.alert("The database wasn’t flushed.", OpenConnection.message(error))
+                        return
+                    }
+                    failures.append("db\(database): \(OpenConnection.message(error))")
                 }
-            } catch {
-                if error is CancellationError || connection.noteFailure(error) { return }
-                controller.alert("The database wasn’t flushed.", OpenConnection.message(error))
-                return
             }
             await connection.refreshKeyspace()
             if connection.capabilities.search, connection.searchIndexes[0] != nil { await connection.loadSearchIndexes(in: 0) }
-            if let browser = controller.workspace.tab(.browser, in: connection, database: database)?.browser {
+            // A database the explorer no longer lists (it has no keys now) leaves the selection: its connection is selected.
+            let gone = flushed.filter { !connection.listedDatabases.contains($0) }
+            if controller.workspace.selectedTreeRows.contains(where: { $0.connectionID == connection.id && $0.database.map(gone.contains) == true }) {
+                controller.workspace.treeSelection = .connection(connection.id)
+            }
+            for database in flushed {
+                guard let browser = controller.workspace.tab(.browser, in: connection, database: database)?.browser else { continue }
                 browser.refresh()
                 browser.showNotice("Flushed db\(database).", isError: false)
+            }
+            if !failures.isEmpty {
+                let report = SeveralRows.failures(failures, done: flushed.count, of: databases.count, "flushed")
+                controller.alert(report.title, report.message)
             }
         }
     }

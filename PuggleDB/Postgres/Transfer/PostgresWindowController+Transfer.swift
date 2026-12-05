@@ -8,23 +8,25 @@ import PuggleDBKit
 extension PostgresWindowController {
     func canPerformTransferCommand(_ action: Selector) -> Bool? {
         let selection = workspace.treeSelection
+        let several = workspace.treeSelections.count > 1
         switch action {
         case #selector(exportDocuments(_:)):
-            return canExport(selection)
+            return exportsSeveralRelations ? severalRelations?.relations.allSatisfy(\.kind.hasRows) ?? false : canExport(selection)
         case #selector(importDocuments(_:)):
-            return writableConnection(for: selection) != nil
+            if several, focusedTableTab == nil, severalRowsPlace == nil { return false }
+            return writableConnection(for: several ? severalRowsPlace : selection) != nil
         case #selector(dumpToSQLFile(_:)):
-            return dumpScope(for: selection) != nil
+            return several ? severalDumpScope != nil : dumpScope(for: selection) != nil
         case #selector(restoreSQLFile(_:)):
             return writableConnection(for: selection) != nil
         case #selector(copyTables(_:)):
-            return tablesToCopy(selection) != nil
+            return selectedTablesToCopy != nil
         case #selector(pasteTables(_:)):
             return PostgresTableClipboard.read() != nil && pastePlace(selection) != nil
         case #selector(duplicateTable(_:)):
             return tableToDuplicate(selection) != nil
         case #selector(copy(_:)):
-            return isExplorerFocused && tablesToCopy(selection) != nil
+            return isExplorerFocused && selectedTablesToCopy != nil
         case #selector(paste(_:)):
             return isExplorerFocused && PostgresTableClipboard.read() != nil && pastePlace(selection) != nil
         default:
@@ -53,6 +55,25 @@ extension PostgresWindowController {
     private var focusedConsoleResult: (PostgresConsoleModel, PostgresConsoleResult)? {
         guard let console = focusedTab?.console, let result = console.shownResult, !result.rows.isEmpty else { return nil }
         return (console, result)
+    }
+
+    /// Whether Export… exports the rows selected together in the explorer, rather than what a focused tab shows.
+    var exportsSeveralRelations: Bool {
+        workspace.treeSelections.count > 1 && focusedTableTab == nil && focusedConsoleResult == nil
+    }
+
+    /// Where Import aims with several rows selected: the schema they're all in, else their database, else their
+    /// connection; nil when they're on several connections.
+    var severalRowsPlace: PostgresTreeSelection? {
+        let rows = workspace.treeSelections
+        guard rows.count > 1, let first = rows.first, rows.allSatisfy({ $0.connectionID == first.connectionID }) else { return nil }
+        func shared(_ name: (PostgresTreeSelection) -> String?) -> String? {
+            guard let value = name(first), rows.allSatisfy({ name($0).map { ScalarName.same($0, value) } ?? false }) else { return nil }
+            return value
+        }
+        guard let database = shared(\.database) else { return .connection(first.connectionID) }
+        guard let schema = shared(\.schema) else { return .database(first.connectionID, database) }
+        return .schema(first.connectionID, database: database, schema: schema)
     }
 
     /// A selection's connection when it's connected and may be written to.
@@ -95,14 +116,14 @@ extension PostgresWindowController {
     }
 
     /// Export… exports what the focused tab shows (a table tab's rows, a console's result), else what the explorer has
-    /// selected.
+    /// selected (every relation, when several are).
     @objc func exportDocuments(_ sender: Any?) {
         if let table = focusedTableTab?.table {
             table.export()
         } else if let (console, result) = focusedConsoleResult {
             console.export(result)
         } else {
-            export(workspace.treeSelection)
+            exportExplorerSelection(sender)
         }
     }
 
@@ -155,6 +176,11 @@ extension PostgresWindowController {
             PostgresImportSheet.show(connection: tab.connection, database: relation.database, schema: relation.schema, table: relation.name, over: window)
             return
         }
+        // Several rows selected: into the schema (or database) they share, the table chosen in the sheet.
+        if workspace.treeSelections.count > 1 {
+            if let place = severalRowsPlace { importRows(into: place) }
+            return
+        }
         importRows(into: workspace.treeSelection)
     }
 
@@ -179,7 +205,28 @@ extension PostgresWindowController {
     // MARK: Dump and restore
 
     @objc func dumpToSQLFile(_ sender: Any?) {
+        if workspace.treeSelections.count > 1 {
+            if let (connection, scope) = severalDumpScope { PostgresDumpSheet.show(scope: scope, connection: connection, over: window) }
+            return
+        }
         dump(workspace.treeSelection)
+    }
+
+    /// What Dump writes for several rows selected: the tables and views among the relations selected, or the schemas
+    /// selected, when they're all of one database.
+    var severalDumpScope: (connection: PostgresOpenConnection, scope: PGDumpJob.Scope)? {
+        if let (connection, relations) = severalRelations {
+            let refs = relations.filter { $0.kind != .sequence }.map(\.ref)
+            return refs.isEmpty ? nil : (connection, .relations(refs))
+        }
+        let rows = workspace.treeSelections
+        guard rows.count > 1, let first = rows.first, let database = first.database, let connection = adminConnection(for: first) else { return nil }
+        var schemas: [String] = []
+        for row in rows {
+            guard case .schema(let id, let rowDatabase, let schema) = row, id == first.connectionID, ScalarName.same(rowDatabase, database) else { return nil }
+            schemas.append(schema)
+        }
+        return (connection, .schemas(database: database, schemas))
     }
 
     /// What Dump writes for a selection: a database, a schema, a folder's tables, a table.
@@ -236,8 +283,17 @@ extension PostgresWindowController {
         return refs.isEmpty ? nil : (connection, refs)
     }
 
+    /// The tables Copy takes from what the explorer has selected: the relations selected together (when every one
+    /// has rows), else the one row's.
+    var selectedTablesToCopy: (PostgresOpenConnection, [PGRelationRef])? {
+        guard workspace.treeSelections.count > 1 else { return tablesToCopy(workspace.treeSelection) }
+        guard let (connection, relations) = severalRelations, relations.allSatisfy(\.kind.hasRows) else { return nil }
+        return (connection, relations.map(\.ref))
+    }
+
     @objc func copyTables(_ sender: Any?) {
-        copyTables(from: workspace.treeSelection)
+        guard let (connection, refs) = selectedTablesToCopy else { return }
+        PostgresTableClipboard(connection: connection, tables: refs).write()
     }
 
     func copyTables(from selection: PostgresTreeSelection?) {
@@ -277,7 +333,7 @@ extension PostgresWindowController {
     /// ⌘C in the explorer copies the selected tables.
     @objc func copy(_ sender: Any?) {
         guard isExplorerFocused else { return }
-        copyTables(from: workspace.treeSelection)
+        copyTables(sender)
     }
 
     /// ⌘V in the explorer pastes copied tables onto the selected schema.
@@ -301,11 +357,12 @@ extension PostgresWindowController {
         PostgresPasteTablesSheet.duplicate(ref, in: connection, over: window)
     }
 
-    /// The menu items' titles, for what's selected: "Copy 4 Tables", "Paste 2 Tables…".
+    /// The menu bar's titles, for what's selected: "Copy 4 Tables", "Paste 2 Tables…". The explorer's menus keep theirs.
     func retitleTransferItem(_ item: NSMenuItem) {
+        guard MenuBuilder.followedTitle(of: item) != nil else { return }
         switch item.action {
         case #selector(copyTables(_:)):
-            let count = tablesToCopy(workspace.treeSelection)?.1.count ?? 1
+            let count = selectedTablesToCopy?.1.count ?? 1
             item.title = count == 1 ? "Copy Table" : "Copy \(count) Tables"
         case #selector(pasteTables(_:)):
             let count = PostgresTableClipboard.read()?.tables.count ?? 0

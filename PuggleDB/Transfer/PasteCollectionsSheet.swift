@@ -51,10 +51,19 @@ nonisolated struct CollectionClipboard: Codable, Equatable {
         pasteboard.writeObjects([pasteboardItem])
     }
 
+    /// What the pasteboard holds. Several rows dragged together are an item each: they're read as one, every collection
+    /// of the first one's connection, each once.
     @MainActor
     static func read(from pasteboard: NSPasteboard = .general) -> CollectionClipboard? {
-        guard let data = pasteboard.data(forType: type) else { return nil }
-        return try? JSONDecoder().decode(CollectionClipboard.self, from: data)
+        let all = (pasteboard.pasteboardItems ?? []).compactMap { $0.data(forType: type) }
+            .compactMap { try? JSONDecoder().decode(CollectionClipboard.self, from: $0) }
+        guard var clipboard = all.first else { return nil }
+        guard all.count > 1 else { return clipboard }
+        clipboard.database = nil
+        for other in all.dropFirst() where other.connectionID == clipboard.connectionID {
+            for item in other.items where !clipboard.items.contains(item) { clipboard.items.append(item) }
+        }
+        return clipboard
     }
 }
 
@@ -180,6 +189,19 @@ final class PasteCollectionsState {
         source.id == target.id && ScalarName.same(row.source.database, database) && ScalarName.same(row.name, row.source.collection)
     }
 
+    /// A row pasted under the same name as another (collections of one name, copied from two databases).
+    func sharesName(_ row: Row) -> Bool {
+        let name = ScalarName(row.name.trimmingCharacters(in: .whitespaces))
+        return rows.contains { $0.id != row.id && ScalarName($0.name.trimmingCharacters(in: .whitespaces)) == name }
+    }
+
+    /// Says so when two rows would be pasted under one name.
+    private func checkNamesDiffer() -> Bool {
+        guard let row = rows.first(where: sharesName) else { return true }
+        problem = "Two collections would be pasted as “\(row.name.trimmingCharacters(in: .whitespaces))”. Give one of them another name."
+        return false
+    }
+
     var title: String {
         "Paste \(clipboard.summary) from \(clipboard.connectionName)"
     }
@@ -189,6 +211,7 @@ final class PasteCollectionsState {
         problem = nil
         let database = database.trimmingCharacters(in: .whitespaces)
         guard !database.isEmpty else { problem = "Name the database to paste into."; return }
+        guard checkNamesDiffer() else { return }
         var renames: [CollectionNamespace: String] = [:]
         for row in rows where !ScalarName.same(row.name, row.source.collection) { renames[row.source] = row.name.trimmingCharacters(in: .whitespaces) }
         let task = CopyTask(sourceConnectionID: source.id, targetConnectionID: target.id, sources: rows.map(\.source), targetDatabase: database,
@@ -207,6 +230,7 @@ final class PasteCollectionsState {
             return
         }
         guard rows.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespaces).isEmpty }) else { problem = "Every collection needs a name."; return }
+        guard checkNamesDiffer() else { return }
         var renames: [CollectionNamespace: String] = [:]
         for row in rows where !ScalarName.same(row.name, row.source.collection) { renames[row.source] = row.name.trimmingCharacters(in: .whitespaces) }
         let copy = CollectionsCopy(sources: rows.map(\.source), targetDatabase: database, renames: renames, existing: existing,
@@ -252,6 +276,8 @@ private struct PasteCollectionsView: View {
                             TextField("Name", text: $row.name).textFieldStyle(.plain).font(.db(12, .medium))
                             if state.pastesOntoItself(row) {
                                 Label("Itself", systemImage: "exclamationmark.triangle.fill").font(.db(10.5)).foregroundStyle(Theme.danger)
+                            } else if state.sharesName(row) {
+                                Label("Same name", systemImage: "exclamationmark.triangle.fill").font(.db(10.5)).foregroundStyle(Theme.danger)
                             } else if state.targetCollections.contains(ScalarName(row.name)) {
                                 Text("exists").font(.db(10.5)).foregroundStyle(Theme.warning)
                             } else {

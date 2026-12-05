@@ -11,11 +11,63 @@ extension PostgresExplorerController: NSMenuDelegate, NSMenuItemValidation {
         menu.removeAllItems()
         let row = outline.clickedRow
         guard row >= 0, let item = outline.item(atRow: row) as? PostgresTreeItem else { return }
-        // The menu acts on the row clicked: select it, so the window's commands act on it too.
-        if outline.selectedRow != row {
+        // The menu acts on the row clicked: select it, so the window's commands act on it too. A row that's one of
+        // several selected keeps them selected, and the menu acts on them all.
+        if !outline.selectedRowIndexes.contains(row) {
             outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         }
+        let rows = selectedItems
+        if rows.count > 1, rows.contains(item) {
+            buildSeveral(menu, rows: rows)
+            return
+        }
         build(menu, for: item)
+    }
+
+    /// The menu for several rows selected together. Tables, views and other relations of one database are exported,
+    /// copied, truncated and dropped together (the window's commands, which act on every row selected); any rows
+    /// refresh, and have their names copied.
+    func buildSeveral(_ menu: NSMenu, rows: [PostgresTreeItem]) {
+        let window = windowController
+        func command(_ title: String, _ action: Selector, _ symbol: String) {
+            let menuItem = Self.item(title, action, symbol)
+            menuItem.target = window
+            menu.addItem(menuItem)
+        }
+        func local(_ title: String, _ action: Selector, _ symbol: String?, _ object: Any) {
+            let menuItem = Self.item(title, action, symbol)
+            menuItem.target = self
+            menuItem.representedObject = object
+            menu.addItem(menuItem)
+        }
+        let relations = rows.compactMap { item -> PGRelation? in if case .relation(_, let relation) = item.kind { relation } else { nil } }
+        // Databases told apart scalar by scalar, as PostgreSQL does.
+        let places = Set(rows.compactMap { item -> ScalarName? in
+            guard case .relation(let id, let relation) = item.kind else { return nil }
+            return ScalarName("\(id) \(relation.ref.database)")
+        })
+        if relations.count == rows.count, places.count == 1 {
+            let what = P.severalName(relations.map(\.kind))
+            if relations.allSatisfy({ $0.kind.hasRows }) {
+                command("Export \(what)…", #selector(P.exportExplorerSelection(_:)), "square.and.arrow.up")
+                command("Copy \(what)", #selector(P.copyTables(_:)), "doc.on.doc")
+                menu.addItem(.separator())
+            }
+            local("Refresh", #selector(refreshRowsClicked(_:)), "arrow.clockwise", rows)
+            local("Copy Names", #selector(copyText(_:)), nil, relations.map(\.ref.name).joined(separator: "\n"))
+            local("Copy Qualified Names", #selector(copyText(_:)), nil, relations.map(\.ref.qualifiedName).joined(separator: "\n"))
+            menu.addItem(.separator())
+            if relations.allSatisfy({ $0.kind == .table || $0.kind == .partitionedTable }) {
+                command("Truncate \(what)…", #selector(P.truncateTable(_:)), "eraser")
+            }
+            command("Drop \(what)…", #selector(P.dropRelation(_:)), "trash")
+        } else {
+            local("Refresh", #selector(refreshRowsClicked(_:)), "arrow.clockwise", rows)
+        }
+    }
+
+    @objc func refreshRowsClicked(_ sender: NSMenuItem) {
+        if let rows = sender.representedObject as? [PostgresTreeItem] { refresh(rows) }
     }
 
     /// Fills `menu` with the row's items (for the context menu, and for the self-test).

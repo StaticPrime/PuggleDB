@@ -12,7 +12,8 @@ import SwiftUI
 /// connection, a database's properties, privileges and table health, a table's maintenance and New Trigger…, Edit… on a
 /// procedure, function or trigger, Accounts and Roles on users and roles, the Aurora cluster on its instances, "New …" on
 /// the folders of code objects, and turning an event on or off. Each is a menu-bar command, enabled as its area says (the
-/// administration and Aurora areas build theirs). The Details pane is MySQL's too: its properties in MySQL's words
+/// administration and Aurora areas build theirs). With several rows selected, only the tables' maintenance joins, as it
+/// works on every table selected. The Details pane is MySQL's too: its properties in MySQL's words
 /// (`MySQLExplorerFacts`), and its sections (`MySQLExplorerDetails`: lists, SQL, comments, the server's facts).
 extension MySQLWindowController: RelationalExplorerKindSupport {
     typealias M = MySQLWindowController
@@ -89,6 +90,14 @@ extension MySQLWindowController: RelationalExplorerKindSupport {
     func addExplorerItems(for selection: RelationalTreeSelection, connection: RelationalOpenConnection, to menu: RelationalExplorerMenu) {
         guard let node = selection.node else {
             serverItems(connection, to: menu)
+            return
+        }
+        if workspace.treeSelections.count > 1 {
+            if MySQLExplorerKind(rawValue: node.kind) == .table {
+                menu.command("Analyze Tables…", #selector(M.analyzeTables(_:)), symbol: "chart.bar", in: .manage)
+                menu.command("Optimize Tables…", #selector(M.optimizeTables(_:)), symbol: "arrow.triangle.2.circlepath", in: .manage)
+                menu.command("Check Tables…", #selector(M.checkTables(_:)), symbol: "checkmark.shield", in: .manage)
+            }
             return
         }
         switch MySQLExplorerKind(rawValue: node.kind) {

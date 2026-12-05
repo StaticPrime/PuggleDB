@@ -57,13 +57,17 @@ extension SQLiteWindowController {
     }
 
     /// The table Check Table…, Analyze Table… and Rebuild Indexes… work on: the one selected in the explorer, else the
-    /// table tab's. Not a view, a virtual table, a shadow table or one of SQLite's own.
+    /// table tab's. Not a view, a virtual table, a shadow table or one of SQLite's own; none while several rows are
+    /// selected in the explorer, as they work on one table.
     var sqliteTableTarget: (connection: RelationalOpenConnection, database: String, table: String)? {
-        if !isTabContentFocused || workspace.selectedTab == nil, let (connection, node) = explorerNode {
-            guard connection.sqliteSession != nil, SQLiteExplorerKind(rawValue: node.kind) == .table,
-                  SQLiteExplorerTree.traits(of: node).isDisjoint(with: [.virtual, .shadow, .system]),
-                  let database = node.database ?? node.object?.database, let name = node.object?.name else { return nil }
-            return (connection, database, name)
+        if !isTabContentFocused || workspace.selectedTab == nil {
+            if workspace.treeSelections.count > 1 { return nil }
+            if let (connection, node) = explorerNode {
+                guard connection.sqliteSession != nil, SQLiteExplorerKind(rawValue: node.kind) == .table,
+                      SQLiteExplorerTree.traits(of: node).isDisjoint(with: [.virtual, .shadow, .system]),
+                      let database = node.database ?? node.object?.database, let name = node.object?.name else { return nil }
+                return (connection, database, name)
+            }
         }
         guard let tab = workspace.selectedTab, tab.connection.sqliteSession != nil, let table = tab.table, let details = table.details,
               details.viewDefinition == nil, details.object.traits.isDisjoint(with: [.virtual, .shadow, .system]) else { return nil }

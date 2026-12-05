@@ -13,8 +13,16 @@ final class PostgresWorkspaceModel {
     private(set) var connections: [PostgresOpenConnection] = []
     private(set) var tabs: [PostgresTab] = []
     var selectedTabID: UUID?
-    /// What the explorer has selected, so the toolbar and menus act on it.
-    var treeSelection: PostgresTreeSelection?
+    /// What the explorer has selected, so the toolbar and menus act on it: the row selected, or with several selected,
+    /// the one clicked last. Set to a row that isn't one of several selected, it's selected alone.
+    var treeSelection: PostgresTreeSelection? {
+        didSet {
+            if !treeSelections.isEmpty, treeSelection.map({ !treeSelections.contains($0) }) ?? true { treeSelections = [] }
+        }
+    }
+    /// Every row the explorer has selected, in its order, when several are (Shift-click, ⌘-click); empty when one or
+    /// none is, and `treeSelection` says it all.
+    var treeSelections: [PostgresTreeSelection] = []
     /// Bumped when the explorer must reload (a connection opened or closed, a database or schema listed).
     private(set) var treeRevision = 0
 
@@ -23,6 +31,11 @@ final class PostgresWorkspaceModel {
     }
 
     var selectedTab: PostgresTab? { tabs.first { $0.id == selectedTabID } }
+
+    /// The rows the explorer has selected: several, or the one.
+    var selectedTreeRows: [PostgresTreeSelection] {
+        treeSelections.isEmpty ? treeSelection.map { [$0] } ?? [] : treeSelections
+    }
 
     func connection(_ id: ConnectionProfile.ID) -> PostgresOpenConnection? {
         connections.first { $0.id == id }
@@ -54,7 +67,9 @@ final class PostgresWorkspaceModel {
         for tab in tabs where tab.connection.id == id { removeTab(tab.id) }
         open.disconnect()
         connections.removeAll { $0.id == id }
-        if treeSelection?.connectionID == id { treeSelection = nil }
+        let others = treeSelections.filter { $0.connectionID != id }
+        treeSelections = others.count > 1 ? others : []
+        if treeSelection?.connectionID == id { treeSelection = others.last }
         treeChanged()
     }
 

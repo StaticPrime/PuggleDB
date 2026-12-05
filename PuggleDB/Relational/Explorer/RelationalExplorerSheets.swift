@@ -253,7 +253,9 @@ extension RelationalWindowController {
     // MARK: Truncating
 
     /// Table ▸ Truncate Table…: every row of the selected tables deleted at once, their structure kept; confirmed by
-    /// typing the table's name.
+    /// typing the table's name. With several tables, Run waits until the foreign keys that point at them are read:
+    /// where they point from others among them, a kind that can empty them anyway does (`RelationalLinkedTruncating`),
+    /// and otherwise the review says the server won't.
     @objc func truncateTable(_ sender: Any?) {
         guard let (connection, nodes) = explorerTargets, Self.isWritable(connection), let dialect = connection.dialect, let session = connection.session,
               let runner = RelationalExplorerChangeRunner(connection) else { return }
@@ -262,15 +264,21 @@ extension RelationalWindowController {
         let database = refs[0].database
         let options = dialect.ddlOptions.truncateOptions.map { RelationalChangeOption(id: $0, title: $0, isOn: false) }
         let one = refs.count == 1
+        let linking = dialect as? any RelationalLinkedTruncating
+        let read = RelationalTruncateBox(isRead: one)
         let state = RelationalChangeState(
             title: one ? "Delete every row in “\(refs[0].name)”?" : "Delete every row in \(refs.count) tables?",
             message: (one ? "\(refs[0].displayName) is emptied at once; its columns, indexes and the rest stay."
                 : "\(refs.map(\.displayName).joined(separator: ", ")) are emptied at once; their columns, indexes and the rest stay.") + " This can’t be undone.",
             actionTitle: "Truncate", isDestructive: true, connection: runner, options: options,
-            confirmName: one ? refs[0].name : (connection.isProduction ? connection.name : nil)
+            confirmName: one ? refs[0].name : (connection.isProduction ? connection.name : nil),
+            warning: one ? nil : "Reading the foreign keys that point at them…"
         ) { chosen in
-            RelationalChange(dialectStatements: dialect.truncate(refs, options: Set(chosen.filter(\.value).map(\.key))), mode: .together, database: database,
-                             dialect: dialect)
+            guard read.isRead else { return RelationalChange(statements: [], database: database) }
+            let picked = Set(chosen.filter(\.value).map(\.key))
+            let linked = read.isLinked ? linking?.truncateLinked(refs, options: picked, pointedAtFromElsewhere: read.isPointedAtFromElsewhere) : nil
+            return RelationalChange(dialectStatements: linked?.statements ?? dialect.truncate(refs, options: picked), mode: .together, database: database,
+                                    dialect: dialect)
         }
         state.onDone = { [weak self] in
             guard let self else { return }
@@ -278,16 +286,30 @@ extension RelationalWindowController {
             for tab in workspace.tabs where tab.connection === connection && refs.contains(where: { $0 == tab.table?.object }) { tab.model.refresh() }
         }
         state.present(over: window)
-        // Foreign keys from other tables stop SQL Server's TRUNCATE: say so before it's tried.
+        // Foreign keys from tables left alone stop the server's TRUNCATE: say so before it's tried. Those from tables
+        // emptied with them stop it too, unless the kind empties them anyway.
         Task {
-            var referencing: [String] = []
+            var elsewhere: [String] = []
+            var among: [String] = []
             for ref in refs {
                 guard let details = try? await dialect.catalog.details(of: ref, session: session) else { continue }
-                referencing += details.referencedBy.filter { !refs.contains($0.table) }.map { "\($0.table.displayName) (\($0.constraint))" }
+                for reference in details.referencedBy where reference.table != ref {
+                    let name = "\(reference.table.displayName) (\(reference.constraint))"
+                    if refs.contains(reference.table) { among.append(name) } else { elsewhere.append(name) }
+                }
             }
-            guard !referencing.isEmpty else { return }
-            state.warning = "Foreign keys point at \(one ? "it" : "them") from " + RelationalExplorerNames.list(referencing)
-                + ", so the server won’t truncate \(one ? "it" : "them") while they’re there. Deleting the rows, or dropping those keys first, gets around it."
+            let linked = among.isEmpty ? nil : linking?.truncateLinked(refs, options: [], pointedAtFromElsewhere: !elsewhere.isEmpty)
+            read.isLinked = linked != nil
+            read.isPointedAtFromElsewhere = !elsewhere.isEmpty
+            read.isRead = true
+            let stopping = elsewhere + (linked == nil ? among : [])
+            var sentences: [String] = []
+            if !stopping.isEmpty {
+                sentences.append("Foreign keys point at \(one ? "it" : "them") from " + RelationalExplorerNames.list(stopping)
+                    + ", so the server won’t truncate \(one ? "it" : "them") while they’re there. Deleting the rows, or dropping those keys first, gets around it.")
+            }
+            if let note = linked?.note { sentences.append(note) }
+            state.warning = sentences.isEmpty ? nil : sentences.joined(separator: " ")
         }
     }
 
@@ -370,6 +392,21 @@ final class RelationalExplorerPlanBox {
     var change: RelationalChange?
 }
 
+/// What Truncate… has read of the foreign keys that point at several tables: until they're read, its review has no
+/// statements, so Run waits.
+final class RelationalTruncateBox {
+    var isRead: Bool
+    /// Foreign keys point at some of them from others among them, and the kind empties them anyway
+    /// (`RelationalLinkedTruncating`).
+    var isLinked = false
+    /// Foreign keys in tables left alone point at them too.
+    var isPointedAtFromElsewhere = false
+
+    init(isRead: Bool) {
+        self.isRead = isRead
+    }
+}
+
 /// What a drop sheet runs: the plan for each set of choices, read when the sheet opens.
 final class RelationalExplorerDropBox {
     private var plans: [RelationalExplorerDropOptions: RelationalExplorerDropPlan] = [:]
@@ -405,9 +442,11 @@ final class RelationalExplorerDropBox {
             return
         }
         var dependents: [RelationalDefinitionTarget] = []
+        var usedBy: [RelationalDefinitionTarget: [RelationalDefinitionTarget]] = [:]
         if let scripting = dialect as? any RelationalScripting {
             for target in targets {
                 let found = try await scripting.dependencies(of: target, session: session)
+                usedBy[target] = found.usedBy
                 dependents += found.usedBy.filter { !targets.contains($0) && !dependents.contains($0) }
                 note = found.note ?? note
             }
@@ -418,10 +457,38 @@ final class RelationalExplorerDropBox {
             guard let details = try? await dialect.catalog.details(of: table, session: session) else { continue }
             referencing += details.referencedBy.filter { !tables.contains($0.table) }
         }
+        let ordered = Self.usersFirst(targets, usedBy: usedBy)
         for cascade in dialect.ddlOptions.dropsCascade ? [false, true] : [false] {
             plans[RelationalExplorerDropOptions(cascade: cascade)] = RelationalExplorerDropPlan(
-                statements: targets.flatMap { dialect.drop($0.dropTarget, cascade: cascade) }, dependents: dependents, referencingForeignKeys: referencing,
+                statements: ordered.flatMap { dialect.drop($0.dropTarget, cascade: cascade) }, dependents: dependents, referencingForeignKeys: referencing,
                 runsInTransaction: !isDatabase)
+        }
+    }
+
+    /// Targets in an order they can be dropped in: each after the others among them that use it (a table whose foreign
+    /// key points at it, a view, index or trigger on it), since SQLite deletes a table's rows as it drops it, checking
+    /// the keys that point at them, and drops its indexes and triggers with it. A cycle keeps the order it's in.
+    static func usersFirst(_ targets: [RelationalDefinitionTarget], usedBy: [RelationalDefinitionTarget: [RelationalDefinitionTarget]])
+        -> [RelationalDefinitionTarget] {
+        var remaining = targets
+        var ordered: [RelationalDefinitionTarget] = []
+        while !remaining.isEmpty {
+            let next = remaining.firstIndex { target in
+                !(usedBy[target] ?? []).contains { user in remaining.contains { $0 != target && isSame($0, user) } }
+            } ?? 0
+            ordered.append(remaining.remove(at: next))
+        }
+        return ordered
+    }
+
+    /// Whether two targets are the same object, also when their names are written in other cases (as SQLite's can be).
+    private static func isSame(_ lhs: RelationalDefinitionTarget, _ rhs: RelationalDefinitionTarget) -> Bool {
+        if lhs == rhs { return true }
+        guard lhs.name.lowercased() == rhs.name.lowercased(), lhs.database?.lowercased() == rhs.database?.lowercased() else { return false }
+        switch (lhs, rhs) {
+        case (.object, .object), (.routine, .routine), (.schema, .schema), (.index, .index), (.trigger, .trigger): return true
+        case (.other(let left, _, _, _, _), .other(let right, _, _, _, _)): return left == right
+        default: return false
         }
     }
 

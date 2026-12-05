@@ -118,6 +118,7 @@ final class RedisWindowController: DatabaseWindowController, NSToolbarDelegate, 
         withObservationTracking {
             _ = workspace.treeRevision
             _ = workspace.treeSelection
+            _ = workspace.treeSelections
             _ = workspace.selectedTabID
             _ = workspace.connections.count
             _ = workspace.inspector.isShown
@@ -167,6 +168,7 @@ final class RedisWindowController: DatabaseWindowController, NSToolbarDelegate, 
             updateSearchItem(menuItem)
             updateToolsItem(menuItem)
             updateTransferItem(menuItem)
+            updateSeveralRowsItem(menuItem)
             updateConnectItem(menuItem)
         }
         return canPerform(action)
@@ -205,6 +207,8 @@ final class RedisWindowController: DatabaseWindowController, NSToolbarDelegate, 
             default: return false
             }
         }
+        // With several rows selected in the explorer, the commands for one database wait.
+        if let allowed = canPerformSeveralRowsCommand(action) { return allowed }
         if let allowed = canPerformBrowserCommand(action) ?? canPerformWorkbenchCommand(action) ?? canPerformSearchCommand(action)
             ?? canPerformToolsCommand(action) ?? canPerformTransferCommand(action) ?? canPerformConnectCommand(action) {
             return allowed

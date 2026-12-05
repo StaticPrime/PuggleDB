@@ -13,8 +13,16 @@ final class WorkspaceModel {
     private(set) var connections: [OpenConnection] = []
     private(set) var tabs: [WorkspaceTab] = []
     var selectedTabID: UUID?
-    /// What the connection tree has selected, so the toolbar and menus act on it.
-    var treeSelection: TreeSelection?
+    /// What the connection tree has selected, so the toolbar and menus act on it: the row selected, or with several
+    /// selected, the one clicked last. Set to a row that isn't one of several selected, it's selected alone.
+    var treeSelection: TreeSelection? {
+        didSet {
+            if !treeSelections.isEmpty, treeSelection.map({ !treeSelections.contains($0) }) ?? true { treeSelections = [] }
+        }
+    }
+    /// Every row the connection tree has selected, in its order, when several are (Shift-click, ⌘-click); empty when
+    /// one or none is, and `treeSelection` says it all.
+    var treeSelections: [TreeSelection] = []
     /// Bumped when the tree must reload (a connection opened or closed, a database or collection listed).
     private(set) var treeRevision = 0
 
@@ -23,6 +31,11 @@ final class WorkspaceModel {
     }
 
     var selectedTab: WorkspaceTab? { tabs.first { $0.id == selectedTabID } }
+
+    /// The rows the tree has selected: several, or the one.
+    var selectedTreeRows: [TreeSelection] {
+        treeSelections.isEmpty ? treeSelection.map { [$0] } ?? [] : treeSelections
+    }
 
     func connection(_ id: ConnectionProfile.ID) -> OpenConnection? {
         connections.first { $0.id == id }
@@ -54,7 +67,9 @@ final class WorkspaceModel {
         for tab in tabs where tab.connectionID == id { closeTab(tab.id) }
         open.disconnect()
         connections.removeAll { $0.id == id }
-        if treeSelection?.connectionID == id { treeSelection = nil }
+        let others = treeSelections.filter { $0.connectionID != id }
+        treeSelections = others.count > 1 ? others : []
+        if treeSelection?.connectionID == id { treeSelection = others.last }
         treeChanged()
     }
 
@@ -349,6 +364,23 @@ enum TreeSelection: Hashable {
         case .collection(_, let namespace): namespace
         case .bucket(_, let database, let bucket): CollectionNamespace(database: database, collection: bucket + ".files")
         default: nil
+        }
+    }
+
+    /// A collection, view or GridFS bucket: what several rows selected together are copied, exported and dropped as.
+    var isCollectionLevel: Bool {
+        switch self {
+        case .collection, .bucket: true
+        case .connection, .database: false
+        }
+    }
+
+    /// The collections it stands for: a collection's (or view's) own, a bucket's two; none for a database or connection.
+    var collectionNamespaces: [CollectionNamespace] {
+        switch self {
+        case .collection(_, let namespace): [namespace]
+        case .bucket(_, let database, let bucket): [".files", ".chunks"].map { CollectionNamespace(database: database, collection: bucket + $0) }
+        case .connection, .database: []
         }
     }
 }

@@ -183,8 +183,13 @@ extension RedisWindowController {
     }
 
     /// Connection ▸ Flush Database…: every key in the selected database deleted (the explorer's selection, else the
-    /// selected tab's), after asking; on a production connection, by typing its name.
+    /// selected tab's), after asking; on a production connection, by typing its name. Several databases selected in the
+    /// explorer are flushed together, after asking once.
     @objc func flushDatabase(_ sender: Any?) {
+        if workspace.treeSelections.count > 1 {
+            if let (connection, databases) = severalDatabases { RedisFlushDatabase.run(in: self, connection: connection, databases: databases) }
+            return
+        }
         guard let connection = selectedConnection, let database = selectedDatabase else { return }
         RedisFlushDatabase.run(in: self, connection: connection, database: database)
     }

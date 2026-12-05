@@ -76,9 +76,12 @@ final class RedisKeysChoice {
 /// pattern and types take, or the keys selected in the Browser.
 struct RedisKeysChoiceSection: View {
     @Bindable var choice: RedisKeysChoice
-    /// How many keys the database holds, when the keyspace says.
+    /// How many keys the database holds (the databases, when several are exported or copied together), when the
+    /// keyspace says.
     let keyCount: Int?
     let database: Int
+    /// The databases exported or copied together, when several are; empty for one.
+    var databases: [Int] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -111,7 +114,8 @@ struct RedisKeysChoiceSection: View {
 
     private var allTitle: String {
         let count = keyCount.map { $0 == 1 ? " (1 key)" : " (\($0.formatted()) keys)" } ?? ""
-        return "Every key in db\(database)\(count)"
+        let place = databases.count > 1 ? SeveralRows.list(databases.map { "db\($0)" }) : "db\(database)"
+        return "Every key in \(place)\(count)"
     }
 }
 

@@ -66,6 +66,16 @@ nonisolated enum PostgresChangeSQL {
         "DROP \(keyword(kind)) \(relation.qualifiedName)" + (cascade ? " CASCADE" : "")
     }
 
+    /// DROP for several relations: one statement for each kind's keyword, `DROP VIEW IF EXISTS a, b`, as relations
+    /// named in one statement may depend on one another. Views go first, as they're built on tables, and sequences
+    /// last, as a table takes the sequences it owns with it: IF EXISTS lets one that's gone already pass.
+    static func drop(_ relations: [(ref: PGRelationRef, kind: PGRelationKind)], cascade: Bool) -> [String] {
+        ["VIEW", "MATERIALIZED VIEW", "FOREIGN TABLE", "TABLE", "SEQUENCE"].compactMap { word in
+            let names = relations.filter { keyword($0.kind) == word }.map(\.ref.qualifiedName)
+            return names.isEmpty ? nil : "DROP \(word) IF EXISTS " + names.joined(separator: ", ") + (cascade ? " CASCADE" : "")
+        }
+    }
+
     static func commentOnRelation(_ relation: PGRelationRef, kind: PGRelationKind, _ text: String) -> String {
         "COMMENT ON \(keyword(kind)) \(relation.qualifiedName) IS \(comment(text))"
     }

@@ -5,18 +5,21 @@ import UniformTypeIdentifiers
 
 /// Export Keys… (File, ⇧⌘X, in a Redis window): a database's keys (every one, those a pattern and types take, or the
 /// keys selected in the Browser) written as PuggleDB's key file, as Redis commands, or as a CSV list of the keys, to a
-/// file or to a folder under a dated name, with a preview of what the first keys become. The export runs in
-/// Operations, and can be saved as a task.
+/// file or to a folder under a dated name, with a preview of what the first keys become. Several databases selected in
+/// the explorer are exported together, a file each, into a folder. The export runs in Operations, and can be saved as a
+/// task.
 @MainActor
 enum RedisExportKeysSheet {
     /// Opens the sheet on a connection and database, starting from a filter (the Browser's pattern and types) or from
-    /// keys chosen one by one. `connections` are the window's, any of which can be the source.
+    /// keys chosen one by one. `connections` are the window's, any of which can be the source. With `databases` (several
+    /// selected in the explorer), each of them is exported to a file of its own.
     @discardableResult
-    static func show(connection: RedisOpenConnection, database: Int, filter: RedisTransferFilter? = nil, keys: [RedisKey] = [],
+    static func show(connection: RedisOpenConnection, database: Int, databases: [Int] = [], filter: RedisTransferFilter? = nil, keys: [RedisKey] = [],
                      connections: [RedisOpenConnection], over window: NSWindow?) -> RedisExportKeysState? {
         guard connection.session != nil, let app = connection.workspace?.app else { return nil }
         let closer = SheetCloser()
-        let state = RedisExportKeysState(connection: connection, database: database, choice: RedisKeysChoice(filter: filter, selectedKeys: keys),
+        let state = RedisExportKeysState(connection: connection, database: database, databases: databases,
+                                         choice: RedisKeysChoice(filter: filter, selectedKeys: keys),
                                          connections: connections.filter { $0.session != nil }, app: app, closer: closer)
         let host = NSHostingController(rootView: RedisExportKeysView(state: state))
         let sheet = NSWindow(contentViewController: host)
@@ -80,6 +83,8 @@ final class RedisExportKeysState {
     let connections: [RedisOpenConnection]
     private(set) var connection: RedisOpenConnection
     var database: Int
+    /// The databases exported together when several are selected in the explorer, a file each; empty for one.
+    let databases: [Int]
     let choice: RedisKeysChoice
     var format: FormatKind = .keyFile
     var includesStreamGroups = true
@@ -100,13 +105,30 @@ final class RedisExportKeysState {
     private(set) var problem: String?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
 
-    init(connection: RedisOpenConnection, database: Int, choice: RedisKeysChoice, connections: [RedisOpenConnection], app: AppModel, closer: SheetCloser) {
+    init(connection: RedisOpenConnection, database: Int, databases: [Int] = [], choice: RedisKeysChoice, connections: [RedisOpenConnection], app: AppModel,
+         closer: SheetCloser) {
         self.connection = connection
         self.database = database
+        self.databases = databases.count > 1 ? databases : []
         self.choice = choice
         self.connections = connections.contains { $0 === connection } ? connections : [connection] + connections
         self.app = app
         self.closer = closer
+        // Several databases go to a folder, a file each.
+        if isSeveral { destination = .folder }
+    }
+
+    /// Whether several databases are exported together.
+    var isSeveral: Bool { databases.count > 1 }
+
+    /// The databases in words: “db0”, or “db1, db2 and db5”.
+    var databasesText: String { isSeveral ? SeveralRows.list(databases.map { "db\($0)" }) : "db\(database)" }
+
+    /// How many keys the databases hold, when the keyspace says.
+    var databasesKeys: Int? {
+        guard isSeveral else { return connection.keys(in: database) }
+        let counts = databases.compactMap { connection.keys(in: $0) }
+        return counts.count == databases.count ? counts.reduce(0, +) : nil
     }
 
     // MARK: What it writes
@@ -157,7 +179,7 @@ final class RedisExportKeysState {
     /// Another of the window's connections becomes the source: its own database, and every key (the Browser's
     /// selection was another connection's).
     func chooseConnection(_ id: ConnectionProfile.ID) {
-        guard let chosen = connections.first(where: { $0.id == id }), chosen !== connection else { return }
+        guard !isSeveral, let chosen = connections.first(where: { $0.id == id }), chosen !== connection else { return }
         connection = chosen
         database = chosen.profile.database
         if choice.scope == .selected { choice.scope = .all }
@@ -221,6 +243,21 @@ final class RedisExportKeysState {
     func export() {
         guard check() else { return }
         let window = closer.window
+        if isSeveral {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.canCreateDirectories = true
+            panel.prompt = "Export"
+            panel.message = "Choose the folder to export to. Each database is written to a file of its own, named for the connection and database, "
+                + "with the date and time: “\(datedFileName)”."
+            let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+                guard response == .OK, let url = panel.url else { return }
+                self?.startEach(inFolder: url)
+            }
+            if let window { panel.beginSheetModal(for: window, completionHandler: finish) } else { finish(panel.runModal()) }
+            return
+        }
         switch destination {
         case .file:
             let panel = NSSavePanel()
@@ -263,15 +300,18 @@ final class RedisExportKeysState {
     /// Exports into a folder, under a dated name that no file there has yet.
     @discardableResult
     func start(toFolder folder: URL) -> OperationsModel.Operation? {
-        let stamp = RedisExportKeysSheet.stamp()
-        let ending = "." + exportFormat.fileExtension
+        start(to: .file(Self.unusedFile(in: folder, name: name, stamp: RedisExportKeysSheet.stamp(), ending: "." + exportFormat.fileExtension)))
+    }
+
+    /// A dated file in a folder that no file there has yet: “Pug Cache db0 2026-11-28 14.05.jsonl”, else with “2”, “3”…
+    private static func unusedFile(in folder: URL, name: String, stamp: String, ending: String) -> URL {
         var url = folder.appendingPathComponent("\(name) \(stamp)\(ending)", isDirectory: false)
         var number = 2
         while FileManager.default.fileExists(atPath: url.path), number < 1000 {
             url = folder.appendingPathComponent("\(name) \(stamp) \(number)\(ending)", isDirectory: false)
             number += 1
         }
-        return start(to: .file(url))
+        return url
     }
 
     /// Starts the export in Operations and closes the sheet. Returns the operation, or nil when it can't run as chosen
@@ -279,25 +319,49 @@ final class RedisExportKeysState {
     @discardableResult
     func start(to destination: ExportDestination) -> OperationsModel.Operation? {
         guard check(), let session = connection.session else { return nil }
-        let job = RedisExportJob(filter: filter, format: exportFormat, destination: destination)
+        let operation = run(database: database, to: destination, session: session)
+        closer.close()
+        return operation
+    }
+
+    /// Several databases: each exported into the folder, to a dated file of its own, in an operation of its own; the
+    /// sheet closes. Returns the operations, none when it can't run as chosen (`problem` says why).
+    @discardableResult
+    func startEach(inFolder folder: URL) -> [OperationsModel.Operation] {
+        guard check(), let session = connection.session else { return [] }
+        let stamp = RedisExportKeysSheet.stamp()
+        let ending = "." + exportFormat.fileExtension
+        let operations = databases.map { database in
+            let name = RedisExportKeysSheet.baseName(connection.name, database: database)
+            return run(database: database, to: .file(Self.unusedFile(in: folder, name: name, stamp: stamp, ending: ending)), session: session)
+        }
+        closer.close()
+        return operations
+    }
+
+    /// Starts one database's export in Operations.
+    private func run(database: Int, to destination: ExportDestination, session: any RedisSession) -> OperationsModel.Operation {
+        let job = RedisExportJob(filter: choice.filter(database: database), format: exportFormat, destination: destination)
         let detail = switch destination {
         case .text: "to the clipboard"
         case .file(let url), .folder(let url): "to \(url.lastPathComponent)"
         }
         let title = "Export \(keysSummary) from \(connection.name) db\(database)"
-        let operation = app.operations.start(title, detail: detail, symbol: "square.and.arrow.up", connections: [connection.id], unit: .keys) { stop, progress in
+        return app.operations.start(title, detail: detail, symbol: "square.and.arrow.up", connections: [connection.id], unit: .keys) { stop, progress in
             try await job.run(session: session, stop: stop, progress: progress)
         } finished: { report in
             RedisTransferResults.show(report, title: title)
         }
-        closer.close()
-        return operation
     }
 
     // MARK: Saving as a task
 
     /// Asks for the folder the task writes in, then saves the export as a task instead of running it.
     func saveAsTask() {
+        guard !isSeveral else {
+            problem = "A task exports one database: select one database to save its export as a task."
+            return
+        }
         guard check() else { return }
         let window = closer.window
         let panel = NSOpenPanel()
@@ -427,7 +491,7 @@ private struct RedisExportKeysView: View {
         VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("Export Keys").font(.db(16, .bold))
-                Text("from \(state.connection.name) · db\(state.database)").font(.db(12)).foregroundStyle(Theme.textSecondary)
+                Text("from \(state.connection.name) · \(state.databasesText)").font(.db(12)).foregroundStyle(Theme.textSecondary)
                 if state.connection.isProduction { RedisProductionCapsule() }
                 Spacer()
             }
@@ -438,7 +502,7 @@ private struct RedisExportKeysView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         sourceSection
-                        RedisKeysChoiceSection(choice: state.choice, keyCount: state.connection.keys(in: state.database), database: state.database)
+                        RedisKeysChoiceSection(choice: state.choice, keyCount: state.databasesKeys, database: state.database, databases: state.databases)
                         formatSection
                         destinationSection
                     }
@@ -454,7 +518,9 @@ private struct RedisExportKeysView: View {
                 RedisTransferProblem(text: state.problem)
                 Spacer()
                 Button("Save as Task…") { state.saveAsTask() }
-                    .help("Save this export to run again from Tasks, now or on a schedule")
+                    .help(state.isSeveral ? "A task exports one database: select one database to save its export as a task"
+                        : "Save this export to run again from Tasks, now or on a schedule")
+                    .disabled(state.isSeveral)
                 Button("Cancel") { state.closer.close() }.keyboardShortcut(.cancelAction)
                 Button("Export…") { state.export() }.keyboardShortcut(.defaultAction)
             }
@@ -479,7 +545,7 @@ private struct RedisExportKeysView: View {
         VStack(alignment: .leading, spacing: 8) {
             SectionTitle("From")
             HStack(spacing: 6) {
-                if state.connections.count > 1 {
+                if state.connections.count > 1, !state.isSeveral {
                     Picker("Connection", selection: Binding(get: { state.connection.id }, set: { state.chooseConnection($0) })) {
                         ForEach(state.connections) { connection in Text(connection.name).tag(connection.id) }
                     }
@@ -492,7 +558,11 @@ private struct RedisExportKeysView: View {
                 }
                 Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(Theme.textTertiary)
                     .accessibilityHidden(true)
-                RedisDatabasePicker(connection: state.connection, database: $state.database)
+                if state.isSeveral {
+                    Text(state.databasesText).font(.db(12.5))
+                } else {
+                    RedisDatabasePicker(connection: state.connection, database: $state.database)
+                }
             }
         }
     }
@@ -541,7 +611,22 @@ private struct RedisExportKeysView: View {
         }
     }
 
-    private var destinationSection: some View {
+    @ViewBuilder private var destinationSection: some View {
+        if state.isSeveral {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionTitle("Export To")
+                Text("A folder: a file for each database, named for the connection and database, with the date and time.")
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(state.datedFileName).font(.code(11)).foregroundStyle(Theme.textSecondary).lineLimit(1).truncationMode(.middle)
+                RedisTransferNote("Each database’s export runs in the background: its progress shows in Operations, counted in keys.")
+            }
+            .font(.db(12))
+        } else {
+            singleDestinationSection
+        }
+    }
+
+    private var singleDestinationSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionTitle("Export To")
             Picker("Export to", selection: $state.destination) {
@@ -565,7 +650,8 @@ private struct RedisExportKeysView: View {
 
     private var previewCaption: String {
         if state.previewKeys == 0 { return "" }
-        return state.previewKeys == 1 ? "The first key" : "The first \(state.previewKeys) keys"
+        let keys = state.previewKeys == 1 ? "The first key" : "The first \(state.previewKeys) keys"
+        return state.isSeveral ? keys + " of db\(state.database)" : keys
     }
 
     private var previewSection: some View {

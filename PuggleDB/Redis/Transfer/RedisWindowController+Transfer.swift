@@ -73,8 +73,10 @@ extension RedisWindowController {
         RedisImportKeysSheet.show(connection: target, database: database, connections: workspace.connections, over: window)
     }
 
-    /// File ▸ Export Keys… (⇧⌘X): the selected database's keys, or the Browser's selection or filtered keys.
+    /// File ▸ Export Keys… (⇧⌘X): the selected database's keys, or the Browser's selection or filtered keys; with
+    /// several databases selected in the explorer (and the keyboard there), a file for each.
     @objc func exportDocuments(_ sender: Any?) {
+        if actsOnSeveralDatabases { return exportSelectedDatabases(sender) }
         guard let source = transferSource else { return }
         RedisExportKeysSheet.show(connection: source.connection, database: source.database, filter: source.filter, keys: source.keys,
                                   connections: workspace.connections, over: window)
@@ -91,8 +93,10 @@ extension RedisWindowController {
     }
 
     /// File ▸ Copy Keys To…: keys copied to another database, of this connection or of any Redis connection in the
-    /// library.
+    /// library; with several databases selected in the explorer (and the keyboard there), each into the database of the
+    /// same number.
     @objc func copyKeysTo(_ sender: Any?) {
+        if actsOnSeveralDatabases { return copySelectedDatabases(sender) }
         guard let source = transferSource else { return }
         RedisCopyKeysSheet.show(source: source.connection, database: source.database, filter: source.filter, keys: source.keys, over: window)
     }

@@ -109,15 +109,22 @@ final class ExportSheetState {
         self.closer = closer
         choiceID = choices[0].id
         if case .collections(let namespaces) = choices[0].source {
-            chosenCollections = Set(namespaces.map { ScalarName($0.collection) })
+            chosenCollections = Set(namespaces.map { ScalarName(Self.listName($0, among: namespaces)) })
         }
     }
 
     var choice: SourceChoice { choices.first { $0.id == choiceID } ?? choices[0] }
 
-    /// The collections of a several-collections source, in order.
+    /// A collection's name in the list of several: its own, or with its database's ("shop.orders") when the collections
+    /// are in more than one database.
+    static func listName(_ namespace: CollectionNamespace, among namespaces: [CollectionNamespace]) -> String {
+        let databases = Set(namespaces.map { ScalarName($0.database) })
+        return databases.count > 1 ? namespace.description : namespace.collection
+    }
+
+    /// The collections of a several-collections source, in order, as the list names them.
     var collectionNames: [String] {
-        if case .collections(let namespaces) = choice.source { namespaces.map(\.collection) } else { [] }
+        if case .collections(let namespaces) = choice.source { namespaces.map { Self.listName($0, among: namespaces) } } else { [] }
     }
 
     var isSeveral: Bool { !collectionNames.isEmpty }
@@ -125,7 +132,7 @@ final class ExportSheetState {
     /// The source as chosen: for several collections, only the ones ticked.
     var source: ExportSource {
         if case .collections(let namespaces) = choice.source {
-            return .collections(namespaces.filter { chosenCollections.contains(ScalarName($0.collection)) })
+            return .collections(namespaces.filter { chosenCollections.contains(ScalarName(Self.listName($0, among: namespaces))) })
         }
         return choice.source
     }

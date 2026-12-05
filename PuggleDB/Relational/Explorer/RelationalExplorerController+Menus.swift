@@ -2,9 +2,11 @@ import AppKit
 import PuggleDBKit
 
 /// The explorer's context menus. They act on the row clicked, which is selected first (or on every selected row, when
-/// the row clicked is one of several selected). Most items are the window's menu-bar commands, sent to the window and
-/// enabled as it says (each area answers its own: the explorer's here, Structure's Show DDL and Script As, Transfer's
-/// Import and Export, SQL Server's tools); the rest are the explorer's own (Copy Name, Refresh, Reveal in Sidebar).
+/// the row clicked is one of several selected), and the explorer takes the keyboard, so the window's commands act on
+/// what it has selected rather than on the tab the keyboard was in. Most items are the window's menu-bar commands, sent
+/// to the window and enabled as it says (each area answers its own: the explorer's here, Structure's Show DDL and Script
+/// As, Transfer's Import and Export, SQL Server's tools); the rest are the explorer's own (Copy Name, Refresh, Reveal in
+/// Sidebar).
 /// The kind's window adds its own items for the nodes it knows (`RelationalExplorerKindSupport`).
 extension RelationalExplorerController: NSMenuDelegate, NSMenuItemValidation {
     typealias Q = RelationalWindowController
@@ -20,11 +22,18 @@ extension RelationalExplorerController: NSMenuDelegate, NSMenuItemValidation {
         menu.removeAllItems()
         let row = outline.clickedRow
         guard row >= 0, let item = outline.item(atRow: row) as? RelationalExplorerItem else { return }
-        // The menu acts on the row clicked: it's selected, unless it's one of several selected already.
+        prepareMenu(forRow: row)
+        build(menu, for: item)
+    }
+
+    /// Before a row's context menu shows: the row is selected, unless it's one of several selected already, and the
+    /// explorer takes the keyboard, so the menu's window commands (Export…, a kind's table tools) act on the explorer's
+    /// rows rather than on the tab the keyboard was in.
+    func prepareMenu(forRow row: Int) {
         if !outline.selectedRowIndexes.contains(row) {
             outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         }
-        build(menu, for: item)
+        if let window = outline.window, window.firstResponder !== outline { window.makeFirstResponder(outline) }
     }
 
     /// Fills a menu with a row's items (for the context menu, and for the self-test).
@@ -61,7 +70,7 @@ extension RelationalExplorerController: NSMenuDelegate, NSMenuItemValidation {
             nodeItems(node, connection: connection, isSeveral: rows.count > 1, to: menu)
             menu.local(rows.count > 1 ? "Copy Names" : "Copy Name", #selector(copyNameClicked(_:)), target: self, in: .copy, representedObject: rows)
             if case .node = item.kind, node.isExpandable || node.target != nil || node.object != nil {
-                menu.local("Refresh", #selector(refreshClicked(_:)), target: self, symbol: "arrow.clockwise", in: .refresh, representedObject: item)
+                menu.local("Refresh", #selector(refreshClicked(_:)), target: self, symbol: "arrow.clockwise", in: .refresh, representedObject: rows)
             }
             menu.local("Show Details", #selector(showDetailsClicked(_:)), target: self, symbol: "info.circle", in: .refresh)
         }
@@ -242,9 +251,13 @@ extension RelationalExplorerController: NSMenuDelegate, NSMenuItemValidation {
         Task { await reveal(node, in: connection) }
     }
 
+    /// Refresh: the row clicked reads what's under it again, or every selected row, when it's one of several.
     @objc func refreshClicked(_ sender: NSMenuItem) {
-        guard let item = sender.representedObject as? RelationalExplorerItem, let connection = workspace.connection(item.connectionID) else { return }
-        if let node = item.node { refresh(node, in: connection) } else { refresh(connection) }
+        let rows = sender.representedObject as? [RelationalExplorerItem] ?? (sender.representedObject as? RelationalExplorerItem).map { [$0] } ?? []
+        for item in rows {
+            guard let connection = workspace.connection(item.connectionID) else { continue }
+            if let node = item.node { refresh(node, in: connection) } else { refresh(connection) }
+        }
     }
 
     /// Copy Name: the rows' names as they are (not quoted), one per line.

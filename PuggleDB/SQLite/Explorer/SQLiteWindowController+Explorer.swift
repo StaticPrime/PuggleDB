@@ -10,8 +10,9 @@ import SwiftUI
 /// SQLite's own items join the explorer's context menus (`RelationalExplorerKindSupport`): Attach Database… on the
 /// connection and on `main`, Detach Database… on an attached database, and New Index… and New Trigger… on a table and on
 /// the Indexes and Triggers folders (not on a virtual table, a shadow table or one of SQLite's own, which can't have
-/// them). The Details pane adds the statement that makes the selected table, view, index or trigger, as SQLite keeps it.
-/// SQLite keeps no descriptions, so the pane has no Description section.
+/// them). Each works on one database or table, so with several rows selected the menu has only the shared items. The
+/// Details pane adds the statement that makes the selected table, view, index or trigger, as SQLite keeps it. SQLite
+/// keeps no descriptions, so the pane has no Description section.
 extension SQLiteWindowController: RelationalExplorerKindSupport {
     /// Whether one of the area's commands can run now; nil for a command that isn't the area's. A database (`main`,
     /// `temp` or an attached one) can't be renamed: an attached one is detached and attached again under another name.
@@ -57,6 +58,7 @@ extension SQLiteWindowController: RelationalExplorerKindSupport {
     }
 
     func addExplorerItems(for selection: RelationalTreeSelection, connection: RelationalOpenConnection, to menu: RelationalExplorerMenu) {
+        guard workspace.treeSelections.count <= 1 else { return }
         guard let node = selection.node else {
             menu.command("Attach Database…", #selector(attachSQLiteDatabase(_:)), symbol: "link", in: .create)
             return
@@ -87,6 +89,14 @@ extension SQLiteWindowController: RelationalExplorerKindSupport {
         default:
             break
         }
+    }
+}
+
+/// SQLite empties several tables in one transaction whose foreign keys are checked as it commits (the dialect's
+/// `truncate`), so tables foreign keys point at from others among them are emptied like any others.
+nonisolated extension SQLiteDialect: RelationalLinkedTruncating {
+    func truncateLinked(_ tables: [RelationalObjectRef], options: Set<String>, pointedAtFromElsewhere: Bool) -> (statements: [String], note: String?)? {
+        (truncate(tables, options: options), nil)
     }
 }
 

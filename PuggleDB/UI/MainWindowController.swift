@@ -10,6 +10,8 @@ final class MainWindowController: DatabaseWindowController, NSToolbarDelegate, N
     /// The window's connections and tabs.
     let workspace: WorkspaceModel
     private let tree: ConnectionTreeController
+    /// The connection tree, for the self-test.
+    var connectionTree: ConnectionTreeController { tree }
 
     init(app: AppModel) {
         workspace = WorkspaceModel(app: app)
@@ -199,10 +201,12 @@ final class MainWindowController: DatabaseWindowController, NSToolbarDelegate, N
         if let view = ResultView.allCases.first(where: { $0.selector == action }) {
             menuItem.state = selectedCollection?.view == view ? .on : .off
         }
+        updateSeveralRowsTitle(menuItem)
         return canPerform(action)
     }
 
     private func canPerform(_ action: Selector) -> Bool {
+        if let allowed = canPerformSeveralRowsCommand(action) { return allowed }
         if let allowed = canPerformToolCommand(action) { return allowed }
         if let allowed = canPerformTransferCommand(action) { return allowed }
         if let allowed = canPerformAdminCommand(action) { return allowed }

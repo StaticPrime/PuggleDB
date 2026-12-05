@@ -7,8 +7,8 @@ import PuggleDBKit
 /// TLS, sequences and system-versioned tables in the explorer, UUID, INET4, INET6 and JSON values in a table tab), then
 /// runs the MySQL self-test's areas on it (SelfTest+MySQL.swift), each check named "mariadb <area>: …".
 /// `-DBSelfTestMariaDBAreas mariadb,explorer` runs only those areas (mariadb, window, explorer, console, table,
-/// structure, changes, plans, transfer, admin); Aurora's and the expired password's never run here. As the test servers
-/// are set up (wt10/maria-run.sh):
+/// structure, changes, plans, transfer, admin, multiselect); Aurora's and the expired password's never run here. As
+/// the test servers are set up (wt10/maria-run.sh):
 ///
 ///     PuggleDB -DBSelfTestMariaDB YES -DBMariaDBPort 13511 -DBMariaDBPassword "$PUGGLEDB_LIVE_MARIADB_PASSWORD" \
 ///         -DBMariaDBCA "$(base64 < "$PUGGLEDB_LIVE_MARIADB_TLS_CA")" -DBMariaDBLimitedUser puggledb_limited \
@@ -23,7 +23,7 @@ extension SelfTest {
     /// The areas `-DBSelfTestMariaDBAreas` names, or every area.
     static let mariaDBAreas: Set<String> = UserDefaults.standard.string(forKey: "DBSelfTestMariaDBAreas").map { list in
         Set(list.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty })
-    } ?? ["mariadb", "window", "explorer", "console", "table", "structure", "changes", "plans", "transfer", "admin"]
+    } ?? ["mariadb", "window", "explorer", "console", "table", "structure", "changes", "plans", "transfer", "admin", "multiselect"]
 
     /// MariaDB writes integer types with their display widths (`int(11)`), which MySQL no longer does: MySQL's checks
     /// read MariaDB's text without them.
@@ -93,6 +93,7 @@ extension SelfTest {
         if areas.contains("plans") { await checkMySQLPlans(app: app, controller: controller, connection: connection) }
         if areas.contains("transfer") { await checkMySQLTransfer(app: app, controller: controller, connection: connection) }
         if areas.contains("admin") { await checkMySQLServerAdmin(app: app, controller: controller, connection: connection) }
+        if areas.contains("multiselect") { await checkMariaDBMultiSelect(controller: controller, connection: connection) }
     }
 
     // MARK: MariaDB's own

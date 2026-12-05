@@ -173,6 +173,10 @@ extension MainWindowController {
     }
 
     @objc func clearCollection(_ sender: Any?) {
+        if workspace.treeSelections.count > 1 {
+            if let (connection, rows) = severalCollections { clearSeveral(rows, on: connection) }
+            return
+        }
         guard let target, let namespace = target.namespace, let session = session(target.connection) else { return }
         confirmByTyping(title: "Delete every document in “\(namespace.collection)”?",
                         message: "The collection and its indexes stay, empty. This can’t be undone. Type the collection’s name to clear it.",
@@ -191,6 +195,10 @@ extension MainWindowController {
     }
 
     @objc func dropCollection(_ sender: Any?) {
+        if workspace.treeSelections.count > 1 {
+            if let (connection, rows) = severalCollections { dropSeveral(rows, on: connection) }
+            return
+        }
         guard let target, let namespace = target.namespace, let session = session(target.connection) else { return }
         confirmByTyping(title: "Drop “\(namespace.collection)”?",
                         message: "The collection, its documents and its indexes are deleted from \(namespace.database). This can’t be undone. Type its name to drop it.",

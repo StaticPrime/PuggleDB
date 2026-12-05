@@ -363,6 +363,9 @@ extension SelfTest {
         // MARK: What SQL windows share
         if checks(.sqlServer) || checks(.mySQL) { await checkRelationalShell(app: app) }
 
+        // MARK: Several rows selected together
+        await checkMultiSelect(app: app, from: mongoWindow)
+
         // MARK: Settings saved since a connection was tried
         await checkEditedConnections(app: app)
 

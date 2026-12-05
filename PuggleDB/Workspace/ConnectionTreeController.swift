@@ -46,7 +46,8 @@ final class TreeItem: NSObject {
 
 /// The sidebar: every connected server, its databases, and each database's collections, views, system collections
 /// and GridFS buckets. Databases list their collections when they're first opened. Double-clicking a collection
-/// opens it in a new tab; each row's context menu has what can be done to it.
+/// opens it in a new tab; each row's context menu has what can be done to it. Several rows can be selected
+/// (Shift-click, ⌘-click): their menu exports, copies, refreshes, clears and drops them together.
 final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate, NSMenuItemValidation {
     private let app: AppModel
     /// The window's connections and tabs.
@@ -82,6 +83,7 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
         outline.floatsGroupRows = false
         outline.indentationPerLevel = 14
         outline.autosaveExpandedItems = false
+        outline.allowsMultipleSelection = true
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Name"))
         column.resizingMask = .autoresizingMask
         outline.addTableColumn(column)
@@ -126,6 +128,7 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
         withObservationTracking {
             _ = workspace.treeRevision
             _ = workspace.treeSelection
+            _ = workspace.treeSelections
         } onChange: { [weak self] in
             DispatchQueue.main.async {
                 self?.reload()
@@ -181,6 +184,7 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
         }
         let expandedBefore = Set(items.keys.filter { key in items[key].map(outline.isItemExpanded) ?? false })
         let selectedKey = (outline.item(atRow: outline.selectedRow) as? TreeItem)?.key
+        let selectedKeys = outline.selectedRowIndexes.compactMap { (outline.item(atRow: $0) as? TreeItem)?.key }
         let isNewConnection = newRoots.filter { items[$0.key] == nil }
         items = newItems
         childRows = newChildren
@@ -192,6 +196,10 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
         }
         // A connection that just appeared opens to show its databases.
         for item in isNewConnection { outline.expandItem(item) }
+        if workspace.treeSelections.count > 1 {
+            restoreSeveral(keeping: selectedKeys)
+            return
+        }
         // Keep the selection on the same row (an index row stands for its collection), or follow the workspace's selection.
         if let selectedKey, let item = items[selectedKey], item.selection == workspace.treeSelection {
             revealAndSelect(item)
@@ -263,17 +271,54 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
     }
 
     private func revealAndSelect(_ item: TreeItem) {
-        // Open each row above it, from the top: the outline only knows a row's parent once the parent is open. A row's
-        // key starts with its ancestors' keys ("c/…/d/shop/n/orders" is in "c/…/d/shop", in "c/…").
+        expandAncestors(of: item)
+        let row = outline.row(forItem: item)
+        if row >= 0, outline.selectedRow != row || outline.numberOfSelectedRows > 1 {
+            outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
+    }
+
+    /// Opens each row above a row, from the top: the outline only knows a row's parent once the parent is open. A row's
+    /// key starts with its ancestors' keys ("c/…/d/shop/n/orders" is in "c/…/d/shop", in "c/…").
+    private func expandAncestors(of item: TreeItem) {
         var prefix = ""
         for part in item.key.split(separator: "/", omittingEmptySubsequences: false).dropLast() {
             prefix = prefix.isEmpty ? String(part) : prefix + "/" + part
             if let ancestor = items[prefix], ancestor !== item, !outline.isItemExpanded(ancestor) { outline.expandItem(ancestor) }
         }
-        let row = outline.row(forItem: item)
-        if row >= 0, outline.selectedRow != row {
-            outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+    }
+
+    /// Selects again the several rows the workspace has selected: the rows selected before that still stand for one of
+    /// them (an index row stands for its collection), and the rows its other selections name. Rows that aren't there
+    /// any more are left out; the workspace keeps its selections.
+    private func restoreSeveral(keeping selectedKeys: [String]) {
+        let wanted = workspace.treeSelections
+        var chosen: [TreeItem] = []
+        var found: [TreeSelection] = []
+        for key in selectedKeys {
+            guard let item = items[key], let selection = item.selection, wanted.contains(selection) else { continue }
+            chosen.append(item)
+            found.append(selection)
         }
+        for selection in wanted where !found.contains(selection) {
+            if let key = key(for: selection), let item = items[key] { chosen.append(item) }
+        }
+        // Open every row's parents first: opening one moves the rows below it.
+        for item in chosen { expandAncestors(of: item) }
+        let rows = IndexSet(chosen.map { outline.row(forItem: $0) }.filter { $0 >= 0 })
+        if outline.selectedRowIndexes != rows { outline.selectRowIndexes(rows, byExtendingSelection: false) }
+    }
+
+    /// Selects rows in the tree and the workspace, as Shift- and ⌘-clicking them does (for the self-test).
+    func select(_ selections: [TreeSelection]) {
+        workspace.treeSelections = selections.count > 1 ? selections : []
+        workspace.treeSelection = selections.last
+        reload()
+    }
+
+    /// The rows selected in the tree now, top to bottom.
+    var selectedItems: [TreeItem] {
+        outline.selectedRowIndexes.compactMap { outline.item(atRow: $0) as? TreeItem }
     }
 
     // MARK: Data source
@@ -426,10 +471,15 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !isReloading else { return }
-        let item = outline.item(atRow: outline.selectedRow) as? TreeItem
-        if workspace.treeSelection != item?.selection {
-            workspace.treeSelection = item?.selection
+        // Every row selected, each selection once (a collection and its index rows are one), and the row clicked last.
+        var selections: [TreeSelection] = []
+        for item in selectedItems {
+            if let selection = item.selection, !selections.contains(selection) { selections.append(selection) }
         }
+        let primary = (outline.item(atRow: outline.selectedRow) as? TreeItem)?.selection ?? selections.last
+        let several = selections.count > 1 ? selections : []
+        if workspace.treeSelections != several { workspace.treeSelections = several }
+        if workspace.treeSelection != primary { workspace.treeSelection = primary }
     }
 
     func outlineViewItemWillExpand(_ notification: Notification) {
@@ -477,10 +527,31 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
         if let folder = items[collectionKey + "/indexes"] { outline.expandItem(folder) }
     }
 
-    /// Refresh: the selected connection lists its databases again, a database its collections.
+    /// Refresh: the selected connection lists its databases again, a database its collections; with several rows
+    /// selected, each of them.
     func refreshSelection() {
-        guard let item = outline.item(atRow: outline.selectedRow) as? TreeItem else { return }
-        refresh(item)
+        refresh(selectedItems)
+    }
+
+    /// Refreshes rows: each connection, database and Indexes folder they're in once, however many of its rows there are.
+    private func refresh(_ rows: [TreeItem]) {
+        var done: Set<String> = []
+        for item in rows {
+            guard done.insert(Self.refreshTarget(item)).inserted else { continue }
+            refresh(item)
+        }
+    }
+
+    /// What refreshing a row reads again: its connection's databases, its database's collections, its collection's
+    /// indexes.
+    private static func refreshTarget(_ item: TreeItem) -> String {
+        switch item.kind {
+        case .connection(let id): "c \(id)"
+        case .database(let id, let name), .folder(let id, let name, _), .bucket(let id, let name, _): "d \(id) \(name)"
+        case .collection(let id, let namespace, _): "d \(id) \(namespace.database)"
+        case .indexFolder(let id, let namespace), .index(let id, let namespace, _): "i \(id) \(namespace.database)\u{0} \(namespace.collection)"
+        case .message: item.key
+        }
     }
 
     private func refresh(_ item: TreeItem) {
@@ -508,10 +579,98 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
         menu.removeAllItems()
         let row = outline.clickedRow
         guard row >= 0, let item = outline.item(atRow: row) as? TreeItem else { return }
-        // The menu acts on the row clicked: select it, so the main window's commands act on it too.
-        if outline.selectedRow != row {
+        // The menu acts on the row clicked: select it, so the main window's commands act on it too. A row that's one of
+        // several selected keeps them selected, and the menu acts on them all.
+        if !outline.selectedRowIndexes.contains(row) {
             outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         }
+        let rows = selectedItems
+        if rows.count > 1, rows.contains(item) {
+            buildSeveral(menu, rows: rows)
+            return
+        }
+        build(menu, for: item)
+    }
+
+    /// The menu for several rows selected together. Collections, views and GridFS buckets of one connection are
+    /// exported, copied, cleared and dropped together (the main window's commands, which act on every row selected);
+    /// any rows refresh, and have their names copied.
+    func buildSeveral(_ menu: NSMenu, rows: [TreeItem]) {
+        typealias W = MainWindowController
+        // The window's commands go to this window's controller, even when another window is key (a right-click doesn't
+        // make a window key).
+        let window = windowController
+        func add(_ title: String, _ action: Selector, symbol: String) {
+            let menuItem = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            menuItem.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            menuItem.target = window
+            menu.addItem(menuItem)
+        }
+        func local(_ title: String, _ action: Selector, symbol: String? = nil, _ object: Any) {
+            let menuItem = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            if let symbol { menuItem.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+            menuItem.target = self
+            menuItem.representedObject = object
+            menu.addItem(menuItem)
+        }
+        let collections = rows.compactMap { item -> TreeItem.Kind? in
+            switch item.kind {
+            case .collection, .bucket: item.kind
+            default: nil
+            }
+        }
+        let connections = Set(rows.compactMap { $0.selection?.connectionID })
+        if collections.count == rows.count, connections.count == 1 {
+            let what = Self.severalName(collections)
+            add("Export \(what)…", #selector(W.exportTreeSelection(_:)), symbol: "square.and.arrow.up")
+            add("Copy \(what)", #selector(W.copyCollections(_:)), symbol: "doc.on.doc")
+            menu.addItem(.separator())
+            local("Refresh", #selector(refreshRowsClicked(_:)), symbol: "arrow.clockwise", rows)
+            local("Copy Names", #selector(copyText(_:)), rows.compactMap(Self.name).joined(separator: "\n"))
+            local("Copy Namespaces", #selector(copyText(_:)), rows.compactMap(Self.namespaceText).joined(separator: "\n"))
+            menu.addItem(.separator())
+            let clearable = collections.allSatisfy { if case .collection(_, _, let info) = $0 { info.kind != .view } else { false } }
+            if clearable { add("Clear \(what)…", #selector(W.clearCollection(_:)), symbol: "eraser") }
+            add("Drop \(what)…", #selector(W.dropCollection(_:)), symbol: "trash")
+        } else {
+            local("Refresh", #selector(refreshRowsClicked(_:)), symbol: "arrow.clockwise", rows)
+            let names = rows.compactMap(Self.name)
+            if !names.isEmpty { local("Copy Names", #selector(copyText(_:)), names.joined(separator: "\n")) }
+        }
+    }
+
+    /// "3 Collections", "2 Buckets", "4 Items" for collections and buckets together.
+    static func severalName(_ kinds: [TreeItem.Kind]) -> String {
+        let buckets = kinds.filter { if case .bucket = $0 { true } else { false } }.count
+        if buckets == 0 { return "\(kinds.count) Collections" }
+        return buckets == kinds.count ? "\(kinds.count) Buckets" : "\(kinds.count) Items"
+    }
+
+    /// A row's name, as Copy Names copies it.
+    private static func name(_ item: TreeItem) -> String? {
+        switch item.kind {
+        case .connection: nil
+        case .database(_, let name): name
+        case .folder(_, _, let folder): folder.rawValue
+        case .collection(_, _, let info): info.name
+        case .indexFolder: nil
+        case .index(_, _, let index): index.name
+        case .bucket(_, _, let bucket): bucket
+        case .message: nil
+        }
+    }
+
+    /// A collection's or bucket's namespace, as Copy Namespaces copies it.
+    private static func namespaceText(_ item: TreeItem) -> String? {
+        switch item.kind {
+        case .collection(_, let namespace, _): namespace.description
+        case .bucket(_, let database, let bucket): database + "." + bucket
+        default: nil
+        }
+    }
+
+    /// Fills `menu` with one row's items.
+    private func build(_ menu: NSMenu, for item: TreeItem) {
         typealias W = MainWindowController
         func add(_ title: String, _ action: Selector, symbol: String? = nil) {
             let menuItem = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -652,6 +811,10 @@ final class ConnectionTreeController: NSViewController, NSOutlineViewDataSource,
 
     @objc private func refreshClicked(_ sender: NSMenuItem) {
         if let item = sender.representedObject as? TreeItem { refresh(item) }
+    }
+
+    @objc private func refreshRowsClicked(_ sender: NSMenuItem) {
+        if let rows = sender.representedObject as? [TreeItem] { refresh(rows) }
     }
 
     @objc private func copyText(_ sender: NSMenuItem) {

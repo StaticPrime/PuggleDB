@@ -89,7 +89,8 @@ enum PostgresRelationFolder: String, CaseIterable, Hashable {
 /// sequences in folders. Databases list their schemas when they're first opened, schemas what's in them, and tables
 /// and views their columns, keys and constraints, indexes and triggers. Double-clicking a table or view (or Return)
 /// opens its rows in a new tab; each row's context menu has what can be done to it (PostgresExplorerMenus.swift), and
-/// tables, views, columns and functions drag out as their names, for editors.
+/// tables, views, columns and functions drag out as their names, for editors. Several rows can be selected
+/// (Shift-click, ⌘-click): their menu exports, copies, refreshes, truncates and drops their tables together.
 final class PostgresExplorerController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate {
     let app: AppModel
     /// The window's connections and tabs.
@@ -126,6 +127,7 @@ final class PostgresExplorerController: NSViewController, NSOutlineViewDataSourc
         outline.floatsGroupRows = false
         outline.indentationPerLevel = 14
         outline.autosaveExpandedItems = false
+        outline.allowsMultipleSelection = true
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Name"))
         column.resizingMask = .autoresizingMask
         outline.addTableColumn(column)
@@ -172,6 +174,7 @@ final class PostgresExplorerController: NSViewController, NSOutlineViewDataSourc
         withObservationTracking {
             _ = workspace.treeRevision
             _ = workspace.treeSelection
+            _ = workspace.treeSelections
         } onChange: { [weak self] in
             DispatchQueue.main.async {
                 self?.reload()
@@ -226,6 +229,7 @@ final class PostgresExplorerController: NSViewController, NSOutlineViewDataSourc
         }
         let expandedBefore = Set(items.keys.filter { key in items[key].map(outline.isItemExpanded) ?? false })
         let selectedKey = (outline.item(atRow: outline.selectedRow) as? PostgresTreeItem)?.key
+        let selectedKeys = outline.selectedRowIndexes.compactMap { (outline.item(atRow: $0) as? PostgresTreeItem)?.key }
         let isNewConnection = newRoots.filter { items[$0.key] == nil }
         items = newItems
         childRows = newChildren
@@ -237,6 +241,10 @@ final class PostgresExplorerController: NSViewController, NSOutlineViewDataSourc
         }
         // A connection that just appeared opens to show its databases.
         for item in isNewConnection { outline.expandItem(item) }
+        if workspace.treeSelections.count > 1 {
+            restoreSeveral(keeping: selectedKeys)
+            return
+        }
         // Keep the selection on the same row, or follow the workspace's selection.
         if let selectedKey, let item = items[selectedKey], item.selection == workspace.treeSelection {
             revealAndSelect(item)
@@ -401,16 +409,53 @@ final class PostgresExplorerController: NSViewController, NSOutlineViewDataSourc
     }
 
     private func revealAndSelect(_ item: PostgresTreeItem) {
-        // Open each row above it, from the top: the outline only knows a row's parent once the parent is open.
+        expandAncestors(of: item)
+        let row = outline.row(forItem: item)
+        if row >= 0, outline.selectedRow != row || outline.numberOfSelectedRows > 1 {
+            outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
+    }
+
+    /// Opens each row above a row, from the top: the outline only knows a row's parent once the parent is open.
+    private func expandAncestors(of item: PostgresTreeItem) {
         var prefix = ""
         for part in item.key.split(separator: "/", omittingEmptySubsequences: false).dropLast() {
             prefix = prefix.isEmpty ? String(part) : prefix + "/" + part
             if let ancestor = items[prefix], ancestor !== item, !outline.isItemExpanded(ancestor) { outline.expandItem(ancestor) }
         }
-        let row = outline.row(forItem: item)
-        if row >= 0, outline.selectedRow != row {
-            outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+    }
+
+    /// Selects again the several rows the workspace has selected: the rows selected before that still stand for one of
+    /// them (a table's column stands for its table), and the rows its other selections name. Rows that aren't there
+    /// any more are left out; the workspace keeps its selections.
+    private func restoreSeveral(keeping selectedKeys: [String]) {
+        let wanted = workspace.treeSelections
+        var chosen: [PostgresTreeItem] = []
+        var found: [PostgresTreeSelection] = []
+        for key in selectedKeys {
+            guard let item = items[key], let selection = item.selection, wanted.contains(selection) else { continue }
+            chosen.append(item)
+            found.append(selection)
         }
+        for selection in wanted where !found.contains(selection) {
+            if let item = item(for: selection) { chosen.append(item) }
+        }
+        // Open every row's parents first: opening one moves the rows below it.
+        for item in chosen { expandAncestors(of: item) }
+        let rows = IndexSet(chosen.map { outline.row(forItem: $0) }.filter { $0 >= 0 })
+        if outline.selectedRowIndexes != rows { outline.selectRowIndexes(rows, byExtendingSelection: false) }
+    }
+
+    /// The rows selected now, top to bottom.
+    var selectedItems: [PostgresTreeItem] {
+        outline.selectedRowIndexes.compactMap { outline.item(atRow: $0) as? PostgresTreeItem }
+    }
+
+    /// Selects rows in the explorer and the workspace, as Shift- and ⌘-clicking them does (for the self-test).
+    func select(_ selections: [PostgresTreeSelection]) {
+        workspace.treeSelections = selections.count > 1 ? selections : []
+        workspace.treeSelection = selections.last
+        reload()
     }
 
     // MARK: Data source
@@ -499,10 +544,15 @@ final class PostgresExplorerController: NSViewController, NSOutlineViewDataSourc
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !isReloading else { return }
-        let item = outline.item(atRow: outline.selectedRow) as? PostgresTreeItem
-        if workspace.treeSelection != item?.selection {
-            workspace.treeSelection = item?.selection
+        // Every row selected, each selection once (a table and its columns are one), and the row clicked last.
+        var selections: [PostgresTreeSelection] = []
+        for item in selectedItems {
+            if let selection = item.selection, !selections.contains(selection) { selections.append(selection) }
         }
+        let primary = selectedItem?.selection ?? selections.last
+        let several = selections.count > 1 ? selections : []
+        if workspace.treeSelections != several { workspace.treeSelections = several }
+        if workspace.treeSelection != primary { workspace.treeSelection = primary }
     }
 
     func outlineViewItemWillExpand(_ notification: Notification) {
@@ -568,12 +618,39 @@ final class PostgresExplorerController: NSViewController, NSOutlineViewDataSourc
 
     /// Refresh: the selected connection lists its databases again (or connects again, after a failure), a database
     /// its schemas, a schema (or anything in it) what's in it, and a table its columns, keys, indexes and triggers.
-    /// With nothing selected, the window's only connection is refreshed.
+    /// With several rows selected, each of them; with nothing selected, the window's only connection is refreshed.
     func refreshSelection() {
-        if let item = selectedItem {
-            refresh(item)
+        let rows = selectedItems
+        if !rows.isEmpty {
+            refresh(rows)
         } else if workspace.connections.count == 1, let connection = workspace.connections.first {
             refresh(connection)
+        }
+    }
+
+    /// Refreshes rows: each connection, database and schema once, however many of its rows there are, and each table's
+    /// details once.
+    func refresh(_ rows: [PostgresTreeItem]) {
+        var done: Set<String> = []
+        for item in rows {
+            guard done.insert(Self.refreshTarget(item)).inserted else { continue }
+            refresh(item)
+        }
+    }
+
+    /// What refreshing a row reads again: its connection's databases, its database's schemas, its schema's objects, its
+    /// table's details.
+    private static func refreshTarget(_ item: PostgresTreeItem) -> String {
+        switch item.kind {
+        case .connection(let id): connectionKey(id)
+        case .database(let id, let name): databaseKey(id, name)
+        case .schema(let id, let database, let schema), .folder(let id, let database, let schema, _): schemaKey(id, database, schema)
+        case .function(let id, let database, let function): schemaKey(id, database, function.schema)
+        case .relation(let id, let relation), .relationFolder(let id, let relation, _):
+            schemaKey(id, relation.ref.database, relation.ref.schema) + "/r/" + escape(relation.ref.name)
+        case .column(let id, let relation, _, _), .constraint(let id, let relation, _), .index(let id, let relation, _), .trigger(let id, let relation, _):
+            schemaKey(id, relation.database, relation.schema) + "/details/" + escape(relation.name)
+        case .message: item.key
         }
     }
 

@@ -39,10 +39,17 @@ nonisolated struct PostgresTableClipboard: Codable, Equatable {
         pasteboard.writeObjects([pasteboardItem])
     }
 
+    /// What the pasteboard holds. Several rows dragged together are an item each: they're read as one, every table of the
+    /// first one's connection, each once.
     @MainActor
     static func read(from pasteboard: NSPasteboard = .general) -> PostgresTableClipboard? {
-        guard let data = pasteboard.data(forType: type) else { return nil }
-        return try? JSONDecoder().decode(PostgresTableClipboard.self, from: data)
+        let all = (pasteboard.pasteboardItems ?? []).compactMap { $0.data(forType: type) }
+            .compactMap { try? JSONDecoder().decode(PostgresTableClipboard.self, from: $0) }
+        guard var clipboard = all.first else { return nil }
+        for other in all.dropFirst() where other.connectionID == clipboard.connectionID {
+            for table in other.tables where !clipboard.tables.contains(table) { clipboard.tables.append(table) }
+        }
+        return clipboard
     }
 }
 

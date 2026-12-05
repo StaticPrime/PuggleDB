@@ -88,6 +88,51 @@ struct SQLiteStructureTests {
         }
     }
 
+    @Test("Several tables are emptied in one transaction whose foreign keys are checked as it commits, in any order")
+    func truncateSeveral() async throws {
+        try await SQLiteCatalogFixture.withDatabase { session, _ in
+            _ = try await session.execute("""
+                CREATE TABLE owners (id INTEGER PRIMARY KEY);
+                CREATE TABLE pets (id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES owners (id));
+                CREATE TABLE tags (name TEXT);
+                INSERT INTO owners VALUES (1), (2);
+                INSERT INTO pets VALUES (1, 1), (2, 2);
+                INSERT INTO tags VALUES ('good');
+                """, in: "main")
+            let owners = SQLiteCatalogFixture.ref("owners"), pets = SQLiteCatalogFixture.ref("pets"), tags = SQLiteCatalogFixture.ref("tags")
+            func together(_ statements: [String]) async throws {
+                try await session.withConnection(to: "main") { connection in
+                    _ = try await connection.execute("BEGIN")
+                    do {
+                        for statement in statements { _ = try await connection.execute(statement + ";") }
+                        _ = try await connection.execute("COMMIT")
+                    } catch {
+                        _ = try? await connection.execute("ROLLBACK")
+                        throw error
+                    }
+                }
+            }
+            func counts() async throws -> [String?] {
+                try await rows("SELECT (SELECT count(*) FROM owners), (SELECT count(*) FROM pets), (SELECT count(*) FROM tags)", session).first ?? []
+            }
+
+            #expect(dialect.truncate([owners], options: []) == ["DELETE FROM main.owners"])
+            let both = dialect.truncate([owners, pets], options: [])
+            #expect(both == ["PRAGMA defer_foreign_keys = ON", "DELETE FROM main.owners", "DELETE FROM main.pets"])
+            // The table pointed at first: checked as each row goes, the keys stop it; checked as the transaction commits,
+            // they don't, as the rows pointing at it are gone by then.
+            await #expect(throws: (any Error).self) { try await together(Array(both.dropFirst())) }
+            #expect(try await counts() == ["2", "2", "1"])
+            try await together(both)
+            #expect(try await counts() == ["0", "0", "1"])
+
+            // Rows left pointing at a table emptied with another stop the commit, and nothing is changed.
+            _ = try await session.execute("INSERT INTO owners VALUES (1), (2); INSERT INTO pets VALUES (1, 1), (2, 2);", in: "main")
+            await #expect(throws: (any Error).self) { try await together(dialect.truncate([owners, tags], options: [])) }
+            #expect(try await counts() == ["2", "2", "1"])
+        }
+    }
+
     @Test("Renames, columns SQLite can add, unused columns and indexes change in place")
     func inPlace() async throws {
         try await SQLiteCatalogFixture.withDatabase { session, _ in

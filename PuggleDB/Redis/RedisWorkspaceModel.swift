@@ -18,8 +18,16 @@ final class RedisWorkspaceModel {
     private(set) var connections: [RedisOpenConnection] = []
     private(set) var tabs: [RedisTab] = []
     var selectedTabID: UUID?
-    /// What the explorer has selected, so the toolbar and menus act on it.
-    var treeSelection: RedisTreeSelection?
+    /// What the explorer has selected, so the toolbar and menus act on it: the row selected, or with several selected,
+    /// the one clicked last. Set to a row that isn't one of several selected, it's selected alone.
+    var treeSelection: RedisTreeSelection? {
+        didSet {
+            if !treeSelections.isEmpty, treeSelection.map({ !treeSelections.contains($0) }) ?? true { treeSelections = [] }
+        }
+    }
+    /// Every row the explorer has selected, in its order, when several are (Shift-click, ⌘-click); empty when one or
+    /// none is, and `treeSelection` says it all.
+    var treeSelections: [RedisTreeSelection] = []
     /// Bumped when the explorer must reload (a connection opened or closed, the keyspace or an index list read).
     private(set) var treeRevision = 0
     /// The bottom drawer: the CLI, the Command Helper and the Profiler.
@@ -44,6 +52,11 @@ final class RedisWorkspaceModel {
     }
 
     var selectedTab: RedisTab? { tabs.first { $0.id == selectedTabID } }
+
+    /// The rows the explorer has selected: several, or the one.
+    var selectedTreeRows: [RedisTreeSelection] {
+        treeSelections.isEmpty ? treeSelection.map { [$0] } ?? [] : treeSelections
+    }
 
     func connection(_ id: ConnectionProfile.ID) -> RedisOpenConnection? {
         connections.first { $0.id == id }
@@ -97,7 +110,9 @@ final class RedisWorkspaceModel {
         overview.disconnected(open)
         open.disconnect()
         connections.removeAll { $0.id == id }
-        if treeSelection?.connectionID == id { treeSelection = nil }
+        let others = treeSelections.filter { $0.connectionID != id }
+        treeSelections = others.count > 1 ? others : []
+        if treeSelection?.connectionID == id { treeSelection = others.last }
         treeChanged()
     }
 

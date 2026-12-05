@@ -210,7 +210,13 @@ nonisolated struct RelationalChange: Sendable, Equatable {
                     throw Failure.of(error, at: index, count: count, applied: [], rolledBack: true)
                 }
             }
-            _ = try await connection.execute(commit)
+            // A commit can fail too (SQLite's, when foreign keys whose checks waited for it fail them): it's rolled back.
+            do {
+                _ = try await connection.execute(commit)
+            } catch {
+                _ = try? await connection.execute(rollback)
+                throw Failure.of(error, at: count - 1, count: count, applied: [], rolledBack: true)
+            }
         }
     }
 

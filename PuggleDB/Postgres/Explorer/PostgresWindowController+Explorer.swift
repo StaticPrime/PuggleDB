@@ -113,6 +113,7 @@ extension PostgresWindowController {
         withObservationTracking {
             _ = workspace.treeRevision
             _ = workspace.treeSelection
+            _ = workspace.treeSelections
             _ = workspace.selectedTabID
             _ = workspace.connections.count
         } onChange: { [weak self] in
@@ -308,6 +309,12 @@ extension PostgresWindowController {
 
     /// Truncate…: typed confirmation, with RESTART IDENTITY and CASCADE choices.
     @objc func truncateTable(_ sender: Any?) {
+        if workspace.treeSelections.count > 1 {
+            if let (connection, relations) = severalRelations, canPerformSeveralRowsCommand(#selector(truncateTable(_:))) == true {
+                truncateSeveral(relations, on: connection)
+            }
+            return
+        }
         guard let target = targetRelation, target.kind == .table || target.kind == .partitionedTable, Self.isWritable(target.connection) else { return }
         let relation = target.relation
         let connection = target.connection
@@ -334,8 +341,12 @@ extension PostgresWindowController {
         state.present(over: window)
     }
 
-    /// Drop…: with a CASCADE choice; a table's name is typed first.
+    /// Drop…: with a CASCADE choice; a table's name is typed first. Several relations selected are dropped together.
     @objc func dropRelation(_ sender: Any?) {
+        if workspace.treeSelections.count > 1 {
+            if let (connection, relations) = severalRelations, !connection.isReadOnly { dropSeveral(relations, on: connection) }
+            return
+        }
         guard let target = targetRelation, let kind = target.kind, Self.isWritable(target.connection) else { return }
         let relation = target.relation
         let connection = target.connection

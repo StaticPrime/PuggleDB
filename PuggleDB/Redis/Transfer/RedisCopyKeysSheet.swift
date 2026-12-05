@@ -7,17 +7,19 @@ import SwiftUI
 /// library. A connection that isn't open is connected for the copy alone, with its saved settings and the keychain's
 /// secrets, and closed afterwards. Keys already there are replaced, skipped or stopped at; names can lose or gain a
 /// prefix; times to live can be kept. The copy runs in Operations; its report says how the keys went (with COPY, whole
-/// with DUMP and RESTORE, or by type when the target refused the payload). It can be saved as a task.
+/// with DUMP and RESTORE, or by type when the target refused the payload). It can be saved as a task. Several databases
+/// selected in the explorer are copied together, each into the database of the same number on the target.
 @MainActor
 enum RedisCopyKeysSheet {
     /// Opens the sheet on a database of `source`, starting from a filter (the Browser's pattern and types) or from keys
-    /// chosen one by one.
+    /// chosen one by one; with `databases` (several selected in the explorer), on each of them.
     @discardableResult
-    static func show(source: RedisOpenConnection, database: Int, filter: RedisTransferFilter? = nil, keys: [RedisKey] = [],
+    static func show(source: RedisOpenConnection, database: Int, databases: [Int] = [], filter: RedisTransferFilter? = nil, keys: [RedisKey] = [],
                      over window: NSWindow?) -> RedisCopyKeysState? {
         guard source.session != nil, let app = source.workspace?.app else { return nil }
         let closer = SheetCloser()
-        let state = RedisCopyKeysState(source: source, database: database, choice: RedisKeysChoice(filter: filter, selectedKeys: keys), app: app, closer: closer)
+        let state = RedisCopyKeysState(source: source, database: database, databases: databases, choice: RedisKeysChoice(filter: filter, selectedKeys: keys),
+                                       app: app, closer: closer)
         let host = NSHostingController(rootView: RedisCopyKeysView(state: state))
         let sheet = NSWindow(contentViewController: host)
         sheet.title = "Copy Keys"
@@ -36,6 +38,9 @@ final class RedisCopyKeysState {
     let closer: SheetCloser
     let source: RedisOpenConnection
     var sourceDatabase: Int
+    /// The databases copied together when several are selected in the explorer, each into the database of the same
+    /// number on the target; empty for one.
+    let sourceDatabases: [Int]
     let choice: RedisKeysChoice
     /// Every Redis connection in the library, open or not.
     let targets: [RedisConnectionChoice]
@@ -47,9 +52,10 @@ final class RedisCopyKeysState {
     var adding = ""
     private(set) var problem: String?
 
-    init(source: RedisOpenConnection, database: Int, choice: RedisKeysChoice, app: AppModel, closer: SheetCloser) {
+    init(source: RedisOpenConnection, database: Int, databases: [Int] = [], choice: RedisKeysChoice, app: AppModel, closer: SheetCloser) {
         self.source = source
         sourceDatabase = database
+        sourceDatabases = databases.count > 1 ? databases : []
         self.choice = choice
         self.app = app
         self.closer = closer
@@ -61,6 +67,19 @@ final class RedisCopyKeysState {
 
     var target: RedisConnectionChoice? { targets.first { $0.id == targetID } }
 
+    /// Whether several databases are copied together.
+    var isSeveral: Bool { sourceDatabases.count > 1 }
+
+    /// The source databases in words: “db0”, or “db1, db2 and db5”.
+    var databasesText: String { isSeveral ? SeveralRows.list(sourceDatabases.map { "db\($0)" }) : "db\(sourceDatabase)" }
+
+    /// How many keys the source databases hold, when the keyspace says.
+    var sourceKeys: Int? {
+        guard isSeveral else { return source.keys(in: sourceDatabase) }
+        let counts = sourceDatabases.compactMap { source.keys(in: $0) }
+        return counts.count == sourceDatabases.count ? counts.reduce(0, +) : nil
+    }
+
     /// The target when it's open in a window.
     var openTarget: RedisOpenConnection? { app.openRedisConnection(targetID) }
 
@@ -70,6 +89,15 @@ final class RedisCopyKeysState {
 
     var job: RedisCopyJob {
         RedisCopyJob(filter: choice.filter(database: sourceDatabase), targetDatabase: targetDatabase, rename: rename, existing: existing, keepsTTLs: keepsTTLs)
+    }
+
+    /// Each copy that runs, with its source database: the one, or with several databases each into the database of
+    /// the same number.
+    var jobs: [(database: Int, job: RedisCopyJob)] {
+        guard isSeveral else { return [(sourceDatabase, job)] }
+        return sourceDatabases.map { database in
+            (database, RedisCopyJob(filter: choice.filter(database: database), targetDatabase: database, rename: rename, existing: existing, keepsTTLs: keepsTTLs))
+        }
     }
 
     func chooseTarget(_ id: ConnectionProfile.ID) {
@@ -83,6 +111,13 @@ final class RedisCopyKeysState {
         guard let target else { return "Choose the connection to copy to." }
         if target.isReadOnly { return "“\(target.name)” is read-only: PuggleDB never writes to a read-only connection." }
         if source.session == nil { return "“\(source.name)” isn’t connected." }
+        if isSeveral {
+            if isSameConnection, rename.keepsNames {
+                return "Each database goes into the database of the same number, so the keys would be copied onto themselves. Choose another connection, or put a prefix on their names."
+            }
+            if let open = openTarget, open.isCluster { return "A cluster has only database 0." }
+            return nil
+        }
         if isSameConnection, sourceDatabase == targetDatabase, rename.keepsNames {
             return "The keys would be copied onto themselves. Choose another database, or put a prefix on their names."
         }
@@ -95,18 +130,22 @@ final class RedisCopyKeysState {
     /// asks when keys already there are replaced.
     var question: RedisTransferQuestion? {
         guard let target, target.isProduction || existing == .replace else { return nil }
-        let message = switch existing {
-        case .replace: "Keys already in db\(targetDatabase) with the same names are replaced."
-        case .skip: "Keys already in db\(targetDatabase) with the same names are left as they are."
-        case .stop: "The copy stops at the first key that’s already in db\(targetDatabase)."
+        let place = isSeveral ? "the database of the same number" : "db\(targetDatabase)"
+        var message = switch existing {
+        case .replace: "Keys already in \(place) with the same names are replaced."
+        case .skip: "Keys already in \(place) with the same names are left as they are."
+        case .stop: "The copy stops at the first key that’s already in \(place)."
         }
-        return RedisTransferQuestion(title: "Copy \(choice.summary) into \(target.name) · db\(targetDatabase)?", message: message, action: "Copy",
-                                     typesName: target.isProduction, connectionName: target.name)
+        if isSeveral { message = "Each database’s keys go into the database with its number. " + message }
+        let title = isSeveral ? "Copy \(choice.summary) in \(databasesText) into \(target.name)?" : "Copy \(choice.summary) into \(target.name) · db\(targetDatabase)?"
+        return RedisTransferQuestion(title: title, message: message, action: "Copy", typesName: target.isProduction, connectionName: target.name)
     }
 
     /// The operation's title: “Copy keys matching user:* to Pug Cache db1”.
-    var title: String {
-        "Copy \(choice.summary) to \(target?.name ?? "another connection") db\(targetDatabase)"
+    var title: String { title(into: targetDatabase) }
+
+    private func title(into database: Int) -> String {
+        "Copy \(choice.summary) to \(target?.name ?? "another connection") db\(database)"
     }
 
     // MARK: Copying
@@ -126,8 +165,9 @@ final class RedisCopyKeysState {
         }
     }
 
-    /// Starts the copy in Operations and closes the sheet, without asking. A target that isn't open is connected for
-    /// the copy alone, and closed after it. Returns the operation, or nil when it can't run as set up.
+    /// Starts the copy in Operations and closes the sheet, without asking: with several databases, an operation for
+    /// each. A target that isn't open is connected for the copy alone, and closed after it. Returns the (last)
+    /// operation, or nil when it can't run as set up.
     @discardableResult
     func start() -> OperationsModel.Operation? {
         if let setupProblem {
@@ -135,14 +175,23 @@ final class RedisCopyKeysState {
             return nil
         }
         guard let sourceSession = source.session else { return nil }
-        let job = job
+        var operation: OperationsModel.Operation?
+        for (database, job) in jobs {
+            operation = run(job, from: database, session: sourceSession)
+        }
+        closer.close()
+        return operation
+    }
+
+    /// Starts one database's copy in Operations.
+    private func run(_ job: RedisCopyJob, from sourceDatabase: Int, session sourceSession: any RedisSession) -> OperationsModel.Operation {
         let targetID = targetID
         let sameConnection = isSameConnection
         let lender = SessionLender(app: app)
-        let title = title
+        let title = title(into: job.targetDatabase)
         let app = app
         let detail = "from \(source.name) db\(sourceDatabase)"
-        let operation = app.operations.start(title, detail: detail, symbol: "doc.on.doc", connections: [source.id, targetID], unit: .keys) { stop, progress in
+        return app.operations.start(title, detail: detail, symbol: "doc.on.doc", connections: [source.id, targetID], unit: .keys) { stop, progress in
             if sameConnection { return try await job.run(from: sourceSession, to: sourceSession, stop: stop, progress: progress) }
             do {
                 let target = try await lender.redisSession(for: targetID)
@@ -158,8 +207,6 @@ final class RedisCopyKeysState {
             let clean = report.parts.count <= 1 && !report.parts.contains { $0.name == "Copied by type" }
             RedisTransferResults.show(report, title: title, always: !clean)
         }
-        closer.close()
-        return operation
     }
 
     // MARK: Saving as a task
@@ -171,6 +218,10 @@ final class RedisCopyKeysState {
 
     /// Saves the copy as a task, once a production target's name is typed.
     func saveAsTask() {
+        guard !isSeveral else {
+            problem = "A task copies one database: select one database to save its copy as a task."
+            return
+        }
         if let setupProblem {
             problem = setupProblem
             return
@@ -203,7 +254,7 @@ private struct RedisCopyKeysView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     fromSection
-                    RedisKeysChoiceSection(choice: state.choice, keyCount: state.source.keys(in: state.sourceDatabase), database: state.sourceDatabase)
+                    RedisKeysChoiceSection(choice: state.choice, keyCount: state.sourceKeys, database: state.sourceDatabase, databases: state.sourceDatabases)
                     toSection
                     RedisExistingKeysPicker(existing: $state.existing)
                     RedisRenameFields(removing: $state.removing, adding: $state.adding, example: state.choice.selectedKeys.first)
@@ -222,7 +273,9 @@ private struct RedisCopyKeysView: View {
                 RedisTransferProblem(text: state.problem ?? state.setupProblem)
                 Spacer()
                 Button("Save as Task…") { state.saveAsTask() }
-                    .help("Save this copy to run again from Tasks, now or on a schedule")
+                    .help(state.isSeveral ? "A task copies one database: select one database to save its copy as a task"
+                        : "Save this copy to run again from Tasks, now or on a schedule")
+                    .disabled(state.isSeveral)
                 Button("Cancel") { state.closer.close() }.keyboardShortcut(.cancelAction)
                 Button("Copy") { state.copy() }
                     .keyboardShortcut(.defaultAction)
@@ -241,7 +294,11 @@ private struct RedisCopyKeysView: View {
                 Text(state.source.name).font(.db(12.5))
                 Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(Theme.textTertiary)
                     .accessibilityHidden(true)
-                RedisDatabasePicker(connection: state.source, database: $state.sourceDatabase, label: "Source database")
+                if state.isSeveral {
+                    Text(state.databasesText).font(.db(12.5))
+                } else {
+                    RedisDatabasePicker(connection: state.source, database: $state.sourceDatabase, label: "Source database")
+                }
             }
         }
     }
@@ -260,7 +317,11 @@ private struct RedisCopyKeysView: View {
                 .accessibilityLabel("Target connection")
                 Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(Theme.textTertiary)
                     .accessibilityHidden(true)
-                RedisDatabasePicker(connection: state.openTarget, database: $state.targetDatabase, label: "Target database")
+                if state.isSeveral {
+                    Text("each into the database of the same number").font(.db(12)).foregroundStyle(Theme.textSecondary)
+                } else {
+                    RedisDatabasePicker(connection: state.openTarget, database: $state.targetDatabase, label: "Target database")
+                }
             }
             if let target = state.target {
                 if target.isProduction {

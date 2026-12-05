@@ -144,6 +144,17 @@ nonisolated struct RelationalExplorerDropPlan: Sendable {
     var runsInTransaction = true
 }
 
+/// A kind that empties several tables together even when foreign keys point at some of them from others among them
+/// (Truncate… with several tables selected): SQLite, whose deletes check those keys when the transaction commits, and
+/// MySQL, with its foreign key checks off on the change's own connection. Without it, as on SQL Server, TRUNCATE refuses a
+/// table a foreign key points at, even from a table emptied with it.
+nonisolated protocol RelationalLinkedTruncating: Sendable {
+    /// The statements that empty `tables` when foreign keys point at some of them from others among them, and what the
+    /// review says about them; nil when they can't be emptied that way. `pointedAtFromElsewhere`: foreign keys in tables
+    /// left alone point at them too.
+    func truncateLinked(_ tables: [RelationalObjectRef], options: Set<String>, pointedAtFromElsewhere: Bool) -> (statements: [String], note: String?)?
+}
+
 // MARK: Context menus
 
 /// The groups of an explorer row's context menu, in the order they're laid out; a separator goes between groups that

@@ -78,6 +78,13 @@ enum SelfTest {
         checkCollectionRename()
         check("the sample connections are listed", app.library.connections.count == 6 && app.library.connections.last?.kind == .sqlServer
               && app.library.connections.dropLast().last?.kind == .redis && app.library.connections.dropLast(2).last?.kind == .postgreSQL)
+        if UserDefaults.standard.bool(forKey: "DBSelfTestMultiSelect") {
+            // Only the checks of several rows selected together (`-DBSelfTestMultiSelect YES`), as far as
+            // `-DBSelfTestOnly` allows.
+            print("SELFTEST ONLY multiselect")
+            await checkMultiSelect(app: app, from: controller)
+            return
+        }
         if !checks(.mongoDB) {
             // Only the kinds `-DBSelfTestOnly` names: the shared window rules, then those kinds’ windows.
             print("SELFTEST ONLY \((onlyKinds ?? []).map(\.rawValue).sorted().joined(separator: ","))")
