@@ -170,7 +170,7 @@ struct MySQLSessionOptionsForm: View {
                 }
             }
             Section("The Statements Sent") {
-                Text(options.setStatements.joined(separator: "\n"))
+                Text(options.setStatements(backslashEscapes: true, mariaDB: isMariaDB).joined(separator: "\n"))
                     .font(.code(11))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)

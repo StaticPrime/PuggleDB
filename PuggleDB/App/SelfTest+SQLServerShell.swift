@@ -481,8 +481,14 @@ extension SelfTest {
     /// The Connection Manager's SQL Server and Azure SQL Database tiles, and the SQL Server editor's checks, saving,
     /// editing and Test Connection.
     private static func checkSQLServerEditor(app: AppModel, over window: NSWindow) async {
-        check("sqlserver window: New Connection offers MongoDB first, then Amazon Aurora MySQL, Azure SQL Database, Microsoft SQL Server, MySQL, PostgreSQL and Redis",
-              DatabaseKind.offered.prefix(7) == [.mongoDB, .auroraMySQL, .azureSQL, .sqlServer, .mySQL, .postgreSQL, .redis])
+        // The whole list is the main self-test's to pin down; here, where SQL Server's two tiles go among the others.
+        let offered = DatabaseKind.offered
+        let afterMongoDB = offered.dropFirst().map(\.displayName)
+        check("sqlserver window: New Connection offers Azure SQL Database and Microsoft SQL Server, by name among the kinds after MongoDB",
+              offered.first == .mongoDB && offered.contains(.azureSQL) && offered.contains(.sqlServer) && DatabaseKind.azureSQL.isSupported
+                  && DatabaseKind.sqlServer.isSupported
+                  && afterMongoDB == afterMongoDB.sorted { $0.localizedStandardCompare($1) == .orderedAscending },
+              offered.map(\.displayName).joined(separator: ", "))
         for kind in [DatabaseKind.sqlServer, .azureSQL] {
             ConnectionManager.show(app: app, over: window, startingWith: .newConnection)
             _ = await waitFor { window.attachedSheet != nil }

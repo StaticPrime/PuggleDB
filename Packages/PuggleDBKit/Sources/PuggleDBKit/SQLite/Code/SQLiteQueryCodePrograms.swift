@@ -238,7 +238,9 @@ enum SQLiteQueryCodePrograms {
             notes.add("Microsoft.Data.Sqlite can’t attach a database read-only here, so this program attaches \(TransferText.list(attachments)) read-write.")
         }
         let (sql, values) = input.named
+        // Console, Convert and DBNull: the program builds without a project's implicit usings too.
         var lines = [
+            "using System;",
             "using Microsoft.Data.Sqlite;",
             "",
             // A file: URI opens a file immutable; the library takes one when the data source starts with file:.

@@ -114,7 +114,7 @@ struct SQLiteQueryCodeTests {
         #expect(swift.contains("let parameters: [Value] = [.integer(42)]"))
     }
 
-    @Test("C# binds every parameter by its name, and a read-only attachment of a writable file is said to open read-write")
+    @Test("C# binds every parameter by its name, and a read-only attachment of a writable file is said to open read-write; the program names System, so it builds without implicit usings")
     func csharpNames() {
         let attachment = SQLiteAttachment(schemaName: "old", path: "/tmp/old.sqlite", isReadOnly: true)
         let profile = SQLiteProfile(path: "/tmp/shop.sqlite", enforcesForeignKeys: false, attachments: [attachment])
@@ -130,5 +130,7 @@ struct SQLiteQueryCodeTests {
         #expect(program.contains("command.Parameters.AddWithValue(\"$note\", DBNull.Value);"))
         #expect(program.contains("setup.CommandText = \"PRAGMA busy_timeout = 5000; ATTACH DATABASE '/tmp/old.sqlite' AS old\";"))
         #expect(!program.contains("ForeignKeys"))
+        let usings = program.split(separator: "\n").filter { $0.hasPrefix("using ") && $0.hasSuffix(";") && !$0.contains("=") && !$0.contains("(") }
+        #expect(usings == ["using System;", "using Microsoft.Data.Sqlite;"], "Console, Convert and DBNull need System: \(usings)")
     }
 }

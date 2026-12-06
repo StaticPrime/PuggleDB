@@ -680,7 +680,7 @@ final class MySQLClientConnection: MySQLConnection {
 
     func apply(_ options: MySQLSessionOptions) async throws {
         let backslashEscapes = !state.withLock { $0.serverStatus.contains(.noBackslashEscapes) }
-        for statement in Self.combined(options.setStatements(backslashEscapes: backslashEscapes)) {
+        for statement in Self.combined(options.setStatements(backslashEscapes: backslashEscapes, mariaDB: isMariaDB)) {
             _ = try await runInternal(statement)
         }
     }

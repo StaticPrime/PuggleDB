@@ -355,6 +355,7 @@ public struct MySQLSessionOptions: Hashable, Sendable, Codable {
     /// Refuses UPDATE and DELETE without a key in their WHERE or a LIMIT (`sql_safe_updates`).
     public var sqlSafeUpdates: Bool
     /// The longest a SELECT may run, in milliseconds (`max_execution_time`; 0 for no limit); nil means the server’s.
+    /// On MariaDB, which has no `max_execution_time`, the longest any statement may run (`max_statement_time`, in seconds).
     public var maxExecutionTimeMs: Int?
     /// Checks foreign keys (`foreign_key_checks`).
     public var foreignKeyChecks: Bool
@@ -384,17 +385,28 @@ public struct MySQLSessionOptions: Hashable, Sendable, Codable {
     public var setStatements: [String] { setStatements(backslashEscapes: true) }
 
     /// The same statements, with literals written for how the session reads backslashes: as escapes, or (with
-    /// `NO_BACKSLASH_ESCAPES` in its `sql_mode`, which the server’s status flags report) as ordinary characters.
-    public func setStatements(backslashEscapes: Bool) -> [String] {
+    /// `NO_BACKSLASH_ESCAPES` in its `sql_mode`, which the server’s status flags report) as ordinary characters; and
+    /// for MariaDB (`mariaDB`), whose time limit is `max_statement_time`.
+    public func setStatements(backslashEscapes: Bool, mariaDB: Bool = false) -> [String] {
         var statements = ["SET autocommit = \(autocommit ? 1 : 0)"]
         if let isolationLevel { statements.append("SET SESSION TRANSACTION ISOLATION LEVEL " + isolationLevel.rawValue) }
         statements.append("SET sql_safe_updates = \(sqlSafeUpdates ? 1 : 0)")
-        if let maxExecutionTimeMs { statements.append("SET max_execution_time = \(max(maxExecutionTimeMs, 0))") }
+        if let maxExecutionTimeMs {
+            statements.append(mariaDB ? Self.mariaDBTimeLimit(maxExecutionTimeMs) : "SET max_execution_time = \(max(maxExecutionTimeMs, 0))")
+        }
         statements.append("SET foreign_key_checks = \(foreignKeyChecks ? 1 : 0)")
         statements.append("SET unique_checks = \(uniqueChecks ? 1 : 0)")
         if let sqlMode { statements.append("SET sql_mode = " + Self.literal(sqlMode, backslashEscapes: backslashEscapes)) }
         if let timeZone { statements.append("SET time_zone = " + Self.literal(timeZone, backslashEscapes: backslashEscapes)) }
         return statements
+    }
+
+    /// MariaDB's time limit for a session's statements, every kind of statement, from milliseconds (0 for no limit):
+    /// `max_statement_time` takes seconds, with a fraction.
+    public static func mariaDBTimeLimit(_ milliseconds: Int) -> String {
+        let limit = max(milliseconds, 0)
+        let fraction = String(limit % 1000)
+        return "SET max_statement_time = \(limit / 1000)." + String(repeating: "0", count: 3 - fraction.count) + fraction
     }
 
     /// A string literal: quotes doubled, and backslashes too when the session reads them as escapes (under

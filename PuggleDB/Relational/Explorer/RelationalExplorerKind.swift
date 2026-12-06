@@ -153,6 +153,14 @@ nonisolated protocol RelationalLinkedTruncating: Sendable {
     /// review says about them; nil when they can't be emptied that way. `pointedAtFromElsewhere`: foreign keys in tables
     /// left alone point at them too.
     func truncateLinked(_ tables: [RelationalObjectRef], options: Set<String>, pointedAtFromElsewhere: Bool) -> (statements: [String], note: String?)?
+
+    /// The review's sentence when foreign keys from tables left alone stop the tables being emptied (`keys`: those keys,
+    /// listed as "orders (fk_orders_customer)"; `one`: a single table), or nil for the server's TRUNCATE refusing them.
+    func truncateStoppedSentence(listing keys: String, one: Bool) -> String?
+}
+
+nonisolated extension RelationalLinkedTruncating {
+    func truncateStoppedSentence(listing keys: String, one: Bool) -> String? { nil }
 }
 
 // MARK: Context menus

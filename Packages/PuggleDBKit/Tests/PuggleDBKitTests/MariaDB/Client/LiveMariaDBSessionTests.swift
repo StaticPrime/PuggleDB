@@ -46,6 +46,20 @@ struct LiveMariaDBSessionTests {
         }
     }
 
+    @Test("A MariaDB connection given a time limit sets max_statement_time, in seconds, with the other session settings: catches MySQL’s max_execution_time, which MariaDB doesn’t have, sent with them")
+    func timeLimit() async throws {
+        for server in Live.servers {
+            let session = try await Live.session(server)
+            let connection = try #require(try await session.openConnection(database: "") as? MySQLClientConnection)
+            try await connection.apply(MySQLSessionOptions(sqlSafeUpdates: true, maxExecutionTimeMs: 1_500))
+            #expect(try await connection.query("SELECT @@max_statement_time = 1.5, @@sql_safe_updates").rows == [["1", "1"]], "\(server)")
+            try await connection.apply(MySQLSessionOptions(maxExecutionTimeMs: 0))
+            #expect(try await connection.query("SELECT @@max_statement_time = 0").rows == [["1"]], "\(server)")
+            await connection.close()
+            await session.disconnect()
+        }
+    }
+
     /// The column definitions `sql` answers with, read off the wire as the connection’s capabilities lay them out, in an
     /// operation of its own (a reply outside one is dropped); the connection is closed after, and at once should the
     /// server not answer within 30 seconds.

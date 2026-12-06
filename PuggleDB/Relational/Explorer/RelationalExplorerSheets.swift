@@ -305,7 +305,9 @@ extension RelationalWindowController {
             let stopping = elsewhere + (linked == nil ? among : [])
             var sentences: [String] = []
             if !stopping.isEmpty {
-                sentences.append("Foreign keys point at \(one ? "it" : "them") from " + RelationalExplorerNames.list(stopping)
+                let keys = RelationalExplorerNames.list(stopping)
+                sentences.append(linking?.truncateStoppedSentence(listing: keys, one: one)
+                    ?? "Foreign keys point at \(one ? "it" : "them") from " + keys
                     + ", so the server won’t truncate \(one ? "it" : "them") while they’re there. Deleting the rows, or dropping those keys first, gets around it.")
             }
             if let note = linked?.note { sentences.append(note) }

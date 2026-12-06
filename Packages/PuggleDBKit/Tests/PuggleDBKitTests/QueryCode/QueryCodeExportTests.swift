@@ -5,8 +5,8 @@ import Testing
 /// Every kind’s Query Code programs in Go, PHP and C#, written out so those languages’ own tools can compile them: a few
 /// queries or statements for each kind, with parameters, quotes, line breaks and every option the code offers. It runs
 /// only when `PUGGLEDB_QUERY_CODE_EXPORT` names a folder, and writes each program to
-/// `<folder>/<kind>/<language>/<case>.<extension>`: the kinds `mongodb`, `postgresql`, `redis`, `sqlserver`, `mysql` and
-/// `aurora`, the languages `go`, `php` and `csharp`.
+/// `<folder>/<kind>/<language>/<case>.<extension>`: the kinds `mongodb`, `postgresql`, `redis`, `sqlserver`, `mysql`,
+/// `aurora`, `mariadb` and `sqlite`, the languages `go`, `php` and `csharp`.
 @Suite("Query Code programs written out to compile", .enabled(if: QueryCodeExport.folder != nil), .timeLimit(.minutes(1)))
 struct QueryCodeExportTests {
     @Test("Each kind’s cases are written out in Go, PHP and C#, each program ending in a line break")
@@ -44,6 +44,7 @@ enum QueryCodeExport {
 
     static let kinds: [(kind: String, cases: [Case])] = [
         ("mongodb", mongoDB), ("postgresql", postgreSQL), ("redis", redis), ("sqlserver", sqlServer), ("mysql", mySQL), ("aurora", aurora),
+        ("mariadb", mariaDB), ("sqlite", sqlite),
     ]
 
     // MARK: MongoDB
@@ -358,5 +359,58 @@ enum QueryCodeExport {
             ("aurora-secret", mySQLUpdate, [nil], secret),
             ("aurora-password", mySQLCall, ["a", "b"], mySQLProfile(.password(user: "admin"), .required, .amazonRDS, kind: .auroraMySQL, host: cluster)),
         ])
+    }()
+
+    // MARK: MariaDB
+
+    static let mariaDB: [Case] = {
+        let custom = MySQLCertificateAuthorities.custom(CACertificate(fileName: "company-ca.pem", pem: "-----BEGIN CERTIFICATE-----"))
+        func profile(_ authentication: MySQLAuthentication, _ tls: MySQLTLSMode, _ authorities: MySQLCertificateAuthorities,
+                     host: String = "maria.example.com", database: String = "shop") -> MySQLProfile {
+            mySQLProfile(authentication, tls, authorities, kind: .mariaDB, host: host, database: database)
+        }
+        return mySQLCases([
+            ("password-verify-identity-system", mySQLSelect, ["10"], profile(.password(user: "admin"), .verifyIdentity, .system)),
+            ("password-verify-ca-custom", mySQLUpdate, [nil], profile(.password(user: "admin"), .verifyCA, custom)),
+            ("password-required", mySQLCall, ["2026-01-01", "2026-12-31"], profile(.password(user: "admin"), .required, .system)),
+            ("password-preferred", mySQLSelect, ["10"], profile(.password(user: "admin"), .preferred, .system, database: "")),
+            ("password-disabled", mySQLUpdate, [nil], profile(.password(user: "admin"), .disabled, .system)),
+            ("returning", "DELETE FROM orders WHERE id = ? RETURNING id, total", ["7"], profile(.password(user: "admin"), .verifyIdentity, .system)),
+            ("rds-iam", mySQLSelect, ["10"], profile(.awsIAM(user: "jane_iam"), .verifyIdentity, .amazonRDS,
+                                                     host: "shop.c0ffee123abc.us-east-1.rds.amazonaws.com")),
+            ("tricky", mySQLTricky, ["line\nbreak\u{200B}\"'\\", nil], profile(.password(user: "o'brien \"x\""), .verifyIdentity, custom, host: "::1",
+                                                                                  database: "shop;host=evil")),
+        ])
+    }()
+
+    // MARK: SQLite
+
+    static let sqlite: [Case] = {
+        let integer = RelationalColumnType(name: "INTEGER", category: .integer)
+        let real = RelationalColumnType(name: "REAL", category: .floatingPoint)
+        let blob = RelationalColumnType(name: "BLOB", category: .binary)
+        let attachment = SQLiteAttachment(schemaName: "archive", path: "/tmp/old data.sqlite", isReadOnly: true)
+        let cases: [(String, String, [RelationalParameter], SQLiteProfile)] = [
+            ("select-typed", "SELECT id, name FROM orders WHERE id = ? AND customer = :customer AND total > ?3 AND photo = ?4",
+             [RelationalParameter(value: "7", type: integer), RelationalParameter(name: ":customer", value: "Oslo"),
+              RelationalParameter(value: "1.5", type: real), RelationalParameter(value: "0x00FF", type: blob)],
+             SQLiteProfile(path: "/Users/pug/shop.sqlite")),
+            ("update-null", "UPDATE orders SET note = ? WHERE id = ?", [RelationalParameter(value: nil), RelationalParameter(value: "3", type: integer)],
+             SQLiteProfile(path: "/Users/pug/shop.sqlite", enforcesForeignKeys: false, busyTimeoutMilliseconds: 0)),
+            ("read-only-attached", "SELECT * FROM archive.orders WHERE id = @id", [RelationalParameter(name: "@id", value: "9", type: integer)],
+             SQLiteProfile(path: "/Users/pug/my shop.sqlite", isReadOnly: true, busyTimeoutMilliseconds: 2500, attachments: [attachment])),
+            ("immutable", "PRAGMA table_info(orders)", [], SQLiteProfile(path: "/Users/pug/shop.sqlite", isImmutable: true)),
+            ("returning", "INSERT INTO orders (name) VALUES (?) RETURNING id", [RelationalParameter(value: "Biscuits")],
+             SQLiteProfile(path: "/Users/pug/shop.sqlite")),
+            ("several-missing", "UPDATE orders SET total = ?; SELECT ?;", [], SQLiteProfile(path: "/Users/pug/shop.sqlite")),
+            ("tricky", "SELECT 'C:\\temp', \"q\" -- it's\nFROM \"my\"\"table\" WHERE x = ? AND y LIKE '%${z}%' AND \"\"\"\" = 1\r\nAND z = $z \u{2028}",
+             [RelationalParameter(value: "line\nbreak\u{200B}\"'\\"), RelationalParameter(name: "$z", value: nil)],
+             SQLiteProfile(path: "/Users/o'brien \"x\"/shop;mode=ro.sqlite")),
+        ]
+        return cases.map { name, sql, parameters, profile in
+            (name, { @Sendable language in
+                SQLiteQueryCode.generate(sql: sql, parameters: parameters, profile: profile, language: SQLiteQueryCode.Language(rawValue: language)!)
+            })
+        }
     }()
 }

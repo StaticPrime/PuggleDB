@@ -56,6 +56,16 @@ struct MariaDBConnectionTests {
         #expect(!readOnly.joined().contains("0900") && !readOnly.joined().contains("transaction_read_only"))
     }
 
+    @Test("A time limit is MariaDB’s max_statement_time, in seconds, for a MariaDB session, and max_execution_time, in milliseconds, for MySQL’s: catches MySQL’s variable sent to MariaDB, which has none")
+    func timeLimit() {
+        let options = MySQLSessionOptions(maxExecutionTimeMs: 2_050)
+        #expect(options.setStatements(backslashEscapes: true, mariaDB: true).contains("SET max_statement_time = 2.050"))
+        #expect(!options.setStatements(backslashEscapes: true, mariaDB: true).contains { $0.contains("max_execution_time") })
+        #expect(options.setStatements(backslashEscapes: true) == options.setStatements && options.setStatements.contains("SET max_execution_time = 2050"))
+        #expect(MySQLSessionOptions.mariaDBTimeLimit(-3) == "SET max_statement_time = 0.000" && MySQLSessionOptions.mariaDBTimeLimit(7) == "SET max_statement_time = 0.007")
+        #expect(MySQLSessionOptions.mariaDBTimeLimit(30_000) == "SET max_statement_time = 30.000")
+    }
+
     @Test("Only a MariaDB connection that checks the certificate against the Mac’s authorities waits for the password’s proof; Amazon RDS’s bundle and other kinds check as before: catches a certificate let through by the proof where an authority was chosen")
     func certificateProofPlan() throws {
         func proves(_ kind: DatabaseKind, _ mode: MySQLTLSMode, _ authorities: MySQLCertificateAuthorities = .system) throws -> Bool {

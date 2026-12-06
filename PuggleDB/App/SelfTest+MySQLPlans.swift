@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import PuggleDBKit
+import UniformTypeIdentifiers
 
 /// The Plans area's self-test checks in a MySQL window: estimated and actual plans from a real server in the shared plan
 /// views, their steps' warnings, icons and descriptions, plan files, comparing two plans, a console's own EXPLAIN, and
@@ -30,6 +31,10 @@ extension SelfTest {
         let reread = try? dialect.plan(fromFile: dialect.fileData(of: plan))
         check("mysql plans: a plan saved as a .json file reads back the same", dialect.planFileExtension == "json" && reread?.nodes.count == 2
                   && reread?.isActual == true)
+        let types = RelationalWindowController.planFileTypes(dialect)
+        let savedFile = UTType(filenameExtension: dialect.planFileExtension) ?? .data
+        check("mysql plans: Open Plan File… and Compare Plans offer the .json files MySQL’s and MariaDB’s plans are saved as, and save as JSON",
+              types.first == .json && types.contains { savedFile.conforms(to: $0) }, types.map(\.identifier).joined(separator: ", "))
         check("mysql plans: two plans of the same shape match step for step", !dialect.compare(plan.statements[0], plan.statements[0], ignoringDatabase: true).isEmpty)
         check("mysql plans: MySQL keeps no plans by number and shows no live statistics, so those commands stay out",
               dialect.storedPlansName == nil && [#selector(RelationalWindowController.toggleActualPlan(_:)),

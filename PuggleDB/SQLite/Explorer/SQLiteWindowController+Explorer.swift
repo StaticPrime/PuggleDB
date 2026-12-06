@@ -98,6 +98,13 @@ nonisolated extension SQLiteDialect: RelationalLinkedTruncating {
     func truncateLinked(_ tables: [RelationalObjectRef], options: Set<String>, pointedAtFromElsewhere: Bool) -> (statements: [String], note: String?)? {
         (truncate(tables, options: options), nil)
     }
+
+    /// SQLite has no TRUNCATE and no server: its DELETE fails only on rows that still refer to the rows it deletes,
+    /// and then the whole change rolls back.
+    func truncateStoppedSentence(listing keys: String, one: Bool) -> String? {
+        "Foreign keys point at \(one ? "it" : "them") from " + keys + ", so while rows there refer to \(one ? "its" : "their") rows, SQLite won’t delete "
+            + "those, and nothing is emptied. Deleting the rows that refer to \(one ? "it" : "them"), or dropping those keys first, gets around it."
+    }
 }
 
 /// What the Details pane read for the selection in a SQLite window: the statement that makes it.

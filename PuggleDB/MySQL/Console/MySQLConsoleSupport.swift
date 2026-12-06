@@ -356,8 +356,7 @@ nonisolated enum MySQLConsoleOptions {
 
     /// MariaDB's time limit for a session's statements, every kind of statement (0 for no limit).
     static func mariaDBTimeLimit(_ milliseconds: Int) -> String {
-        let limit = max(milliseconds, 0)
-        return "SET max_statement_time = \(limit / 1000).\(String(format: "%03d", limit % 1000))"
+        MySQLSessionOptions.mariaDBTimeLimit(milliseconds)
     }
 
     /// The settings as the console keeps them.

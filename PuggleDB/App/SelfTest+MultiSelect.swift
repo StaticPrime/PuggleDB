@@ -632,8 +632,9 @@ extension SelfTest {
             review.typedName = review.confirmName ?? ""
             let ran = await review.run()
             let after = await counts()
-            check("multiselect sqlite: emptying two while the third's rows point at them says so, fails as it commits, and changes nothing",
-                  warning.contains("visits") && !ran && review.problem?.contains("FOREIGN KEY constraint failed") == true && after == ["2", "2", "2", "2"],
+            check("multiselect sqlite: emptying two while the third's rows point at them says so, in SQLite's words and not a server's, fails as it commits, and changes nothing",
+                  warning.contains("visits") && warning.contains("SQLite won’t delete") && !warning.contains("server")
+                      && !ran && review.problem?.contains("FOREIGN KEY constraint failed") == true && after == ["2", "2", "2", "2"],
                   warning + " / " + (review.problem ?? "it ran") + " \(after)")
             review.close()
             _ = await waitFor { window.attachedSheet == nil }

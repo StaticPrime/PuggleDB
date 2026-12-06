@@ -1,5 +1,6 @@
 import Foundation
 import PuggleDBKit
+import UniformTypeIdentifiers
 
 /// MySQL's part of the shared plan views (`RelationalPlanSupport`), through the Kit's `MySQLExplain` and
 /// `MySQLPlanComparison`: estimated plans (`EXPLAIN FORMAT=JSON`, version 2 on 8.3 and later) and actual ones (`EXPLAIN
@@ -24,6 +25,10 @@ nonisolated extension MySQLDialect: RelationalPlanSupport {
     private var isMariaDB: Bool { server?.isMariaDB == true }
 
     var planSourceName: String { "JSON" }
+
+    /// MySQL's and MariaDB's plan files are the server's JSON, so the open panels take JSON files (not the XML that
+    /// `.sqlplan` files are).
+    var planFileTypes: [UTType]? { [.json] }
 
     func plan(fromFile data: Data) throws -> RelationalPlan {
         try MySQLExplain.plan(fromFile: data, server: isMariaDB ? server : nil)
