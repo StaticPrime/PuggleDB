@@ -154,6 +154,8 @@ final class OpenConnection: Identifiable {
 
     /// A readable sentence for an error from the server or the network.
     static func message(_ error: any Error) -> String {
+        // Snowflake's "No active warehouse" (000606) says what to do.
+        if SnowflakeWords.isNoWarehouse(error) { return SnowflakeWords.noWarehouse }
         if let error = error as? LocalizedError, let description = error.errorDescription { return description }
         return error.localizedDescription
     }

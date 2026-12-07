@@ -255,6 +255,7 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
             return .none("“\(name)” is one of SQLite’s own tables, which SQLite writes itself, so its rows are read-only here.")
         }
         if let reason = editingFacts.insertOnlyReason { return .insertOnly(reason) }
+        if connection.kind.windowKind == .snowflake, let editing = Self.snowflakeEditing(details) { return editing }
         guard details.rowIdentity.isEmpty else { return .full }
         guard findsRowsByValue else {
             return .insertOnly("“\(name)” has no primary key, or unique key of columns that can’t be NULL, to find its rows by, so rows can be added to it here "

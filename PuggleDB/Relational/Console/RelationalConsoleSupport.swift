@@ -73,6 +73,10 @@ nonisolated protocol RelationalConsoleSupport: Sendable {
     /// its row's key.
     func columnOrigins(ofFirstResultOf batch: String, on connection: any RelationalConnection) async -> [RelationalColumnOrigin?]?
 
+    /// Why Load Whole Value can never read the kind's cut values again, for the cut cell's menu; nil when it can. Nil
+    /// unless the kind says otherwise.
+    var wholeValueRefusal: String? { get }
+
     /// A connection that couldn't open, in words: what the kind's sign-in services say (their error codes) made plain.
     @MainActor func connectionFailure(_ error: any Error) -> String
 
@@ -154,6 +158,9 @@ nonisolated protocol RelationalConsoleSupport: Sendable {
 nonisolated extension RelationalConsoleSupport {
     /// Check Syntax works: the server checks a script without running it.
     var syntaxCheckRefusal: String? { nil }
+
+    /// Load Whole Value reads a cut value again where the server says where its column comes from.
+    var wholeValueRefusal: String? { nil }
 
     /// The number the header shows is the server's.
     func processNote(of connection: any RelationalConnection) -> String? { nil }

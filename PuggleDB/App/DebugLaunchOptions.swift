@@ -32,10 +32,11 @@ enum DebugLaunchOptions {
     static var isAutomated: Bool {
         defaults.bool(forKey: "DBSelfTest") || defaults.bool(forKey: "DBSelfTestPostgres") || defaults.bool(forKey: "DBSelfTestRedis")
             || defaults.bool(forKey: "DBSelfTestSQLServer") || defaults.bool(forKey: "DBSelfTestMySQL") || defaults.bool(forKey: "DBSelfTestAurora")
-            || defaults.bool(forKey: "DBSelfTestMySQLWorkflow") || defaults.bool(forKey: "DBSelfTestMariaDB") || defaults.string(forKey: "DBSnapshot") != nil
+            || defaults.bool(forKey: "DBSelfTestMySQLWorkflow") || defaults.bool(forKey: "DBSelfTestMariaDB") || defaults.bool(forKey: "DBSelfTestSnowflake")
+            || defaults.string(forKey: "DBSnapshot") != nil
     }
 
-    /// `-DBWindowKind postgresql` (or `mongodb`, `redis`, `sqlserver` or `mysql`): the kind of window PuggleDB opens
+    /// `-DBWindowKind postgresql` (or `mongodb`, `redis`, `sqlserver`, `mysql` or `snowflake`): the kind of window PuggleDB opens
     /// with, whatever was used last.
     static var windowKind: DatabaseKind? {
         defaults.string(forKey: "DBWindowKind").flatMap { DatabaseKind(rawValue: $0.lowercased()) }
@@ -152,7 +153,8 @@ enum DebugLaunchOptions {
             SavedConnection(redis: RedisProfile(id: RedisProfile.ID(UUID()), name: "Pug Cache (Redis)", color: .orange,
                                                 hosts: [RedisHost(host: "127.0.0.1", port: sampleRedisPort)], database: 0)),
             sampleSQLServerConnection,
-        ] + (usesSampleMySQL ? [sampleMySQLConnection] : []) + (usesSampleMariaDB ? [sampleMariaDBConnection] : []))
+        ] + (usesSampleMySQL ? [sampleMySQLConnection] : []) + (usesSampleMariaDB ? [sampleMariaDBConnection] : [])
+            + (usesSampleSnowflakeWindow ? [sampleSnowflakeConnection] : []))
         let secrets = MemorySecretStore()
         // A real SQL Server's password (`-DBSQLServerPassword`), kept in memory only.
         if let password = rawArgument("DBSQLServerPassword"), let sqlServer = library.connections.first(where: { $0.kind.windowKind == .sqlServer }) {
@@ -164,6 +166,7 @@ enum DebugLaunchOptions {
         }
         var relationalConnectors: [DatabaseKind: any RelationalConnecting] = [:]
         if usesSampleSQLServer { relationalConnectors[.sqlServer] = SampleSQLServer.connector }
+        if usesSampleSnowflake { relationalConnectors[.snowflake] = SampleSnowflake.connector }
         // The main self-test's MySQL connections never connect (but for those its checks give a made-up server), and never
         // reach PuggleDB's MySQL client. With `-DBMySQLSample`, everything MySQL goes through that made-up connector (the
         // editor's Test Connection too: `-DBManager mysql-edit -DBTest YES -DBMySQLSample mariadb` shows the refusal).
@@ -243,7 +246,8 @@ enum DebugLaunchOptions {
     /// `-DBWindowKind redis` it's a Redis one; `-DBConnect` connects it to the sample Redis (see `connectSampleRedis`).
     /// With `-DBWindowKind sqlserver` it's a SQL Server one; `-DBConnect` connects it to the made-up SQL Server (see
     /// `connectSampleSQLServer`). With `-DBWindowKind mysql` it's a MySQL one; `-DBConnect` connects its sample
-    /// connection (see `connectSampleMySQL`).
+    /// connection (see `connectSampleMySQL`). With `-DBWindowKind snowflake` it's a Snowflake one; `-DBConnect` signs its
+    /// sample connection in to the made-up account (see `connectSampleSnowflake`).
     static func setUp(_ delegate: AppDelegate) {
         guard let app = delegate.app, let front = app.frontmostWindow, let window = front.window else { return }
         if let width = Double(defaults.string(forKey: "DBWindowWidth") ?? ""),
@@ -367,6 +371,10 @@ enum DebugLaunchOptions {
         }
         if let mySQL = front as? MySQLWindowController {
             connectSampleMySQL(connect, in: mySQL, app: app)
+            return
+        }
+        if let snowflake = front as? SnowflakeWindowController {
+            connectSampleSnowflake(connect, in: snowflake, app: app)
             return
         }
         guard let controller = front as? MainWindowController else { return }

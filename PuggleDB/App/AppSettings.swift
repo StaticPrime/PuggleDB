@@ -106,12 +106,15 @@ final class AppSettings {
     let mySQL: MySQLSettings
     /// SQLite's own settings (results, Run All), kept in the same defaults.
     let sqlite: SQLiteAppSettings
+    /// Snowflake's own settings (results, Run All), kept in the same defaults.
+    let snowflake: SnowflakeAppSettings
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
         sqlServer = SQLServerSettings(defaults: defaults)
         mySQL = MySQLSettings(defaults: defaults)
         sqlite = SQLiteAppSettings(defaults: defaults)
+        snowflake = SnowflakeAppSettings(defaults: defaults)
         defaults.register(defaults: [
             Key.showsConnectionManagerAtLaunch: true,
             Key.defaultResultView: ResultView.tree.rawValue,

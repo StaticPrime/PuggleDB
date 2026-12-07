@@ -267,8 +267,10 @@ final class RelationalWorkspaceModel {
     func load(_ query: SavedQuery) -> String? {
         let sql: String
         switch (query.body, kind.windowKind) {
-        case (.sqlServer(let text), .sqlServer), (.mySQL(let text), .mySQL), (.sqlite(let text), .sqlite):
+        case (.sqlServer(let text), .sqlServer), (.mySQL(let text), .mySQL), (.sqlite(let text), .sqlite), (.snowflake(let text), .snowflake):
             sql = text
+        case (_, .snowflake):
+            return "It isn’t a Snowflake query."
         case (_, .mySQL):
             return "It isn’t a MySQL query."
         case (_, .sqlite):
@@ -289,6 +291,7 @@ final class RelationalWorkspaceModel {
             switch kind.windowKind {
             case .mySQL: return "Connect to a MySQL server first: the query has no connection of its own."
             case .sqlite: return "Open a SQLite database first: the query has no connection of its own."
+            case .snowflake: return "Connect to a Snowflake account first: the query has no connection of its own."
             default: return "Connect to a SQL Server first: the query has no connection of its own."
             }
         }

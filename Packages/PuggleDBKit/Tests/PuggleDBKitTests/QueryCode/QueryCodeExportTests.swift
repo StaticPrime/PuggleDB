@@ -6,15 +6,16 @@ import Testing
 /// queries or statements for each kind, with parameters, quotes, line breaks and every option the code offers. It runs
 /// only when `PUGGLEDB_QUERY_CODE_EXPORT` names a folder, and writes each program to
 /// `<folder>/<kind>/<language>/<case>.<extension>`: the kinds `mongodb`, `postgresql`, `redis`, `sqlserver`, `mysql`,
-/// `aurora`, `mariadb` and `sqlite`, the languages `go`, `php` and `csharp`.
+/// `aurora`, `mariadb`, `sqlite` and `snowflake`, the languages `go`, `php` and `csharp`, and Snowflake’s also in `python`,
+/// `javascript` and `java`, for the checkers on the Mac.
 @Suite("Query Code programs written out to compile", .enabled(if: QueryCodeExport.folder != nil), .timeLimit(.minutes(1)))
 struct QueryCodeExportTests {
-    @Test("Each kind’s cases are written out in Go, PHP and C#, each program ending in a line break")
+    @Test("Each kind’s cases are written out in Go, PHP and C# (Snowflake’s also in Python, JavaScript and Java), each program ending in a line break")
     func export() throws {
         let folder = try #require(QueryCodeExport.folder)
         var count = 0
         for (kind, cases) in QueryCodeExport.kinds {
-            for language in QueryCodeExport.languages {
+            for language in QueryCodeExport.languages(of: kind) {
                 let directory = folder.appending(path: kind).appending(path: language.name)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 for (name, program) in cases {
@@ -25,7 +26,7 @@ struct QueryCodeExportTests {
                 }
             }
         }
-        #expect(count == QueryCodeExport.kinds.map(\.cases.count).reduce(0, +) * QueryCodeExport.languages.count)
+        #expect(count == QueryCodeExport.kinds.map { $0.cases.count * QueryCodeExport.languages(of: $0.kind).count }.reduce(0, +))
     }
 }
 
@@ -39,12 +40,22 @@ enum QueryCodeExport {
     /// The languages written out: each kind’s `Language` raw value, and the file’s extension.
     static let languages: [(name: String, fileExtension: String)] = [("go", "go"), ("php", "php"), ("csharp", "cs")]
 
+    /// The languages a kind’s programs are written out in besides those, for the checkers on the Mac.
+    static let moreLanguages: [String: [(name: String, fileExtension: String)]] = [
+        "snowflake": [("python", "py"), ("javascript", "js"), ("java", "java")],
+    ]
+
+    /// Every language a kind’s programs are written out in.
+    static func languages(of kind: String) -> [(name: String, fileExtension: String)] {
+        languages + (moreLanguages[kind] ?? [])
+    }
+
     /// A case: its file name, and its program in a language named by raw value.
     typealias Case = (name: String, program: @Sendable (String) -> String)
 
     static let kinds: [(kind: String, cases: [Case])] = [
         ("mongodb", mongoDB), ("postgresql", postgreSQL), ("redis", redis), ("sqlserver", sqlServer), ("mysql", mySQL), ("aurora", aurora),
-        ("mariadb", mariaDB), ("sqlite", sqlite),
+        ("mariadb", mariaDB), ("sqlite", sqlite), ("snowflake", snowflake),
     ]
 
     // MARK: MongoDB
@@ -410,6 +421,68 @@ enum QueryCodeExport {
         return cases.map { name, sql, parameters, profile in
             (name, { @Sendable language in
                 SQLiteQueryCode.generate(sql: sql, parameters: parameters, profile: profile, language: SQLiteQueryCode.Language(rawValue: language)!)
+            })
+        }
+    }()
+
+    // MARK: Snowflake
+
+    static let snowflake: [Case] = {
+        let select = """
+            SELECT o.id, o."Total" AS total, 'it''s 100%' AS note
+            FROM shop.public.orders o -- the "orders" table
+            WHERE o.total > ? AND o.status = ?
+            """
+        // `:N` binds out of order and used twice; a `?` and a `:1` in a string, a $$ string and a comment aren't binds.
+        let numbered = "SELECT :2 AS second, :1 AS first, :2 AS again, '?' AS mark, $$it's ? and :1$$ AS body -- ? :1\nFROM orders"
+        // Backslash escapes, quoted names with doubled quotes, marks other languages read in strings, `\r\n`, U+2028, a tab,
+        // and a `:name` bind between `?` binds, the last given no value.
+        let tricky = "SELECT 'C:\\\\temp' AS path, 'it\\'s' AS escaped, '`tick` ${x} {$y} #{z} \"\"\" %s %v' AS marks, \"my \"\"odd\"\" column\"\r\n"
+            + "FROM \"my\"\"table\" /* ? :1 */ WHERE x = ? AND y LIKE '%?%'\u{2028}AND z = :name\tAND w = ?"
+        // Two statements: the programs run the first.
+        let several = "UPDATE orders SET seen = TRUE WHERE id = ?;\nSELECT COUNT(*) FROM orders WHERE seen = ?;\n"
+        // One statement each: a Scripting block (its `:total` isn't a bind), and a procedure with a $$ body.
+        let block = "DECLARE\n  total NUMBER DEFAULT 0;\nBEGIN\n  SELECT COUNT(*) INTO :total FROM orders WHERE note = 'it''s; done';\n  RETURN total;\nEND;"
+        let procedure = "CREATE OR REPLACE PROCEDURE shop.public.touch(id NUMBER)\nRETURNS VARCHAR\nLANGUAGE SQL\nAS\n$$\nBEGIN\n"
+            + "  UPDATE orders SET seen = TRUE WHERE id = :id;\n  RETURN 'it''s done; ? :1';\nEND;\n$$;"
+        func profile(_ authentication: SnowflakeAuthentication, account: String = "myorg-shop", host: String = "", port: Int = 443, user: String = "ALICE",
+                     role: String = "ANALYST", warehouse: String = "REPORTING_WH", database: String = "SHOP", schema: String = "PUBLIC") -> SnowflakeProfile {
+            SnowflakeProfile(name: "Shop", account: account, host: host, port: port, user: user, authentication: authentication, role: role,
+                             warehouse: warehouse, database: database, schema: schema)
+        }
+        // Reached through an SSH tunnel and a proxy, or a proxy alone: noted. Plain HTTP to a stand-in on this Mac: used.
+        var tunneled = profile(.passwordWithMFA(.push))
+        tunneled.transport = .ssh
+        tunneled.ssh = SSHSettings(host: "bastion.example.com", username: "pug")
+        tunneled.proxy = ProxySettings(kind: .socks5, host: "proxy.example.com")
+        var proxied = profile(.programmaticAccessToken)
+        proxied.proxy = ProxySettings(kind: .httpConnect, host: "proxy.example.com", port: 3128, username: "pug")
+        var local = profile(.password, account: "test", host: "127.0.0.1", port: 16461, role: "", warehouse: "")
+        local.usesTLS = false
+        let cases: [(String, String, [String?], SnowflakeProfile)] = [
+            ("password", select, ["10", nil], profile(.password)),
+            ("mfa-push", numbered, ["a", "b"], profile(.passwordWithMFA(.push))),
+            ("mfa-passcode", "UPDATE orders SET note = ? WHERE id = ?", ["shipped"], profile(.passwordWithMFA(.passcode))),
+            ("key-pair-privatelink", select, ["10", "open"], profile(.keyPair(keyFileName: "rsa_key.p8"),
+                                                                     host: "myorg-shop.privatelink.snowflakecomputing.com")),
+            // A legacy account locator, starting in the user's own role, warehouse, database and schema.
+            ("key-pair-locator", "SHOW TABLES", [], profile(.keyPair(keyFileName: nil), account: "xy12345.us-east-2.aws", role: "", warehouse: "",
+                                                            database: "", schema: "")),
+            ("token-host-port", procedure, [], profile(.programmaticAccessToken, host: "snowflake.example.com", port: 8443)),
+            ("browser-sso", block, [], profile(.browserSSO)),
+            ("oauth-browser", several, ["7", "true"], profile(.oauth(SnowflakeOAuthSettings(provider: .external, clientID: "puggledb")))),
+            ("oauth-access-token", select, ["10", nil], profile(.oauthAccessToken, host: "myorg-shop.snowflakecomputing.cn", database: "")),
+            // Names with a `;` stay one value in PHP's DSN.
+            ("tricky", tricky, ["line\nbreak\u{200B}\"'\\ $x {$y} ${z}", nil], profile(.password, user: "o'brien \"x\"", role: "Data \"Eng\"",
+                                                                                     warehouse: "wh's", database: "shop;host=evil", schema: "my schema;x")),
+            ("ssh-and-proxy", select, ["10", nil], tunneled),
+            ("http-proxy", numbered, ["a", "b"], proxied),
+            ("plain-http-local", select, ["10", "open"], local),
+        ]
+        return cases.map { name, sql, values, profile in
+            (name, { @Sendable language in
+                SnowflakeQueryCode.generate(sql: sql, parameters: values.map { RelationalParameter(value: $0) }, profile: profile,
+                                            language: SnowflakeQueryCode.Language(rawValue: language)!)
             })
         }
     }()

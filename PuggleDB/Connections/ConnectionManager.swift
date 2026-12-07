@@ -114,6 +114,8 @@ final class ConnectionManagerState {
         case mySQLEditor(MySQLConnectionEditorState)
         /// A SQLite connection's editor.
         case sqliteEditor(SQLiteConnectionEditorState)
+        /// A Snowflake connection's editor.
+        case snowflakeEditor(SnowflakeConnectionEditorState)
     }
 
     let app: AppModel
@@ -185,6 +187,7 @@ final class ConnectionManagerState {
         case .sqlServerEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
         case .mySQLEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
         case .sqliteEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
+        case .snowflakeEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
         case .list, .chooseKind, .pasteOrManual: nil
         }
     }
@@ -204,6 +207,8 @@ final class ConnectionManagerState {
             .mySQLEditor(MySQLConnectionEditorState(app: app, draft: MySQLConnectionDraft(saved: saved), isNew: false))
         case .sqlite:
             .sqliteEditor(SQLiteConnectionEditorState(app: app, saved: saved))
+        case .snowflake:
+            .snowflakeEditor(SnowflakeConnectionEditorState(app: app, draft: SnowflakeConnectionDraft(saved: saved), isNew: false))
         }
     }
 
@@ -218,6 +223,8 @@ final class ConnectionManagerState {
             return mySQLEditorPage(for: text, kind: kind)
         case .sqlite?:
             return sqliteEditorPage(for: text)
+        case .snowflake?:
+            return snowflakeEditorPage(for: text)
         case .sqlServer?, .azureSQL?:
             do {
                 let draft = try SQLServerConnectionDraft(parsing: text, library: library)
@@ -237,6 +244,18 @@ final class ConnectionManagerState {
         default:
             let draft = ConnectionDraft(connectionString: text, library: library) ?? ConnectionDraft(library: library)
             return .editor(ConnectionEditorState(app: app, draft: draft, isNew: true))
+        }
+    }
+
+    /// A Snowflake connection string in Snowflake's editor, filled in; one that can't be read leaves the editor blank,
+    /// saying why.
+    private func snowflakeEditorPage(for text: String) -> Page {
+        do {
+            return .snowflakeEditor(SnowflakeConnectionEditorState(app: app, draft: try SnowflakeConnectionDraft(parsing: text, library: library), isNew: true))
+        } catch {
+            let editor = SnowflakeConnectionEditorState(app: app, draft: SnowflakeConnectionDraft(), isNew: true)
+            editor.problem = "That connection string couldn’t be read. " + OpenConnection.message(error)
+            return .snowflakeEditor(editor)
         }
     }
 
@@ -463,6 +482,8 @@ final class ConnectionManagerState {
             case .mySQL(let profile): MySQLConnectionString.format(profile)
             // A SQLite connection's `file:` URI.
             case .sqlite(let profile): SQLiteConnectionString.format(profile)
+            // A Snowflake connection's `snowflake://` link, without secrets.
+            case .snowflake(let profile): SnowflakeConnectionString.format(profile)
             }
         }
         guard !strings.isEmpty else { return }
@@ -471,7 +492,8 @@ final class ConnectionManagerState {
     }
 
     /// The kind of database a connection string is for, or nil when it isn't one: MongoDB's (`mongodb://`,
-    /// `mongodb+srv://`), Redis's (`redis://`, `rediss://`), MySQL's (`mysql://`, `jdbc:mysql://`, or `Server=…;Port=…`
+    /// `mongodb+srv://`), Redis's (`redis://`, `rediss://`), Snowflake's (`snowflake://`, `jdbc:snowflake://`, an account's
+    /// `https://….snowflakecomputing.com` address), MySQL's (`mysql://`, `jdbc:mysql://`, or `Server=…;Port=…`
     /// settings with MySQL's keywords), MariaDB's (`mariadb://`, `jdbc:mariadb://`), Amazon Aurora MySQL's (an Amazon RDS
     /// endpoint's host name, or a MySQL string to one), SQLite's (a database file's path, a `file:` URI, `sqlite:` and
     /// `jdbc:sqlite:` strings, `Data Source=` naming a file), SQL Server's (`Server=…;…` settings, `jdbc:sqlserver://`, `sqlserver://`, `mssql://`) or PostgreSQL's (a URI
@@ -481,6 +503,7 @@ final class ConnectionManagerState {
     static func kind(ofConnectionString text: String) -> DatabaseKind? {
         if text.hasPrefix("mongodb://") || text.hasPrefix("mongodb+srv://") { return .mongoDB }
         if RedisConnectionString.looksLikeConnectionString(text) { return .redis }
+        if !text.isEmpty, SnowflakeConnectionString.looksLikeConnectionString(text) { return .snowflake }
         if let kind = MySQLConnectionDraft.kind(ofConnectionString: text) {
             // A kind still to come never gets a connection from a paste or the clipboard.
             return kind.isSupported ? kind : nil
@@ -532,6 +555,7 @@ final class ConnectionManagerState {
         case .auroraMySQL: "a mysql:// or jdbc:mysql:// link, Server=… settings, or an endpoint’s host name from the cluster’s page in AWS"
         case .mariaDB: "a mariadb://, jdbc:mariadb:// or mysql:// link, or Server=… settings"
         case .sqlite: "a database file’s path, a file: URI, or a sqlite:, jdbc:sqlite: or Data Source= string"
+        case .snowflake: "a snowflake:// or jdbc:snowflake:// link, or the account’s https://….snowflakecomputing.com address"
         default: "standard or SRV"
         }
     }
@@ -640,6 +664,21 @@ final class ConnectionManagerState {
                 return
             }
             page = sqliteEditorPage(for: text)
+        case .snowflake:
+            guard usesPastedString else {
+                page = .snowflakeEditor(SnowflakeConnectionEditorState(app: app, draft: SnowflakeConnectionDraft(), isNew: true))
+                return
+            }
+            guard pastedKind == .snowflake else {
+                pasteProblem = pastedKind.map(Self.otherKindProblem)
+                    ?? "That isn’t a Snowflake connection string: it starts with snowflake:// or jdbc:snowflake://, or it’s the account’s https://….snowflakecomputing.com address."
+                return
+            }
+            do {
+                page = .snowflakeEditor(SnowflakeConnectionEditorState(app: app, draft: try SnowflakeConnectionDraft(parsing: text, library: library), isNew: true))
+            } catch {
+                pasteProblem = problem(error)
+            }
         case .redis:
             guard usesPastedString else {
                 page = .redisEditor(RedisConnectionEditorState(app: app, draft: RedisConnectionDraft(), isNew: true))
@@ -698,6 +737,8 @@ private struct ConnectionManagerView: View {
                 MySQLConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
             case .sqliteEditor(let editor):
                 SQLiteConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
+            case .snowflakeEditor(let editor):
+                SnowflakeConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
             }
         }
         .frame(maxWidth: state.widthLimit, maxHeight: state.heightLimit, alignment: .top)
@@ -1125,6 +1166,7 @@ private struct ConnectionRow: View {
         case .sqlServer(let profile): profile.serverDescription
         case .mySQL(let profile): profile.serverDescription
         case .sqlite(let profile): profile.serverDescription
+        case .snowflake(let profile): profile.serverDescription
         }
     }
 
@@ -1157,6 +1199,10 @@ private struct ConnectionRow: View {
         case .sqlite:
             // A file on this Mac: nobody signs in.
             parts.append("None")
+        case .snowflake(let profile):
+            if profile.usesTLS { parts.append("[TLS]") }
+            parts.append((profile.user.isEmpty ? profile.authentication.displayName : profile.user) + " @ "
+                         + (profile.database.isEmpty ? "default" : profile.database))
         }
         return parts.joined(separator: " ")
     }
@@ -1209,7 +1255,7 @@ extension ConnectionManagerState {
     func choose(_ kind: DatabaseKind) {
         guard kind.isSupported else { return }
         switch kind {
-        case .mongoDB, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mySQL, .mariaDB: choosePasteOrManual(kind)
+        case .mongoDB, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mySQL, .mariaDB, .snowflake: choosePasteOrManual(kind)
         case .sqlite: page = .sqliteEditor(SQLiteConnectionEditorState(newIn: app))
         }
     }
@@ -1349,6 +1395,7 @@ private struct PasteOrManualPage: View {
         case .auroraMySQL: "puggledb.cluster-c0ffee123abc.us-east-1.rds.amazonaws.com"
         case .mariaDB: "mariadb://root@db.example.com:3306/shop"
         case .sqlite: "~/Data/shop.sqlite"
+        case .snowflake: "snowflake://jane@myorg-myaccount/SALES/PUBLIC?warehouse=COMPUTE_WH"
         default: "mongodb+srv://user@cluster0.example.net/"
         }
     }

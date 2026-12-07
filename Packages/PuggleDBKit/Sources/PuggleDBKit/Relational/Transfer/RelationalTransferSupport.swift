@@ -80,6 +80,19 @@ protocol RelationalBulkLoadChecking: RelationalBulkLoading {
     func bulkLoadRefusal(for columns: [RelationalColumnInfo]) -> String?
 }
 
+/// A kind that copies a table’s rows inside the server when the copy’s two sessions reach the same one, in one statement on
+/// the target’s connection (Snowflake’s INSERT … SELECT across databases), rather than reading them out and writing them
+/// back. Optional: without it, rows go through the copy as they’re read.
+protocol RelationalInServerCopying: Sendable {
+    /// Whether the target’s connection reads the source’s tables as the source’s session does.
+    func copiesInServer(from source: any RelationalSession, to target: any RelationalSession) async -> Bool
+
+    /// Copies `columns`’ values from one table into another on the target’s connection, and returns the rows copied and
+    /// whether a stop ended it (keeping none).
+    func copyRowsInServer(from source: RelationalObjectRef, to target: RelationalObjectRef, columns: [RelationalColumnInfo],
+                          on connection: any RelationalConnection, stop: TransferStopSignal) async throws -> (rows: Int, wasStopped: Bool)
+}
+
 extension RelationalBulkLoading {
     /// Why the loader can’t load these columns; nil when it can (or doesn’t say).
     func transferRefusal(for columns: [RelationalColumnInfo]) -> String? {

@@ -360,6 +360,12 @@ extension SelfTest {
             await checkSQLiteOffline(app: app, from: mongoWindow)
         }
 
+        // MARK: Snowflake windows
+        if checks(.snowflake) {
+            mongoWindow.bringForward()
+            await checkSnowflakeOffline(app: app, from: mongoWindow)
+        }
+
         // MARK: What SQL windows share
         if checks(.sqlServer) || checks(.mySQL) { await checkRelationalShell(app: app) }
 

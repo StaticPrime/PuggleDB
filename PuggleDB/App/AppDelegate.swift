@@ -66,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SelfTest.runAuroraIfRequested(self)
         SelfTest.runMySQLWorkflowIfRequested(self)
         SelfTest.runMariaDBIfRequested(self)
+        SelfTest.runSnowflakeLiveIfRequested(self)
         if DebugLaunchOptions.isAutomated { return }
         #endif
         if app.settings.showsConnectionManagerAtLaunch {
@@ -142,12 +143,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Links
 
     /// The link schemes PuggleDB opens (its Info.plist's URL types).
-    static let connectionSchemes: Set<String> = ["mongodb", "mongodb+srv", "postgresql", "postgres", "redis", "rediss", "sqlserver", "mssql", "mysql", "mariadb"]
+    static let connectionSchemes: Set<String> = ["mongodb", "mongodb+srv", "postgresql", "postgres", "redis", "rediss", "sqlserver", "mssql", "mysql", "mariadb",
+                                                   "snowflake"]
 
     /// `mongodb://`, `mongodb+srv://`, `postgresql://`, `postgres://`, `redis://`, `rediss://`, `sqlserver://`,
-    /// `mssql://`, `mysql://` and `mariadb://` links from other apps open a new connection with those settings, in the
-    /// editor for its kind (a `mysql://` link to an Amazon RDS host opens Amazon Aurora MySQL's, a `mariadb://` link
-    /// MariaDB's), once PuggleDB has opened (in the new version, without its password, should PuggleDB restart to finish
+    /// `mssql://`, `mysql://`, `mariadb://` and `snowflake://` links from other apps open a new connection with those
+    /// settings, in the editor for its kind (a `mysql://` link to an Amazon RDS host opens Amazon Aurora MySQL's, a
+    /// `mariadb://` link MariaDB's), once PuggleDB has opened (in the new version, without its password, should PuggleDB restart to finish
     /// updating first). Nothing connects, and no password is saved, until the person says so in the editor.
     ///
     /// SQLite database files from Finder (Open With, or dragged onto the Dock icon) open in a SQLite window, through
@@ -225,6 +227,7 @@ enum LaunchHandoff: Codable {
         case .sqlServer?, .azureSQL?: (try? SQLServerConnectionString.parse(text)).map { SQLServerConnectionString.format($0.profile) }
         case let kind? where kind.windowKind == .mySQL: (try? MySQLConnectionString.parse(text, kind: kind)).map { MySQLConnectionString.format($0.profile) }
         case .sqlite?: (try? SQLiteConnectionString.parse(text)).map { SQLiteConnectionString.format($0) }
+        case .snowflake?: (try? SnowflakeConnectionString.parse(text)).map { SnowflakeConnectionString.format($0.profile) }
         default: nil
         }
     }

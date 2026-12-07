@@ -246,7 +246,7 @@ struct RelationalPickerItem: Identifiable, Hashable {
 
 /// A searchable list of snippets or templates by folder, the chosen one described (a template's text previewed);
 /// Return or the action button takes it.
-private struct RelationalPickerView: View {
+struct RelationalPickerView: View {
     let title: String
     let items: [RelationalPickerItem]
     let action: String

@@ -143,6 +143,7 @@ extension SecretKind {
         case .clientCertificatePassword: "the client certificate’s password"
         case .sshPrivateKeyPassphrase: "the SSH private key’s passphrase"
         case .sentinelPassword: "the sentinels’ password"
+        case .privateKeyPassphrase: "the private key’s passphrase"
         default: "the connection’s " + plainName
         }
     }
@@ -161,6 +162,12 @@ extension SecretKind {
         case .sentinelPassword: "sentinels’ password"
         case .clientSecret: "client secret"
         case .awsSecretAccessKey: "AWS secret access key"
+        case .privateKey: "private key"
+        case .privateKeyPassphrase: "private key’s passphrase"
+        case .programmaticAccessToken: "programmatic access token"
+        case .mfaToken: "MFA token"
+        case .idToken: "single sign-on token"
+        case .oauthRefreshToken: "OAuth refresh token"
         }
     }
 }
@@ -181,6 +188,12 @@ extension ConnectionSecrets {
             case .sentinelPassword: sentinelPassword.map { Data($0.utf8) }
             case .clientSecret: clientSecret.map { Data($0.utf8) }
             case .awsSecretAccessKey: awsSecretAccessKey.map { Data($0.utf8) }
+            case .privateKey: privateKey
+            case .privateKeyPassphrase: privateKeyPassphrase.map { Data($0.utf8) }
+            case .programmaticAccessToken: programmaticAccessToken.map { Data($0.utf8) }
+            case .mfaToken: mfaToken.map { Data($0.utf8) }
+            case .idToken: idToken.map { Data($0.utf8) }
+            case .oauthRefreshToken: oauthRefreshToken.map { Data($0.utf8) }
             }
         }
         set {
@@ -197,6 +210,12 @@ extension ConnectionSecrets {
             case .sentinelPassword: sentinelPassword = text
             case .clientSecret: clientSecret = text
             case .awsSecretAccessKey: awsSecretAccessKey = text
+            case .privateKey: privateKey = newValue
+            case .privateKeyPassphrase: privateKeyPassphrase = text
+            case .programmaticAccessToken: programmaticAccessToken = text
+            case .mfaToken: mfaToken = text
+            case .idToken: idToken = text
+            case .oauthRefreshToken: oauthRefreshToken = text
             }
         }
     }

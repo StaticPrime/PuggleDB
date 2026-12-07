@@ -12,6 +12,7 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
     case auroraMySQL = "auroramysql"
     case redis
     case mariaDB = "mariadb"
+    case snowflake
 
     /// The database's own name.
     public var displayName: String {
@@ -25,13 +26,14 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
         case .auroraMySQL: "Amazon Aurora MySQL"
         case .redis: "Redis"
         case .mariaDB: "MariaDB"
+        case .snowflake: "Snowflake"
         }
     }
 
     /// Whether PuggleDB connects to it yet. The rest are offered as coming soon, and can't be chosen.
     public var isSupported: Bool {
         switch self {
-        case .mongoDB, .mySQL, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mariaDB, .sqlite: true
+        case .mongoDB, .mySQL, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mariaDB, .sqlite, .snowflake: true
         }
     }
 
@@ -41,7 +43,7 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
         switch self {
         case .azureSQL: .sqlServer
         case .auroraMySQL, .mariaDB: .mySQL
-        case .mongoDB, .mySQL, .postgreSQL, .sqlite, .sqlServer, .redis: self
+        case .mongoDB, .mySQL, .postgreSQL, .sqlite, .sqlServer, .redis, .snowflake: self
         }
     }
 
@@ -83,6 +85,8 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case mySQL(MySQLProfile)
         /// A SQLite database file.
         case sqlite(SQLiteProfile)
+        /// A Snowflake account.
+        case snowflake(SnowflakeProfile)
     }
 
     public var settings: Settings
@@ -120,6 +124,11 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         self.folderID = folderID
     }
 
+    public init(snowflake: SnowflakeProfile, folderID: UUID? = nil) {
+        settings = .snowflake(snowflake)
+        self.folderID = folderID
+    }
+
     public var kind: DatabaseKind {
         switch settings {
         case .mongoDB: .mongoDB
@@ -128,6 +137,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .sqlServer(let profile): profile.kind
         case .mySQL(let profile): profile.kind
         case .sqlite: .sqlite
+        case .snowflake: .snowflake
         }
     }
 
@@ -168,6 +178,12 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         set { if let newValue { settings = .sqlite(newValue) } }
     }
 
+    /// The Snowflake settings, nil for another kind. Setting them makes this a Snowflake connection.
+    public var snowflake: SnowflakeProfile? {
+        get { if case .snowflake(let profile) = settings { profile } else { nil } }
+        set { if let newValue { settings = .snowflake(newValue) } }
+    }
+
     public var id: ConnectionProfile.ID {
         switch settings {
         case .mongoDB(let profile): profile.id
@@ -176,6 +192,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .sqlServer(let profile): profile.id
         case .mySQL(let profile): profile.id
         case .sqlite(let profile): profile.id
+        case .snowflake(let profile): profile.id
         }
     }
 
@@ -188,6 +205,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .sqlServer(let profile): profile.name
         case .mySQL(let profile): profile.name
         case .sqlite(let profile): profile.name
+        case .snowflake(let profile): profile.name
         }
     }
 
@@ -201,6 +219,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .sqlServer(let profile): return profile.suggestedName
         case .mySQL(let profile): return profile.suggestedName
         case .sqlite(let profile): return profile.suggestedName
+        case .snowflake(let profile): return profile.suggestedName
         }
     }
 
@@ -214,6 +233,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .sqlServer(let profile): profile.serverDescription
         case .mySQL(let profile): profile.serverDescription
         case .sqlite(let profile): profile.serverDescription
+        case .snowflake(let profile): profile.serverDescription
         }
     }
 
@@ -226,6 +246,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .sqlServer(let profile): profile.color
             case .mySQL(let profile): profile.color
             case .sqlite(let profile): profile.color
+            case .snowflake(let profile): profile.color
             }
         }
         set {
@@ -248,6 +269,9 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .sqlite(var profile):
                 profile.color = newValue
                 settings = .sqlite(profile)
+            case .snowflake(var profile):
+                profile.color = newValue
+                settings = .snowflake(profile)
             }
         }
     }
@@ -260,6 +284,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .sqlServer(let profile): profile.isReadOnly
         case .mySQL(let profile): profile.isReadOnly
         case .sqlite(let profile): profile.opensReadOnly
+        case .snowflake(let profile): profile.isReadOnly
         }
     }
 
@@ -272,6 +297,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .sqlServer(let profile): profile.lastConnectedAt
             case .mySQL(let profile): profile.lastConnectedAt
             case .sqlite(let profile): profile.lastConnectedAt
+            case .snowflake(let profile): profile.lastConnectedAt
             }
         }
         set {
@@ -294,6 +320,9 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .sqlite(var profile):
                 profile.lastConnectedAt = newValue
                 settings = .sqlite(profile)
+            case .snowflake(var profile):
+                profile.lastConnectedAt = newValue
+                settings = .snowflake(profile)
             }
         }
     }
@@ -308,6 +337,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .sqlServer(let profile): copy.settings = .sqlServer(profile.duplicate(id: id))
         case .mySQL(let profile): copy.settings = .mySQL(profile.duplicate(id: id))
         case .sqlite(let profile): copy.settings = .sqlite(profile.duplicate(id: id))
+        case .snowflake(let profile): copy.settings = .snowflake(profile.duplicate(id: id))
         }
         return copy
     }
@@ -506,7 +536,8 @@ private struct LibraryFile: Codable {
 /// One connection in the file: `{ "kind": "mongodb", "folder": "…", "tags": […], "mongodb": { … } }`, or the same
 /// with `"postgresql"` or `"redis"`. SQL Server and Azure SQL Database connections both keep their settings under
 /// `"sqlserver"`, with the entry’s kind saying which (`"sqlserver"` or `"azuresql"`), and Amazon Aurora MySQL and MySQL
-/// connections theirs under `"mysql"` (`"auroramysql"` or `"mysql"`). SQLite connections keep theirs under `"sqlite"`.
+/// connections theirs under `"mysql"` (`"auroramysql"` or `"mysql"`). SQLite connections keep theirs under `"sqlite"`,
+/// and Snowflake connections theirs under `"snowflake"`.
 /// Entries this version can’t read keep their JSON.
 private struct LibraryEntry: Codable {
     var connection: SavedConnection?
@@ -523,7 +554,7 @@ private struct LibraryEntry: Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, folder, tags, mongodb, postgresql, redis, sqlserver, mysql, sqlite
+        case kind, folder, tags, mongodb, postgresql, redis, sqlserver, mysql, sqlite, snowflake
     }
 
     init(from decoder: any Decoder) throws {
@@ -555,6 +586,8 @@ private struct LibraryEntry: Codable {
             }
         case DatabaseKind.sqlite.rawValue?:
             connection = (try? container.decode(SQLiteProfile.self, forKey: .sqlite)).map { SavedConnection(sqlite: $0, folderID: folder) }
+        case DatabaseKind.snowflake.rawValue?:
+            connection = (try? container.decode(SnowflakeProfile.self, forKey: .snowflake)).map { SavedConnection(snowflake: $0, folderID: folder) }
         default:
             connection = nil
         }
@@ -576,6 +609,7 @@ private struct LibraryEntry: Codable {
         case .sqlServer(let profile): try container.encode(profile, forKey: .sqlserver)
         case .mySQL(let profile): try container.encode(profile, forKey: .mysql)
         case .sqlite(let profile): try container.encode(profile, forKey: .sqlite)
+        case .snowflake(let profile): try container.encode(profile, forKey: .snowflake)
         }
     }
 }

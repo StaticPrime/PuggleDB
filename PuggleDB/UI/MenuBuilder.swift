@@ -28,6 +28,8 @@ enum MenuBuilder {
     typealias M = MySQLWindowController
     /// SQLite's own commands.
     typealias L = SQLiteWindowController
+    /// Snowflake's own commands.
+    typealias F = SnowflakeWindowController
 
     static func item(_ title: String, _ action: Selector?, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command,
                      symbol: String? = nil) -> NSMenuItem {
@@ -53,7 +55,7 @@ enum MenuBuilder {
     /// The items the SQL windows' areas add to a menu, after a separator (nothing when they add none): the shared areas'
     /// once, then each kind's own areas'.
     private static func areaItems(_ menu: TopMenu) -> [NSMenuItem] {
-        let items = (Q.sharedAreaMenuItems + S.kindMenuItems + M.kindMenuItems + L.kindMenuItems).filter { $0.menu == menu }.map(\.item)
+        let items = (Q.sharedAreaMenuItems + S.kindMenuItems + M.kindMenuItems + L.kindMenuItems + F.kindMenuItems).filter { $0.menu == menu }.map(\.item)
         return items.isEmpty ? [] : [.separator()] + items
     }
 
@@ -654,6 +656,7 @@ extension MenuBuilder {
         .sqlServer: [#selector(ResultActions.copyValue(_:))],
         .mySQL: [#selector(ResultActions.copyValue(_:))],
         .sqlite: [#selector(ResultActions.copyValue(_:))],
+        .snowflake: [#selector(ResultActions.copyValue(_:))],
     ]
 
     /// Menus and commands named for MongoDB (their titles as built), and what the other kinds' windows call them: a
@@ -691,6 +694,13 @@ extension MenuBuilder {
             "Run Entire Script": "Run All", "Restore from SQL File…": "Run SQL File…", "Server Settings": "Database Settings",
             "Explain": "Show Estimated Plan", "Explain Analyze": "Show Actual Plan",
         ],
+        .snowflake: [
+            "Collection": "Table", "Document": "Row", "Add Database…": "New Database…", "Add View…": "New View…",
+            "Open Collection in New Tab": "Open Table in New Tab", "Insert Document…": "Add Row", "Count Documents": "Count Rows",
+            "Clear Query": "Clear Filter", "Run Query": "Run Statement", "Run Entire Script": "Run All", "Restore from SQL File…": "Run SQL File…",
+            "Explain": "Show Estimated Plan", "Explain Analyze": "Show Actual Plan", "CREATE OR ALTER": "CREATE OR REPLACE", "EXECUTE": "CALL",
+            "Stored Procedure…": "Procedure…", "Security": "Users and Roles",
+        ],
     ]
 
     /// What a kind's windows call a command whose title as built is `title`, as the menu bar names it in them: Script As
@@ -702,6 +712,7 @@ extension MenuBuilder {
     /// Each kind of window, and the window controller class that answers its commands.
     private static let windowClasses: [(kind: DatabaseKind, controller: AnyClass)] = [
         (.mongoDB, W.self), (.postgreSQL, P.self), (.redis, R.self), (.sqlServer, S.self), (.mySQL, M.self), (.sqlite, L.self),
+        (.snowflake, F.self),
     ]
 
     /// The window kinds the menu bar can follow.

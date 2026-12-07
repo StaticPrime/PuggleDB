@@ -318,12 +318,19 @@ final class RelationalChangeState: Identifiable {
     /// A note under the SQL: what’s worth knowing before running it.
     var warning: String?
     /// What the person should know before it runs, a sentence each (a rebuild’s list of what’s made again or lost),
-    /// listed under the SQL with `notesTitle` over them.
-    var notes: [String]
+    /// listed under the SQL with `notesTitle` over them: as the options are now, when they change what's worth knowing
+    /// (`notesFor`).
+    var notes: [String] {
+        get { notesFor?(chosen) ?? fixedNotes }
+        set { fixedNotes = newValue }
+    }
+    private var fixedNotes: [String]
     var notesTitle = "What to know"
     /// A big script (a table’s rebuild): the sheet is wider, and its SQL taller.
     var isLarge = false
     @ObservationIgnored private let build: ([String: Bool]) -> RelationalChange
+    /// The notes for the options chosen, in place of the fixed ones, when an option changes them (a rename turned off).
+    @ObservationIgnored private let notesFor: (([String: Bool]) -> [String])?
     /// After the change is made: refresh what shows it.
     @ObservationIgnored var onDone: (() -> Void)?
     /// After a failure that left some statements applied (they ran each on its own): refresh what shows them.
@@ -332,7 +339,7 @@ final class RelationalChangeState: Identifiable {
 
     init(title: String, message: String, actionTitle: String, isDestructive: Bool = false, connection: any RelationalChangeRunning,
          options: [RelationalChangeOption] = [], confirmName: String? = nil, warning: String? = nil, notes: [String] = [],
-         build: @escaping ([String: Bool]) -> RelationalChange) {
+         notesFor: (([String: Bool]) -> [String])? = nil, build: @escaping ([String: Bool]) -> RelationalChange) {
         self.title = title
         self.message = message
         self.actionTitle = actionTitle
@@ -341,7 +348,8 @@ final class RelationalChangeState: Identifiable {
         self.options = options
         self.confirmName = confirmName
         self.warning = warning
-        self.notes = notes
+        self.fixedNotes = notes
+        self.notesFor = notesFor
         self.build = build
     }
 
@@ -352,9 +360,10 @@ final class RelationalChangeState: Identifiable {
                   confirmName: confirmName, warning: warning, notes: notes) { _ in change }
     }
 
-    var change: RelationalChange {
-        build(Dictionary(options.map { ($0.id, $0.isOn) }, uniquingKeysWith: { first, _ in first }))
-    }
+    /// Each option's choice, by its id.
+    var chosen: [String: Bool] { Dictionary(options.map { ($0.id, $0.isOn) }, uniquingKeysWith: { first, _ in first }) }
+
+    var change: RelationalChange { build(chosen) }
 
     func isOn(_ option: String) -> Bool { options.first { $0.id == option }?.isOn ?? false }
 

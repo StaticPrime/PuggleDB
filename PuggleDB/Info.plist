@@ -140,7 +140,22 @@
 				<string>mariadb</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Snowflake Connection String</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>snowflake</string>
+			</array>
+		</dict>
 	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>PuggleDBEntraClientID</key>
 	<string>$(PUGGLEDB_ENTRA_CLIENT_ID)</string>
 	<key>PuggleUpdateURL</key>

@@ -107,6 +107,13 @@ public enum ConnectionStringError: Error, Hashable, Sendable, LocalizedError {
     case notSQLite
     /// A setting that names no file PuggleDB can open (an in-memory or temporary database), with why.
     case unsupportedSQLiteSetting(key: String, reason: String)
+    // Snowflake connection strings
+    /// Nothing was entered where a Snowflake connection string was expected.
+    case emptySnowflake
+    /// Not a `snowflake://` link, a `jdbc:snowflake://` string or an account's URL.
+    case notSnowflake
+    /// The account isn't an account identifier (empty when the string names none).
+    case invalidSnowflakeAccount(String)
 
     public var errorDescription: String? {
         switch self {
@@ -199,6 +206,14 @@ public enum ConnectionStringError: Error, Hashable, Sendable, LocalizedError {
         case .notSQLite:
             "A SQLite connection string is a database file’s path, like ~/Documents/shop.sqlite, a file: URI, or a sqlite:, jdbc:sqlite: or Data Source= string naming the file."
         case let .unsupportedSQLiteSetting(key, reason): "\(key) isn’t supported: \(reason)"
+        case .emptySnowflake:
+            "Enter a connection string that starts with snowflake://, like snowflake://jsmith@myorg-myaccount/SALES?warehouse=COMPUTE_WH, or the account’s URL."
+        case .notSnowflake:
+            "A Snowflake connection string starts with snowflake:// or jdbc:snowflake://, like snowflake://jsmith@myorg-myaccount/SALES, or is the account’s URL, like https://myorg-myaccount.snowflakecomputing.com."
+        case .invalidSnowflakeAccount(let account):
+            account.isEmpty
+                ? "Add the account identifier, like snowflake://jsmith@myorg-myaccount."
+                : "“\(account)” isn’t a Snowflake account identifier. Use the organization and account name, like myorg-myaccount, or the account locator, like xy12345.us-east-2.aws."
         }
     }
 

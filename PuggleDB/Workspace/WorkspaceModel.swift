@@ -289,9 +289,9 @@ final class WorkspaceModel {
                 openShell(in: connection, database: database, script: script)?.markSaved(as: query.id)
             case .sql(let sql):
                 openSQL(in: connection, database: database, script: sql)?.markSaved(as: query.id)
-            case .postgreSQL, .redis, .redisSearch, .sqlServer, .mySQL, .sqlite:
-                // PostgreSQL, Redis, SQL Server, MySQL and SQLite queries open in windows of their own kind (`AppModel.load`
-                // sends them there).
+            case .postgreSQL, .redis, .redisSearch, .sqlServer, .mySQL, .sqlite, .snowflake:
+                // PostgreSQL, Redis, SQL Server, MySQL, SQLite and Snowflake queries open in windows of their own kind
+                // (`AppModel.load` sends them there).
                 break
             }
         }

@@ -46,6 +46,7 @@ struct RelationalTransferChoices {
         case .sqlServer: .sqlServer
         case .mySQL: .mySQL
         case .sqlite: .sqlite
+        case .snowflake: .snowflake
         default: .standard
         }
     }

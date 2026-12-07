@@ -131,6 +131,7 @@ extension AppModel {
         case .sqlServer, .azureSQL: SQLServerWindowController(app: self)
         case .mySQL, .auroraMySQL, .mariaDB: MySQLWindowController(app: self)
         case .sqlite: SQLiteWindowController(app: self)
+        case .snowflake: SnowflakeWindowController(app: self)
         }
     }
 
@@ -243,6 +244,7 @@ extension AppModel {
             case .sqlServer, .azureSQL: return "Connect to a SQL Server first: the query has no connection of its own."
             case .mySQL, .auroraMySQL, .mariaDB: return "Connect to a MySQL server first: the query has no connection of its own."
             case .sqlite: return "Open a SQLite database first: the query has no connection of its own."
+            case .snowflake: return "Connect to a Snowflake account first: the query has no connection of its own."
             default: return "Open a collection first: the query has no target of its own."
             }
         }
@@ -272,6 +274,7 @@ extension QueryBody {
         // MySQL's queries run on MySQL and Amazon Aurora MySQL connections: both open in MySQL windows.
         case .mySQL: .mySQL
         case .sqlite: .sqlite
+        case .snowflake: .snowflake
         }
     }
 }

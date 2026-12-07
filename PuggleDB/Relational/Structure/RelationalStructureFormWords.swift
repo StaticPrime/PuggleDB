@@ -36,6 +36,7 @@ struct RelationalStructureFormWords {
     static func words(for kind: DatabaseKind) -> RelationalStructureFormWords {
         if kind == .mariaDB { return .mariaDB }
         if kind.windowKind == .sqlite { return .sqlite }
+        if kind.windowKind == .snowflake { return .snowflake }
         return kind.windowKind == .mySQL ? .mySQL : .sqlServer
     }
 

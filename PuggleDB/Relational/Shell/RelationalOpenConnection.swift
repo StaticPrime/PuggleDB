@@ -332,6 +332,9 @@ extension SavedConnection {
             RelationalConnectionSettings(database: profile.database, showsAllDatabases: profile.showsAllDatabases,
                                          hidesSystemObjects: !profile.showsSystemDatabases, isProduction: profile.environment == .production,
                                          isDevelopment: profile.environment == .development)
+        // A Snowflake profile keeps no environment or database filters: the explorer shows every database, system ones apart.
+        case .snowflake(let profile):
+            RelationalConnectionSettings(database: profile.database)
         case .mongoDB, .postgreSQL, .redis, .sqlite:
             RelationalConnectionSettings()
         }

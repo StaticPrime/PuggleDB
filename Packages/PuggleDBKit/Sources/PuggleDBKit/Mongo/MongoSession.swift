@@ -48,15 +48,31 @@ public struct ConnectionSecrets: Hashable, Sendable, CustomStringConvertible, Cu
     public var awsSessionToken: String?
     /// The password Redis sentinels ask for (the primary's own is `password`).
     public var sentinelPassword: String?
-    /// A Microsoft Entra ID service principal’s client secret, for SQL Server and Azure SQL Database.
+    /// A client secret: a Microsoft Entra ID service principal’s, for SQL Server and Azure SQL Database, or a Snowflake
+    /// connection’s OAuth client’s.
     public var clientSecret: String?
     /// An AWS secret access key, for an Amazon Aurora MySQL connection’s AWS settings (with `awsSessionToken` for
     /// temporary keys). MongoDB and PostgreSQL keep theirs as `password`.
     public var awsSecretAccessKey: String?
+    /// The private key a key-pair sign-in signs with (a Snowflake user’s RSA key), as the key file’s bytes: PEM, PKCS #8
+    /// (encrypted or not) or PKCS #1.
+    public var privateKey: Data?
+    /// The passphrase that opens `privateKey` when it’s encrypted.
+    public var privateKeyPassphrase: String?
+    /// A programmatic access token, signed in with in place of a password (Snowflake’s).
+    public var programmaticAccessToken: String?
+    /// The token a server gave to skip the second factor of a password sign-in with MFA for a while (Snowflake’s MFA token).
+    public var mfaToken: String?
+    /// The token a server gave to skip the browser on the next single sign-on (Snowflake’s ID token).
+    public var idToken: String?
+    /// An OAuth refresh token, for a new access token without signing in again.
+    public var oauthRefreshToken: String?
 
     public init(password: String? = nil, clientCertificate: Data? = nil, clientCertificatePassword: String? = nil, sshPassword: String? = nil,
                 sshPrivateKey: Data? = nil, sshPrivateKeyPassphrase: String? = nil, proxyPassword: String? = nil, awsSessionToken: String? = nil,
-                sentinelPassword: String? = nil, clientSecret: String? = nil, awsSecretAccessKey: String? = nil) {
+                sentinelPassword: String? = nil, clientSecret: String? = nil, awsSecretAccessKey: String? = nil, privateKey: Data? = nil,
+                privateKeyPassphrase: String? = nil, programmaticAccessToken: String? = nil, mfaToken: String? = nil, idToken: String? = nil,
+                oauthRefreshToken: String? = nil) {
         self.password = password
         self.clientCertificate = clientCertificate
         self.clientCertificatePassword = clientCertificatePassword
@@ -68,6 +84,12 @@ public struct ConnectionSecrets: Hashable, Sendable, CustomStringConvertible, Cu
         self.sentinelPassword = sentinelPassword
         self.clientSecret = clientSecret
         self.awsSecretAccessKey = awsSecretAccessKey
+        self.privateKey = privateKey
+        self.privateKeyPassphrase = privateKeyPassphrase
+        self.programmaticAccessToken = programmaticAccessToken
+        self.mfaToken = mfaToken
+        self.idToken = idToken
+        self.oauthRefreshToken = oauthRefreshToken
     }
 
     public var description: String {
@@ -77,7 +99,9 @@ public struct ConnectionSecrets: Hashable, Sendable, CustomStringConvertible, Cu
             + "clientCertificatePassword: \(shown(clientCertificatePassword)), sshPassword: \(shown(sshPassword)), "
             + "sshPrivateKey: \(shown(sshPrivateKey)), sshPrivateKeyPassphrase: \(shown(sshPrivateKeyPassphrase)), "
             + "proxyPassword: \(shown(proxyPassword)), awsSessionToken: \(shown(awsSessionToken)), sentinelPassword: \(shown(sentinelPassword)), "
-            + "clientSecret: \(shown(clientSecret)), awsSecretAccessKey: \(shown(awsSecretAccessKey)))"
+            + "clientSecret: \(shown(clientSecret)), awsSecretAccessKey: \(shown(awsSecretAccessKey)), privateKey: \(shown(privateKey)), "
+            + "privateKeyPassphrase: \(shown(privateKeyPassphrase)), programmaticAccessToken: \(shown(programmaticAccessToken)), "
+            + "mfaToken: \(shown(mfaToken)), idToken: \(shown(idToken)), oauthRefreshToken: \(shown(oauthRefreshToken)))"
     }
 
     public var debugDescription: String { description }

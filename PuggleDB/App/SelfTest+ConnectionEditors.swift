@@ -3,8 +3,8 @@ import AppKit
 import PuggleDBKit
 import SwiftUI
 
-/// The main self-test's checks of the MongoDB, PostgreSQL, Redis and SQL Server connection editors against what MySQL's
-/// does (`checkConnectionEditors`, in every run), with no server: a connection saved without a name, the fields' names
+/// The main self-test's checks of the MongoDB, PostgreSQL, Redis, SQL Server and Snowflake connection editors against what
+/// MySQL's does (`checkConnectionEditors`, in every run), with no server: a connection saved without a name, the fields' names
 /// for VoiceOver, the sheet's height, a failed Test Connection, and a certificate authority's file that isn't PEM. The
 /// editors are drawn in windows that never show. Check names start with "editors: ".
 extension SelfTest {
@@ -23,6 +23,7 @@ extension SelfTest {
         checkEditorsCertificateAuthority(app: app)
         await checkEditorsAttributedNames(app: app)
         await checkSheetsOnSmallestWindow(app: app)
+        if checks(.snowflake) { await checkSnowflakeEditors(app: app) }
     }
 
     // MARK: A connection without a name
@@ -54,6 +55,13 @@ extension SelfTest {
                 editor.draft.profile.database = "pugshop"
                 editor.draft.user = "pug"
                 return (editor.canSave, AnyView(SQLServerConnectionEditorView(editor: editor) { _, _ in }), { await editor.save() })
+            }),
+            ("Snowflake", "pugshop-main/SHOP", {
+                let editor = SnowflakeConnectionEditorState(app: app, draft: SnowflakeConnectionDraft(), isNew: true, connector: SampleSnowflake.connector)
+                editor.draft.profile.account = "pugshop-main"
+                editor.draft.profile.user = "PUG"
+                editor.draft.profile.database = "SHOP"
+                return (editor.canSave, AnyView(SnowflakeConnectionEditorView(editor: editor) { _, _ in }), { await editor.save() })
             }),
         ]
         for kind in kinds {
@@ -88,11 +96,13 @@ extension SelfTest {
     /// Advanced tab, are the one setting twice, under the same names.
     private static func checkEditorsAccessibility(app: AppModel) async {
         let kinds = [("MongoDB", mongoScenes(app: app)), ("PostgreSQL", postgresScenes(app: app)), ("Redis", redisScenes(app: app)),
-                     ("SQL Server", sqlServerScenes(app: app))]
+                     ("SQL Server", sqlServerScenes(app: app)), ("Snowflake", snowflakeScenes(app: app))]
         let swatches = Set(ConnectionColor.allCases.map(\.displayName))
-        // What shows the check reaches SwiftUI's own controls, not only AppKit's fields.
-        let expected: Set<String> = ["AXTextField", "AXPopUpButton", "AXCheckBox", "AXRadioGroup", "AXButton", "AXLink"]
+        // What shows the check reaches SwiftUI's own controls, not only AppKit's fields. Snowflake's editor has no link
+        // buttons (it has no list to add a server or keyword to).
+        let controls: Set<String> = ["AXTextField", "AXPopUpButton", "AXCheckBox", "AXRadioGroup", "AXButton", "AXLink"]
         for (kind, scenes) in kinds {
+            let expected = kind == "Snowflake" ? controls.subtracting(["AXLink"]) : controls
             var unnamed: [String] = [], repeated: [String] = [], misnamed: [String] = [], shown = 0, roles: Set<String> = []
             for scene in scenes {
                 let screen = SelfTestOffScreen(scene.view)
@@ -234,6 +244,27 @@ extension SelfTest {
             + SQLServerSignInMethod.allCases.map { scene(.azureSQL, $0) }
     }
 
+    /// Each way of signing in to Snowflake, the first through SSH and a proxy, the key pair's with a key chosen.
+    private static func snowflakeScenes(app: AppModel) -> [EditorScene] {
+        func scene(_ signIn: SnowflakeSignInMethod, _ setUp: (SnowflakeConnectionEditorState) -> Void = { _ in }) -> EditorScene {
+            let editor = SnowflakeConnectionEditorState(app: app, draft: SnowflakeConnectionDraft(), isNew: true, connector: SampleSnowflake.connector)
+            editor.draft.signIn = signIn
+            setUp(editor)
+            return EditorScene(name: signIn.rawValue, view: AnyView(SnowflakeConnectionEditorView(editor: editor) { _, _ in }),
+                               tabs: SnowflakeConnectionEditorState.Tab.allCases.map { tab in (tab.rawValue, { editor.tab = tab }) })
+        }
+        let first = scene(.password) { editor in
+            editor.draft.profile.transport = .ssh
+            editor.draft.profile.ssh = SSHSettings()
+            editor.draft.profile.proxy = ProxySettings()
+        }
+        let keyPair = scene(.keyPair) { editor in
+            editor.draft.privateKey = Data("key".utf8)
+            editor.draft.keyFileName = "rsa_key.p8"
+        }
+        return [first, keyPair] + SnowflakeSignInMethod.allCases.filter { $0 != .password && $0 != .keyPair }.map { scene($0) }
+    }
+
     // MARK: The sheet's height
 
     /// No editor's sheet is taller than MySQL's at its tallest: a long tab scrolls instead, so Save and Test Connection
@@ -265,6 +296,11 @@ extension SelfTest {
         redis.draft.hosts = (1...16).map { HostRow(host: "node\($0).pugshop.example", port: "") }
         let sqlServer = SQLServerConnectionEditorState(app: app, draft: SQLServerConnectionDraft(kind: .sqlServer), isNew: true)
         sqlServer.draft.parameters = rows
+        let snowflake = SnowflakeConnectionEditorState(app: app, draft: SnowflakeConnectionDraft(), isNew: true, connector: SampleSnowflake.connector)
+        snowflake.draft.signIn = .externalOAuth
+        snowflake.draft.profile.transport = .ssh
+        snowflake.draft.profile.ssh = SSHSettings()
+        snowflake.draft.profile.proxy = ProxySettings()
         let heights: [(String, CGFloat)] = [
             ("MongoDB", await tallest(AnyView(ConnectionEditorView(editor: mongo) { _, _ in }), tabs: ConnectionEditorState.Tab.allCases.map { tab in { mongo.tab = tab } })),
             ("PostgreSQL", await tallest(AnyView(PostgresConnectionEditorView(editor: postgres) { _, _ in }),
@@ -272,6 +308,8 @@ extension SelfTest {
             ("Redis", await tallest(AnyView(RedisConnectionEditorView(editor: redis) { _, _ in }), tabs: RedisConnectionEditorState.Tab.allCases.map { tab in { redis.tab = tab } })),
             ("SQL Server", await tallest(AnyView(SQLServerConnectionEditorView(editor: sqlServer) { _, _ in }),
                                          tabs: SQLServerConnectionEditorState.Tab.allCases.map { tab in { sqlServer.tab = tab } })),
+            ("Snowflake", await tallest(AnyView(SnowflakeConnectionEditorView(editor: snowflake) { _, _ in }),
+                                        tabs: SnowflakeConnectionEditorState.Tab.allCases.map { tab in { snowflake.tab = tab } })),
         ]
         for (kind, height) in heights {
             // Within two points: a sheet's height can come out a point apart from one run to the next.
@@ -334,6 +372,16 @@ extension SelfTest {
                       && !other.contains { $0.hasPrefix("Nothing takes connections there.") },
                   texts.joined(separator: " | ") + " || " + other.joined(separator: " | "))
         }
+        // Snowflake's: a host of its own (a private link's, a local stand-in's) is the only place a connection is refused.
+        let snowflake = SnowflakeConnectionEditorState(app: app, draft: SnowflakeConnectionDraft(), isNew: true, connector: SampleSnowflake.connector)
+        snowflake.draft.profile.account = "pugshop-main"
+        snowflake.draft.profile.host = place
+        let refused = "Couldn’t reach \(place):443: connection refused."
+        (snowflake.testSteps, snowflake.testFailure) = (failed(refused), refused)
+        let texts = await said(AnyView(SnowflakeTestConnectionView(editor: snowflake)))
+        check("editors: a Snowflake Test Connection that failed says so once, under its steps, and what to check when nothing took the connection",
+              texts.filter { $0 == refused }.count == 1 && texts.filter { $0.hasPrefix("Nothing takes connections there.") }.count == 1,
+              texts.joined(separator: " | "))
     }
 
     // MARK: A certificate authority that isn't PEM
@@ -545,6 +593,17 @@ extension SelfTest {
                                        string: { editor.showsConnectionString = $0 }))
         }
 
+        let snowflake = SnowflakeConnectionEditorState(app: app, draft: SnowflakeConnectionDraft(), isNew: true, connector: SampleSnowflake.connector)
+        snowflake.draft.signIn = .externalOAuth
+        snowflake.draft.profile.transport = .ssh
+        snowflake.draft.profile.ssh = SSHSettings()
+        snowflake.draft.profile.proxy = ProxySettings()
+        snowflake.problem = sentence
+        editors.append(ShownEditor(kind: "Snowflake", page: .snowflakeEditor(snowflake),
+                                   tabs: SnowflakeConnectionEditorState.Tab.allCases.map { tab in (tab.rawValue, { snowflake.tab = tab }) },
+                                   test: { (snowflake.testSteps, snowflake.testFailure, snowflake.showsTest) = (steps, failure, $0) },
+                                   string: { snowflake.showsConnectionString = $0 }))
+
         var pages: [String] = [], over: [String] = [], listNames: [String] = [], passwordNames: [String] = [], signInTitles: [String] = []
         ConnectionManager.show(app: app, over: window)
         _ = await waitFor { window.attachedSheet != nil }
@@ -573,7 +632,7 @@ extension SelfTest {
             state.page = .chooseKind
             if let problem = await misfit(window.attachedSheet, ["Cancel"], padding: 24) { pages.append("kinds: \(problem)") }
             let pasted = (1...6).map { "Server=node\($0).pugshop.example;Database=pugshop;User Id=pug;" }.joined(separator: "\n")
-            for kind in [DatabaseKind.mongoDB, .postgreSQL, .redis, .sqlServer, .azureSQL, .mySQL, .auroraMySQL] {
+            for kind in [DatabaseKind.mongoDB, .postgreSQL, .redis, .sqlServer, .azureSQL, .mySQL, .auroraMySQL, .snowflake] {
                 state.choosePasteOrManual(kind)
                 // Filled in before the page shows, so it never reads the clipboard.
                 state.pastedString = pasted

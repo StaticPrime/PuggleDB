@@ -267,6 +267,7 @@ private struct QueryList: View {
         case .sqlServer: "cylinder"
         case .mySQL: "cylinder.split.1x2"
         case .sqlite: "internaldrive"
+        case .snowflake: "snowflake"
         }
     }
 }

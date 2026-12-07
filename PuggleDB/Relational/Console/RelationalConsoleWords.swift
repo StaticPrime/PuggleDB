@@ -30,6 +30,7 @@ struct RelationalConsoleWords {
         switch kind.windowKind {
         case .mySQL: .mySQL
         case .sqlite: .sqlite
+        case .snowflake: .snowflake
         default: .sqlServer
         }
     }

@@ -96,7 +96,9 @@ final class AppModel {
         let mySQL = MySQLWindowConnector(base: liveMySQLConnector())
         #endif
         return [.sqlServer: SQLServerPasswordChangingConnector(base: liveSQLServerConnector()), .mySQL: mySQL,
-                .sqlite: SQLiteWindowConnector(base: SQLiteConnector())]
+                .sqlite: SQLiteWindowConnector(base: SQLiteConnector()),
+                .snowflake: SnowflakeConnector(interaction: SnowflakeSignInPrompts(), files: SnowflakeFilePanelAccess(),
+                                               sshHostKeys: KnownHosts.shared)]
     }
 
     /// MySQL and Amazon Aurora MySQL over the network, with the app's known SSH hosts.

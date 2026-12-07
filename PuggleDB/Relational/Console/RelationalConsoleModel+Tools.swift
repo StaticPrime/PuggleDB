@@ -119,7 +119,8 @@ extension RelationalConsoleModel {
             } else {
                 let item = NSMenuItem(title: "Cut at \((preferences.maxValueLength ?? 0).formatted()) Characters", action: nil, keyEquivalent: "")
                 item.isEnabled = false
-                item.toolTip = "Only the first characters were read. The whole value can be read again when the result is a table’s rows with its key."
+                item.toolTip = support?.wholeValueRefusal
+                    ?? "Only the first characters were read. The whole value can be read again when the result is a table’s rows with its key."
                 items.append(item)
             }
         }
@@ -136,7 +137,7 @@ extension RelationalConsoleModel {
     /// Whether a cut value can be read again: the result is the batch's first (so the server can say where its columns
     /// come from), or its columns already say.
     func canLoadWholeValue(in result: RelationalConsoleResult, column: Int) -> Bool {
-        guard result.columns.indices.contains(column), connection.session != nil else { return false }
+        guard result.columns.indices.contains(column), connection.session != nil, support?.wholeValueRefusal == nil else { return false }
         return result.columns[column].origin != nil || result.number == 1
     }
 

@@ -336,9 +336,15 @@ struct RelationalCopyRunner {
         return outcome
     }
 
-    /// Streams the source’s rows into the target: through the kind’s bulk load when the copy may use it and it takes the
-    /// columns, INSERT statements otherwise.
+    /// Streams the source’s rows into the target: inside the server when the kind copies there and both sessions reach it,
+    /// through the kind’s bulk load when the copy may use it and it takes the columns, INSERT statements otherwise.
     private mutating func copyRows(_ item: Item, columns: [RelationalColumnInfo], into connection: any RelationalConnection) async throws -> Outcome {
+        if let inServer = targetDialect as? any RelationalInServerCopying, await inServer.copiesInServer(from: source, to: target) {
+            let copied = try await inServer.copyRowsInServer(from: item.source, to: item.target, columns: columns, on: connection, stop: stop)
+            reporter.progress.documents += copied.rows
+            reporter.report()
+            return Outcome(rows: copied.rows, wasStopped: copied.wasStopped)
+        }
         let select = sourceDialect.selectSQL(RelationalTableQuery(object: item.source, columns: columns.map { sourceDialect.quoteIdentifier($0.name) }))
         let reporterBox = RelationalTransferBox(reporter)
         let base = reporter.progress.documents

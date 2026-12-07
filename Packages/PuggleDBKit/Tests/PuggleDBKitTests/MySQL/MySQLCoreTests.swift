@@ -109,7 +109,7 @@ struct MySQLCoreTests {
         var secrets = ConnectionSecrets(password: "db-password")
         secrets[.awsSecretAccessKey] = Data("zebra-secret".utf8)
         #expect(secrets.awsSecretAccessKey == "zebra-secret" && secrets.password == "db-password")
-        #expect(secrets[.awsSecretAccessKey] == Data("zebra-secret".utf8) && SecretKind.allCases.last == .awsSecretAccessKey)
+        #expect(secrets[.awsSecretAccessKey] == Data("zebra-secret".utf8) && SecretKind.allCases.contains(.awsSecretAccessKey))
         #expect(!String(describing: secrets).contains("zebra") && String(describing: secrets).contains("awsSecretAccessKey: ****"))
     }
 

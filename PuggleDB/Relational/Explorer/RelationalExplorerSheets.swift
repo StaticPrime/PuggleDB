@@ -95,7 +95,7 @@ extension RelationalWindowController {
     /// Table ▸ Rename Table… (Rename View…, Rename Procedure…, whatever's selected): the new name, then the statements
     /// that rename it, with what still uses the old name.
     @objc func renameTable(_ sender: Any?) {
-        guard let (connection, node) = explorerNode, let target = node.target, Self.isWritable(connection), Self.canRename(node, on: connection),
+        guard let (connection, node) = explorerNode, let target = ddlTarget(of: node), Self.isWritable(connection), Self.canRename(node, on: connection),
               let dialect = connection.dialect, let runner = RelationalExplorerChangeRunner(connection) else { return }
         let kindName = RelationalExplorerNames.kindName(of: node)
         let original = target.name
@@ -184,7 +184,7 @@ extension RelationalWindowController {
     /// dropped and its choices as the kind's dialect reads them.
     func presentDrop(_ nodes: [RelationalExplorerNode], on connection: RelationalOpenConnection) {
         guard let dialect = connection.dialect, let session = connection.session, let runner = RelationalExplorerChangeRunner(connection) else { return }
-        let targets = nodes.compactMap(\.target)
+        let targets = nodes.compactMap(ddlTarget(of:))
         guard !targets.isEmpty else { return }
         let first = nodes[0]
         let kindName = RelationalExplorerNames.kindName(of: first)
@@ -196,6 +196,8 @@ extension RelationalWindowController {
         let title = nodes.count == 1 ? "Drop the \(kindName.lowercased()) “\(name)”?" : "Drop \(nodes.count) \(isTable ? "tables" : "objects")?"
         let message: String = if isDatabase {
             "Every \(dialect.capabilities.contains(.schemas) ? "schema, table" : "table") and row in it is deleted from \(connection.name). This can’t be undone."
+        } else if isSchema, connection.kind == .snowflake {
+            "Snowflake drops a schema with everything in it: its tables, views, stages and the rest. This can’t be undone here."
         } else if isSchema {
             "SQL Server, like most databases, drops only an empty schema: what’s in it must be moved or dropped first. This can’t be undone."
         } else if isTable {

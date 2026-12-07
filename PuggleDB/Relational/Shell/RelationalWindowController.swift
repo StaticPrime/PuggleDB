@@ -137,6 +137,10 @@ class RelationalWindowController: DatabaseWindowController, NSToolbarDelegate, N
     /// that changes.
     func connectingMessage(for connection: RelationalOpenConnection) -> String { "Connecting…" }
 
+    /// What the explorer's DROP and rename name for a node: its target here; a kind whose tree opens one kind of object
+    /// like another (a Snowflake dynamic table like a table) names it in its own words.
+    func ddlTarget(of node: RelationalExplorerNode) -> RelationalDefinitionTarget? { node.target }
+
     // MARK: The window's connections
 
     override var hasConnections: Bool { !workspace.connections.isEmpty }

@@ -77,8 +77,22 @@ public enum SecretKind: String, Hashable, Sendable, Codable, CaseIterable {
     case awsSessionToken
     /// The password Redis sentinels ask for.
     case sentinelPassword
-    /// A Microsoft Entra ID service principal’s client secret.
+    /// A client secret: a Microsoft Entra ID service principal’s, or a Snowflake connection’s OAuth client’s.
     case clientSecret
     /// An AWS secret access key, for an Amazon Aurora MySQL connection’s AWS settings.
     case awsSecretAccessKey
+    /// The private key a key-pair sign-in signs with (a Snowflake user’s RSA key), as the key file’s bytes.
+    case privateKey
+    /// The passphrase that opens `privateKey` when it’s encrypted.
+    case privateKeyPassphrase
+    /// A programmatic access token, signed in with in place of a password (Snowflake’s).
+    case programmaticAccessToken
+    /// The token a server gives to skip the second factor of a password sign-in with MFA for a while (Snowflake’s MFA
+    /// token), kept only when the server gives it.
+    case mfaToken
+    /// The token a server gives to skip the browser on the next single sign-on (Snowflake’s ID token), kept only when the
+    /// server gives it.
+    case idToken
+    /// An OAuth refresh token, for a new access token without signing in again, kept only when the server gives it.
+    case oauthRefreshToken
 }
