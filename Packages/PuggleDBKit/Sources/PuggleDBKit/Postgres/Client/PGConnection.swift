@@ -53,6 +53,8 @@ final class PGClientConnection: PostgresConnection {
         var pendingStatementTimeout: String?
         /// The FATAL error the server sent before ending the connection (an administrator's command, an idle timeout).
         var fatal: PGNotice?
+        /// When the last operation ended, or the connection signed in when none has run.
+        var quietSince = ContinuousClock.now
     }
 
     struct Startup: Sendable {
@@ -161,6 +163,64 @@ final class PGClientConnection: PostgresConnection {
     /// Whether the pool may lend it again: usable, idle, and with nothing PuggleDB changed left behind.
     var isReusable: Bool {
         state.withLock { $0.failure == nil && !$0.isClosed && $0.transactionStatus == .idle && !$0.needsReset }
+    }
+
+    /// How long the connection has gone without an operation: since its last one ended, or since it signed in.
+    var quietTime: Duration { state.withLock { $0.quietSince }.duration(to: .now) }
+
+    /// Whether the server still answers, asked without SQL: a Sync, which a server waiting for its next request answers
+    /// with ReadyForQuery alone. False, with the connection closed, when it can't be used, when the server had ended it
+    /// (its FATAL or the end of the connection comes back instead, even when the reader hadn't got to them yet), or when
+    /// no answer comes within `limit`. Nothing else is sent, so a caller whose connection didn't answer has sent nothing.
+    func answers(within limit: Duration) async -> Bool {
+        let outcome: SyncOutcome
+        do {
+            outcome = try await exclusive {
+                try await self.send(PGFrontend.sync)
+                return try await withThrowingTaskGroup(of: SyncOutcome.self) { group in
+                    group.addTask {
+                        while true {
+                            switch try await self.message() {
+                            case .readyForQuery(let status):
+                                self.state.withLock { $0.transactionStatus = status }
+                                return .answered
+                            case .errorResponse:
+                                return .refused
+                            default:
+                                continue
+                            }
+                        }
+                    }
+                    group.addTask {
+                        // Cancelled, it gives up at once, so the reader below is let go of in any case.
+                        try? await Task.sleep(for: limit)
+                        return .silent
+                    }
+                    let first = try await group.next() ?? .silent
+                    if first == .silent {
+                        // The reader can't be cancelled; failing the connection ends its wait.
+                        self.fail(.connection(message: "\(self.place) didn’t answer within \(limit.wholeSecondsText), so the connection was closed."))
+                    }
+                    group.cancelAll()
+                    return first
+                }
+            }
+        } catch {
+            outcome = .refused
+        }
+        guard outcome == .answered else {
+            closeNow()
+            return false
+        }
+        return true
+    }
+
+    /// How a Sync sent on its own came back.
+    private enum SyncOutcome: Sendable {
+        case answered
+        /// An error came instead: the server's FATAL as it ended the connection.
+        case refused
+        case silent
     }
 
     func execute(_ sql: String, parameters: [String?], options: PGExecuteOptions) async throws -> [PGResult] {
@@ -463,7 +523,10 @@ final class PGClientConnection: PostgresConnection {
             return state.cancelling
         }
         await cancelling?.value
-        state.withLock { $0.running = nil }
+        state.withLock { state in
+            state.running = nil
+            state.quietSince = .now
+        }
         return try outcome.get()
     }
 
@@ -746,6 +809,103 @@ final class PGClientConnection: PostgresConnection {
             }
         }
         typeNames.store(PGTypeNames.entries(rows), database: database)
+    }
+
+    // MARK: Runs handed over as they arrive
+
+    /// What `streamRun` hands over, in the order the server sends it.
+    enum RunPart: Sendable {
+        /// A result set begins, with its columns as the server describes them: types by OID, their names not looked up.
+        case columns([PGColumn])
+        /// More rows of the current result set.
+        case rows([PGRow])
+        /// A statement ended, with its command tag ("SELECT 3", "INSERT 0 1", "CREATE TABLE").
+        case completed(String)
+        /// The server refused a statement; nothing after it runs.
+        case error(PGNotice)
+        /// The run's time limit ran out and the server stopped the statement, with what it said.
+        case timedOut(PGNotice)
+    }
+
+    /// Runs SQL and hands over what the server sends as it arrives, rows a batch at a time (up to `batchSize`, or
+    /// whatever has come when the next row would wait): the simple query protocol for SQL alone (a script runs whole),
+    /// the extended one for parameters (`$1`, sent as text). Nothing else is sent: no type lookups, no settings, so it
+    /// suits servers that speak the protocol but lack PostgreSQL's newer SQL.
+    ///
+    /// When `timeout` passes first, the server is asked to cancel, and the error that stops the statement comes as
+    /// `.timedOut`. A throw from `part` stops the run too: the server is asked to cancel, the rest is read without being
+    /// handed over, and the throw comes back once the connection is ready again. Cancelling the task cancels on the
+    /// server, as every operation does. Returns the transaction status the run left.
+    func streamRun(_ sql: String, parameters: [String?], batchSize: Int, timeout: Duration? = nil,
+                   part: (RunPart) async throws -> Void) async throws -> PGTransactionStatus {
+        try Self.check(sql, parameters: parameters)
+        let size = max(batchSize, 1)
+        return try await exclusive {
+            let expired = LockedValue(false)
+            let operation = self.state.withLock { $0.running }
+            let timer = timeout.map { limit in
+                Task { [weak self] in
+                    try? await Task.sleep(for: limit)
+                    guard !Task.isCancelled, let self else { return }
+                    expired.set(true)
+                    self.requestCancel(operation: operation)
+                }
+            }
+            defer { timer?.cancel() }
+            if parameters.isEmpty {
+                try await self.send(PGFrontend.query(sql))
+            } else {
+                try await self.send(PGFrontend.parse(statement: "", sql: sql) + PGFrontend.bind(portal: "", statement: "", parameters: parameters)
+                    + PGFrontend.describePortal("") + PGFrontend.execute(portal: "", maxRows: 0) + PGFrontend.sync)
+            }
+            var failure: (any Error)?
+            var batch: [PGRow] = []
+            func deliver(_ value: RunPart) async {
+                guard failure == nil else { return }
+                do {
+                    try await part(value)
+                } catch {
+                    // The server goes on until it's told to stop.
+                    failure = error
+                    self.requestCancel()
+                }
+            }
+            func flush() async {
+                guard !batch.isEmpty else { return }
+                let rows = batch
+                batch = []
+                await deliver(.rows(rows))
+            }
+            while true {
+                switch try await self.message() {
+                case .parseComplete, .bindComplete, .noData, .closeComplete, .portalSuspended, .emptyQueryResponse:
+                    continue
+                case .rowDescription(let columns):
+                    await flush()
+                    await deliver(.columns(columns))
+                case .dataRow(let row):
+                    guard failure == nil else { continue }
+                    batch.append(row)
+                    if batch.count >= size || !self.inbox.hasMessage { await flush() }
+                case .commandComplete(let tag):
+                    await flush()
+                    await deliver(.completed(tag))
+                case .errorResponse(let notice):
+                    await flush()
+                    await deliver(expired.value && notice.code == "57014" ? .timedOut(notice) : .error(notice))
+                case .copyInResponse:
+                    try await self.send(PGFrontend.copyFail("COPY … FROM STDIN needs data, which PuggleDB doesn’t send with a statement."))
+                case .copyOutResponse, .copyData, .copyDone:
+                    continue
+                case .readyForQuery(let status):
+                    self.state.withLock { $0.transactionStatus = status }
+                    if let failure { throw failure }
+                    return status
+                case let message:
+                    throw self.violation(message, while: "running a query")
+                }
+            }
+        }
     }
 
     // MARK: Helpers

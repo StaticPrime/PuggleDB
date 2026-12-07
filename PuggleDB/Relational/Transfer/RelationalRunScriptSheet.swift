@@ -181,6 +181,8 @@ final class RelationalRunScriptState {
                                              unit: runsBatches ? .batches : .statements) { stop, progress in
             defer { continuation.finish() }
             if !createStatements.isEmpty {
+                // A script refused before anything is sent (Redshift's TRUNCATE in one transaction) makes no database either.
+                if let refusal = try runner.refusal(for: session.dialect, stop: stop) { throw TransferError(refusal) }
                 // A database is made outside any transaction, and before the script's connection opens in it.
                 try await session.withConnection(to: serverDatabase.isEmpty ? session.defaultDatabase : serverDatabase) { connection in
                     for statement in createStatements { _ = try await connection.execute(statement) }

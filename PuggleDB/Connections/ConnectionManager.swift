@@ -116,6 +116,8 @@ final class ConnectionManagerState {
         case sqliteEditor(SQLiteConnectionEditorState)
         /// A Snowflake connection's editor.
         case snowflakeEditor(SnowflakeConnectionEditorState)
+        /// An Amazon Redshift connection's editor.
+        case redshiftEditor(RedshiftConnectionEditorState)
     }
 
     let app: AppModel
@@ -188,6 +190,7 @@ final class ConnectionManagerState {
         case .mySQLEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
         case .sqliteEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
         case .snowflakeEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
+        case .redshiftEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
         case .list, .chooseKind, .pasteOrManual: nil
         }
     }
@@ -209,6 +212,8 @@ final class ConnectionManagerState {
             .sqliteEditor(SQLiteConnectionEditorState(app: app, saved: saved))
         case .snowflake:
             .snowflakeEditor(SnowflakeConnectionEditorState(app: app, draft: SnowflakeConnectionDraft(saved: saved), isNew: false))
+        case .redshift:
+            .redshiftEditor(RedshiftConnectionEditorState(app: app, draft: RedshiftConnectionDraft(saved: saved), isNew: false))
         }
     }
 
@@ -225,6 +230,8 @@ final class ConnectionManagerState {
             return sqliteEditorPage(for: text)
         case .snowflake?:
             return snowflakeEditorPage(for: text)
+        case .redshift?:
+            return redshiftEditorPage(for: text)
         case .sqlServer?, .azureSQL?:
             do {
                 let draft = try SQLServerConnectionDraft(parsing: text, library: library)
@@ -256,6 +263,18 @@ final class ConnectionManagerState {
             let editor = SnowflakeConnectionEditorState(app: app, draft: SnowflakeConnectionDraft(), isNew: true)
             editor.problem = "That connection string couldn’t be read. " + OpenConnection.message(error)
             return .snowflakeEditor(editor)
+        }
+    }
+
+    /// An Amazon Redshift connection string in Redshift's editor, filled in; one that can't be read leaves the editor
+    /// blank, saying why.
+    private func redshiftEditorPage(for text: String) -> Page {
+        do {
+            return .redshiftEditor(RedshiftConnectionEditorState(app: app, draft: try RedshiftConnectionDraft(parsing: text, library: library), isNew: true))
+        } catch {
+            let editor = RedshiftConnectionEditorState(app: app, draft: RedshiftConnectionDraft(), isNew: true)
+            editor.problem = "That connection string couldn’t be read. " + OpenConnection.message(error)
+            return .redshiftEditor(editor)
         }
     }
 
@@ -484,6 +503,8 @@ final class ConnectionManagerState {
             case .sqlite(let profile): SQLiteConnectionString.format(profile)
             // A Snowflake connection's `snowflake://` link, without secrets.
             case .snowflake(let profile): SnowflakeConnectionString.format(profile)
+            // An Amazon Redshift connection's `redshift://` link, without secrets.
+            case .redshift(let profile): RedshiftConnectionString.format(profile)
             }
         }
         guard !strings.isEmpty else { return }
@@ -493,17 +514,21 @@ final class ConnectionManagerState {
 
     /// The kind of database a connection string is for, or nil when it isn't one: MongoDB's (`mongodb://`,
     /// `mongodb+srv://`), Redis's (`redis://`, `rediss://`), Snowflake's (`snowflake://`, `jdbc:snowflake://`, an account's
-    /// `https://….snowflakecomputing.com` address), MySQL's (`mysql://`, `jdbc:mysql://`, or `Server=…;Port=…`
+    /// `https://….snowflakecomputing.com` address), Amazon Redshift's (`redshift://`, `jdbc:redshift://`,
+    /// `jdbc:redshift:iam://`, ODBC settings for Redshift's driver or an endpoint, a `postgresql://` URI to an endpoint, an
+    /// endpoint's host), MySQL's (`mysql://`, `jdbc:mysql://`, or `Server=…;Port=…`
     /// settings with MySQL's keywords), MariaDB's (`mariadb://`, `jdbc:mariadb://`), Amazon Aurora MySQL's (an Amazon RDS
     /// endpoint's host name, or a MySQL string to one), SQLite's (a database file's path, a `file:` URI, `sqlite:` and
     /// `jdbc:sqlite:` strings, `Data Source=` naming a file), SQL Server's (`Server=…;…` settings, `jdbc:sqlserver://`, `sqlserver://`, `mssql://`) or PostgreSQL's (a URI
     /// or key=value pairs). Redis's, MySQL's and SQL Server's are recognized before PostgreSQL's, whose key=value form
     /// they could look like, MySQL's before SQL Server's, which takes any `Server=` string, and SQLite's before SQL
-    /// Server's, which takes any `Data Source=` one.
+    /// Server's, which takes any `Data Source=` one. Redshift's come before MySQL's, SQL Server's and PostgreSQL's, whose
+    /// forms its strings share: a PostgreSQL URI is Redshift's only when its host is a Redshift endpoint.
     static func kind(ofConnectionString text: String) -> DatabaseKind? {
         if text.hasPrefix("mongodb://") || text.hasPrefix("mongodb+srv://") { return .mongoDB }
         if RedisConnectionString.looksLikeConnectionString(text) { return .redis }
         if !text.isEmpty, SnowflakeConnectionString.looksLikeConnectionString(text) { return .snowflake }
+        if !text.isEmpty, RedshiftConnectionString.looksLikeConnectionString(text) { return .redshift }
         if let kind = MySQLConnectionDraft.kind(ofConnectionString: text) {
             // A kind still to come never gets a connection from a paste or the clipboard.
             return kind.isSupported ? kind : nil
@@ -556,6 +581,7 @@ final class ConnectionManagerState {
         case .mariaDB: "a mariadb://, jdbc:mariadb:// or mysql:// link, or Server=… settings"
         case .sqlite: "a database file’s path, a file: URI, or a sqlite:, jdbc:sqlite: or Data Source= string"
         case .snowflake: "a snowflake:// or jdbc:snowflake:// link, or the account’s https://….snowflakecomputing.com address"
+        case .redshift: "a redshift://, jdbc:redshift:// or postgresql:// link, ODBC settings, or the endpoint from the Amazon Redshift console"
         default: "standard or SRV"
         }
     }
@@ -679,6 +705,18 @@ final class ConnectionManagerState {
             } catch {
                 pasteProblem = problem(error)
             }
+        case .redshift:
+            guard usesPastedString else {
+                page = .redshiftEditor(RedshiftConnectionEditorState(app: app, draft: RedshiftConnectionDraft(), isNew: true))
+                return
+            }
+            // Redshift's tile takes the forms its strings share with others' (a postgresql:// URI or key=value settings to a
+            // custom domain, ODBC settings without Redshift's driver): what Redshift reads is Redshift's here.
+            do {
+                page = .redshiftEditor(RedshiftConnectionEditorState(app: app, draft: try RedshiftConnectionDraft(parsing: text, library: library), isNew: true))
+            } catch {
+                pasteProblem = problem(error)
+            }
         case .redis:
             guard usesPastedString else {
                 page = .redisEditor(RedisConnectionEditorState(app: app, draft: RedisConnectionDraft(), isNew: true))
@@ -739,6 +777,8 @@ private struct ConnectionManagerView: View {
                 SQLiteConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
             case .snowflakeEditor(let editor):
                 SnowflakeConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
+            case .redshiftEditor(let editor):
+                RedshiftConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
             }
         }
         .frame(maxWidth: state.widthLimit, maxHeight: state.heightLimit, alignment: .top)
@@ -1167,6 +1207,7 @@ private struct ConnectionRow: View {
         case .mySQL(let profile): profile.serverDescription
         case .sqlite(let profile): profile.serverDescription
         case .snowflake(let profile): profile.serverDescription
+        case .redshift(let profile): profile.listedServer
         }
     }
 
@@ -1203,6 +1244,9 @@ private struct ConnectionRow: View {
             if profile.usesTLS { parts.append("[TLS]") }
             parts.append((profile.user.isEmpty ? profile.authentication.displayName : profile.user) + " @ "
                          + (profile.database.isEmpty ? "default" : profile.database))
+        case .redshift(let profile):
+            if profile.sslMode.requiresTLS { parts.append("[TLS]") }
+            parts.append((profile.user.isEmpty ? profile.authentication.displayName : profile.user) + " @ " + profile.effectiveDatabase)
         }
         return parts.joined(separator: " ")
     }
@@ -1255,7 +1299,7 @@ extension ConnectionManagerState {
     func choose(_ kind: DatabaseKind) {
         guard kind.isSupported else { return }
         switch kind {
-        case .mongoDB, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mySQL, .mariaDB, .snowflake: choosePasteOrManual(kind)
+        case .mongoDB, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mySQL, .mariaDB, .snowflake, .redshift: choosePasteOrManual(kind)
         case .sqlite: page = .sqliteEditor(SQLiteConnectionEditorState(newIn: app))
         }
     }
@@ -1396,6 +1440,7 @@ private struct PasteOrManualPage: View {
         case .mariaDB: "mariadb://root@db.example.com:3306/shop"
         case .sqlite: "~/Data/shop.sqlite"
         case .snowflake: "snowflake://jane@myorg-myaccount/SALES/PUBLIC?warehouse=COMPUTE_WH"
+        case .redshift: "jdbc:redshift://examplecluster.abc123xyz789.us-west-2.redshift.amazonaws.com:5439/dev"
         default: "mongodb+srv://user@cluster0.example.net/"
         }
     }

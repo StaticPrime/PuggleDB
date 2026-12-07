@@ -188,6 +188,10 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
     @ObservationIgnored var grantedFiles: [String: URL] = [:]
     /// The session has made temporary tables, so connecting anew (Azure SQL Database's database switch) loses them.
     @ObservationIgnored var madeTemporaryTables = false
+    /// While the session holds table locks that beginning a transaction would release (MySQL's LOCK TABLES), what a
+    /// manual commit's run says when it sends no begin because of them; nil when it holds none
+    /// (`RelationalConsoleSupport.tableLocks(after:)`). A new, lost or dropped connection holds none.
+    @ObservationIgnored var tableLocksNote: String?
     /// The language Query Code writes in.
     var queryCodeLanguage: String
     /// Settings' choices were taken (when the console opened, or once its connection knew its kind).
@@ -355,6 +359,7 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
                 return nil
             }
             serverConnection = opened
+            tableLocksNote = nil
             processID = support?.processID(of: opened)
             processNote = support?.processNote(of: opened)
             if sessionOptions.isEmpty { sessionOptions = preferences.sessionOptions }
@@ -409,12 +414,14 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
         processNote = nil
         transactionStatus = .idle
         madeTemporaryTables = false
+        tableLocksNote = nil
         if let old { await old.close() }
     }
 
     /// The connection went away (the server ended it, the network dropped): the next run opens another.
     func connectionLost(_ message: String) {
         serverConnection = nil
+        tableLocksNote = nil
         processID = nil
         processNote = nil
         connectionState = .failed(message)
@@ -592,6 +599,7 @@ final class RelationalConsoleModel: RelationalDatabaseTabModel {
         for result in results { result.grid.forgetUndo() }
         let serverConnection = serverConnection
         self.serverConnection = nil
+        tableLocksNote = nil
         guard let serverConnection else { return }
         Task {
             if wasBusy { await serverConnection.cancel() }

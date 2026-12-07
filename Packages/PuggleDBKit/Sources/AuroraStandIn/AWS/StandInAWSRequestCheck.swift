@@ -2,12 +2,12 @@ import Foundation
 import PuggleDBKit
 
 /// An error the fake AWS endpoint sends, with AWS’s own code, message and HTTP status.
-struct StandInAWSError: Error, Hashable, Sendable {
-    var code: String
-    var message: String
-    var status: Int
+package struct StandInAWSError: Error, Hashable, Sendable {
+    package var code: String
+    package var message: String
+    package var status: Int
 
-    init(code: String, message: String, status: Int = 400) {
+    package init(code: String, message: String, status: Int = 400) {
         self.code = code
         self.message = message
         self.status = status
@@ -16,13 +16,31 @@ struct StandInAWSError: Error, Hashable, Sendable {
 
 /// The two ways AWS’s services speak: the Query protocol (form bodies, XML replies: the RDS API, STS) and JSON 1.1
 /// (AWS Secrets Manager). They name the same signature errors differently.
-enum StandInAWSProtocol: Hashable, Sendable {
+package enum StandInAWSProtocol: Hashable, Sendable {
     case query
     case json
 
     /// The protocol a service speaks.
     init(service: String) {
         self = service == "secretsmanager" ? .json : .query
+    }
+
+    /// The protocol a service speaks, when `jsonServices` are the ones that speak JSON.
+    package init(service: String, jsonServices: Set<String>) {
+        self = jsonServices.contains(service) ? .json : .query
+    }
+}
+
+/// Temporary keys a request check takes besides the long-term ones, as AWS STS issues them: each with the session
+/// token that must come with it, and when it stops working.
+package struct StandInAWSTemporaryKey: Sendable {
+    /// The keys and their session token.
+    package var credentials: AWSCredentials
+    package var expiration: Date
+
+    package init(credentials: AWSCredentials, expiration: Date) {
+        self.credentials = credentials
+        self.expiration = expiration
     }
 }
 
@@ -31,14 +49,28 @@ enum StandInAWSProtocol: Hashable, Sendable {
 /// a signature that doesn’t match. The service and region come from the credential scope. The `host` header is checked
 /// as the service’s own endpoint (`rds.us-east-1.amazonaws.com`), which the client signs for even though the request
 /// comes here.
-struct StandInAWSRequestCheck: Sendable {
+///
+/// By default only the long-term test keys sign, and only AWS Secrets Manager speaks JSON. The Redshift stand-in adds
+/// the JSON services it plays (`jsonServices`) and STS's temporary keys (`temporaryKeys`): a request signed with one
+/// must carry its session token, and an expired one is refused with ExpiredToken.
+package struct StandInAWSRequestCheck: Sendable {
     let credentials: AWSCredentials
+    /// The services whose errors are named the JSON way.
+    package var jsonServices: Set<String> = ["secretsmanager"]
+    /// The temporary key with an access key ID, when there is one; nil takes none, so every session token is refused.
+    package var temporaryKeys: (@Sendable (String) -> StandInAWSTemporaryKey?)?
 
     /// How far a request’s date may be from the stand-in’s clock.
     static let allowedSkew: TimeInterval = 15 * 60
 
-    init(credentials: AWSCredentials) {
+    package init(credentials: AWSCredentials) {
         self.credentials = credentials
+    }
+
+    package init(credentials: AWSCredentials, jsonServices: Set<String>, temporaryKeys: (@Sendable (String) -> StandInAWSTemporaryKey?)?) {
+        self.credentials = credentials
+        self.jsonServices = jsonServices
+        self.temporaryKeys = temporaryKeys
     }
 
     /// What the check found.
@@ -47,7 +79,21 @@ struct StandInAWSRequestCheck: Sendable {
         case refused(StandInAWSError, StandInAWSProtocol)
     }
 
+    /// What the check found, with the keys that signed an accepted request.
+    package enum Verdict: Sendable {
+        case accepted(service: String, region: String, signer: AWSCredentials)
+        case refused(StandInAWSError, StandInAWSProtocol)
+    }
+
     func check(_ request: StandInHTTPServer.Request, now: Date = Date()) -> Outcome {
+        switch verify(request, now: now) {
+        case .accepted(let service, let region, _): .accepted(service: service, region: region)
+        case .refused(let error, let style): .refused(error, style)
+        }
+    }
+
+    /// Checks `request`'s signature and says which keys signed it.
+    package func verify(_ request: StandInHTTPServer.Request, now: Date = Date()) -> Verdict {
         let guessed: StandInAWSProtocol = request.header("X-Amz-Target") != nil ? .json : .query
         guard let authorization = request.header("Authorization") else {
             return .refused(guessed == .json ? StandInAWSError(code: "MissingAuthenticationTokenException", message: "Missing Authentication Token")
@@ -70,8 +116,19 @@ struct StandInAWSRequestCheck: Sendable {
             return .refused(Self.incomplete("Credential should be scoped correctly (AKID/date/region/service/aws4_request).", guessed), guessed)
         }
         let (region, service) = (scope[2], scope[3])
-        let style = StandInAWSProtocol(service: service)
-        guard scope[0] == credentials.accessKeyID, request.header("X-Amz-Security-Token") == nil else {
+        let style = StandInAWSProtocol(service: service, jsonServices: jsonServices)
+        let token = request.header("X-Amz-Security-Token")
+        let signer: AWSCredentials
+        if scope[0] == credentials.accessKeyID, token == nil {
+            signer = credentials
+        } else if let token, let key = temporaryKeys?(scope[0]), key.credentials.sessionToken == token {
+            guard now < key.expiration else {
+                let message = "The security token included in the request is expired"
+                return .refused(style == .json ? StandInAWSError(code: "ExpiredTokenException", message: message)
+                    : StandInAWSError(code: "ExpiredToken", message: message, status: 403), style)
+            }
+            signer = key.credentials
+        } else {
             let message = "The security token included in the request is invalid."
             return .refused(style == .json ? StandInAWSError(code: "UnrecognizedClientException", message: message)
                 : StandInAWSError(code: "InvalidClientTokenId", message: message, status: 403), style)
@@ -104,10 +161,10 @@ struct StandInAWSRequestCheck: Sendable {
             }
             guard complete else { break }
             let expected = AWSRequestSignature.authorization(method: request.method, path: request.path, query: request.query, headers: headers, body: request.body,
-                                                             credentials: credentials, region: region, service: service, date: date)
+                                                             credentials: signer, region: region, service: service, date: date)
             let expectedSignature = expected.components(separatedBy: "Signature=").last ?? ""
             if StandInScramble.matches(Array(expectedSignature.utf8), Array(signature.lowercased().utf8)) {
-                return .accepted(service: service, region: region)
+                return .accepted(service: service, region: region, signer: signer)
             }
         }
         return .refused(Self.mismatch("The request signature we calculated does not match the signature you provided. Check your AWS Secret Access Key "

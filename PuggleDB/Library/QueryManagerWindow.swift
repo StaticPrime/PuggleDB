@@ -268,6 +268,7 @@ private struct QueryList: View {
         case .mySQL: "cylinder.split.1x2"
         case .sqlite: "internaldrive"
         case .snowflake: "snowflake"
+        case .redshift: "chart.bar.xaxis"
         }
     }
 }

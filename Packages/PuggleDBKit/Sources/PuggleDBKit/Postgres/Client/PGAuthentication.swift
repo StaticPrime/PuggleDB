@@ -237,6 +237,10 @@ final class PGSignInExchange: @unchecked Sendable {
             throw DatabaseError.configuration(message: "\(place) asks for Kerberos V5 sign-in, which PostgreSQL itself stopped supporting long ago. Use GSSAPI (gss) in pg_hba.conf.")
         case .scmCredential:
             throw DatabaseError.configuration(message: "\(place) asks for the Unix credentials of a local socket connection, which PuggleDB doesn’t use.")
+        case .digestPassword:
+            throw DatabaseError.configuration(message: "\(place) asks for a sign-in method PuggleDB doesn’t know (13).")
+        case .identityProviderToken:
+            throw DatabaseError.configuration(message: "\(place) asks for a sign-in method PuggleDB doesn’t know (14).")
         case .unknown(let code):
             throw DatabaseError.configuration(message: "\(place) asks for a sign-in method PuggleDB doesn’t know (\(code)).")
         }

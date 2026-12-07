@@ -87,13 +87,21 @@ public struct RelationalMessage: Hashable, Sendable, Codable {
     public var position: Int?
     /// The line in the batch it’s about, from 1 (SQL Server reports one for every message from a batch).
     public var line: Int?
+    /// The character on `line` that `position` points at, from 1, counting characters as the text shows them (a letter
+    /// and its accents are one). Amazon Redshift’s client works it out from the position; nil when there’s none.
+    public var column: Int?
     /// The procedure, function or trigger it came from, when it came from one.
     public var procedure: String?
     /// The server that sent it, when the server names itself (SQL Server’s instance name).
     public var server: String?
+    /// Where in the server’s own code it was raised, as the server words it: Amazon Redshift’s CONTEXT, such as
+    /// “PL/pgSQL function "count_rows" line 4 at RAISE”, a line for each level, innermost first. It’s kept apart from
+    /// `detail`, which is the server’s detail alone. Nil when the server sent none.
+    public var context: String?
 
     public init(severity: Severity, code: String = "", number: Int? = nil, state: Int? = nil, level: Int? = nil, message: String, detail: String? = nil,
-                hint: String? = nil, position: Int? = nil, line: Int? = nil, procedure: String? = nil, server: String? = nil) {
+                hint: String? = nil, position: Int? = nil, line: Int? = nil, procedure: String? = nil, server: String? = nil, context: String? = nil,
+                column: Int? = nil) {
         self.severity = severity
         self.code = code
         self.number = number
@@ -106,6 +114,8 @@ public struct RelationalMessage: Hashable, Sendable, Codable {
         self.line = line
         self.procedure = procedure
         self.server = server
+        self.context = context
+        self.column = column
     }
 
     /// Whether the statement failed.

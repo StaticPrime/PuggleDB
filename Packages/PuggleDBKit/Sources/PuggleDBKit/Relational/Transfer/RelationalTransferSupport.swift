@@ -11,6 +11,11 @@ protocol RelationalTransferDialect: Sendable {
     /// that put it back (`disable`): SQL Server’s `SET IDENTITY_INSERT … ON` and `OFF`.
     func transferIdentityInsert(for table: RelationalObjectRef) -> (enable: [String], disable: [String])
 
+    /// Whether INSERTs can give a column the server always numbers (`RelationalColumnInfo.Identity.always`) its values,
+    /// with `transferIdentityInsert`'s statements around them. Amazon Redshift's IDENTITY columns take none, so a copy
+    /// that keeps identity values leaves them out there, and the server numbers the rows itself.
+    var transferWritesAlwaysIdentity: Bool { get }
+
     /// The type a new table’s column gets for what an import found in the file: `int`, `nvarchar(255)`, `datetime2(3)`.
     func transferTypeName(for guess: RelationalImportGuess) -> String
 
@@ -34,6 +39,9 @@ protocol RelationalTransferDialect: Sendable {
 extension RelationalTransferDialect {
     /// No failure is a lock wait unless the kind says so.
     func transferIsLockWait(_ error: any Error) -> Bool { false }
+
+    /// Always-numbered identity columns take values unless the kind says they don't.
+    var transferWritesAlwaysIdentity: Bool { true }
 }
 
 /// The transfers’ view of a dialect: its own `RelationalTransferDialect` answers, else the plain defaults.
@@ -49,6 +57,9 @@ struct RelationalTransferKind: Sendable {
     func identityInsertStatements(for table: RelationalObjectRef) -> (enable: [String], disable: [String]) {
         extra?.transferIdentityInsert(for: table) ?? ([], [])
     }
+
+    /// Whether INSERTs can give an always-numbered identity column its values (`transferWritesAlwaysIdentity`).
+    var writesAlwaysIdentity: Bool { extra?.transferWritesAlwaysIdentity ?? true }
 
     func typeName(for guess: RelationalImportGuess) -> String {
         extra?.transferTypeName(for: guess) ?? guess.standardTypeName

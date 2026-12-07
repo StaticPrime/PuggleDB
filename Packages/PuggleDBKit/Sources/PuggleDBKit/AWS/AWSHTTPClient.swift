@@ -2,7 +2,8 @@ import Foundation
 
 /// Signs and sends one request to an AWS service with URLSession (an ephemeral session: no cookies, no cache, no
 /// credentials of its own, no redirects), to the service’s endpoint in the region or to `AWSServiceEndpoints.override`.
-/// It’s how `AuroraClusterDirectory` and `AWSSecretsManager` reach AWS, only for actions the person started.
+/// It’s how `AuroraClusterDirectory`, `AWSSecretsManager` and Amazon Redshift’s AWS calls reach AWS, only for actions
+/// the person started. The few calls AWS takes without a signature go through `sendUnsigned`.
 ///
 /// A request AWS throttles is tried again after a short wait, a few times; so is one AWS couldn’t answer (a 5xx reply,
 /// a timeout or a dropped connection) when it only reads, never one that changes something, such as a failover AWS may
@@ -15,6 +16,8 @@ struct AWSHTTPClient: Sendable {
     var timeout: TimeInterval = 30
     /// The time requests are signed with.
     var now: @Sendable () -> Date = { Date() }
+    /// Where requests go instead, signed as ever: a test's own stand-in, so the process-wide override other suites share isn't moved.
+    var endpoint: URL?
 
     init() {}
 
@@ -32,12 +35,38 @@ struct AWSHTTPClient: Sendable {
     func send(service: String, region: String, credentials: AWSCredentials, method: String = "POST", path: String = "/",
               query: [(name: String, value: String)] = [], headers: [(name: String, value: String)] = [], body: Data = Data(),
               action: String? = nil, retriesServerErrors: Bool = true) async throws -> (status: Int, headers: [String: String], body: Data) {
+        try await deliver(region: region, action: action, retriesServerErrors: retriesServerErrors) {
+            signedRequest(service: service, region: region, credentials: credentials, method: method, path: path, query: query, headers: headers,
+                          body: body)
+        }
+    }
+
+    /// Sends a request AWS takes without a signature, for someone who may have no AWS keys yet: AWS STS’s
+    /// `AssumeRoleWithSAML` and `AssumeRoleWithWebIdentity`, IAM Identity Center’s OIDC calls (`RegisterClient`,
+    /// `CreateToken`) and its portal’s `GetRoleCredentials`, which carries its own bearer token in a header. It goes to
+    /// the endpoint whose host starts with `endpoint` ("sts", "oidc", "portal.sso") in `region`, or to the override,
+    /// with `headers` (no `Authorization`, date or session token) and `body`, and is tried again as `send` tries.
+    ///
+    /// Returns the status, the headers (names in lower case) and the body of a 2xx reply. Throws `AWSServiceError` for
+    /// an error AWS sends (in the Query protocol’s XML or in JSON, an OAuth `error` included), `DatabaseError.connection`
+    /// with a sentence when AWS can’t be reached, and `CancellationError` when the task is cancelled.
+    func sendUnsigned(endpoint: String, region: String, method: String = "POST", path: String = "/", query: [(name: String, value: String)] = [],
+                      headers: [(name: String, value: String)] = [], body: Data = Data(), action: String? = nil,
+                      retriesServerErrors: Bool = true) async throws -> (status: Int, headers: [String: String], body: Data) {
+        try await deliver(region: region, action: action, retriesServerErrors: retriesServerErrors) {
+            unsignedRequest(endpoint: endpoint, region: region, method: method, path: path, query: query, headers: headers, body: body)
+        }
+    }
+
+    /// Sends the request `makeRequest` makes for each try (a signed one is signed again each time), trying again after
+    /// throttling, and after a server fault or a dropped connection when `retriesServerErrors`, with growing waits.
+    private func deliver(region: String, action: String?, retriesServerErrors: Bool,
+                         _ makeRequest: () -> URLRequest) async throws -> (status: Int, headers: [String: String], body: Data) {
         let regionCode = AWSRegion.named(region).code
         var tries = 0
         while true {
             try Task.checkCancellation()
-            let request = signedRequest(service: service, region: region, credentials: credentials, method: method, path: path, query: query,
-                                        headers: headers, body: body)
+            let request = makeRequest()
             let failure: any Error
             do {
                 let reply = try await Self.transfer(request)
@@ -71,8 +100,8 @@ struct AWSHTTPClient: Sendable {
         let authorization = AWSSignatureV4.authorization(for: toSign, accessKeyID: credentials.accessKeyID,
                                                          secretAccessKey: credentials.secretAccessKey, scope: scope)
 
-        var request = URLRequest(url: Self.url(service: service, region: regionCode, path: path, query: query),
-                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        let url = endpoint.map { Self.url(base: $0, path: path, query: query) } ?? Self.url(service: service, region: regionCode, path: path, query: query)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = method
         if method.uppercased() != "GET" { request.httpBody = body }
         // URLSession writes the Host header itself, from the URL: the real host’s name when the request goes to AWS.
@@ -84,10 +113,37 @@ struct AWSHTTPClient: Sendable {
         return request
     }
 
+    /// The request for one try of a call that isn’t signed: the caller’s headers (never `Host` or `Authorization`) and
+    /// PuggleDB’s `User-Agent`, nothing else.
+    func unsignedRequest(endpoint: String, region: String, method: String, path: String, query: [(name: String, value: String)],
+                         headers: [(name: String, value: String)], body: Data) -> URLRequest {
+        let regionCode = AWSRegion.named(region).code
+        let url = self.endpoint.map { Self.url(base: $0, path: path, query: query) }
+            ?? Self.url(endpoint: endpoint, region: regionCode, path: path, query: query)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.httpMethod = method
+        if method.uppercased() != "GET" { request.httpBody = body }
+        for header in headers where !["host", "authorization"].contains(header.name.lowercased()) {
+            request.setValue(header.value, forHTTPHeaderField: header.name)
+        }
+        request.setValue("PuggleDB", forHTTPHeaderField: "User-Agent")
+        return request
+    }
+
     /// The URL a request goes to: the service’s endpoint (or the override) with the path and the query, encoded as
     /// they’re signed.
     static func url(service: String, region: String, path: String, query: [(name: String, value: String)]) -> URL {
-        let base = AWSServiceEndpoints.url(service: service, region: region)
+        url(base: AWSServiceEndpoints.url(service: service, region: region), path: path, query: query)
+    }
+
+    /// The URL an unsigned request goes to: the endpoint whose host starts with `endpoint` (or the override) with the
+    /// path and the query.
+    static func url(endpoint: String, region: String, path: String, query: [(name: String, value: String)]) -> URL {
+        url(base: AWSServiceEndpoints.url(prefix: endpoint, region: region), path: path, query: query)
+    }
+
+    /// `base` with the path after its own and the query, each part percent-encoded as AWS signs it.
+    private static func url(base: URL, path: String, query: [(name: String, value: String)]) -> URL {
         guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return base }
         var basePath = components.percentEncodedPath
         while basePath.hasSuffix("/") { basePath.removeLast() }
@@ -214,6 +270,7 @@ public struct AWSServiceError: LocalizedError, Sendable, Hashable {
     /// What went wrong, in a sentence with advice.
     public var errorDescription: String? {
         if code.hasPrefix(Self.ownPrefix) { return Self.sentence(message) }
+        if let federation = federationSentence { return federation }
         if isClockSkew {
             return "AWS refused the request because the Mac’s clock is more than a few minutes off. Turn on “Set time and date automatically” in "
                 + "System Settings, then try again."
@@ -243,6 +300,7 @@ public struct AWSServiceError: LocalizedError, Sendable, Hashable {
             return "AWS Secrets Manager couldn’t decrypt the secret. The keys need kms:Decrypt on the KMS key the secret is encrypted with."
         }
         if let notFound = notFoundSentence { return notFound }
+        if let redshift = redshiftSentence { return redshift }
         if Self.invalidStateCodes.contains(code) {
             return "The cluster isn’t ready for that right now" + Self.quoted(message) + ". Wait until its status is “available”, then try again."
         }
@@ -304,12 +362,72 @@ public struct AWSServiceError: LocalizedError, Sendable, Hashable {
             return "There’s no database instance \(name ?? "by that identifier")\(place). Check the instance’s identifier and the region."
         case "DBClusterEndpointNotFoundFault":
             return "There’s no cluster endpoint \(name ?? "by that name")\(place). Check the endpoint’s name and the region."
+        case "ClusterNotFound":
+            return "There’s no Amazon Redshift cluster \(name ?? "by that identifier")\(place). Check the cluster’s identifier and the region."
+        case "ClusterSnapshotNotFound":
+            return "There’s no cluster snapshot \(name ?? "by that identifier")\(place). Check the snapshot’s identifier and the region."
+        case "ResizeNotFound":
+            return "The Amazon Redshift cluster" + (name.map { " " + $0 } ?? "") + " has no resize to show or cancel."
+        case "CustomDomainAssociationNotFoundFault":
+            return "No Amazon Redshift cluster\(place) uses " + (name.map { "the custom domain " + $0 } ?? "that custom domain")
+                + ". Check the host name and the region."
         default:
             if action?.hasPrefix("secretsmanager:") == true {
                 return "AWS Secrets Manager has no secret \(name ?? "by that name")\(place). Check its name or ARN and the region; a secret in "
                     + "another AWS account needs its full ARN."
             }
+            if let action, action.hasPrefix("redshift-serverless:") {
+                let thing = Self.serverlessNamespaceActions.contains(action) ? "namespace" : Self.serverlessSnapshotActions.contains(action)
+                    ? "snapshot" : "workgroup"
+                return "There’s no Redshift Serverless \(thing) \(name ?? "by that name")\(place). Check the \(thing)’s name and the region."
+            }
             return "AWS couldn’t find \(name ?? "what the request named")\(place)."
+        }
+    }
+
+    /// The sentence for a refusal of a federated sign-in, where no AWS keys sign anything: an identity provider’s
+    /// sign-in AWS STS refuses, or an IAM Identity Center sign-in that has expired; nil for other errors.
+    private var federationSentence: String? {
+        guard let action else { return nil }
+        if action.hasPrefix("sts:AssumeRoleWith") {
+            switch code {
+            case "ExpiredToken", "ExpiredTokenException":
+                return "The identity provider’s sign-in has expired, so AWS STS refused it. Sign in again."
+            case "IDPRejectedClaim", "InvalidIdentityToken":
+                return "AWS STS refused the identity provider’s sign-in" + Self.quoted(message) + ". Check that the IAM role trusts this identity "
+                    + "provider and that the sign-in is meant for the role."
+            case "IDPCommunicationError":
+                return "AWS STS couldn’t reach the identity provider to check the sign-in. Try again in a moment."
+            default:
+                guard isAccessDenied else { return nil }
+                return "The IAM role doesn’t let this identity provider’s users take it on" + Self.quoted(message) + ". Ask whoever manages the AWS "
+                    + "account to check the role’s trust policy."
+            }
+        }
+        if action.hasPrefix("sso-oauth:") || action.hasPrefix("sso:") {
+            guard Self.expiredCodes.contains(code) || ["UnauthorizedException", "InvalidGrantException", "invalid_grant"].contains(code) else { return nil }
+            return "The IAM Identity Center sign-in has expired. Sign in again."
+        }
+        return nil
+    }
+
+    /// The sentence for Amazon Redshift’s and Redshift Serverless’s refusals that aren’t about keys or something
+    /// missing: no capacity in the region, a name already taken, a quota reached, a workgroup that’s busy; nil for
+    /// other errors.
+    private var redshiftSentence: String? {
+        let place = region.map { " in \($0)" } ?? ""
+        switch code {
+        case "InsufficientClusterCapacity", "InsufficientCapacityException":
+            return "AWS doesn’t have the capacity for that\(place) right now" + Self.quoted(message) + ". Try again later."
+        case "ClusterSnapshotAlreadyExists":
+            return "There’s already a snapshot \(resourceName.map { "named “\($0)”" } ?? "by that name")\(place). Choose another name."
+        case "ClusterSnapshotQuotaExceeded", "NumberOfNodesQuotaExceeded", "NumberOfNodesPerClusterLimitExceeded", "ServiceQuotaExceededException":
+            return "That’s more than the AWS account’s quota allows" + Self.quoted(message) + ". Make room, or ask AWS for a higher quota."
+        case "ConflictException" where action?.hasPrefix("redshift-serverless:") == true:
+            return "Redshift Serverless can’t do that right now" + Self.quoted(message) + ". Wait until the workgroup and its namespace are "
+                + "available, then try again."
+        default:
+            return nil
         }
     }
 
@@ -331,12 +449,18 @@ public struct AWSServiceError: LocalizedError, Sendable, Hashable {
                                                        "TooManyRequestsException", "ProvisionedThroughputExceededException", "RequestLimitExceeded",
                                                        "BandwidthLimitExceeded", "RequestThrottled", "SlowDown", "PriorRequestNotComplete",
                                                        "EC2ThrottledException"]
-    /// Codes for a cluster, instance, endpoint or secret that isn’t there.
+    /// Codes for a cluster, instance, endpoint, snapshot, workgroup or secret that isn’t there.
     private static let notFoundCodes: Set<String> = ["DBClusterNotFoundFault", "DBInstanceNotFoundFault", "DBClusterEndpointNotFoundFault",
-                                                     "ResourceNotFoundException"]
+                                                     "ResourceNotFoundException", "ClusterNotFound", "ClusterSnapshotNotFound", "ResizeNotFound",
+                                                     "CustomDomainAssociationNotFoundFault"]
     /// Codes for a cluster or instance that can’t do it in its current state.
     private static let invalidStateCodes: Set<String> = ["InvalidDBClusterStateFault", "InvalidDBInstanceStateFault",
-                                                         "InvalidDBClusterEndpointStateFault"]
+                                                         "InvalidDBClusterEndpointStateFault", "InvalidClusterState"]
+    /// Redshift Serverless calls about a namespace, whose missing resource is a namespace.
+    private static let serverlessNamespaceActions: Set<String> = ["redshift-serverless:GetNamespace", "redshift-serverless:ListSnapshots",
+                                                                  "redshift-serverless:CreateSnapshot"]
+    /// Redshift Serverless calls about one snapshot.
+    private static let serverlessSnapshotActions: Set<String> = ["redshift-serverless:GetSnapshot"]
     /// Codes for a problem on AWS’s side.
     private static let serverFaultCodes: Set<String> = ["InternalFailure", "InternalError", "InternalServiceError", "ServiceUnavailable",
                                                         "ServiceUnavailableException", "RequestTimeout", "RequestTimeoutException"]
@@ -360,11 +484,13 @@ public struct AWSServiceError: LocalizedError, Sendable, Hashable {
 
     /// The error in a reply that isn’t 2xx: the code and message from an XML body (the AWS Query protocol’s
     /// `<ErrorResponse><Error><Code>…`) or a JSON one (`{"__type": "…#Code", "message": "…"}`, or the
-    /// `x-amzn-ErrorType` header), and the request ID from the `x-amzn-RequestId` header or the body. A reply without a
-    /// code gets one from its status.
+    /// `x-amzn-ErrorType` header, or OAuth’s `{"error": "…", "error_description": "…"}` as IAM Identity Center’s OIDC
+    /// endpoint sends it), and the request ID from the `x-amzn-RequestId` header or the body. A reply without a code gets
+    /// one from its status.
     init(status: Int, headers: [String: String], body: Data, action: String?, region: String?) {
         var code = ""
         var message = ""
+        var oauthError: String?
         var requestID = headers["x-amzn-requestid"] ?? headers["x-amz-request-id"]
         let start = body.first { !Character(UnicodeScalar($0)).isWhitespace }
         if start == UInt8(ascii: "<"), let root = AWSXMLElement.parse(body) {
@@ -373,9 +499,11 @@ public struct AWSServiceError: LocalizedError, Sendable, Hashable {
             if requestID == nil { requestID = (root.first("RequestId") ?? root.first("RequestID"))?.trimmedText }
         } else if start == UInt8(ascii: "{"), let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
             code = Self.cleanedCode(object["__type"] as? String ?? object["code"] as? String ?? object["Code"] as? String ?? "")
-            message = object["message"] as? String ?? object["Message"] as? String ?? ""
+            message = object["message"] as? String ?? object["Message"] as? String ?? object["error_description"] as? String ?? ""
+            oauthError = object["error"] as? String
         }
         if code.isEmpty, let type = headers["x-amzn-errortype"] { code = Self.cleanedCode(type) }
+        if code.isEmpty, let oauthError { code = Self.cleanedCode(oauthError) }
         if code.isEmpty { code = Self.code(forStatus: status) }
         self.init(code: code, message: message, requestID: requestID.flatMap { $0.isEmpty ? nil : $0 }, status: status, action: action, region: region)
     }

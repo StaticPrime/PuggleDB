@@ -31,6 +31,7 @@ struct RelationalConsoleWords {
         case .mySQL: .mySQL
         case .sqlite: .sqlite
         case .snowflake: .snowflake
+        case .redshift: .redshift
         default: .sqlServer
         }
     }

@@ -105,6 +105,88 @@ struct RelationalImportTests {
         #expect(report.documents == 10_002 && report.failed == 0)
     }
 
+    @Test("Two guessed columns one batch widens, where a column’s type changes by making the table again (Amazon Redshift’s way where ALTER COLUMN can’t), are both wide after: catches a second remake that puts the first column back as it was")
+    func wideningTwoByRemaking() async throws {
+        var csv = "n,code,label\n"
+        for number in 1...10_001 { csv += "\(number),\(number),x\n" }
+        csv += "3.25,007,y\n"
+        var dialect = Self.dialect()
+        dialect.kind = .redshift
+        dialect.remakesTableToAlter = true
+        let (report, session) = try await Self.run(csv, configure: { $0.createsTable = true; $0.target.name = "imported" }, dialect: dialect) { sql, _ in
+            guard sql.hasSuffix("WHERE 1 = 0") else { return nil }
+            return Scripted.resultSet(["n", "code", "label"], [],
+                                      types: [RelationalTestTypes.int, RelationalTestTypes.int, RelationalColumnType(name: "nvarchar(50)", category: .text)])
+        }
+        let statements = RelationalTransferTest.statements(session)
+        #expect(statements.filter { $0.hasPrefix("CREATE TABLE [dbo].[imported_new]") } == [
+            "CREATE TABLE [dbo].[imported_new] ([n] decimal(7,2), [code] int, [label] nvarchar(50))",
+            "CREATE TABLE [dbo].[imported_new] ([n] decimal(7,2), [code] nvarchar(50), [label] nvarchar(50))",
+        ])
+        let lastRemake = try #require(statements.lastIndex(where: { $0.hasPrefix("EXEC sp_rename") }))
+        let lastInsert = try #require(statements.lastIndex(where: { $0.hasPrefix("INSERT INTO [dbo].[imported] (") }))
+        #expect(lastRemake < lastInsert && statements[lastInsert].hasSuffix("(3.25, N'007', N'y')"))
+        #expect(report.documents == 10_002 && report.failed == 0)
+    }
+
+    /// 10,001 whole numbers and short labels, then a row that needs `n` a decimal and `label` longer.
+    private static let widenedCSV: String = {
+        var csv = "n,label\n"
+        for number in 1...10_001 { csv += "\(number),x\n" }
+        return csv + "3.25," + String(repeating: "y", count: 60) + "\n"
+    }()
+
+    /// The new table as the server describes it: `n` int, `label` nvarchar(50).
+    private static func describeImported(_ sql: String, _ database: String) -> [RelationalEvent]? {
+        guard sql.hasSuffix("WHERE 1 = 0") else { return nil }
+        return Scripted.resultSet(["n", "label"], [], types: [RelationalTestTypes.int, RelationalColumnType(name: "nvarchar(50)", category: .text)])
+    }
+
+    @Test("A kind that writes nothing to change a column gets the new table made again with the wider column inside the import’s transaction, in the kind’s own words: every column in order, the rows copied by name, then the old table dropped and the copy renamed, one column after the other: catches SQLite keeping 007 as 7 in a column that never widened")
+    func wideningByTheImportsRemake() async throws {
+        var dialect = Self.dialect()
+        dialect.altersColumns = false
+        dialect.renamesTables = true
+        let (report, session) = try await Self.run(Self.widenedCSV, configure: { $0.createsTable = true; $0.target.name = "imported" }, dialect: dialect,
+                                                   respond: { sql, database in Self.describeImported(sql, database) })
+        let statements = RelationalTransferTest.statements(session)
+        let copy = "[dbo].[puggledb_rebuild_imported]"
+        let remakes = [
+            "CREATE TABLE \(copy) ([n] decimal(7,2) NULL, [label] nvarchar(50) NULL)",
+            "INSERT INTO \(copy) ([n], [label]) SELECT [n], [label] FROM [dbo].[imported]",
+            "DROP TABLE [dbo].[imported]",
+            "EXEC sp_rename N'\(copy)', N'imported'",
+            "CREATE TABLE \(copy) ([n] decimal(7,2) NULL, [label] nvarchar(100) NULL)",
+            "INSERT INTO \(copy) ([n], [label]) SELECT [n], [label] FROM [dbo].[imported]",
+            "DROP TABLE [dbo].[imported]",
+            "EXEC sp_rename N'\(copy)', N'imported'",
+        ]
+        let first = try #require(statements.firstIndex(of: remakes[0]))
+        #expect(Array(statements[first...].prefix(remakes.count)) == remakes)
+        #expect(statements.last?.hasSuffix("(3.25, N'" + String(repeating: "y", count: 60) + "')") == true)
+        #expect(!statements.contains { $0.contains("ALTER COLUMN") })
+        #expect(session.sentSQL.last == "COMMIT TRANSACTION" && report.documents == 10_002 && report.failed == 0)
+    }
+
+    @Test("A kind that can’t widen a column at all, neither with its own statements nor by the import making the table again, stops the import there and rolls it back, naming the column, its type, the value that didn’t fit and its row: catches a column counted as widened when nothing changed it, so 3.25 went in as 3")
+    func wideningNothingStops() async throws {
+        var dialect = Self.dialect()
+        dialect.altersColumns = false
+        try await RelationalTransferTest.withFolder { folder in
+            let file = try RelationalTransferTest.file("widened.csv", Self.widenedCSV, in: folder)
+            var job = RelationalImportJob(file: file, format: .csv(delimiter: "", hasHeader: true, nullText: "NULL"), target: Self.people)
+            job.createsTable = true
+            job.target.name = "imported"
+            let session = RelationalTransferTest.session(dialect: dialect, respond: { sql, database in Self.describeImported(sql, database) })
+            let error = await #expect(throws: TransferError.self) { _ = try await job.run(session: session) }
+            #expect(error?.message == "“n” is int, which can’t hold “3.25” (row 10,003), and the column couldn’t be changed to decimal(7,2) inside the import, "
+                + "so it stopped and nothing was imported.")
+            let statements = RelationalTransferTest.statements(session)
+            #expect(!statements.contains { $0.contains("decimal(7,2)") || $0.contains("puggledb_rebuild") || $0.contains("3.25") })
+            #expect(session.sentSQL.last == "ROLLBACK TRANSACTION" && !session.sentSQL.contains("COMMIT TRANSACTION"))
+        }
+    }
+
     @Test("A type chosen by hand is kept, and a value it can’t hold is reported by its row while the rest go in: catches one bad cell failing the whole import")
     func chosenTypeAndBadRows() async throws {
         let (report, session) = try await Self.run("id,name\n1,Ann\nx,Bob\n3,Cy\n", configure: { job in
@@ -285,6 +367,27 @@ struct RelationalImportTests {
             sql.hasPrefix("TRUNCATE") ? [.message(Scripted.error("Cannot truncate table because it is being referenced by a FOREIGN KEY constraint.", number: 4712))] : nil
         }
         #expect(Array(RelationalTransferTest.statements(refused).prefix(2)) == ["TRUNCATE TABLE [dbo].[people]", "DELETE FROM [dbo].[people]"])
+    }
+
+    @Test("Truncate First on a kind with transactional DDL and no emptying of its own truncates inside the import’s transaction, into a table that’s there or one the import makes: catches Redshift’s DELETE reaching other kinds")
+    func truncatesInTransaction() async throws {
+        let (_, existing) = try await Self.run("id\n1\n", configure: { $0.truncatesFirst = true })
+        #expect(existing.calls.filter(\.isDedicated).map(\.sql)
+            == ["BEGIN TRANSACTION", "TRUNCATE TABLE [dbo].[people]", "INSERT INTO [dbo].[people] ([id]) VALUES (1)", "COMMIT TRANSACTION"])
+        let (_, made) = try await Self.run("id\n1\n", configure: { job in
+            job.truncatesFirst = true
+            job.createsTable = true
+            job.target.name = "imported"
+        }) { sql, _ in
+            guard sql.hasSuffix("WHERE 1 = 0") else { return nil }
+            return Scripted.resultSet(["id"], [], types: [RelationalTestTypes.int])
+        }
+        let sent = made.calls.filter(\.isDedicated).map(\.sql)
+        #expect(sent.first == "BEGIN TRANSACTION" && sent.last == "COMMIT TRANSACTION" && !sent.contains { $0.hasPrefix("DELETE") })
+        let create = try #require(sent.firstIndex { $0.hasPrefix("CREATE TABLE [dbo].[imported]") })
+        let truncate = try #require(sent.firstIndex(of: "TRUNCATE TABLE [dbo].[imported]"))
+        let insert = try #require(sent.firstIndex { $0.hasPrefix("INSERT INTO [dbo].[imported]") })
+        #expect(create < truncate && truncate < insert)
     }
 
     @Test("What can’t work is refused before anything changes: catches an import that half happens")

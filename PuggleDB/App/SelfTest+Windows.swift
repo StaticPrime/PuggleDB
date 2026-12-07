@@ -366,8 +366,15 @@ extension SelfTest {
             await checkSnowflakeOffline(app: app, from: mongoWindow)
         }
 
+        // MARK: Amazon Redshift windows
+        if checks(.redshift) {
+            mongoWindow.bringForward()
+            await checkRedshiftOffline(app: app, from: mongoWindow)
+        }
+
         // MARK: What SQL windows share
         if checks(.sqlServer) || checks(.mySQL) { await checkRelationalShell(app: app) }
+        if checks(.mySQL) || checks(.mariaDB) || checks(.postgreSQL) { await checkConsoleManualCommits(app: app) }
 
         // MARK: Several rows selected together
         await checkMultiSelect(app: app, from: mongoWindow)

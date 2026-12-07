@@ -126,6 +126,9 @@ final class MySQLClientConnection: MySQLConnection {
         var farewell: MySQLErrorPacket?
         /// A failover sign was already given for this connection.
         var signalled = false
+        /// A send found the connection lost before anything else had ended it: the reader tells the session, as when it
+        /// notices first, once it has read what arrived before the loss (an idle farewell keeps it quiet).
+        var lostOnSend = false
         /// A pool must not lend it again.
         var isRetired = false
         /// The sequence ID the next packet of a reply must have: one on from the last packet sent, then from each that came.
@@ -190,7 +193,8 @@ final class MySQLClientConnection: MySQLConnection {
 
     /// Reads packets until the stream ends. An error that arrives while nothing runs is the server ending the connection
     /// (4031 or 1053, say): it ends the connection there, as the close that follows may not be heard until something is
-    /// sent, and a pool would lend the connection meanwhile.
+    /// sent, and a pool would lend the connection meanwhile. A connection lost from under PuggleDB is a failover’s sign,
+    /// which the session hears from here once, whether the stream’s end or a send noticed it first (`lose(_:)`).
     private static func read(stream: any MySQLByteStream, leftover: [UInt8], inbox: MySQLInbox, state: OSAllocatedUnfairLock<State>, place: String,
                              hooks: Hooks) async {
         var assembler = MySQLPacketAssembler()
@@ -225,7 +229,7 @@ final class MySQLClientConnection: MySQLConnection {
             }
         } catch {
             let (failure, signals) = state.withLock { state -> (DatabaseError, Bool) in
-                if let failure = state.failure { return (failure, false) }
+                if let failure = state.failure { return (failure, state.lostOnSend && Self.signsLoss(&state)) }
                 let failure: DatabaseError
                 if state.isClosed {
                     failure = .connection(message: "The connection to \(place) was closed.")
@@ -237,10 +241,7 @@ final class MySQLClientConnection: MySQLConnection {
                     failure = (error as? DatabaseError) ?? .connection(message: "The connection to \(place) failed: \(error.localizedDescription)")
                 }
                 state.failure = failure
-                // A connection the server ended for being idle says nothing about the others.
-                let signals = !state.isClosed && !state.signalled && state.farewell?.code != Self.idleTimeoutCode
-                if signals { state.signalled = true }
-                return (failure, signals)
+                return (failure, Self.signsLoss(&state))
             }
             stream.close()
             inbox.fail(failure)
@@ -250,6 +251,15 @@ final class MySQLClientConnection: MySQLConnection {
 
     /// ER_CLIENT_INTERACTION_TIMEOUT: the server ended the connection because it was idle for too long (`wait_timeout`).
     private static let idleTimeoutCode = 4031
+
+    /// Whether the connection’s loss is a failover’s sign for the session, which hears it once: not when PuggleDB closed
+    /// the connection, and not when the server ended it for being idle, which says nothing about the others. Marks it
+    /// heard.
+    private static func signsLoss(_ state: inout State) -> Bool {
+        guard !state.isClosed, !state.signalled, state.farewell?.code != idleTimeoutCode else { return false }
+        state.signalled = true
+        return true
+    }
 
     /// What a packet the reader takes is: part of the running operation’s response, a stray packet between commands, the
     /// error the server ends the connection with, or a reply numbered other than `due`.
@@ -431,8 +441,23 @@ final class MySQLClientConnection: MySQLConnection {
         do {
             try await stream.send(bytes)
         } catch {
-            throw fail((error as? DatabaseError) ?? .connection(message: "The connection to \(place) failed: \(error.localizedDescription)"))
+            throw lose((error as? DatabaseError) ?? .connection(message: "The connection to \(place) failed: \(error.localizedDescription)"))
         }
+    }
+
+    /// A send found the connection lost: marks it broken and closes it, as `fail(_:)` does. When nothing had ended it
+    /// before, the reader then tells the session it was lost, as when the stream’s end shows it first, so a send that
+    /// notices first, before the reader has run, doesn’t keep the session from hearing.
+    private func lose(_ error: DatabaseError) -> DatabaseError {
+        let failure = state.withLock { state -> DatabaseError in
+            if let failure = state.failure { return failure }
+            state.failure = error
+            state.lostOnSend = true
+            return error
+        }
+        stream.close()
+        inbox.fail(failure)
+        return failure
     }
 
     /// Asks the server to stop the operation running (operation `number`, when one is given): `KILL QUERY` on a side

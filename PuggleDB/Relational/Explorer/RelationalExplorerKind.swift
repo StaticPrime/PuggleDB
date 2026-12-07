@@ -142,6 +142,10 @@ nonisolated struct RelationalExplorerDropPlan: Sendable {
     var referencingForeignKeys: [RelationalConstraintReference] = []
     /// The statements run in one transaction (not a database's drop).
     var runsInTransaction = true
+    /// What the review says about how the statements run, in place of the words for its mode (`RelationalChange.runNote`):
+    /// why each DROP runs on its own, when the dialect says (`RelationalStatementIsolation.dropOneAtATimeNote`). Nil for
+    /// those words.
+    var runNote: String?
 }
 
 /// A kind that empties several tables together even when foreign keys point at some of them from others among them
@@ -161,6 +165,62 @@ nonisolated protocol RelationalLinkedTruncating: Sendable {
 
 nonisolated extension RelationalLinkedTruncating {
     func truncateStoppedSentence(listing keys: String, one: Bool) -> String? { nil }
+}
+
+/// What the shared Drop and Truncate reviews and the Dump sheet say of a kind, where that isn't what's true of most kinds:
+/// whether its tables have indexes and triggers (Redshift's have neither, nor do Snowflake's as PuggleDB lists them: no
+/// triggers, and indexes only on hybrid tables), what comes with tables in a dump, whether a dropped table can come back
+/// (Snowflake's UNDROP TABLE), and whether a dump can start with USE (Redshift has none). Without it, the sheets say what's
+/// true of most kinds (`RelationalSheetWords`).
+nonisolated protocol RelationalSheetFacts: Sendable {
+    /// Whether the kind's tables have indexes and triggers: the Drop review says they go with a table, the Truncate
+    /// review that a table's indexes stay, and the Dump sheet that they come with the tables it dumps, with a choice to
+    /// leave them out.
+    var tablesHaveIndexesAndTriggers: Bool { get }
+
+    /// What the Dump sheet says comes with the tables it dumps by name, in a sentence or two.
+    var dumpedTablesNote: String { get }
+
+    /// What the Drop review says of getting `tables` dropped tables back, in a sentence: that it can't be done, unless
+    /// the dialect says otherwise.
+    func tableDropUndoSentence(tables: Int) -> String
+
+    /// Whether a dump can start with a USE that names its database, which the Dump sheet offers: it can, unless the
+    /// dialect says otherwise.
+    var dumpsStartWithUse: Bool { get }
+}
+
+nonisolated extension RelationalSheetFacts {
+    func tableDropUndoSentence(tables: Int) -> String { "This can’t be undone." }
+
+    var dumpsStartWithUse: Bool { true }
+}
+
+/// The Drop and Truncate reviews' and the Dump sheet's words for a kind, from its dialect (`RelationalSheetFacts`), or
+/// what's true of most kinds.
+enum RelationalSheetWords {
+    /// What the Dump sheet says comes with the tables it dumps by name, unless the dialect says otherwise.
+    static let dumpedTablesNote = "Their keys, indexes and triggers come with them; foreign keys to tables left out are left out too."
+
+    /// Whether a kind's tables have indexes and triggers: they do, unless its dialect says otherwise.
+    static func haveIndexesAndTriggers(_ dialect: any RelationalDialect) -> Bool {
+        (dialect as? any RelationalSheetFacts)?.tablesHaveIndexesAndTriggers ?? true
+    }
+
+    /// The Dump sheet's note on the tables it dumps by name, in the dialect's words.
+    static func dumpedTablesNote(_ dialect: any RelationalDialect) -> String {
+        (dialect as? any RelationalSheetFacts)?.dumpedTablesNote ?? dumpedTablesNote
+    }
+
+    /// What the Drop review says of getting `tables` dropped tables back, in the dialect's words.
+    static func tableDropUndoSentence(_ dialect: any RelationalDialect, tables: Int) -> String {
+        (dialect as? any RelationalSheetFacts)?.tableDropUndoSentence(tables: tables) ?? "This can’t be undone."
+    }
+
+    /// Whether the Dump sheet offers to start the dump with USE.
+    static func dumpsStartWithUse(_ dialect: any RelationalDialect) -> Bool {
+        (dialect as? any RelationalSheetFacts)?.dumpsStartWithUse ?? true
+    }
 }
 
 // MARK: Context menus

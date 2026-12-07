@@ -114,6 +114,18 @@ public enum ConnectionStringError: Error, Hashable, Sendable, LocalizedError {
     case notSnowflake
     /// The account isn't an account identifier (empty when the string names none).
     case invalidSnowflakeAccount(String)
+    // Amazon Redshift connection strings
+    /// Nothing was entered where an Amazon Redshift connection string was expected.
+    case emptyRedshift
+    /// Not a `redshift://` link, a `jdbc:redshift://` or `jdbc:redshift:iam://` URL, ODBC or `key=value` settings, a
+    /// `postgresql://` URI, or an endpoint.
+    case notRedshift
+    /// The string names no host, and no cluster or workgroup either.
+    case missingRedshiftEndpoint
+    /// An ODBC value in braces whose closing brace never comes (the keyword is named, never the value).
+    case unterminatedRedshiftBrace(String)
+    /// A setting PuggleDB can’t use on an Amazon Redshift connection, with why.
+    case unsupportedRedshiftSetting(key: String, reason: String)
 
     public var errorDescription: String? {
         switch self {
@@ -214,6 +226,14 @@ public enum ConnectionStringError: Error, Hashable, Sendable, LocalizedError {
             account.isEmpty
                 ? "Add the account identifier, like snowflake://jsmith@myorg-myaccount."
                 : "“\(account)” isn’t a Snowflake account identifier. Use the organization and account name, like myorg-myaccount, or the account locator, like xy12345.us-east-2.aws."
+        case .emptyRedshift:
+            "Enter a connection string that starts with redshift:// or jdbc:redshift://, like jdbc:redshift://examplecluster.abc123xyz789.us-west-2.redshift.amazonaws.com:5439/dev, or the endpoint."
+        case .notRedshift:
+            "An Amazon Redshift connection string starts with redshift://, jdbc:redshift:// or jdbc:redshift:iam://, like jdbc:redshift://examplecluster.abc123xyz789.us-west-2.redshift.amazonaws.com:5439/dev, lists settings like Server=examplecluster.abc123xyz789.us-west-2.redshift.amazonaws.com;Database=dev, or is the endpoint."
+        case .missingRedshiftEndpoint:
+            "Add the endpoint’s host, like jdbc:redshift://examplecluster.abc123xyz789.us-west-2.redshift.amazonaws.com:5439/dev."
+        case .unterminatedRedshiftBrace(let key): "The value of \(key) opens a brace ({) that never closes."
+        case let .unsupportedRedshiftSetting(key, reason): "\(key) isn’t supported: \(reason)"
         }
     }
 

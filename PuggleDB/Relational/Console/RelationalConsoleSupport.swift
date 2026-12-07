@@ -38,6 +38,30 @@ nonisolated protocol RelationalConsoleSupport: Sendable {
     /// manual commit's BEGIN doesn't go before it.
     func mustRunOutsideTransaction(_ batch: String) -> Bool
 
+    /// Whether a connection's transaction status, once a batch has run, is what the server itself last said (in its
+    /// replies' own status, or a change of transaction it sent), never the client's guess from what was sent. Only then
+    /// does a manual commit begin its transaction again before a later batch, or another run of a repeated one, after
+    /// the batch before it ended the transaction (MySQL's CREATE TABLE commits it, and Redshift's VACUUM runs only
+    /// outside one): in MySQL, a START TRANSACTION sent while one is open commits it. False unless the kind says
+    /// otherwise: then the BEGIN goes only before a run's first batch.
+    var serverReportsTransactionStatus: Bool { get }
+
+    /// Why a manual commit doesn't send a batch while its transaction is open: the batch would commit that transaction by
+    /// itself, and with it the changes the person hasn't committed (Redshift's TRUNCATE). Nil sends it, as for every
+    /// batch unless the kind says otherwise. A batch the server refuses inside a transaction is left to the server's
+    /// own refusal.
+    func openTransactionRefusal(forBatch batch: String) -> String?
+
+    /// What a batch does to its session's table locks when it runs: takes some that beginning a transaction would release
+    /// (MySQL's LOCK TABLES), or lets them go; nil when it does neither, as for every batch unless the kind says otherwise.
+    /// While they're held, a manual commit's begin doesn't go before a batch, and the run says why once in its messages.
+    func tableLocks(after batch: String) -> RelationalTableLocks?
+
+    /// Why a plan of `batch` isn't made while the session holds table locks (`tableLocks(after:)`) and no transaction is
+    /// open: making it would begin a transaction, which would release them (MySQL's Explain Analyze). Nil makes it, as for
+    /// every plan unless the kind says otherwise.
+    func tableLocksPlanRefusal(forBatch batch: String, analyze: Bool) -> String?
+
     /// Why a read-only connection refuses a batch, with the refused statement's range in the batch; nil when it only
     /// reads.
     func readOnlyRefusal(forBatch batch: String) -> (message: String, range: NSRange)?
@@ -159,6 +183,19 @@ nonisolated extension RelationalConsoleSupport {
     /// Check Syntax works: the server checks a script without running it.
     var syntaxCheckRefusal: String? { nil }
 
+    /// The transaction status may be the client's own reading of what it sent: a manual commit's BEGIN goes only before
+    /// a run's first batch.
+    var serverReportsTransactionStatus: Bool { false }
+
+    /// Every batch is sent, an open transaction or not.
+    func openTransactionRefusal(forBatch batch: String) -> String? { nil }
+
+    /// No batch takes table locks that beginning a transaction would release.
+    func tableLocks(after batch: String) -> RelationalTableLocks? { nil }
+
+    /// Every plan is made, table locks or not.
+    func tableLocksPlanRefusal(forBatch batch: String, analyze: Bool) -> String? { nil }
+
     /// Load Whole Value reads a cut value again where the server says where its column comes from.
     var wholeValueRefusal: String? { nil }
 
@@ -190,6 +227,15 @@ nonisolated struct RelationalConsoleScript: Sendable {
     var batches: [RelationalConsoleBatch]
     /// What the console says about the script's client commands, where it happens.
     var notes: [RelationalConsoleNote]
+}
+
+/// What a batch does to its session's table locks (`RelationalConsoleSupport.tableLocks(after:)`).
+nonisolated enum RelationalTableLocks: Hashable, Sendable {
+    /// It takes table locks that beginning a transaction would release; `note` is what a manual commit's run says, once,
+    /// when it sends no begin because of them.
+    case taken(note: String)
+    /// It lets them go, or begins a transaction, which released them.
+    case released
 }
 
 /// One batch of a script, ready to send.
@@ -267,6 +313,10 @@ nonisolated struct RelationalConsoleScriptError: Error, LocalizedError, Hashable
 nonisolated struct RelationalConsoleMessagePlace: Hashable, Sendable {
     /// The script's line the message is about; nil when the server names none, or one the batch doesn't have.
     var scriptLine: Int?
+    /// The column on `scriptLine` the message is about, from 1, counting characters as the text shows them; nil when the
+    /// server's message names none (only Amazon Redshift's client works one out), or the batch didn't go as the script
+    /// has it (`RelationalConsoleModel.scriptColumn(_:onBatchLine:of:in:)`).
+    var scriptColumn: Int?
     /// The included file and its line, when the line came from one.
     var file: String?
     var fileLine: Int?

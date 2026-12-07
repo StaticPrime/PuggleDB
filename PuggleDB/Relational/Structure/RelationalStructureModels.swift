@@ -144,6 +144,7 @@ final class RelationalStructureModel: RelationalDatabaseTabModel {
         if isSQLite, kind == .table { return [.columns, .keys, .indexes, .constraints, .triggers, .storage] }
         // Snowflake's tables have no triggers, and indexes only when they're hybrid; their facts are SHOW TABLES'.
         if connection.kind.windowKind == .snowflake { return isView ? [.columns, .definition] : [.columns, .keys, .constraints, .storage] }
+        if connection.kind.windowKind == .redshift { return redshiftSections }
         switch kind {
         case .table, .partitionedTable: return [.columns, .keys, .indexes, .constraints, .triggers, .storage, .options]
         default: return [.columns, .storage, .options]

@@ -249,7 +249,7 @@ private struct RelationalDumpView: View {
                 if state.scopeKind == .tables {
                     Text(state.tables.map(\.displayName).joined(separator: ", "))
                         .font(.code(11)).foregroundStyle(Theme.textSecondary).lineLimit(3)
-                    RelationalTransferNote("Their keys, indexes and triggers come with them; foreign keys to tables left out are left out too.")
+                    RelationalTransferNote(RelationalSheetWords.dumpedTablesNote(state.session.dialect))
                 }
             }
             VStack(alignment: .leading, spacing: 5) {
@@ -268,12 +268,14 @@ private struct RelationalDumpView: View {
                 .disabled(!state.includesRows)
                 Toggle("Make each object only when it isn’t there, so the script runs again", isOn: $state.options.checkExistence)
                     .disabled(!state.includesDefinitions)
-                Toggle("Indexes and triggers", isOn: Binding(get: { state.options.includeIndexes && state.options.includeTriggers },
-                                                             set: { on in
-                                                                 state.options.includeIndexes = on
-                                                                 state.options.includeTriggers = on
-                                                             }))
-                    .disabled(!state.includesDefinitions)
+                if RelationalSheetWords.haveIndexesAndTriggers(state.session.dialect) {
+                    Toggle("Indexes and triggers", isOn: Binding(get: { state.options.includeIndexes && state.options.includeTriggers },
+                                                                 set: { on in
+                                                                     state.options.includeIndexes = on
+                                                                     state.options.includeTriggers = on
+                                                                 }))
+                        .disabled(!state.includesDefinitions)
+                }
                 Toggle("Comments (extended properties)", isOn: $state.options.includeExtendedProperties)
                     .disabled(!state.includesDefinitions)
                 Toggle("Permissions and owners", isOn: Binding(get: { state.options.includePermissions && state.options.includeOwner },
@@ -282,7 +284,9 @@ private struct RelationalDumpView: View {
                                                                    state.options.includeOwner = on
                                                                }))
                     .disabled(!state.includesDefinitions)
-                Toggle("Start with USE, naming the database", isOn: $state.options.includeUse)
+                if RelationalSheetWords.dumpsStartWithUse(state.session.dialect) {
+                    Toggle("Start with USE, naming the database", isOn: $state.options.includeUse)
+                }
             }
             .toggleStyle(.checkbox)
             .font(.db(12))

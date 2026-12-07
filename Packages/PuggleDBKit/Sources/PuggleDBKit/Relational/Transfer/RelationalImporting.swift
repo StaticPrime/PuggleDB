@@ -319,6 +319,23 @@ struct RelationalImportRunner {
         var typeName: String
     }
 
+    /// A guessed column a batch needs wider: as it is in the table, the type it needs, and the first value that didn’t
+    /// fit, with its place in the file.
+    private struct ColumnChange {
+        var old: RelationalColumnInfo
+        var typeName: String
+        var category: RelationalValueCategory
+        var value: String
+        var location: RelationalImportLocation
+    }
+
+    /// The table this import made: its columns in order, with the types the import wrote and has widened them to since.
+    /// Empty when it imports into a table that was there.
+    private var madeColumns: [RelationalColumnDraft] = []
+
+    /// The prefix of the table an import makes when it makes its new table again to widen a column.
+    static let remakePrefix = "puggledb_rebuild_"
+
     mutating func run() async throws -> TransferReport {
         if session.isReadOnly { throw DatabaseError.readOnly }
         let needsSchema = dialect.capabilities.contains(.schemas)
@@ -360,6 +377,7 @@ struct RelationalImportRunner {
                         let drafts = createColumns.map { RelationalColumnDraft(name: $0.name, type: $0.type, isNullable: true) }
                         try await RelationalConnections.run(dialect.createTable(job.target, columns: drafts, comment: ""), on: connection)
                         created = true
+                        madeColumns = drafts
                         table = try await createdColumns(table, on: connection)
                         plan = try RelationalImportPlan.make(fileColumns: scan.columns, table: table, mapping: job.mapping, target: job.target)
                     }
@@ -459,8 +477,14 @@ struct RelationalImportRunner {
         }
     }
 
-    /// Empties the table in the import’s transaction: TRUNCATE, or DELETE where a foreign key keeps TRUNCATE from it.
+    /// Empties the table in the import’s transaction: the kind’s own way when it has one (Amazon Redshift’s TRUNCATE
+    /// would commit the transaction, so it deletes the rows), else TRUNCATE, or DELETE where a foreign key keeps TRUNCATE
+    /// from it.
     private func empty(on connection: any RelationalConnection) async throws {
+        if let kind = dialect as? any RelationalKindImporting {
+            try await kind.importEmptying(job.emptiesTogether.isEmpty ? [job.target] : job.emptiesTogether, on: connection)
+            return
+        }
         do {
             try await RelationalConnections.run(dialect.truncate([job.target], options: []), on: connection)
         } catch let error where RelationalTransferErrors.isServerRefusal(error) {
@@ -497,7 +521,7 @@ struct RelationalImportRunner {
         var place = 0
         while !finished {
             var batch: [PendingRow] = []
-            var changed: [Int: (old: RelationalColumnInfo, typeName: String, category: RelationalValueCategory)] = [:]
+            var changed: [Int: ColumnChange] = [:]
             while batch.count < batchSize {
                 guard let item = try reader.next() else {
                     finished = true
@@ -507,7 +531,7 @@ struct RelationalImportRunner {
                 switch item {
                 case .row(let row, let location):
                     let values = plan.values(row, json: isJSON ? reader.lastJSON : nil, fileColumns: fileColumns)
-                    if let problem = check(values, plan: plan, widenings: &widenings, changed: &changed, json: isJSON ? reader.lastJSON : nil,
+                    if let problem = check(values, at: location, plan: plan, widenings: &widenings, changed: &changed, json: isJSON ? reader.lastJSON : nil,
                                            fileColumns: fileColumns) {
                         fail(place, TransferIssue(location: location.description, message: problem))
                         continue
@@ -540,10 +564,9 @@ struct RelationalImportRunner {
     }
 
     /// Why a row can’t go in, checked before it’s sent: a value a column’s type can’t hold. A guessed column is widened
-    /// instead (noted in `changed`, made before the batch is sent).
-    private func check(_ values: [String?], plan: RelationalImportPlan, widenings: inout [String: Widening],
-                       changed: inout [Int: (old: RelationalColumnInfo, typeName: String, category: RelationalValueCategory)],
-                       json: [RelationalJSONMember]?, fileColumns: [String]) -> String? {
+    /// instead (noted in `changed` with the first value that needed it, made before the batch is sent).
+    private func check(_ values: [String?], at location: RelationalImportLocation, plan: RelationalImportPlan, widenings: inout [String: Widening],
+                       changed: inout [Int: ColumnChange], json: [RelationalJSONMember]?, fileColumns: [String]) -> String? {
         var problems: [String] = []
         for (index, column) in plan.columns.enumerated() {
             guard let value = values[index] else { continue }
@@ -558,7 +581,13 @@ struct RelationalImportRunner {
                 if after != before {
                     let name = kind.typeName(for: after)
                     if name.lowercased() != widening.typeName.lowercased() {
-                        changed[index] = (changed[index]?.old ?? column.info, name, after.category)
+                        if var change = changed[index] {
+                            change.typeName = name
+                            change.category = after.category
+                            changed[index] = change
+                        } else {
+                            changed[index] = ColumnChange(old: column.info, typeName: name, category: after.category, value: value, location: location)
+                        }
                         widening.typeName = name
                     }
                 }
@@ -572,20 +601,83 @@ struct RelationalImportRunner {
         return problems.isEmpty ? nil : problems.joined(separator: " ")
     }
 
-    /// Widens guessed columns before the rows that need it are sent. Where structure changes aren’t transactional (MySQL
+    /// Widens guessed columns before the rows that need it are sent, one at a time, each change given the table as the
+    /// ones before it left it: a kind that makes the table again to change a column's type (Amazon Redshift, where ALTER
+    /// COLUMN can't) makes it with the columns already widened, not as they were. A kind that writes nothing for the
+    /// change (SQLite changes a type only by making the table again) gets the import's own remake (`remaking`). A column
+    /// counts as widened only once statements for it have run: with none to run, the import stops, as its rows would go
+    /// in changed (SQLite would keep "007" as 7 in an INTEGER column). Where structure changes aren’t transactional (MySQL
     /// commits what came before an ALTER TABLE), the import’s transaction starts again after them, so the rows after it
     /// still go in together.
-    private func widen(_ changed: [Int: (old: RelationalColumnInfo, typeName: String, category: RelationalValueCategory)], plan: inout RelationalImportPlan,
-                       on connection: any RelationalConnection) async throws {
-        let details = RelationalTableDetails(object: RelationalObject(ref: job.target, kind: .table), columns: plan.infos)
+    private mutating func widen(_ changed: [Int: ColumnChange], plan: inout RelationalImportPlan, on connection: any RelationalConnection) async throws {
         for (index, change) in changed.sorted(by: { $0.key < $1.key }) {
-            let draft = RelationalColumnDraft(name: change.old.name, type: change.typeName, isNullable: true)
-            try await RelationalConnections.run(dialect.alterColumn(change.old, to: draft, in: details), on: connection)
+            let name = change.old.name
+            let draft = RelationalColumnDraft(name: name, type: change.typeName, isNullable: true)
+            var statements = dialect.alterColumn(change.old, to: draft, in: madeDetails(plan))
+            if statements.isEmpty { statements = remaking(name, as: change.typeName) }
+            guard !statements.isEmpty else { throw TransferError(cantWiden(change)) }
+            try await RelationalConnections.run(statements, on: connection)
             plan.columns[index].info.type = RelationalColumnType(name: change.typeName, category: change.category)
+            if let made = madeColumns.firstIndex(where: { $0.name == name }) { madeColumns[made].type = change.typeName }
         }
         if !dialect.capabilities.contains(.transactionalDDL), await connection.transactionStatus == .idle {
             _ = try await connection.execute(dialect.transactionVerbs.begin)
         }
+    }
+
+    /// The table the import made, for a change to one of its columns: every column in order with the type the import
+    /// wrote or has widened it to, nullable as the import makes them all.
+    private func madeDetails(_ plan: RelationalImportPlan) -> RelationalTableDetails {
+        let columns = madeColumns.isEmpty ? plan.infos : madeColumns.enumerated().map { offset, made in
+            let category = plan.infos.first { $0.name == made.name }?.type.category ?? .other
+            return RelationalColumnInfo(name: made.name, position: offset + 1, type: RelationalColumnType(name: made.type, category: category))
+        }
+        return RelationalTableDetails(object: RelationalObject(ref: job.target, kind: .table), columns: columns)
+    }
+
+    /// The import's own way to widen `column` to `type`, for a kind whose `alterColumn` writes nothing for it: its new table
+    /// made again inside the import's transaction, in the kind's own words. A copy with every column in order as the
+    /// import made them, `column` as `type`; the rows copied into it by name; the table dropped; the copy given its name.
+    /// Only for a table this import made in its transaction, which has no keys, indexes, triggers or views on it yet, from
+    /// the import's own list of its columns. None when the kind's structure changes aren't transactional, or it can't write
+    /// one of the steps.
+    private func remaking(_ column: String, as type: String) -> [String] {
+        guard job.createsTable, !madeColumns.isEmpty, dialect.capabilities.contains(.transactionalDDL) else { return [] }
+        let copy = RelationalObjectRef(database: job.target.database, schema: job.target.schema,
+                                       name: Self.remakeName(job.target.name, maxBytes: dialect.ddlOptions.maxIdentifierLength))
+        let columns = madeColumns.map { made in
+            guard made.name == column else { return made }
+            var widened = made
+            widened.type = type
+            return widened
+        }
+        let create = dialect.createTable(copy, columns: columns, comment: "")
+        let drop = dialect.drop(.object(job.target, .table), cascade: false)
+        let rename = dialect.rename(copy, kind: .table, to: job.target.name)
+        guard !create.isEmpty, !drop.isEmpty, !rename.isEmpty else { return [] }
+        let names = columns.map { dialect.quoteIdentifier($0.name) }.joined(separator: ", ")
+        return create + ["INSERT INTO " + dialect.qualifiedName(copy) + " (" + names + ") SELECT " + names + " FROM " + dialect.qualifiedName(job.target)]
+            + drop + rename
+    }
+
+    /// The name of the copy a remake makes: `puggledb_rebuild_` and the table's name, cut to `maxBytes` bytes of UTF-8
+    /// at a character's end.
+    static func remakeName(_ name: String, maxBytes: Int) -> String {
+        var result = remakePrefix
+        for character in name {
+            guard result.utf8.count + String(character).utf8.count <= max(maxBytes, remakePrefix.utf8.count + 1) else { break }
+            result.append(character)
+        }
+        return result
+    }
+
+    /// Why the import stopped when nothing could widen a column: the column, its type, the value that didn't fit and
+    /// where, and the type it needed.
+    private func cantWiden(_ change: ColumnChange) -> String {
+        let type = madeColumns.first { $0.name == change.old.name }?.type ?? change.old.type.name
+        return TransferText.quoted(change.old.name) + " is " + type + ", which can’t hold " + TransferText.quoted(change.value) + " (" + change.location.description
+            + "), and the column couldn’t be changed to " + change.typeName + " inside the import, so it stopped"
+            + (sending.rowsStayBecause == nil ? " and nothing was imported." : ".")
     }
 
     /// Sends rows as INSERT statements of many rows each. When one fails, its rows go in one at a time, so only the rows

@@ -28,6 +28,10 @@ nonisolated extension SQLServerDialect: RelationalConsoleSupport {
         SQLServerConsoleScripts.mustRunOutsideTransaction(batch, dialect: self)
     }
 
+    /// The status follows the changes of transaction the server sends (its begin, commit and rollback ENVCHANGEs), and
+    /// error 3930's transaction that can only be rolled back.
+    var serverReportsTransactionStatus: Bool { true }
+
     func readOnlyRefusal(forBatch batch: String) -> (message: String, range: NSRange)? {
         SQLServerStatementSafety.check(batch: batch).map { ($0.message, $0.range) }
     }

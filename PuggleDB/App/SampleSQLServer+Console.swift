@@ -113,6 +113,7 @@ nonisolated extension SampleSQLServerDialect: RelationalConsoleSupport {
         base.batchesAroundRun(options: options, checkingSyntax: checkingSyntax)
     }
     func mustRunOutsideTransaction(_ batch: String) -> Bool { base.mustRunOutsideTransaction(batch) }
+    var serverReportsTransactionStatus: Bool { base.serverReportsTransactionStatus }
     func readOnlyRefusal(forBatch batch: String) -> (message: String, range: NSRange)? { base.readOnlyRefusal(forBatch: batch) }
     func describe(_ message: RelationalMessage, place: RelationalConsoleMessagePlace) -> (header: String?, text: String)? {
         base.describe(message, place: place)

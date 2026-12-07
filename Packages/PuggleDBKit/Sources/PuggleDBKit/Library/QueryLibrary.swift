@@ -22,7 +22,8 @@ public struct QueryTarget: Hashable, Sendable, Codable {
 }
 
 /// What a saved query (or a history entry) holds: a find as the query bar had it, an aggregation as the aggregation
-/// editor had it, a shell script, SQL, Redis commands or a Redis search, T-SQL, MySQL’s SQL, SQLite’s, or Snowflake’s.
+/// editor had it, a shell script, SQL, Redis commands or a Redis search, T-SQL, MySQL’s SQL, SQLite’s, Snowflake’s, or Amazon
+/// Redshift’s.
 public enum QueryBody: Hashable, Sendable {
     case find(QueryText)
     case aggregation(AggregationQuery)
@@ -42,9 +43,11 @@ public enum QueryBody: Hashable, Sendable {
     case sqlite(String)
     /// SQL run on a Snowflake connection, as written (one statement or a script of several).
     case snowflake(String)
+    /// SQL run on an Amazon Redshift connection, as written (one statement or a script of several).
+    case redshift(String)
 
     public enum Kind: String, Hashable, Sendable, Codable, CaseIterable {
-        case find, aggregation, script, sql, postgreSQL, redis, redisSearch, sqlServer, mySQL, sqlite, snowflake
+        case find, aggregation, script, sql, postgreSQL, redis, redisSearch, sqlServer, mySQL, sqlite, snowflake, redshift
 
         public var displayName: String {
             switch self {
@@ -59,6 +62,7 @@ public enum QueryBody: Hashable, Sendable {
             case .mySQL: "MySQL Query"
             case .sqlite: "SQLite Query"
             case .snowflake: "Snowflake Query"
+            case .redshift: "Amazon Redshift Query"
             }
         }
     }
@@ -76,6 +80,7 @@ public enum QueryBody: Hashable, Sendable {
         case .mySQL: .mySQL
         case .sqlite: .sqlite
         case .snowflake: .snowflake
+        case .redshift: .redshift
         }
     }
 
@@ -95,7 +100,7 @@ public enum QueryBody: Hashable, Sendable {
             }
             return stages.isEmpty ? "[]" : "[\n  " + stages.joined(separator: ",\n  ") + "\n]"
         case .script(let script), .sql(let script), .postgreSQL(let script), .redis(let script), .sqlServer(let script), .mySQL(let script),
-             .sqlite(let script), .snowflake(let script):
+             .sqlite(let script), .snowflake(let script), .redshift(let script):
             return script
         case .redisSearch(let search):
             return search.command
@@ -105,7 +110,7 @@ public enum QueryBody: Hashable, Sendable {
 
 extension QueryBody: Codable {
     private enum CodingKeys: String, CodingKey {
-        case kind, find, aggregation, script, sql, postgreSQL, redis, redisSearch, sqlServer, mySQL, sqlite, snowflake
+        case kind, find, aggregation, script, sql, postgreSQL, redis, redisSearch, sqlServer, mySQL, sqlite, snowflake, redshift
     }
 
     public init(from decoder: any Decoder) throws {
@@ -122,6 +127,7 @@ extension QueryBody: Codable {
         case .mySQL: self = .mySQL(try container.decode(String.self, forKey: .mySQL))
         case .sqlite: self = .sqlite(try container.decode(String.self, forKey: .sqlite))
         case .snowflake: self = .snowflake(try container.decode(String.self, forKey: .snowflake))
+        case .redshift: self = .redshift(try container.decode(String.self, forKey: .redshift))
         }
     }
 
@@ -140,6 +146,7 @@ extension QueryBody: Codable {
         case .mySQL(let sql): try container.encode(sql, forKey: .mySQL)
         case .sqlite(let sql): try container.encode(sql, forKey: .sqlite)
         case .snowflake(let sql): try container.encode(sql, forKey: .snowflake)
+        case .redshift(let sql): try container.encode(sql, forKey: .redshift)
         }
     }
 }

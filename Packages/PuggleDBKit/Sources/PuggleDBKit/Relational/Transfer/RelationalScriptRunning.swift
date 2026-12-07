@@ -25,12 +25,7 @@ struct RelationalScriptRunning {
     mutating func run(_ script: RelationalScript, chunkSize: Int) async throws -> TransferReport {
         let clock = ContinuousClock()
         let start = clock.now
-        var reader: RelationalBatchReader
-        switch script {
-        case .text(let text): reader = try RelationalBatchReader(text: text, dialect: dialect)
-        case .file(let url):
-            reader = RelationalBatchReader(source: TextChunkSource(try FileChunkSource(url: url, chunkSize: chunkSize)), dialect: dialect, readSize: chunkSize)
-        }
+        var reader = try RelationalBatchReader(script: script, dialect: dialect, chunkSize: chunkSize)
         reporter.progress.expectedBytes = reader.total
         reporter.progress.expectedDocuments = reader.knownRuns
         reporter.reportNow()
@@ -157,6 +152,38 @@ struct RelationalScriptRunning {
     }
 }
 
+/// A dialect whose scripts can hold statements one transaction can't keep whole: Redshift's TRUNCATE commits the
+/// transaction it's in, with everything before it, and its VACUUM can't run inside one. A script run in one transaction
+/// is read through first, before a connection opens or anything is sent, and refused with the dialect's sentence when
+/// it holds any (`RelationalScriptRunner.singleTransactionRefusal`).
+protocol RelationalSingleTransactionChecking: Sendable {
+    /// Why one transaction can't keep the statement whole, in the kind's words; nil when it can.
+    func singleTransactionProblem(_ statement: String) -> String?
+
+    /// The sentence a script is refused with: why, for each statement one transaction can't keep, by the script's line
+    /// it starts on, in the script's order; and how to run the script instead.
+    func singleTransactionRefusal(_ problems: [(line: Int, problem: String)]) -> String
+}
+
+extension RelationalScriptRunner {
+    /// The sentence a script run in one transaction is refused with when its dialect says one transaction can't keep
+    /// some of its statements whole (`RelationalSingleTransactionChecking`); nil when it can, or when the run isn't in one
+    /// transaction. The script is read through for it, a file a piece at a time, and nothing is sent. Stopped while it
+    /// reads, it's nil, and the run stops before its first statement.
+    func singleTransactionRefusal(dialect: any RelationalDialect, chunkSize: Int = ChunkSize.standard,
+                                  stop: TransferStopSignal = TransferStopSignal()) throws -> String? {
+        guard options.singleTransaction, let checking = dialect as? any RelationalSingleTransactionChecking else { return nil }
+        var reader = try RelationalBatchReader(script: script, dialect: dialect, chunkSize: chunkSize)
+        var problems: [(line: Int, problem: String)] = []
+        while let batch = try reader.next() {
+            try Task.checkCancellation()
+            if stop.isStopped { return nil }
+            if let problem = checking.singleTransactionProblem(batch.text) { problems.append((batch.startLine, problem)) }
+        }
+        return problems.isEmpty ? nil : checking.singleTransactionRefusal(problems)
+    }
+}
+
 /// A dialect whose scripts carry state from one batch to the next (MySQL’s `DELIMITER`), so text that starts at a batch
 /// splits the same way only when it starts in that state. A reader that splits a long script a piece at a time keeps it.
 protocol RelationalResumableBatches: Sendable {
@@ -202,6 +229,14 @@ struct RelationalBatchReader {
         self.dialect = dialect
         self.source = source
         self.readSize = max(readSize, 1)
+    }
+
+    /// The batches of a script: its text split at once, or its file read `chunkSize` bytes or more at a time.
+    init(script: RelationalScript, dialect: any RelationalDialect, chunkSize: Int) throws {
+        switch script {
+        case .text(let text): try self.init(text: text, dialect: dialect)
+        case .file(let url): self.init(source: TextChunkSource(try FileChunkSource(url: url, chunkSize: chunkSize)), dialect: dialect, readSize: chunkSize)
+        }
     }
 
     /// Bytes of a file read so far, and its size; nothing for text.

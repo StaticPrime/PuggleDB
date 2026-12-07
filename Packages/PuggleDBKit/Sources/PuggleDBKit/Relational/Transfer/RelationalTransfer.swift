@@ -63,7 +63,9 @@ public struct RelationalExportJob: Sendable {
 /// The file is read as UTF-8 unless it starts with a byte-order mark (UTF-8, UTF-16 little- or big-endian). A new
 /// table’s types are guessed from the file’s first rows (`scanLimit`); when a later row doesn’t fit a guessed type, the
 /// column is widened (a longer text, a bigger number, text after all) before the row goes in, so a long file never fails
-/// on a row the guess didn’t foresee. Rows that can’t go in are reported with their line, and the rest go in.
+/// on a row the guess didn’t foresee. A kind with no statement for the change gets the table made again with the wider
+/// column inside the import’s transaction; when not even that can be written, the import stops rather than let the row
+/// go in changed. Rows that can’t go in are reported with their line, and the rest go in.
 public struct RelationalImportJob: Sendable {
     /// A column of the table the import makes.
     public typealias Column = RelationalImportTask.Column
@@ -293,13 +295,16 @@ public struct RelationalScriptRunner: Sendable {
     /// batch a read-only connection refuses fails with the dialect’s sentence and isn’t sent. In one transaction that
     /// goes on after failures, a failure the server ends the transaction for stops the script, as nothing before it can
     /// be kept. Stop ends it before its next batch, and what ran is kept. Throws when the script can’t be read or split
-    /// (a `GO` count that isn’t a number), or the connection is lost.
+    /// (a `GO` count that isn’t a number), or the connection is lost. In one transaction, a script holding statements
+    /// the kind can't keep in one (Redshift's TRUNCATE and VACUUM) is refused with the kind's sentence before a
+    /// connection opens (`refusal(for:stop:)`).
     public func run(session: any RelationalSession, stop: TransferStopSignal = TransferStopSignal(),
                     batch: @escaping @Sendable (BatchResult) -> Void = { _ in },
                     progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }) async throws -> TransferReport {
         let database = database.isEmpty ? session.defaultDatabase : database
+        if let refusal = try singleTransactionRefusal(dialect: session.dialect, stop: stop) { throw TransferError(refusal) }
         return try await RelationalConnections.with(session, database: database) { connection in
-            try await run(on: connection, dialect: session.dialect, isReadOnly: session.isReadOnly, stop: stop, batch: batch, progress: progress)
+            try await running(on: connection, dialect: session.dialect, isReadOnly: session.isReadOnly, stop: stop, batch: batch, progress: progress)
         }
     }
 
@@ -308,6 +313,21 @@ public struct RelationalScriptRunner: Sendable {
     public func run(on connection: any RelationalConnection, dialect: any RelationalDialect, isReadOnly: Bool = false,
                     stop: TransferStopSignal = TransferStopSignal(), batch: @escaping @Sendable (BatchResult) -> Void = { _ in },
                     progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }) async throws -> TransferReport {
+        if let refusal = try singleTransactionRefusal(dialect: dialect, stop: stop) { throw TransferError(refusal) }
+        return try await running(on: connection, dialect: dialect, isReadOnly: isReadOnly, stop: stop, batch: batch, progress: progress)
+    }
+
+    /// The sentence `run(session:)` refuses the script with before anything is sent, for a caller with work to do first
+    /// that a refused script mustn't leave behind (Run SQL File… making the database it runs in): in one transaction, a
+    /// script holding statements the kind can't keep in one, in the kind's words. Nil when it runs, and when `stop` is
+    /// stopped while the script is read.
+    public func refusal(for dialect: any RelationalDialect, stop: TransferStopSignal = TransferStopSignal()) throws -> String? {
+        try singleTransactionRefusal(dialect: dialect, stop: stop)
+    }
+
+    private func running(on connection: any RelationalConnection, dialect: any RelationalDialect, isReadOnly: Bool, stop: TransferStopSignal,
+                         batch: @escaping @Sendable (BatchResult) -> Void, progress: @escaping @Sendable (TransferProgress) -> Void) async throws
+        -> TransferReport {
         var running = RelationalScriptRunning(options: options, connection: connection, dialect: dialect, isReadOnly: isReadOnly, stop: stop, batch: batch,
                                               progress: progress)
         return try await running.run(script, chunkSize: ChunkSize.standard)

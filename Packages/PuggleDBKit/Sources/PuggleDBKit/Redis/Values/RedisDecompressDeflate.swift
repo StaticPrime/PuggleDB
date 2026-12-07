@@ -6,11 +6,11 @@ import Foundation
 /// whatever follows a stream as part of it, so where a stream ends is found from the wrapper: zlib’s checksum is its
 /// last four bytes, and a GZIP member ends at the end of the value or where the next member starts, wherever its
 /// CRC-32 and size match.
-enum RedisDecompressDeflate {
+package enum RedisDecompressDeflate {
     // MARK: GZIP
 
     /// Decompresses GZIP (RFC 1952): one member or several one after another, each with its CRC-32 and size checked.
-    static func gunzip(_ input: [UInt8], limit: Int) throws(RedisDecompressProblem) -> Data {
+    package static func gunzip(_ input: [UInt8], limit: Int) throws(RedisDecompressProblem) -> Data {
         var output = RedisDecompressOutput(limit: limit, expected: min(input.count * 4, limit))
         var index = 0
         repeat {

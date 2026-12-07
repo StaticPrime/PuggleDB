@@ -88,7 +88,11 @@ final class RelationalOpenConnection: Identifiable {
 
     /// The server in a line once connected ("SQL Server 2022 (16.0.4135.4), Developer Edition (64-bit)"), else where it
     /// is ("db.example.com,1500").
-    var serverDescription: String { session?.serverDescription ?? saved.serverDescription }
+    var serverDescription: String { session?.serverDescription ?? address }
+
+    /// Where the server is: "db.example.com,1500"; for an Amazon Redshift connection that AWS finds by its cluster or
+    /// workgroup (it has no host), that and its Region, "examplecluster in us-west-2".
+    var address: String { redshiftProfile?.listedServer ?? saved.serverDescription }
 
     /// A database by name, once the databases are listed: the one the server takes the name for
     /// (`RelationalDatabaseNames.areSame`), so each of two whose names differ only in how an accent is written, which
@@ -335,6 +339,10 @@ extension SavedConnection {
         // A Snowflake profile keeps no environment or database filters: the explorer shows every database, system ones apart.
         case .snowflake(let profile):
             RelationalConnectionSettings(database: profile.database)
+        // A Redshift connection reaches one database (`dev` unless it says another); the explorer lists the others it
+        // can read across.
+        case .redshift(let profile):
+            RelationalConnectionSettings(database: profile.effectiveDatabase)
         case .mongoDB, .postgreSQL, .redis, .sqlite:
             RelationalConnectionSettings()
         }

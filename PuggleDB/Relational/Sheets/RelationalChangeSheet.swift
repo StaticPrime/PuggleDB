@@ -50,7 +50,9 @@ nonisolated struct RelationalChange: Sendable, Equatable {
     /// A change whose transaction is written in the dialect’s words. When the dialect’s scripts run as batches (T-SQL),
     /// each statement is a batch of its own, ending with a `GO` line, run on a connection of its own; statements that
     /// run together first set `XACT_ABORT ON`, so a failing one rolls the whole transaction back. A dialect that says how
-    /// long changes wait for locks (`RelationalChangeLocking`) has them set it first, on a connection of their own.
+    /// long changes wait for locks (`RelationalChangeLocking`) has them set it first, on a connection of their own. When
+    /// the dialect says statements meant to run together can’t share a transaction (`RelationalStatementIsolation`),
+    /// each runs on its own, and the review says why.
     init(statements: [String], mode: Mode = .together, database: String, dialect: any RelationalQueryWriting) {
         self.init(statements: statements, mode: mode, database: database)
         (begin, commit, rollback) = dialect.transactionVerbs
@@ -62,6 +64,11 @@ nonisolated struct RelationalChange: Sendable, Equatable {
         if let locking = dialect as? any RelationalChangeLocking {
             setup = locking.changeLockSetup
             usesOwnConnection = true
+        }
+        if mode == .together, statements.count > 1, let isolation = dialect as? any RelationalStatementIsolation,
+           let note = isolation.oneAtATimeNote(for: statements) {
+            self.mode = .eachOnItsOwn
+            runNote = note
         }
     }
 
@@ -265,6 +272,31 @@ nonisolated protocol RelationalChangeLocking: Sendable {
     func changeLockAdvice(_ error: any Error) -> String?
 }
 
+/// What a kind’s dialect says about statements that can’t share a transaction: one the database runs only outside a
+/// transaction block, or one that commits the transaction it’s in (Redshift’s TRUNCATE). A change of several statements
+/// meant to run together then runs each on its own, and the review says why.
+nonisolated protocol RelationalStatementIsolation: Sendable {
+    /// What the review says when the statements can’t run together in one transaction, in a sentence or two; nil when
+    /// they can.
+    func oneAtATimeNote(for statements: [String]) -> String?
+
+    /// Whether dropping these objects together runs each DROP on its own, outside a transaction: true when the database
+    /// drops one of them only outside a transaction block, which its DROP statement doesn’t show (Redshift’s external
+    /// tables). False unless the dialect says otherwise.
+    func dropsOneAtATime(_ targets: [RelationalDefinitionTarget]) -> Bool
+
+    /// What the review of a drop that runs each DROP on its own (`dropsOneAtATime`) says about how it runs, in place of
+    /// the words for its mode: why, in a sentence, for its `statementCount` statements. Nil for those words, unless the
+    /// dialect says otherwise.
+    func dropOneAtATimeNote(_ targets: [RelationalDefinitionTarget], statementCount: Int) -> String?
+}
+
+nonisolated extension RelationalStatementIsolation {
+    func dropsOneAtATime(_ targets: [RelationalDefinitionTarget]) -> Bool { false }
+
+    func dropOneAtATimeNote(_ targets: [RelationalDefinitionTarget], statementCount: Int) -> String? { nil }
+}
+
 /// A choice that changes the SQL a review runs: CASCADE, RESTART IDENTITY, CONCURRENTLY, WITH (ONLINE = ON)…
 struct RelationalChangeOption: Identifiable, Equatable {
     let id: String
@@ -292,7 +324,8 @@ extension RelationalChangeRunning {
 }
 
 /// The Review SQL sheet’s contents: what the change does, its choices, the exact SQL they make, and Run. A change
-/// that can’t be undone can ask for a name to be typed first (`confirmName`).
+/// that can’t be undone can ask for a name to be typed first (`confirmName`), and one that can’t keep everything it
+/// should for a box to be ticked (`acknowledgment`).
 @Observable
 final class RelationalChangeState: Identifiable {
     /// The review being shown, for the self-tests.
@@ -308,6 +341,10 @@ final class RelationalChangeState: Identifiable {
     /// The name to type before Run works (a database’s, a table’s), or nil.
     let confirmName: String?
     var typedName = ""
+    /// What the person ticks a box to accept before Run works, in a sentence: what the change can’t keep (a Redshift
+    /// rebuild by someone who isn’t a superuser leaves out the grants SHOW GRANTS doesn’t list to them); nil for none.
+    var acknowledgment: String?
+    var isAcknowledged = false
     private(set) var isRunning = false
     /// Stop was clicked: the server is stopping the statement that’s running.
     private(set) var isStopping = false
@@ -369,7 +406,10 @@ final class RelationalChangeState: Identifiable {
 
     var isConfirmed: Bool { confirmName.map { typedName == $0 } ?? true }
 
-    var canRun: Bool { !isRunning && isConfirmed && !change.statements.isEmpty && connection.isConnected && !connection.isReadOnly }
+    var canRun: Bool {
+        !isRunning && isConfirmed && (acknowledgment == nil || isAcknowledged) && !change.statements.isEmpty && connection.isConnected
+            && !connection.isReadOnly
+    }
 
     /// Runs the change; true when it was made. A failure stays on the sheet with the server’s message and what it left
     /// applied; when some statements stay applied, what shows them is refreshed (`onPartlyApplied`).
@@ -525,6 +565,13 @@ struct RelationalReviewPane: View {
             if let warning = state.warning {
                 Label(warning, systemImage: "info.circle.fill")
                     .font(.db(11.5)).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true)
+            }
+            if let acknowledgment = state.acknowledgment {
+                Toggle(isOn: $state.isAcknowledged) {
+                    Text(acknowledgment).font(.db(12)).fixedSize(horizontal: false, vertical: true)
+                }
+                .toggleStyle(.checkbox)
+                .disabled(state.isRunning)
             }
             if let name = state.confirmName {
                 VStack(alignment: .leading, spacing: 4) {

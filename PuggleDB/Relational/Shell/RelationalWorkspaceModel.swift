@@ -267,10 +267,13 @@ final class RelationalWorkspaceModel {
     func load(_ query: SavedQuery) -> String? {
         let sql: String
         switch (query.body, kind.windowKind) {
-        case (.sqlServer(let text), .sqlServer), (.mySQL(let text), .mySQL), (.sqlite(let text), .sqlite), (.snowflake(let text), .snowflake):
+        case (.sqlServer(let text), .sqlServer), (.mySQL(let text), .mySQL), (.sqlite(let text), .sqlite), (.snowflake(let text), .snowflake),
+             (.redshift(let text), .redshift):
             sql = text
         case (_, .snowflake):
             return "It isn’t a Snowflake query."
+        case (_, .redshift):
+            return "It isn’t an Amazon Redshift query."
         case (_, .mySQL):
             return "It isn’t a MySQL query."
         case (_, .sqlite):
@@ -292,6 +295,7 @@ final class RelationalWorkspaceModel {
             case .mySQL: return "Connect to a MySQL server first: the query has no connection of its own."
             case .sqlite: return "Open a SQLite database first: the query has no connection of its own."
             case .snowflake: return "Connect to a Snowflake account first: the query has no connection of its own."
+            case .redshift: return "Connect to an Amazon Redshift cluster or workgroup first: the query has no connection of its own."
             default: return "Connect to a SQL Server first: the query has no connection of its own."
             }
         }

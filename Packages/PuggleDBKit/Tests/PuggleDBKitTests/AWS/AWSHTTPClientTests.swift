@@ -90,6 +90,41 @@ struct AWSHTTPClientTests {
         #expect(real.absoluteString == "https://secretsmanager.cn-north-1.amazonaws.com.cn/")
     }
 
+    @Test("A client with an endpoint of its own sends signed and unsigned requests there while the override points elsewhere, signed as they'd be for AWS: catches a test's own stand-in reached by moving the override other suites share, or a request signed for 127.0.0.1")
+    func ownEndpoint() async throws {
+        let endpoint = try await ScriptedAWSEndpoint.start { call in
+            call.isSigned ? AuroraFixtures.clusters([]) : TestHTTPServer.Response.json(#"{"roleCredentials":{}}"#)
+        }
+        defer { endpoint.stop() }
+        var http = AuroraTestSupport.http
+        http.endpoint = endpoint.url
+        let nowhere = try #require(URL(string: "http://127.0.0.1:9"))
+        try await AWSTestHooks.withOverrides(aws: nowhere) {
+            _ = try await Self.describe(http)
+            _ = try await http.sendUnsigned(endpoint: "portal.sso", region: "us-east-1", method: "GET", path: "/federation/credentials",
+                                            query: [("role_name", "Analyst")], headers: [("x-amz-sso_bearer_token", "aoa-token")],
+                                            action: "sso:GetRoleCredentials")
+        }
+        let calls = endpoint.calls
+        #expect(calls.count == 2)
+        let signed = try #require(calls.first)
+        #expect(signed.signatureMatches && signed.service == "rds" && signed.region == "us-east-1" && signed.action == "DescribeDBClusters")
+        let expected = IndependentSigV4.authorization(headers: ["content-type": RDSQuery.contentType, "host": "rds.us-east-1.amazonaws.com",
+                                                                "x-amz-date": "20261201T120000Z"],
+                                                      body: Self.form, credentials: AuroraTestSupport.credentials, region: "us-east-1", service: "rds",
+                                                      amzDate: "20261201T120000Z")
+        #expect(signed.authorization == expected)
+        // The signature it would have had without an endpoint of its own.
+        var plain = http
+        plain.endpoint = nil
+        let unmoved = plain.signedRequest(service: "rds", region: "us-east-1", credentials: AuroraTestSupport.credentials, method: "POST", path: "/",
+                                          query: [], headers: [("content-type", RDSQuery.contentType)], body: Self.form)
+        #expect(unmoved.value(forHTTPHeaderField: "Authorization") == expected)
+        let unsigned = try #require(calls.last)
+        #expect(!unsigned.isSigned && unsigned.method == "GET" && unsigned.path == "/federation/credentials" && unsigned.query == ["role_name": "Analyst"])
+        #expect(unsigned.headers["x-amz-sso_bearer_token"] == "aoa-token")
+    }
+
     // MARK: Trying again
 
     @Test("Throttling and server errors are tried again until AWS answers: catches a list failing on AWS’s first 503")

@@ -35,6 +35,9 @@ extension AppModel {
     /// The SQLite windows, the one in front first.
     var sqliteWindows: [SQLiteWindowController] { windows.compactMap { $0 as? SQLiteWindowController } }
 
+    /// The Amazon Redshift windows, the one in front first.
+    var redshiftWindows: [RedshiftWindowController] { windows.compactMap { $0 as? RedshiftWindowController } }
+
     /// Every MongoDB connection open in a window (connecting, connected or failed), the frontmost window's first.
     var mongoConnections: [OpenConnection] { mongoWindows.flatMap(\.workspace.connections) }
 
@@ -132,6 +135,7 @@ extension AppModel {
         case .mySQL, .auroraMySQL, .mariaDB: MySQLWindowController(app: self)
         case .sqlite: SQLiteWindowController(app: self)
         case .snowflake: SnowflakeWindowController(app: self)
+        case .redshift: RedshiftWindowController(app: self)
         }
     }
 
@@ -245,6 +249,7 @@ extension AppModel {
             case .mySQL, .auroraMySQL, .mariaDB: return "Connect to a MySQL server first: the query has no connection of its own."
             case .sqlite: return "Open a SQLite database first: the query has no connection of its own."
             case .snowflake: return "Connect to a Snowflake account first: the query has no connection of its own."
+            case .redshift: return "Connect to an Amazon Redshift cluster or workgroup first: the query has no connection of its own."
             default: return "Open a collection first: the query has no target of its own."
             }
         }
@@ -275,6 +280,7 @@ extension QueryBody {
         case .mySQL: .mySQL
         case .sqlite: .sqlite
         case .snowflake: .snowflake
+        case .redshift: .redshift
         }
     }
 }

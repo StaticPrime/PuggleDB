@@ -4,13 +4,18 @@ import SwiftUI
 
 /// The app's side of Snowflake sign-ins that need the person, given to the app's `SnowflakeConnector`: a sheet asking for
 /// the passcode from an authenticator app; a sheet saying to approve the sign-in on the phone while a push waits; the
-/// browser opened for single sign-on and OAuth, with a sheet saying so while it waits. Waiting sheets have Cancel, which
-/// stops the sign-in: Test Connection's, or the window's connection (or a console's own session) signing in. Tokens the
-/// server gives to keep (an MFA token, an ID token, an OAuth refresh token) go to the keychain with the saved
-/// connection's secrets; an unsaved connection keeps none.
+/// browser opened for single sign-on and OAuth, with a sheet saying so while it waits. Cancel on any of them stops the
+/// sign-in: Test Connection's, or the window's connection (or a console's own session) signing in. Tokens the server
+/// gives to keep (an MFA token, an ID token, an OAuth refresh token) go to the keychain with the saved connection's
+/// secrets; an unsaved connection keeps none.
 nonisolated struct SnowflakeSignInPrompts: SnowflakeSignInInteraction {
+    /// Cancel on the passcode sheet stops everything signing in to the connection, as the waiting sheets' Cancel does,
+    /// so the window doesn't stay at Signing In.
     func passcode(for context: SnowflakeSignInContext, problem: String?) async throws -> String {
-        guard let passcode = await SnowflakeSignInPrompter.askForPasscode(context, problem: problem) else { throw CancellationError() }
+        guard let passcode = await SnowflakeSignInPrompter.askForPasscode(context, problem: problem) else {
+            await SnowflakeSignInPrompter.cancel(context.connectionID)
+            throw CancellationError()
+        }
         return passcode
     }
 

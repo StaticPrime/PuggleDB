@@ -13,6 +13,7 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
     case redis
     case mariaDB = "mariadb"
     case snowflake
+    case redshift
 
     /// The database's own name.
     public var displayName: String {
@@ -27,13 +28,14 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
         case .redis: "Redis"
         case .mariaDB: "MariaDB"
         case .snowflake: "Snowflake"
+        case .redshift: "Amazon Redshift"
         }
     }
 
     /// Whether PuggleDB connects to it yet. The rest are offered as coming soon, and can't be chosen.
     public var isSupported: Bool {
         switch self {
-        case .mongoDB, .mySQL, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mariaDB, .sqlite, .snowflake: true
+        case .mongoDB, .mySQL, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mariaDB, .sqlite, .snowflake, .redshift: true
         }
     }
 
@@ -43,7 +45,7 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
         switch self {
         case .azureSQL: .sqlServer
         case .auroraMySQL, .mariaDB: .mySQL
-        case .mongoDB, .mySQL, .postgreSQL, .sqlite, .sqlServer, .redis, .snowflake: self
+        case .mongoDB, .mySQL, .postgreSQL, .sqlite, .sqlServer, .redis, .snowflake, .redshift: self
         }
     }
 
@@ -87,6 +89,8 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case sqlite(SQLiteProfile)
         /// A Snowflake account.
         case snowflake(SnowflakeProfile)
+        /// An Amazon Redshift provisioned cluster or Serverless workgroup.
+        case redshift(RedshiftProfile)
     }
 
     public var settings: Settings
@@ -129,6 +133,11 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         self.folderID = folderID
     }
 
+    public init(redshift: RedshiftProfile, folderID: UUID? = nil) {
+        settings = .redshift(redshift)
+        self.folderID = folderID
+    }
+
     public var kind: DatabaseKind {
         switch settings {
         case .mongoDB: .mongoDB
@@ -138,6 +147,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .mySQL(let profile): profile.kind
         case .sqlite: .sqlite
         case .snowflake: .snowflake
+        case .redshift: .redshift
         }
     }
 
@@ -184,6 +194,12 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         set { if let newValue { settings = .snowflake(newValue) } }
     }
 
+    /// The Amazon Redshift settings, nil for another kind. Setting them makes this a Redshift connection.
+    public var redshift: RedshiftProfile? {
+        get { if case .redshift(let profile) = settings { profile } else { nil } }
+        set { if let newValue { settings = .redshift(newValue) } }
+    }
+
     public var id: ConnectionProfile.ID {
         switch settings {
         case .mongoDB(let profile): profile.id
@@ -193,6 +209,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .mySQL(let profile): profile.id
         case .sqlite(let profile): profile.id
         case .snowflake(let profile): profile.id
+        case .redshift(let profile): profile.id
         }
     }
 
@@ -206,6 +223,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .mySQL(let profile): profile.name
         case .sqlite(let profile): profile.name
         case .snowflake(let profile): profile.name
+        case .redshift(let profile): profile.name
         }
     }
 
@@ -220,11 +238,13 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .mySQL(let profile): return profile.suggestedName
         case .sqlite(let profile): return profile.suggestedName
         case .snowflake(let profile): return profile.suggestedName
+        case .redshift(let profile): return profile.suggestedName
         }
     }
 
     /// The servers, for lists: "cluster0.example.net", "db.example.com:5432"; for SQLite, the file's folder
-    /// ("~/Documents/Data").
+    /// ("~/Documents/Data"); for Amazon Redshift without a host, the cluster or workgroup in its region
+    /// ("examplecluster in us-west-2").
     public var serverDescription: String {
         switch settings {
         case .mongoDB(let profile): profile.endpoint.allHostsDescription
@@ -234,6 +254,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .mySQL(let profile): profile.serverDescription
         case .sqlite(let profile): profile.serverDescription
         case .snowflake(let profile): profile.serverDescription
+        case .redshift(let profile): profile.listedServer
         }
     }
 
@@ -247,6 +268,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .mySQL(let profile): profile.color
             case .sqlite(let profile): profile.color
             case .snowflake(let profile): profile.color
+            case .redshift(let profile): profile.color
             }
         }
         set {
@@ -272,6 +294,9 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .snowflake(var profile):
                 profile.color = newValue
                 settings = .snowflake(profile)
+            case .redshift(var profile):
+                profile.color = newValue
+                settings = .redshift(profile)
             }
         }
     }
@@ -285,6 +310,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .mySQL(let profile): profile.isReadOnly
         case .sqlite(let profile): profile.opensReadOnly
         case .snowflake(let profile): profile.isReadOnly
+        case .redshift(let profile): profile.isReadOnly
         }
     }
 
@@ -298,6 +324,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .mySQL(let profile): profile.lastConnectedAt
             case .sqlite(let profile): profile.lastConnectedAt
             case .snowflake(let profile): profile.lastConnectedAt
+            case .redshift(let profile): profile.lastConnectedAt
             }
         }
         set {
@@ -323,6 +350,9 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .snowflake(var profile):
                 profile.lastConnectedAt = newValue
                 settings = .snowflake(profile)
+            case .redshift(var profile):
+                profile.lastConnectedAt = newValue
+                settings = .redshift(profile)
             }
         }
     }
@@ -338,6 +368,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .mySQL(let profile): copy.settings = .mySQL(profile.duplicate(id: id))
         case .sqlite(let profile): copy.settings = .sqlite(profile.duplicate(id: id))
         case .snowflake(let profile): copy.settings = .snowflake(profile.duplicate(id: id))
+        case .redshift(let profile): copy.settings = .redshift(profile.duplicate(id: id))
         }
         return copy
     }
@@ -537,7 +568,7 @@ private struct LibraryFile: Codable {
 /// with `"postgresql"` or `"redis"`. SQL Server and Azure SQL Database connections both keep their settings under
 /// `"sqlserver"`, with the entry’s kind saying which (`"sqlserver"` or `"azuresql"`), and Amazon Aurora MySQL and MySQL
 /// connections theirs under `"mysql"` (`"auroramysql"` or `"mysql"`). SQLite connections keep theirs under `"sqlite"`,
-/// and Snowflake connections theirs under `"snowflake"`.
+/// Snowflake connections theirs under `"snowflake"`, and Amazon Redshift connections theirs under `"redshift"`.
 /// Entries this version can’t read keep their JSON.
 private struct LibraryEntry: Codable {
     var connection: SavedConnection?
@@ -554,7 +585,7 @@ private struct LibraryEntry: Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, folder, tags, mongodb, postgresql, redis, sqlserver, mysql, sqlite, snowflake
+        case kind, folder, tags, mongodb, postgresql, redis, sqlserver, mysql, sqlite, snowflake, redshift
     }
 
     init(from decoder: any Decoder) throws {
@@ -588,6 +619,8 @@ private struct LibraryEntry: Codable {
             connection = (try? container.decode(SQLiteProfile.self, forKey: .sqlite)).map { SavedConnection(sqlite: $0, folderID: folder) }
         case DatabaseKind.snowflake.rawValue?:
             connection = (try? container.decode(SnowflakeProfile.self, forKey: .snowflake)).map { SavedConnection(snowflake: $0, folderID: folder) }
+        case DatabaseKind.redshift.rawValue?:
+            connection = (try? container.decode(RedshiftProfile.self, forKey: .redshift)).map { SavedConnection(redshift: $0, folderID: folder) }
         default:
             connection = nil
         }
@@ -610,6 +643,7 @@ private struct LibraryEntry: Codable {
         case .mySQL(let profile): try container.encode(profile, forKey: .mysql)
         case .sqlite(let profile): try container.encode(profile, forKey: .sqlite)
         case .snowflake(let profile): try container.encode(profile, forKey: .snowflake)
+        case .redshift(let profile): try container.encode(profile, forKey: .redshift)
         }
     }
 }

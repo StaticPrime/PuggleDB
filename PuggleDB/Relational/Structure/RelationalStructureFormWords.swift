@@ -37,6 +37,7 @@ struct RelationalStructureFormWords {
         if kind == .mariaDB { return .mariaDB }
         if kind.windowKind == .sqlite { return .sqlite }
         if kind.windowKind == .snowflake { return .snowflake }
+        if kind.windowKind == .redshift { return .redshift }
         return kind.windowKind == .mySQL ? .mySQL : .sqlServer
     }
 

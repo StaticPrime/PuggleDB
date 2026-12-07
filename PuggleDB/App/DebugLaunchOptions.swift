@@ -33,11 +33,11 @@ enum DebugLaunchOptions {
         defaults.bool(forKey: "DBSelfTest") || defaults.bool(forKey: "DBSelfTestPostgres") || defaults.bool(forKey: "DBSelfTestRedis")
             || defaults.bool(forKey: "DBSelfTestSQLServer") || defaults.bool(forKey: "DBSelfTestMySQL") || defaults.bool(forKey: "DBSelfTestAurora")
             || defaults.bool(forKey: "DBSelfTestMySQLWorkflow") || defaults.bool(forKey: "DBSelfTestMariaDB") || defaults.bool(forKey: "DBSelfTestSnowflake")
-            || defaults.string(forKey: "DBSnapshot") != nil
+            || defaults.bool(forKey: "DBSelfTestRedshift") || defaults.string(forKey: "DBSnapshot") != nil
     }
 
-    /// `-DBWindowKind postgresql` (or `mongodb`, `redis`, `sqlserver`, `mysql` or `snowflake`): the kind of window PuggleDB opens
-    /// with, whatever was used last.
+    /// `-DBWindowKind postgresql` (or `mongodb`, `redis`, `sqlserver`, `mysql`, `snowflake` or `redshift`): the kind of window
+    /// PuggleDB opens with, whatever was used last.
     static var windowKind: DatabaseKind? {
         defaults.string(forKey: "DBWindowKind").flatMap { DatabaseKind(rawValue: $0.lowercased()) }
     }
@@ -154,7 +154,7 @@ enum DebugLaunchOptions {
                                                 hosts: [RedisHost(host: "127.0.0.1", port: sampleRedisPort)], database: 0)),
             sampleSQLServerConnection,
         ] + (usesSampleMySQL ? [sampleMySQLConnection] : []) + (usesSampleMariaDB ? [sampleMariaDBConnection] : [])
-            + (usesSampleSnowflakeWindow ? [sampleSnowflakeConnection] : []))
+            + (usesSampleSnowflakeWindow ? [sampleSnowflakeConnection] : []) + (usesSampleRedshiftWindow ? [sampleRedshiftConnection] : []))
         let secrets = MemorySecretStore()
         // A real SQL Server's password (`-DBSQLServerPassword`), kept in memory only.
         if let password = rawArgument("DBSQLServerPassword"), let sqlServer = library.connections.first(where: { $0.kind.windowKind == .sqlServer }) {
@@ -167,6 +167,7 @@ enum DebugLaunchOptions {
         var relationalConnectors: [DatabaseKind: any RelationalConnecting] = [:]
         if usesSampleSQLServer { relationalConnectors[.sqlServer] = SampleSQLServer.connector }
         if usesSampleSnowflake { relationalConnectors[.snowflake] = SampleSnowflake.connector }
+        if usesSampleRedshift { relationalConnectors[.redshift] = SampleRedshift.connector }
         // The main self-test's MySQL connections never connect (but for those its checks give a made-up server), and never
         // reach PuggleDB's MySQL client. With `-DBMySQLSample`, everything MySQL goes through that made-up connector (the
         // editor's Test Connection too: `-DBManager mysql-edit -DBTest YES -DBMySQLSample mariadb` shows the refusal).
@@ -232,7 +233,7 @@ enum DebugLaunchOptions {
     /// `sqlserver-new`, `azure-new`, `sqlserver-edit` (the sample connection), `sqlserver-paste` and `kinds`; for MySQL
     /// `mysql-new`, `mysql-edit` (the sample connection, a MySQL one) and `mysql-paste`; for Amazon Aurora MySQL
     /// `aurora-new`, `aurora-edit` (the sample connection, with `-DBWindowKind mysql`) and `aurora-paste`; see
-    /// `setUpMySQLEditor`) shows the Connection Manager on a page; `-DBEditorTab authentication|tls|ssh|proxy|advanced` picks
+    /// `setUpMySQLEditor`; for Amazon Redshift `redshift-new`, see `setUpRedshiftEditor`) shows the Connection Manager on a page; `-DBEditorTab authentication|tls|ssh|proxy|advanced` picks
     /// the editor's tab (`-DBEditorFill YES` fills in sample SSH and proxy settings, with `-DBEditorKey path` and `-DBEditorPassphrase` for a key,
     /// and in PostgreSQL's editor a second server, certificates and the advanced settings too; `-DBEditorAuth` picks PostgreSQL's sign-in method:
     /// `password`, `none`, `clientCertificate`, `kerberos`, `awsIAM`); `-DBTest YES` runs its Test Connection; `-DBInsert YES`, `-DBEdit YES`, `-DBFieldSheet edit|add|rename`,
@@ -247,7 +248,8 @@ enum DebugLaunchOptions {
     /// With `-DBWindowKind sqlserver` it's a SQL Server one; `-DBConnect` connects it to the made-up SQL Server (see
     /// `connectSampleSQLServer`). With `-DBWindowKind mysql` it's a MySQL one; `-DBConnect` connects its sample
     /// connection (see `connectSampleMySQL`). With `-DBWindowKind snowflake` it's a Snowflake one; `-DBConnect` signs its
-    /// sample connection in to the made-up account (see `connectSampleSnowflake`).
+    /// sample connection in to the made-up account (see `connectSampleSnowflake`). With `-DBWindowKind redshift` it's an
+    /// Amazon Redshift one; `-DBConnect` signs its sample connection in to the made-up cluster (see `connectSampleRedshift`).
     static func setUp(_ delegate: AppDelegate) {
         guard let app = delegate.app, let front = app.frontmostWindow, let window = front.window else { return }
         if let width = Double(defaults.string(forKey: "DBWindowWidth") ?? ""),
@@ -318,6 +320,9 @@ enum DebugLaunchOptions {
                 if let sample = app.library.connections.first(where: { $0.kind == .mySQL }) {
                     ConnectionManager.show(app: app, over: window, startingWith: .edit(sample.id))
                 }
+            case "redshift-new":
+                ConnectionManager.show(app: app, over: window)
+                ConnectionManager.shownState?.page = .redshiftEditor(RedshiftConnectionEditorState(app: app, draft: RedshiftConnectionDraft(), isNew: true))
             default: ConnectionManager.show(app: app, over: window)
             }
             if case .sqlServerEditor(let editor)? = ConnectionManager.shownState?.page, defaults.bool(forKey: "DBTest") {
@@ -325,6 +330,9 @@ enum DebugLaunchOptions {
             }
             if case .mySQLEditor(let editor)? = ConnectionManager.shownState?.page {
                 setUpMySQLEditor(editor)
+            }
+            if case .redshiftEditor(let editor)? = ConnectionManager.shownState?.page {
+                setUpRedshiftEditor(editor)
             }
             if case .redisEditor(let editor)? = ConnectionManager.shownState?.page, defaults.bool(forKey: "DBTest") {
                 editor.test()
@@ -375,6 +383,10 @@ enum DebugLaunchOptions {
         }
         if let snowflake = front as? SnowflakeWindowController {
             connectSampleSnowflake(connect, in: snowflake, app: app)
+            return
+        }
+        if let redshift = front as? RedshiftWindowController {
+            connectSampleRedshift(connect, in: redshift, app: app)
             return
         }
         guard let controller = front as? MainWindowController else { return }

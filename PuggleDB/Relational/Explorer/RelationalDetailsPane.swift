@@ -319,7 +319,7 @@ private struct RelationalDetailsContent: View {
     private var connectionProperties: [(String, String)] {
         var rows = [("Server", connection.serverDescription)]
         if let session = connection.session { rows.append(("Signed in as", session.user)) }
-        rows.append(("Address", connection.saved.serverDescription))
+        rows.append(("Address", connection.address))
         if connection.isProduction { rows.append(("Environment", "Production: every change is confirmed")) }
         if connection.isDevelopment { rows.append(("Environment", "Development")) }
         if connection.isReadOnly { rows.append(("Read-only", "PuggleDB changes nothing on it")) }

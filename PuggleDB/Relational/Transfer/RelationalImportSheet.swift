@@ -37,6 +37,14 @@ enum RelationalImportSheet {
     }
 }
 
+/// What a kind's dialect says its imports check as each row goes in, when that isn't the constraints and triggers most
+/// kinds check: Redshift enforces only NOT NULL and the column types, since its keys only inform its planner and it has
+/// no CHECK constraints or triggers. The Import sheet says it in the dialect's words.
+nonisolated protocol RelationalImportChecking: Sendable {
+    /// The clause the Import sheet says it with: "checking only NOT NULL and the column types".
+    var importChecking: String { get }
+}
+
 @MainActor
 @Observable
 final class RelationalImportState {
@@ -717,10 +725,22 @@ final class RelationalImportState {
         reason == nil ? "Empty the table first, in the same transaction" : "Empty the table first"
     }
 
-    static func sendingWords(rowsStayBecause reason: String?) -> String {
+    /// What going in checks, unless the dialect says otherwise (`RelationalImportChecking`).
+    static let checksConstraintsAndTriggers = "checking constraints and firing triggers"
+
+    /// What a row going in is checked for, in the dialect's words: "checking constraints and firing triggers" unless it
+    /// says otherwise (`RelationalImportChecking`).
+    static func checkingWords(dialect: any RelationalDialect) -> String {
+        (dialect as? any RelationalImportChecking)?.importChecking ?? checksConstraintsAndTriggers
+    }
+
+    /// What this import's rows are checked for as they go in, in its kind's words.
+    var checkingWords: String { Self.checkingWords(dialect: dialect) }
+
+    static func sendingWords(rowsStayBecause reason: String?, checking: String = checksConstraintsAndTriggers) -> String {
         let rest = "a row that can’t go in is reported by its row or line, and the rest go in. Its progress shows in Operations."
-        guard let reason else { return "Either way it runs in one transaction, checking constraints and firing triggers; " + rest }
-        return reason.prefix(1).uppercased() + reason.dropFirst() + ", so each row goes in as a statement of its own, checking constraints and firing triggers, and what "
+        guard let reason else { return "Either way it runs in one transaction, \(checking); " + rest }
+        return reason.prefix(1).uppercased() + reason.dropFirst() + ", so each row goes in as a statement of its own, \(checking), and what "
             + "went in (or was emptied) stays so if the import fails; " + rest
     }
 
@@ -1004,7 +1024,7 @@ private struct RelationalImportView: View {
             Toggle(RelationalImportState.emptyingWords(rowsStayBecause: state.rowsStayBecause), isOn: $state.truncatesFirst)
                 .toggleStyle(.checkbox)
                 .disabled(state.isNewTable)
-            RelationalTransferNote(RelationalImportState.sendingWords(rowsStayBecause: state.rowsStayBecause))
+            RelationalTransferNote(RelationalImportState.sendingWords(rowsStayBecause: state.rowsStayBecause, checking: state.checkingWords))
         }
     }
 

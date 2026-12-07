@@ -329,6 +329,23 @@ extension SelfTest {
               sent() == ["BEGIN TRANSACTION"] && console.transactionStatus == .inTransaction, sent().joined(separator: " | "))
         console.rollBack()
         _ = await waitFor { !console.isBusy && console.transactionStatus == .idle }
+        let update = SampleSQLServerConsole.updateSQL
+        await setScript(console, update + "\nGO 3")
+        SampleSQLServer.recorder.clear()
+        await run(console) { $0.runAll() }
+        check("sqlserver console: …a batch run three times (GO 3) runs each time in the transaction begun before its first run, as before",
+              sent().map(SampleSQLServerData.key) == ["BEGIN TRANSACTION", update, update, update].map(SampleSQLServerData.key)
+                  && console.transactionStatus == .inTransaction,
+              sent().joined(separator: " | "))
+        await setScript(console, "COMMIT TRANSACTION\nGO\n" + update)
+        SampleSQLServer.recorder.clear()
+        await run(console) { $0.runAll() }
+        check("sqlserver console: …and once a batch ends the transaction, as the server says, the next batch begins another",
+              sent().map(SampleSQLServerData.key) == ["COMMIT TRANSACTION", "BEGIN TRANSACTION", update].map(SampleSQLServerData.key)
+                  && console.transactionStatus == .inTransaction,
+              sent().joined(separator: " | "))
+        console.rollBack()
+        _ = await waitFor { !console.isBusy && console.transactionStatus == .idle }
         await setScript(console, SampleSQLServerConsole.doomedSQL)
         await run(console) { $0.runAll() }
         check("sqlserver console: a transaction an error doomed can only be rolled back",

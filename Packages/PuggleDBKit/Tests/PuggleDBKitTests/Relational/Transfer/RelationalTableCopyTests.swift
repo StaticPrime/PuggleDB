@@ -27,6 +27,21 @@ struct RelationalTableCopyTests {
         }
     }
 
+    /// A source of `orders` whose SELECT answers with the columns it names, as a server would, so a copy that writes some
+    /// of them shows which values it wrote.
+    private static func namedOrdersSource(kind: DatabaseKind) -> ScriptedRelationalSession {
+        let dialect = TransferTestDialect()
+        dialect.tables.add(RelationalTransferTest.ordersTable(), rows: 1)
+        let row: [String: String] = ["id": "10", "customer_id": "1", "total": "12.50"]
+        return RelationalTransferTest.session(dialect: dialect, kind: kind) { sql, _ in
+            if sql.hasPrefix("SELECT IDENTITY OF") { return Scripted.resultSet(["server", "object"], [["srv", "42"]]) }
+            guard sql.hasPrefix("SELECT "), let from = sql.range(of: " FROM [dbo].[orders]") else { return nil }
+            let names = sql[sql.index(sql.startIndex, offsetBy: 7)..<from.lowerBound].components(separatedBy: ", ")
+                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "[]")) }
+            return Scripted.resultSet(names, [names.map { row[$0] }])
+        }
+    }
+
     /// The target: archive, holding `existing` already, answering with `respond` first.
     private static func target(_ existing: [RelationalTableDetails] = [], bulk: TransferTestBulkLoads? = nil, readOnly: Bool = false, kind: DatabaseKind = .sqlServer,
                                respond: @escaping @Sendable (String, String) throws -> [RelationalEvent]? = { _, _ in nil }) -> ScriptedRelationalSession {
@@ -100,6 +115,63 @@ struct RelationalTableCopyTests {
         let renumbering = TransferTestBulkLoads()
         _ = try await Self.copy([Self.orders], configure: { $0.usesBulkLoad = true; $0.keepsIdentity = false }).run(from: Self.source(), to: Self.target(bulk: renumbering))
         #expect(renumbering.loads.map(\.columns) == [["customer_id", "total"]])
+    }
+
+    @Test("Identity columns the server always numbers keep their values where the target’s INSERTs can give them (SQL Server’s IDENTITY, PostgreSQL’s GENERATED ALWAYS), in new tables and in ones that are there: catches a copy that renumbers rows where it needn’t")
+    func alwaysIdentityKept() async throws {
+        let created = Self.target()
+        let report = try await Self.copy([Self.orders]).run(from: Self.source(), to: created)
+        #expect(RelationalTransferTest.statements(created).contains("INSERT INTO [dbo].[orders] ([id], [customer_id], [total]) VALUES (10, 1, 12.50)"))
+        #expect(report.issues.isEmpty)
+        let existing = RelationalTableDetails(object: RelationalObject(ref: Self.archiveOrders, kind: .table), columns: [
+            RelationalTransferTest.column("id", RelationalTestTypes.int, position: 1, isNullable: false, identity: .always),
+            RelationalTransferTest.column("total", RelationalTestTypes.decimal, position: 2),
+        ])
+        let filled = Self.target([existing], kind: .postgreSQL)
+        _ = try await Self.copy([Self.orders]).run(from: Self.namedOrdersSource(kind: .postgreSQL), to: filled)
+        #expect(RelationalTransferTest.statements(filled).contains("INSERT INTO [dbo].[orders] ([id], [total]) VALUES (10, 12.50)"))
+        #expect(TransferTestDialect().transferWritesAlwaysIdentity && RelationalTransferKind(SQLServerDialect(server: nil)).writesAlwaysIdentity
+            && RelationalTransferKind(MySQLDialect(server: nil)).writesAlwaysIdentity
+            && RelationalTransferKind(SnowflakeDialect()).writesAlwaysIdentity && RelationalTransferKind(SQLiteDialect()).writesAlwaysIdentity)
+    }
+
+    @Test("Where the target’s INSERTs can’t give an always-numbered identity column values, as Amazon Redshift’s IDENTITY takes none, the copy leaves it out and says the server numbered it, keeping BY DEFAULT ones: catches a copy into Redshift that fails on every row")
+    func alwaysIdentityNumbered() async throws {
+        var dialect = TransferTestDialect()
+        dialect.kind = .redshift
+        dialect.identityInserts = false
+        dialect.transferWritesAlwaysIdentity = false
+        let existing = RelationalTableDetails(object: RelationalObject(ref: Self.archiveOrders, kind: .table), columns: [
+            RelationalTransferTest.column("id", RelationalTestTypes.int, position: 1, isNullable: false, identity: .always),
+            RelationalTransferTest.column("customer_id", RelationalTestTypes.int, position: 2, identity: .byDefault),
+            RelationalTransferTest.column("total", RelationalTestTypes.decimal, position: 3),
+        ])
+        func target(_ tables: [RelationalTableDetails] = []) -> ScriptedRelationalSession {
+            var copy = dialect
+            copy.tables = TransferTestCatalog()
+            for details in tables { copy.tables.add(details) }
+            return RelationalTransferTest.session(dialect: copy, kind: .redshift)
+        }
+        let note = "Amazon Redshift numbers “id” itself and takes no values for it, so the copied rows got new ones."
+        // A new table is made with the identity column, and its rows go in without it.
+        let created = target()
+        let report = try await Self.copy([Self.orders]).run(from: Self.namedOrdersSource(kind: .redshift), to: created)
+        let statements = RelationalTransferTest.statements(created)
+        #expect(statements.first?.hasPrefix("CREATE TABLE [dbo].[orders] ([id] int IDENTITY(1,1) NOT NULL") == true)
+        #expect(statements.contains("INSERT INTO [dbo].[orders] ([customer_id], [total]) VALUES (1, 12.50)"))
+        #expect(report.issues == [TransferIssue(location: "archive.dbo.orders", message: note)] && report.documents == 1)
+        // A table that's there keeps its BY DEFAULT column's values.
+        let filled = target([existing])
+        let into = try await Self.copy([Self.orders]).run(from: Self.namedOrdersSource(kind: .redshift), to: filled)
+        #expect(RelationalTransferTest.statements(filled) == ["INSERT INTO [dbo].[orders] ([customer_id], [total]) VALUES (1, 12.50)"])
+        #expect(into.issues == [TransferIssue(location: "archive.dbo.orders", message: note)])
+        // Without Keep Identity there's nothing to say, and nothing to say without rows either.
+        let renumbered = try await Self.copy([Self.orders], configure: { $0.keepsIdentity = false }).run(from: Self.namedOrdersSource(kind: .redshift), to: target())
+        #expect(renumbered.issues.isEmpty)
+        let empty = try await Self.copy([Self.orders], configure: { $0.copiesRows = false }).run(from: Self.namedOrdersSource(kind: .redshift), to: target())
+        #expect(empty.issues.isEmpty)
+        #expect(RelationalCopyRunner.numberedNote(["id", "seq"], kind: .redshift)
+            == "Amazon Redshift numbers “id” and “seq” itself and takes no values for them, so the copied rows got new ones.")
     }
 
     @Test("Rows go into a table that’s there by the columns both have, after emptying it when asked, deleting where truncating is refused: catches a copy that appends when it should replace rows")

@@ -3,10 +3,11 @@ import AppKit
 import PuggleDBKit
 import SwiftUI
 
-/// The main self-test's checks of the MongoDB, PostgreSQL, Redis, SQL Server and Snowflake connection editors against what
-/// MySQL's does (`checkConnectionEditors`, in every run), with no server: a connection saved without a name, the fields' names
-/// for VoiceOver, the sheet's height, a failed Test Connection, and a certificate authority's file that isn't PEM. The
-/// editors are drawn in windows that never show. Check names start with "editors: ".
+/// The main self-test's checks of the MongoDB, PostgreSQL, Redis, SQL Server, Snowflake and Amazon Redshift connection
+/// editors against what MySQL's does (`checkConnectionEditors`, in every run; Redshift's when it's checked), with no
+/// server: a connection saved without a name, the fields' names for VoiceOver, the sheet's height, a failed Test
+/// Connection, and a certificate authority's file that isn't PEM. The editors are drawn in windows that never show. Check
+/// names start with "editors: ".
 extension SelfTest {
     static func checkConnectionEditors(app: AppModel) async {
         // SwiftUI makes its accessibility elements once an assistive app asks for them: in this app only, until the
@@ -24,6 +25,10 @@ extension SelfTest {
         await checkEditorsAttributedNames(app: app)
         await checkSheetsOnSmallestWindow(app: app)
         if checks(.snowflake) { await checkSnowflakeEditors(app: app) }
+        if checks(.redshift) {
+            await checkRedshiftEditors(app: app)
+            await checkRedshiftChooserSheet()
+        }
     }
 
     // MARK: A connection without a name
@@ -32,7 +37,7 @@ extension SelfTest {
     /// name in the empty field, as MySQL's does: Save isn't dimmed for want of a name.
     private static func checkEditorsSaveWithoutName(app: AppModel) async {
         typealias Made = (canSave: Bool, view: AnyView, save: () async -> SavedConnection?)
-        let kinds: [(kind: String, name: String, make: () -> Made)] = [
+        var kinds: [(kind: String, name: String, make: () -> Made)] = [
             ("MongoDB", "db.pugshop.example:27017", {
                 let editor = ConnectionEditorState(app: app, draft: ConnectionDraft(library: app.library), isNew: true)
                 editor.draft.hosts = [HostRow(host: "db.pugshop.example", port: "")]
@@ -64,6 +69,15 @@ extension SelfTest {
                 return (editor.canSave, AnyView(SnowflakeConnectionEditorView(editor: editor) { _, _ in }), { await editor.save() })
             }),
         ]
+        if checks(.redshift) {
+            // A cluster's endpoint names the cluster.
+            kinds.append(("Amazon Redshift", "examplecluster", {
+                let editor = RedshiftConnectionEditorState(app: app, draft: RedshiftConnectionDraft(), isNew: true, environment: [:])
+                editor.draft.profile.host = "examplecluster.abc123xyz789.us-west-2.redshift.amazonaws.com"
+                editor.draft.profile.user = "pug"
+                return (editor.canSave, AnyView(RedshiftConnectionEditorView(editor: editor) { _, _ in }), { await editor.save() })
+            }))
+        }
         for kind in kinds {
             let first = kind.make(), second = kind.make()
             let screen = SelfTestOffScreen(first.view)
@@ -73,7 +87,8 @@ extension SelfTest {
             }
             screen.close()
             let saved = await first.save(), another = await second.save()
-            check("editors: a \(kind.kind) connection can be saved without a name, and gets its server’s, shown in the empty field, which no other connection has",
+            check("editors: \(kind.kind.hasPrefix("A") ? "an" : "a") \(kind.kind) connection can be saved without a name, and gets its server’s, shown in the empty field, "
+                  + "which no other connection has",
                   first.canSave && shown == kind.name && saved?.name == kind.name && another?.name == kind.name + " 2",
                   "can save: \(first.canSave), shown: \(shown ?? "nothing"), saved: \(saved?.name ?? "nothing"), then \(another?.name ?? "nothing")")
             await app.library.delete([saved, another].compactMap { $0?.id })
@@ -95,8 +110,9 @@ extension SelfTest {
     /// its label as well as its title, not what its icon shows. The header's color swatches, shown again on SQL Server's
     /// Advanced tab, are the one setting twice, under the same names.
     private static func checkEditorsAccessibility(app: AppModel) async {
-        let kinds = [("MongoDB", mongoScenes(app: app)), ("PostgreSQL", postgresScenes(app: app)), ("Redis", redisScenes(app: app)),
+        var kinds = [("MongoDB", mongoScenes(app: app)), ("PostgreSQL", postgresScenes(app: app)), ("Redis", redisScenes(app: app)),
                      ("SQL Server", sqlServerScenes(app: app)), ("Snowflake", snowflakeScenes(app: app))]
+        if checks(.redshift) { kinds.append(("Amazon Redshift", redshiftScenes(app: app))) }
         let swatches = Set(ConnectionColor.allCases.map(\.displayName))
         // What shows the check reaches SwiftUI's own controls, not only AppKit's fields. Snowflake's editor has no link
         // buttons (it has no list to add a server or keyword to).
@@ -265,6 +281,60 @@ extension SelfTest {
         return [first, keyPair] + SnowflakeSignInMethod.allCases.filter { $0 != .password && $0 != .keyPair }.map { scene($0) }
     }
 
+    /// Each way of signing in to Amazon Redshift, each kind of single sign-on and each source of a token; the first
+    /// through SSH and a proxy with a certificate authority and other settings; each source of AWS keys; a Serverless
+    /// workgroup.
+    private static func redshiftScenes(app: AppModel) -> [EditorScene] {
+        // The environment's AWS keys, made up, so the AWS tab offers them; a folder of its own, never given.
+        let environment = ["AWS_ACCESS_KEY_ID": "AKIAPUGGLEDBEDITOR01", "AWS_SECRET_ACCESS_KEY": "PuggleDBEditorTestSecretAccessKey000001"]
+        let folder = RedshiftConnectionAWSFolder(defaults: DebugLaunchOptions.sampleDefaults)
+        func scene(_ name: String, _ setUp: (RedshiftConnectionEditorState) -> Void) -> EditorScene {
+            let editor = RedshiftConnectionEditorState(app: app, draft: RedshiftConnectionDraft(), isNew: true, environment: environment, awsFolder: folder)
+            setUp(editor)
+            return EditorScene(name: name, view: AnyView(RedshiftConnectionEditorView(editor: editor) { _, _ in }),
+                               tabs: RedshiftConnectionEditorState.Tab.allCases.map { tab in (tab.rawValue, { editor.tab = tab }) })
+        }
+        return [
+            scene("password, an access key") { editor in
+                editor.draft.profile.tls.caCertificate = CACertificate(fileName: "ca.pem", pem: "")
+                editor.draft.profile.transport = .ssh
+                editor.draft.profile.ssh = SSHSettings()
+                editor.draft.profile.proxy = ProxySettings()
+                editor.draft.parameters = [ParameterRow(key: "datestyle", value: "ISO"), ParameterRow(key: "search_path", value: "sales")]
+                editor.draft.awsKeys = .accessKey
+            },
+            scene("AWS Secrets Manager, the environment's keys") { editor in
+                editor.draft.signIn = .secretsManager
+                editor.draft.awsKeys = .environment
+            },
+            scene("IAM, an AWS profile") { editor in
+                editor.draft.signIn = .iam
+                editor.draft.awsKeys = .profile
+            },
+            scene("SAML") { editor in
+                editor.draft.signIn = .browserSSO
+                editor.draft.sso.kind = .saml
+            },
+            scene("OpenID Connect") { editor in
+                editor.draft.signIn = .browserSSO
+                editor.draft.sso.kind = .oidc
+            },
+            scene("IAM Identity Center") { editor in
+                editor.draft.signIn = .browserSSO
+                editor.draft.sso.kind = .identityCenter
+            },
+            scene("Microsoft Entra ID") { editor in
+                editor.draft.signIn = .identityProviderToken
+                editor.draft.token.source = .browser
+            },
+            scene("a pasted token, Serverless") { editor in
+                editor.draft.signIn = .identityProviderToken
+                editor.draft.token.source = .pasted
+                editor.draft.profile.deployment = .serverless
+            },
+        ]
+    }
+
     // MARK: The sheet's height
 
     /// No editor's sheet is taller than MySQL's at its tallest: a long tab scrolls instead, so Save and Test Connection
@@ -301,7 +371,7 @@ extension SelfTest {
         snowflake.draft.profile.transport = .ssh
         snowflake.draft.profile.ssh = SSHSettings()
         snowflake.draft.profile.proxy = ProxySettings()
-        let heights: [(String, CGFloat)] = [
+        var heights: [(String, CGFloat)] = [
             ("MongoDB", await tallest(AnyView(ConnectionEditorView(editor: mongo) { _, _ in }), tabs: ConnectionEditorState.Tab.allCases.map { tab in { mongo.tab = tab } })),
             ("PostgreSQL", await tallest(AnyView(PostgresConnectionEditorView(editor: postgres) { _, _ in }),
                                          tabs: PostgresConnectionEditorState.Tab.allCases.map { tab in { postgres.tab = tab } })),
@@ -311,6 +381,19 @@ extension SelfTest {
             ("Snowflake", await tallest(AnyView(SnowflakeConnectionEditorView(editor: snowflake) { _, _ in }),
                                         tabs: SnowflakeConnectionEditorState.Tab.allCases.map { tab in { snowflake.tab = tab } })),
         ]
+        if checks(.redshift) {
+            // OpenID Connect's fields, the longest sign-in, through SSH and a proxy, with many other settings.
+            let redshift = RedshiftConnectionEditorState(app: app, draft: RedshiftConnectionDraft(), isNew: true, environment: [:])
+            redshift.draft.signIn = .browserSSO
+            redshift.draft.sso.kind = .oidc
+            redshift.draft.awsKeys = .accessKey
+            redshift.draft.profile.transport = .ssh
+            redshift.draft.profile.ssh = SSHSettings()
+            redshift.draft.profile.proxy = ProxySettings()
+            redshift.draft.parameters = rows
+            heights.append(("Amazon Redshift", await tallest(AnyView(RedshiftConnectionEditorView(editor: redshift) { _, _ in }),
+                                                             tabs: RedshiftConnectionEditorState.Tab.allCases.map { tab in { redshift.tab = tab } })))
+        }
         for (kind, height) in heights {
             // Within two points: a sheet's height can come out a point apart from one run to the next.
             check("editors: the \(kind) editor’s long tabs scroll within a sheet no taller than MySQL’s", reference > 500 && height <= reference + 2,
@@ -382,6 +465,59 @@ extension SelfTest {
         check("editors: a Snowflake Test Connection that failed says so once, under its steps, and what to check when nothing took the connection",
               texts.filter { $0 == refused }.count == 1 && texts.filter { $0.hasPrefix("Nothing takes connections there.") }.count == 1,
               texts.joined(separator: " | "))
+        // Amazon Redshift's: refused at the endpoint, or nothing answering there, in its connector's words, which go on
+        // with what can keep a cluster from connections.
+        if checks(.redshift) {
+            let redshift = RedshiftConnectionEditorState(app: app, draft: RedshiftConnectionDraft(), isNew: true, environment: [:])
+            redshift.draft.profile.host = place
+            let paused = "A paused cluster takes no connections until it’s resumed, and one that takes connections only from its VPC needs an SSH tunnel or a VPN."
+            let refusedThere = "Couldn’t reach \(place):5439: connection refused. " + paused
+            let timedOut = "Couldn’t reach \(place):5439 within 30 seconds: the server didn’t answer. " + paused
+            (redshift.testSteps, redshift.testFailure) = (failed(refusedThere), refusedThere)
+            let refusedTexts = await said(AnyView(RedshiftTestConnectionView(editor: redshift)))
+            (redshift.testSteps, redshift.testFailure) = (failed(timedOut), timedOut)
+            let timedOutTexts = await said(AnyView(RedshiftTestConnectionView(editor: redshift)))
+            check("editors: an Amazon Redshift Test Connection that failed says so once, under its steps, and what to check when nothing took the connection or answered",
+                  refusedTexts.filter { $0 == refusedThere }.count == 1 && refusedTexts.filter { $0.hasPrefix("Nothing takes connections there.") }.count == 1
+                      && timedOutTexts.filter { $0 == timedOut }.count == 1 && timedOutTexts.filter { $0.hasPrefix("Nothing answered there.") }.count == 1,
+                  refusedTexts.joined(separator: " | ") + " || " + timedOutTexts.joined(separator: " | "))
+        }
+    }
+
+    // MARK: Amazon Redshift's Choose Cluster…
+
+    /// Amazon Redshift's Choose Cluster… sheet, drawn on made-up lists (`SampleRedshiftChooser`) whose workgroups AWS
+    /// refused, with the paused cluster chosen: both lists' headings, the refusal naming the action to allow, the paused
+    /// cluster's state, and a name for each button.
+    private static func checkRedshiftChooserSheet() async {
+        let region = SampleRedshiftChooser.region
+        let refused = AWSServiceError(code: "AccessDeniedException", message: "User: arn:aws:iam::123456789012:user/pug is not authorized to perform: "
+                                          + "\(RedshiftAWSDirectory.workgroupsAction) on resource: *",
+                                      status: 400, action: RedshiftAWSDirectory.workgroupsAction, region: region)
+        let context = RedshiftSignInContext(profile: RedshiftProfile(name: "Self-Test Choose Cluster", region: region), secrets: ConnectionSecrets())
+        let model = RedshiftConnectionClusterChooserModel(context: context) { _ in
+            RedshiftAWSDirectory(region: region, clusters: SampleRedshiftChooser.clusters, workgroupsFailure: refused)
+        }
+        model.load()
+        _ = await waitFor(5) { model.state != .loading }
+        model.selectedClusterID = "pugshop-archive"
+        let screen = SelfTestOffScreen(AnyView(RedshiftConnectionClusterChooserView(model: model) { _ in }))
+        await screen.settle()
+        // SwiftUI's own texts as well as AppKit's: the headings and notes are SwiftUI's, the refusal (selectable) AppKit's.
+        let (texts, buttons) = screen.read { host in
+            (accessibleElements(under: host).filter { role(of: $0) == "AXStaticText" }.compactMap { element in
+                ["accessibilityValue", "accessibilityLabel", "accessibilityTitle"].lazy.compactMap { accessibilityText($0, of: element) }.first { !$0.isEmpty }
+             },
+             editorControls(under: host).filter { role(of: $0) == "AXButton" }.map { editorName(of: $0) ?? "" })
+        }
+        screen.close()
+        model.stop()
+        check("editors: the Amazon Redshift Choose Cluster… sheet shows both lists, the workgroups AWS refused with the action to allow, a paused cluster’s state, "
+                  + "and names each button",
+              texts.contains("Provisioned clusters") && texts.contains("Serverless workgroups") && texts.contains("Not listed.")
+                  && texts.contains { $0.contains("allowed to call redshift-serverless:ListWorkgroups") } && texts.contains { $0.contains("“pugshop-archive” is paused") }
+                  && ["Refresh", "Cancel", "Use This Cluster"].allSatisfy(buttons.contains) && !buttons.contains(""),
+              texts.joined(separator: " | ") + " || " + buttons.joined(separator: ", "))
     }
 
     // MARK: A certificate authority that isn't PEM
@@ -411,13 +547,19 @@ extension SelfTest {
         let sqlServer = SQLServerConnectionEditorState(app: app, draft: SQLServerConnectionDraft(kind: .sqlServer), isNew: true)
         sqlServer.draft.profile.tls.caCertificate = earlier
         // What the TLS tab's Choose… does, with the open panel's choice made beforehand.
-        let kinds: [(kind: String, choose: () -> Void, read: () -> (problem: String?, ca: String?))] = [
+        var kinds: [(kind: String, choose: () -> Void, read: () -> (problem: String?, ca: String?))] = [
             ("MongoDB", { TLSTab(editor: mongo).chooseCA() }, { (mongo.problem, mongo.draft.profile.tls.caCertificate?.fileName) }),
             ("PostgreSQL", { PostgresTLSTab(editor: postgres).chooseCA() }, { (postgres.problem, postgres.draft.profile.tls.caCertificate?.fileName) }),
             ("Redis", { RedisTLSTab(editor: redis).chooseCA() }, { (redis.problem, redis.draft.profile.tls.caCertificate?.fileName) }),
             ("SQL Server", { SQLServerEncryptionTab(editor: sqlServer).chooseAuthority() },
              { (sqlServer.problem, sqlServer.draft.profile.tls.caCertificate?.fileName) }),
         ]
+        if checks(.redshift) {
+            let redshift = RedshiftConnectionEditorState(app: app, draft: RedshiftConnectionDraft(), isNew: true, environment: [:])
+            redshift.draft.profile.tls.caCertificate = earlier
+            kinds.append(("Amazon Redshift", { RedshiftTLSTab(editor: redshift).chooseCA() },
+                          { (redshift.problem, redshift.draft.profile.tls.caCertificate?.fileName) }))
+        }
         for kind in kinds {
             CertificateChooser.selfTestFile = der
             kind.choose()
@@ -603,6 +745,21 @@ extension SelfTest {
                                    tabs: SnowflakeConnectionEditorState.Tab.allCases.map { tab in (tab.rawValue, { snowflake.tab = tab }) },
                                    test: { (snowflake.testSteps, snowflake.testFailure, snowflake.showsTest) = (steps, failure, $0) },
                                    string: { snowflake.showsConnectionString = $0 }))
+        if checks(.redshift) {
+            let redshift = RedshiftConnectionEditorState(app: app, draft: RedshiftConnectionDraft(), isNew: true, environment: [:])
+            redshift.draft.signIn = .browserSSO
+            redshift.draft.sso.kind = .oidc
+            redshift.draft.awsKeys = .accessKey
+            redshift.draft.profile.transport = .ssh
+            redshift.draft.profile.ssh = SSHSettings()
+            redshift.draft.profile.proxy = ProxySettings()
+            redshift.draft.parameters = rows
+            redshift.problem = sentence
+            editors.append(ShownEditor(kind: "Amazon Redshift", page: .redshiftEditor(redshift),
+                                       tabs: RedshiftConnectionEditorState.Tab.allCases.map { tab in (tab.rawValue, { redshift.tab = tab }) },
+                                       test: { (redshift.testSteps, redshift.testFailure, redshift.showsTest) = (steps, failure, $0) },
+                                       string: { redshift.showsConnectionString = $0 }))
+        }
 
         var pages: [String] = [], over: [String] = [], listNames: [String] = [], passwordNames: [String] = [], signInTitles: [String] = []
         ConnectionManager.show(app: app, over: window)
@@ -632,7 +789,7 @@ extension SelfTest {
             state.page = .chooseKind
             if let problem = await misfit(window.attachedSheet, ["Cancel"], padding: 24) { pages.append("kinds: \(problem)") }
             let pasted = (1...6).map { "Server=node\($0).pugshop.example;Database=pugshop;User Id=pug;" }.joined(separator: "\n")
-            for kind in [DatabaseKind.mongoDB, .postgreSQL, .redis, .sqlServer, .azureSQL, .mySQL, .auroraMySQL, .snowflake] {
+            for kind in [DatabaseKind.mongoDB, .postgreSQL, .redis, .sqlServer, .azureSQL, .mySQL, .auroraMySQL, .snowflake] + (checks(.redshift) ? [.redshift] : []) {
                 state.choosePasteOrManual(kind)
                 // Filled in before the page shows, so it never reads the clipboard.
                 state.pastedString = pasted

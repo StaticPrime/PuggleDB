@@ -17,9 +17,18 @@ struct TransferTestDialect: RelationalDialect, RelationalScripting, RelationalTr
     var scripting = TransferTestScripting()
     /// Writes `SET IDENTITY_INSERT … ON` and `OFF` around INSERTs that keep identity values.
     var identityInserts = true
+    /// Whether INSERTs give always-numbered identity columns values; false as Amazon Redshift's IDENTITY columns take none.
+    var transferWritesAlwaysIdentity = true
     var transferBatchSeparator: String? = "GO"
     /// Types bulk loads refuse, by name.
     var refusedBulkTypes: Set<String> = []
+    /// Changes a column's type by making the table again from its details' columns (`…_new`, then renamed), as Amazon
+    /// Redshift does where ALTER COLUMN can't, rather than with ALTER COLUMN.
+    var remakesTableToAlter = false
+    /// Writes nothing to change a column, as SQLite writes nothing it can run inside another transaction.
+    var altersColumns = true
+    /// Renames a table with `EXEC sp_rename`; nothing when false.
+    var renamesTables = false
 
     var values: any RelationalValueSemantics { TransferTestValues() }
     var catalog: any RelationalCatalogReader { tables }
@@ -164,7 +173,17 @@ struct TransferTestDialect: RelationalDialect, RelationalScripting, RelationalTr
     func addColumn(_ column: RelationalColumnDraft, to object: RelationalObjectRef) -> [String] { ["ALTER TABLE " + qualifiedName(object) + " ADD " + self.column(column)] }
 
     func alterColumn(_ column: RelationalColumnInfo, to edit: RelationalColumnDraft, in details: RelationalTableDetails) -> [String] {
-        ["ALTER TABLE " + qualifiedName(details.object.ref) + " ALTER COLUMN " + quoteIdentifier(edit.name) + " " + edit.type + (edit.isNullable ? " NULL" : " NOT NULL")]
+        let table = details.object.ref
+        guard altersColumns else { return [] }
+        guard remakesTableToAlter else {
+            return ["ALTER TABLE " + qualifiedName(table) + " ALTER COLUMN " + quoteIdentifier(edit.name) + " " + edit.type + (edit.isNullable ? " NULL" : " NOT NULL")]
+        }
+        var remade = table
+        remade.name += "_new"
+        let columns = details.columns.map { $0.name == column.name ? quoteIdentifier(edit.name) + " " + edit.type : quoteIdentifier($0.name) + " " + $0.type.name }
+        return ["CREATE TABLE " + qualifiedName(remade) + " (" + columns.joined(separator: ", ") + ")",
+                "INSERT INTO " + qualifiedName(remade) + " SELECT * FROM " + qualifiedName(table), "DROP TABLE " + qualifiedName(table),
+                "EXEC sp_rename N'" + qualifiedName(remade) + "', N'" + table.name + "'"]
     }
 
     func dropColumn(_ name: String, from object: RelationalObjectRef, cascade: Bool) -> [String] { ["ALTER TABLE " + qualifiedName(object) + " DROP COLUMN " + quoteIdentifier(name)] }
@@ -197,7 +216,9 @@ struct TransferTestDialect: RelationalDialect, RelationalScripting, RelationalTr
         }
     }
 
-    func rename(_ object: RelationalObjectRef, kind: RelationalObjectKind, to name: String) -> [String] { [] }
+    func rename(_ object: RelationalObjectRef, kind: RelationalObjectKind, to name: String) -> [String] {
+        renamesTables ? ["EXEC sp_rename N'" + qualifiedName(object) + "', N'" + name + "'"] : []
+    }
     func truncate(_ objects: [RelationalObjectRef], options: Set<String>) -> [String] { objects.map { "TRUNCATE TABLE " + qualifiedName($0) } }
     func setComment(_ text: String, on target: RelationalDefinitionTarget) -> [String] { [] }
     func createSchema(_ name: String, owner: String) -> [String] { ["CREATE SCHEMA " + quoteIdentifier(name)] }

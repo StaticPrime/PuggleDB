@@ -406,12 +406,18 @@ public struct RelationalChangePlan: Hashable, Sendable {
     public var notes: [String]
     /// The statements run in one transaction, so a failure leaves the table as it was.
     public var runsInTransaction: Bool
+    /// What the person ticks a box to accept before it runs, in a sentence: what the change can't keep because it can't
+    /// see all of it (a Redshift rebuild by someone who isn't a superuser leaves out grants SHOW GRANTS doesn't list to
+    /// them); nil when there's nothing to accept.
+    public var acknowledgment: String?
 
-    public init(statements: [String] = [], requiresRebuild: Bool = false, notes: [String] = [], runsInTransaction: Bool = true) {
+    public init(statements: [String] = [], requiresRebuild: Bool = false, notes: [String] = [], runsInTransaction: Bool = true,
+                acknowledgment: String? = nil) {
         self.statements = statements
         self.requiresRebuild = requiresRebuild
         self.notes = notes
         self.runsInTransaction = runsInTransaction
+        self.acknowledgment = acknowledgment
     }
 }
 

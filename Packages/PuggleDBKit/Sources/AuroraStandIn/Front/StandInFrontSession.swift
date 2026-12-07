@@ -251,8 +251,9 @@ final class StandInFrontSession: Sendable {
         switch try await backend.signIn(request) {
         case .signedIn(let ok):
             try await prepareSession(backend)
-            try await exchange.send(ok.payload)
+            // Recorded before the OK goes out, so a client that sees the OK finds the sign-in recorded.
             context.emit(.signedIn(endpoint: endpointName, user: response.user, usedIAM: usedIAM))
+            try await exchange.send(ok.payload)
             return true
         case .refused(let error):
             let reason = StandInServerError(payload: error.payload).map { "the MySQL server refused: \($0.message)" } ?? "the MySQL server refused"
@@ -283,8 +284,9 @@ final class StandInFrontSession: Sendable {
             switch reply.payload.first {
             case 0x00:
                 try await prepareSession(backend)
-                try await exchange.send(reply.payload)
+                // Recorded before the OK goes out, as above.
                 context.emit(.signedIn(endpoint: endpointName, user: response.user, usedIAM: false))
+                try await exchange.send(reply.payload)
                 return true
             case 0xFF:
                 let reason = StandInServerError(payload: reply.payload).map { "the MySQL server refused: \($0.message)" } ?? "the MySQL server refused"

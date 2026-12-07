@@ -34,10 +34,13 @@ struct RelationalTableDefinition {
     }
 
     /// The columns a copy writes into the table it made: not computed or row version columns, and identity columns
-    /// only when their values are kept.
-    func writtenColumns(keepsIdentity: Bool) -> [RelationalColumnInfo] {
+    /// only when their values are kept, and the target's INSERTs can give them values (`writesAlwaysIdentity` false
+    /// leaves out those the server always numbers).
+    func writtenColumns(keepsIdentity: Bool, writesAlwaysIdentity: Bool = true) -> [RelationalColumnInfo] {
         guard isTable else { return details.columns }
-        return details.columns.filter { $0.computedExpression == nil && !$0.isRowVersion && (keepsIdentity || !$0.isIdentity) }
+        return details.columns.filter {
+            $0.computedExpression == nil && !$0.isRowVersion && (keepsIdentity || !$0.isIdentity) && (writesAlwaysIdentity || $0.identity != .always)
+        }
     }
 
     /// The primary key, unique and check constraints, in the order they can be made (the primary key first).

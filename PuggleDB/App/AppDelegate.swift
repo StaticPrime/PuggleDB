@@ -8,7 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: ["NSFullScreenMenuItemEverywhere": false])
         #if DEBUG
-        // The Aurora stand-in's endpoints (`-DBHostMap`, `-DBAWSEndpoint`, `-DBAuroraStandIn`), before anything connects.
+        // The Aurora and Redshift stand-ins' endpoints (`-DBHostMap`, `-DBAWSEndpoint`, `-DBAuroraStandIn`,
+        // `-DBRedshiftStandIn`), before anything connects.
         DebugLaunchOptions.applyNetworkOverrides()
         #endif
         app = makeAppModel()
@@ -67,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SelfTest.runMySQLWorkflowIfRequested(self)
         SelfTest.runMariaDBIfRequested(self)
         SelfTest.runSnowflakeLiveIfRequested(self)
+        SelfTest.runRedshiftLiveIfRequested(self)
         if DebugLaunchOptions.isAutomated { return }
         #endif
         if app.settings.showsConnectionManagerAtLaunch {
@@ -144,13 +146,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The link schemes PuggleDB opens (its Info.plist's URL types).
     static let connectionSchemes: Set<String> = ["mongodb", "mongodb+srv", "postgresql", "postgres", "redis", "rediss", "sqlserver", "mssql", "mysql", "mariadb",
-                                                   "snowflake"]
+                                                   "snowflake", "redshift"]
 
     /// `mongodb://`, `mongodb+srv://`, `postgresql://`, `postgres://`, `redis://`, `rediss://`, `sqlserver://`,
-    /// `mssql://`, `mysql://`, `mariadb://` and `snowflake://` links from other apps open a new connection with those
-    /// settings, in the editor for its kind (a `mysql://` link to an Amazon RDS host opens Amazon Aurora MySQL's, a
-    /// `mariadb://` link MariaDB's), once PuggleDB has opened (in the new version, without its password, should PuggleDB restart to finish
-    /// updating first). Nothing connects, and no password is saved, until the person says so in the editor.
+    /// `mssql://`, `mysql://`, `mariadb://`, `snowflake://` and `redshift://` links from other apps open a new connection
+    /// with those settings, in the editor for its kind (a `mysql://` link to an Amazon RDS host opens Amazon Aurora MySQL's,
+    /// a `mariadb://` link MariaDB's, a `postgresql://` link to an Amazon Redshift endpoint Redshift's), once PuggleDB has
+    /// opened (in the new version, without its password, should PuggleDB restart to finish updating first). Nothing
+    /// connects, and no password is saved, until the person says so in the editor.
     ///
     /// SQLite database files from Finder (Open With, or dragged onto the Dock icon) open in a SQLite window, through
     /// their saved connection or a new one named after the file (`SQLiteFileOpening`).
@@ -228,6 +231,7 @@ enum LaunchHandoff: Codable {
         case let kind? where kind.windowKind == .mySQL: (try? MySQLConnectionString.parse(text, kind: kind)).map { MySQLConnectionString.format($0.profile) }
         case .sqlite?: (try? SQLiteConnectionString.parse(text)).map { SQLiteConnectionString.format($0) }
         case .snowflake?: (try? SnowflakeConnectionString.parse(text)).map { SnowflakeConnectionString.format($0.profile) }
+        case .redshift?: (try? RedshiftConnectionString.parse(text)).map { RedshiftConnectionString.format($0.profile) }
         default: nil
         }
     }

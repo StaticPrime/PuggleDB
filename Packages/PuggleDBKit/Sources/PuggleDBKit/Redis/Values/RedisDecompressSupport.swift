@@ -18,8 +18,8 @@ public struct RedisDecompressError: Error, Hashable, Sendable, LocalizedError {
 }
 
 /// Why compressed bytes couldn’t be read, as a clause; it becomes a `RedisDecompressError`.
-struct RedisDecompressProblem: Error, Hashable {
-    var reason: String
+package struct RedisDecompressProblem: Error, Hashable {
+    package var reason: String
 
     init(_ reason: String) {
         self.reason = reason
@@ -122,7 +122,7 @@ struct RedisDecompressOutput {
 // MARK: Checksums
 
 /// The checksums the compressed formats carry.
-enum RedisDecompressChecksum {
+package enum RedisDecompressChecksum {
     private static let crc32Table: [UInt32] = table(polynomial: 0xEDB8_8320)
     private static let crc32cTable: [UInt32] = table(polynomial: 0x82F6_3B78)
 
@@ -135,7 +135,7 @@ enum RedisDecompressChecksum {
     }
 
     /// CRC-32 as GZIP uses it (the ISO-HDLC polynomial, reflected).
-    static func crc32<Bytes: Sequence<UInt8>>(_ bytes: Bytes) -> UInt32 {
+    package static func crc32<Bytes: Sequence<UInt8>>(_ bytes: Bytes) -> UInt32 {
         var crc: UInt32 = 0xFFFF_FFFF
         for byte in bytes { crc = crc32Table[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8) }
         return ~crc

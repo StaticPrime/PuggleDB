@@ -151,7 +151,8 @@ private struct RelationalConsoleHeader: View {
         .menuStyle(.borderlessButton)
         .fixedSize()
         .disabled(model.isBusy)
-        .help(model.connection.isAzureSQLDatabase
+        // An Azure SQL Database or Amazon Redshift connection reaches one database: another one is a new connection.
+        .help(model.connection.isAzureSQLDatabase || model.connection.kind == .redshift
               ? "The database the console works in. Another one connects anew, so the session starts over."
               : "The database the console works in. Another one moves the console’s session there (USE).")
         .accessibilityLabel("Database")

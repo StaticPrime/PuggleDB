@@ -87,7 +87,9 @@ final class AppModel {
     /// window's connection for a new password when the login's has expired (`SQLServerPasswordChangingConnector`); and
     /// MySQL's, for MySQL and Amazon Aurora MySQL, which tells the windows what a connection is doing while it connects
     /// (`MySQLWindowConnector`). SQLite's opens database files on this Mac, asking for a file or its folder when the
-    /// sandbox needs the person to pick it (`SQLiteWindowConnector`).
+    /// sandbox needs the person to pick it (`SQLiteWindowConnector`). Snowflake's and Amazon Redshift's sign in with the
+    /// app's known SSH hosts, asking in the browser and in prompts for the sign-ins that need the person
+    /// (`SnowflakeSignInPrompts`, `RedshiftSignInPrompts`).
     static func liveRelationalConnectors() -> [DatabaseKind: any RelationalConnecting] {
         #if DEBUG
         // The Aurora workflow self-test: Aurora's own authorities reach the stand-in too (`standInAuthority`).
@@ -98,7 +100,8 @@ final class AppModel {
         return [.sqlServer: SQLServerPasswordChangingConnector(base: liveSQLServerConnector()), .mySQL: mySQL,
                 .sqlite: SQLiteWindowConnector(base: SQLiteConnector()),
                 .snowflake: SnowflakeConnector(interaction: SnowflakeSignInPrompts(), files: SnowflakeFilePanelAccess(),
-                                               sshHostKeys: KnownHosts.shared)]
+                                               sshHostKeys: KnownHosts.shared),
+                .redshift: liveRedshiftConnector()]
     }
 
     /// MySQL and Amazon Aurora MySQL over the network, with the app's known SSH hosts.

@@ -59,12 +59,12 @@ final class TaskLibraryModel {
 
     func isRunning(_ id: UUID) -> Bool { running.contains(id) }
 
-    /// What a run of a job counts, as its connection's kind runs it: a MySQL, SQLite or Snowflake script task's statements
-    /// (each statement runs on its own), else the job's own unit (a SQL Server script task's batches).
+    /// What a run of a job counts, as its connection's kind runs it: a MySQL, SQLite, Snowflake or Amazon Redshift script
+    /// task's statements (each statement runs on its own), else the job's own unit (a SQL Server script task's batches).
     func unit(of job: TaskDefinition.Job) -> OperationUnit {
         if case .relationalScript(let script) = job,
            let kind = app?.library.connections.first(where: { $0.id == script.connectionID })?.kind.windowKind,
-           kind == .mySQL || kind == .sqlite || kind == .snowflake {
+           kind == .mySQL || kind == .sqlite || kind == .snowflake || kind == .redshift {
             return .statements
         }
         return job.unit

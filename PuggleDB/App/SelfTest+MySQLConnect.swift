@@ -250,9 +250,12 @@ extension SelfTest {
         slow.draft.sshPrivateKeyPassphrase = ""
         let erased = await slow.save()
         let afterErasing = await store.held(for: saved.id)
-        // The settings use no SSH password, proxy or other kind's secret: those go, as before.
+        // The settings use these secrets alone: every other one (an SSH password, a proxy's, another kind's, including
+        // kinds added later) goes, as before.
+        let used: Set<SecretKind> = [.password, .clientCertificate, .clientCertificatePassword, .sshPrivateKey, .sshPrivateKeyPassphrase,
+                                     .awsSessionToken, .awsSecretAccessKey]
         var kept = expected
-        for kind in [SecretKind.sshPassword, .proxyPassword, .sentinelPassword, .clientSecret] { kept[kind] = nil }
+        for kind in SecretKind.allCases where !used.contains(kind) { kept[kind] = nil }
         check("mysql connect: …and erasing it, with a certificate and a key chosen meanwhile, leaves the saved ones, which the form never showed",
               afterErasing == kept && erased?.mySQL?.tls.usesClientCertificate == true,
               slow.problem ?? SecretKind.allCases.filter { afterErasing[$0] != kept[$0] }.map(\.rawValue).joined(separator: ", "))

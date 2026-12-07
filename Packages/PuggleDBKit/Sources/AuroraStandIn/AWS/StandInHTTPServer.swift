@@ -4,20 +4,20 @@ import os
 
 /// A small HTTP/1.1 server on a free port of 127.0.0.1, enough for AWS’s protocols: requests with a `Content-Length`
 /// body, answered one at a time on each connection, which stays open for the next request unless the client says
-/// otherwise.
-final class StandInHTTPServer: Sendable {
+/// otherwise. The Redshift stand-in's fake AWS endpoint and test identity providers use it too.
+package final class StandInHTTPServer: Sendable {
     /// One request.
-    struct Request: Sendable {
-        var method: String
+    package struct Request: Sendable {
+        package var method: String
         /// The path, without its query: "/".
-        var path: String
+        package var path: String
         /// The query’s parameters, percent-decoded, in order.
-        var query: [(name: String, value: String)]
+        package var query: [(name: String, value: String)]
         /// The headers as sent, in order.
-        var headers: [(name: String, value: String)]
-        var body: Data
+        package var headers: [(name: String, value: String)]
+        package var body: Data
 
-        init(method: String, path: String = "/", query: [(name: String, value: String)] = [], headers: [(name: String, value: String)], body: Data = Data()) {
+        package init(method: String, path: String = "/", query: [(name: String, value: String)] = [], headers: [(name: String, value: String)], body: Data = Data()) {
             self.method = method
             self.path = path
             self.query = query
@@ -26,24 +26,24 @@ final class StandInHTTPServer: Sendable {
         }
 
         /// A header’s value (any case), several joined with commas; nil when it isn’t there.
-        func header(_ name: String) -> String? {
+        package func header(_ name: String) -> String? {
             let values = headers.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }.map(\.value)
             return values.isEmpty ? nil : values.joined(separator: ",")
         }
 
         /// The body read as a form (`application/x-www-form-urlencoded`): its parameters, decoded, in order.
-        var form: [(name: String, value: String)] {
+        package var form: [(name: String, value: String)] {
             StandInHTTPServer.parameters(String(decoding: body, as: UTF8.self), plusIsSpace: true)
         }
     }
 
     /// One response.
-    struct Response: Sendable {
-        var status: Int
-        var headers: [(name: String, value: String)]
-        var body: Data
+    package struct Response: Sendable {
+        package var status: Int
+        package var headers: [(name: String, value: String)]
+        package var body: Data
 
-        init(status: Int, headers: [(name: String, value: String)] = [], body: Data = Data()) {
+        package init(status: Int, headers: [(name: String, value: String)] = [], body: Data = Data()) {
             self.status = status
             self.headers = headers
             self.body = body
@@ -53,7 +53,7 @@ final class StandInHTTPServer: Sendable {
     private let listener: StandInListener
     private let connections: OSAllocatedUnfairLock<[ObjectIdentifier: NWConnection]>
     /// The port it listens on.
-    var port: UInt16 { listener.port }
+    package var port: UInt16 { listener.port }
 
     private init(listener: StandInListener, connections: OSAllocatedUnfairLock<[ObjectIdentifier: NWConnection]>) {
         self.listener = listener
@@ -61,7 +61,7 @@ final class StandInHTTPServer: Sendable {
     }
 
     /// Starts listening and answers every request with `handler`.
-    static func start(label: String, handler: @escaping @Sendable (Request) async -> Response) async throws -> StandInHTTPServer {
+    package static func start(label: String, handler: @escaping @Sendable (Request) async -> Response) async throws -> StandInHTTPServer {
         let connections = OSAllocatedUnfairLock<[ObjectIdentifier: NWConnection]>(initialState: [:])
         let queue = DispatchQueue(label: label + ".connections")
         let listener = try await StandInListener.start(parameters: StandInListener.tcpParameters(), label: label) { connection in
@@ -75,7 +75,7 @@ final class StandInHTTPServer: Sendable {
     }
 
     /// Stops listening and closes every connection.
-    func stop() {
+    package func stop() {
         listener.stop()
         for connection in connections.withLock({ Array($0.values) }) { connection.forceCancel() }
     }
@@ -92,7 +92,10 @@ final class StandInHTTPServer: Sendable {
             do {
                 guard let (request, keepsAlive) = try await readRequest(from: connection, buffer: &buffer) else { break }
                 var response = await handler(request)
-                response.headers.append(("Content-Length", String(response.body.count)))
+                // A reply to HEAD says how long the body would be itself.
+                if !response.headers.contains(where: { $0.name.lowercased() == "content-length" }) {
+                    response.headers.append(("Content-Length", String(response.body.count)))
+                }
                 response.headers.append(("Date", httpDate(Date())))
                 response.headers.append(("Connection", keepsAlive ? "keep-alive" : "close"))
                 var head = "HTTP/1.1 \(response.status) \(reason(response.status))\r\n"
@@ -163,7 +166,7 @@ final class StandInHTTPServer: Sendable {
     }
 
     /// `a=1&b=two` as decoded pairs, in order; in a form, `+` is a space.
-    static func parameters(_ text: String, plusIsSpace: Bool) -> [(name: String, value: String)] {
+    package static func parameters(_ text: String, plusIsSpace: Bool) -> [(name: String, value: String)] {
         text.split(separator: "&", omittingEmptySubsequences: true).map { pair in
             let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
             func decode(_ part: Substring) -> String {
@@ -175,7 +178,7 @@ final class StandInHTTPServer: Sendable {
     }
 
     /// "Tue, 01 Dec 2026 12:00:00 GMT".
-    static func httpDate(_ date: Date) -> String {
+    package static func httpDate(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "GMT")
@@ -186,9 +189,15 @@ final class StandInHTTPServer: Sendable {
     private static func reason(_ status: Int) -> String {
         switch status {
         case 200: "OK"
+        case 204: "No Content"
+        case 206: "Partial Content"
+        case 302: "Found"
         case 400: "Bad Request"
+        case 401: "Unauthorized"
         case 403: "Forbidden"
         case 404: "Not Found"
+        case 405: "Method Not Allowed"
+        case 409: "Conflict"
         case 411: "Length Required"
         case 500: "Internal Server Error"
         default: "Status"

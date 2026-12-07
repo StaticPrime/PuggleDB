@@ -256,6 +256,7 @@ final class RelationalTableModel: RelationalDatabaseTabModel {
         }
         if let reason = editingFacts.insertOnlyReason { return .insertOnly(reason) }
         if connection.kind.windowKind == .snowflake, let editing = Self.snowflakeEditing(details) { return editing }
+        if connection.kind.windowKind == .redshift, let editing = Self.redshiftEditing(details) { return editing }
         guard details.rowIdentity.isEmpty else { return .full }
         guard findsRowsByValue else {
             return .insertOnly("“\(name)” has no primary key, or unique key of columns that can’t be NULL, to find its rows by, so rows can be added to it here "

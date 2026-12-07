@@ -287,13 +287,19 @@ struct RelationalCopyRunner {
             throw TransferError("\(display) isn’t there, and the copy doesn’t create tables.")
         }
         let definition = RelationalTableDefinition(details: item.details, targetName: item.target.name, maxLength: targetDialect.ddlOptions.maxIdentifierLength)
+        let writesAlways = RelationalTransferKind(targetDialect).writesAlwaysIdentity
         let columns: [RelationalColumnInfo]
+        // Identity columns whose values the copy keeps, but which the target always numbers itself.
+        let numbered: [String]
         if creates {
-            columns = definition.writtenColumns(keepsIdentity: copy.keepsIdentity)
+            columns = definition.writtenColumns(keepsIdentity: copy.keepsIdentity, writesAlwaysIdentity: writesAlways)
+            numbered = writesAlways ? [] : definition.writtenColumns(keepsIdentity: copy.keepsIdentity).filter { $0.identity == .always }.map(\.name)
         } else {
             let sourceNames = Set(item.details.columns.map(\.name))
-            columns = try await targetDialect.catalog.columns(of: item.target, session: target)
+            let shared = try await targetDialect.catalog.columns(of: item.target, session: target)
                 .filter { $0.acceptsTransferValues && (copy.keepsIdentity || !$0.isIdentity) && sourceNames.contains($0.name) }
+            columns = shared.filter { writesAlways || $0.identity != .always }
+            numbered = writesAlways ? [] : shared.filter { $0.identity == .always }.map(\.name)
             guard !columns.isEmpty || !copy.copiesRows else {
                 throw TransferError("\(display) has none of the source’s columns, so no rows could be copied into it.")
             }
@@ -331,9 +337,20 @@ struct RelationalCopyRunner {
             if created, !transactional { await dropTable(item0.target) }
             throw error
         }
+        if copy.copiesRows, !numbered.isEmpty {
+            report.record(TransferIssue(location: display, message: Self.numberedNote(numbered, kind: targetDialect.kind)))
+        }
         for issue in issues { report.record(issue) }
         item.created = creates && definition.isTable
         return outcome
+    }
+
+    /// What a copy says of identity columns whose values it kept but the target numbers itself: "Amazon Redshift numbers
+    /// “id” itself and takes no values for it, so the copied rows got new ones."
+    static func numberedNote(_ columns: [String], kind: DatabaseKind) -> String {
+        let names = TransferText.list(columns.map { TransferText.quoted($0) })
+        return kind.displayName + " numbers " + names + " itself and takes no values for " + (columns.count == 1 ? "it" : "them")
+            + ", so the copied rows got new ones."
     }
 
     /// Streams the source’s rows into the target: inside the server when the kind copies there and both sessions reach it,

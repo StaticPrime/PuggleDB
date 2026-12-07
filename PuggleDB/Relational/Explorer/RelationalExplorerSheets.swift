@@ -194,15 +194,21 @@ extension RelationalWindowController {
         let database = isDatabase ? serverDatabase(of: connection) : targets[0].database ?? first.database ?? connection.initialDatabase
         let name = RelationalExplorerNames.plain(first)
         let title = nodes.count == 1 ? "Drop the \(kindName.lowercased()) “\(name)”?" : "Drop \(nodes.count) \(isTable ? "tables" : "objects")?"
+        let hasIndexesAndTriggers = RelationalSheetWords.haveIndexesAndTriggers(dialect)
+        let tablesUndo = RelationalSheetWords.tableDropUndoSentence(dialect, tables: nodes.count)
         let message: String = if isDatabase {
             "Every \(dialect.capabilities.contains(.schemas) ? "schema, table" : "table") and row in it is deleted from \(connection.name). This can’t be undone."
         } else if isSchema, connection.kind == .snowflake {
             "Snowflake drops a schema with everything in it: its tables, views, stages and the rest. This can’t be undone here."
+        } else if isSchema, connection.kind == .redshift {
+            "Redshift drops only an empty schema, unless “Drop what depends on it too” is chosen: then everything in it goes with it. This can’t be undone."
         } else if isSchema {
             "SQL Server, like most databases, drops only an empty schema: what’s in it must be moved or dropped first. This can’t be undone."
-        } else if isTable {
+        } else if isTable, hasIndexesAndTriggers {
             (nodes.count == 1 ? "The table, its rows, indexes and triggers are" : "The tables, their rows, indexes and triggers are")
-                + " deleted from \(database). This can’t be undone."
+                + " deleted from \(database). " + tablesUndo
+        } else if isTable {
+            (nodes.count == 1 ? "The table and its rows are" : "The tables and their rows are") + " deleted from \(database). " + tablesUndo
         } else {
             (nodes.count == 1 ? "It’s" : "They’re") + " deleted from \(database). Script As ▸ CREATE first keeps a copy of the definition."
         }
@@ -266,12 +272,13 @@ extension RelationalWindowController {
         let database = refs[0].database
         let options = dialect.ddlOptions.truncateOptions.map { RelationalChangeOption(id: $0, title: $0, isOn: false) }
         let one = refs.count == 1
+        let kept = RelationalSheetWords.haveIndexesAndTriggers(dialect) ? "columns, indexes and the rest" : "columns and the rest"
         let linking = dialect as? any RelationalLinkedTruncating
         let read = RelationalTruncateBox(isRead: one)
         let state = RelationalChangeState(
             title: one ? "Delete every row in “\(refs[0].name)”?" : "Delete every row in \(refs.count) tables?",
-            message: (one ? "\(refs[0].displayName) is emptied at once; its columns, indexes and the rest stay."
-                : "\(refs.map(\.displayName).joined(separator: ", ")) are emptied at once; their columns, indexes and the rest stay.") + " This can’t be undone.",
+            message: (one ? "\(refs[0].displayName) is emptied at once; its \(kept) stay."
+                : "\(refs.map(\.displayName).joined(separator: ", ")) are emptied at once; their \(kept) stay.") + " This can’t be undone.",
             actionTitle: "Truncate", isDestructive: true, connection: runner, options: options,
             confirmName: one ? refs[0].name : (connection.isProduction ? connection.name : nil),
             warning: one ? nil : "Reading the foreign keys that point at them…"
@@ -420,7 +427,10 @@ final class RelationalExplorerDropBox {
     func change(for choices: [String: Bool], database: String, dialect: any RelationalDialect) -> RelationalChange {
         let options = Self.options(choices)
         guard let plan = plans[options] ?? plans[RelationalExplorerDropOptions()] else { return RelationalChange(statements: [], database: database) }
-        return RelationalChange(dialectStatements: plan.statements, mode: plan.runsInTransaction ? .together : .eachOnItsOwn, database: database, dialect: dialect)
+        var change = RelationalChange(dialectStatements: plan.statements, mode: plan.runsInTransaction ? .together : .eachOnItsOwn, database: database,
+                                      dialect: dialect)
+        if let note = plan.runNote { change.runNote = note }
+        return change
     }
 
     private static func options(_ choices: [String: Bool]) -> RelationalExplorerDropOptions {
@@ -462,10 +472,16 @@ final class RelationalExplorerDropBox {
             referencing += details.referencedBy.filter { !tables.contains($0.table) }
         }
         let ordered = Self.usersFirst(targets, usedBy: usedBy)
+        // A dialect whose database drops some objects only outside a transaction, which their DROP statements don't
+        // show (Redshift's external tables), says so from the targets: then each statement runs on its own, and the
+        // review says why when the dialect does.
+        let isolation = dialect as? any RelationalStatementIsolation
+        let dropsOneAtATime = isolation?.dropsOneAtATime(targets) ?? false
         for cascade in dialect.ddlOptions.dropsCascade ? [false, true] : [false] {
+            let statements = ordered.flatMap { dialect.drop($0.dropTarget, cascade: cascade) }
             plans[RelationalExplorerDropOptions(cascade: cascade)] = RelationalExplorerDropPlan(
-                statements: ordered.flatMap { dialect.drop($0.dropTarget, cascade: cascade) }, dependents: dependents, referencingForeignKeys: referencing,
-                runsInTransaction: !isDatabase)
+                statements: statements, dependents: dependents, referencingForeignKeys: referencing, runsInTransaction: !isDatabase && !dropsOneAtATime,
+                runNote: dropsOneAtATime && !isDatabase ? isolation?.dropOneAtATimeNote(targets, statementCount: statements.count) : nil)
         }
     }
 

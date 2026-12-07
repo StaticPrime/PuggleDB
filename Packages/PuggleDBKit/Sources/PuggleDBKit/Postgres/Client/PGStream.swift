@@ -25,6 +25,16 @@ struct PGStreamOptions: Sendable {
     var proxy: ProxyOptions?
     /// Set for connections through an SSH tunnel, as for MongoDB's (`TransportOptions.localForward`).
     var localForward: LocalForward?
+    /// The name TLS sends and checks when the connection goes somewhere else than the name says (a test's host map);
+    /// nil for the host connected to.
+    var tlsHost: String?
+    /// "db.example.com:5432" for errors, when the connection goes somewhere else than the name says; nil for the host
+    /// and port connected to.
+    var place: String?
+    /// Seconds a connection is idle before TCP keepalives start, 0 for none; nil for `NetworkTransport`'s.
+    var keepaliveIdleSeconds: Int?
+    /// What errors call the server.
+    var serverName = "a PostgreSQL server"
 }
 
 /// Asking a server for TLS on a new connection.
@@ -38,6 +48,8 @@ struct PGTLSRequest: Sendable {
     /// The sign-in needs TLS (an AWS IAM token, a client certificate), so a server without it isn't answered with an
     /// SSL mode that goes on without.
     var signInNeedsTLS = false
+    /// The protocols TLS offers (ALPN); none for servers whose own clients offer none.
+    var applicationProtocols = ["postgresql"]
 }
 
 /// The server's TLS handshake failed after it agreed to TLS: what `prefer` retries without TLS.
@@ -91,7 +103,7 @@ final class PGNetworkStream: PGByteStream {
     static func open(host: String, port: Int, options: PGStreamOptions) async throws -> PGNetworkStream {
         try Task.checkCancellation()
         let address = HostAddress(host: host, port: port)
-        let place = address.displayString
+        let place = options.place ?? address.displayString
         guard (1...65_535).contains(port), let endpointPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
             throw DatabaseError.configuration(message: "\(port) isn’t a valid port for \(host). Use a number from 1 to 65535.")
         }
@@ -100,8 +112,8 @@ final class PGNetworkStream: PGByteStream {
         let certificateChecked = LockedValue(false)
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
-        tcp.enableKeepalive = true
-        tcp.keepaliveIdle = NetworkTransport.keepaliveIdleSeconds
+        tcp.enableKeepalive = options.keepaliveIdleSeconds != 0
+        tcp.keepaliveIdle = options.keepaliveIdleSeconds.map { max($0, 1) } ?? NetworkTransport.keepaliveIdleSeconds
         tcp.keepaliveInterval = 10
         tcp.keepaliveCount = 6
         if let timeout = options.connectTimeout {
@@ -111,8 +123,8 @@ final class PGNetworkStream: PGByteStream {
         let parameters: NWParameters
         if let tls = options.tls {
             let tlsOptions = NetworkTransport.makeTLSOptions(
-                tls.options, host: host, queue: queue, trustFailure: trustFailure, checked: certificateChecked, applicationProtocols: ["postgresql"],
-                wording: .postgreSQL
+                tls.options, host: options.tlsHost ?? host, queue: queue, trustFailure: trustFailure, checked: certificateChecked,
+                applicationProtocols: tls.applicationProtocols, wording: .postgreSQL
             )
             if tls.isDirect {
                 parameters = NWParameters(tls: tlsOptions, tcp: tcp)
@@ -140,7 +152,8 @@ final class PGNetworkStream: PGByteStream {
             try await NetworkTransport.start(connection, queue: queue, timeout: options.connectTimeout)
         } catch {
             if let negotiation, let answer = negotiation.answer {
-                if let failure = Self.failure(after: answer, isRequired: negotiation.isRequired, signInNeedsTLS: options.tls?.signInNeedsTLS == true, place: place) {
+                if let failure = Self.failure(after: answer, isRequired: negotiation.isRequired, signInNeedsTLS: options.tls?.signInNeedsTLS == true,
+                                              place: place, server: options.serverName) {
                     throw failure
                 }
                 if case .accepted = answer, case .network(let failure) = error, trustFailure.message == nil, case .tls = failure {
@@ -191,7 +204,8 @@ final class PGNetworkStream: PGByteStream {
     /// failure’s own sentence says what happened: the server went on to TLS, or said it has none to a connection that
     /// may go on without it (which then timed out or was dropped, not refused). A sign-in that needs TLS isn't sent to
     /// an SSL mode that goes on without it.
-    static func failure(after answer: PGTLSNegotiation.Answer, isRequired: Bool, signInNeedsTLS: Bool = false, place: String) -> (any Error)? {
+    static func failure(after answer: PGTLSNegotiation.Answer, isRequired: Bool, signInNeedsTLS: Bool = false, place: String,
+                        server: String = "a PostgreSQL server") -> (any Error)? {
         switch answer {
         case .refused:
             guard isRequired else { return nil }
@@ -206,10 +220,10 @@ final class PGNetworkStream: PGByteStream {
         case .error(let notice):
             return PGNegotiationError(notice: notice)
         case .unexpected:
-            return DatabaseError.connection(message: "\(place) didn’t answer like a PostgreSQL server. Check the host and port.")
+            return DatabaseError.connection(message: "\(place) didn’t answer like \(server). Check the host and port.")
         case .dataBeforeHandshake:
             return DatabaseError.connection(
-                message: "\(place) sent data before the TLS handshake, which a PostgreSQL server never does, so PuggleDB closed the connection."
+                message: "\(place) sent data before the TLS handshake, which \(server) never does, so PuggleDB closed the connection."
             )
         case .accepted:
             return nil

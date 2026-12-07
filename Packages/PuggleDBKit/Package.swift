@@ -43,7 +43,15 @@ let package = Package(
         .target(name: "AuroraStandIn", dependencies: ["PuggleDBKit"]),
         // The stand-in on its own, for running the app against it.
         .executableTarget(name: "aurora-standin", dependencies: ["AuroraStandIn"]),
-        .testTarget(name: "PuggleDBKitTests", dependencies: ["PuggleDBKit", "AuroraStandIn"], resources: [.copy("Fixtures")]),
+        // A local Redshift stand-in for tests: a front that plays Amazon Redshift over a local PostgreSQL server, a fake
+        // AWS endpoint and test identity providers, around one shared state. It isn’t a product, so the app never links
+        // it. It shares the Aurora stand-in’s HTTP server, request checks and TLS identity. Though the package builds for
+        // macOS 14, the stand-in runs only on macOS 15 or later, which reads its TLS identity into memory without a
+        // keychain.
+        .target(name: "RedshiftStandIn", dependencies: ["PuggleDBKit", "AuroraStandIn"]),
+        // The Redshift stand-in on its own, for the live suites and the app to run against.
+        .executableTarget(name: "redshift-standin", dependencies: ["RedshiftStandIn"]),
+        .testTarget(name: "PuggleDBKitTests", dependencies: ["PuggleDBKit", "AuroraStandIn", "RedshiftStandIn"], resources: [.copy("Fixtures")]),
         .testTarget(name: "PuggleUpdateTests", dependencies: ["PuggleUpdate"]),
     ]
 )

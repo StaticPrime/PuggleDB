@@ -108,6 +108,8 @@ final class AppSettings {
     let sqlite: SQLiteAppSettings
     /// Snowflake's own settings (results, Run All), kept in the same defaults.
     let snowflake: SnowflakeAppSettings
+    /// Amazon Redshift's own settings (results, Run All), kept in the same defaults.
+    let redshift: RedshiftAppSettings
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
@@ -115,6 +117,7 @@ final class AppSettings {
         mySQL = MySQLSettings(defaults: defaults)
         sqlite = SQLiteAppSettings(defaults: defaults)
         snowflake = SnowflakeAppSettings(defaults: defaults)
+        redshift = RedshiftAppSettings(defaults: defaults)
         defaults.register(defaults: [
             Key.showsConnectionManagerAtLaunch: true,
             Key.defaultResultView: ResultView.tree.rawValue,

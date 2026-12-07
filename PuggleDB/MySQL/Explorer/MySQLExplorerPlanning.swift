@@ -191,6 +191,16 @@ nonisolated extension MySQLDialect: RelationalLinkedTruncating {
     }
 }
 
+/// MySQL and MariaDB commit a statement that isn't a row change (TRUNCATE, DROP, ALTER, SET…) as it runs, so only
+/// rows changed together share a transaction (`MySQLChangeRunning.run`): a change of several statements with anything
+/// else among them runs each on its own, and its review says so instead of promising one transaction.
+nonisolated extension MySQLDialect: RelationalStatementIsolation {
+    func oneAtATimeNote(for statements: [String]) -> String? {
+        guard !statements.allSatisfy(MySQLChangeRunning.changesRowsOnly) else { return nil }
+        return "\(serverName) commits each of these statements as it runs, so each runs on its own: if one fails, the ones before it stay done."
+    }
+}
+
 /// Runs MySQL changes the way MySQL takes them (the explorer's and the structure area's).
 nonisolated enum MySQLChangeRunning {
     /// How long a change waits for a lock, in seconds (`lock_wait_timeout`): as long as a busy table's statements take to

@@ -156,10 +156,12 @@ extension DebugLaunchOptions {
     }
 
     /// Sends the stand-in's endpoint names to its local ports and AWS's requests to its fake endpoint, when launch
-    /// arguments give them (debug builds only: release builds never set these).
+    /// arguments give them (debug builds only: release builds never set these); the Redshift stand-in's too
+    /// (`applyRedshiftStandIn`, DebugLaunchOptions+RedshiftLive.swift).
     static func applyNetworkOverrides() {
         if let map = auroraHostMap { NetworkHostOverrides.set(map) }
         if let endpoint = auroraAWSEndpoint { AWSServiceEndpoints.override = endpoint }
+        applyRedshiftStandIn()
     }
 
     // MARK: A MySQL window's sample connection

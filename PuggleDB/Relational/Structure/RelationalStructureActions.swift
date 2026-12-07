@@ -68,6 +68,7 @@ extension RelationalStructureModel {
                                           isDestructive: destructive, connection: runner, change: change, confirmName: confirmName,
                                           notes: plan.notes)
         state.notesTitle = plan.requiresRebuild ? "What’s made again or lost" : "What to know"
+        state.acknowledgment = plan.acknowledgment
         state.isLarge = plan.requiresRebuild || plan.statements.count > 8
         let count = edits.count
         state.onDone = { [weak self] in

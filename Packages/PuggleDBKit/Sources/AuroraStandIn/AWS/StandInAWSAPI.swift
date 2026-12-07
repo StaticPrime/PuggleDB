@@ -6,48 +6,48 @@ import Foundation
 // MARK: XML
 
 /// Builds an XML document element by element, escaping text.
-struct StandInXML {
-    private(set) var text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+package struct StandInXML {
+    package private(set) var text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
 
-    init() {}
+    package init() {}
 
-    mutating func open(_ name: String, namespace: String? = nil) {
+    package mutating func open(_ name: String, namespace: String? = nil) {
         text += namespace.map { "<\(name) xmlns=\"\($0)\">" } ?? "<\(name)>"
     }
 
-    mutating func close(_ name: String) {
+    package mutating func close(_ name: String) {
         text += "</\(name)>"
     }
 
     /// An element holding text; nothing when the value is nil.
-    mutating func element(_ name: String, _ value: String?) {
+    package mutating func element(_ name: String, _ value: String?) {
         guard let value else { return }
         text += "<\(name)>\(Self.escape(value))</\(name)>"
     }
 
-    mutating func element(_ name: String, _ value: Bool) {
+    package mutating func element(_ name: String, _ value: Bool) {
         element(name, value ? "true" : "false")
     }
 
-    mutating func element(_ name: String, _ value: Int) {
+    package mutating func element(_ name: String, _ value: Int) {
         element(name, String(value))
     }
 
     /// An element holding a list of elements named `item`.
-    mutating func list(_ name: String, item: String, _ values: [String]) {
+    package mutating func list(_ name: String, item: String, _ values: [String]) {
         open(name)
         for value in values { element(item, value) }
         close(name)
     }
 
     /// An element around whatever `body` writes.
-    mutating func group(_ name: String, _ body: (inout StandInXML) -> Void) {
+    package mutating func group(_ name: String, _ body: (inout StandInXML) -> Void) {
         open(name)
         body(&self)
         close(name)
     }
 
-    static func escape(_ text: String) -> String {
+    package static func escape(_ text: String) -> String {
         var escaped = ""
         for character in text {
             switch character {
@@ -106,7 +106,7 @@ struct StandInClusterView: Sendable {
 }
 
 /// A fresh request ID, as AWS gives each request.
-func standInRequestID() -> String {
+package func standInRequestID() -> String {
     UUID().uuidString.lowercased()
 }
 

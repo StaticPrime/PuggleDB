@@ -79,6 +79,7 @@ extension RelationalConsoleModel {
             return
         }
         if connection.isReadOnly, scope != .checkSyntax, refuseOnReadOnly(script, support: support) { return }
+        if scope != .checkSyntax, await refuseInOpenTransaction(script, support: support) { return }
         if connection.isProduction, scope != .checkSyntax, let first = script.batches.first(where: { dialect.changesData($0.text) }) {
             let goOn = await confirm("Run this on “\(connection.name)”, a production server?",
                                      "\(words.unit.capitalized) \((script.batches.firstIndex(of: first) ?? 0) + 1), from line \(first.startLine), changes data or structure. "
@@ -120,9 +121,21 @@ extension RelationalConsoleModel {
         var stopped = false
         var lost = false
         var rows = 0
-        // A manual commit's transaction begins before the first batch that may run in one.
-        if !isAutoCommit, transactionStatus == .idle, scope != .checkSyntax, let first = script.batches.first,
-           !support.mustRunOutsideTransaction(first.text) {
+        // A manual commit's transaction begins before the first batch, ahead of the batches around the run, when the
+        // batch may run in one and the server says none is open; before a later batch too, where the server's word says
+        // the batch before it ended the transaction (`beginsTransaction(before:on:support:)`). Not while the session
+        // holds table locks a begin would release (MySQL's LOCK TABLES): the batches run without one, as the run says once.
+        let isManual = !isAutoCommit && scope != .checkSyntax
+        var notedTableLocks = false
+        func keepsTableLocks() -> Bool {
+            guard let tableLocksNote else { return false }
+            if !notedTableLocks {
+                notedTableLocks = true
+                note(tableLocksNote)
+            }
+            return true
+        }
+        if isManual, let first = script.batches.first, await beginsTransaction(before: first, on: serverConnection, support: support), !keepsTableLocks() {
             if await !runControl(dialect.transactionVerbs.begin, on: serverConnection) {
                 finishRun(failed: true, stopped: false, rows: 0, elapsed: started.duration(to: clock.now))
                 return
@@ -148,10 +161,29 @@ extension RelationalConsoleModel {
                     stopped = true
                     break batches
                 }
+                if isManual, index > 0 || iteration > 1 {
+                    // A batch that would commit the open transaction by itself isn't sent, nor anything after it.
+                    if await serverConnection.transactionStatus == .inTransaction, let refusal = support.openTransactionRefusal(forBatch: batch.text) {
+                        showRefusal(refusal, of: batch)
+                        let after = script.batches.count - index - 1
+                        if after > 0 {
+                            note("\(words.unit.capitalized) \(index + 1) wasn’t sent, so the \(after == 1 ? words.unit : words.units) after it didn’t run either.")
+                        }
+                        failed = true
+                        break batches
+                    }
+                    if support.serverReportsTransactionStatus, await beginsTransaction(before: batch, on: serverConnection, support: support),
+                       !keepsTableLocks(), await !runControl(dialect.transactionVerbs.begin, on: serverConnection) {
+                        failed = true
+                        lost = self.serverConnection !== serverConnection
+                        break batches
+                    }
+                }
                 plans?.runStarted(for: self, on: serverConnection, batch: batch.text, firstBatch: index == 0 && iteration == 1)
                 let outcome = await runBatch(batch, number: index + 1, prepared: prepared[index], on: serverConnection, support: support, dialect: dialect)
                 rows += outcome.rows
                 ran += 1
+                if scope != .checkSyntax { followTableLocks(after: batch, outcome: outcome, support: support) }
                 if let plans { await plans.runFinished(for: self, results: outcome.planResults) }
                 if outcome.lost {
                     lost = true
@@ -276,7 +308,7 @@ extension RelationalConsoleModel {
                 case .rowsAffected(let count, let summary):
                     add(RelationalConsoleMessage(kind: .count, text: summary.isEmpty ? "(\(count.formatted()) \(count == 1 ? "row" : "rows") affected)" : summary))
                 case .message(let message):
-                    let place = place(of: message, in: batch)
+                    let place = place(of: message, in: batch, sent: prepared.sql)
                     if addServerMessage(message, place: place), message.isError {
                         outcome.failed = true
                         markFirstError(at: place.scriptLine)
@@ -374,16 +406,31 @@ extension RelationalConsoleModel {
     }
 
     /// Where in the script a message happened: the line its batch's line maps to (in an included file, the file and its
-    /// line too); for a message from inside a procedure, the batch that called it.
-    private func place(of message: RelationalMessage, in batch: RelationalConsoleBatch) -> RelationalConsoleMessagePlace {
+    /// line too), and the column on it when the message names one and the batch went as the script has it (`sent`);
+    /// for a message from inside a procedure, the batch that called it.
+    private func place(of message: RelationalMessage, in batch: RelationalConsoleBatch, sent: String) -> RelationalConsoleMessagePlace {
         if let procedure = message.procedure, !procedure.isEmpty {
             return RelationalConsoleMessagePlace(scriptLine: batch.startLine, batchStartLine: batch.startLine)
         }
         guard let line = message.line, line > 0, let origin = batch.origin(ofLine: line) else {
             return RelationalConsoleMessagePlace(batchStartLine: batch.startLine)
         }
-        return RelationalConsoleMessagePlace(scriptLine: origin.scriptLine, file: origin.file, fileLine: origin.file == nil ? nil : origin.line,
-                                             batchStartLine: batch.startLine)
+        let column = origin.file == nil && sent == batch.text ? message.column.flatMap { Self.scriptColumn($0, onBatchLine: line, of: batch, in: script) } : nil
+        return RelationalConsoleMessagePlace(scriptLine: origin.scriptLine, scriptColumn: column, file: origin.file,
+                                             fileLine: origin.file == nil ? nil : origin.line, batchStartLine: batch.startLine)
+    }
+
+    /// The script's column (from 1, counting characters as the text shows them) of a column on one of a batch's lines:
+    /// the same on the batch's later lines, and on its first, past what comes before the batch on that line of the script
+    /// (`SELECT 1; SELECT nme` puts the second statement's column 8 at the script's 18). Nil when the batch isn't the
+    /// script's text where it says it is.
+    static func scriptColumn(_ column: Int, onBatchLine line: Int, of batch: RelationalConsoleBatch, in script: String) -> Int? {
+        guard column > 0, line > 0, batch.isVerbatim(in: script) else { return nil }
+        guard line == 1 else { return column }
+        let text = script as NSString
+        var lineStart = batch.range.location
+        while lineStart > 0, ![0x0A, 0x0D].contains(text.character(at: lineStart - 1)) { lineStart -= 1 }
+        return text.substring(with: NSRange(location: lineStart, length: batch.range.location - lineStart)).count + column
     }
 
     /// Underlines the line of the run's first error in the editor.
@@ -580,17 +627,56 @@ extension RelationalConsoleModel {
         for batch in script.batches {
             guard let refusal = support.readOnlyRefusal(forBatch: batch.text) else { continue }
             clearOutput()
-            problem = refusal.message
-            add(RelationalConsoleMessage(kind: .error, text: refusal.message, line: batch.startLine))
-            if batch.isVerbatim(in: self.script) {
-                editorProblemRange = NSRange(location: batch.range.location + refusal.range.location, length: refusal.range.length)
-            } else {
-                editorProblemRange = lineRange(batch.startLine)
-            }
-            pane = layout == .text ? .text : .messages
+            showRefusal(refusal.message, of: batch, at: refusal.range)
             return true
         }
         return false
+    }
+
+    /// A manual commit's open transaction keeps a run from starting when its first batch would commit that transaction
+    /// by itself (`RelationalConsoleSupport.openTransactionRefusal(forBatch:)`), as the server says one is open: nothing
+    /// is sent. A later batch is refused as the run reaches it.
+    private func refuseInOpenTransaction(_ script: RelationalConsoleScript, support: any RelationalConsoleSupport) async -> Bool {
+        guard !isAutoCommit, let first = script.batches.first, let refusal = support.openTransactionRefusal(forBatch: first.text),
+              let serverConnection, await serverConnection.transactionStatus == .inTransaction else { return false }
+        clearOutput()
+        showRefusal(refusal, of: first)
+        return true
+    }
+
+    /// Shows why a batch isn't sent: in the messages at its line, as the console's problem, and in the editor, on the
+    /// part of the batch in `range` (the whole batch when nil).
+    private func showRefusal(_ message: String, of batch: RelationalConsoleBatch, at range: NSRange? = nil) {
+        problem = message
+        add(RelationalConsoleMessage(kind: .error, text: message, line: batch.startLine))
+        if batch.isVerbatim(in: script) {
+            let part = range ?? NSRange(location: 0, length: (batch.text as NSString).length)
+            editorProblemRange = NSRange(location: batch.range.location + part.location, length: part.length)
+        } else {
+            editorProblemRange = lineRange(batch.startLine)
+        }
+        pane = layout == .text ? .text : .messages
+    }
+
+    /// Whether a manual commit's BEGIN goes before a batch: the batch may run in a transaction, and the connection says
+    /// none is open (`RelationalConsoleSupport.serverReportsTransactionStatus` tells whether that's the server's word).
+    private func beginsTransaction(before batch: RelationalConsoleBatch, on serverConnection: any RelationalConnection,
+                                   support: any RelationalConsoleSupport) async -> Bool {
+        guard !support.mustRunOutsideTransaction(batch.text) else { return false }
+        return await serverConnection.transactionStatus == .idle
+    }
+
+    /// Follows the session's table locks after a batch ran (`RelationalConsoleSupport.tableLocks(after:)`), erring
+    /// toward holding them: locks a batch takes count unless the server said it failed (a stopped one may have taken
+    /// them), and they're let go only by a batch that ran to its end without an error. A lost connection let them go.
+    private func followTableLocks(after batch: RelationalConsoleBatch, outcome: BatchOutcome, support: any RelationalConsoleSupport) {
+        guard !outcome.lost, let locks = support.tableLocks(after: batch.text) else { return }
+        switch locks {
+        case .taken(let note):
+            if !outcome.failed { tableLocksNote = note }
+        case .released:
+            if !outcome.failed, !outcome.stopped { tableLocksNote = nil }
+        }
     }
 
     /// The batches as they're sent, after asking for the values of the parameters they use without declaring them
@@ -654,9 +740,10 @@ extension RelationalConsoleModel {
         }
     }
 
-    /// Whether a batch makes temporary tables (`CREATE TABLE #name`, `SELECT … INTO #name`), which a new connection
-    /// wouldn't have.
+    /// Whether a batch makes temporary tables (`CREATE TABLE #name`, `SELECT … INTO #name`, and on Amazon Redshift
+    /// `CREATE TEMP TABLE` too: `RedshiftSessionScripts`), which a new connection wouldn't have.
     private func makesTemporaryTables(_ sql: String, dialect: any RelationalDialect) -> Bool {
+        if dialect.kind == .redshift, RedshiftSessionScripts.makesTemporaryTables(sql) { return true }
         guard sql.contains("#") else { return false }
         let text = sql as NSString
         let tokens = dialect.tokens(in: sql).filter { $0.kind != .comment }
@@ -674,7 +761,9 @@ extension RelationalConsoleModel {
     /// Show Estimated Plan (⇧⌘E) or Show Actual Plan (⌥⇧⌘E): the Plans area makes the plan of the selection, else of
     /// the statement at the cursor, on the console's own connection (its temporary tables and options count), and the
     /// console's Plan pane shows it. An actual plan runs the batch in a transaction that's rolled back, so while the console
-    /// has a transaction open it's refused, unless the kind can run it behind a savepoint (MySQL, SQL Server).
+    /// has a transaction open it's refused, unless the kind can run it behind a savepoint (MySQL, SQL Server). While its
+    /// session holds table locks, a plan whose transaction's begin would release them is refused before anything is sent
+    /// (`RelationalConsoleSupport.tableLocksPlanRefusal(forBatch:analyze:)`).
     func explain(analyze: Bool) {
         guard !isBusy, !isClosed, let plans = connection.workspace?.plans else { return }
         activity = .explaining
@@ -700,6 +789,12 @@ extension RelationalConsoleModel {
             }
             guard let serverConnection = await self.readyConnection() else {
                 if case .failed(let message) = self.connectionState { self.problem = "The console couldn’t connect to \(self.database): \(message)" }
+                return
+            }
+            // A plan that would begin a transaction, releasing the session's table locks, isn't made: nothing is sent.
+            if self.tableLocksNote != nil, await serverConnection.transactionStatus == .idle,
+               let refusal = support.tableLocksPlanRefusal(forBatch: first.text, analyze: analyze) {
+                self.problem = refusal
                 return
             }
             self.showsResults = true

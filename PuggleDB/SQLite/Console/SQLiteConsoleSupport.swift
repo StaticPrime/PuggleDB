@@ -41,6 +41,9 @@ nonisolated extension SQLiteDialect: RelationalConsoleSupport {
         SQLiteConsoleScripts.mustRunOutsideTransaction(batch, dialect: self)
     }
 
+    /// The status is SQLite's own autocommit flag (sqlite3_get_autocommit), read after each statement.
+    var serverReportsTransactionStatus: Bool { true }
+
     func readOnlyRefusal(forBatch batch: String) -> (message: String, range: NSRange)? {
         readOnlyRefusal(batch).map { ($0, NSRange(location: 0, length: (batch as NSString).length)) }
     }

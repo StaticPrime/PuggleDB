@@ -83,6 +83,31 @@ struct SQLiteTransferTests {
         }
     }
 
+    @Test("An import into a new table widens both guessed columns one batch needs wider by making the table again inside its transaction, and every value goes in as it was: catches a column that never widened, so 007 went in as 7, or a second widening that undoes the first")
+    func importWidensTwoColumns() async throws {
+        try await withDatabase { session, folder in
+            var csv = "n,code,label\n"
+            for number in 1...10_001 { csv += "\(number),\(number),x\n" }
+            csv += "3.25,007,y\n"
+            let file = folder.file("widened.csv")
+            try Data(csv.utf8).write(to: file)
+            let job = RelationalImportJob(file: file, format: .csv(delimiter: "", hasHeader: true, nullText: ""),
+                                          target: RelationalObjectRef(database: "main", schema: "", name: "widened"), createsTable: true)
+            let report = try await job.run(session: session)
+            #expect(report.documents == 10_002 && report.failed == 0 && report.issues.isEmpty)
+            let types = try await session.query("SELECT name, type FROM pragma_table_info('widened') ORDER BY cid", in: "main").rows
+            #expect(types == [["n", "DECIMAL(7,2)"], ["code", "TEXT"], ["label", "TEXT"]])
+            let last = try await session.query("SELECT n, typeof(n), code, typeof(code) FROM widened WHERE label = 'y'", in: "main").rows
+            #expect(last == [["3.25", "real", "007", "text"]])
+            let kept = try await session.query("SELECT count(*) FROM widened WHERE label = 'x' AND typeof(n) = 'integer' AND typeof(code) = 'text' "
+                                               + "AND code = CAST(n AS TEXT)", in: "main").rows
+            #expect(kept == [["10001"]])
+            let tables = try await session.query("SELECT name FROM sqlite_schema WHERE type = 'table' AND (name LIKE 'puggledb%' OR name LIKE 'widened%') "
+                                                 + "ORDER BY name", in: "main").rows
+            #expect(tables == [["widened"]])
+        }
+    }
+
     @Test("Types for an import's guesses, the identity of a file's table, and a busy file as a lock wait")
     func dialect() async throws {
         try await withDatabase { session, folder in

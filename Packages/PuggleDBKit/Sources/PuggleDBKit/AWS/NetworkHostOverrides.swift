@@ -1,8 +1,9 @@
 import Foundation
 import os
 
-/// A test hook that sends connections for chosen host names to local addresses: the Aurora stand-in’s fake endpoints
-/// in tests, and in debug builds the `-DBHostMap` launch argument’s. Only the MySQL transport consults it in this phase.
+/// A test hook that sends connections for chosen host names to local addresses: the Aurora and Redshift stand-ins’ fake
+/// endpoints in tests, and in debug builds the `-DBHostMap` launch argument’s. The MySQL transport and Amazon Redshift’s
+/// (`RedshiftStreamOpener`) consult it.
 ///
 /// While a map is set:
 /// - a connection to a mapped name goes to its local address, but keeps the name it was given for TLS (the server name

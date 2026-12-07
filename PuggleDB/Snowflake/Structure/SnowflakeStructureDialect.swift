@@ -114,3 +114,18 @@ extension RelationalStructureFormWords {
         storedColumn: "computed, stored", numberedColumn: "AUTOINCREMENT", computedColumnsHaveTypes: true, needsDefault: true, uncheckedKinds: [],
         unchecked: "", uncheckedKey: "", setsDefaults: false)
 }
+
+/// Snowflake's tables have no triggers, and indexes only when they're hybrid tables, which the explorer doesn't list, so
+/// the Drop and Truncate reviews and the Dump sheet don't speak of either. A dropped table comes back with UNDROP TABLE
+/// while Time Travel keeps it (its data retention period, a day unless set otherwise), except a hybrid table
+/// (docs.snowflake.com/en/sql-reference/sql/undrop-table).
+nonisolated extension SnowflakeDialect: RelationalSheetFacts {
+    var tablesHaveIndexesAndTriggers: Bool { false }
+
+    var dumpedTablesNote: String { "Their keys come with them." }
+
+    func tableDropUndoSentence(tables: Int) -> String {
+        tables == 1 ? "Snowflake can bring it back with UNDROP TABLE while Time Travel keeps it, unless it’s a hybrid table."
+            : "Snowflake can bring them back with UNDROP TABLE while Time Travel keeps them, except hybrid tables."
+    }
+}

@@ -98,6 +98,24 @@ enum PGFrontend {
         return writer.finished()
     }
 
+    /// Amazon Redshift's answer to a SHA-256 digest request (`d`): the digest and the client's nonce, each after its
+    /// length.
+    static func digestPassword(digest: [UInt8], clientNonce: [UInt8]) -> [UInt8] {
+        var writer = PGMessageWriter(UInt8(ascii: "d"), capacity: digest.count + clientNonce.count + 8)
+        writer.int32(Int32(clamping: digest.count))
+        writer.raw(digest)
+        writer.int32(Int32(clamping: clientNonce.count))
+        writer.raw(clientNonce)
+        return writer.finished()
+    }
+
+    /// Amazon Redshift's answer to an identity provider token request (`i`): the token, NUL-terminated.
+    static func identityProviderToken(_ token: String) -> [UInt8] {
+        var writer = PGMessageWriter(UInt8(ascii: "i"), capacity: token.utf8.count + 1)
+        writer.string(token)
+        return writer.finished()
+    }
+
     /// `SASLResponse` and `GSSResponse`: the bytes alone.
     static func authenticationData(_ data: [UInt8]) -> [UInt8] {
         var writer = PGMessageWriter(UInt8(ascii: "p"))
@@ -199,6 +217,11 @@ enum PGAuthenticationRequest: Hashable, Sendable {
     case sasl(mechanisms: [String])
     case saslContinue([UInt8])
     case saslFinal([UInt8])
+    /// Amazon Redshift's SHA-256 digest of the password (code 13): the hashing algorithm (0 for SHA-256), the salt and
+    /// the server's nonce. A body that can't be read is `unknown(13)`.
+    case digestPassword(algorithm: Int32, salt: [UInt8], serverNonce: [UInt8])
+    /// Amazon Redshift's request for an identity provider's token (code 14).
+    case identityProviderToken
     case unknown(Int32)
 }
 
@@ -393,6 +416,18 @@ struct PGMessageDecoder {
             return .sasl(mechanisms: mechanisms)
         case 11: return .saslContinue(reader.rest())
         case 12: return .saslFinal(reader.rest())
+        case 13:
+            var body = reader
+            do {
+                let algorithm = try body.int32()
+                let salt = try body.bytes(Int(try body.int32()))
+                let serverNonce = try body.bytes(Int(try body.int32()))
+                reader = body
+                return .digestPassword(algorithm: algorithm, salt: salt, serverNonce: serverNonce)
+            } catch {
+                return .unknown(code)
+            }
+        case 14: return .identityProviderToken
         default: return .unknown(code)
         }
     }

@@ -3,10 +3,11 @@ import PuggleDBKit
 
 /// What MySQL adds to the shared console: scripts read one statement at a time with `DELIMITER` (`MySQLScript`), the
 /// server's errors, warnings and notes in MySQL's own words ("Error 1146 (42S02), Line 3"), read-only refusals
-/// (`MySQLStatementSafety`), `USE` for the database chooser, the session settings a console runs with (isolation level,
-/// safe updates, time limits, checks, `sql_mode`, time zone, and whether warnings are fetched after each statement),
-/// Parameter Info (`MySQLParameterInfo`: stored routines' parameters, and the server's own help on its functions),
-/// templates and snippets, Execute Procedure (`CALL` with user variables for OUT parameters) and Query Code
+/// (`MySQLStatementSafety`), the statements a manual commit's START TRANSACTION doesn't go before, nor while LOCK TABLES
+/// holds table locks it would release, `USE` for the database chooser, the session settings a console runs with
+/// (isolation level, safe updates, time limits, checks, `sql_mode`, time zone, and whether warnings are fetched after
+/// each statement), Parameter Info (`MySQLParameterInfo`: stored routines' parameters, and the server's own help on its
+/// functions), templates and snippets, Execute Procedure (`CALL` with user variables for OUT parameters) and Query Code
 /// (`MySQLQueryCode`).
 ///
 /// MySQL has no script commands (`DELIMITER` always works), no batches (every statement is sent on its own), no syntax
@@ -48,6 +49,22 @@ nonisolated extension MySQLDialect: RelationalConsoleSupport {
 
     func mustRunOutsideTransaction(_ batch: String) -> Bool {
         MySQLConsoleScripts.mustRunOutsideTransaction(batch, dialect: self)
+    }
+
+    /// The status is the server's status flags on its replies (SERVER_STATUS_IN_TRANS), read from the server again after
+    /// an error inside a transaction: a START TRANSACTION is never sent while the server has one open, which it would commit.
+    var serverReportsTransactionStatus: Bool { true }
+
+    /// LOCK TABLES and the statements that let its locks go (`MySQLConsoleScripts.tableLocks(after:dialect:)`): a START
+    /// TRANSACTION would release them.
+    func tableLocks(after batch: String) -> RelationalTableLocks? {
+        MySQLConsoleScripts.tableLocks(after: batch, dialect: self)
+    }
+
+    /// Explain Analyze begins a transaction (`explainScript(for:analyze:)`), which would release the table locks; Explain
+    /// begins none.
+    func tableLocksPlanRefusal(forBatch batch: String, analyze: Bool) -> String? {
+        explainScript(for: batch, analyze: analyze).first == "START TRANSACTION" ? MySQLConsoleScripts.tableLocksPlanRefusal : nil
     }
 
     func readOnlyRefusal(forBatch batch: String) -> (message: String, range: NSRange)? {
@@ -273,6 +290,54 @@ nonisolated enum MySQLConsoleScripts {
             return false
         }
     }
+
+    /// What a statement does to its session's table locks, read with the dialect's tokens, so comments, strings and a
+    /// compound statement's body don't count. LOCK TABLE or LOCK TABLES takes them, and so does FLUSH TABLES with a list of
+    /// tables WITH READ LOCK or FOR EXPORT, whose locks are like LOCK TABLES … READ; UNLOCK TABLE or UNLOCK TABLES lets them
+    /// go, and so does the START TRANSACTION or BEGIN [WORK] of a script, since beginning a transaction releases them, on
+    /// MySQL (the 8.4 manual's "LOCK TABLES and UNLOCK TABLES Statements" and "FLUSH Statement") and on MariaDB (its "LOCK
+    /// TABLES": "starting a transaction always releases all table locks acquired with LOCK TABLES"). FLUSH TABLES WITH READ
+    /// LOCK without tables takes the global read lock instead, which START TRANSACTION doesn't release, so it changes
+    /// nothing; nor does MariaDB's BEGIN NOT ATOMIC, which begins a compound statement.
+    static func tableLocks(after batch: String, dialect: MySQLDialect) -> RelationalTableLocks? {
+        // Most statements hold none of the words that matter, and aren't read further.
+        guard ["LOCK", "EXPORT", "START", "BEGIN"].contains(where: { batch.range(of: $0, options: .caseInsensitive) != nil }) else { return nil }
+        let text = batch as NSString
+        var words = dialect.tokens(in: batch).filter { $0.kind != .comment }.map { text.substring(with: $0.range).uppercased() }
+        while words.last == ";" { words.removeLast() }
+        guard let first = words.first else { return nil }
+        let second = words.count > 1 ? words[1] : ""
+        switch first {
+        case "LOCK":
+            return second == "TABLE" || second == "TABLES" ? .taken(note: tableLocksNote(takenBy: "LOCK TABLES")) : nil
+        case "UNLOCK":
+            return second == "TABLE" || second == "TABLES" ? .released : nil
+        case "START":
+            return second == "TRANSACTION" ? .released : nil
+        case "BEGIN":
+            return words.count == 1 || words == ["BEGIN", "WORK"] ? .released : nil
+        case "FLUSH":
+            var index = 1
+            if index < words.count, words[index] == "NO_WRITE_TO_BINLOG" || words[index] == "LOCAL" { index += 1 }
+            guard index + 1 < words.count, words[index] == "TABLE" || words[index] == "TABLES", words[index + 1] != "WITH", words[index + 1] != "FOR" else {
+                return nil
+            }
+            if words.suffix(3).elementsEqual(["WITH", "READ", "LOCK"]) { return .taken(note: tableLocksNote(takenBy: "FLUSH TABLES … WITH READ LOCK")) }
+            if words.suffix(2).elementsEqual(["FOR", "EXPORT"]) { return .taken(note: tableLocksNote(takenBy: "FLUSH TABLES … FOR EXPORT")) }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    /// What a manual commit's run says, once, when it sends no START TRANSACTION because `statement` took table locks.
+    static func tableLocksNote(takenBy statement: String) -> String {
+        "\(statement) holds table locks that a START TRANSACTION would release, so the statements after it run without a transaction until UNLOCK TABLES."
+    }
+
+    /// Why Explain Analyze isn't made while the session holds table locks and has no transaction open.
+    static let tableLocksPlanRefusal = "Explain Analyze runs the statement in a transaction that’s rolled back, and its START TRANSACTION would release the "
+        + "table locks this session holds. Use Explain, which doesn’t run the statement, or UNLOCK TABLES first."
 
     /// Types whose empty value isn't one: MySQL would refuse '' for a number or a date in strict mode, or store 0.
     private static let typesNeedingValues: Set<String> = [

@@ -186,6 +186,7 @@ private struct ResultsSettings: View {
             MySQLResultsSettings(settings: settings)
             SQLiteResultsSettings(settings: settings)
             SnowflakeResultsSettings(settings: settings)
+            RedshiftResultsSettings(settings: settings)
         }
         .formStyle(.grouped)
         .frame(width: 520)
@@ -234,6 +235,7 @@ private struct QuerySettings: View {
             MySQLQuerySettings(settings: settings)
             SQLiteQuerySettings(settings: settings)
             SnowflakeQuerySettings(settings: settings)
+            RedshiftQuerySettings(settings: settings)
         }
         .formStyle(.grouped)
         .frame(width: 520)

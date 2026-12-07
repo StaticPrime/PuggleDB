@@ -51,8 +51,8 @@ public struct ConnectionSecrets: Hashable, Sendable, CustomStringConvertible, Cu
     /// A client secret: a Microsoft Entra ID service principal’s, for SQL Server and Azure SQL Database, or a Snowflake
     /// connection’s OAuth client’s.
     public var clientSecret: String?
-    /// An AWS secret access key, for an Amazon Aurora MySQL connection’s AWS settings (with `awsSessionToken` for
-    /// temporary keys). MongoDB and PostgreSQL keep theirs as `password`.
+    /// An AWS secret access key, for an Amazon Aurora MySQL or Amazon Redshift connection’s AWS settings (with
+    /// `awsSessionToken` for temporary keys). MongoDB and PostgreSQL keep theirs as `password`.
     public var awsSecretAccessKey: String?
     /// The private key a key-pair sign-in signs with (a Snowflake user’s RSA key), as the key file’s bytes: PEM, PKCS #8
     /// (encrypted or not) or PKCS #1.
