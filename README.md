@@ -2,7 +2,7 @@
 
 **Sniff out what's in your data.**
 
-PuggleDB is a database client for the Mac. Connect to your MongoDB, MySQL, MariaDB, PostgreSQL, Redis and SQL Server servers, your Azure SQL databases, your Amazon Aurora MySQL clusters, your Amazon Redshift clusters and Serverless workgroups and your Snowflake accounts, or open your SQLite database files, and see what's in them: find, read and change MongoDB's documents as a tree, a table or JSON, PostgreSQL's, SQL Server's, MySQL's, SQLite's, Snowflake's and Amazon Redshift's rows in a grid you edit in place, and Redis's keys in a browser with an editor for each type of value. Build queries by dragging fields and columns straight from your results into the visual query builder, or type them: in the shell syntax you already know, in SQL or T-SQL in a console, or as Redis commands in a Workbench.
+PuggleDB is a database client for the Mac. Connect to your MongoDB, MySQL, MariaDB, PostgreSQL, Redis and SQL Server servers, your Azure SQL databases, your Amazon Aurora MySQL clusters, your Amazon Redshift clusters and Serverless workgroups, your Amazon DynamoDB tables and your Snowflake accounts, or open your SQLite database files, and see what's in them: find, read and change MongoDB's documents as a tree, a table or JSON, PostgreSQL's, SQL Server's, MySQL's, SQLite's, Snowflake's and Amazon Redshift's rows in a grid you edit in place, DynamoDB's items as a tree, a table or JSON, and Redis's keys in a browser with an editor for each type of value. Build queries by dragging fields and columns straight from your results into the visual query builder, or type them: in the shell syntax you already know, in SQL, T-SQL or PartiQL in a console, or as Redis commands in a Workbench.
 
 For MongoDB:
 
